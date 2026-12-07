@@ -13,7 +13,9 @@
 # limitations under the License.
 
 # pc-mate settings
-# SQLite under stateDir is the recovery source; JSON/Markdown files are readable mirrors.
+# SQLite owns the event ledger, cases, approvals and audit. The supervisor keeps one JSON file
+# per work_item, delegation and judgement under stateDir/supervisor; those files are the
+# authority for that part of the domain, not a mirror of SQLite.
 stateDir: .pc-mate
 checkout: /absolute/path/to/powercontext
 
@@ -21,7 +23,11 @@ agent:
   # claude | codex | opencode. `opencode` cannot restrict its own tools, so it is refused for the
   # read-only triage and read stages and only works with `pc-mate run --write`.
   kind: codex
-  binary: ""                  # empty uses the agent's own name on PATH
+  # The agent executable. Empty uses the agent's own name on PATH. A Codex desktop install
+  # keeps its CLI in a versioned package directory that a store upgrade replaces, so a path
+  # written here stops existing after an upgrade; `pc-mate doctor` reports the agent it will
+  # use, and on Windows `Get-AppxPackage OpenAI.Codex` prints the current directory.
+  binary: ""
   model: ""                   # empty uses the agent's own default
   # On Windows the Codex CLI needs the unelevated sandbox selected explicitly.
   # Without the override the agent runs under the managed permission profile with
@@ -30,11 +36,18 @@ agent:
   # cannot read the repository, so it cannot finish a task that needs the code.
   #   extraArgs: ["-c", 'windows.sandbox="unelevated"']
   extraArgs: []
-  readOnlyTimeoutSeconds: 300
+  # The budget for one read-only agent run: a triage of a real issue reads the repository and
+  # the docs before it answers. Measured on a Windows host, a triage of an open issue took
+  # 165-195s, so a five-minute budget failed on two of three real requests. Ten minutes leaves
+  # room for a large issue; raise it again if your model is slower than this one.
+  readOnlyTimeoutSeconds: 600
   implementTimeoutMinutes: 60
   dangerousPermissions: false
   # The agent gets these variables only. Bot credentials are kept out: the agent runs untrusted
   # issue text and must not be able to authenticate a GitHub or Feishu write.
+  # The same allowlist is added only to the controller's push and fetch, never to its status,
+  # commit or diff. The agent is not an OS sandbox: a read-only run can still read any file this
+  # account can read (for example this settings file or the state database).
   envAllowlist:
     - PATH
     - HOME
@@ -193,6 +206,9 @@ proposal:
 operator:
   enabled: true
   branchPrefix: pc-mate/
+  # The most implementation runs that may execute at the same time. Further queued work waits
+  # in FIFO order. Must be at least 1.
+  maxConcurrentRuns: 1
   # When true the branch is pushed to `git.remote` before its worktree and local branch are
   # removed. The order is fixed: the patch is saved first, then the branch is pushed, then the
   # worktree is removed, then the local branch is deleted. A push that fails leaves the worktree
@@ -207,6 +223,8 @@ supervisor:
   # Consecutive messages about one problem are one problem; a longer window reads better and
   # answers slower.
   batchWindowSeconds: 45
+  # The most assessments that may run at the same time. Must be at least 1.
+  maxConcurrentAssessments: 1
 
 keynotes:
   # Offline fallback only. When powercontext.enabled is true, memory is read from and
