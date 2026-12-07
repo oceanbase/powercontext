@@ -1405,6 +1405,78 @@ def test_approval_retry_after_migrating_an_ownerless_result_accepts_only_the_att
     asyncio.run(scenario())
 
 
+def test_approval_retry_completes_fallback_ownership_audit_after_audit_failure(tmp_path: Path) -> None:
+    """Fallback owner recovery must still record its audit event after an audit-store outage."""
+
+    class _FlakyAuditStore:
+        def __init__(self, wrapped: Any) -> None:
+            self._wrapped = wrapped
+            self.fail_owner_audit = True
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._wrapped, name)
+
+        async def append_audit(self, event: Any) -> Any:
+            if self.fail_owner_audit and event.reason_code == "artifact-owner-established":
+                raise AccessUnavailableError("audit_store_unavailable")
+            return await self._wrapped.append_audit(event)
+
+        async def list_audit(self, *args: Any, **kwargs: Any) -> Any:
+            return await self._wrapped.list_audit(*args, **kwargs)
+
+    async def scenario() -> None:
+        database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'ownerless-audit-retry.db'}")
+        bootstrap = create_server_app(settings=_settings(database, "disabled"))
+        async with bootstrap.router.lifespan_context(bootstrap):
+            pass
+        async with _enforced_server(database, tmp_path) as (client, _):
+            scope, candidate = await _agent_experience_candidate(client)
+        approve = {
+            "scope_id": scope,
+            "candidate_id": candidate["candidate_id"],
+            "expected_version": candidate["version"],
+        }
+        disabled = create_server_app(settings=_settings(database, "disabled"))
+        async with (
+            disabled.router.lifespan_context(disabled),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=disabled), base_url="http://test") as client,
+        ):
+            result = checked(await client.post("/v1/candidates/approve", json=approve), 200)["result_artifact"]
+        resource = ResourceRef.artifact(scope, family=result["family"], artifact_id=result["artifact_id"])
+
+        async with open_builtin_access_control(
+            database, bootstrap_administrators=(ADMIN,), deployment_id=DEPLOYMENT
+        ) as access:
+            flaky_audit = _FlakyAuditStore(access.audit)
+            access.audit = flaky_audit
+            app = create_server_app(
+                settings=_settings(database, "enforced"),
+                access_control=access,
+                authentication_provider=_Authentication(),
+            )
+            async with (
+                app.router.lifespan_context(app),
+                httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+            ):
+                assert await access.artifact_owner(resource) is None
+                checked(await client.post("/v1/candidates/approve", json=approve), 503)
+                relation = await access.artifact_owner(resource)
+                assert relation is not None and relation.owner == AGENT
+                before = await access.audit.list_audit(resource=resource, limit=100)
+                assert [event for event in before if event.reason_code == "artifact-owner-established"] == []
+
+                flaky_audit.fail_owner_audit = False
+                checked(await client.post("/v1/candidates/approve", json=approve), 200)
+                relation = await access.artifact_owner(resource)
+                assert relation is not None and relation.owner == AGENT
+                after = await access.audit.list_audit(resource=resource, limit=100)
+                owner_events = [event for event in after if event.reason_code == "artifact-owner-established"]
+                assert len(owner_events) == 1
+                assert owner_events[0].principal == AGENT
+
+    asyncio.run(scenario())
+
+
 def test_apply_reports_conflicting_ownership_without_failing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     async def scenario() -> None:
         database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'conflict.db'}")
