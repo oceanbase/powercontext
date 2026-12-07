@@ -248,7 +248,7 @@ from powercontext.http._generated.models import (
 OPENAPI_VERSION = "3.0.3"
 API_TITLE = "PowerContext API"
 API_DESCRIPTION = "Remote PowerContext transport. Runtime behavior is reported by /v1/capabilities."
-API_VERSION = "1.6.1"
+API_VERSION = "1.6.2"
 FEATURE_CONTRACTS: dict[str, dict[str, JsonValue]] = {
     "connection.identity": {"version": {"major": 1, "minor": 0}, "operations": ["get_connection_identity"]},
     "access.principal": {"version": {"major": 1, "minor": 0}, "operations": ["get_access_principal"]},
@@ -3741,6 +3741,7 @@ REPLACE_ARTIFACT = Operation[ReplaceArtifactRequest, ArtifactRevision](
         401: {"$ref": "#/components/responses/Unauthorized"},
         403: {"$ref": "#/components/responses/Forbidden"},
         404: {"$ref": "#/components/responses/NotFound"},
+        409: {"$ref": "#/components/responses/Conflict"},
         412: {"$ref": "#/components/responses/PreconditionFailed"},
         422: {"$ref": "#/components/responses/InvalidRequest"},
         428: {"$ref": "#/components/responses/PreconditionRequired"},

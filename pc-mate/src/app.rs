@@ -35,6 +35,22 @@ use crate::runtime_state::StateStore;
 use crate::store::{AuditEntry, Reserve, Store};
 use crate::supervisor::Supervisor;
 
+/// How many times a queued reply is tried before it is dropped.
+const MAX_DELIVERY_ATTEMPTS: u32 = 5;
+
+/// What a delivery attempt actually did.
+///
+/// A reply that the installation is not allowed to send is settled, not delivered: retrying it
+/// would never reach the conversation, and calling it a delivery would misreport the state of
+/// the work item to whoever reads the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplyOutcome {
+    /// The reply reached its conversation.
+    Delivered,
+    /// The reply was not allowed to be sent, and will not be tried again.
+    Withheld,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PollSummary {
@@ -84,6 +100,22 @@ struct GithubState {
     last_poll: Option<DateTime<Utc>>,
     #[serde(default)]
     tracking_since: Option<DateTime<Utc>>,
+}
+
+/// Resolve on Ctrl-C or, on Unix, SIGTERM. A container or service manager stops the daemon with
+/// SIGTERM, and that must run the same orderly shutdown as an interrupt.
+#[cfg(unix)]
+async fn shutdown_requested(terminate: &mut Option<tokio::signal::unix::Signal>) {
+    let terminate_signal = terminate.as_mut().expect("registered SIGTERM handler");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminate_signal.recv() => {}
+    }
+}
+
+#[cfg(not(unix))]
+async fn shutdown_requested(_: &mut Option<()>) {
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 impl App {
@@ -155,6 +187,10 @@ impl App {
 
     pub async fn poll_once(&mut self) -> Result<PollSummary> {
         let _lock = self.state.lock()?;
+        if let Err(error) = self.supervisor.recover_after_restart().await {
+            self.state
+                .append_main_log(&format!("startup recovery failed: {error:#}"))?;
+        }
         if let Err(error) = self.report_recovery() {
             self.state
                 .append_main_log(&format!("recovery report failed: {error:#}"))?;
@@ -237,10 +273,14 @@ impl App {
     /// starts the re-checks that are due, and sends the responses that were queued.
     async fn supervisor_tick(&mut self) -> Result<()> {
         let summary = self.supervisor.tick().await?;
-        if summary.assessed > 0 || summary.ran > 0 || summary.followed_up > 0 {
+        if summary.assessed > 0
+            || summary.ran > 0
+            || summary.followed_up > 0
+            || summary.reviewed > 0
+        {
             self.state.append_main_log(&format!(
-                "supervisor: assessed={} ran={} followed_up={}",
-                summary.assessed, summary.ran, summary.followed_up
+                "supervisor: assessed={} ran={} followed_up={} reviewed={}",
+                summary.assessed, summary.ran, summary.followed_up, summary.reviewed
             ))?;
         }
         self.deliver_pending().await?;
@@ -256,15 +296,52 @@ impl App {
         let mut delivered = 0;
         for message in messages {
             match self.deliver(&message).await {
-                Ok(()) => {
+                Ok(ReplyOutcome::Delivered) => {
                     self.supervisor.mark_sent(&message.id)?;
                     delivered += 1;
+                    self.state.append_main_log(&format!(
+                        "reply {} delivered to {}{}",
+                        message.id,
+                        message.channel.source.as_str(),
+                        message
+                            .work_item_id
+                            .as_ref()
+                            .map(|id| format!(" for work_item {id}"))
+                            .unwrap_or_default()
+                    ))?;
+                }
+                Ok(ReplyOutcome::Withheld) => {
+                    // The reply is settled either way: this installation is not allowed to write
+                    // there, so a retry would never deliver it. It is not a delivery, and the log
+                    // must not claim one.
+                    self.supervisor.mark_sent(&message.id)?;
+                    self.state.append_main_log(&format!(
+                        "reply {} withheld for {}{}",
+                        message.id,
+                        message.channel.source.as_str(),
+                        message
+                            .work_item_id
+                            .as_ref()
+                            .map(|id| format!(" for work_item {id}"))
+                            .unwrap_or_default()
+                    ))?;
                 }
                 Err(error) => {
-                    self.state.append_main_log(&format!(
-                        "reply {} could not be delivered: {error:#}",
-                        message.id
-                    ))?;
+                    let attempts = self.supervisor.record_delivery_failure(&message.id)?;
+                    if attempts >= MAX_DELIVERY_ATTEMPTS {
+                        // A rejected recipient or an empty address will not improve by retrying.
+                        // Stop the loop and keep the failure in the log.
+                        self.supervisor.drop_reply(&message.id)?;
+                        self.state.append_main_log(&format!(
+                            "reply {} dropped after {attempts} failed deliveries: {error:#}",
+                            message.id
+                        ))?;
+                    } else {
+                        self.state.append_main_log(&format!(
+                            "reply {} could not be delivered (attempt {attempts}): {error:#}",
+                            message.id
+                        ))?;
+                    }
                 }
             }
         }
@@ -272,7 +349,7 @@ impl App {
     }
 
     /// Deliver one queued message to the conversation it belongs to.
-    async fn deliver(&self, message: &DeliveryMessage) -> Result<()> {
+    async fn deliver(&self, message: &DeliveryMessage) -> Result<ReplyOutcome> {
         match message.channel.source {
             Source::Github => self.queue_github_comment(message).await,
             Source::Feishu => {
@@ -280,7 +357,7 @@ impl App {
                 FeishuSource::from_settings(&self.settings)
                     .reply(&trigger, &message.text)
                     .await?;
-                Ok(())
+                Ok(ReplyOutcome::Delivered)
             }
         }
     }
@@ -316,7 +393,7 @@ impl App {
     ///
     /// A public write is a write: it waits for the approval the installation asks for, exactly as
     /// a comment from the older pipeline did.
-    async fn queue_github_comment(&self, message: &DeliveryMessage) -> Result<()> {
+    async fn queue_github_comment(&self, message: &DeliveryMessage) -> Result<ReplyOutcome> {
         if !matches!(
             self.settings.github.write_mode,
             crate::config::GithubWriteMode::Approved
@@ -325,7 +402,7 @@ impl App {
                 "GitHub reply withheld for {}: github.writeMode is off",
                 message.id
             ))?;
-            return Ok(());
+            return Ok(ReplyOutcome::Withheld);
         }
         let (Some(repository), Some(number)) = (
             message.channel.repository.as_deref(),
@@ -335,7 +412,7 @@ impl App {
                 "GitHub reply withheld for {}: no repository or issue number",
                 message.id
             ))?;
-            return Ok(());
+            return Ok(ReplyOutcome::Withheld);
         };
         let now = Utc::now();
         let key = case_key(&message.channel);
@@ -362,12 +439,12 @@ impl App {
             if existing.content_hash == action.content_hash
                 && existing.case_version == action.case_version
             {
-                return Ok(());
+                return Ok(ReplyOutcome::Delivered);
             }
         }
         self.store.commit_case_and_action(&case, Some(&action))?;
         self.workflow.notify_approval(&action).await;
-        Ok(())
+        Ok(ReplyOutcome::Delivered)
     }
 
     pub async fn run_forever(&mut self) -> Result<()> {
@@ -377,6 +454,10 @@ impl App {
             ));
         }
         let _lock = self.state.lock()?;
+        if let Err(error) = self.supervisor.recover_after_restart().await {
+            self.state
+                .append_main_log(&format!("startup recovery failed: {error:#}"))?;
+        }
         if let Err(error) = self.report_recovery() {
             self.state
                 .append_main_log(&format!("recovery report failed: {error:#}"))?;
@@ -405,15 +486,31 @@ impl App {
             tokio::time::Instant::now() + Duration::from_secs(3600)
         };
         let mut last_prune = tokio::time::Instant::now();
+        // A round now runs in the background; this clock is what makes a reply queued by an
+        // assessment go out without waiting for the rest of the batch.
+        let mut next_delivery = tokio::time::Instant::now();
         // The supervisor's round runs on its own clock. The clock is shorter than the quiet
         // period, so a burst is assessed as soon as its period is over instead of waiting for
         // the next round of a clock as long as the period itself.
         let supervisor_interval =
             Duration::from_secs(self.settings.supervisor.batch_window_seconds.clamp(5, 3600) / 3);
         let mut next_supervisor = tokio::time::Instant::now();
+        #[cfg(unix)]
+        let mut terminate = Some(tokio::signal::unix::signal(
+            tokio::signal::unix::SignalKind::terminate(),
+        )?);
+        #[cfg(not(unix))]
+        let mut terminate = None;
         let result = async {
             loop {
                 let now = tokio::time::Instant::now();
+                if now >= next_delivery {
+                    if let Err(error) = self.deliver_pending().await {
+                        self.state
+                            .append_main_log(&format!("reply delivery failed: {error:#}"))?;
+                    }
+                    next_delivery = tokio::time::Instant::now() + Duration::from_secs(1);
+                }
                 if feishu_stream.is_none() && now >= next_feishu_retry {
                     if let Some(source) = &self.feishu_source {
                         match source.start().await {
@@ -456,10 +553,9 @@ impl App {
                     last_prune = tokio::time::Instant::now();
                 }
                 if now >= next_supervisor {
-                    if let Err(error) = self.supervisor_tick().await {
-                        self.state
-                            .append_main_log(&format!("supervisor round failed: {error:#}"))?;
-                    }
+                    // Never await a round here: triage and implementation take minutes, and the
+                    // Feishu stream, deterministic commands and shutdown must stay responsive.
+                    self.supervisor.start_round();
                     next_supervisor = tokio::time::Instant::now() + supervisor_interval;
                 }
                 let mut sleep_until = last_prune + Duration::from_secs(6 * 3600);
@@ -470,10 +566,11 @@ impl App {
                     sleep_until = sleep_until.min(next_feishu_retry);
                 }
                 sleep_until = sleep_until.min(next_supervisor);
+                sleep_until = sleep_until.min(next_delivery);
                 let mut feishu_ended = false;
                 if let Some(stream) = feishu_stream.as_mut() {
                     tokio::select! {
-                        _ = tokio::signal::ctrl_c() => break,
+                        _ = shutdown_requested(&mut terminate) => break,
                         _ = tokio::time::sleep_until(sleep_until) => {}
                         event = stream.next() => {
                             match event {
@@ -494,7 +591,7 @@ impl App {
                     }
                 } else {
                     tokio::select! {
-                        _ = tokio::signal::ctrl_c() => break,
+                        _ = shutdown_requested(&mut terminate) => break,
                         _ = tokio::time::sleep_until(sleep_until) => {}
                     }
                 }
@@ -511,6 +608,10 @@ impl App {
         .await;
         if let Some(mut stream) = feishu_stream {
             stream.close().await;
+        }
+        if result.is_ok() {
+            self.state
+                .append_main_log("stopped: shutdown signal received")?;
         }
         result
     }
@@ -581,6 +682,7 @@ impl App {
         // Commit before reporting the failure: a run that failed halfway still owns work worth
         // keeping, and the commit is what makes it reviewable.
         crate::worktree::commit_all(
+            &self.settings.checkout,
             &mut record,
             &self.settings.state_path(),
             "pc-mate: manual run",
@@ -709,7 +811,9 @@ impl App {
         state.own_login = poll.own_login;
         poll.cursors
             .retain(|number, _| !blocked_issues.contains(number));
-        state.cursors.extend(poll.cursors);
+        // The poll carries every open issue's cursor (or the committed value on a `304`), so
+        // replacing the map is also how a closed issue leaves it.
+        state.cursors = poll.cursors;
         if blocked_issues.is_empty() {
             state.last_poll = Some(started);
         }
@@ -787,7 +891,7 @@ impl App {
                 self.state.mark_seen(&trigger_id)?;
                 let _ = self.store.record_audit(&AuditEntry {
                     at: Utc::now(),
-                    event: "supervisor.ingressn".to_string(),
+                    event: "supervisor.ingress".to_string(),
                     trigger_id: Some(trigger_id.clone()),
                     actor: Some(actor.clone()),
                     outcome: "taken".to_string(),
@@ -1167,7 +1271,11 @@ impl App {
     }
 
     async fn send_action(&self, action: &crate::approvals::PendingAction) -> WriteOutcome {
-        let github = GithubSource::from_settings(&self.settings);
+        let Some(github) = self.github.as_ref() else {
+            return WriteOutcome::Failed {
+                error: "github is not enabled".into(),
+            };
+        };
         match &action.target {
             ActionTarget::GithubIssue { repository, title } => {
                 github
@@ -1464,7 +1572,10 @@ mod tests {
         settings.github.enabled = true;
         settings.github.allowed = vec!["bob".to_string()];
         settings.triage.mode = IntentMode::Response;
-        settings.triage.categories = vec![crate::domain::IntentCategory::Question];
+        settings
+            .triage
+            .intents
+            .retain(|intent| matches!(intent.name.as_str(), "question" | "other"));
         // Approved writes make an unfiltered reply queue a real action, so this test fails if the
         // category policy is not applied before the reply path.
         settings.github.write_mode = crate::config::GithubWriteMode::Approved;
@@ -1496,12 +1607,64 @@ mod tests {
         assert!(processed, "the message is taken in");
         app.supervisor_tick().await.unwrap();
 
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "the four-way analysis ran");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "the intent analysis ran");
         assert!(
             app.supervisor.pending_replies().is_empty(),
             "a category this installation does not act on is not answered"
         );
         assert!(app.store().open_actions().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_withheld_github_reply_is_not_logged_as_a_delivery() {
+        // `writeMode: off` means this installation does not write to GitHub. The reply is
+        // settled, but it never arrived, so the log must not claim it did: an operator reading
+        // "delivered to github" would believe the requester was answered.
+        let temp = tempfile::tempdir().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut settings = settings_in(&temp);
+        settings.github.enabled = true;
+        settings.github.allowed = vec!["bob".to_string()];
+        settings.github.write_mode = crate::config::GithubWriteMode::Off;
+        settings.operator.enabled = false;
+        settings.triage.mode = IntentMode::Response;
+        settings.supervisor.batch_window_seconds = 0;
+        let mut app = App::with_runner(
+            settings,
+            Arc::new(StubRunner {
+                calls: calls.clone(),
+                answer: r#"{"category":"bug_report","decision":"decline","confidence":0.2,"reply":"That is not this repository's problem."}"#
+                    .to_string(),
+            }),
+        )
+        .unwrap();
+        let trigger = InboundEvent::github(
+            "oceanbase/powercontext",
+            21,
+            "How do I start?",
+            "body",
+            "bob",
+            Utc::now(),
+            None,
+            "2026-11-30T00:00:00Z",
+            Some(12),
+            Some("how do I start?".to_string()),
+        );
+
+        let processed = app.process_trigger_result(trigger).await.unwrap();
+        assert!(processed, "the message is taken in");
+        app.supervisor_tick().await.unwrap();
+
+        let log = std::fs::read_to_string(temp.path().join("state").join("logs").join("main.log"))
+            .unwrap_or_default();
+        assert!(
+            log.contains("withheld for github"),
+            "the log names the reply as withheld: {log}"
+        );
+        assert!(
+            !log.contains("delivered to github"),
+            "a reply that never arrived is not a delivery: {log}"
+        );
     }
 
     #[tokio::test]
