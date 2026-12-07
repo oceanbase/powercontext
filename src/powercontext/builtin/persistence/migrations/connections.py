@@ -46,7 +46,7 @@ from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.persistence.seekdb import profile as seekdb_profile
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 
-from .locking import local_migration_lock
+from .locking import assert_no_local_migration, local_migration_lock
 from .models import MigrationError, digest
 from .oceanbase import oceanbase_migration_lock, pending_run
 
@@ -67,8 +67,9 @@ class MaintenanceConnections:
 
     The connection and lock verifier are valid only during the supplied callback.
     A callback must commit its completed work explicitly; connection shutdown
-    rolls back unfinished transactions. A missing seekdb inspection supplies no
-    connection and does not start an engine or create any directory.
+    rolls back unfinished transactions. A missing or empty seekdb inspection
+    supplies no connection and does not start an engine or create any directory
+    or lock, so it can run against a read-only parent directory.
     """
 
     def __init__(
@@ -116,8 +117,15 @@ class MaintenanceConnections:
                 digest({"backend": "seekdb", "path": str(path), "database": self.config.database}),
                 self.config.database,
             )
-            if not path.exists() and not writable:
-                return operation(None, identity, lambda: None)
+            if not writable:
+                if path.exists() and not path.is_dir():
+                    raise MigrationError("unsupported_target", "The configured seekdb target must be a directory.")
+                if not path.exists() or not any(path.iterdir()):
+                    # A diagnostic reads no storage, so it must not create a lock
+                    # beside a pre-created empty target on a read-only parent.
+                    # Still report an active migration that already owns its lock.
+                    assert_no_local_migration(path)
+                    return operation(None, identity, lambda: None)
             with local_migration_lock(path):
                 if path.exists() and not path.is_dir():
                     raise MigrationError("unsupported_target", "The configured seekdb target must be a directory.")
