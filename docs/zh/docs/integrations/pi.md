@@ -137,7 +137,7 @@ export POWERCONTEXT_PI_CAPTURE_PROMPTS=false
 pi
 ```
 
-关闭召回后，扩展不再发起 `prepare` 请求、不向 system prompt 追加上下文，也不提供 `pc_prepare_context` 工具；其余 `pc_*` 工具、`/pc` 命令与边界 flush 正常可用（若保留 `CAPTURE_PROMPTS=true` 仍会采集提示词）。
+关闭召回后，扩展不再发起 `prepare` 请求、不向 system prompt 追加上下文，也不提供 `pc_prepare_context` 工具；其余 `pc_*` 工具、`/pc` 命令与边界 flush 正常可用（若保留 `POWERCONTEXT_PI_CAPTURE_PROMPTS=true` 仍会采集提示词）。
 
 - **自动附带会话与内部轮次头**：扩展会在每个模型请求中附带 `X-PowerContext-Conversation-ID`（Pi 会话 ID），并为压缩及分支摘要请求添加 `X-PowerContext-Turn: internal`（使 gateway 跳过准备、注入与采集，仅过 Core 检查）。即使未附带会话头，组合部署也可从完整历史前缀推导会话；显式会话头可区分同前缀会话并在重启后保持连续。Pi 会将这些头发送给所选的任意 provider，见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)。
 - **旧会话迁移**：修改配置后请重启 Pi。只要旧会话尚未把历史 `pc_prepare_context` 工具结果复制进压缩或分支摘要，gateway 都会自动将其替换为占位文本；若已进入摘要文本导致 Core 拒绝，请开启新会话。

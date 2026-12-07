@@ -90,14 +90,14 @@ powercontext server run
 
 也可通过 CLI 参数 `powercontext server run --uds /absolute/path/core.sock` 指定（优先于环境变量）。
 
-- **监听切换**：启用 UDS 后不再创建 TCP listener 并忽略 `HTTP_HOST`/`HTTP_PORT`；同时传入 `--host`/`--port` 会报错。
+- **监听切换**：启用 UDS 后不再创建 TCP listener 并忽略 `POWERCONTEXT_SERVER_HTTP_HOST`/`POWERCONTEXT_SERVER_HTTP_PORT`；同时传入 `--host`/`--port` 会报错。
 - **角色支持**：支持 `all` 与 `api` 角色（`api` 仍依赖 OceanBase）；`background` 角色需监听 TCP，拒绝 UDS。
 
 ### 目录、权限与代理 HTTPS 头的约束
 
 - **目录与路径要求**：socket 须为不含 `..` 或 `NUL` 的绝对路径，按文件系统编码不超过 103 字节（Windows 拒绝 UDS）。Server 以 `0700` 创建缺失父目录；若父目录已存在，须为有效用户所有的真实目录且同组/其他用户无权限（拒绝符号链接）。socket 权限为 `0600`，同机 Gateway 须以相同用户运行。
 - **锁文件与崩溃恢复**：同目录 `core.sock.lock`（权限 `0600`）用于串行化启动并保留在磁盘上。正常退出仅清理本进程创建的 socket；崩溃重启时仅在 socket 身份匹配 lock 记录且连接探测确认失效后才回收（切勿删除 lock 文件）。
-- **外部代理 HTTPS**：仅当同用户运行的可信代理终止 HTTPS 且作为唯一外部入口时，设置 `POWERCONTEXT_SERVER_HTTP_UDS_EXTERNAL_SCHEME=https`（仅接受 `http`/`https`，未开 UDS 时禁用）并保留原始 `Host` 头，使 Dashboard 正确校验 Origin 并设置 Secure Cookie（若代理同时转发外部明文 HTTP 则禁止开启）。即使设置 `FORWARDED_ALLOW_IPS=*`，Server 仍忽略 `X-Forwarded-Proto`/`X-Forwarded-For`；`PUBLIC_URL` 仅声明地址，不决定协议校验逻辑。
+- **外部代理 HTTPS**：仅当同用户运行的可信代理终止 HTTPS 且作为唯一外部入口时，设置 `POWERCONTEXT_SERVER_HTTP_UDS_EXTERNAL_SCHEME=https`（仅接受 `http`/`https`，未开 UDS 时禁用）并保留原始 `Host` 头，使 Dashboard 正确校验 Origin 并设置 Secure Cookie（若代理同时转发外部明文 HTTP 则禁止开启）。即使设置 `FORWARDED_ALLOW_IPS=*`，Server 仍忽略 `X-Forwarded-Proto`/`X-Forwarded-For`；`POWERCONTEXT_SERVER_PUBLIC_URL` 仅声明地址，不决定协议校验逻辑。
 
 ### 测试与集成限制
 
@@ -147,7 +147,7 @@ asyncio.run(main())
 | --- | --- | --- |
 | `PC_GATEWAY_API_KEY` | `/gateway/v1/chat/completions`、`/gateway/v1/responses` | 监听非环回地址时必须设为非空值；仅校验模型入口，不授予 Core 权限。 |
 | `PC_GATEWAY_CORE_TOKEN` | Gateway 主动发起的 Core RPC | 反向代理转发客户端请求至 Core 时保留客户端自身凭据，不会用此令牌替换。 |
-| Core 认证（`ACCESS_MODE=enforced`） | Core API、MCP 与 Dashboard 路由 | 同机 UDS 组合部署对外开放前必须启用 Core 鉴权并配置有效令牌。 |
+| Core 认证（`POWERCONTEXT_SERVER_ACCESS_MODE=enforced`） | Core API、MCP 与 Dashboard 路由 | 同机 UDS 组合部署对外开放前必须启用 Core 鉴权并配置有效令牌。 |
 
 ### 网关 OAuth 订阅
 
@@ -324,18 +324,18 @@ docker run --rm \
 
 ### Dashboard 与多主体权限隔离
 
-- 设置 `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true` 可在同一端口启用 `/dashboard/home`（`ACCESS_MODE=enforced` 时要求配置静态 Bearer Token，浏览器登录输入 Server Token 后写入限 `/dashboard` 的 `HttpOnly; SameSite=Strict` Cookie，有效期 8 小时，HTTPS 下加 `Secure`，反向代理须透传正确 `scheme` 与 `Host`；`disabled` 模式下免登录）。
+- 设置 `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true` 可在同一端口启用 `/dashboard/home`（`POWERCONTEXT_SERVER_ACCESS_MODE=enforced` 时要求配置静态 Bearer Token，浏览器登录输入 Server Token 后写入限 `/dashboard` 的 `HttpOnly; SameSite=Strict` Cookie，有效期 8 小时，HTTPS 下加 `Secure`，反向代理须透传正确 `scheme` 与 `Host`；`disabled` 模式下免登录）。
 - 静态 Token 所有持有者共享同一管理员身份，不支持多成员 RBAC、SSO 或邀请管理；自定义注入了 `AuthenticationProvider` 或 `AccessControlService` 的部署必须关闭 Dashboard（同时启用会在启动时拒绝）。
 - 共享静态 Token 无法防止 Agent 批准自己提交的 Candidate。如需分离提交与审批职责，请配置独立认证 Principal 并仅向审核者授予审核权限（参见[分离 Agent 提交与审核](../workflows/review-candidates.md#分离-agent-提交与审核)）。
 
 ### 迁移认证开启前写入的数据
 
-在 `ACCESS_MODE=disabled` 期间写入的数据缺少 Artifact owner 与 Candidate owner attestation。
+在 `POWERCONTEXT_SERVER_ACCESS_MODE=disabled` 期间写入的数据缺少 Artifact owner 与 Candidate owner attestation。
 
 切换至 `enforced` 后，历史记录仍可读，但修改返回 `403`，审批待审 Candidate 返回 `503 artifact_owner_pending`。请按以下步骤显式补齐归属：
 
 1. **备份数据库**：离线命令需在停服状态下执行（切换前或切换后均可）。
-2. **盘点缺口与后台权限**：执行 `powercontext server access-ownership-migrate --action plan` 盘点历史数据（含已合并/已退休 Artifact、已提交 Handoff 与各发布副本）。可附加 `--background-principal service:<后台身份ID>`（即 `ACCESS_BACKGROUND_PRINCIPAL_ID`）预先核验每个 Scope 的 `scope.contribute` 与 Profile 写权限（单 Token 部署自动计入静态预设权限，Profile 仍单独校验；HTTP 预检在授权存储不可用时返回 `503 relationship_management_unavailable`）。
+2. **盘点缺口与后台权限**：执行 `powercontext server access-ownership-migrate --action plan` 盘点历史数据（含已合并/已退休 Artifact、已提交 Handoff 与各发布副本）。可附加 `--background-principal service:<后台身份ID>`（即 `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID`）预先核验每个 Scope 的 `scope.contribute` 与 Profile 写权限（单 Token 部署自动计入静态预设权限，Profile 仍单独校验；HTTP 预检在授权存储不可用时返回 `503 relationship_management_unavailable`）。
 3. **指定归属 Principal 执行回补**（单用户静态 Token 部署对应 `server-token`）：
 
    ```bash
@@ -345,7 +345,7 @@ docker run --rm \
 
    - `--maintenance-confirmed` 要求已停止所有 Server 进程；大型部署可重复传入 `--scope-id` 分批执行，或为不同 Scope 多次指定不同 `--owner`。写入幂等，已有归属及 Candidate attestation 保持不变（冲突时明确报错）。
    - 若恢复记录已确定归属，离线/HTTP `apply` 与预览会报告 `owner-recovery-pending` 或 `owner-recovery-delivered_relation_missing`，待投递任务按[归属恢复流程](../workflows/scopes-and-access.md)处理；使用外部 Access 存储且审计写入失败时，迁移保留可重放任务并优先完成原始审计。
-   - 如无停机窗口，可在认证模式下由 `server.admin` 调用 `POST /v1/access/ownership/apply`（先传 `dry_run: true` 预览；`ACCESS_MODE=disabled` 时返回 `503 ownership_migration_unavailable`）。
+   - 如无停机窗口，可在认证模式下由 `server.admin` 调用 `POST /v1/access/ownership/apply`（先传 `dry_run: true` 预览；`POWERCONTEXT_SERVER_ACCESS_MODE=disabled` 时返回 `503 ownership_migration_unavailable`）。
 4. **验证生效**：修改一条历史 Artifact、审批一个此前被阻塞的 Candidate，确认 `plan` 无归属缺口且传入后台 Principal 时 `background` 为空（无权限主体仍应收到 `403`）。
 
 ## 检查部署与数据备份

@@ -150,7 +150,7 @@ curl --fail \
 
 ## 本地 tracing 示例与已有 Server 配置冲突
 
-Phoenix 与 Langfuse 指南面向独立本机测试实例（默认环回无鉴权）。若接入已启用静态 Bearer 鉴权的 Server，请保留其原有的 `ACCESS_MODE=enforced` 与 `AUTH_TOKEN`，不要通过删除鉴权变量绕过报错：
+Phoenix 与 Langfuse 指南面向独立本机测试实例（默认环回无鉴权）。若接入已启用静态 Bearer 鉴权的 Server，请保留其原有的 `POWERCONTEXT_SERVER_ACCESS_MODE=enforced` 与 `POWERCONTEXT_SERVER_AUTH_TOKEN`，不要通过删除鉴权变量绕过报错：
 
 ```dotenv
 POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true
@@ -342,6 +342,6 @@ powercontext doctor
 
 生成超时发生时不会推进 Source 游标，Memory 处理器会自动按 Scope 持久化缩窗保护：
 
-- **自动缩窗**：将失败窗口上限减半（最小降至 `1` 个日志位置），跨 Worker 切换与 Server 重启保留，且不超过 `SOURCE_WINDOW_LIMIT` 或显式 `limit`。
+- **自动缩窗**：将失败窗口上限减半（最小降至 `1` 个日志位置），跨 Worker 切换与 Server 重启保留，且不超过 `POWERCONTEXT_SERVER_RUNTIME_SOURCE_WINDOW_LIMIT` 或显式 `limit`。
 - **自动恢复**：当前积压窗口消费完毕后，缩窗上限随提交原子清除。
 - **排查方向**：单条 Source 仍可能因体积或模型延迟超时；服务不可用、Embedding 失败或 Worker 被强杀不触发缩窗。出现持续超时时，检查 `memory.window_reduced` 日志及模型报错，确保 Worker 超时大于模型请求超时与启动提交开销之和，或调大模型请求超时后重试。

@@ -93,7 +93,7 @@ JSON 与 console 日志共用相同的字段白名单，未登记的 extras 不�
 | 事件名 | 级别 / 单位 | 关键字段与含义 |
 | --- | --- | --- |
 | `atomic_memory.evidence.neutral` | `WARNING` / `INFO` / `DEBUG` | 保留证据无法佐证并解析为 `untrusted`/`unknown`。`unit` 为 `source`/`declaration`/`manifest`/`revision`，`outcome=neutral`，`reason` 取 `schema_mismatch`、`digest_mismatch`、`no_manifest`、`decode_failed`、`legacy_unverifiable`、`invalid_declaration`、`manifest_conflict`、`definition_missing`、`evidence_mismatch` |
-| `inference.generation.usage_missing` | `WARNING` / `inference` | 开启 `GENERATION_STREAMING=auto` 时，流式生成成功但 Provider 未返回 usage |
+| `inference.generation.usage_missing` | `WARNING` / `inference` | 开启 `POWERCONTEXT_SERVER_INFERENCE_GENERATION_STREAMING=auto` 时，流式生成成功但 Provider 未返回 usage |
 | `inference.generation.streaming_not_applied` | `WARNING` / `inference` | 开启 `auto` 但模型前缀不属于 `anthropic`/`openai`/`openai-chat`/`openai-responses`，改走非流式 |
 | `atomic_memory.prefixed_extraction` | `INFO` / `inference` | 配置前缀抽取且窗口含网关前缀句柄时输出。`operation` 为 `atomic_memory.extract`（或 `one_pass` 模式下的 `atomic_memory.one_pass`）；`outcome` 为 `success` 或 `fallback`。`fallback_reason` 取 `not_cheaper`、`prefix_size_unknown`、`prefix_unavailable`、`target_mismatch`、`disabled`、`invalid_instruction`、`output_limit_unsupported`、`credentials_unavailable`、`check_rejected`、`gateway_unavailable`、`provider_error`、`gateway_error`、`invalid_output` |
 | `atomic_memory.one_pass` | `INFO` / `inference` | `one_pass` 模式下每窗口输出。`outcome=success` 表示单次对话生成操作；超出预算改用逐候选流程时 `outcome=fallback`，`fallback_reason` 为 `entries_input_over_budget`（第 1 步）或 `operations_input_over_budget`（第 2 步），附带 `estimated_input_tokens`、`effective_budget` 与 `token_estimator_id` |

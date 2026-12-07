@@ -35,8 +35,8 @@ PowerContext 启动时从环境变量读取配置。`server run` 自动加载当
 
 - **签名与并发恢复**：未配置 secret 时不会生成随机密钥；更换 secret 或 key ID 后旧 token 失效，须重新预览。带 token 恢复遇变更返回 `preview_stale`，重试预算不覆盖提交结果未知的连接故障。
 - **相关记忆召回与分批**：Source 处理枚举满足权限、标签与检索条件的全部相关 active 记忆（词法相关性同时衡量候选覆盖与记忆自身覆盖，便于长候选命中短记忆）。比较输入过大时自动缩小单批直至全部处理完；单对象或完整抽取输入仍超预算时窗口失败，不推进 cursor。
-- **MemoryWriteGate 隐私边界**：采用自动降级放行（fail-open）策略，仅裁决写入而不修改权威历史。决策请求发往托管后端时，必须同时配置 `MEMORY_WRITE_GATE_PRIVACY_BOUNDARY=hosted_redacted` 与 `MEMORY_WRITE_GATE_SANITIZER=known_secrets`（默认 `none`，未选 sanitizer 配置 `hosted_redacted` 会在校验阶段报错）。内置 sanitizer 覆盖已知环境变量、Codex 凭据与有限供应商前缀。
-- **标签上限与旧集合开关**：单 Artifact 标签默认上限 32（可通过 `TAG_MAX_PER_ARTIFACT` 调至 256，读写超 32 个标签需使用当前契约客户端），查询标签默认上限 16（可通过 `TAG_MAX_QUERY_LABELS` 调至 64），重启后生效；超上限时按确定性顺序截断并正常提交（顺序见[标签规则与存储](../workflows/manage-artifact-tags.md#标签规则与存储)）。旧 `MEMORY_MAX_ACTIVE_ENTRIES`、`MEMORY_MAX_MANIFEST_*` 与 `MEMORY_COMPACTION_*` 仍可解析，但不约束 Atomic Memory。
+- **MemoryWriteGate 隐私边界**：采用自动降级放行（fail-open）策略，仅裁决写入而不修改权威历史。决策请求发往托管后端时，必须同时配置 `POWERCONTEXT_SERVER_RUNTIME_MEMORY_WRITE_GATE_PRIVACY_BOUNDARY=hosted_redacted` 与 `POWERCONTEXT_SERVER_RUNTIME_MEMORY_WRITE_GATE_SANITIZER=known_secrets`（默认 `none`，未选 sanitizer 配置 `hosted_redacted` 会在校验阶段报错）。内置 sanitizer 覆盖已知环境变量、Codex 凭据与有限供应商前缀。
+- **标签上限与旧集合开关**：单 Artifact 标签默认上限 32（可通过 `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT` 调至 256，读写超 32 个标签需使用当前契约客户端），查询标签默认上限 16（可通过 `POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS` 调至 64），重启后生效；超上限时按确定性顺序截断并正常提交（顺序见[标签规则与存储](../workflows/manage-artifact-tags.md#标签规则与存储)）。旧 `POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_ACTIVE_ENTRIES`、`POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_MANIFEST_*` 与 `POWERCONTEXT_SERVER_RUNTIME_MEMORY_COMPACTION_*` 仍可解析，但不约束 Atomic Memory。
 
 ## 用户数据
 
@@ -64,10 +64,10 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 
 | 变量 | 默认值 | 含义 |
 | --- | --- | --- |
-| `POWERCONTEXT_SERVER_HTTP_HOST` | `127.0.0.1` | TCP 监听地址；设置 `HTTP_UDS` 时忽略 |
-| `POWERCONTEXT_SERVER_HTTP_PORT` | `8000` | TCP 监听端口；设置 `HTTP_UDS` 时忽略；向导首次配置建议使用 `17429` |
+| `POWERCONTEXT_SERVER_HTTP_HOST` | `127.0.0.1` | TCP 监听地址；设置 `POWERCONTEXT_SERVER_HTTP_UDS` 时忽略 |
+| `POWERCONTEXT_SERVER_HTTP_PORT` | `8000` | TCP 监听端口；设置 `POWERCONTEXT_SERVER_HTTP_UDS` 时忽略；向导首次配置建议使用 `17429` |
 | `POWERCONTEXT_SERVER_HTTP_UDS` | 未设置 | Linux/macOS 的 HTTP Unix socket 绝对路径（不含 `..` 或 NUL，按文件系统编码不超过 103 字节）；启用后不创建 TCP 监听器 |
-| `POWERCONTEXT_SERVER_HTTP_UDS_EXTERNAL_SCHEME` | 未设置 | 私有 UDS 上可信代理的外部协议（`http` 或 `https`），须与 `HTTP_UDS` 同配 |
+| `POWERCONTEXT_SERVER_HTTP_UDS_EXTERNAL_SCHEME` | 未设置 | 私有 UDS 上可信代理的外部协议（`http` 或 `https`），须与 `POWERCONTEXT_SERVER_HTTP_UDS` 同配 |
 | `POWERCONTEXT_SERVER_HTTP_MAX_REQUEST_BODY_BYTES` | `16777216` | 解析前允许的外部 HTTP 请求体字节上限（含分块上传），正整数 |
 | `POWERCONTEXT_SERVER_HTTP_MAX_CONCURRENT_REQUESTS` | `64` | 每进程并发外部 HTTP 请求上限（含流式响应），正整数 |
 | `POWERCONTEXT_SERVER_PLUGINS_DIR` | 未设置 | 插件目录，每个子目录为一个插件；见[编写插件](../develop/plugins.md) |
@@ -80,7 +80,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_MCP_ENABLED` | `true` | 启用 Streamable HTTP MCP |
 | `POWERCONTEXT_SERVER_MCP_PATH` | `/mcp` | MCP 挂载路径 |
 | `POWERCONTEXT_SERVER_DASHBOARD_ENABLED` | `false` | 个人与演示 Dashboard；`disabled` 模式免 token，`enforced` 模式需静态 Bearer token |
-| `POWERCONTEXT_SERVER_AUTH_ENABLED` | `false` | 旧静态 Bearer 兼容开关；`true` 映射为 `ACCESS_MODE=enforced` 并要求 `AUTH_TOKEN` |
+| `POWERCONTEXT_SERVER_AUTH_ENABLED` | `false` | 旧静态 Bearer 兼容开关；`true` 映射为 `POWERCONTEXT_SERVER_ACCESS_MODE=enforced` 并要求 `POWERCONTEXT_SERVER_AUTH_TOKEN` |
 | `POWERCONTEXT_SERVER_AUTH_TOKEN` | 未设置 | 静态 Bearer token；未注入认证 Provider 时映射为内置管理员 |
 | `POWERCONTEXT_SERVER_ACCESS_MODE` | `disabled` | 正式 Access 开关：`disabled` 或 `enforced` |
 | `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` | `powercontext` | `server` Access Resource 使用的稳定部署标识 |
@@ -94,7 +94,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_LOGGING_FORMAT` | `console` | 日志格式：`console` 或 `json` |
 | `POWERCONTEXT_SERVER_LOGGING_ACCESS` | `true` | 记录外部 HTTP 与逻辑 MCP 请求完成事件 |
 | `POWERCONTEXT_SERVER_LOGGING_FILE` | `false` | 写入托管文件替代 stdout；macOS/Windows 个人服务默认开启 |
-| `POWERCONTEXT_SERVER_LOGGING_DIRECTORY` | 用户数据目录下的 `logs/` | 托管日志目录；显式指定且 `LOGGING_FILE=false` 时额外写出进程 JSON 日志 |
+| `POWERCONTEXT_SERVER_LOGGING_DIRECTORY` | 用户数据目录下的 `logs/` | 托管日志目录；显式指定且 `POWERCONTEXT_SERVER_LOGGING_FILE=false` 时额外写出进程 JSON 日志 |
 | `POWERCONTEXT_SERVER_LOGGING_MAX_BYTES` | `20971520` | 日志轮替大小阈值（正数） |
 | `POWERCONTEXT_SERVER_LOGGING_BACKUP_COUNT` | `10` | 每活动文件最多保留归档数（至少为 1） |
 | `POWERCONTEXT_SERVER_LOGGING_COMPRESSION` | `gzip` | 归档压缩方式：`gzip` 或 `none` |
@@ -104,7 +104,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_CURSOR_SIGNING_SECRET` | 本地持久化密钥 | 签名 REST 分页 cursor 的共享密钥（至少 32 字节） |
 | `POWERCONTEXT_SERVER_DATABASE_KIND` | `sqlite` | 存储后端：`sqlite`、`seekdb` 或 `oceanbase` |
 | `POWERCONTEXT_SERVER_DATABASE_URL` | 用户数据目录下的 SQLite 文件 | SQLite 或 OceanBase 的 SQLAlchemy 异步 URL（seekdb 不设） |
-| `POWERCONTEXT_SERVER_DATABASE_PATH` | 用户数据目录下的 `seekdb` 目录 | 嵌入式 seekdb 目录路径（仅 `DATABASE_KIND=seekdb`） |
+| `POWERCONTEXT_SERVER_DATABASE_PATH` | 用户数据目录下的 `seekdb` 目录 | 嵌入式 seekdb 目录路径（仅 `POWERCONTEXT_SERVER_DATABASE_KIND=seekdb`） |
 | `POWERCONTEXT_SERVER_DATABASE_DATABASE` | `powercontext` | seekDB 数据库名；已有旧数据显式设为 `test` |
 | `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS` | `5000` | 业务连接等待 SQLite 写锁的毫秒数（与用量记账预算独立） |
 | `POWERCONTEXT_SERVER_RUNTIME_SCOPE_CACHE_SIZE` | `128` | 非活动 scope composition 缓存上限 |
@@ -139,14 +139,14 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_FTS_WEIGHT` | `1.0` | hybrid Atomic/Topic RRF 中 FTS 权重（`0` 排除仅 FTS 命中） |
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_VECTOR_WEIGHT` | `1.0` | hybrid Atomic/Topic RRF 中 vector 权重（`0` 排除仅 vector 命中） |
 | `POWERCONTEXT_SERVER_RUNTIME_RECALL_EMBEDDING_TIMEOUT_SECONDS` | `0.5` | 单次上下文准备等待查询 embedding 的共享总预算（上限 `60` 秒）；超时记 `embedding_fallback` 并改用词法匹配，应小于宿主 prepare 超时 |
-| `POWERCONTEXT_SERVER_RUNTIME_MEMORY_SCHEDULE_SECONDS` | 未设置 | Memory 自动准入间隔（兼容别名 `SCHEDULE_SECONDS`） |
+| `POWERCONTEXT_SERVER_RUNTIME_MEMORY_SCHEDULE_SECONDS` | 未设置 | Memory 自动准入间隔（兼容别名 `POWERCONTEXT_SERVER_RUNTIME_SCHEDULE_SECONDS`） |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_SCHEDULE_SECONDS` | 未设置 | Topic Memory 自动准入间隔 |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_SOURCE_WINDOW_LIMIT` | `10` | 单 Topic Window 的 Source 数量上限（硬上限 `100`） |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_HISTORY_MAX_CANDIDATES` | `20` | 历史 Topic 候选上限 |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_HISTORY_RRF_THRESHOLD` | `70` | 归一化到 `0..100` 的 RRF 接受阈值 |
 | `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_HISTORY_MIN_CANDIDATES` | `5` | 历史召回保底数量 |
-| `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_MAX_WORKERS` | `10` | Topic 独立 Worker 额度（兼容别名 `ARTIFACT_PROCESSING_MAX_WORKERS`） |
-| `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_WORKER_TIMEOUT_SECONDS` | `600` | Topic Scope 调用总超时（兼容别名 `ARTIFACT_PROCESSING_WORKER_TIMEOUT_SECONDS`） |
+| `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_MAX_WORKERS` | `10` | Topic 独立 Worker 额度（兼容别名 `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_MAX_WORKERS`） |
+| `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_WORKER_TIMEOUT_SECONDS` | `600` | Topic Scope 调用总超时（兼容别名 `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_WORKER_TIMEOUT_SECONDS`） |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_ROLE` | `all` | 进程角色：`all`、`api` 或 `background` |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SUPERVISOR_MODE` | `global` | `global` 共用一条 Lease；`dedicated` 每 Family 独立 Lease |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES` | 根据模型推导 | JSON Family 列表；API 端可无模型凭据声明能力 |
@@ -158,7 +158,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_RUNTIME_DREAM_MAX_PENDING_PER_SCOPE` | `32` | 同 Scope 排队与执行中的 DreamRun 总上限 |
 | `POWERCONTEXT_SERVER_RUNTIME_DREAM_BUDGET` | `{}` | JSON 预算（收紧证据上限、最多 2 次模型调用与 120 秒总时长） |
 | `POWERCONTEXT_SERVER_RUNTIME_GENERATION_CONCURRENCY` | `4` | Runtime 前台同步生成并发上限 |
-| `POWERCONTEXT_SERVER_RUNTIME_PROFILE_MAX_WORKERS` | `4` | Profile 独立 Worker 额度（别名 `PROFILE_MAX_CONCURRENCY`） |
+| `POWERCONTEXT_SERVER_RUNTIME_PROFILE_MAX_WORKERS` | `4` | Profile 独立 Worker 额度（别名 `POWERCONTEXT_SERVER_RUNTIME_PROFILE_MAX_CONCURRENCY`） |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_WORKER_TIMEOUT_SECONDS` | `600` | Memory Scope 总超时 |
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_WORKER_TIMEOUT_SECONDS` | `600` | Experience Scope 总超时 |
 | `POWERCONTEXT_SERVER_RUNTIME_PROFILE_WORKER_TIMEOUT_SECONDS` | `600` | Profile Scope 总超时 |
@@ -184,7 +184,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_INFERENCE_DECISION_REQUEST_BUDGET` | 未设置 | 独立 decision 端点容量 JSON 对象（字段同 `POWERCONTEXT_SERVER_INFERENCE_GENERATION_REQUEST_BUDGET`；设置后 `memory.write-gate` 按该容量准入） |
 | `POWERCONTEXT_SERVER_INFERENCE_RERANK_CONTEXT_WINDOW_TOKENS` | 未设置 | 独立 rerank 端点上下文窗口（正整数；须与 `POWERCONTEXT_SERVER_INFERENCE_RERANK_REQUEST_BUDGET` 同配并配置 `POWERCONTEXT_SERVER_INFERENCE_RERANK_MODEL`） |
 | `POWERCONTEXT_SERVER_INFERENCE_RERANK_REQUEST_BUDGET` | 未设置 | 独立 rerank 端点容量 JSON 对象（设置后 `memory.rerank` 的 demonstration 生成按该容量准入） |
-| `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` | 未设置 | 同主机网关 base URL；复用网关缓存前缀抽取 Atomic Memory，失败时改用普通抽取（需 `GENERATION_MODEL`）。见[复用缓存前缀抽取记忆](deploy-server.md#复用缓存前缀抽取记忆) |
+| `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` | 未设置 | 同主机网关 base URL；复用网关缓存前缀抽取 Atomic Memory，失败时改用普通抽取（需 `POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL`）。见[复用缓存前缀抽取记忆](deploy-server.md#复用缓存前缀抽取记忆) |
 | `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_CACHED_INPUT_RATIO` | `0.1` | 命中缓存输入 token 相对未命中的价格比（`0 < r <= 1`），仅更便宜时复用 |
 | `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS` | `{}` | 发往网关的静态 header JSON 对象（如 `Authorization`，值为 secret） |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_MODEL` | 未设置 | Pydantic AI embedding 模型（须同时设置 profile ID 与 dimension） |
@@ -208,7 +208,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_INFERENCE_RERANK_TIMEOUT_SECONDS` | generation 超时 | LLM reranker 超时秒数 |
 | `POWERCONTEXT_SERVER_INFERENCE_RERANK_MAX_REQUESTS` | generation 上限 | 单次 rerank 最大模型请求数 |
 | `POWERCONTEXT_SERVER_INFERENCE_DECISION_MODEL` | generation model | 决策辅助与 Memory 写入门控可选独立模型 |
-| `POWERCONTEXT_SERVER_INFERENCE_DECISION_BASE_URL` | 继承或默认 | 自定义决策模型 base URL（须同配 `DECISION_MODEL`） |
+| `POWERCONTEXT_SERVER_INFERENCE_DECISION_BASE_URL` | 继承或默认 | 自定义决策模型 base URL（须同配 `POWERCONTEXT_SERVER_INFERENCE_DECISION_MODEL`） |
 | `POWERCONTEXT_SERVER_INFERENCE_DECISION_HEADERS` | `{}` | 决策模型静态 header JSON 对象（未设独立模型时继承 generation） |
 | `POWERCONTEXT_SERVER_INFERENCE_DECISION_MODEL_SETTINGS` | `{}` | 决策模型 settings JSON 对象（未设独立模型时与 generation 合并） |
 | `POWERCONTEXT_SERVER_INFERENCE_DECISION_TIMEOUT_SECONDS` | generation 超时 | 单次决策操作超时秒数 |
@@ -218,19 +218,19 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 ### HTTP 并发、请求体上限与 MCP
 
 - **并发准入**：每进程默认接纳 64 个并发外部 HTTP 请求（含 REST、MCP、Dashboard、健康检查与流式响应），满载立即返回 `503`（`server_overloaded`）与 `Retry-After: 1`，不排队也不读请求体；进程内可信 MCP 转发不重复计数。
-- **请求体上限**：解析前按实际接收字节限流（默认 16 MiB，含分块上传），超限返回 `413`（`request_too_large`）并立即停止读取。默认值可容纳 5 MiB Skill archive 的 base64 编码及 JSON 封装；按内存评估配额（64 × 16 MiB 仅缓冲即占 1 GiB）。Dashboard 登录取配置值与 32 KiB 较小者；远端 Skill 注册仅允许 `POST`、要求 HTTPS 或回环地址（除非开启 `ALLOW_INSECURE_HTTP`），请求体上限取配置值与 8 KiB 较小者；远端 Skill reconciliation、Receipt 与包下载在读请求体前校验 Receiver 凭据。来源速率配额与跨进程总额度由反向代理控制。
+- **请求体上限**：解析前按实际接收字节限流（默认 16 MiB，含分块上传），超限返回 `413`（`request_too_large`）并立即停止读取。默认值可容纳 5 MiB Skill archive 的 base64 编码及 JSON 封装；按内存评估配额（64 × 16 MiB 仅缓冲即占 1 GiB）。Dashboard 登录取配置值与 32 KiB 较小者；远端 Skill 注册仅允许 `POST`、要求 HTTPS 或回环地址（除非开启 `POWERCONTEXT_SERVER_ALLOW_INSECURE_HTTP`），请求体上限取配置值与 8 KiB 较小者；远端 Skill reconciliation、Receipt 与包下载在读请求体前校验 Receiver 凭据。来源速率配额与跨进程总额度由反向代理控制。
 - **无状态 MCP**：MCP 采用 stateless Streamable HTTP，每次工具调用沿用当前请求认证身份，不发放传输 Session ID，也不保留跨请求 SSE 会话；从旧 stateful Server 升级后重新连接客户端即可。
 
 ### 召回权重、充分性门控与 Embedding 超时
 
-- **召回通道权重**：仅作用于 hybrid 融合（单通道搜索不变，请求显式传入 `fusion` 时覆盖部署权重）。同比例缩放不改结果，设为 `0` 从融合中排除该通道（不关闭底层检索与 embedding 计算）；非零归一化权重不得低于 IEEE 754 binary64 最小正规数（`2.2250738585072014e-308`）。调高 FTS 权重可能影响 `TOPIC_MEMORY_HISTORY_RRF_THRESHOLD`（默认 `70`）选出的历史 Topic 集合。
-- **召回充分性门控**：默认关闭。开启后在 `prepare_context` 评估首轮候选数、来源覆盖、最优分与词法覆盖，不足时最多追加两轮并放宽语义相似度下限（第 1、2 轮须严格递减，复用已生成查询向量）。关系型 Runtime 将观测累计至内部表 `pc_recall_effort_daily`（主键 `(scope_id, usage_date, policy_id, assessment)`，UTC 日期，不含查询或正文），在 `MODEL_USAGE_WRITE_TIMEOUT_SECONDS` 内尝试写入一次，失败不影响返回结果。
-- **查询 Embedding 共享预算**：`RECALL_EMBEDDING_TIMEOUT_SECONDS`（默认 `0.5` 秒）由同一上下文准备内所有 Scope/reference 的 Atomic 与 Topic 检索共享，仅计算等待 embedding 的耗时；预算耗尽时记 `memory.search.embedding_fallback` 或 `topic_memory.search.embedding_fallback`，后续检索复用已有向量或改用词法匹配。请将其设为小于宿主超时（Cindy hook 1.3s / OpenClaw 2.5s / Kimi Code·ZCode·DSH 单次 3s、总预算 4s）。
+- **召回通道权重**：仅作用于 hybrid 融合（单通道搜索不变，请求显式传入 `fusion` 时覆盖部署权重）。同比例缩放不改结果，设为 `0` 从融合中排除该通道（不关闭底层检索与 embedding 计算）；非零归一化权重不得低于 IEEE 754 binary64 最小正规数（`2.2250738585072014e-308`）。调高 FTS 权重可能影响 `POWERCONTEXT_SERVER_RUNTIME_TOPIC_MEMORY_HISTORY_RRF_THRESHOLD`（默认 `70`）选出的历史 Topic 集合。
+- **召回充分性门控**：默认关闭。开启后在 `prepare_context` 评估首轮候选数、来源覆盖、最优分与词法覆盖，不足时最多追加两轮并放宽语义相似度下限（第 1、2 轮须严格递减，复用已生成查询向量）。关系型 Runtime 将观测累计至内部表 `pc_recall_effort_daily`（主键 `(scope_id, usage_date, policy_id, assessment)`，UTC 日期，不含查询或正文），在 `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_WRITE_TIMEOUT_SECONDS` 内尝试写入一次，失败不影响返回结果。
+- **查询 Embedding 共享预算**：`POWERCONTEXT_SERVER_RUNTIME_RECALL_EMBEDDING_TIMEOUT_SECONDS`（默认 `0.5` 秒）由同一上下文准备内所有 Scope/reference 的 Atomic 与 Topic 检索共享，仅计算等待 embedding 的耗时；预算耗尽时记 `memory.search.embedding_fallback` 或 `topic_memory.search.embedding_fallback`，后续检索复用已有向量或改用词法匹配。请将其设为小于宿主超时（Cindy hook 1.3s / OpenClaw 2.5s / Kimi Code·ZCode·DSH 单次 3s、总预算 4s）。
 
 ### 模型用量记账与锁超时
 
 - **异步有界记账**：每 Runtime 持有有界队列（默认 256 条），接收无 I/O，后台消费者每批最多合并 32 条在独立事务写入（按 Scope、日期、purpose、operation 累加）；队满或写库失败仅记诊断日志，不阻断业务请求。OceanBase 首次事务使用完整写入预算，SQLite 确认回滚后可在剩余预算内重试。
-- **读取与关闭排空**：普通请求不等待落库；统计查询按 `FLUSH_TIMEOUT_SECONDS` 等待本进程已收记录（不排空其他 Server 副本）；关闭时先停生产者，留出一个写入加一个 flush 预算排空。SQLite 业务写入若遇锁竞争报 `database is locked`，请调大 `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS`。
+- **读取与关闭排空**：普通请求不等待落库；统计查询按 `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_FLUSH_TIMEOUT_SECONDS` 等待本进程已收记录（不排空其他 Server 副本）；关闭时先停生产者，留出一个写入加一个 flush 预算排空。SQLite 业务写入若遇锁竞争报 `database is locked`，请调大 `POWERCONTEXT_SERVER_DATABASE_BUSY_TIMEOUT_MS`。
 
 ### Topic 处理额度与模型参数白名单
 
@@ -243,16 +243,16 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 ### Unix Domain Socket 与 Cursor 签名
 
 - **UDS 监听**：可通过 `HttpConfig.uds`、`POWERCONTEXT_SERVER_HTTP_UDS`、`server run --uds` 或 `POWERCONTEXT_SERVER_HTTP='{"uds":"..."}'` 启用（扁平变量优先于 JSON，CLI 优先于环境文件，已选 UDS 时传入 `--host`/`--port` 会报错）。仅支持 `all` 与 `api` 角色（后者需 OceanBase），不支持 `background` 或个人服务/Desktop 管理。目录权限与客户端示例见[监听 Unix domain socket](deploy-server.md#监听-unix-domain-socket)。
-- **Cursor 签名密钥**：未配置 `CURSOR_SIGNING_SECRET` 时，文件 SQLite 在库旁生成受限密钥文件，其他持久后端存于用户数据目录，内存 SQLite 使用进程内密钥。多副本部署须为全部副本配置相同的密钥。
+- **Cursor 签名密钥**：未配置 `POWERCONTEXT_SERVER_CURSOR_SIGNING_SECRET` 时，文件 SQLite 在库旁生成受限密钥文件，其他持久后端存于用户数据目录，内存 SQLite 使用进程内密钥。多副本部署须为全部副本配置相同的密钥。
 
 ### 鉴权、Access Control 与安全传输
 
-- **统一开关与 Provider**：`POWERCONTEXT_SERVER_ACCESS_MODE` 为唯一正式开关（`disabled` 或 `enforced`，远程与多用户部署必选 `enforced`）。Authentication 通过 `create_server_app(authentication_provider=...)` 注入，Authorization 默认内置并可通过 `access_control=...` 替换；未注入认证 Provider 时仅接受 `AUTH_TOKEN` 作为静态 Bearer 兼容认证（映射至单一 `server-token` 管理员 Principal）。`/v1/access/me` 返回资源类型与能力配置；Managed Skill 导出/安装复用逻辑 Skill 的 `artifact.read`。
+- **统一开关与 Provider**：`POWERCONTEXT_SERVER_ACCESS_MODE` 为唯一正式开关（`disabled` 或 `enforced`，远程与多用户部署必选 `enforced`）。Authentication 通过 `create_server_app(authentication_provider=...)` 注入，Authorization 默认内置并可通过 `access_control=...` 替换；未注入认证 Provider 时仅接受 `POWERCONTEXT_SERVER_AUTH_TOKEN` 作为静态 Bearer 兼容认证（映射至单一 `server-token` 管理员 Principal）。`/v1/access/me` 返回资源类型与能力配置；Managed Skill 导出/安装复用逻辑 Skill 的 `artifact.read`。
 - **内置外部 Authorization 适配器**：
   - `CasbinAuthorizationProvider`：基于嵌入式 Casbin 与 canonical Binding Store，同时作为 decision provider 与 `relationships`，支持 point/batch check、安全资源过滤、过期与 CAS。
   - `AuthZenAuthorizationProvider`：对接 OpenID AuthZEN 1.0 `evaluation`/`evaluations` 的只读决策适配器，配置 `multi_requirement_check=true`、`relationship_management=false`、`safe_resource_filtering=false`（仅接受 HTTPS 或回环 HTTP，拒绝 URL 内嵌凭据）。
-- **后台与 Dream 权限**：后台处理优先使用 `ACCESS_BACKGROUND_PRINCIPAL_ID`（缺省回退静态 Principal），须对目标 Scope 具备 `scope.contribute` 及现有 Artifact 写权限；`enforced` 启用后台时要求认证/授权 Provider 可在子进程重建。Dream 在 Worker 内重建原请求者权限，Candidate 归属仍为原请求者。自定义 Source Registry 须为启用 Family 提供自定义 binding 或设 `ARTIFACT_PROCESSING_FAMILIES=[]`。
-- **明文 HTTP 与远端 Skill 例外**：TCP 明文 HTTP 仅在回环地址（`localhost`、`::1`、`127.0.0.0/8`）受信任；绑定非回环且未开鉴权时须显式设置 `ALLOW_UNAUTHENTICATED_NON_LOOPBACK=true`。Python Client/CLI 遵循相同规则（UDS/ASGI 等安全传输标签须显式传入 `http_client` 并设 `trust_transport_security=True`）。受保护内网测试远端 Skill 时须双端开启明文例外（切勿用于公网）：
+- **后台与 Dream 权限**：后台处理优先使用 `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID`（缺省回退静态 Principal），须对目标 Scope 具备 `scope.contribute` 及现有 Artifact 写权限；`enforced` 启用后台时要求认证/授权 Provider 可在子进程重建。Dream 在 Worker 内重建原请求者权限，Candidate 归属仍为原请求者。自定义 Source Registry 须为启用 Family 提供自定义 binding 或设 `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES=[]`。
+- **明文 HTTP 与远端 Skill 例外**：TCP 明文 HTTP 仅在回环地址（`localhost`、`::1`、`127.0.0.0/8`）受信任；绑定非回环且未开鉴权时须显式设置 `POWERCONTEXT_SERVER_ALLOW_UNAUTHENTICATED_NON_LOOPBACK=true`。Python Client/CLI 遵循相同规则（UDS/ASGI 等安全传输标签须显式传入 `http_client` 并设 `trust_transport_security=True`）。受保护内网测试远端 Skill 时须双端开启明文例外（切勿用于公网）：
 
 ```bash
 export POWERCONTEXT_SERVER_HTTP_HOST=0.0.0.0
@@ -270,8 +270,8 @@ powercontext --server-url http://powercontext.internal.example:8765 \
 
 ### 进程角色、Supervisor 与能力诊断
 
-- **角色拆分与存储约束**：默认 `all` 启动统一 Artifact Processing Supervisor（覆盖 Memory、Topic Memory、Experience、Profile）。仅 OceanBase 支持拆分 `api` 与 `background` 进程并通过数据库 Lease 自动选主；SQLite 与嵌入式 seekDB 仅支持单进程 `all`，且 Topic Worker 必须使用文件 SQLite（不可用内存 SQLite）。API 与后台须保持 `SUPERVISOR_MODE` 与已注册 Family 一致，切换模式须执行[协调停机迁移](artifact-processing-migration.md)；同时配置的新旧别名值不同时启动失败。
-- **后台指标端口**：`background` 角色在 `HTTP_HOST` 与 `METRICS_BACKGROUND_PORT`（默认 `8001`）仅开放 `/metrics` 与公开 `/health/live`（指标语义见[日志、指标与 Tracing](observability.md)）。
+- **角色拆分与存储约束**：默认 `all` 启动统一 Artifact Processing Supervisor（覆盖 Memory、Topic Memory、Experience、Profile）。仅 OceanBase 支持拆分 `api` 与 `background` 进程并通过数据库 Lease 自动选主；SQLite 与嵌入式 seekDB 仅支持单进程 `all`，且 Topic Worker 必须使用文件 SQLite（不可用内存 SQLite）。API 与后台须保持 `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SUPERVISOR_MODE` 与已注册 Family 一致，切换模式须执行[协调停机迁移](artifact-processing-migration.md)；同时配置的新旧别名值不同时启动失败。
+- **后台指标端口**：`background` 角色在 `POWERCONTEXT_SERVER_HTTP_HOST` 与 `POWERCONTEXT_SERVER_METRICS_BACKGROUND_PORT`（默认 `8001`）仅开放 `/metrics` 与公开 `/health/live`（指标语义见[日志、指标与 Tracing](observability.md)）。
 - **`GET /v1/capabilities` 的 `extraction` 快照**：只读返回本地配置与观测（不查库、不调模型），`powercontext capabilities` 打印相同字段：
   - `configuration`：本地已装配模型/管道/Worker 时为 `configured`，否则 `unconfigured`（外部执行为 `unknown`）。
   - `background.location`：`local`、`external` 或 `none`；本地 Supervisor 的 `role`（`leader`/`standby`）与 `state`（`running`/`degraded`/`stopped`）独立。
@@ -296,7 +296,7 @@ powercontext server run
 export POWERCONTEXT_SERVER_RUNTIME_MEMORY_EXTRACTION_PROFILE=conversation
 ```
 
-- **LLM Listwise Rerank**：默认关闭。开启后对粗排候选池使用 `temperature=0` 的 generation 模型（或独立 `RERANK_MODEL`）重排，详见 [RFC 0080](/zh/rfcs/0080_memory_search_reranking/)：
+- **LLM Listwise Rerank**：默认关闭。开启后对粗排候选池使用 `temperature=0` 的 generation 模型（或独立 `POWERCONTEXT_SERVER_INFERENCE_RERANK_MODEL`）重排，详见 [RFC 0080](/zh/rfcs/0080_memory_search_reranking/)：
 
 ```bash
 export POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=provider:model-name
@@ -304,7 +304,7 @@ export POWERCONTEXT_SERVER_RUNTIME_MEMORY_RERANK_ENABLED=true
 export POWERCONTEXT_SERVER_RUNTIME_MEMORY_RERANK_CANDIDATE_LIMIT=30
 ```
 
-- **自定义 `JevMemoryReranker`**：Python 部署可通过 `open_builtin_runtime(memory_reranker=...)` 传入 `JevRerankConfig`（如 `jev-1.13.0`）与自定义 HTTPX client，默认关闭召回扩展（除非显式开启 `RECALL_GATE_ALLOW_WITH_RERANK`）。
+- **自定义 `JevMemoryReranker`**：Python 部署可通过 `open_builtin_runtime(memory_reranker=...)` 传入 `JevRerankConfig`（如 `jev-1.13.0`）与自定义 HTTPX client，默认关闭召回扩展（除非显式开启 `POWERCONTEXT_SERVER_RUNTIME_RECALL_GATE_ALLOW_WITH_RERANK`）。
 - **Experience 孵化与 Skill 生成**：同一 generation 模型也驱动显式 Experience/Skill 生成与语义演进（External Skill 精确导入与完整包上传不调用模型）。Experience 定时孵化仅向模型发送 `metadata` 含 `"kind": "task-outcome"` 的 Content Source，默认在 Review Inbox 创建待审核 Candidate，可按 Scope 开启[自动审批](#按-scope-自动审批)。Memory 和 Experience 各自使用独立的调度周期、Worker 额度和 Cursor；关闭调度间隔会停止新任务准入，已接受的任务继续处理。详见[创建并审核 Experience](../workflows/create-and-review-experience.md)。
 
 ### 按 Scope 自动审批
@@ -361,7 +361,7 @@ export POWERCONTEXT_SERVER_EXTERNAL_SKILLS='{
 
 ### Tracing 与数据库后端配置
 
-- **OpenTelemetry Tracing**：Server 始终维护请求上下文并派生 `X-PowerContext-Request-ID`。如需录制与导出 Span（不含 prompt、响应或向量），请安装 `powercontext[cli,server,tracing-otlp]`、开启 `TRACING_ENABLED=true`，并配置 `OTEL_EXPORTER_OTLP_ENDPOINT`、`OTEL_EXPORTER_OTLP_HEADERS` 与 `OTEL_SERVICE_NAME`。示例见 [Phoenix](trace-with-phoenix.md) 与 [Langfuse](trace-with-langfuse.md)。
+- **OpenTelemetry Tracing**：Server 始终维护请求上下文并派生 `X-PowerContext-Request-ID`。如需录制与导出 Span（不含 prompt、响应或向量），请安装 `powercontext[cli,server,tracing-otlp]`、开启 `POWERCONTEXT_SERVER_TRACING_ENABLED=true`，并配置 `OTEL_EXPORTER_OTLP_ENDPOINT`、`OTEL_EXPORTER_OTLP_HEADERS` 与 `OTEL_SERVICE_NAME`。示例见 [Phoenix](trace-with-phoenix.md) 与 [Langfuse](trace-with-langfuse.md)。
 - **OceanBase 连接**：须使用 MySQL 兼容租户、`mysql+aoceanbase` 驱动、显式端口与 `charset=utf8mb4`（省略库名默认 `powercontext`，库名禁止含反引号）：
 
 ```bash
@@ -381,7 +381,7 @@ export POWERCONTEXT_SERVER_DATABASE_URL="$OCEANBASE_URL"
 
 ### Embedding 与 SQLite 向量检索
 
-向量检索须同时配置三个 embedding identity 变量：`MODEL`、`PROFILE_ID` 与正整数 `DIMENSION`（`NORMALIZATION` 默认 `unit`）。
+向量检索须同时配置三个 embedding identity 变量：`POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_MODEL`、`POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_PROFILE_ID` 与正整数 `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_DIMENSION`（`POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_NORMALIZATION` 默认 `unit`）。
 
 SQLite 向量与混合检索依赖内置 `sqlite-vec` 扩展，启动时自动探测兼容性；未配置 embedding profile 时全文检索仍正常工作。详见[配置向量检索](../workflows/configure-vector-search.md)。
 

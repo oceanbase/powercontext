@@ -88,7 +88,7 @@ opencode
 关闭后，插件不再发起 `prepare` 请求、不再向用户消息追加上下文，也不提供 `pc_prepare_context` 工具；Session Scope、其余 `pc_*` 工具和 TUI 正常运行。
 
 > [!TIP]
-> 若只关闭召回而保留 `CAPTURE_PROMPTS=true`，插件仍会采集提示词；直连模型时请保持默认开启。
+> 若只关闭召回而保留 `POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=true`，插件仍会采集提示词；直连模型时请保持默认开启。
 
 > [!NOTE]
 > 你可以继续复用已有 OpenCode 会话。若历史消息中仍留有此前 `pc_prepare_context` 返回的完整 `prepared-context` 块，gateway 会将其文本替换为 `PowerContext plugin prepared context omitted by the gateway.`（保留工具调用 ID），确保通过 Core 校验。
