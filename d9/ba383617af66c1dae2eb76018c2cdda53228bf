@@ -1,0 +1,19 @@
+tests/e2e/test_knowledge_base_retries.py
+  s_7f765d4c7223be::t_17db3d7db08e95 440,492,494,496-497,502,508
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "d9ba383617af66c1dae2eb76018c2cdda53228bf",
+  "prompts": {},
+  "sessions": {
+    "s_7f765d4c7223be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215d1-561d-7c01-b28c-0a90a1cb0428",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
+    }
+  }
+}
