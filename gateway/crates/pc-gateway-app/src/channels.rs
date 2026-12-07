@@ -24,11 +24,30 @@ use pc_gateway_auth::{Subscription, SubscriptionAuth};
 use pc_gateway_core::Executor;
 use pc_gateway_transport::GatewayTransport;
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-pub type ChannelExecutor = Executor<CoreLink, GatewayTransport>;
+#[cfg(not(test))]
+type ChannelTransport = GatewayTransport;
+#[cfg(test)]
+pub use crate::mixed_subscription_fixture::ChannelTransport;
+
+pub type ChannelExecutor = Executor<CoreLink, ChannelTransport>;
+
+/// Production builds retain the concrete Gateway transport. Only Rust unit
+/// tests can substitute an in-memory transport, with no runtime toggle.
+pub fn native_transport(transport: GatewayTransport) -> ChannelTransport {
+    #[cfg(not(test))]
+    {
+        transport
+    }
+    #[cfg(test)]
+    {
+        ChannelTransport::Native(transport)
+    }
+}
 
 /// Wire header that explicitly selects a configured channel.
 pub const CHANNEL_HEADER: &str = "x-powercontext-channel";
@@ -37,11 +56,15 @@ pub const CHANNEL_HEADER: &str = "x-powercontext-channel";
 pub struct Channel {
     pub id: String,
     pub profile: String,
+    pub responses_profile: String,
+    pub namespace_conversations: bool,
     pub upstream_chat: String,
     pub upstream_responses: String,
     pub upstream_chat_api_key: String,
     pub upstream_responses_api_key: String,
     pub subscription: Option<SubscriptionAuth>,
+    #[cfg(test)]
+    pub fixture_subscription: Option<Subscription>,
     /// Client-visible model/alias to upstream model translation.
     pub models: BTreeMap<String, String>,
     pub prefix_extraction: bool,
@@ -49,7 +72,20 @@ pub struct Channel {
 }
 
 impl Channel {
+    /// Use a distinct Core conversation identity for every named destination.
+    /// Keep pre-existing Source and replay identities for the legacy layout.
+    pub fn conversation_identity(&self, identity: String) -> String {
+        conversation_identity(
+            self.namespace_conversations.then_some(self.id.as_str()),
+            identity,
+        )
+    }
+
     pub fn subscription_kind(&self) -> Option<Subscription> {
+        #[cfg(test)]
+        if let Some(subscription) = self.fixture_subscription {
+            return Some(subscription);
+        }
         self.subscription.as_ref().map(SubscriptionAuth::kind)
     }
 
@@ -59,6 +95,13 @@ impl Channel {
 
     pub fn responses_enabled(&self) -> bool {
         !self.upstream_responses.is_empty()
+    }
+}
+
+fn conversation_identity(channel_id: Option<&str>, identity: String) -> String {
+    match channel_id {
+        Some(channel_id) => format!("channel:{channel_id}:{identity}"),
+        None => identity,
     }
 }
 
@@ -72,7 +115,8 @@ pub struct Resolved {
 pub enum RouteError {
     InvalidChannelId,
     UnknownChannel(String),
-    AmbiguousModel(Vec<String>),
+    AmbiguousModel(String),
+    ConflictingChannel,
     UnknownModel(String),
 }
 
@@ -86,6 +130,7 @@ impl RouteError {
             Self::InvalidChannelId => "invalid_channel",
             Self::UnknownChannel(_) => "unknown_channel",
             Self::AmbiguousModel(_) => "ambiguous_model",
+            Self::ConflictingChannel => "conflicting_channel",
             Self::UnknownModel(_) => "unknown_model",
         }
     }
@@ -95,8 +140,11 @@ impl RouteError {
             Self::InvalidChannelId => "channel id is empty or invalid".into(),
             Self::UnknownChannel(id) => format!("channel {id:?} is not configured"),
             Self::AmbiguousModel(model) => {
-                format!("model {model:?} is configured on more than one channel")
+                format!(
+                    "model {model:?} has conflicting channel interpretations; select a channel explicitly"
+                )
             }
+            Self::ConflictingChannel => "the channel header and model qualifier disagree".into(),
             Self::UnknownModel(model) => {
                 format!("model {model:?} has no channel and no default channel is configured")
             }
@@ -104,9 +152,82 @@ impl RouteError {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProviderLink {
+    Response,
+    Conversation,
+}
+
+#[derive(Default)]
+struct ProviderLinks {
+    entries: HashMap<(String, ProviderLink, String), LinkOwner>,
+    prune_after: Option<Instant>,
+}
+
+struct LinkOwner {
+    // IDs may overlap across providers. Once two channels have reported
+    // the same ID in one Scope, neither can claim that link for routing.
+    channel_id: Option<String>,
+    expires: Instant,
+}
+
+const LINK_OWNERSHIP_TTL: Duration = Duration::from_secs(15 * 60);
+const MAX_PROVIDER_LINKS: usize = 32_768;
+
+impl ProviderLinks {
+    fn remember(
+        &mut self,
+        scope: &str,
+        kind: ProviderLink,
+        id: &str,
+        channel_id: &str,
+        now: Instant,
+    ) {
+        if self.prune_after.is_none_or(|when| when <= now) {
+            self.entries.retain(|_, owner| owner.expires > now);
+            self.prune_after = Some(now + Duration::from_secs(30));
+        }
+        let key = (scope.to_owned(), kind, id.to_owned());
+        if let Some(owner) = self.entries.get_mut(&key) {
+            if owner.expires > now {
+                if owner.channel_id.as_deref() != Some(channel_id) {
+                    owner.channel_id = None;
+                }
+                return;
+            }
+        } else if self.entries.len() >= MAX_PROVIDER_LINKS {
+            // Do not evict active ownership or ambiguity to admit new links.
+            return;
+        }
+        self.entries.insert(
+            key,
+            LinkOwner {
+                channel_id: Some(channel_id.to_owned()),
+                expires: now + LINK_OWNERSHIP_TTL,
+            },
+        );
+    }
+
+    fn owns(
+        &self,
+        scope: &str,
+        kind: ProviderLink,
+        id: &str,
+        channel_id: &str,
+        now: Instant,
+    ) -> bool {
+        self.entries
+            .get(&(scope.to_owned(), kind, id.to_owned()))
+            .is_some_and(|owner| {
+                owner.expires > now && owner.channel_id.as_deref() == Some(channel_id)
+            })
+    }
+}
+
 pub struct ChannelRegistry {
     channels: BTreeMap<String, Arc<Channel>>,
     default: Option<String>,
+    provider_links: Mutex<ProviderLinks>,
 }
 
 impl ChannelRegistry {
@@ -133,11 +254,34 @@ impl ChannelRegistry {
         Ok(Self {
             channels: by_id,
             default,
+            provider_links: Mutex::default(),
         })
     }
 
-    pub fn get(&self, id: &str) -> Option<&Arc<Channel>> {
-        self.channels.get(id)
+    pub fn remember_provider_link(
+        &self,
+        channel: &Channel,
+        scope: &str,
+        kind: ProviderLink,
+        id: &str,
+    ) {
+        if channel.namespace_conversations {
+            if let Ok(mut links) = self.provider_links.lock() {
+                links.remember(scope, kind, id, &channel.id, Instant::now());
+            }
+        }
+    }
+
+    pub fn owns_provider_link(
+        &self,
+        channel: &Channel,
+        scope: &str,
+        kind: ProviderLink,
+        id: &str,
+    ) -> bool {
+        self.provider_links
+            .lock()
+            .is_ok_and(|links| links.owns(scope, kind, id, &channel.id, Instant::now()))
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Arc<Channel>> {
@@ -157,75 +301,74 @@ impl ChannelRegistry {
     /// Explicit selection takes precedence, then a unique configured alias,
     /// then the configured default channel for unlisted model names.
     pub fn resolve(&self, headers: &HeaderMap, model: &str) -> Result<Resolved, RouteError> {
-        let header = explicit_channel(headers)?;
-        if let Some(id) = header {
+        let qualified = model.split_once('/').and_then(|(id, rest)| {
+            self.channels
+                .get(id)
+                .filter(|_| !rest.is_empty())
+                .map(|channel| (channel, rest))
+        });
+        if let Some(id) = explicit_channel(headers)? {
             let channel = self
                 .channels
                 .get(id)
-                .cloned()
                 .ok_or_else(|| RouteError::UnknownChannel(id.to_owned()))?;
-            let upstream_model = channel
-                .models
-                .get(model)
-                .cloned()
-                .unwrap_or_else(|| model.to_owned());
-            return Ok(Resolved {
-                channel,
-                upstream_model,
-            });
-        }
-
-        if let Some((id, rest)) = model.split_once('/') {
-            if let Some(channel) = self.channels.get(id) {
-                let upstream_model = channel
-                    .models
-                    .get(rest)
-                    .cloned()
-                    .unwrap_or_else(|| rest.to_owned());
+            // A declared literal alias on the selected channel wins; otherwise
+            // accept a qualifier only when it agrees with the explicit header.
+            if let Some(upstream_model) = channel.models.get(model) {
                 return Ok(Resolved {
                     channel: channel.clone(),
-                    upstream_model,
+                    upstream_model: upstream_model.clone(),
                 });
             }
+            if qualified.is_some_and(|(selected, _)| selected.id != channel.id) {
+                return Err(RouteError::ConflictingChannel);
+            }
+            let model = qualified.map_or(model, |(_, rest)| rest);
+            return Ok(resolve_model(channel, model));
         }
 
         let mut matches = self
             .channels
             .values()
             .filter(|channel| channel.models.contains_key(model));
-        let first = matches.next();
-        let second = matches.next();
-        match (first, second) {
-            (Some(channel), None) => Ok(Resolved {
-                channel: channel.clone(),
-                upstream_model: channel
-                    .models
-                    .get(model)
-                    .cloned()
-                    .unwrap_or_else(|| model.to_owned()),
-            }),
-            (Some(_), Some(_)) => {
-                let ids: Vec<String> = self
-                    .channels
-                    .values()
-                    .filter(|channel| channel.models.contains_key(model))
-                    .map(|channel| channel.id.clone())
-                    .collect();
-                Err(RouteError::AmbiguousModel(ids))
+        let exact = matches.next();
+        if matches.next().is_some() {
+            return Err(RouteError::AmbiguousModel(model.to_owned()));
+        }
+        match (exact, qualified) {
+            (Some(channel), Some((qualified, rest))) => {
+                let literal = resolve_model(channel, model);
+                let parsed = resolve_model(qualified, rest);
+                if literal.channel.id != parsed.channel.id
+                    || literal.upstream_model != parsed.upstream_model
+                {
+                    return Err(RouteError::AmbiguousModel(model.to_owned()));
+                }
+                Ok(literal)
             }
-            _ => match self.default_channel() {
-                Some(channel) => Ok(Resolved {
-                    channel: channel.clone(),
-                    upstream_model: model.to_owned(),
-                }),
-                None => Err(RouteError::UnknownModel(model.to_owned())),
-            },
+            (Some(channel), None) => Ok(resolve_model(channel, model)),
+            (None, Some((channel, rest))) => Ok(resolve_model(channel, rest)),
+            (None, None) => self
+                .default_channel()
+                .map(|channel| resolve_model(channel, model))
+                .ok_or_else(|| RouteError::UnknownModel(model.to_owned())),
         }
     }
 
     #[cfg(test)]
     pub fn for_test(channel: Arc<Channel>) -> Self {
         Self::new(vec![channel], None).unwrap()
+    }
+}
+
+fn resolve_model(channel: &Arc<Channel>, model: &str) -> Resolved {
+    Resolved {
+        channel: channel.clone(),
+        upstream_model: channel
+            .models
+            .get(model)
+            .cloned()
+            .unwrap_or_else(|| model.to_owned()),
     }
 }
 
@@ -257,6 +400,8 @@ pub struct ChannelConfig {
     pub id: String,
     #[serde(default)]
     pub profile: Option<String>,
+    #[serde(default)]
+    pub responses_profile: Option<String>,
     /// `api_key` (the default) or one of the subscription adapter names.
     #[serde(default, alias = "type")]
     pub adapter: Option<String>,
@@ -278,11 +423,59 @@ pub struct ChannelConfig {
     pub models: Option<ModelsConfig>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone)]
 pub enum ModelsConfig {
     Map(BTreeMap<String, String>),
     List(Vec<String>),
+}
+
+impl<'de> Deserialize<'de> for ModelsConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ModelsVisitor;
+        impl<'de> serde::de::Visitor<'de> for ModelsVisitor {
+            type Value = ModelsConfig;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a list of model names or an object of unique aliases")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut values = Vec::new();
+                while let Some(value) = seq.next_element()? {
+                    values.push(value);
+                }
+                Ok(ModelsConfig::List(values))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                unique_entries(map).map(ModelsConfig::Map)
+            }
+        }
+        deserializer.deserialize_any(ModelsVisitor)
+    }
+}
+
+fn unique_entries<'de, A, V>(mut map: A) -> Result<BTreeMap<String, V>, A::Error>
+where
+    A: serde::de::MapAccess<'de>,
+    V: Deserialize<'de>,
+{
+    let mut result = BTreeMap::new();
+    while let Some(key) = map.next_key::<String>()? {
+        if result.contains_key(&key) {
+            return Err(serde::de::Error::custom(format!(
+                "duplicate config key {key:?}"
+            )));
+        }
+        result.insert(key, map.next_value()?);
+    }
+    Ok(result)
 }
 
 impl ChannelConfig {
@@ -334,18 +527,60 @@ impl ChannelConfig {
         if !valid_channel_id(&self.id) {
             return Err(format!("channel id {:?} is invalid", self.id));
         }
-        if self.profile.as_deref().is_some_and(str::is_empty) {
+        if [&self.profile, &self.responses_profile]
+            .iter()
+            .any(|profile| {
+                profile
+                    .as_deref()
+                    .is_some_and(|value| value.trim().is_empty())
+            })
+        {
             return Err(format!("channel {:?} has an empty profile", self.id));
         }
         Ok(())
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum ChannelsDocument {
-    List(Vec<ChannelConfig>),
-    Map(BTreeMap<String, ChannelConfig>),
+fn channel_map<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, ChannelConfig>, D::Error> {
+    struct ChannelsVisitor;
+    impl<'de> serde::de::Visitor<'de> for ChannelsVisitor {
+        type Value = BTreeMap<String, ChannelConfig>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("an object keyed by unique channel IDs")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            unique_entries(map)
+        }
+    }
+    deserializer.deserialize_map(ChannelsVisitor)
+}
+
+fn parse_channels(raw: &str) -> Result<Vec<ChannelConfig>, String> {
+    let invalid = |error: serde_json::Error| format!("invalid channel configuration: {error}");
+    if raw.trim_start().starts_with('[') {
+        serde_json::from_str(raw).map_err(invalid)
+    } else {
+        let mut deserializer = serde_json::Deserializer::from_str(raw);
+        let entries = channel_map(&mut deserializer).map_err(invalid)?;
+        deserializer.end().map_err(invalid)?;
+        entries
+            .into_iter()
+            .map(|(id, mut config)| {
+                if !config.id.is_empty() && config.id != id {
+                    return Err(format!(
+                        "channel {id:?} declares a conflicting id {:?}",
+                        config.id
+                    ));
+                }
+                config.id = id;
+                Ok(config)
+            })
+            .collect()
+    }
 }
 
 /// Parse the optional channel document. `Ok(None)` means the legacy
@@ -355,25 +590,14 @@ pub fn configs_from_env() -> Result<Option<Vec<ChannelConfig>>, String> {
     let path = std::env::var_os("PC_GATEWAY_CHANNELS_FILE");
     let raw = match (inline, path) {
         (Some(_), Some(_)) => {
-            return Err("set only one of PC_GATEWAY_CHANNELS and PC_GATEWAY_CHANNELS_FILE".into())
+            return Err("set only one of PC_GATEWAY_CHANNELS and PC_GATEWAY_CHANNELS_FILE".into());
         }
         (Some(value), None) => value,
         (None, Some(path)) => std::fs::read_to_string(path)
             .map_err(|_| "cannot read PC_GATEWAY_CHANNELS_FILE".to_string())?,
         (None, None) => return Ok(None),
     };
-    let document: ChannelsDocument = serde_json::from_str(&raw)
-        .map_err(|error| format!("invalid channel configuration: {error}"))?;
-    let configs = match document {
-        ChannelsDocument::List(configs) => configs,
-        ChannelsDocument::Map(entries) => entries
-            .into_iter()
-            .map(|(id, mut config)| {
-                config.id = id;
-                config
-            })
-            .collect(),
-    };
+    let configs = parse_channels(&raw)?;
     if configs.is_empty() {
         return Err("PC_GATEWAY_CHANNELS must contain at least one channel".into());
     }
@@ -385,4 +609,62 @@ pub fn configs_from_env() -> Result<Option<Vec<ChannelConfig>>, String> {
         }
     }
     Ok(Some(configs))
+}
+
+#[cfg(test)]
+mod conversation_tests {
+    use super::{
+        conversation_identity, parse_channels, ProviderLink, ProviderLinks, LINK_OWNERSHIP_TTL,
+    };
+    use std::time::Instant;
+
+    #[test]
+    fn provider_link_ownership_rejects_collisions_wrong_scopes_and_expiration() {
+        let now = Instant::now();
+        let mut links = ProviderLinks::default();
+        let response = ProviderLink::Response;
+        let conversation = ProviderLink::Conversation;
+        links.remember("scope", response, "id", "alpha", now);
+        assert!(links.owns("scope", response, "id", "alpha", now));
+        assert!(!links.owns("other", response, "id", "alpha", now));
+        assert!(!links.owns("scope", response, "id", "beta", now));
+        assert!(!links.owns("scope", conversation, "id", "alpha", now));
+        assert!(!links.owns("scope", response, "id", "alpha", now + LINK_OWNERSHIP_TTL));
+        links.remember("scope", response, "id", "beta", now);
+        links.remember("scope", response, "id", "alpha", now);
+        assert!(!links.owns("scope", response, "id", "alpha", now));
+        assert!(!links.owns("scope", response, "id", "beta", now));
+    }
+
+    #[test]
+    fn configuration_rejects_duplicate_channel_and_model_keys() {
+        assert!(parse_channels(r#"{"alpha": {}, "alpha": {}}"#)
+            .unwrap_err()
+            .contains("duplicate config key"));
+        assert!(
+            parse_channels(r#"[{"id": "alpha", "models": {"m": "first", "m": "second"}}]"#)
+                .unwrap_err()
+                .contains("duplicate config key")
+        );
+        assert!(parse_channels(r#"{"alpha": {"id": "beta"}}"#)
+            .unwrap_err()
+            .contains("conflicting id"));
+        assert!(parse_channels(r#"{"alpha": {"models": {"literal/name": "upstream"}}}"#).is_ok());
+    }
+
+    #[test]
+    fn named_channel_conversations_do_not_share_core_identity() {
+        for id in [
+            "powercontext:example",
+            "codex-thread:example",
+            "history:chat:abc",
+        ] {
+            let alpha = conversation_identity(Some("alpha"), id.into());
+            let beta = conversation_identity(Some("beta"), id.into());
+            assert_ne!(alpha, beta);
+            assert_ne!(alpha, id);
+            assert_eq!(alpha, conversation_identity(Some("alpha"), id.into()));
+            assert_eq!(conversation_identity(None, id.into()), id);
+        }
+    }
 }

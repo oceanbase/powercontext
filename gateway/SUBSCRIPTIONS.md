@@ -41,7 +41,7 @@ For one subscription, the legacy `PC_GATEWAY_SUBSCRIPTION` settings still select
 ]
 ```
 
-`adapter` is `api_key` by default, or one of `codex`, `copilot`, `grok`, `qwen`, `kimi`, `gemini` or `claude`. A subscription channel requires `subscription_credentials`; Claude uses `cli-managed`. `profile` defaults to the channel ID. `upstream_api_key_chat` and `upstream_api_key_responses` override the shared `upstream_api_key` per route.
+`adapter` is `api_key` by default, or one of `codex`, `copilot`, `grok`, `qwen`, `kimi`, `gemini` or `claude`. A subscription channel requires `subscription_credentials`; Claude uses `cli-managed`. `profile` defaults to the channel ID; `responses_profile` can override it for Responses. `upstream_api_key_chat` and `upstream_api_key_responses` override the shared `upstream_api_key` per route.
 
 Selection precedence is:
 
@@ -50,11 +50,13 @@ Selection precedence is:
 3. A model alias mapped by exactly one channel.
 4. `PC_GATEWAY_DEFAULT_CHANNEL` for model names that match no alias.
 
-A bare model mapped by two channels is rejected as `ambiguous_model` even when a default channel exists. An unknown explicit channel returns `unknown_channel`, and a model with no alias or default returns `unknown_model`. These responses never select a different account. A literal model name that contains a slash can be addressed with the header; `channel/model` always means explicit selection when the prefix names a channel.
+A bare model mapped by two channels is rejected as `ambiguous_model` even when a default channel exists. An unknown explicit channel returns `unknown_channel`, and a model with no alias or default returns `unknown_model`. These responses never select a different account. If a slash model is both a literal alias and a channel-qualified model, the Gateway rejects it as `ambiguous_model` unless both interpretations resolve to the same channel and upstream model. Use the header to select the intended channel. An exact alias on that channel is treated literally; otherwise a different channel qualifier returns `conflicting_channel`.
 
 `PC_GATEWAY_DEFAULT_CHANNEL` is optional when exactly one channel is configured. Channel IDs are unique, nonempty, at most 64 characters, and contain only ASCII letters, digits, `.`, `_` or `-`. Duplicate IDs and malformed configuration refuse startup.
 
-The selected channel supplies the upstream endpoint, model translation, protocol adaptation, credentials and Core `target_profile`. Prepared-context replay, prefix retention and provider renewal state are isolated per channel, so one expired login does not prevent another channel from serving requests. The gateway still sends every resolved request through the same Core admission and release checks.
+The selected channel supplies the upstream endpoint, model translation, protocol adaptation, credentials and Core `target_profile`. Named channels namespace Gateway-generated conversation identities for Core capture, and each channel owns its prepared-context replay, prefix retention and renewal state, so one expired login does not prevent another channel from serving requests. The gateway still sends every resolved request through the same Core admission and release checks.
+
+For named Responses channels, provider-managed `previous_response_id` and `conversation` are accepted only when a completed, Core-released response registered that ID for the same Scope and channel. The process-local registry retains up to 32,768 links for 15 minutes and does not preserve them across a restart. Unknown, expired or cross-channel links return `409 continuation_channel_unverified`; resume with full history instead. This does not change the legacy one-channel configuration.
 
 ## Configure credentials
 
@@ -143,3 +145,7 @@ cargo test --locked --workspace -- --skip live_
 ```
 
 The [shared OAuth fixtures](../tests/fixtures/oauth/README.md) and [upstream vector notes](../tests/fixtures/oauth/upstream/README.md) describe credential, protocol and process coverage. Tests use synthetic credentials and local peers; live entitlement, quota and installed CLI compatibility require separate verification. Copyright and license terms are in [LICENSES/oauth.md](../LICENSES/oauth.md).
+
+## Target binding mode
+
+Existing subscriptions keep their configured destinations in the default compatible mode. With `PC_GATEWAY_TARGET_BINDING=required`, each Core-approved endpoint must match the subscription's credential destination and protocol; a mismatch sends nothing. Claude CLI cannot satisfy this mode and is rejected before listening. It remains supported in compatible mode only when Core is confirmed non-enforcing. Environment proxy behavior and its trust limits are described in [Gateway installation](../docs/en/docs/operate/install-gateway.md#optional-core-target-binding).
