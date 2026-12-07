@@ -19,19 +19,24 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from markdown_it import MarkdownIt
+from sqlalchemy import insert
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
 from pc_knowledge_base.content import (
+    assign_section_keys,
     extract_high_confidence_identifiers,
+    extract_markdown_links,
     identifier_token,
     parse,
 )
 from pc_knowledge_base.service import KnowledgeBase
-from pc_knowledge_base.store import Store
+from pc_knowledge_base.store import Store, doc_index
 
 from powercontext.builtin.plugins.storage import SQLitePluginStorage
 
@@ -312,7 +317,8 @@ def test_oversized_table_header_terminates_cleanly():
     assert any("value" in c["text"] for c in chunks)
 
 
-def test_tree_and_links_pagination_and_like_escape_and_rrf_contract(tmp_path):
+@asynccontextmanager
+async def indexed_library(tmp_path):
     class FakeArtifact:
         def __init__(self, doc_id, rev, content):
             self.ref = SimpleNamespace(
@@ -347,31 +353,38 @@ def test_tree_and_links_pagination_and_like_escape_and_rrf_contract(tmp_path):
         async def embed(self, values, query=False):
             return [[1.0, 0.0] for _ in values]
 
+    storage = SQLitePluginStorage(tmp_path / "pag.db")
+    store = Store(storage, 2)
+    await store.initialize()
+    await store.add_resource(
+        "s1",
+        "scope",
+        "settings",
+        {"chunking": {"max_chars": 360, "overlap": 40}, "embedding_profile": "stub-v1"},
+        "sp1",
+    )
+    docs: dict[str, dict[str, dict[int, FakeArtifact]]] = {"s1": {}}
+    kb = KnowledgeBase(FakeCtx(docs), store, None, StubEmbed())
+    try:
+
+        async def ingest(doc_id, coll_id, rel_path, body):
+            blocks = parse(body.encode(), rel_path, {"max_chars": 360, "overlap": 40})
+            manifest = await kb.prepare(
+                "s1",
+                doc_id,
+                {"relative_path": rel_path, "collection_id": coll_id, "original_source": {"kind": "local"}},
+                blocks,
+            )
+            docs["s1"][doc_id] = {1: FakeArtifact(doc_id, 1, manifest)}
+
+        yield kb, store, ingest
+    finally:
+        await storage.aclose()
+
+
+def test_tree_and_links_pagination_and_like_escape_and_rrf_contract(tmp_path):
     async def scenario():
-        storage = SQLitePluginStorage(tmp_path / "pag.db")
-        store = Store(storage, 2)
-        await store.initialize()
-        await store.add_resource(
-            "s1",
-            "scope",
-            "settings",
-            {"chunking": {"max_chars": 360, "overlap": 40}, "embedding_profile": "stub-v1"},
-            "sp1",
-        )
-        docs: dict[str, dict[str, dict[int, FakeArtifact]]] = {"s1": {}}
-        kb = KnowledgeBase(FakeCtx(docs), store, None, StubEmbed())
-        try:
-
-            async def ingest(doc_id, coll_id, rel_path, body):
-                blocks = parse(body.encode(), rel_path, {"max_chars": 360, "overlap": 40})
-                manifest = await kb.prepare(
-                    "s1",
-                    doc_id,
-                    {"relative_path": rel_path, "collection_id": coll_id, "original_source": {"kind": "local"}},
-                    blocks,
-                )
-                docs["s1"][doc_id] = {1: FakeArtifact(doc_id, 1, manifest)}
-
+        async with indexed_library(tmp_path) as (kb, store, ingest):
             # 1. Tree pagination across same path in two collections: c1/a.md, c2/a.md, c1/b.md
             await ingest("doc_c1_a", "c1", "a.md", "# A1\n\nTarget doc [out](b.md)\n")
             await ingest("doc_c2_a", "c2", "a.md", "# A2\n\nSecond collection same path\n")
@@ -436,7 +449,101 @@ def test_tree_and_links_pagination_and_like_escape_and_rrf_contract(tmp_path):
             hybrid = await store.candidates(["s1"], "备份规范", [1.0, 0.0], "hybrid", 10, path_prefix="api_v1/")
             assert hybrid[0]["document_id"] == "doc_api_u"
             assert hybrid[0]["score"] == pytest.approx(2 / 61)
-        finally:
-            await storage.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+@pytest.mark.parametrize("extra_column", [False, True])
+def test_oversized_first_cell_preserves_full_value(mode, extra_column):
+    first = "a" * 140 + "; SECRET_TOKEN_XYZ。" + "z" * 150
+    body = f"| first |\n| --- |\n| {first} |"
+    if extra_column:
+        body = f"| first | second |\n| --- | --- |\n| {first} | tail |"
+    blocks = parse(body.encode(), "wide.md", {"max_chars": 100, "overlap": 0, "table_row_mode": mode})
+    values = [v for b in blocks for v in b["text"].split(" | ")]
+    assert "".join(v.removeprefix("first: ") for v in values if v.startswith("first: ")) == first
+    if extra_column:
+        assert "second: tail" in values
+
+
+def test_escaped_table_cells_roundtrip_and_shortcut_links():
+    body = "| k | v |\n| --- | --- |\n| a \\| b | c |"
+    cfg = {"max_chars": 360, "overlap": 0}
+    output = parse(body.encode(), "t.md", cfg)[0]["text"]
+    tokens = MarkdownIt("commonmark").enable("table").parse(output)
+    assert [t.content for t in tokens if t.type == "inline"] == ["k", "v", "a | b", "c"]
+    blocks = parse(b"See [target].\n\n[target]: ./other.md", "t.md", cfg)
+    assert [link["target_path"] for link in extract_markdown_links(blocks, "t.md")] == ["other.md"]
+
+
+def test_legacy_coverage_and_scoped_signals(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("target", "B", "b/private.md", "# private.object\n\nDetails")
+            await ingest("alias", "B", "b/link.md", "# Alias\n\n[private.object](private.md)")
+            for filters in ({"collection_id": "A"}, {"path_prefix": "a/"}):
+                _, signals = await kb.search_with_signals(
+                    ["s1"], "private.object", "fts", 10, include_identifier_signals=True, **filters
+                )
+                assert signals[0]["status"] == "not_found"
+            blocks = parse(b"old data", "old.md", {"max_chars": 360, "overlap": 0})
+            await store.prepare("s1", "old", "old", blocks, [[1, 0]])
+            page = await kb.kb_list_tree(SimpleNamespace(scope_id="s1", query={}))
+            assert page["index_coverage"] == "partial"
+            _, signals = await kb.search_with_signals(
+                ["s1"], "missing.object", "fts", 10, include_identifier_signals=True
+            )
+            assert signals[0]["status"] == "unverified"
+
+    asyncio.run(scenario())
+
+
+def test_tree_scans_historical_versions_and_link_overflow(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("target", "c", "target.md", "# target.object\n\nbody")
+            row = (await store.list_doc_index("s1"))[0]
+            async with store.engine.begin() as conn:
+                await conn.execute(insert(doc_index), [{**row, "result_id": f"0{i:05}"} for i in range(65)])
+            page = await kb.kb_list_tree(SimpleNamespace(scope_id="s1", query={"limit": ["1"]}))
+            assert [i["document_id"] for i in page["items"]] == ["target"]
+            for i in range(12):
+                await ingest(f"in{i}", "c", f"in{i}.md", "# Source\n\n[read](target.md)")
+            hits, _ = await kb.search_with_signals(
+                ["s1"], "target.object", "fts", 10, expand_links=1, path_prefix="target.md"
+            )
+            assert len(hits[0]["related_links"]) == 10
+            assert hits[0]["links_truncated"]
+
+    asyncio.run(scenario())
+
+
+def test_section_keys_across_identical_headings_and_long_paths(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            for doc, title, sub in [("short", "A", "Status"), ("long", "H" * 601, "S" * 301)]:
+                source = f"# {title}\n\n## {sub}\n\nfirst [ref](target.md)\n\n## {sub}\n\nsecond [ref](target.md)"
+                await ingest(doc, "c", f"{doc}.md", source)
+                row = (await store.list_doc_index("s1", prefix=f"{doc}.md"))[0]
+                assert len(row["doc_title"]) <= 512
+                keys = [r["section_key"] for r in row["outline_json"] if r["heading_path"] == [title, sub]]
+                assert len(set(keys)) == 2 and all(len(k) <= 256 for k in keys)
+                if doc == "short":
+                    assert keys == ["A > Status#0", "A > Status#1"]
+                links = await store.links_out("s1", doc, row["result_id"])
+                assert {r["source_section_key"] for r in links} == set(keys)
+                blocks = await store.blocks("s1", doc, row["result_id"])
+                assign_section_keys(blocks)
+                assert set(keys) <= {r["section_key"] for r in blocks}
+                for key, label in zip(keys, ("first", "second"), strict=True):
+                    page = await kb.kb_read_section(
+                        SimpleNamespace(
+                            scope_id="s1",
+                            path_params={"document_id": doc, "revision": "1"},
+                            query={"section_key": [key]},
+                        )
+                    )
+                    assert any(label in r["text"] for r in page["items"])
 
     asyncio.run(scenario())

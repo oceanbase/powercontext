@@ -449,11 +449,33 @@ class Store:
                 items.append({**details, "ordinal": row["ordinal"], "text": row["text"]})
             return items, total
 
+    async def has_unindexed_chunks(self, scopes):
+        indexed = (
+            select(doc_index.c.result_id)
+            .where(
+                doc_index.c.scope_id == chunks.c.scope_id,
+                doc_index.c.document_id == chunks.c.document_id,
+                doc_index.c.result_id == chunks.c.result_id,
+            )
+            .exists()
+        )
+        stmt = select(chunks.c.row_id).where(chunks.c.scope_id.in_(scopes), ~indexed).limit(1)
+        async with self.engine.connect() as c:
+            return await c.scalar(stmt) is not None
+
     async def doc_index_row(self, scope, document, result):
         return await self.one(doc_index, scope_id=scope, document_id=document, result_id=result)
 
     async def list_doc_index(
-        self, scope, *, prefix=None, collection_id=None, after_path=None, after_doc_id=None, limit=200
+        self,
+        scope,
+        *,
+        prefix=None,
+        collection_id=None,
+        after_path=None,
+        after_doc_id=None,
+        after_result_id=None,
+        limit=200,
     ):
         stmt = select(doc_index).where(doc_index.c.scope_id == scope)
         if prefix:
@@ -462,10 +484,15 @@ class Store:
             stmt = stmt.where(doc_index.c.collection_id == collection_id)
         if after_path is not None:
             if after_doc_id is not None:
+                later_doc = doc_index.c.document_id > after_doc_id
+                if after_result_id is not None:
+                    later_doc = or_(
+                        later_doc,
+                        and_(doc_index.c.document_id == after_doc_id, doc_index.c.result_id > after_result_id),
+                    )
                 stmt = stmt.where(
                     or_(
-                        doc_index.c.relative_path > after_path,
-                        and_(doc_index.c.relative_path == after_path, doc_index.c.document_id > after_doc_id),
+                        doc_index.c.relative_path > after_path, and_(doc_index.c.relative_path == after_path, later_doc)
                     )
                 )
             else:

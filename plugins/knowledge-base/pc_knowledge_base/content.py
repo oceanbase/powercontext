@@ -534,7 +534,7 @@ def _parse_table_from_markdown(  # noqa: C901
 
 
 def _format_table_row(cells: tuple[str, ...]) -> str:
-    return "| " + " | ".join(cells) + " |"
+    return "| " + " | ".join(cell.replace("|", r"\|") for cell in cells) + " |"
 
 
 def _format_table_header(headers: tuple[str, ...]) -> str:
@@ -542,7 +542,7 @@ def _format_table_header(headers: tuple[str, ...]) -> str:
     return f"{_format_table_row(headers)}\n{sep}"
 
 
-def _split_oversized_row(  # noqa: C901
+def _split_oversized_row(
     headers: tuple[str, ...],
     row: tuple[str, ...],
     maximum: int,
@@ -553,12 +553,12 @@ def _split_oversized_row(  # noqa: C901
     max_anchor = max(16, maximum // 3)
     col_labels = [_trim_prefix(headers[i] if i < len(headers) else f"col{i}", max_header) for i in range(len(row))]
     pairs = [f"{col_labels[i]}: {val}" for i, val in enumerate(row)]
-    anchor = _trim_prefix(pairs[0], max_anchor) if pairs else ""
-    if len(pairs) > 1 and len(anchor) + len(pairs[1]) + 3 <= max_anchor:
+    anchor = pairs[0] if len(row) > 1 and len(pairs[0]) <= max_anchor else ""
+    if anchor and len(anchor) + len(pairs[1]) + 3 <= max_anchor:
         anchor = f"{anchor} | {pairs[1]}"
         rest_start = 2
     else:
-        rest_start = 1
+        rest_start = int(bool(anchor))
 
     segments: list[str] = []
     for idx in range(rest_start, len(row)):
@@ -571,12 +571,8 @@ def _split_oversized_row(  # noqa: C901
         if len(val) <= step:
             segments.append(f"{prefix}{val}")
             continue
-        parts = [p.strip() for p in re.split(r"(?:<br\s*/?>|\n|；|;|。)", val) if p.strip()]  # noqa: RUF001
-        if not parts:
-            parts = [val]
-        for part in parts:
-            for pos in range(0, len(part), step):
-                segments.append(f"{prefix}{part[pos : pos + step]}")
+        for pos in range(0, len(val), step):
+            segments.append(f"{prefix}{val[pos : pos + step]}")
 
     if not segments:
         segments = [anchor[:maximum]] if anchor else [""]
@@ -703,19 +699,28 @@ def _chunk_table(  # noqa: C901
     return items
 
 
+def _bound_section_key(raw_key: str, limit: int = 256) -> str:
+    if len(raw_key) <= limit:
+        return raw_key
+    return f"{raw_key[: limit - 13]}#{hashlib.sha256(raw_key.encode()).hexdigest()[:12]}"
+
+
 def assign_section_keys(blocks: list[dict[str, object]]) -> None:
     """Assign collision-free section_key ('full > path#seq') to every chunk in order."""
     seen_counts: dict[str, int] = {}
     prev_path_str: str | None = None
     current_key = "_root#0"
+    previous_section = None
     for block in blocks:
         hp = block.get("heading_path") or []
         path_str = " > ".join(hp) if hp else "_root"
-        if path_str != prev_path_str:
+        source_section = block.get("section_key")
+        if path_str != prev_path_str or source_section != previous_section:
             occ = seen_counts.get(path_str, 0)
             seen_counts[path_str] = occ + 1
-            current_key = f"{path_str}#{occ}"
+            current_key = _bound_section_key(f"{path_str}#{occ}")
             prev_path_str = path_str
+        previous_section = source_section
         block["section_key"] = current_key
 
 
@@ -724,8 +729,8 @@ def extract_doc_title(relative_doc_path: str, blocks: list[dict[str, object]]) -
     for block in blocks:
         hp = block.get("heading_path") or []
         if hp:
-            return str(hp[0]).strip()
-    return PurePosixPath(relative_doc_path).stem if relative_doc_path else ""
+            return str(hp[0]).strip()[:512]
+    return PurePosixPath(relative_doc_path).stem[:512] if relative_doc_path else ""
 
 
 def build_doc_index(relative_doc_path: str, blocks: list[dict[str, object]]) -> dict[str, object]:
@@ -803,7 +808,7 @@ def extract_markdown_links(blocks: list[dict[str, object]], source_path: str) ->
 
     for block in blocks:
         text_val = str(block.get("text") or "")
-        if "](" not in text_val and "][" not in text_val:
+        if "](" not in text_val and "][" not in text_val and "]:" not in text_val:
             continue
         parsed = md.parse(text_val)
         visit(parsed, str(block.get("chunk_id") or ""), str(block.get("section_key") or "_root#0"))
@@ -833,7 +838,7 @@ def pack_markdown(blocks: tuple[ParsedBlock, ...], maximum: int) -> list[tuple[P
     packed: list[tuple[ParsedBlock, str | None]] = []
     for block in blocks:
         is_table = _parse_table_from_markdown(block.text, "t", block.heading_path, {}) is not None
-        if packed and isinstance(block.locator, LineLocator):
+        if packed and isinstance(block.locator, LineLocator) and not _is_heading_only(block.text):
             previous, prev_heading = packed[-1]
             prev_is_table = _parse_table_from_markdown(previous.text, "t", previous.heading_path, {}) is not None
             if (
@@ -903,12 +908,16 @@ def chunk_document(document: ParsedDocument, config, *, structured=True):  # noq
     prev_path_str: str | None = None
     current_sec_key = "_root#0"
     block_section_keys: list[str] = []
-    for block, _ in packed:
+    for block, leading_heading in packed:
         path_str = " > ".join(block.heading_path) if block.heading_path else "_root"
-        if path_str != prev_path_str:
+        if (
+            path_str != prev_path_str
+            or leading_heading is not None
+            or _HEADING_ONLY_RE.match(block.text.partition("\n")[0])
+        ):
             occ = seen_sections.get(path_str, 0)
             seen_sections[path_str] = occ + 1
-            current_sec_key = f"{path_str}#{occ}"
+            current_sec_key = _bound_section_key(f"{path_str}#{occ}")
             prev_path_str = path_str
         block_section_keys.append(current_sec_key)
 

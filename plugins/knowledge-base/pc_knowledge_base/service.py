@@ -804,17 +804,19 @@ class KnowledgeBase:
             return None
         return head
 
-    async def _probe_identifier_signals(self, scopes: list[str], query_text: str, mode: str, heads: dict):  # noqa: C901
+    async def _probe_identifier_signals(  # noqa: C901
+        self, scopes: list[str], query_text: str, mode: str, heads: dict, *, collection_id=None, path_prefix=None
+    ):
         """Per-identifier bounded batched 4-state signal verification."""
         high_conf = extract_high_confidence_identifiers(query_text, limit=5)
         if not high_conf:
             return []
-        has_legacy = False
-        for scope in scopes:
-            cfg = await self.store.resource(scope, "scope", "settings")
-            if cfg and (cfg.get("value") or {}).get("has_legacy_unindexed"):
-                has_legacy = True
-                break
+        has_legacy = await self.store.has_unindexed_chunks(scopes)
+
+        def in_range(row):
+            return (not collection_id or row["collection_id"] == collection_id) and (
+                not path_prefix or row["relative_path"].startswith(path_prefix)
+            )
 
         signals = []
         max_candidates = 10
@@ -827,15 +829,19 @@ class KnowledgeBase:
             truncated = False
 
             # 1. Check active explicit link aliases by anchor_identifier.
-            alias_rows = await self.store.links_by_anchor(scopes, ident, limit=100)
+            alias_rows = await self.store.links_by_anchor(scopes, ident, collection_id=collection_id, limit=100)
             for lrow in alias_rows:
                 src_head = await self._active_head(heads, lrow["scope_id"], lrow["source_document_id"])
                 if src_head is None or src_head.content.get("result_id") != lrow["result_id"]:
+                    continue
+                if not in_range(src_head.content):
                     continue
                 target_rows = await self.store.doc_index_by_path(
                     lrow["scope_id"], lrow["collection_id"], lrow["target_path"]
                 )
                 for trow in target_rows:
+                    if not in_range(trow):
+                        continue
                     tgt_head = await self._active_head(heads, trow["scope_id"], trow["document_id"])
                     if tgt_head is None or tgt_head.content.get("result_id") != trow["result_id"]:
                         continue
@@ -863,8 +869,10 @@ class KnowledgeBase:
                     head = await self._active_head(heads, frow["scope_id"], frow["document_id"])
                     if head is None or head.content.get("result_id") != frow["result_id"]:
                         continue
-                    text_mention_hit = True
                     di = await self.store.doc_index_row(frow["scope_id"], frow["document_id"], frow["result_id"])
+                    if not in_range(di or head.content):
+                        continue
+                    text_mention_hit = True
                     if di and ident in (di.get("identifiers_json") or []):
                         rk = (frow["scope_id"], frow["document_id"])
                         if rk not in resolved_keys:
@@ -1079,29 +1087,42 @@ class KnowledgeBase:
                         "target_revision": target_rev,
                         "target_abstract": target_abstract,
                     })
-                if rel_path and len(related) < max_links:
+                truncated = len(out_rows) > max_links
+                if rel_path and not truncated:
                     path_hash = hashlib.sha256(rel_path.encode("utf-8")).hexdigest()
-                    in_rows = await self.store.links_in(scope_id, coll_id, path_hash, limit=max_links + 1)
-                    for lrow in in_rows:
-                        if len(related) >= max_links:
+                    after_link_id = None
+                    while not truncated:
+                        in_rows = await self.store.links_in(
+                            scope_id, coll_id, path_hash, after_link_id=after_link_id, limit=max_links + 1
+                        )
+                        for lrow in in_rows:
+                            src_head = await self._active_head(heads, scope_id, lrow["source_document_id"])
+                            if src_head is None or src_head.content.get("result_id") != lrow["result_id"]:
+                                continue
+                            if len(related) == max_links:
+                                truncated = True
+                                break
+                            related.append({
+                                "direction": "in",
+                                "source_document_id": lrow["source_document_id"],
+                                "source_revision": src_head.ref.revision,
+                                "source_path": src_head.content.get("relative_path"),
+                                "source_section_key": lrow["source_section_key"],
+                                "anchor_text": lrow["anchor_text"],
+                                "target_fragment": lrow["target_fragment"],
+                            })
+                        if len(in_rows) <= max_links:
                             break
-                        src_head = await self._active_head(heads, scope_id, lrow["source_document_id"])
-                        if src_head is None or src_head.content.get("result_id") != lrow["result_id"]:
-                            continue
-                        related.append({
-                            "direction": "in",
-                            "source_document_id": lrow["source_document_id"],
-                            "source_revision": src_head.ref.revision,
-                            "source_path": src_head.content.get("relative_path"),
-                            "source_section_key": lrow["source_section_key"],
-                            "anchor_text": lrow["anchor_text"],
-                            "target_fragment": lrow["target_fragment"],
-                        })
+                        after_link_id = in_rows[-1]["link_id"]
                 hit["related_links"] = related
-                hit["links_truncated"] = len(out_rows) > max_links
+                hit["links_truncated"] = truncated
 
         signals = (
-            await self._probe_identifier_signals(scopes, query_text, mode, heads) if include_identifier_signals else []
+            await self._probe_identifier_signals(
+                scopes, query_text, mode, heads, collection_id=collection_id, path_prefix=path_prefix
+            )
+            if include_identifier_signals
+            else []
         )
         return hits, signals
 
@@ -1122,7 +1143,7 @@ class KnowledgeBase:
 
     async def kb_list_tree(self, request):
         scope = request.scope_id
-        cfg = await self.settings(scope)
+        await self.settings(scope)
         prefix = query(request, "prefix")
         collection_id = query(request, "collection_id")
         cursor = query(request, "cursor")
@@ -1131,6 +1152,7 @@ class KnowledgeBase:
 
         heads = {}
         items = []
+        after_result_id = None
         seen_docs: set[str] = set()
         batch_limit = max(limit * 3, 50)
         while len(items) <= limit:
@@ -1140,6 +1162,7 @@ class KnowledgeBase:
                 collection_id=collection_id,
                 after_path=after_path,
                 after_doc_id=after_doc_id,
+                after_result_id=after_result_id,
                 limit=batch_limit,
             )
             if not rows:
@@ -1166,10 +1189,11 @@ class KnowledgeBase:
                 break
             after_path = rows[-1]["relative_path"]
             after_doc_id = rows[-1]["document_id"]
+            after_result_id = rows[-1]["result_id"]
 
         has_more = len(items) > limit
         page_items = items[:limit]
-        has_legacy = bool((cfg.get("value") or {}).get("has_legacy_unindexed"))
+        has_legacy = await self.store.has_unindexed_chunks([scope])
         next_cursor = (
             self._encode_tree_cursor(page_items[-1]["relative_path"], page_items[-1]["document_id"])
             if has_more and page_items
