@@ -2,8 +2,8 @@
   "schema": "powercontext.unicode-contract.observations.v1",
   "evidence_kind": "REAL_CPYTHON_PUBLIC_ENTRY",
   "environment": {
-    "executable": "C:\\Users\\AORUS\\AppData\\Local\\Temp\\opencode\\pc2739-matrix\\env-312\\Scripts\\python.exe",
-    "executable_sha256": "fcbcba14502b6dca3e1df82d60a703eeb3cc22bba90af5c1b3a949766f669157",
+    "executable": "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\env-312\\Scripts\\python.exe",
+    "executable_sha256": "139f31813cb80522cc646d32ba6aea9e3b28e9dcd6b63b606bfe317f4fe8f72e",
     "version": "3.12.16 (main, Oct 26 2026, 14:10:56) [MSC v.1944 64 bit (AMD64)]",
     "version_info": [
       3,
@@ -16,25 +16,25 @@
     "unicodedata_version": "15.0.0"
   },
   "fixtures": {
-    "sha256": "f8917c72321d29e637efc120db26c8223a526f2a1e8649e218fb6417e6d1e77b",
-    "lf_sha256": "f8917c72321d29e637efc120db26c8223a526f2a1e8649e218fb6417e6d1e77b"
+    "sha256": "1614e0f1b809ed6e305e0d212af6dc25c196af7321418d0a1f053ae033e60d53",
+    "lf_sha256": "1614e0f1b809ed6e305e0d212af6dc25c196af7321418d0a1f053ae033e60d53"
   },
   "sources": {
-    "powercontext_file": "C:\\Users\\AORUS\\work\\oss-camp\\wt-pc2739\\src\\powercontext\\__init__.py",
+    "powercontext_file": "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\src\\powercontext\\__init__.py",
     "powercontext_sha256": {
       "bytes": 3648,
       "sha256": "955964cc29e268e341acb92d720e8d7be105a32efdb23d318ae8882a577e2888",
       "lf_bytes": 3520,
       "lf_sha256": "b75aabd5f9eb551040234d37ccefd7f5dd9c19293cb66407041d18fc9cb9a878"
     },
-    "search_file": "C:\\Users\\AORUS\\work\\oss-camp\\wt-pc2739\\src\\powercontext\\builtin\\artifacts\\search.py",
+    "search_file": "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\src\\powercontext\\builtin\\artifacts\\search.py",
     "search_source": {
       "bytes": 18159,
       "sha256": "b2f6fc10c8c90c09b9ee0b41fade0541c75b2175b7728af386f0de0b4682c230",
       "lf_bytes": 17715,
       "lf_sha256": "879272a5355e3ff6bbc47a26409a996ded0614e7122bec2eb3cf05dff1d4f1a0"
     },
-    "chunking_file": "C:\\Users\\AORUS\\work\\oss-camp\\wt-pc2739\\src\\powercontext\\builtin\\artifacts\\topic_memory\\chunking.py",
+    "chunking_file": "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\src\\powercontext\\builtin\\artifacts\\topic_memory\\chunking.py",
     "chunking_source": {
       "bytes": 7382,
       "sha256": "b74cb2ffdbb97a64f209f2a8f1c144c4e81a5b8e17f346fadd289eb972a949ba",
@@ -42,8 +42,8 @@
       "lf_sha256": "dfcdf19312512c1a87f1c93e9d30a6b247ee73dc2061f10f85555f63e7b593ac"
     },
     "jieba_version": "0.42.1",
-    "jieba_file": "C:\\Users\\AORUS\\AppData\\Local\\Temp\\opencode\\pc2739-matrix\\env-312\\Lib\\site-packages\\jieba\\__init__.py",
-    "jieba_dictionary_file": "C:\\Users\\AORUS\\AppData\\Local\\Temp\\opencode\\pc2739-matrix\\env-312\\Lib\\site-packages\\jieba\\dict.txt",
+    "jieba_file": "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\env-312\\Lib\\site-packages\\jieba\\__init__.py",
+    "jieba_dictionary_file": "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\env-312\\Lib\\site-packages\\jieba\\dict.txt",
     "jieba_dictionary": {
       "bytes": 5071852,
       "sha256": "7197c3211ddd98962b036cdf40324d1ea2bfaa12bd028e68faa70111a88e12a8",
@@ -9033,7 +9033,7 @@
         ]
       },
       "observations": {
-        "input_python_type": "fixture_codec.StrSubclass",
+        "input_python_type": "probes.fixture_codec.StrSubclass",
         "analyze_text": {
           "status": "ok",
           "value": {
@@ -12326,5 +12326,7 @@
         }
       }
     }
-  }
+  },
+  "snapshot_id": "1751255699029bfc227cdcbc4b4587d33071a9144935d8ab1ddc5f91b01b5083",
+  "snapshot_manifest": "snapshot.json"
 }

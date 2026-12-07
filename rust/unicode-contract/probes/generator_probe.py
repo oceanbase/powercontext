@@ -25,8 +25,11 @@ import time
 import unicodedata
 from pathlib import Path
 
-from candidate_inventory import GENERATOR, TABLES, git_bytes, identity
-from fixture_codec import dump_json
+if __package__ in {None, ""}:  # allow direct script execution
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from probes.candidate_inventory import GENERATOR, TABLES, git_bytes, identity
+from probes.fixture_codec import dump_json
 
 
 def main() -> None:

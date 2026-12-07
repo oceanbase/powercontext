@@ -25,18 +25,25 @@ import sys
 import unicodedata
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar, cast
 
 import jieba
-from fixture_codec import codepoints, decode_input, dump_json, load_cases, typed
 
 import powercontext
+
+if __package__ in {None, ""}:  # allow direct script execution
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from powercontext.builtin.artifacts import search
 from powercontext.builtin.artifacts.topic_memory import (
     TopicMemoryContent,
+    TopicMemoryProjection,
     chunk_topic_memory_detail,
     prepare_topic_memory_projection,
 )
+from probes.fixture_codec import codepoints, decode_input, dump_json, load_cases, typed
+
+T = TypeVar("T")
 
 
 def hashes(raw: bytes) -> dict[str, Any]:
@@ -60,11 +67,17 @@ def error_record(error: Exception) -> dict[str, Any]:
             if hasattr(error, name):
                 record[name] = getattr(error, name)
         if hasattr(error, "object"):
-            record["object"] = typed(error.object) if isinstance(error.object, str) else {"hex": error.object.hex()}
+            error_object = error.object
+            if isinstance(error_object, str):
+                record["object"] = typed(error_object)
+            elif isinstance(error_object, (bytes, bytearray)):
+                record["object"] = {"hex": bytes(error_object).hex()}
+            else:
+                record["object"] = {"type": type(error_object).__name__, "value": str(error_object)}
     return record
 
 
-def capture(call: Callable[[], object]) -> tuple[dict[str, Any], object]:
+def capture(call: Callable[[], T]) -> tuple[dict[str, Any], T | None]:
     try:
         value = call()
     except Exception as error:
@@ -76,7 +89,7 @@ def capture(call: Callable[[], object]) -> tuple[dict[str, Any], object]:
     return {"status": "ok", "value": encoded}, value
 
 
-def capture_raw(call: Callable[[], object]) -> tuple[dict[str, Any], object]:
+def capture_raw(call: Callable[[], T]) -> tuple[dict[str, Any], T | None]:
     try:
         value = call()
     except Exception as error:
@@ -122,10 +135,10 @@ def normalized_prefix_bytes(value: str) -> list[int]:
     return offsets
 
 
-def span_observations(value: object) -> dict[str, Any]:
-    normalized_record, normalized = capture(lambda: unicodedata.normalize("NFC", value).casefold())  # type: ignore[arg-type]
-    raw_record, raw_terms = capture(lambda: search.lexical_terms_with_spans(value))  # type: ignore[arg-type]
-    public_record, public_terms = capture(lambda: search.analyze_text_with_spans(value))  # type: ignore[arg-type]
+def span_observations(value: str) -> dict[str, Any]:
+    normalized_record, normalized = capture(lambda: unicodedata.normalize("NFC", value).casefold())
+    raw_record, raw_terms = capture(lambda: search.lexical_terms_with_spans(value))
+    public_record, public_terms = capture(lambda: search.analyze_text_with_spans(value))
     rows: list[dict[str, Any]] = []
     if raw_record["status"] == "ok" and public_record["status"] == "ok" and isinstance(normalized, str):
         byte_offsets = normalized_prefix_bytes(normalized)
@@ -156,8 +169,8 @@ def span_observations(value: object) -> dict[str, Any]:
     }
 
 
-def chunk_observations(value: object) -> dict[str, Any]:
-    record, chunks = capture_raw(lambda: chunk_topic_memory_detail(value))  # type: ignore[arg-type]
+def chunk_observations(value: str) -> dict[str, Any]:
+    record, chunks = capture_raw(lambda: chunk_topic_memory_detail(value))
     rows: list[dict[str, Any]] = []
     if record["status"] == "ok" and isinstance(value, str):
         byte_offsets = normalized_prefix_bytes(value)
@@ -182,13 +195,16 @@ def chunk_observations(value: object) -> dict[str, Any]:
 
 
 def projection_record(content: object) -> dict[str, Any]:
-    record, projection = capture_raw(lambda: prepare_topic_memory_projection(content))  # type: ignore[arg-type]
+    # The invalid-input rows deliberately pass None/0/False through the real boundary.
+    typed_content = cast(TopicMemoryContent, content)
+    record, projection = capture_raw(lambda: prepare_topic_memory_projection(typed_content))
     return projection_summary(record, projection)
 
 
-def projection_summary(record: dict[str, Any], projection: object) -> dict[str, Any]:
+def projection_summary(record: dict[str, Any], projection: TopicMemoryProjection | None) -> dict[str, Any]:
     if record["status"] != "ok":
         return {"result": record}
+    assert isinstance(projection, TopicMemoryProjection)  # noqa: S101 - invariant of the probed entry
     chunks = [
         {
             "ordinal": chunk.ordinal,
@@ -239,11 +255,13 @@ def default_projection_observations() -> dict[str, Any]:
 
 def case_observations(case: dict[str, Any]) -> dict[str, Any]:
     value = decode_input(case["input"])
+    # None/0/False are intentional invalid inputs at these public text boundaries.
+    text_value = cast(str, value)
     observations: dict[str, Any] = {
         "input_python_type": f"{type(value).__module__}.{type(value).__qualname__}",
-        "analyze_text": capture(lambda: search.analyze_text(value))[0],  # type: ignore[arg-type]
-        "spans": span_observations(value),
-        "chunking": chunk_observations(value),
+        "analyze_text": capture(lambda: search.analyze_text(text_value))[0],
+        "spans": span_observations(text_value),
+        "chunking": chunk_observations(text_value),
     }
     if isinstance(value, str):
         observations.update({
@@ -310,16 +328,20 @@ def run(fixtures: Path) -> dict[str, Any]:
 def first_difference(actual: object, expected: object, path: str = "$") -> str:
     if type(actual) is not type(expected):
         return f"{path}: type {type(actual).__name__} != {type(expected).__name__}"
-    if isinstance(actual, dict):
-        if actual.keys() != expected.keys():
+    if isinstance(actual, dict) and isinstance(expected, dict):
+        actual_mapping = cast(dict[str, Any], actual)
+        expected_mapping = cast(dict[str, Any], expected)
+        if actual_mapping.keys() != expected_mapping.keys():
             return f"{path}: keys differ"
-        for key in actual:
-            if actual[key] != expected[key]:
-                return first_difference(actual[key], expected[key], f"{path}.{key}")
-    elif isinstance(actual, list):
-        if len(actual) != len(expected):
-            return f"{path}: length {len(actual)} != {len(expected)}"
-        for index, (left, right) in enumerate(zip(actual, expected, strict=True)):
+        for key in actual_mapping:
+            if actual_mapping[key] != expected_mapping[key]:
+                return first_difference(actual_mapping[key], expected_mapping[key], f"{path}.{key}")
+    elif isinstance(actual, list) and isinstance(expected, list):
+        actual_items = cast(list[Any], actual)
+        expected_items = cast(list[Any], expected)
+        if len(actual_items) != len(expected_items):
+            return f"{path}: length {len(actual_items)} != {len(expected_items)}"
+        for index, (left, right) in enumerate(zip(actual_items, expected_items, strict=True)):
             if left != right:
                 return first_difference(left, right, f"{path}[{index}]")
     return f"{path}: {actual!r} != {expected!r}"

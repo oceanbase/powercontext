@@ -1,6 +1,9 @@
 # Python / Unicode compatibility for native text boundaries
 
 Contract: `PC-RUST-2739` / `2026-11-22.1`. Owner: DoubleCore. Parent: #2736.
+
+- Snapshot ID: `1751255699029bfc227cdcbc4b4587d33071a9144935d8ab1ddc5f91b01b5083`; manifest: [`evidence/snapshot.json`](evidence/snapshot.json).
+
 This is a **read-only research deliverable**. It does not change production code, does not
 select a production strategy, and does not claim native coverage.
 
@@ -54,7 +57,7 @@ python rust/unicode-contract/probes/negative_controls.py \
 Evidence written to `rust/unicode-contract/evidence/`:
 `matrix.json`, `cpython-{3.11,3.12,3.13,3.14}.json`, `cpython-3.14-replay.json`,
 `generator-{3.11,3.12,3.13,3.14}.json`, `negative-{3.11,3.12,3.13,3.14}.json`,
-`candidate-inventory.json`, `public-metadata.json`.
+`candidate-inventory.json`, `public-metadata.json`, `snapshot.json`.
 
 ## Result: where versions actually diverge
 
@@ -150,6 +153,55 @@ cheap. The expensive part is the *proof* obligation, not the artifact.
 Whichever is chosen, the unknown-UCD policy must be explicit: the evidence above shows that
 treating an unassigned codepoint as "ordinary character" is not stable across versions.
 
+## Review-repair validation ledger
+
+All commands below ran locally in this worktree on Windows x64. `evidence/matrix.json` preserves each
+matrix command's actual argv, cwd, exit code, stdout, stderr, duration and requested interpreter;
+it does not represent CI execution.
+
+| Validation | Command and selection | Exit code | Actual result |
+|---|---|---:|---|
+| Four-interpreter matrix | `run_matrix.py` with the four existing interpreter paths above and absolute `--temp-root C:/Users/AORUS/work/oss-camp/wt-pwctx2769-1204/.powercontext/pc2739-matrix` | 0 | 33 commands, `unexpected_nonzero=0`, `native=NOT_RUN` |
+| Existing focused tests | `tests/builtin/artifacts/test_text_search_admission.py` and `tests/builtin/artifacts/topic_memory/test_chunking.py`, once per matrix interpreter | 0 each | 13 passed per interpreter; no skips reported |
+| Probe regressions | `.powercontext\pc2739-matrix\env-314\Scripts\python.exe -B -m pytest rust/unicode-contract/tests -q` | 0 | 12 passed, including the real contaminated-baseline entry point, exact mismatch paths, JSON byte formatting and snapshot tamper checks |
+| Required type checker | `uv run --locked ty check rust/unicode-contract` (ty 0.0.56) | 0 | `All checks passed!` |
+| Ruff lint | `...env-314\Scripts\python.exe -B -m ruff check --no-cache --no-fix rust/unicode-contract/probes rust/unicode-contract/tests` (Ruff 0.15.20) | 0 | `All checks passed!` |
+| Ruff format | The same interpreter with `-m ruff format --check rust/unicode-contract/probes rust/unicode-contract/tests` | 0 | 10 files already formatted |
+| JSON pre-commit hook | `uv run --locked prek run pretty-format-json --all-files` | 0 | Passed; the focused byte test additionally compares every task JSON against `json.dumps(document, indent=2, ensure_ascii=False) + "\n"` |
+| Snapshot lifecycle | `...env-314\Scripts\python.exe -B rust\unicode-contract\probes\snapshot.py generate`, then `bind`, `seal`, `verify` | 0 each | Canonical ID generated, report/evidence bound, delivery sealed and verified; 34 input identities and 21 delivery files. The actual `delivery_sha256` and final Git-state record are in `evidence/snapshot.json` |
+| Whitespace check | `git diff --check` | 0 | No whitespace errors; Git emitted working-tree LF-to-CRLF conversion warnings |
+
+The unchanged-reference and exact-target requirements are exercised both by unit-level path cases and
+by real temporary copies. Each final `negative-3.1{1,2,3,4}.json` records baseline exit 0, the
+dynamically located `pair_only` and U+105D2 cases, nonzero mutations at exactly their expected
+paths, and unchanged fixture/reference before/after identities. The poisoned-baseline regression
+adds a codepoint to `cases[0].observations.analyze_text.value.codepoints`; the unchanged reference
+fails at that unrelated path, both controls remain `NOT_RUN`, and the result is `FAIL`.
+
+Full local preflight was also run with `uv run --locked prek run -a`, exiting **1** for unrelated
+Windows-checkout conditions rather than the repaired probes. The JSON, YAML, TOML, merge-conflict,
+case-conflict and trailing-whitespace hooks passed. `end-of-file-fixer` added newlines to eight
+`deploy/observability/*` files that are Git symlink entries checked out as Windows placeholders;
+those eight hook-induced edits were restored byte-for-byte to their `HEAD` blob contents. Ruff and
+`ty` then parsed the placeholder text as Python and reported errors. The full `ty` run found 93
+diagnostics, principally unavailable Unix-only APIs on Windows plus those placeholder parse
+errors; none referenced `rust/unicode-contract`. Thus the task-scoped `ty` result above passes, but
+the repository-wide Windows preflight is not claimed as passing.
+
+License Eye v0.9.0 was run through
+`go run github.com/apache/skywalking-eyes/cmd/license-eye@v0.9.0 -c .licenserc.yaml header check`
+with Go caches under `.powercontext`; it exited **1**. It checked 4,076 files: 2,902 valid, 1,170
+ignored and four invalid. The only invalid files were the unrelated `deploy/observability`
+placeholders `compose.yaml`, `loki.yaml`, `stats-proxy.py` and `tempo.yaml`. Neither
+`probes/pyver.py` nor any other task file was listed as invalid; `pyver.py` carries the repository
+Apache-2.0 header.
+
+Two local invocation mistakes were corrected before the final matrix: literal quote characters
+preserved by the non-PowerShell shell produced four locked-sync failures (wrapper exit 1), and a
+relative temporary root produced one Python 3.11 generator path duplication (wrapper exit 1). The
+final unquoted, absolute-path invocation recorded above completed all 33 commands successfully.
+These were invocation failures, not reference-behavior or negative-control PASS results.
+
 ## Limitations / not run
 
 - CPython 3.14 / UCD 16 was **executed** (3.14.10, UCD 16.0.0) after installing the interpreter with
@@ -164,6 +216,16 @@ treating an unassigned codepoint as "ordinary character" is not stable across ve
   `7197c3211ddd9896…`, `total=60101967`); a different Jieba build would invalidate the term rows
   but not the Unicode rows.
 - Windows x64 only.
+- The aggregate `make check` and full repository `make test` targets were not run as single targets.
+  Their relevant local components were run separately as recorded above; the full pre-commit and
+  project-wide type check remain blocked by the unrelated Windows/checkout diagnostics listed there.
+- CI, PR-run verification, release publication and deployment were **NOT_RUN** in this continuation.
+  No CI SHA, job, step, artifact or downstream gate result is claimed.
+- Independent verification of the final snapshot was **NOT_RUN**. The passing `snapshot.py verify`
+  result is local self-verification against the recorded paths; no independent session, reviewer
+  `CONTINUE`, or execution-mode authorization is inferred.
+- Product default routing, production adoption and service/API behavior were not changed or validated
+  as a release. The 13 focused existing tests per interpreter establish only their selected scope.
 
 ## Scope audit
 

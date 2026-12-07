@@ -48,5 +48,7 @@
     }
   ],
   "native_execution": "NOT_RUN",
-  "production_dependency_change": false
+  "production_dependency_change": false,
+  "snapshot_id": "1751255699029bfc227cdcbc4b4587d33071a9144935d8ab1ddc5f91b01b5083",
+  "snapshot_manifest": "snapshot.json"
 }

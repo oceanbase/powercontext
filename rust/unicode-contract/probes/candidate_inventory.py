@@ -20,11 +20,15 @@ import argparse
 import hashlib
 import json
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from typing import Any
 
-from fixture_codec import dump_json
+if __package__ in {None, ""}:  # allow direct script execution
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from probes.fixture_codec import dump_json
 
 GENERATOR = "scripts/generate_lexical_unicode.py"
 LEXICAL = "src/powercontext/builtin/artifacts/lexical"
@@ -102,7 +106,7 @@ def inventory(candidate: str) -> dict[str, Any]:
         for package in lock["package"]
         if package["name"] in package_names
     ]
-    tables = {}
+    tables: dict[str, dict[str, Any]] = {}
     for version, path in TABLES.items():
         raw = git_bytes(candidate, path)
         blob_oid = subprocess.run(  # noqa: S603 - fixed git argv, no shell

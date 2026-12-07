@@ -429,5 +429,7 @@
       }
     }
   },
-  "table_total_bytes": 337951
+  "table_total_bytes": 337951,
+  "snapshot_id": "1751255699029bfc227cdcbc4b4587d33071a9144935d8ab1ddc5f91b01b5083",
+  "snapshot_manifest": "snapshot.json"
 }

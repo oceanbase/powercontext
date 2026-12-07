@@ -24,7 +24,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fixture_codec import dump_json
+if __package__ in {None, ""}:  # allow direct script execution
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from probes.fixture_codec import dump_json
 
 TASK_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -47,6 +50,7 @@ def execute(
     timeout: int = 300,
 ) -> dict[str, Any]:
     started = time.perf_counter()
+    result: dict[str, Any]
     try:
         completed = subprocess.run(  # noqa: S603 - fixed argv, no shell
             command,
