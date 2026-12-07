@@ -133,12 +133,12 @@ https://powercontext.oceanbase.io/en/llms.mdx/docs/get-started/agent-install/con
 <details>
 <summary><b>自分でインストールする</b></summary>
 
-Python 3.11+、Git、[uv](https://docs.astral.sh/uv/getting-started/installation/) と、接続する Agent の CLI が必要です。以下は macOS と Linux 向けに**PowerContext 1.6.1** をインストールする手順です。Windows のサポートは実験段階です。[インストールスクリプト](https://powercontext.oceanbase.io/en/docs/get-started/install-and-run/#install-with-the-recommended-script)を使えば、Python と uv も用意できます。
+Python 3.11+、Git、[uv](https://docs.astral.sh/uv/getting-started/installation/) と、接続する Agent の CLI が必要です。以下は macOS と Linux 向けに**PowerContext 1.6.2** をインストールする手順です。Windows のサポートは実験段階です。[インストールスクリプト](https://powercontext.oceanbase.io/en/docs/get-started/install-and-run/#install-with-the-recommended-script)を使えば、Python と uv も用意できます。
 
 ウィザードは英語で表示されます。Server 用の追加のモデル API なしで明示的な保存と想起を試すには、**Basic memory** を選んでください。自動抽出には、Generation と Embedding の認証情報を設定した **Full memory** が必要です。最初のストレージには SQLite が手軽です。
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.6.1"
+uv tool install --force "powercontext[cli,server]==1.6.2"
 mkdir -p powercontext-config && cd powercontext-config
 powercontext config init --language en --output .env
 powercontext config validate --env-file .env
@@ -163,7 +163,7 @@ powercontext capabilities
 Codex には対応するバージョンの連携をインストールします。
 
 ```bash
-powercontext setup codex --env-file .env --ref powercontext-v1.6.1
+powercontext setup codex --env-file .env --ref powercontext-v1.6.2
 powercontext doctor codex
 ```
 
