@@ -188,8 +188,8 @@ class AsyncDatabase:
         # Hold the info dict itself. `connection.info` re-resolves the DBAPI
         # connection and raises once it has been invalidated, and progress and
         # interrupt cleanup have to survive that.
-        info = connection.info
-        if connection.dialect.name == "sqlite":
+        info = getattr(connection, "info", None)
+        if connection.dialect.name == "sqlite" and info is not None:
             sqlite_stop = info.get("_powercontext_sqlite_stop")
             sqlite_cursors = info.get("_powercontext_sqlite_cursors")
             # An interrupt recorded by a statement outside this transaction (the
@@ -198,14 +198,18 @@ class AsyncDatabase:
         try:
             yield connection
         except BaseException as error:
-            if connection.dialect.name == "sqlite":
+            if connection.dialect.name == "sqlite" and info is not None:
                 info.pop("_powercontext_sqlite_interrupted", None)
             try:
                 await _finish_transaction(context, connection, error, sqlite_stop, sqlite_cursors)
             finally:
                 discard_progress(info)
             raise
-        if connection.dialect.name == "sqlite" and info.pop("_powercontext_sqlite_interrupted", False):
+        if (
+            connection.dialect.name == "sqlite"
+            and info is not None
+            and info.pop("_powercontext_sqlite_interrupted", False)
+        ):
             # An interrupted statement rolled SQLite's whole native transaction
             # back, so writes that already reported success are gone. Committing
             # now would persist only the later ones; fail the transaction instead.
@@ -230,7 +234,7 @@ class AsyncDatabase:
             # The commit itself can be cancelled, and its error handler records the
             # mark after the check above; clear it so the next borrower of this
             # pooled connection cannot inherit an interrupt that was not theirs.
-            if connection.dialect.name == "sqlite":
+            if connection.dialect.name == "sqlite" and info is not None:
                 info.pop("_powercontext_sqlite_interrupted", None)
 
     @asynccontextmanager

@@ -149,3 +149,51 @@ def test_child_progress_validation_rejects_unsafe_or_inconsistent_reports() -> N
 
     unsafe = validated_progress_delta(ArtifactProgressDelta(revisions=(("../../private", 1),)))
     assert unsafe is not None and unsafe.revisions == (("other", 1),)
+
+
+def test_invalidated_connection_rollback_preserves_original_error_and_cancellation() -> None:
+    async def scenario() -> None:
+        # Unconfigured SDK path (progress_observer is None): install_progress_events()
+        # is still active on the engine and must not mask failures with PendingRollbackError.
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        database = AsyncDatabase.own(engine)
+        try:
+            with pytest.raises(RuntimeError, match="original failure"):
+                async with database.transaction() as connection:
+                    await connection.invalidate()
+                    raise RuntimeError("original failure")  # noqa: TRY003
+
+            async def cancelled_transaction() -> None:
+                async with database.transaction() as connection:
+                    await connection.invalidate()
+                    raise asyncio.CancelledError
+
+            with pytest.raises(asyncio.CancelledError):
+                await cancelled_transaction()
+        finally:
+            await database.close()
+
+        # Configured observer with buffered progress and savepoint: invalidation
+        # discards uncommitted progress and preserves the original exception.
+        observed: list[ArtifactProgressDelta] = []
+        observed_engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        observed_db = AsyncDatabase.own(observed_engine)
+        observed_db.progress_observer = observed.append
+        try:
+            with pytest.raises(RuntimeError, match="invalidated after write"):
+                async with observed_db.transaction() as connection:
+                    record_revisions(connection, ["memory"])
+                    async with connection.begin_nested():
+                        record_revisions(connection, ["skill"])
+                        await connection.invalidate()
+                        raise RuntimeError("invalidated after write")  # noqa: TRY003
+            assert observed == []
+
+            async with observed_db.transaction() as connection:
+                record_revisions(connection, ["memory"])
+            assert len(observed) == 1
+            assert observed[0].revisions == (("memory", 1),)
+        finally:
+            await observed_db.close()
+
+    asyncio.run(scenario())

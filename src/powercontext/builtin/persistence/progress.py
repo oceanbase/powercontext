@@ -28,9 +28,11 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import SQLAlchemyError
 
 from powercontext.limits import MAX_ARTIFACT_FAMILY_LENGTH
 
@@ -53,6 +55,11 @@ _PENDING_KEY = "_powercontext_progress_pending"
 _SAVEPOINTS_KEY = "_powercontext_progress_savepoints"
 _OBSERVER_KEY = "_powercontext_progress_observer"
 _CURRENT_COLLECTOR: ContextVar[ProgressCollector | None] = ContextVar("powercontext_progress_collector", default=None)
+# Map active sync SQLAlchemy Connections to their pre-invalidation DBAPI info
+# dict so rollback/savepoint hooks never re-resolve `connection.info` (which
+# raises PendingRollbackError on an invalidated connection inside an active
+# transaction).
+_CONNECTION_INFO: WeakKeyDictionary[Any, dict[str, Any]] = WeakKeyDictionary()
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,7 +152,7 @@ def install_progress_events(engine: Engine) -> None:
 def bind_progress_observer(connection: Any, observer: ProgressObserver | None) -> None:
     """Attach the observer to a newly checked-out connection and clear stale state."""
 
-    info = getattr(connection, "info", None)
+    info = _connection_info(connection, capture=True)
     if info is not None:
         info.pop(_PENDING_KEY, None)
         info.pop(_SAVEPOINTS_KEY, None)
@@ -162,54 +169,74 @@ def record_cursor(connection: Any, binding_name: str, previous_sequence: int, se
     """Buffer one actual forward journal movement, never an unchanged save."""
 
     distance = max(0, sequence - previous_sequence)
-    if distance == 0 or not _enabled(connection):
+    if distance == 0:
+        return
+    info = _connection_info(connection, capture=True)
+    if info is None or not _enabled_info(info):
         return
     family = CURSOR_BINDING_FAMILIES.get(binding_name, "other")
-    _pending(connection).append(("cursor", family, distance))
+    _pending_info(info).append(("cursor", family, distance))
 
 
 def record_revisions(connection: Any, families: list[str]) -> None:
     """Buffer immutable Artifact revision rows after their insert succeeds."""
 
-    if not families or not _enabled(connection):
+    if not families:
+        return
+    info = _connection_info(connection, capture=True)
+    if info is None or not _enabled_info(info):
         return
     counts: dict[str, int] = {}
     for family in families:
         normalized = family if _valid_family(family) else "other"
         counts[normalized] = counts.get(normalized, 0) + 1
-    pending = _pending(connection)
+    pending = _pending_info(info)
     pending.extend(("revision", family, count) for family, count in counts.items())
 
 
 def _enabled(connection: Any) -> bool:
-    return _CURRENT_COLLECTOR.get() is not None or connection.info.get(_OBSERVER_KEY) is not None
+    info = _connection_info(connection)
+    return _enabled_info(info)
 
 
-def _pending(connection: Any) -> list[tuple[str, str, int]]:
-    return connection.info.setdefault(_PENDING_KEY, [])
+def _enabled_info(info: dict[str, Any] | None) -> bool:
+    return _CURRENT_COLLECTOR.get() is not None or (info is not None and info.get(_OBSERVER_KEY) is not None)
+
+
+def _pending_info(info: dict[str, Any]) -> list[tuple[str, str, int]]:
+    return info.setdefault(_PENDING_KEY, [])
 
 
 def _savepoint(connection: Any, *_args: Any) -> None:
-    if _enabled(connection):
-        connection.info.setdefault(_SAVEPOINTS_KEY, []).append(len(_pending(connection)))
+    info = _connection_info(connection, capture=True)
+    if info is not None and _enabled_info(info):
+        info.setdefault(_SAVEPOINTS_KEY, []).append(len(_pending_info(info)))
 
 
 def _release_savepoint(connection: Any, *_args: Any) -> None:
-    savepoints = connection.info.get(_SAVEPOINTS_KEY)
+    info = _connection_info(connection)
+    if info is None:
+        return
+    savepoints = info.get(_SAVEPOINTS_KEY)
     if savepoints:
         savepoints.pop()
 
 
 def _rollback_savepoint(connection: Any, *_args: Any) -> None:
-    savepoints = connection.info.get(_SAVEPOINTS_KEY)
-    pending = connection.info.get(_PENDING_KEY)
+    info = _connection_info(connection)
+    if info is None:
+        return
+    savepoints = info.get(_SAVEPOINTS_KEY)
+    pending = info.get(_PENDING_KEY)
     if savepoints and pending is not None:
         checkpoint = savepoints.pop()
         del pending[checkpoint:]
 
 
 def _rollback(connection: Any, *_args: Any) -> None:
-    discard_progress(connection.info)
+    discard_progress(connection)
+    with suppress(TypeError):
+        _CONNECTION_INFO.pop(_sync_connection(connection), None)
 
 
 def discard_progress(target: Any) -> None:
@@ -251,10 +278,33 @@ def publish_progress(target: Any) -> None:
             observer(delta)
 
 
-def _connection_info(target: Any) -> Any | None:
+def _sync_connection(target: Any) -> Any:
+    sync = getattr(target, "sync_connection", None)
+    return sync if sync is not None else target
+
+
+def _captured_info(sync: Any) -> dict[str, Any] | None:
+    with suppress(TypeError):
+        return _CONNECTION_INFO.get(sync)
+    return None
+
+
+def _connection_info(target: Any, *, capture: bool = False) -> dict[str, Any] | None:
     if isinstance(target, dict):
         return target
-    return getattr(target, "info", None)
+    sync = _sync_connection(target)
+    if getattr(sync, "invalidated", False) or getattr(sync, "closed", False):
+        return _captured_info(sync)
+    try:
+        info = getattr(sync, "info", None)
+    except SQLAlchemyError:
+        return _captured_info(sync)
+    if not isinstance(info, dict):
+        return _captured_info(sync)
+    if capture:
+        with suppress(TypeError):
+            _CONNECTION_INFO[sync] = info
+    return info
 
 
 def _bucket_index(distance: int) -> int:

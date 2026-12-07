@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Literal, cast
 from unittest.mock import Mock
@@ -36,7 +37,7 @@ from powercontext.builtin.runtime.observations import DurationObservations
 from powercontext.builtin.runtime.readiness import DependencyReadinessSnapshot, RuntimeReadinessSnapshot
 from powercontext.server.factory import create_server_app
 from powercontext.server.logging import _OperationalStreamHandler, log_record_failures
-from powercontext.server.metrics import ServerMetrics
+from powercontext.server.metrics import ServerMetrics, observe_executor_submits
 from tests.test_server_metrics import _settings
 
 
@@ -483,5 +484,24 @@ def test_standby_metrics_distinguish_unobserved_backlog_from_idle_leader(tmp_pat
                         samples, "artifact_processing_requested_snapshot_timestamp_seconds", family="memory"
                     )
                     assert (observed_at > 0) == (role == "leader")
+
+    asyncio.run(scenario())
+
+
+def test_observe_executor_submits_tracks_thread_pools_and_leaves_process_pools_unchanged():
+    async def scenario() -> None:
+        metrics = ServerMetrics(role="api")
+        loop = asyncio.get_running_loop()
+        with (
+            ThreadPoolExecutor(max_workers=1) as thread_pool,
+            ProcessPoolExecutor(max_workers=1) as process_pool,
+            observe_executor_submits(metrics),
+        ):
+            assert await loop.run_in_executor(None, abs, -1) == 1
+            assert await loop.run_in_executor(thread_pool, abs, -3) == 3
+            assert await loop.run_in_executor(process_pool, abs, -2) == 2
+
+        samples = _samples(metrics.render().decode())
+        assert _value(samples, "executor_submit_wait_seconds_count") == 2
 
     asyncio.run(scenario())

@@ -616,7 +616,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "topk(10, sum by (scope) (count_over_time({service_name=~\"powercontext.*\"} | json | service_target=~`${instance:regex}` | (service_owner_role=~`${role:regex}` or (service_owner_role=\"\" and service_role=~`${role:regex}`)) | family=~`${family:raw}` | scope != \"\" [$__range])))",
+          "expr": "topk(10, sum by (scope) (count_over_time({service_name=~\"powercontext.*\"} | json | service_target=~`${instance:regex}` | (service_owner_role=~`${role:regex}` or (service_owner_role=\"\" and service_role=~`${role:regex}`)) | family=~`${family:regex}` | scope != \"\" [$__range])))",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -1884,7 +1884,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(count_over_time(probe_success{job=~\"blackbox.*\"} == 0[$__range]))",
+          "expr": "sum(count_over_time(probe_success{job=~\"blackbox.*\"}[$__range]) - sum_over_time(probe_success{job=~\"blackbox.*\"}[$__range]))",
           "legendFormat": "",
           "instant": true,
           "range": false

@@ -20,6 +20,7 @@ import asyncio
 import math
 import re
 from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager, suppress
 from threading import RLock
 from time import perf_counter, time
@@ -720,7 +721,7 @@ async def event_loop_lag_monitor(metrics: ServerMetrics, interval_seconds: float
 
 @contextmanager
 def observe_executor_submits(metrics: ServerMetrics) -> Iterator[None]:
-    """Observe wait until execution starts for run_in_executor calls on this event loop."""
+    """Observe wait until execution starts for thread-executor run_in_executor calls on this event loop."""
 
     loop = cast(Any, asyncio.get_running_loop())
     original = loop.run_in_executor
@@ -728,6 +729,13 @@ def observe_executor_submits(metrics: ServerMetrics) -> Iterator[None]:
     previous_attribute = getattr(loop, "__dict__", {}).get("run_in_executor", missing)
 
     def observed(executor: Any, func: Any, *args: Any, **kwargs: Any) -> Any:
+        # Leave ProcessPoolExecutor and other non-thread executors untouched:
+        # local closures cannot be pickled across processes and child processes
+        # cannot update this process's in-memory ServerMetrics.
+        effective_executor = getattr(loop, "_default_executor", None) if executor is None else executor
+        if effective_executor is not None and not isinstance(effective_executor, ThreadPoolExecutor):
+            return original(executor, func, *args, **kwargs)
+
         submitted_at = perf_counter()
 
         def started() -> Any:
