@@ -14161,7 +14161,7 @@ components:
       properties:
         schema_version:
           type: string
-          enum: [powercontext.prompt.v1]
+          enum: [powercontext.prompt.v1, powercontext.prompt.v2]
         mode:
           type: string
           enum: [auto, custom]
@@ -14173,6 +14173,11 @@ components:
           maxItems: 50
           items:
             $ref: "#/components/schemas/PromptDemonstration"
+        system_prompt_id:
+          type: string
+          nullable: true
+          maxLength: 128
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
     PromptDemonstration:
       type: object
       additionalProperties: false
@@ -14248,6 +14253,9 @@ components:
         mode:
           type: string
           enum: [auto, custom]
+        system_prompt_id:
+          type: string
+          nullable: true
         artifact:
           nullable: true
           allOf:

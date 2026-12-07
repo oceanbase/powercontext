@@ -158,6 +158,7 @@ class PromptService:
             status=capability.status,
             reason=capability.reason,
             mode=mode,
+            system_prompt_id=None if head is None else head.content.system_prompt_id,
             artifact=None if head is None else head.as_ref(),
             effective=effective,
             builtin=builtin,
@@ -171,7 +172,7 @@ class PromptService:
         elif self.registry.capabilities[key].status != "supported":
             # External components keep their own Auto behavior; do not attribute a built-in Prompt to them.
             return None
-        return definition.resolve(scope_id, head)
+        return definition.resolve(scope_id, head, system_prompts=self.registry.system_prompts)
 
     @asynccontextmanager
     async def bind(self, scope_id: str, key: str, /) -> AsyncIterator[ResolvedPrompt | None]:
@@ -182,14 +183,17 @@ class PromptService:
         selection = await self.resolve(scope_id, key)
         if selection is not None:
             prefix = f"powercontext.prompt.{key}"
-            trace.get_current_span().set_attributes({
+            attributes: dict[str, str | int] = {
                 f"{prefix}.selection": selection.selection,
                 f"{prefix}.version": selection.selected_version,
                 f"{prefix}.definition_version": selection.definition_version,
                 f"{prefix}.builtin_version": selection.builtin_version,
                 f"{prefix}.compiled_digest": selection.compiled_digest,
                 f"{prefix}.demonstration_count": len(selection.demonstrations),
-            })
+            }
+            if selection.system_prompt_id is not None:
+                attributes[f"{prefix}.system_prompt_id"] = selection.system_prompt_id
+            trace.get_current_span().set_attributes(attributes)
         # Clear same-key outer bindings even for an unsupported component in a different Scope.
         selections = tuple(item for item in _SELECTIONS.get() if item.key != key)
         token = _SELECTIONS.set(selections if selection is None else (*selections, selection))

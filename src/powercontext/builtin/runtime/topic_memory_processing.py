@@ -1936,6 +1936,7 @@ async def _open_topic_memory_processor(spec: TopicMemoryWorkerSpec, scope_id: st
                         f"topic_memory.{stage}"
                         for stage in ("probe", "global", "planner", "evolve", "temporary", "reduce", "reconcile")
                     ),
+                    system_prompts=config.system_prompts,
                 ),
             )
         )

@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field, SecretStr, field_validator, model_validat
 from pydantic_settings import BaseSettings, InitSettingsSource, PydanticBaseSettingsSource, SettingsConfigDict
 from typing_extensions import override
 
+from powercontext.builtin.artifacts.prompt.models import SYSTEM_PROMPT_ID_PATTERN, SystemPromptEntry
 from powercontext.builtin.artifacts.skill import AgentSkillTarget
 from powercontext.builtin.code.models import CodeConfig
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
@@ -250,6 +251,10 @@ class ServerSettings(BaseSettings):
     handoff_generation_verification_secrets: tuple[SecretStr, ...] = Field(default=(), max_length=8, repr=False)
     code: CodeConfig = Field(default_factory=CodeConfig)
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
+    # Deployment-owned complete system prompts that Scopes may bind by stable identifier; fixed at startup.
+    system_prompts: dict[Annotated[str, Field(pattern=SYSTEM_PROMPT_ID_PATTERN)], SystemPromptEntry] = Field(
+        default_factory=dict
+    )
     plugins_dir: Path | None = None
     # How often each Server process rescans plugins_dir for added, changed, and removed plugins; 0 turns it off.
     plugins_rescan_seconds: float = Field(default=60, ge=0)

@@ -20,7 +20,7 @@ import unicodedata
 from typing import Annotated, ClassVar, Literal
 
 import rfc8785
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_serializer, model_validator
 
 from powercontext.artifacts import Artifact, ArtifactRef
 
@@ -28,6 +28,8 @@ MAX_PROMPT_INSTRUCTIONS = 32_768
 MAX_PROMPT_DEMONSTRATIONS = 50
 MAX_DEMONSTRATION_BYTES = 64 * 1024
 MAX_PROMPT_BYTES = 256 * 1024
+MAX_SYSTEM_PROMPT_BYTES = MAX_PROMPT_BYTES
+SYSTEM_PROMPT_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
 
 PromptKey = Literal[
     "atomic_memory.extract",
@@ -84,13 +86,31 @@ class PromptDemonstration(_PromptValue):
         return self
 
 
+class SystemPromptEntry(_PromptValue):
+    """Deployment-owned complete system prompt text, addressable by a stable identifier."""
+
+    version: Annotated[int, Field(ge=1)]
+    keys: dict[PromptKey, str]
+
+    @field_validator("keys")
+    @classmethod
+    def normalize_keys(cls, value: dict[PromptKey, str]) -> dict[PromptKey, str]:
+        normalized = {key: unicodedata.normalize("NFC", text).strip() for key, text in value.items()}
+        if any(not text for text in normalized.values()):
+            raise ValueError("system prompt text must not be blank")  # noqa: TRY003
+        if len(rfc8785.dumps({str(key): text for key, text in normalized.items()})) > MAX_SYSTEM_PROMPT_BYTES:
+            raise ValueError("system prompt exceeds the canonical JSON size limit")  # noqa: TRY003
+        return normalized
+
+
 class PromptContent(_PromptValue):
     """Canonical content; typed demonstration compatibility belongs to its Definition."""
 
-    schema_version: Literal["powercontext.prompt.v1"]
+    schema_version: Literal["powercontext.prompt.v1", "powercontext.prompt.v2"]
     mode: Literal["auto", "custom"]
     instructions: Annotated[str, Field(max_length=MAX_PROMPT_INSTRUCTIONS)]
     demonstrations: Annotated[tuple[PromptDemonstration, ...], Field(max_length=MAX_PROMPT_DEMONSTRATIONS)]
+    system_prompt_id: Annotated[str | None, Field(pattern=SYSTEM_PROMPT_ID_PATTERN)] = None
 
     @field_validator("instructions")
     @classmethod
@@ -99,6 +119,8 @@ class PromptContent(_PromptValue):
 
     @model_validator(mode="after")
     def require_valid_mode_and_size(self) -> PromptContent:
+        if self.schema_version == "powercontext.prompt.v1" and self.system_prompt_id is not None:
+            raise ValueError("v1 Prompt content cannot bind a system prompt")  # noqa: TRY003
         if self.mode == "auto" and (self.instructions or self.demonstrations):
             raise ValueError("Auto requires empty instructions and demonstrations")  # noqa: TRY003
         if self.mode == "custom" and not self.instructions:
@@ -106,6 +128,15 @@ class PromptContent(_PromptValue):
         if len(rfc8785.dumps(self.model_dump(mode="json"))) > MAX_PROMPT_BYTES:
             raise ValueError("Prompt exceeds the canonical JSON size limit")  # noqa: TRY003
         return self
+
+    @model_serializer(mode="wrap")
+    def keep_v1_canonical(self, handler):
+        """Version 1 documents stay byte-identical; only version 2 may carry the binding field."""
+
+        data = handler(self)
+        if self.schema_version == "powercontext.prompt.v1":
+            data.pop("system_prompt_id", None)
+        return data
 
 
 class Prompt(Artifact[PromptContent]):
@@ -146,6 +177,7 @@ class PromptConfiguration(_PromptValue):
     status: Literal["supported", "disabled", "unsupported"]
     reason: Literal["operation_disabled", "provider_not_configured", "injected_component"] | None
     mode: Literal["auto", "custom"]
+    system_prompt_id: str | None = None
     artifact: ArtifactRef | None
     effective: PromptInstructions | None
     builtin: BuiltinPromptInstructions | None
@@ -181,6 +213,7 @@ class ResolvedPrompt(_PromptValue):
     selection: Literal["built_in", "artifact"]
     artifact: ArtifactRef | None
     selected_version: str
+    system_prompt_id: str | None = None
     compiled_digest: str
     instructions: str = Field(repr=False)
     demonstrations: tuple[PromptDemonstration, ...] = Field(repr=False)
@@ -196,6 +229,8 @@ class ResolvedPrompt(_PromptValue):
             "powercontext.prompt.compiled_digest": self.compiled_digest,
             "powercontext.prompt.demonstration_count": len(self.demonstrations),
         }
+        if self.system_prompt_id is not None:
+            attributes["powercontext.prompt.system_prompt_id"] = self.system_prompt_id
         if self.artifact is not None:
             attributes.update({
                 "powercontext.prompt.artifact.family": self.artifact.family,

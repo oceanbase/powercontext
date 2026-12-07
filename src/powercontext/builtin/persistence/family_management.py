@@ -226,6 +226,18 @@ class PromptManagementWriter(_RepositoryFamilyWriter):
     ) -> Prompt:
         """Publish a reviewed configuration using the normal Prompt validation and Artifact CAS."""
 
+        # A review cannot bind, change, or clear the deployment system prompt a Scope selected.
+        system_prompt_id = current.content.system_prompt_id
+        content = content.model_copy(
+            update={
+                "system_prompt_id": system_prompt_id,
+                "schema_version": (
+                    "powercontext.prompt.v2"
+                    if system_prompt_id is not None and content.schema_version != "powercontext.prompt.v2"
+                    else content.schema_version
+                ),
+            }
+        )
         self._registry.validate(current.artifact_id, content)
         return cast(
             Prompt,

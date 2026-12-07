@@ -69,6 +69,8 @@ from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RequestUsage
 
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
+from powercontext.builtin.artifacts.prompt.models import ResolvedPrompt
+from powercontext.builtin.artifacts.prompt.service import _SELECTIONS
 from powercontext.builtin.inference import (
     InferenceTimeoutError,
     InferenceUnavailableError,
@@ -236,6 +238,50 @@ def test_structured_generator_passes_explicit_model_settings() -> None:
 
         assert result.output == Answer("stable")
         assert observed_temperatures == [0.0]
+
+    asyncio.run(scenario())
+
+
+def test_structured_generator_applies_a_bound_deployment_system_prompt() -> None:
+    observed: list[str | None] = []
+
+    async def record_instructions(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        del messages
+        observed.append(info.instructions)
+        return ModelResponse(parts=[TextPart('{"value":"stable"}')])
+
+    async def scenario() -> None:
+        generator = PydanticAIStructuredGenerator(
+            model=FunctionModel(record_instructions),
+            instructions="Built-in instructions.",
+            input_type=Question,
+            output_type=Answer,
+            prompt_key="memory.extract",
+        )
+        selection = ResolvedPrompt(
+            scope_id="scope-a",
+            key="memory.extract",
+            definition_version="powercontext.prompt.memory.extract.v1",
+            builtin_version="powercontext.prompt.memory.extract.v1",
+            selection="built_in",
+            artifact=None,
+            selected_version="deployment-baseline@2",
+            system_prompt_id="deployment-baseline",
+            compiled_digest="0" * 64,
+            instructions="",
+            demonstrations=(),
+            compiled_instructions="Deployment instructions.",
+        )
+        token = _SELECTIONS.set((selection,))
+        try:
+            result = await generator.generate(Question("bounded evidence"))
+        finally:
+            _SELECTIONS.reset(token)
+
+        assert result.output == Answer("stable")
+        assert observed[0] is not None
+        assert observed[0].startswith("Deployment instructions.")
+        assert "Built-in instructions." not in observed[0]
 
     asyncio.run(scenario())
 

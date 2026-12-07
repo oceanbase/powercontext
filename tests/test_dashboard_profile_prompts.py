@@ -34,7 +34,12 @@ from powercontext.builtin.artifacts.profile.generation import (
     PROFILE_INSTRUCTIONS_VERSION,
 )
 from powercontext.builtin.artifacts.profile.service import ProfileGenerationInput, ProfileGenerationOutput
-from powercontext.builtin.artifacts.prompt import PROMPT_KEYS, PromptDemonstration, PromptRegistry
+from powercontext.builtin.artifacts.prompt import (
+    PROMPT_KEYS,
+    PromptDemonstration,
+    PromptRegistry,
+    SystemPromptEntry,
+)
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
 from powercontext.builtin.authz import PrincipalRef
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
@@ -165,12 +170,14 @@ def _set_prompt_registry(
     supported: frozenset[str] = frozenset(),
     injected: frozenset[str] = frozenset(),
     disabled: frozenset[str] = frozenset(),
+    system_prompts: dict[str, SystemPromptEntry] | None = None,
 ) -> PromptRegistry:
     registry = PromptRegistry(
         builtin_prompt_definitions(),
         supported=supported,
         injected=injected,
         disabled=disabled,
+        system_prompts=system_prompts,
     )
     app = cast(FastAPI, client.app)
     runtime = app.state.application
@@ -710,10 +717,11 @@ def test_dashboard_preserves_existing_demonstrations_across_edits_and_clears_on_
     rev2_artifact = dashboard.get(f"/v1/scopes/{scope}/artifacts/prompt/profile.generate").json()
     assert rev2_artifact["revision"] == 2
     assert rev2_artifact["content"] == {
-        "schema_version": "powercontext.prompt.v1",
+        "schema_version": "powercontext.prompt.v2",
         "mode": "custom",
         "instructions": "Updated guidance keeping demonstrations.",
         "demonstrations": [demo],
+        "system_prompt_id": None,
     }
 
     returned_auto = _post_profile_prompt(
@@ -728,10 +736,11 @@ def test_dashboard_preserves_existing_demonstrations_across_edits_and_clears_on_
     rev3_artifact = dashboard.get(f"/v1/scopes/{scope}/artifacts/prompt/profile.generate").json()
     assert rev3_artifact["revision"] == 3
     assert rev3_artifact["content"] == {
-        "schema_version": "powercontext.prompt.v1",
+        "schema_version": "powercontext.prompt.v2",
         "mode": "auto",
         "instructions": "",
         "demonstrations": [],
+        "system_prompt_id": None,
     }
 
 
@@ -766,10 +775,11 @@ def test_return_to_auto_and_immutable_history_rollback_create_new_revision(dashb
     assert to_auto.status_code == 303, to_auto.text
     rev2 = dashboard.get(f"/v1/scopes/{scope}/artifacts/prompt/profile.generate/revisions/2").json()
     assert rev2["content"] == {
-        "schema_version": "powercontext.prompt.v1",
+        "schema_version": "powercontext.prompt.v2",
         "mode": "auto",
         "instructions": "",
         "demonstrations": [],
+        "system_prompt_id": None,
     }
     config_auto = dashboard.get(f"/v1/scopes/{scope}/prompts/profile.generate").json()
     assert config_auto["mode"] == "auto"
@@ -1095,7 +1105,9 @@ def test_disabled_access_mode_allows_profile_prompt_editing(tmp_path: Path) -> N
         ),
     )
     with TestClient(app) as client:
-        _set_prompt_registry(client, supported=frozenset({"profile.generate"}))
+        _set_prompt_registry(
+            client, supported=frozenset({"profile.generate"}), system_prompts=_baseline_system_prompts()
+        )
         scope = create_scope(client, "Open access prompt")["scope_id"]
         opened = client.get(
             "/dashboard/prompts", params={"scope": scope, "prompt_key": "profile.generate", "lang": "en"}
@@ -1111,6 +1123,14 @@ def test_disabled_access_mode_allows_profile_prompt_editing(tmp_path: Path) -> N
         )
         assert saved.status_code == 303, saved.text
         assert client.get(f"/v1/scopes/{scope}/prompts/profile.generate").json()["mode"] == "custom"
+        # The single-machine trust model does not add a deployment-admin requirement for the binding.
+        bound = client.put(
+            f"/v1/scopes/{scope}/artifacts/prompt/profile.generate",
+            headers={"If-Match": '"revision:1"'},
+            json={"content": _binding_content(mode="auto", system_prompt_id="deployment-baseline")},
+        )
+        assert bound.status_code == 200, bound.text
+        assert bound.json()["content"]["system_prompt_id"] == "deployment-baseline"
 
 
 @pytest.mark.parametrize("language", ["en", "zh"])
@@ -1945,3 +1965,216 @@ def test_invalid_prompt_saved_revision_query_returns_200_without_success_banner(
         )
         assert page.status_code == 200, f"failed for {bad_revision[:12]!r}: {page.text}"
         assert "alert-success" not in page.text
+
+
+def _binding_content(*, mode: str, instructions: str = "", system_prompt_id: str | None = None) -> dict[str, Any]:
+    return {
+        "schema_version": "powercontext.prompt.v2",
+        "mode": mode,
+        "instructions": instructions if mode == "custom" else "",
+        "demonstrations": [],
+        "system_prompt_id": system_prompt_id,
+    }
+
+
+def _prompt_artifact(prompt_key: str, content: dict[str, Any]) -> dict[str, Any]:
+    return {"family": "prompt", "prompt_key": prompt_key, "content": content}
+
+
+def _baseline_system_prompts() -> dict[str, SystemPromptEntry]:
+    return {
+        "deployment-baseline": SystemPromptEntry(
+            version=2, keys={"profile.generate": "Deployment baseline profile system prompt."}
+        ),
+        "alternate-baseline": SystemPromptEntry(
+            version=1, keys={"profile.generate": "Alternate baseline profile system prompt."}
+        ),
+    }
+
+
+def test_dashboard_edits_preserve_the_scope_system_prompt_binding(dashboard: TestClient) -> None:
+    _set_prompt_registry(
+        dashboard, supported=frozenset({"profile.generate"}), system_prompts=_baseline_system_prompts()
+    )
+    scope = create_scope(dashboard, "System prompt binding carry")["scope_id"]
+    created = dashboard.post(
+        f"/v1/scopes/{scope}/artifacts",
+        json=_prompt_artifact(
+            "profile.generate", _binding_content(mode="auto", system_prompt_id="deployment-baseline")
+        ),
+    )
+    assert created.status_code == 201, created.text
+
+    configuration = dashboard.get(f"/v1/scopes/{scope}/prompts/profile.generate").json()
+    assert configuration["system_prompt_id"] == "deployment-baseline"
+
+    edited = _post_profile_prompt(
+        dashboard,
+        scope=scope,
+        mode="custom",
+        instructions="Keep the deployment contract.",
+        expected_etag='"revision:1"',
+    )
+    assert edited.status_code == 303, edited.text
+    revision_2 = dashboard.get(f"/v1/scopes/{scope}/artifacts/prompt/profile.generate").json()
+    assert revision_2["content"] == _binding_content(
+        mode="custom",
+        instructions="Keep the deployment contract.",
+        system_prompt_id="deployment-baseline",
+    )
+
+    returned_auto = _post_profile_prompt(
+        dashboard, scope=scope, mode="auto", instructions="", expected_etag='"revision:2"'
+    )
+    assert returned_auto.status_code == 303, returned_auto.text
+    revision_3 = dashboard.get(f"/v1/scopes/{scope}/artifacts/prompt/profile.generate").json()
+    assert revision_3["content"] == _binding_content(mode="auto", system_prompt_id="deployment-baseline")
+
+
+def test_system_prompt_binding_changes_require_server_admin(
+    dashboard: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _set_prompt_registry(
+        dashboard, supported=frozenset({"profile.generate"}), system_prompts=_baseline_system_prompts()
+    )
+    scope = create_scope(dashboard, "System prompt binding admin")["scope_id"]
+    scope_admin = PrincipalRef(type="user", id="binding-scope-admin")
+    _grant(
+        dashboard,
+        {"type": scope_admin.type, "id": scope_admin.id},
+        {"type": "scope", "scope_id": scope},
+        "scope.admin",
+    )
+    authentication = cast(FastAPI, dashboard.app).state.authentication_provider
+    path = f"/v1/scopes/{scope}/artifacts/prompt/profile.generate"
+
+    with monkeypatch.context() as patch:
+        patch.setattr(authentication, "_principal", scope_admin)
+        # A Scope administrator cannot bind a deployment system prompt by normal creation.
+        denied_create = dashboard.post(
+            f"/v1/scopes/{scope}/artifacts",
+            json=_prompt_artifact(
+                "profile.generate", _binding_content(mode="auto", system_prompt_id="deployment-baseline")
+            ),
+        )
+        assert denied_create.status_code == 403, denied_create.text
+        created = dashboard.post(
+            f"/v1/scopes/{scope}/artifacts",
+            json=_prompt_artifact("profile.generate", _binding_content(mode="auto")),
+        )
+        assert created.status_code == 201, created.text
+
+        # Ordinary guidance edits that leave the binding unchanged remain available.
+        guidance = dashboard.put(
+            path,
+            headers={"If-Match": '"revision:1"'},
+            json={
+                "content": _binding_content(
+                    mode="custom", instructions="Scope administrator guidance.", system_prompt_id=None
+                )
+            },
+        )
+        assert guidance.status_code == 200, guidance.text
+        assert guidance.json()["content"]["system_prompt_id"] is None
+
+        # Binding the identifier is rejected for a normal writer.
+        denied = dashboard.put(
+            path,
+            headers={"If-Match": '"revision:2"'},
+            json={
+                "content": _binding_content(
+                    mode="custom",
+                    instructions="Scope administrator guidance.",
+                    system_prompt_id="deployment-baseline",
+                )
+            },
+        )
+        assert denied.status_code == 403, denied.text
+        assert dashboard.get(path).json()["content"]["system_prompt_id"] is None
+
+    # A deployment administrator may bind, change, and clear the identifier.
+    bound = dashboard.put(
+        path,
+        headers={"If-Match": '"revision:2"'},
+        json={
+            "content": _binding_content(
+                mode="custom", instructions="Scope administrator guidance.", system_prompt_id="deployment-baseline"
+            )
+        },
+    )
+    assert bound.status_code == 200, bound.text
+    assert bound.json()["content"]["system_prompt_id"] == "deployment-baseline"
+
+    with monkeypatch.context() as patch:
+        patch.setattr(authentication, "_principal", scope_admin)
+        same_binding = dashboard.put(
+            path,
+            headers={"If-Match": '"revision:3"'},
+            json={
+                "content": _binding_content(
+                    mode="custom",
+                    instructions="Updated scope administrator guidance.",
+                    system_prompt_id="deployment-baseline",
+                )
+            },
+        )
+        assert same_binding.status_code == 200, same_binding.text
+        for content in (
+            _binding_content(
+                mode="custom",
+                instructions="Updated scope administrator guidance.",
+                system_prompt_id="alternate-baseline",
+            ),
+            _binding_content(mode="custom", instructions="Updated scope administrator guidance."),
+        ):
+            denied = dashboard.put(path, headers={"If-Match": '"revision:4"'}, json={"content": content})
+            assert denied.status_code == 403, denied.text
+        assert dashboard.get(path).json()["content"]["system_prompt_id"] == "deployment-baseline"
+
+    cleared = dashboard.put(
+        path,
+        headers={"If-Match": '"revision:4"'},
+        json={"content": _binding_content(mode="custom", instructions="Updated scope administrator guidance.")},
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["content"]["system_prompt_id"] is None
+
+
+def test_unconfigured_system_prompt_identifier_is_rejected(dashboard: TestClient) -> None:
+    _set_prompt_registry(
+        dashboard, supported=frozenset({"profile.generate"}), system_prompts=_baseline_system_prompts()
+    )
+    scope = create_scope(dashboard, "Unknown system prompt")["scope_id"]
+
+    rejected = dashboard.post(
+        f"/v1/scopes/{scope}/artifacts",
+        json=_prompt_artifact("profile.generate", _binding_content(mode="auto", system_prompt_id="not-configured")),
+    )
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()["error"]["code"] == "unknown_system_prompt_id"
+    assert dashboard.get(f"/v1/scopes/{scope}/artifacts/prompt").json()["items"] == []
+
+
+def test_server_settings_system_prompts_reach_the_runtime(tmp_path: Path) -> None:
+    from powercontext.builtin.runtime import InferenceConfig
+
+    app = create_server_app(
+        settings=ServerSettings(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path}/configured-prompts.db"),
+            dashboard=DashboardConfig(enabled=True),
+            inference=InferenceConfig(generation_model="test"),
+            mcp=McpConfig(enabled=False),
+            system_prompts=_baseline_system_prompts(),
+        ),
+    )
+    with TestClient(app) as client:
+        scope = create_scope(client, "Configured system prompts")["scope_id"]
+        created = client.post(
+            f"/v1/scopes/{scope}/artifacts",
+            json=_prompt_artifact(
+                "profile.generate", _binding_content(mode="auto", system_prompt_id="deployment-baseline")
+            ),
+        )
+        assert created.status_code == 201, created.text
+        configuration = client.get(f"/v1/scopes/{scope}/prompts/profile.generate").json()
+        assert configuration["system_prompt_id"] == "deployment-baseline"

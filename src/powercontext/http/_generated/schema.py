@@ -15679,13 +15679,19 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             },
             "PromptContent": {
                 "properties": {
-                    "schema_version": {"type": "string", "enum": ["powercontext.prompt.v1"]},
+                    "schema_version": {"type": "string", "enum": ["powercontext.prompt.v1", "powercontext.prompt.v2"]},
                     "mode": {"type": "string", "enum": ["auto", "custom"]},
                     "instructions": {"type": "string", "maxLength": 32768},
                     "demonstrations": {
                         "items": {"$ref": "#/components/schemas/PromptDemonstration"},
                         "type": "array",
                         "maxItems": 50,
+                    },
+                    "system_prompt_id": {
+                        "type": "string",
+                        "maxLength": 128,
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+                        "nullable": True,
                     },
                 },
                 "additionalProperties": False,
@@ -15763,6 +15769,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "nullable": True,
                     },
                     "mode": {"type": "string", "enum": ["auto", "custom"]},
+                    "system_prompt_id": {"type": "string", "nullable": True},
                     "artifact": {"allOf": [{"$ref": "#/components/schemas/ArtifactReference"}], "nullable": True},
                     "artifact_etag": {
                         "type": "string",

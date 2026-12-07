@@ -119,10 +119,12 @@ an inference provider. It requires `scope.read` and, when a saved Prompt exists,
   memory extraction profile.
 - `artifact` and `artifact_etag`: the saved head reference and its conditional-write token. Both are null before the
   first save. A saved Auto revision retains its reference even though its effective instructions come from the runtime.
+- `system_prompt_id`: the deployment system prompt identifier bound to the saved revision, or null when unbound.
 
 Disabled operations remain readable. Externally injected components return null for `effective` and `builtin` because
 they manage their own prompts. The read response is not a Prompt write payload: saving Auto still uses empty
-`instructions` and `demonstrations` in `powercontext.prompt.v1` content.
+`instructions` and `demonstrations` in `powercontext.prompt.v1` and `powercontext.prompt.v2` content. Version 2
+content may also carry `system_prompt_id`; changing the binding requires deployment administrator authority.
 
 The `/dashboard/prompts` page shows all configured Prompts. For `profile.generate`, it also provides an editor
 accessible from **Profile → Generation prompt**: select a Scope, view Auto/Custom mode, effective instructions,

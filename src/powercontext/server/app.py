@@ -653,6 +653,7 @@ from powercontext.http import (
     ReplaceAccessBindingRequest,
     ReplaceArtifactRequest,
     ReplacePluginArtifactRequest,
+    ReplacePromptArtifactRequest,
     ResolveExternalSkillRequest,
     ResolveScopeBindingRequest,
     ResolveScopeSelectionRequest,
@@ -3157,6 +3158,8 @@ async def create_artifact(
     if isinstance(request.root, CreatePluginArtifactRequest):
         return await _create_plugin_artifact(scope_id, request.root, response, http_request, application)
     builtin = request.root
+    if isinstance(builtin.root, CreatePromptArtifactRequest) and builtin.root.content.system_prompt_id is not None:
+        await _require_server_admin(http_request, CREATE_ARTIFACT.operation_id)
     result = await application.records.for_scope(scope_id).create_artifact(
         builtin.root.family,
         _artifact_write(builtin),
@@ -3679,6 +3682,10 @@ async def replace_artifact(
     if family.value == "memory":
         raise BaseOperationNotSupportedError("artifact_family", "memory", "collection writes")
     expected_etag = _require_artifact_etag(if_match)
+    if isinstance(request.root, ReplacePromptArtifactRequest):
+        current = await application.records.for_scope(scope_id).get_artifact(family.value, artifact_id)
+        if current.content.get("system_prompt_id") != request.root.content.system_prompt_id:
+            await _require_server_admin(http_request, REPLACE_ARTIFACT.operation_id)
     principal = current_principal()
     result = await application.records.for_scope(scope_id).replace_artifact(
         family.value,

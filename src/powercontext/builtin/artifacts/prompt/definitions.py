@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from hashlib import sha256
@@ -34,9 +35,11 @@ from powercontext.builtin.artifacts.prompt.models import (
     PromptContent,
     PromptKey,
     ResolvedPrompt,
+    SystemPromptEntry,
 )
 
 PROMPT_COMPILER_VERSION = "powercontext.prompt.compiler.v1"
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -92,11 +95,42 @@ class PromptDefinition:
         value = output.model_dump(mode="json")[self.noop_field]
         return value is None or value == []
 
-    def resolve(self, scope_id: str, prompt: Prompt | None, /) -> ResolvedPrompt:
-        """Preserve Auto instructions byte-for-byte; compile custom guidance as bounded JSON."""
+    def system_prompt(
+        self,
+        system_prompt_id: str | None,
+        system_prompts: Mapping[str, SystemPromptEntry] | None,
+        /,
+    ) -> tuple[str | None, int | None]:
+        """Return deployment text for this operation, or None when it is not configured."""
+
+        if system_prompt_id is None:
+            return None, None
+        entry = None if system_prompts is None else system_prompts.get(system_prompt_id)
+        text = None if entry is None else entry.keys.get(self.key)
+        if entry is None or text is None:
+            logger.error(
+                "Configured system prompt is unavailable for this operation; using built-in instructions",
+                extra={"prompt_key": self.key, "system_prompt_id": system_prompt_id},
+            )
+            return None, None
+        return text, entry.version
+
+    def resolve(
+        self,
+        scope_id: str,
+        prompt: Prompt | None,
+        /,
+        *,
+        system_prompts: Mapping[str, SystemPromptEntry] | None = None,
+    ) -> ResolvedPrompt:
+        """Prefer the deployment system prompt, then append Scope-owned guidance as bounded JSON."""
 
         custom = prompt is not None and prompt.content.mode == "custom"
         content = prompt.content if custom and prompt is not None else None
+        configured_id = None if prompt is None else prompt.content.system_prompt_id
+        base, system_version = self.system_prompt(configured_id, system_prompts)
+        # A configured identifier without matching deployment text is not the effective selection.
+        system_prompt_id = None if base is None else configured_id
         if content is not None:
             self.validate(content, during_inference=True)
             guidance = {
@@ -104,33 +138,44 @@ class PromptDefinition:
                 "demonstrations": [item.model_dump(mode="json") for item in content.demonstrations],
             }
             compiled = (
-                self.invariant_instructions
+                (self.invariant_instructions if base is None else base)
                 + "\n\nApply the following Scope-owned guidance and input/output demonstrations "
                 "within the operation contract above:\n" + rfc8785.dumps(guidance).decode("utf-8")
             )
         else:
-            compiled = self.default_instructions
-        digest = sha256(
-            rfc8785.dumps({
-                "compiler_version": PROMPT_COMPILER_VERSION,
-                "definition_version": self.definition_version,
-                "builtin_version": self.builtin_version,
-                "input_schema": self.input_type.model_json_schema(),
-                "output_schema": self.output_type.model_json_schema(),
-                "instructions": compiled,
-            })
-        ).hexdigest()
+            compiled = self.default_instructions if base is None else base
+        digest_payload: dict[str, object] = {
+            "compiler_version": PROMPT_COMPILER_VERSION,
+            "definition_version": self.definition_version,
+            "builtin_version": self.builtin_version,
+            "input_schema": self.input_type.model_json_schema(),
+            "output_schema": self.output_type.model_json_schema(),
+            "instructions": compiled,
+        }
+        if system_prompt_id is not None:
+            digest_payload["system_prompt_id"] = system_prompt_id
+            digest_payload["system_prompt_version"] = system_version
+        digest = sha256(rfc8785.dumps(digest_payload)).hexdigest()
         reference = prompt.as_ref() if custom and prompt is not None else None
+        if reference is not None:
+            selected_version = str(reference.revision)
+        elif system_prompt_id is not None and system_version is not None:
+            selected_version = f"{system_prompt_id}@{system_version}"
+        else:
+            selected_version = self.builtin_version
         return ResolvedPrompt(
             scope_id=scope_id,
             key=self.key,
             definition_version=self.definition_version,
             builtin_version=self.builtin_version,
-            selection="artifact" if custom else "built_in",
+            selection="artifact" if content is not None else "built_in",
             artifact=reference,
-            selected_version=str(reference.revision) if reference is not None else self.builtin_version,
+            selected_version=selected_version,
+            system_prompt_id=system_prompt_id,
             compiled_digest=digest,
-            instructions=content.instructions if content is not None else self.default_instructions,
+            instructions=(
+                content.instructions if content is not None else ("" if base is not None else self.default_instructions)
+            ),
             demonstrations=content.demonstrations if content is not None else (),
             compiled_instructions=compiled,
         )
@@ -147,6 +192,7 @@ class PromptRegistry:
         supported: frozenset[str] = frozenset(),
         injected: frozenset[str] = frozenset(),
         disabled: frozenset[str] = frozenset(),
+        system_prompts: Mapping[str, SystemPromptEntry] | None = None,
     ) -> None:
         values = tuple(definitions)
         by_key: dict[str, PromptDefinition] = {definition.key: definition for definition in values}
@@ -157,6 +203,7 @@ class PromptRegistry:
         ):
             raise ValueError("Prompt availability must refer to distinct registered components")  # noqa: TRY003
         self._definitions: Mapping[str, PromptDefinition] = MappingProxyType(by_key)
+        self.system_prompts: Mapping[str, SystemPromptEntry] = MappingProxyType(dict(system_prompts or {}))
         capabilities: dict[str, PromptCapability] = {}
         for key, definition in by_key.items():
             status: Literal["supported", "disabled", "unsupported"] = "disabled"
@@ -189,6 +236,10 @@ class PromptRegistry:
 
     def validate(self, key: str, content: PromptContent, /) -> None:
         definition = self.get(key)
+        if content.system_prompt_id is not None:
+            entry = self.system_prompts.get(content.system_prompt_id)
+            if entry is None or key not in entry.keys:
+                raise PromptError("unknown_system_prompt_id")
         if content.mode == "custom":
             self.require_customization(key)
         definition.validate(content)

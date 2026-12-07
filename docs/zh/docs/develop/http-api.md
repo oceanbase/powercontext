@@ -109,10 +109,12 @@ Scope 的读取角色继承提示词的读取和使用权限，创建者拥有�
 - `builtin`：当前部署的内置指令、版本和适用的 profile，记忆抽取会匹配运行时使用的 coding 或 conversation 配置。
 - `artifact` 和 `artifact_etag`：已保存的当前版本引用及其条件更新标记。首次保存前两者均为 null。
   已保存的 Auto 仍保留版本引用，其实际指令来自运行时。
+- `system_prompt_id`：已保存版本绑定的部署方系统提示词标识符，未绑定时为 null。
 
 未启用的操作仍可查看。外部注入组件自行管理提示词，因此其 `effective` 和 `builtin` 均为 null。
-读取结果不能直接作为 Prompt 内容写回：保存 Auto 时，`powercontext.prompt.v1` 中的 `instructions` 和
-`demonstrations` 仍为空。
+读取结果不能直接作为 Prompt 内容写回：保存 Auto 时，`powercontext.prompt.v1` 和
+`powercontext.prompt.v2` 中的 `instructions` 和 `demonstrations` 仍为空；v2 内容还可以携带
+`system_prompt_id`，绑定变更需要部署方管理员权限。
 
 `/dashboard/prompts` 页面展示所有已配置 Prompt。对于 `profile.generate`，该页面同时提供编辑入口，可从
 **Profile → 画像生成提示词** 进入：选择 Scope，查看 Auto/Custom 模式、当前生效指令、内置默认值、能力状态

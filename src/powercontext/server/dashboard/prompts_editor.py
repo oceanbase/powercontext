@@ -33,7 +33,7 @@ from powercontext.server.dashboard.revisions import _can_replace
 PROMPT_KEY = "profile.generate"
 MAX_BODY_BYTES = 512_000
 MAX_INSTRUCTIONS = 32_768
-SCHEMA_VERSION = "powercontext.prompt.v1"
+SCHEMA_VERSION = "powercontext.prompt.v2"
 MODES = {"auto", "custom"}
 
 
@@ -121,6 +121,8 @@ def _content(submission: Submission, current: dict[str, Any]) -> dict[str, Any]:
         "mode": submission.mode,
         "instructions": submission.instructions if custom else "",
         "demonstrations": keep,
+        # The editor edits text only; a deployment system prompt binding stays with the Scope.
+        "system_prompt_id": current.get("system_prompt_id"),
     }
 
 

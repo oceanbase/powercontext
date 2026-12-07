@@ -6085,11 +6085,12 @@ export interface components {
         /** @description Canonical content is limited to 256 KiB. Auto requires empty instructions and demonstrations; Custom requires non-blank trimmed NFC instructions. Demonstrations must match the registered operation types. */
         PromptContent: {
             /** @enum {string} */
-            schema_version: "powercontext.prompt.v1";
+            schema_version: "powercontext.prompt.v1" | "powercontext.prompt.v2";
             /** @enum {string} */
             mode: "auto" | "custom";
             instructions: string;
             demonstrations: components["schemas"]["PromptDemonstration"][];
+            system_prompt_id?: string | null;
         };
         /** @description A typed input/output pair limited to 64 KiB of canonical JSON. */
         PromptDemonstration: {
@@ -6129,6 +6130,7 @@ export interface components {
             reason: "operation_disabled" | "provider_not_configured" | "injected_component" | null;
             /** @enum {string} */
             mode: "auto" | "custom";
+            system_prompt_id?: string | null;
             artifact: components["schemas"]["ArtifactReference"] | null;
             /** @description ETag of the saved Artifact head for If-Match; null when no configuration has been saved. */
             artifact_etag: string | null;

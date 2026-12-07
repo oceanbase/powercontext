@@ -73,7 +73,7 @@ from powercontext.builtin.artifacts.profile.service import (
     ProfileGenerationOutput,
     ProfileGenerator,
 )
-from powercontext.builtin.artifacts.prompt import PromptRegistry
+from powercontext.builtin.artifacts.prompt import PromptRegistry, SystemPromptEntry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
 from powercontext.builtin.artifacts.prompt.service import DemonstrationGenerator
 from powercontext.builtin.artifacts.skill import AgentSkillProvider, ExternalSkillProvider, SkillGenerator
@@ -681,7 +681,7 @@ async def open_builtin_runtime(  # noqa: C901
                 if config.inference.generation_model is not None
             ),
         )
-        prompt_registry = _prompt_registry(config.runtime, components)
+        prompt_registry = _prompt_registry(config.runtime, components, system_prompts=config.system_prompts)
         if configured_reranker is not None and tracing is not None:
             configured_reranker = _TracingMemoryReranker(configured_reranker, tracing)
         # The decision role is always exposed fail-open wrapped; tracing, when enabled, is outermost
@@ -2497,6 +2497,8 @@ def _merge_headers(*values: Mapping[str, SecretStr]) -> dict[str, SecretStr]:
 def _prompt_registry(
     runtime: RuntimeConfig,
     components: tuple[tuple[str, object | None, object | None], ...],
+    *,
+    system_prompts: Mapping[str, SystemPromptEntry] | None = None,
 ) -> PromptRegistry:
     """Infer Prompt support from executable generated components in either process."""
 
@@ -2510,6 +2512,7 @@ def _prompt_registry(
         disabled=frozenset({"memory.rerank"})
         if not runtime.memory_rerank_enabled and "memory.rerank" not in injected
         else frozenset(),
+        system_prompts=system_prompts,
     )
 
 
