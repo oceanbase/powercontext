@@ -722,3 +722,60 @@ def test_narrow_visible_image_content_is_not_assumed_decorative():
     writer.write(buffer)
     document = parse_pdf(buffer.getvalue())
     assert document.coverage.covered == 0 and document.pages[0].warnings
+
+
+def test_aligned_ocr_between_separated_native_lines_cannot_be_dropped(monkeypatch):
+    from dataclasses import replace
+
+    from pc_knowledge_base.pdf_ocr import PdfOcr
+
+    original = PdfOcr.__call__
+
+    def merged(self, image):
+        facts = sorted(original(self, image), key=lambda fact: min(p[1] for p in fact.polygon))
+        assert len(facts) == 3
+        points = [p for f in facts for p in f.polygon]
+        left, top, right, bottom = (
+            min(p[0] for p in points),
+            min(p[1] for p in points),
+            max(p[0] for p in points),
+            max(p[1] for p in points),
+        )
+        return (
+            replace(
+                facts[0],
+                text=" ".join(f.text for f in facts),
+                polygon=((left, top), (right, top), (right, bottom), (left, bottom)),
+                characters=tuple(c for fact in facts for c in fact.characters),
+            ),
+        )
+
+    monkeypatch.setattr(PdfOcr, "__call__", merged)
+    source = mixed_pdf(
+        text("Visible maintenance heading", 28.8, 210) + text("Visible maintenance heading", 28.8, 90),
+        scan_text="Body.",
+        scan_xy=(80, 330),
+    )
+    document = parse_pdf(source)
+    assert (
+        "\n".join(b.text for b in document.blocks) == "Visible maintenance heading\nBody.\nVisible maintenance heading"
+    )
+    assert document.coverage.covered == 1
+
+
+def test_broken_native_character_mapping_does_not_suppress_scanned_text():
+    from pypdf import PdfReader
+
+    source = mixed_pdf(text("Visible heading", 28.8, 210) + text("XXXXX", 28.8, 160))
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(source)))
+    cmap = DecodedStreamObject()
+    cmap.set_data(
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def /CMapName /Test def /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <58> <FFFD> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end"
+    )
+    font_dictionary(writer.pages[0])[NameObject("/ToUnicode")] = writer._add_object(cmap)
+    output = io.BytesIO()
+    writer.write(output)
+    result = parse_pdf(output.getvalue())
+    value = "\n".join(b.text for b in result.blocks)
+    assert "Visible heading" in value and "Scanned maintenance body." in value
+    assert "�" not in value

@@ -378,6 +378,40 @@ class PageParseResult(_ContractModel):
         return self
 
 
+class PageCheckpoint(_ContractModel):
+    """Integrity envelope for one complete page; persistence is Worker-owned."""
+
+    schema_version: Literal[1] = 1
+    source_digest: Sha256
+    profile: ParserProfile
+    page: Index
+    payload_digest: Sha256
+    page_result: PageParseResult
+
+    @classmethod
+    def from_page(cls, result: PageParseResult) -> PageCheckpoint:
+        return cls(
+            source_digest=result.source_digest,
+            profile=result.profile,
+            page=result.page,
+            payload_digest=hashlib.sha256(canonical(result.model_dump(mode="json")).encode("utf-8")).hexdigest(),
+            page_result=result,
+        )
+
+    @model_validator(mode="after")
+    def validate_payload(self):
+        result = self.page_result
+        digest = hashlib.sha256(canonical(result.model_dump(mode="json")).encode("utf-8")).hexdigest()
+        if (
+            result.source_digest != self.source_digest
+            or result.profile != self.profile
+            or result.page != self.page
+            or digest != self.payload_digest
+        ):
+            raise ValueError("Page checkpoint identity or payload digest mismatch")  # noqa: TRY003
+        return self
+
+
 class ParsedDocumentV2(_ContractModel):
     schema_version: Literal[2] = 2
     source_digest: Sha256
@@ -551,19 +585,32 @@ class PagedParserSession(Protocol):
 
 
 class PageResultAssembler:
-    """Count each page once using the same compact encoding as final writing.
+    """Account complete local pages without re-encoding accumulated block text.
 
-    Incremental additions encode only the new blocks/report and the small envelope;
-    they do not serialize the accumulated document again.
+    Pages may arrive out of order during recovery. Only range digit widths and
+    bounded page/coverage facts are revisited when a preceding page is inserted.
     """
 
     def __init__(self, source_digest: str, profile: ParserProfile, page_count: int, limit: int):
         self.source_digest, self.profile, self.page_count, self.limit = source_digest, profile, page_count, limit
-        self.results: list[PageParseResult] = []
-        self.reports: list[PageReport] = []
+        self._results: dict[int, PageParseResult] = {}
+        self._block_bytes: dict[int, int] = {}
+        self._report_bytes: dict[int, int] = {}
         self.block_count = 0
-        self._array_bytes = 0
         self.output_bytes = 0
+
+    @property
+    def results(self) -> list[PageParseResult]:
+        return [self._results[index] for index in sorted(self._results)]
+
+    @property
+    def reports(self) -> list[PageReport]:
+        reports, offset = [], 0
+        for result in self.results:
+            end = offset + len(result.blocks)
+            reports.append(PageReport(**result.report.model_dump(), block_range=BlockRange(start=offset, end=end)))
+            offset = end
+        return reports
 
     def failure(self, code, stage, *, page=None, violation=None) -> ContentError:
         completed = tuple(
@@ -587,19 +634,19 @@ class PageResultAssembler:
         if (
             result.source_digest != self.source_digest
             or result.profile != self.profile
-            or result.page != len(self.results)
+            or result.page in self._results
             or result.page >= self.page_count
         ):
             raise self.failure("pdf_profile_mismatch", "finalize", page=result.page)
-        end = self.block_count + len(result.blocks)
-        report = PageReport(**result.report.model_dump(), block_range=BlockRange(start=self.block_count, end=end))
-        added = sum(len(canonical(block.model_dump(mode="json")).encode("utf-8")) for block in result.blocks)
-        added += len(result.blocks) - (1 if result.blocks and self.block_count == 0 else 0)
-        added += len(canonical(report.model_dump(mode="json")).encode("utf-8")) + bool(self.reports)
-        reports = [*self.reports, report]
-        # Summarize actual page facts only. A synthetic missing-page warning would
-        # disappear at completion; real warnings with that same feature must remain.
-        coverage = page_coverage(reports, len(reports))
+        report = PageReport(**result.report.model_dump(), block_range=BlockRange(start=0, end=0))
+        block_bytes = sum(len(canonical(block.model_dump(mode="json")).encode("utf-8")) for block in result.blocks)
+        report_bytes = len(canonical(report.model_dump(mode="json")).encode("utf-8")) - 2
+        ordered = sorted([*self.results, result], key=lambda page: page.page)
+        try:
+            # Pending pages are not synthetic warnings in the final output size.
+            coverage = page_coverage((r.report for r in ordered), len(ordered))
+        except ValueError:
+            raise self.failure("pdf_output_limit", "finalize", page=result.page) from None
         header = {
             "schema_version": 2,
             "source_digest": self.source_digest,
@@ -610,7 +657,15 @@ class PageResultAssembler:
             "page_count": self.page_count,
             "pages": [],
         }
-        size = len(canonical(header).encode("utf-8")) + self._array_bytes + added
+        count = self.block_count + len(result.blocks)
+        size = len(canonical(header).encode("utf-8")) + sum(self._block_bytes.values()) + block_bytes
+        size += max(0, count - 1) + len(ordered) - 1
+        offset = 0
+        for page in ordered:
+            end = offset + len(page.blocks)
+            size += report_bytes if page.page == result.page else self._report_bytes[page.page]
+            size += len(str(offset)) + len(str(end))
+            offset = end
         if size > self.limit:
             raise self.failure(
                 "pdf_output_limit",
@@ -618,12 +673,12 @@ class PageResultAssembler:
                 page=result.page,
                 violation=LimitViolation(resource="output_bytes", limit=self.limit, observed=size),
             )
-        self.results.append(result)
-        self.reports.append(report)
-        self.block_count, self._array_bytes, self.output_bytes = end, self._array_bytes + added, size
+        self._results[result.page] = result
+        self._block_bytes[result.page], self._report_bytes[result.page] = block_bytes, report_bytes
+        self.block_count, self.output_bytes = count, size
 
     def finish(self) -> ParsedDocumentV2:
-        if len(self.results) != self.page_count:
+        if set(self._results) != set(range(self.page_count)):
             raise self.failure("pdf_invalid", "finalize")
         if not self.block_count:
             raise self.failure("pdf_no_content", "finalize")
@@ -644,7 +699,7 @@ class ParserAdapter:
     parse: Callable[[bytes, ResourceLimits], ParserOutput] | None = None
     count: Callable[[bytes, ResourceLimits], PreflightCounts] | None = None
     session_factory: (
-        Callable[[bytes, ResourceLimits, ParserProfile, tuple[PageParseResult, ...]], PagedParserSession] | None
+        Callable[[bytes, ResourceLimits, ParserProfile, tuple[PageCheckpoint, ...]], PagedParserSession] | None
     ) = None
 
     def __post_init__(self):
@@ -654,7 +709,7 @@ class ParserAdapter:
             raise ValueError("A paged session owns its preflight count")  # noqa: TRY003
 
     def open_session(
-        self, data: bytes, *, profile: ParserProfile | None = None, restored_pages: tuple[PageParseResult, ...] = ()
+        self, data: bytes, *, profile: ParserProfile | None = None, restored_pages: tuple[PageCheckpoint, ...] = ()
     ) -> PagedParserSession:
         if self.session_factory is None:
             raise ValueError("This parser does not provide a page session")  # noqa: TRY003

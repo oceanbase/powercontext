@@ -58,8 +58,10 @@ def fuse_regions(native, facts, geometry, size):  # noqa: C901
         # A whole-region duplicate needs contiguous native coverage, not merely
         # a bounding box around distant native fragments.
         native_height = min(r.box[3] - r.box[1] for r in matches)
+        common_band = max(r.box[1] for r in matches) < min(r.box[3] for r in matches)
         covered = (
-            top >= min(r.box[1] for r in matches) - native_height * 0.4
+            common_band
+            and top >= min(r.box[1] for r in matches) - native_height * 0.4
             and bottom <= max(r.box[3] for r in matches) + native_height * 0.4
             and left >= matches[0].box[0] - native_height * 0.4
             and right <= matches[-1].box[2] + native_height * 0.4

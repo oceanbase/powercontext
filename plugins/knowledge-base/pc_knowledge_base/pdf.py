@@ -35,7 +35,9 @@ from pc_knowledge_base.parser_contract import (
     ContentError,
     FormatCapability,
     Geometry,
+    Locator,
     PageAsset,
+    PageCheckpoint,
     PageLocator,
     PageParseResult,
     PageProcessingReport,
@@ -457,6 +459,9 @@ class PdfSession:
         self.page_count = None
         self.restored_pages = restored_pages
         self.ocr = None
+        self.ready = False
+        self.closed = False
+        self.preflight_error = None
 
     def fail(self, code, stage="preflight", *, page=None, violation=None):
         if self.assembly is not None:
@@ -476,7 +481,11 @@ class PdfSession:
         )
 
     def preflight(self) -> PreflightCounts:  # noqa: C901
-        if self.document is not None:
+        if self.closed:
+            raise self.fail("pdf_invalid")
+        if self.preflight_error is not None:
+            raise self.preflight_error
+        if self.ready:
             return PreflightCounts(pages=self.page_count)
         if len(self.data) > self.limits.input_bytes:
             raise self.fail(
@@ -525,12 +534,52 @@ class PdfSession:
             if self.limits.output_bytes is None:
                 raise self.fail("pdf_profile_mismatch")  # noqa: TRY301
             self.assembly = PageResultAssembler(self.digest, self.profile, self.page_count, self.limits.output_bytes)
-            if self.restored_pages:
-                # Recovery integrity/persistence is owned by Worker; never silently reuse
-                # unverified results supplied through this preliminary integration.
-                raise self.fail("pdf_profile_mismatch")  # noqa: TRY301
+            restored = []
+            seen = set()
+            for checkpoint in self.restored_pages:
+                try:
+                    checkpoint = PageCheckpoint.model_validate(checkpoint.model_dump(mode="json"))
+                except Exception:
+                    raise self.fail("pdf_profile_mismatch") from None
+                result = checkpoint.page_result
+                if (
+                    result.source_digest != self.digest
+                    or result.profile != self.profile
+                    or result.page >= self.page_count
+                    or result.page in seen
+                ):
+                    raise self.fail("pdf_profile_mismatch", page=result.page)  # noqa: TRY301
+                if result.report.method in ("ocr", "mixed") and result.report.raster_size is None:
+                    raise self.fail("pdf_profile_mismatch", page=result.page)  # noqa: TRY301
+                with closing(self.document[result.page]) as page:
+                    geometry = self.geometry(page, result.page)
+                    if result.report.method in ("ocr", "mixed"):
+                        if result.report.raster_size != self.raster_size(page, geometry):
+                            raise self.fail("pdf_profile_mismatch", page=result.page)  # noqa: TRY301
+                    elif result.report.raster_size is not None:
+                        raise self.fail("pdf_profile_mismatch", page=result.page)  # noqa: TRY301
+                    locations: list[tuple[Locator | None, bool]] = [(block.locator, True) for block in result.blocks]
+                    locations.extend((warning.locator, False) for warning in result.report.warnings)
+                    for locator, required in locations:
+                        actual = locator.region if isinstance(locator, PageLocator) else None
+                        if (required and actual is None) or (
+                            actual is not None
+                            and (
+                                actual.reference_box != "crop_box"
+                                or actual.bounds != tuple(v * geometry.unit for v in geometry.bounds)
+                                or actual.native_to_canonical != geometry.transform
+                            )
+                        ):
+                            raise self.fail("pdf_profile_mismatch", page=result.page)  # noqa: TRY301
+                seen.add(result.page)
+                restored.append(result)
+            for result in sorted(restored, key=lambda page: page.page):
+                self.assembly.add(result)
+            self.restored_pages = ()
+            self.ready = True
             return PreflightCounts(pages=self.page_count)
-        except ContentError:
+        except ContentError as error:
+            self.preflight_error = error
             raise
         except ImportError:
             raise self.fail("pdf_runtime_unavailable") from None
@@ -564,6 +613,8 @@ class PdfSession:
         self.preflight()
         if self.document is None or self.assembly is None:
             raise self.fail("pdf_invalid", "native", page=index)
+        if index in self.assembly._results:
+            return self.assembly._results[index]
         try:
             with ExitStack() as resources:
                 page = resources.enter_context(closing(self.document[index]))
@@ -664,6 +715,13 @@ class PdfSession:
                 raise self.fail("pdf_unsupported_form", "render", page=index)
         return visible
 
+    def raster_size(self, page, geometry):
+        width, height = page.get_size()
+        scale = min(200 * geometry.unit / 72, 2000 / max(width, height))
+        while math.ceil(width * scale) > 2000 or math.ceil(height * scale) > 2000:
+            scale = math.nextafter(scale, 0)
+        return RasterSize(width=max(1, math.ceil(width * scale)), height=max(1, math.ceil(height * scale)))
+
     def render(self, page, geometry, index):
         import ctypes
 
@@ -671,13 +729,8 @@ class PdfSession:
 
         raw = pdfium.raw
         try:
-            width, height = page.get_size()
-            scale = min(200 * geometry.unit / 72, 2000 / max(width, height))
-            # Rounding must be admitted before creating the native bitmap.
-            while math.ceil(width * scale) > 2000 or math.ceil(height * scale) > 2000:
-                scale = math.nextafter(scale, 0)
-            width, height = max(1, math.ceil(width * scale)), max(1, math.ceil(height * scale))
-            size = RasterSize(width=width, height=height)
+            size = self.raster_size(page, geometry)
+            width, height = size.width, size.height
             pause = raw.IFSDK_PAUSE(version=1)
             pause.NeedToPauseNow = type(pause.NeedToPauseNow)(lambda _: 1)
             with closing(pdfium.PdfBitmap.new_native(width, height, raw.FPDFBitmap_BGR)) as bitmap:
@@ -797,10 +850,16 @@ class PdfSession:
         return self.assembly.finish()
 
     def close(self) -> None:
+        self.closed = True
+        self.ready = False
         if self.document is not None:
             self.document.close()
             self.document = None
         self.metadata = None
+        self.ocr = None
+        self.assembly = None
+        self.restored_pages = ()
+        self.data = b""
 
 
 ADAPTER = ParserAdapter(CAPABILITY, pdf_profile, session_factory=PdfSession)
