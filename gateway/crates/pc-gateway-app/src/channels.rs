@@ -192,6 +192,9 @@ impl ProviderLinks {
             if owner.expires > now {
                 if owner.channel_id.as_deref() != Some(channel_id) {
                     owner.channel_id = None;
+                } else if kind == ProviderLink::Conversation {
+                    // A successful reply from the known owner keeps its conversation active.
+                    owner.expires = now + LINK_OWNERSHIP_TTL;
                 }
                 return;
             }
@@ -634,6 +637,61 @@ mod conversation_tests {
         links.remember("scope", response, "id", "alpha", now);
         assert!(!links.owns("scope", response, "id", "alpha", now));
         assert!(!links.owns("scope", response, "id", "beta", now));
+    }
+
+    #[test]
+    fn successful_replies_renew_only_the_active_conversation() {
+        let start = Instant::now();
+        let first_reply = start + LINK_OWNERSHIP_TTL / 2;
+        let original_deadline = start + LINK_OWNERSHIP_TTL;
+        let mut links = ProviderLinks::default();
+        let conversation = ProviderLink::Conversation;
+        let response = ProviderLink::Response;
+
+        links.remember("scope", conversation, "active", "alpha", start);
+        links.remember("scope", conversation, "idle", "alpha", start);
+        links.remember("scope", response, "response", "alpha", start);
+        links.remember("scope", conversation, "active", "alpha", first_reply);
+        links.remember("scope", response, "response", "alpha", first_reply);
+
+        assert!(links.owns("scope", conversation, "active", "alpha", original_deadline));
+        assert!(!links.owns("scope", conversation, "idle", "alpha", original_deadline));
+        assert!(!links.owns("scope", response, "response", "alpha", original_deadline));
+
+        links.remember("scope", conversation, "active", "alpha", original_deadline);
+        assert!(links.owns(
+            "scope",
+            conversation,
+            "active",
+            "alpha",
+            first_reply + LINK_OWNERSHIP_TTL,
+        ));
+        assert!(!links.owns(
+            "scope",
+            conversation,
+            "active",
+            "alpha",
+            original_deadline + LINK_OWNERSHIP_TTL,
+        ));
+    }
+
+    #[test]
+    fn ambiguous_conversation_observations_neither_restore_nor_refresh_ownership() {
+        let start = Instant::now();
+        let conflict = start + LINK_OWNERSHIP_TTL / 4;
+        let observation = start + LINK_OWNERSHIP_TTL / 2;
+        let mut links = ProviderLinks::default();
+        let kind = ProviderLink::Conversation;
+
+        links.remember("scope", kind, "ambiguous", "alpha", start);
+        links.remember("scope", kind, "ambiguous", "beta", conflict);
+        links.remember("scope", kind, "ambiguous", "alpha", observation);
+        links.remember("scope", kind, "ambiguous", "beta", observation);
+
+        assert!(!links.owns("scope", kind, "ambiguous", "alpha", observation));
+        assert!(!links.owns("scope", kind, "ambiguous", "beta", observation));
+        let key = ("scope".to_owned(), kind, "ambiguous".to_owned());
+        assert_eq!(links.entries[&key].expires, start + LINK_OWNERSHIP_TTL);
     }
 
     #[test]
