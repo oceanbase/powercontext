@@ -111,8 +111,8 @@ The option rebuilds the current Atomic projection from retained authoritative hi
 does not change Atomic Artifact identities, revisions, or state. Embedded SeekDB does not support changing an existing
 Atomic VECTOR dimension: the command rejects that transition during inspection before staging or DDL, even with this
 option. Keep the current dimension or create a new vector-enabled deployment; same-dimension rebuilds remain supported.
-Topic staging commits first, the Atomic rebuild commits separately, and both retained-evidence and current Atomic
-projections are verified before Topic activation or recovery cleanup. If later Topic activation fails,
+Topic staging commits first, the Atomic rebuild commits separately, and the current Atomic projection and target
+Topic/chunk layout are verified before Topic activation or recovery cleanup. If later Topic activation fails,
 authoritative data and the old Topic generation remain, but Atomic may already use the target profile while the shared
 declaration and active Topic shape still use the old one. Keep service stopped and resume the same apply command with
 the same option; do not restart the old service profile or switch to an Atomic-only migration.

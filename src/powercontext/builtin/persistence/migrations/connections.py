@@ -205,6 +205,8 @@ class MaintenanceConnections:
             raise MigrationError("backend_unavailable", "The embedded seekdb binding is unavailable.") from error
         try:
             instance = await seekdb_profile._open_instance(module, path)
+        except seekdb_profile.SeekDBInspectionError as error:
+            raise MigrationError("unsupported_target", str(error)) from error
         except RuntimeError as error:
             raise MigrationError("backend_open_failed", "The embedded seekdb instance could not be opened.") from error
         try:

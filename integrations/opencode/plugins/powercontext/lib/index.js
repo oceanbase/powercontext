@@ -16,7 +16,7 @@
 import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { tool } from "@opencode-ai/plugin";
-import { readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { execFile } from "node:child_process";
@@ -1016,6 +1016,17 @@ const OPERATIONS = {
 		successStatuses: [200],
 		emptyStatuses: []
 	},
+	get_artifact_processing_status: {
+		method: "GET",
+		path: "/v1/scopes/{scope_id}/processing-status",
+		location: "query",
+		scopeMode: "current",
+		pathParameters: ["scope_id"],
+		queryParams: ["family"],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
 	list_dream_runs: {
 		method: "GET",
 		path: "/v1/scopes/{scope_id}/dream",
@@ -1918,6 +1929,36 @@ function resolveTransport(host, env, nativeUrl, nativeConsent, defaultUrl) {
 		source: environmentUrl ? "environment" : pluginUrl ? "plugin" : saved.server_url ? "saved" : "default"
 	};
 }
+const CREDENTIAL_DIRECTORIES = {
+	dsh: ["DSH_HOME", ".dsh"],
+	opencode: ["OPENCODE_CONFIG_DIR", ".config/opencode"],
+	pi: ["PI_CODING_AGENT_DIR", ".pi/agent"]
+};
+/**
+* Return the Authorization header that `powercontext setup` saved for this host and Server, or undefined.
+*
+* As in powercontext.cli.authorization.read_stored_authorization, the record counts only when it is a regular file
+* that no other user can access, has version 1, holds a complete Bearer header, and names the same Server as
+* `baseUrl`, so the credential never reaches another endpoint. Any other record is ignored, not reported.
+*/
+function storedAuthorization(host, env, baseUrl) {
+	const [variable, fallback] = CREDENTIAL_DIRECTORIES[host];
+	const home = optionalText(env.HOME) ?? homedir();
+	const configured = env[variable];
+	const path = join(!configured?.trim() ? join(home, fallback) : configured === "~" ? home : configured.startsWith("~/") ? join(home, configured.slice(2)) : configured, "powercontext", "credentials.json");
+	try {
+		const file = lstatSync(path);
+		if (!file.isFile() || process.platform !== "win32" && (file.mode & 63) !== 0) return void 0;
+		const record = JSON.parse(readFileSync(path, "utf8"));
+		if (!record || typeof record !== "object" || Array.isArray(record)) return void 0;
+		const { version, server_url: serverUrl, authorization } = record;
+		if (version !== 1 || typeof serverUrl !== "string" || typeof authorization !== "string") return void 0;
+		if (normalizeServerUrl(serverUrl, true) !== normalizeServerUrl(baseUrl, true)) return void 0;
+		return /^Bearer [\x21-\x7e]+$/.test(authorization) ? authorization : void 0;
+	} catch {
+		return;
+	}
+}
 
 //#endregion
 //#region src/client.ts
@@ -2124,6 +2165,7 @@ const DEFAULTS = {
 	scopeId: void 0,
 	authorization: void 0,
 	promptRecall: true,
+	gatewayProvider: void 0,
 	capturePrompts: true,
 	requestTimeoutMs: 3e3,
 	httpBudgetMs: 6e3,
@@ -2179,8 +2221,9 @@ function resolveConfig(env = process.env) {
 		baseUrl: transport.baseUrl,
 		allowInsecureHttp: transport.allowInsecureHttp,
 		scopeId: envString(env, "POWERCONTEXT_OPENCODE_SCOPE_ID"),
-		authorization: envString(env, "POWERCONTEXT_OPENCODE_AUTHORIZATION"),
+		authorization: envString(env, "POWERCONTEXT_OPENCODE_AUTHORIZATION") ?? storedAuthorization("opencode", env, transport.baseUrl),
 		promptRecall: envBoolean(env, "POWERCONTEXT_OPENCODE_PROMPT_RECALL") ?? DEFAULTS.promptRecall,
+		gatewayProvider: envString(env, "POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER"),
 		capturePrompts: envBoolean(env, "POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS") ?? DEFAULTS.capturePrompts,
 		requestTimeoutMs,
 		httpBudgetMs,
@@ -2429,6 +2472,9 @@ function validatePreparedContext(value, maxBytes) {
 		content_bytes: Number(record.content_bytes)
 	};
 }
+
+//#endregion
+//#region src/recall-query.ts
 const MAX_QUERY_CHARACTERS = 8192;
 const MAX_QUERY_BYTES = 8192;
 /**
@@ -2441,7 +2487,7 @@ function boundedRecallQuery(prompt) {
 	let start = characters.length;
 	let bytes = 0;
 	while (start > 0 && characters.length - start < MAX_QUERY_CHARACTERS) {
-		const size = Buffer.byteLength(characters[start - 1], "utf8");
+		const size = Buffer.byteLength(characters[start - 1] ?? "", "utf8");
 		if (bytes + size > MAX_QUERY_BYTES) break;
 		bytes += size;
 		start -= 1;
@@ -2604,6 +2650,9 @@ Use pc_review_list / pc_review_get for requested candidate inspection. Generatio
 Memory correction requires the requested change, exact current Atomic Memory artifact and real content ETag from pc_memory_get. pc_memory_retire sets recoverable forgotten state using the exact artifact and state_version from search, list or pc_memory_state. Follow next_cursor for later inventory pages. Empty retrieval is normal. On failure, denial, or missing Scope, report the operation and safe returned reason without guessing causes or claiming saved/restored context. Avoid repeated failed calls and continue ordinary work.
 Use powercontext-project-context for a relevant detailed workflow if that Skill is available; no Skill detour is needed before every response.`;
 const CONTEXT_PREFIX = "PowerContext host-supplied context.";
+/** Selects the Scope in which the gateway prepares, checks and captures a request, instead of its default Scope. */
+const SCOPE_HEADER = "X-PowerContext-Scope-ID";
+const GATEWAY_SCOPE_ID = /^[\x21-\x2b\x2d-\x7e]{1,256}$/;
 const PERMISSION = "powercontext";
 const DEFAULT_PERMISSION_KEYS = [...PERMISSION].map((_, index) => `${PERMISSION.slice(0, index)}?${PERMISSION.slice(index + 1)}`).reverse();
 const MAX_SOURCE_BYTES = 2e5;
@@ -2791,11 +2840,12 @@ function createRuntime(input, config) {
 			return context;
 		},
 		turns: /* @__PURE__ */ new Map(),
-		async log(event) {
+		unsupportedGatewayScopes: /* @__PURE__ */ new Set(),
+		async log(event, level) {
 			try {
 				await input.client.app.log({ body: {
 					service: PLUGIN_NAME,
-					level: event.outcome === "failed" ? "warn" : "debug",
+					level: level ?? (event.outcome === "failed" ? "warn" : "debug"),
 					message: JSON.stringify(event)
 				} });
 			} catch {}
@@ -3152,7 +3202,7 @@ function createTools(runtime) {
 			})
 		}),
 		pc_experience_generate: operationTool(runtime, {
-			description: "Generate a proposed PowerContext Experience from exact evidence only when the user requests generation. The result is a candidate for human review, not an approved, published, or executable artifact. Inspect and report its actual status; never approve it automatically. Review mutations are not exposed as model tools in this host.",
+			description: "Generate a proposed PowerContext Experience from exact evidence only when the user requests generation. Report the returned status. The Scope policy can approve a new Experience. Review mutations are not exposed as model tools in this host.",
 			args: {
 				source_refs: z.array(jsonObject()),
 				artifact_refs: z.array(jsonObject()),
@@ -3174,7 +3224,7 @@ function createTools(runtime) {
 			payload: (args) => ({ artifact: args.artifact })
 		}),
 		pc_skill_generate: operationTool(runtime, {
-			description: "Generate a proposed PowerContext Skill from exact evidence only when requested. The returned candidate requires human review; generation does not approve, install, publish, or execute the Skill. Report the actual candidate status and preserve the current host approval boundary. Review mutations are not exposed as model tools in this host.",
+			description: "Generate a Skill from exact evidence when requested. Report the returned status. The Scope policy can approve a new Skill derived from Experience. Host installation and execution remain explicit. Review mutations are not exposed as model tools in this host.",
 			args: {
 				origin: z.enum([
 					"experience",
@@ -3284,6 +3334,33 @@ const PowerContextPlugin = async (input) => {
 		"experimental.chat.system.transform": async (_event, output) => {
 			output.system.push(GUIDANCE);
 		},
+		"chat.headers": async (event, output) => {
+			const provider = runtime.config.gatewayProvider;
+			if (runtime.config.promptRecall || provider === void 0 || event.model.providerID !== provider) return;
+			let scopeId;
+			try {
+				scopeId = (await runtime.resolveSessionContext(event.sessionID)).scopeId;
+			} catch {
+				await runtime.log({
+					event: "gateway_scope",
+					outcome: "failed"
+				});
+				return;
+			}
+			if (GATEWAY_SCOPE_ID.test(scopeId)) {
+				output.headers[SCOPE_HEADER] = scopeId;
+				return;
+			}
+			const warned = runtime.unsupportedGatewayScopes;
+			if (warned.has(event.sessionID)) return;
+			warned.add(event.sessionID);
+			while (warned.size > MAX_SESSION_CACHE) warned.delete(warned.values().next().value);
+			await runtime.log({
+				event: "gateway_scope",
+				outcome: "skipped",
+				reason: "scope_id_unsupported"
+			}, "warn");
+		},
 		event: async ({ event }) => {
 			const value = event;
 			const info = value.properties?.info;
@@ -3296,6 +3373,7 @@ const PowerContextPlugin = async (input) => {
 			if (sessionID) {
 				runtime.sessionContexts.delete(sessionID);
 				runtime.turns.delete(sessionID);
+				runtime.unsupportedGatewayScopes.delete(sessionID);
 			}
 		}
 	};

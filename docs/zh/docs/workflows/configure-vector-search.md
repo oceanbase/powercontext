@@ -100,7 +100,7 @@ powercontext server topic-memory-reindex --action apply --maintenance-confirmed 
 该选项使用同一目标 provider，根据保留的权威历史重建当前 Atomic 投影，不改变 Atomic Artifact 的身份、版本或状态。
 嵌入式 SeekDB 不支持修改现有 Atomic VECTOR 维度：即使指定该选项，命令也会在检查阶段、暂存或 DDL 之前拒绝该切换。
 请保持当前维度，或创建启用向量的新部署；同维重建仍然受支持。Topic 暂存先提交，Atomic 重建随后独立提交；
-保留证据投影和当前 Atomic 投影都通过验证后，才允许激活 Topic 或清理恢复世代。
+当前 Atomic 投影和目标 Topic/chunk 布局都通过验证后，才允许激活 Topic 或清理恢复世代。
 如果后续 Topic 激活失败，
 权威数据和旧 Topic 世代仍然保留，但 Atomic 可能已经使用目标 profile，而共享声明和活跃 Topic 形状仍是旧 profile。
 此时必须保持停服，并使用相同选项重新执行同一 apply 命令；不要重启旧服务 profile，也不要改为仅执行 Atomic 迁移。

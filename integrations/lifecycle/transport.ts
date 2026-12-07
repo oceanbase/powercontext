@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { readFileSync } from 'node:fs'
+import { lstatSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -139,5 +139,47 @@ export function resolveTransport(
     baseUrl: normalized === undefined ? undefined : normalizeServerUrl(normalized, allowInsecureHttp, `${prefix}_BASE_URL`),
     allowInsecureHttp,
     source: environmentUrl ? 'environment' : pluginUrl ? 'plugin' : saved.server_url ? 'saved' : 'default',
+  }
+}
+
+// `powercontext setup` saves one Server-bound credential per host below that host's configuration directory, like
+// powercontext.cli.authorization.credential_path: the directory variable, or its default below the home directory.
+const CREDENTIAL_DIRECTORIES = {
+  dsh: ['DSH_HOME', '.dsh'],
+  opencode: ['OPENCODE_CONFIG_DIR', '.config/opencode'],
+  pi: ['PI_CODING_AGENT_DIR', '.pi/agent'],
+} as const
+
+/**
+ * Return the Authorization header that `powercontext setup` saved for this host and Server, or undefined.
+ *
+ * As in powercontext.cli.authorization.read_stored_authorization, the record counts only when it is a regular file
+ * that no other user can access, has version 1, holds a complete Bearer header, and names the same Server as
+ * `baseUrl`, so the credential never reaches another endpoint. Any other record is ignored, not reported.
+ */
+export function storedAuthorization(
+  host: keyof typeof CREDENTIAL_DIRECTORIES,
+  env: NodeJS.ProcessEnv,
+  baseUrl: string,
+): string | undefined {
+  const [variable, fallback] = CREDENTIAL_DIRECTORIES[host]
+  const home = optionalText(env.HOME) ?? homedir()
+  const configured = env[variable]
+  const directory = !configured?.trim()
+    ? join(home, fallback)
+    : configured === '~' ? home : configured.startsWith('~/') ? join(home, configured.slice(2)) : configured
+  const path = join(directory, 'powercontext', 'credentials.json')
+  try {
+    const file = lstatSync(path)
+    if (!file.isFile() || (process.platform !== 'win32' && (file.mode & 0o077) !== 0)) return undefined
+    const record: unknown = JSON.parse(readFileSync(path, 'utf8'))
+    if (!record || typeof record !== 'object' || Array.isArray(record)) return undefined
+    const { version, server_url: serverUrl, authorization } = record as Record<string, unknown>
+    if (version !== 1 || typeof serverUrl !== 'string' || typeof authorization !== 'string') return undefined
+    if (normalizeServerUrl(serverUrl, true) !== normalizeServerUrl(baseUrl, true)) return undefined
+    // Setup saves the scheme as `Bearer` and a credential of printable ASCII without spaces.
+    return /^Bearer [\x21-\x7e]+$/.test(authorization) ? authorization : undefined
+  } catch {
+    return undefined
   }
 }

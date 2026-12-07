@@ -183,7 +183,7 @@ def project_wheel(inputs: dict[str, Any]) -> dict[str, Any]:
 def stage_target(
     output: Path, bundles: Path, resources: Path, inputs: Path, smoke: Path, release: dict[str, str], target: str
 ) -> None:
-    """Collect one fresh product build; internal/preview package names are never accepted."""
+    """Collect the package for the requested release version and target."""
     _, _, bundle_dir, suffix = TARGETS[target]
     expected = f"{PRODUCT_NAME}_{release['version']}_{suffix}"
     bundle_folder = bundles / bundle_dir
@@ -329,7 +329,7 @@ def validate_target(
         f"{target}: native resource smoke missing or mismatched",
     )
     records = [
-        {"id": profile["id"], "evidence": profile["evidence"]}
+        {"id": profile["id"]}
         for profile in profiles
         if not profile["id"].startswith("ci-")
         and profile["serverCommit"] == release["server_source_sha"]

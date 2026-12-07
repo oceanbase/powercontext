@@ -31,4 +31,15 @@ When Dify's model calls go through the PowerContext gateway, the gateway prepare
 
 A combined deployment (`PC_GATEWAY_CORE_UDS`) injects into a request when it can identify the conversation: from `X-PowerContext-Conversation-ID` or another recognized session header, or from the opening of a request that carries the full history. It sends a request it cannot identify without injection; `PC_GATEWAY_INJECTION=on` prepares such a request on its own. A standalone gateway (`PC_GATEWAY_CORE_BASE`) injects only with that setting. See [Gateway context injection](../operate/deploy-server.md#gateway-context-injection).
 
-The gateway prepares and captures in the Scope that a request selects with `X-PowerContext-Scope-ID`, and uses `PC_GATEWAY_DEFAULT_SCOPE` when the header is absent. Set `PC_GATEWAY_DEFAULT_SCOPE` to the plugin's configured Scope, so that a Dify model request without the header recalls the Memory the tools write. A trusted proxy in front of the gateway can instead set the header on each request. The gateway's Core service identity needs `gateway.user` on every Scope that requests select, not only on `PC_GATEWAY_DEFAULT_SCOPE`; [Gateway model destination](../operate/deploy-server.md#gateway-model-destination) lists this and the other grants. Any client that can call the gateway can select any Scope that this identity can access; see [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
+The gateway prepares and captures in the Scope that a request selects with `X-PowerContext-Scope-ID`, and uses
+`PC_GATEWAY_DEFAULT_SCOPE` when the header is absent. Set `PC_GATEWAY_DEFAULT_SCOPE` to the plugin's configured Scope,
+so that a Dify model request without the header recalls the Memory the tools write. A trusted proxy in front of the
+gateway can instead set the header on each request. When Core enforces authentication, set `PC_GATEWAY_CORE_TOKEN` to
+an authenticated service identity. Grant it `server.observer` on the Server resource for
+`POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`), and `scope.contributor` (which includes
+`scope.read`) on `PC_GATEWAY_DEFAULT_SCOPE` and on every Scope that requests select with
+`X-PowerContext-Scope-ID`. This guide enables capture, so `scope.contributor` is required;
+`scope.viewer` is not sufficient for the captured writes. See
+[Gateway authentication boundaries](../operate/deploy-server.md#gateway-authentication-boundaries). Any client that
+can call the gateway can select any Scope that this identity can access; see
+[Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).

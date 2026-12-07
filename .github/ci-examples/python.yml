@@ -1,0 +1,32 @@
+name: Example Python regression
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: powercontext-ci-python
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up locked Python dependencies and shared downloads
+        uses: ./.github/actions/setup-python-env
+        with:
+          python-version: '3.12'
+          shared-cache: 'true'
+      - name: Test installation contracts
+        run: >-
+          uv run --no-sync pytest -q -n auto tests/test_installation_contract.py
+          --junitxml "$RUNNER_TEMP/python-contracts.xml"
+      - name: Retain test diagnostics
+        if: always()
+        uses: ./.github/actions/upload-ci-diagnostics
+        with:
+          name: python-contracts
+          path: ${{ runner.temp }}/python-contracts.xml
+          if-no-files-found: ignore
