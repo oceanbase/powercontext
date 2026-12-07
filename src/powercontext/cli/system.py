@@ -33,7 +33,7 @@ from shutil import which
 from threading import Thread
 from time import monotonic
 from typing import Annotated, Any, cast
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
@@ -58,6 +58,8 @@ DEFAULT_CLAUDE_CODE_SERVER_URL = "http://127.0.0.1:8000"
 DEFAULT_OPENCLAW_SERVER_URL = "http://127.0.0.1:8000"
 PLUGIN_NAME = "powercontext"
 CLAUDE_MARKETPLACE_NAME = "powercontext"
+# Allow the database probe and both sequential five-second security checks to finish.
+_DOCTOR_READINESS_TIMEOUT_SECONDS = 15
 _GITHUB_REPOSITORY = re.compile(r"^[^/\s]+/[^/\s]+$")
 _CODEX_REQUIRED_MCP_TOOLS = frozenset({"remember_memory", "search_memory"})
 # Keep the packaged checklist aligned with capability-bearing server-mcp tools in
@@ -1151,8 +1153,11 @@ def _server_liveness_diagnostic(server_url: str) -> Diagnostic:
 
 def _server_readiness_diagnostic(server_url: str) -> Diagnostic:
     try:
-        status_code, payload = _request_json(server_url, "/health/ready")
-    except OSError:
+        status_code, payload = _request_json(server_url, "/health/ready", timeout=_DOCTOR_READINESS_TIMEOUT_SECONDS)
+    except OSError as error:
+        reason = error.reason if isinstance(error, URLError) else error
+        if isinstance(reason, TimeoutError):
+            return Diagnostic(status=DiagnosticStatus.FAILED, detail=f"{server_url} readiness request timed out")
         return Diagnostic(status=DiagnosticStatus.FAILED, detail=f"cannot reach {server_url}")
     if status_code not in {200, 503}:
         return Diagnostic(status=DiagnosticStatus.FAILED, detail=f"readiness returned HTTP {status_code}")
@@ -1161,8 +1166,10 @@ def _server_readiness_diagnostic(server_url: str) -> Diagnostic:
     except ValidationError:
         if status_code == 503:
             with suppress(ValidationError):
-                error = ErrorResponse.model_validate(payload).error
-                return Diagnostic(status=DiagnosticStatus.FAILED, detail=f"{server_url} error={error.code}")
+                code = ErrorResponse.model_validate(payload).error.code
+                if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", code):
+                    return Diagnostic(status=DiagnosticStatus.FAILED, detail=f"{server_url} error={code}")
+                return Diagnostic(status=DiagnosticStatus.FAILED, detail="readiness returned HTTP 503")
         return Diagnostic(status=DiagnosticStatus.FAILED, detail="readiness returned an invalid response")
     if status_code == 200 and readiness.status is ReadinessStatus.READY:
         diagnostic_status = DiagnosticStatus.OK
@@ -1184,7 +1191,9 @@ class _NoDiagnosticRedirects(HTTPRedirectHandler):
         return None
 
 
-def _request_json(server_url: str, path: str, *, authorization: str | None = None) -> tuple[int, object]:
+def _request_json(
+    server_url: str, path: str, *, authorization: str | None = None, timeout: float = 3
+) -> tuple[int, object]:
     request = Request(  # noqa: S310 - a user-selected diagnostics endpoint is expected.
         f"{server_url.rstrip('/')}{path}",
         headers={"Accept": "application/json", "User-Agent": "powercontext-doctor"},
@@ -1194,7 +1203,7 @@ def _request_json(server_url: str, path: str, *, authorization: str | None = Non
         request.add_header("Authorization", authorization)
         open_request = build_opener(_NoDiagnosticRedirects()).open
     try:
-        with open_request(request, timeout=3) as response:
+        with open_request(request, timeout=timeout) as response:
             return response.getcode(), _load_json(response)
     except HTTPError as error:
         try:
