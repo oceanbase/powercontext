@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000: Shared Source Storage and Independent Consumption"
+title: "RFC 3100: Shared Source Storage and Independent Consumption"
 description: "Store immutable chat evidence once while scopes independently consume references to generate memories, profiles, and topic memories."
 ---
 
 - Proposal Name: `shared_source_storage`
 - Start Date: 2026-12-07
-- RFC PR: Not created
+- RFC PR: [oceanbase/powercontext#3100](https://github.com/oceanbase/powercontext/pull/3100)
 - Tracking Issue: [oceanbase/powercontext#3099](https://github.com/oceanbase/powercontext/issues/3099)
 
 # Summary

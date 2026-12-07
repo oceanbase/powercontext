@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000：Source 共享存储与独立消费"
+title: "RFC 3100：Source 共享存储与独立消费"
 description: "为单聊、群聊和多人通话保存一份不可变证据，通过 Scope 内轻量引用独立生成记忆、画像和主题记忆。"
 ---
 
 - Proposal Name: `shared_source_storage`
 - Start Date: 2026-12-07
-- RFC PR: 尚未创建
+- RFC PR: [oceanbase/powercontext#3100](https://github.com/oceanbase/powercontext/pull/3100)
 - Tracking Issue: [oceanbase/powercontext#3099](https://github.com/oceanbase/powercontext/issues/3099)
 
 # Summary
