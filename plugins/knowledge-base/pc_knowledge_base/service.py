@@ -245,7 +245,11 @@ class KnowledgeBase:
     async def settings_update(self, request):
         await self.ctx.require("server.admin")
         row = await self.settings(request.scope_id)
-        config = request.body.chunking.model_dump()
+        config = {
+            **Chunking().model_dump(),
+            **row["value"]["chunking"],
+            **request.body.chunking.model_dump(exclude_unset=True),
+        }
         if config["overlap"] >= config["max_chars"]:
             fail("Overlap must be smaller than chunk size", 422)
         keys = {"scope_id": request.scope_id, "resource_kind": "scope", "resource_key": "settings"}
