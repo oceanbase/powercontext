@@ -234,6 +234,21 @@ async fn main() {
         })
     };
     let legacy_subscription_kind = legacy_subscription.as_ref().map(|auth| auth.kind());
+    // Claude cannot satisfy required binding regardless of Core discovery.
+    if target_binding_required
+        && (legacy_subscription_kind == Some(pc_gateway_auth::Subscription::Claude)
+            || configured_channels.as_ref().is_some_and(|configs| {
+                configs.iter().any(|config| {
+                    matches!(
+                        config.subscription(),
+                        Ok(Some(pc_gateway_auth::Subscription::Claude))
+                    )
+                })
+            }))
+    {
+        eprintln!("Claude CLI has unobservable internal sends and cannot use PC_GATEWAY_TARGET_BINDING=required");
+        std::process::exit(2);
+    }
     let (legacy_default_chat, legacy_default_responses) = legacy_subscription_kind
         .map(pc_gateway_auth::Subscription::default_targets)
         .unwrap_or(("http://127.0.0.1:9000/v1/chat/completions", ""));
