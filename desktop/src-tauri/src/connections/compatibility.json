@@ -2081,6 +2081,7 @@
       "get_scope",
       "get_server_info",
       "get_stats",
+      "list_atomic_memories",
       "list_scopes",
       "remember_memory",
       "search_memory"
