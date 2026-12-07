@@ -133,12 +133,12 @@ Agent 通过 Hooks、MCP 或 SDK 接入 Server；也可以让模型请求经过�
 <details>
 <summary><b>自己动手安装</b></summary>
 
-需要 Python 3.11+、Git 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)；接入 Agent 时还需安装对应的 CLI。以下命令安装 **PowerContext 1.6.1**，适用于 macOS 和 Linux；Windows 为实验性支持。需要自动准备 Python 和 uv 时，可使用[安装脚本](https://powercontext.oceanbase.io/zh/docs/get-started/install-and-run/#使用推荐安装脚本)。
+需要 Python 3.11+、Git 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)；接入 Agent 时还需安装对应的 CLI。以下命令安装 **PowerContext 1.6.2**，适用于 macOS 和 Linux；Windows 为实验性支持。需要自动准备 Python 和 uv 时，可使用[安装脚本](https://powercontext.oceanbase.io/zh/docs/get-started/install-and-run/#使用推荐安装脚本)。
 
 首次体验可在向导中选择**基础记忆**，显式保存与召回不需要为 Server 配置模型 API；自动提取需要选择**完整记忆能力**并配置生成模型和 Embedding 凭据。存储可先选 SQLite。
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.6.1"
+uv tool install --force "powercontext[cli,server]==1.6.2"
 mkdir -p powercontext-config && cd powercontext-config
 powercontext config init --language zh --output .env
 powercontext config validate --env-file .env
@@ -163,7 +163,7 @@ powercontext capabilities
 接入 Codex 时，安装对应版本的集成：
 
 ```bash
-powercontext setup codex --env-file .env --ref powercontext-v1.6.1
+powercontext setup codex --env-file .env --ref powercontext-v1.6.2
 powercontext doctor codex
 ```
 
