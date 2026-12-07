@@ -1,0 +1,21 @@
+tests/e2e/test_knowledge_base_changes.py
+  s_7f765d4c7223be::t_e014beadeea70a 229
+tests/e2e/test_knowledge_base_retries.py
+  s_7f765d4c7223be::t_f58772c73f79f9 496
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "5a55c59d9dbe7e2dcd7ffe993a23be13320298a4",
+  "prompts": {},
+  "sessions": {
+    "s_7f765d4c7223be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215d1-561d-7c01-b28c-0a90a1cb0428",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
+    }
+  }
+}
