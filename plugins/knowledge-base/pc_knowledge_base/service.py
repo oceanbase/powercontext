@@ -669,9 +669,10 @@ class KnowledgeBase:
                 missing_indices.append(idx)
                 missing_texts.append(idx_text)
         if missing_texts:
-            if isinstance(self.embedding, Embedding):
+            embed_passages = getattr(self.embedding, "embed_passages", None)
+            if embed_passages is not None:
                 bodies = [enriched_blocks[idx]["text"] for idx in missing_indices]
-                computed = await self.embedding.embed_passages(missing_texts, bodies)
+                computed = await embed_passages(missing_texts, bodies)
             else:
                 computed = await self.embedding.embed(missing_texts)
             for idx, vec in zip(missing_indices, computed, strict=True):
