@@ -3311,10 +3311,9 @@ paths:
       tags: [experience]
       summary: Generate an Experience Candidate
       description: >-
-        Use the configured model and caller-selected exact evidence; persist only a schema-valid pending Candidate.
-        Generate a proposed PowerContext Experience from exact evidence only when the user requests generation. The
-        result is a candidate for human review, not an approved, published, or executable artifact. Inspect and report
-        its actual status; never approve it automatically.
+        Generate an Experience Candidate from caller-selected exact evidence when the user requests generation.
+        Report its actual status. The Scope's automatic approval policy may publish a new Experience.
+        A pending Candidate requires explicit review.
       operationId: generate_experience
       x-powercontext-access: {resolver: experience_candidate_write_access}
       x-powercontext-scope-mode: current
@@ -3326,7 +3325,7 @@ paths:
               $ref: "#/components/schemas/GenerateExperienceRequest"
       responses:
         "200":
-          description: A pending Candidate or an explicit semantic no-op.
+          description: A pending or automatically approved Candidate, or an explicit semantic no-op.
           headers:
             X-PowerContext-Request-ID:
               $ref: "#/components/headers/RequestId"
@@ -3431,10 +3430,9 @@ paths:
       tags: [skill]
       summary: Generate a managed Skill Candidate
       description: >-
-        Use the configured model with an explicit provenance shape; persist only a schema-valid pending Candidate.
-        Generate a proposed PowerContext Skill from exact evidence only when requested. The returned candidate requires
-        human review; generation does not approve, install, publish, or execute the Skill. Report the actual candidate
-        status and preserve the current host approval boundary.
+        Generate a Skill Candidate from exact evidence when requested. Report its actual status.
+        The Scope's automatic approval policy may publish a new Skill derived from Experience.
+        A pending Candidate requires explicit review. Export, installation and execution remain explicit operations.
       operationId: generate_skill
       x-powercontext-access: {resolver: skill_candidate_write_access}
       x-powercontext-scope-mode: current
@@ -3446,7 +3444,7 @@ paths:
               $ref: "#/components/schemas/GenerateSkillRequest"
       responses:
         "200":
-          description: A pending Candidate or an explicit semantic no-op.
+          description: A pending or automatically approved Candidate, or an explicit semantic no-op.
           headers:
             X-PowerContext-Request-ID:
               $ref: "#/components/headers/RequestId"
@@ -4984,6 +4982,8 @@ paths:
       summary: Replace the current Artifact head
       description: >-
         Commit a complete next revision when If-Match identifies the current head.
+        Replacing merged or retired Atomic Memory returns 409 invalid_memory_state even when If-Match
+        matches the current content revision.
         Replacing a Prompt requires current scope.admin authority, including switching to Auto and restoring
         an earlier revision. Artifact ownership does not authorize Prompt replacement after Scope role revocation.
         Topic Memory replacement also requires scope.admin and preserves independently versioned tags.
@@ -5047,6 +5047,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "412":
           $ref: "#/components/responses/PreconditionFailed"
         "422":
@@ -7942,6 +7944,10 @@ components:
       - result_artifact
       - decision_reason
       properties:
+        auto_approved_by:
+          type: string
+          nullable: true
+          description: Identity that automatically approved this version under its Scope and family configuration.
         audit:
           $ref: '#/components/schemas/CandidateAudit'
           nullable: true
@@ -13239,7 +13245,7 @@ components:
           nullable: true
     GeneratedCandidateStatus:
       type: string
-      enum: [pending, no_op]
+      enum: [pending, approved, no_op]
     GeneratedCandidateResponse:
       type: object
       additionalProperties: false
