@@ -307,16 +307,53 @@ Agent 自己的目标和账号。请求保留工具、`prompt_cache_key`、推�
 
 镜像内置 `pylibseekdb==1.4.0.post2`，默认使用嵌入式 seekdb。依赖固定为该精确版本，重新构建镜像不会自动选用更新的 seekdb 版本。这一默认值仅适用于 Docker；常规 Python 安装仍默认使用 SQLite。
 
-在仓库根目录构建镜像：
+在仓库根目录的 Git 工作区构建镜像。Hatchling 从 Git 元数据读取包版本：
 
 ```bash
-POWERCONTEXT_VERSION=$(uvx --from hatchling --with hatch-vcs hatchling version)
+POWERCONTEXT_VERSION=$(uvx --from hatchling --with hatch-vcs hatchling version) || {
+  echo "无法从 Git 元数据确定 POWERCONTEXT_VERSION。对于不含 .git 的源码归档，请在 Git 工作区解析版本并显式传入；见下文。" >&2
+  exit 1
+}
+test -n "${POWERCONTEXT_VERSION}" || {
+  echo "Hatchling 返回了空的 POWERCONTEXT_VERSION。" >&2
+  exit 1
+}
 docker build \
   --file docker/Dockerfile \
   --build-arg "POWERCONTEXT_VERSION=${POWERCONTEXT_VERSION}" \
   --tag powercontext-server:local \
   .
 ```
+
+### 从不含 `.git` 的源码归档构建镜像
+
+`git archive` 导出的源码归档不含 Git 元数据，Hatchling 无法在解压后的目录中解析包版本。请在要构建的提交所在的完整 Git 工作区解析版本，导出该提交，再把版本显式传给归档构建：
+
+```bash
+# 在要构建的提交所在的 Git 工作区中：
+POWERCONTEXT_VERSION=$(uvx --from hatchling --with hatch-vcs hatchling version) || {
+  echo "无法在 Git 工作区解析 POWERCONTEXT_VERSION。请在归档前检出目标提交及其标签。" >&2
+  exit 1
+}
+git archive --format=tar --output=/tmp/powercontext-src.tar HEAD
+
+# 在解压后的源码归档根目录中（不含 .git）：
+rm -rf /tmp/powercontext-src
+mkdir -p /tmp/powercontext-src
+tar -xf /tmp/powercontext-src.tar -C /tmp/powercontext-src
+cd /tmp/powercontext-src
+test -n "${POWERCONTEXT_VERSION}" || {
+  echo "POWERCONTEXT_VERSION 为空：请传入从 Git 工作区解析出的包版本。" >&2
+  exit 1
+}
+docker build \
+  --file docker/Dockerfile \
+  --build-arg "POWERCONTEXT_VERSION=${POWERCONTEXT_VERSION}" \
+  --tag powercontext-server:local \
+  .
+```
+
+不要在解压后的源码归档中执行自动解析版本的 Hatchling 命令。由于没有 Git 元数据，该命令会以状态码 1 退出且标准输出为空，导致构建参数为空。
 
 使用 named volume，并且只在宿主机 loopback 地址发布端口：
 
