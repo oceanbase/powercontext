@@ -851,7 +851,6 @@ export function MemoryWorkspaceContent({
   );
   const workspaceRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
-  const addTriggerRef = useRef<HTMLButtonElement | null>(null);
   const selectedTriggerRef = useRef<HTMLButtonElement | null>(null);
   const restoreDetailFocus = useRef(false);
   const listRef = useRef<HTMLElement>(null);
@@ -1493,11 +1492,7 @@ export function MemoryWorkspaceContent({
             </>
           )}
         </div>
-        <PageActionButton
-          ref={addTriggerRef}
-          disabled={!canSave}
-          onClick={() => setAdding(true)}
-        >
+        <PageActionButton disabled={!canSave} onClick={() => setAdding(true)}>
           {t.add}
         </PageActionButton>
       </section>

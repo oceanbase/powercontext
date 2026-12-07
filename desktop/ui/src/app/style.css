@@ -2156,23 +2156,6 @@ dd {
 .memory-excerpts {
   gap: var(--pc-space-2);
 }
-.memory-source-list {
-  display: grid;
-  gap: var(--pc-space-1);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.memory-source-list li {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--pc-space-1) var(--pc-space-2);
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-.memory-source-list code {
-  color: var(--text);
-}
 .memory-excerpt + .memory-excerpt {
   margin-top: var(--pc-space-1);
 }
