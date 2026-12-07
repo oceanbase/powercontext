@@ -91,6 +91,11 @@ Source 接受不等于 Memory extraction 已完成。关闭 generation 不会关
 `powercontext_memory_revise` 和 `powercontext_memory_retire`。写工具需要模型显式调用，由 OpenClaw 控制
 side-effecting 工具的执行。
 
+`powercontext_memory_get` 返回正文片段，有剩余内容时还会返回续读位置。
+如果一行超过输出预算，沿用原来的 `path` 和 `from`，并把 `nextOffset` 作为 `offset` 传入。
+该偏移量按起始行内的 UTF-16 代码单元计数。同一行的片段直接拼接。
+工具返回 `nextFrom` 时，把它作为 `from` 传入，省略 `offset`，并用换行符拼接两段正文。
+
 ### 压缩前 checkpoint
 
 插件通过 OpenClaw 公开的 `before_compaction` 事件提供 **best-effort** 压缩前 checkpoint。它只解析一次 Scope，
