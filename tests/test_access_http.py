@@ -682,8 +682,9 @@ class _HandoffShareability:
 
 
 class _ArtifactPublicationApplication:
-    def __init__(self) -> None:
+    def __init__(self, target_artifact_id: str = "published-skill") -> None:
         self.requests: list[ArtifactPublicationRequest] = []
+        self._target_artifact_id = target_artifact_id
 
     async def publish(self, request: ArtifactPublicationRequest) -> ArtifactPublication:
         self.requests.append(request)
@@ -691,7 +692,9 @@ class _ArtifactPublicationApplication:
             source=request.source,
             target=ArtifactAddress(
                 scope_id=request.target_scope_id,
-                artifact=ArtifactRef(family=request.source.artifact.family, artifact_id="published-skill", revision=1),
+                artifact=ArtifactRef(
+                    family=request.source.artifact.family, artifact_id=self._target_artifact_id, revision=1
+                ),
             ),
             content_digest="0" * 64,
         )
@@ -1080,6 +1083,30 @@ def test_artifact_publication_retry_accepts_legacy_key_for_same_owner_only() -> 
                 assert conflict.status_code == 409, conflict.json()
                 assert conflict.json()["error"]["code"] == "artifact-owner"
                 assert await service.artifact_owner(target_resource) == legacy_owner
+
+            unrelated_target = ResourceRef.artifact("scope-b", family="skill", artifact_id="unrelated-skill")
+            unrelated_owner = await service.establish_artifact_owner(
+                unrelated_target,
+                BOB,
+                idempotency_key="unrelated-owner-key",
+                context=AUDIT,
+            )
+            unrelated_publications = _ArtifactPublicationApplication("unrelated-skill")
+            unrelated_app = create_app(
+                application=SimpleNamespace(publications=unrelated_publications),
+                access_control=service,
+                authentication_provider=bob_provider,
+                middleware=(Middleware(AuthenticationMiddleware, provider=bob_provider),),
+            )
+            async with _client(unrelated_app) as bob:
+                unrelated_conflict = await bob.post(
+                    "/v1/artifact-publications",
+                    headers=_auth("bob-token"),
+                    json=payload,
+                )
+                assert unrelated_conflict.status_code == 409, unrelated_conflict.json()
+                assert unrelated_conflict.json()["error"]["code"] == "artifact-owner"
+                assert await service.artifact_owner(unrelated_target) == unrelated_owner
 
     asyncio.run(scenario())
 

@@ -2843,13 +2843,20 @@ async def publish_artifact(
             )
         except AccessConflictError:
             # Pre-upgrade publications recorded the same owner under artifact-publication-owner:<id>.
+            legacy_key = f"artifact-publication-owner:{target.artifact.artifact_id}"
             post_commit_access = access_control_for_mode(
                 http_request.app.state.access_control,
                 mode=http_request.app.state.access_mode,
             )
             existing = None if post_commit_access is None else await post_commit_access.artifact_owner(resource)
-            if existing is None or existing.owner != _require_principal():
+            if existing is None or existing.owner != _require_principal() or existing.idempotency_key != legacy_key:
                 raise
+            await _establish_created_owner(
+                http_request,
+                resource,
+                idempotency_key=legacy_key,
+                operation=PUBLISH_ARTIFACT.operation_id,
+            )
     elif access is not None and not owner_committed and result.target.artifact.family != "topic-memory":
         target = result.target
         resource = ResourceRef.artifact(
