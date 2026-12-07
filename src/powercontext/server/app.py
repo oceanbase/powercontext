@@ -7187,22 +7187,27 @@ def _observe_application_operation(
                 )
                 _observe_application(app, operation, "failure", started_at)
                 diagnostic_error = _application_log_error(operation, response_status, error)
-                _log_operation(
-                    logging.ERROR if response_status >= status.HTTP_500_INTERNAL_SERVER_ERROR else logging.WARNING,
-                    "PowerContext application operation failed",
-                    operation=operation.operation_id,
-                    outcome="failure",
-                    started_at=started_at,
-                    error=diagnostic_error,
-                    error_code=error_code,
-                    status_code=response_status,
-                )
-                _log_scope_operations(
-                    operation, scope_ids, "failure", started_at, error_code=error_code, status_code=response_status
-                )
-                _finish_span(
-                    span, "failure", error=diagnostic_error, error_code=error_code, status_code=response_status
-                )
+                try:
+                    _log_operation(
+                        logging.ERROR if response_status >= status.HTTP_500_INTERNAL_SERVER_ERROR else logging.WARNING,
+                        "PowerContext application operation failed",
+                        operation=operation.operation_id,
+                        outcome="failure",
+                        started_at=started_at,
+                        error=diagnostic_error,
+                        error_code=error_code,
+                        status_code=response_status,
+                    )
+                    _log_scope_operations(
+                        operation, scope_ids, "failure", started_at, error_code=error_code, status_code=response_status
+                    )
+                    _finish_span(
+                        span, "failure", error=diagnostic_error, error_code=error_code, status_code=response_status
+                    )
+                finally:
+                    # Unlike the except target, this alias is not cleared by Python.
+                    # Its traceback can otherwise retain this frame and the entire app.
+                    del diagnostic_error
                 raise
             resolved = getattr(result, "scope_ids", None)
             if isinstance(resolved, (list, tuple)) and all(isinstance(scope, str) for scope in resolved):
