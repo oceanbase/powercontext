@@ -304,10 +304,12 @@ impl ChannelRegistry {
     /// Explicit selection takes precedence, then a unique configured alias,
     /// then the configured default channel for unlisted model names.
     pub fn resolve(&self, headers: &HeaderMap, model: &str) -> Result<Resolved, RouteError> {
+        // Only named channels namespace conversations and accept qualifiers.
+        // The implicit legacy channel's internal ID must not rewrite model names.
         let qualified = model.split_once('/').and_then(|(id, rest)| {
             self.channels
                 .get(id)
-                .filter(|_| !rest.is_empty())
+                .filter(|channel| channel.namespace_conversations && !rest.is_empty())
                 .map(|channel| (channel, rest))
         });
         if let Some(id) = explicit_channel(headers)? {

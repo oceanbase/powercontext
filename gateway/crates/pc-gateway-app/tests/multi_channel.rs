@@ -153,12 +153,22 @@ impl Drop for Gateway {
     }
 }
 
+enum TestChannels {
+    Legacy,
+    NamedDefault,
+    Multi,
+}
+
 impl Gateway {
     async fn start() -> Self {
         Self::start_with_memory(false).await
     }
 
     async fn start_with_memory(memory: bool) -> Self {
+        Self::start_with_channels(memory, TestChannels::Multi).await
+    }
+
+    async fn start_with_channels(memory: bool, channels: TestChannels) -> Self {
         let peers = Arc::new(Peers::default());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let peer_base = format!("http://{}", listener.local_addr().unwrap());
@@ -186,37 +196,19 @@ impl Gateway {
             .route("/beta/v1/responses", post(responses_upstream))
             .with_state(peers.clone());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let credentials = std::env::temp_dir().join(format!(
-            "pc-gateway-multi-channel-{}.json",
-            std::process::id()
-        ));
-        std::fs::write(
-            &credentials,
-            r#"{"auth_mode":"chatgpt","tokens":{"access_token":"synthetic","account_id":"acct"}}"#,
-        )
-        .unwrap();
-        let channels = json!([
-            {"id": "alpha", "profile": "alpha-profile",
-             "upstream_url_chat": format!("{peer_base}/alpha/v1/chat/completions"),
-             "upstream_url_responses": format!("{peer_base}/alpha/v1/responses"),
-             "upstream_api_key": "alpha-key",
-             "models": {"shared": "alpha-upstream", "legacy/model": "legacy-upstream"}},
-            {"id": "beta", "profile": "beta-profile",
-             "upstream_url_chat": format!("{peer_base}/beta/v1/chat/completions"),
-             "upstream_url_responses": format!("{peer_base}/beta/v1/responses"),
-             "upstream_api_key": "beta-key",
-             "models": {"shared": "beta-upstream", "org/model": "org-upstream",
-                        "alpha/special": "beta-literal-model"}},
-            {"id": "codex", "profile": "codex-profile", "adapter": "codex",
-             "subscription_credentials": credentials.to_str().unwrap(),
-             "upstream_url_responses": "https://chatgpt.com/backend-api/codex/responses",
-             "models": {"codex-model": "gpt-5-codex"}},
-            {"id": "gemini", "profile": "gemini-profile", "adapter": "gemini",
-             "subscription_credentials": "/synthetic/gemini-never-read.json",
-             "upstream_url_chat": "https://cloudcode-pa.googleapis.com/v1internal:generateContent",
-             "models": {"gemini-model": "gemini-3"}}
-        ])
-        .to_string();
+        let named_channels = match channels {
+            TestChannels::Legacy => None,
+            TestChannels::NamedDefault => Some((
+                json!([{
+                    "id": "default",
+                    "upstream_url_chat": format!("{peer_base}/alpha/v1/chat/completions"),
+                    "upstream_api_key": "alpha-key"
+                }])
+                .to_string(),
+                "default",
+            )),
+            TestChannels::Multi => Some((Self::multi_channel_config(&peer_base), "alpha")),
+        };
 
         let client = reqwest::Client::builder()
             .no_proxy()
@@ -230,7 +222,8 @@ impl Gateway {
             let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let address = reserved.local_addr().unwrap();
             drop(reserved);
-            let mut child = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
+            let mut command = Command::new(env!("CARGO_BIN_EXE_pc-gateway"));
+            command
                 .env_clear()
                 .env("PC_GATEWAY_LISTEN", address.to_string())
                 .env("PC_GATEWAY_CORE_BASE", &peer_base)
@@ -242,16 +235,18 @@ impl Gateway {
                 )
                 .env("PC_GATEWAY_UPSTREAM_API_KEY", "legacy-key")
                 .env("PC_GATEWAY_UPSTREAM_PROFILE", "legacy-profile")
-                .env("PC_GATEWAY_CHANNELS", &channels)
-                .env("PC_GATEWAY_DEFAULT_CHANNEL", "alpha")
                 .env("PC_GATEWAY_API_KEY", "gateway-test-key")
                 .env("PC_GATEWAY_INJECTION", if memory { "on" } else { "off" })
                 .env("PC_GATEWAY_SEDIMENT", if memory { "on" } else { "off" })
                 .env("PC_GATEWAY_STEERING", "off")
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap();
+                .stderr(Stdio::null());
+            if let Some((config, default)) = &named_channels {
+                command
+                    .env("PC_GATEWAY_CHANNELS", config)
+                    .env("PC_GATEWAY_DEFAULT_CHANNEL", default);
+            }
+            let mut child = command.spawn().unwrap();
             let ready = tokio::time::timeout(Duration::from_secs(10), async {
                 loop {
                     if child.try_wait().unwrap().is_some() {
@@ -283,6 +278,40 @@ impl Gateway {
             client,
             base: format!("http://{address}/gateway/v1"),
         }
+    }
+
+    fn multi_channel_config(peer_base: &str) -> String {
+        let credentials = std::env::temp_dir().join(format!(
+            "pc-gateway-multi-channel-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(
+            &credentials,
+            r#"{"auth_mode":"chatgpt","tokens":{"access_token":"synthetic","account_id":"acct"}}"#,
+        )
+        .unwrap();
+        json!([
+            {"id": "alpha", "profile": "alpha-profile",
+             "upstream_url_chat": format!("{peer_base}/alpha/v1/chat/completions"),
+             "upstream_url_responses": format!("{peer_base}/alpha/v1/responses"),
+             "upstream_api_key": "alpha-key",
+             "models": {"shared": "alpha-upstream", "legacy/model": "legacy-upstream"}},
+            {"id": "beta", "profile": "beta-profile",
+             "upstream_url_chat": format!("{peer_base}/beta/v1/chat/completions"),
+             "upstream_url_responses": format!("{peer_base}/beta/v1/responses"),
+             "upstream_api_key": "beta-key",
+             "models": {"shared": "beta-upstream", "org/model": "org-upstream",
+                        "alpha/special": "beta-literal-model"}},
+            {"id": "codex", "profile": "codex-profile", "adapter": "codex",
+             "subscription_credentials": credentials.to_str().unwrap(),
+             "upstream_url_responses": "https://chatgpt.com/backend-api/codex/responses",
+             "models": {"codex-model": "gpt-5-codex"}},
+            {"id": "gemini", "profile": "gemini-profile", "adapter": "gemini",
+             "subscription_credentials": "/synthetic/gemini-never-read.json",
+             "upstream_url_chat": "https://cloudcode-pa.googleapis.com/v1internal:generateContent",
+             "models": {"gemini-model": "gemini-3"}}
+        ])
+        .to_string()
     }
 
     async fn chat(&self, headers: &[(&str, &str)], model: &str) -> reqwest::Response {
@@ -393,6 +422,23 @@ async fn explicit_selection_and_model_routing_stay_on_the_chosen_channel() {
     let (path, _, body) = gateway.last_send();
     assert_eq!(path, "/alpha/v1/chat/completions");
     assert_eq!(body["model"], "alpha-upstream");
+}
+
+#[tokio::test]
+async fn default_prefix_is_literal_unless_the_channel_is_explicitly_configured() {
+    let legacy = Gateway::start_with_channels(false, TestChannels::Legacy).await;
+    let response = legacy.chat(&[], "default/foo").await;
+    assert_eq!(response.status(), 200);
+    let (path, _, body) = legacy.last_send();
+    assert_eq!(path, "/legacy/v1/chat/completions");
+    assert_eq!(body["model"], "default/foo");
+
+    let named = Gateway::start_with_channels(false, TestChannels::NamedDefault).await;
+    let response = named.chat(&[], "default/foo").await;
+    assert_eq!(response.status(), 200);
+    let (path, _, body) = named.last_send();
+    assert_eq!(path, "/alpha/v1/chat/completions");
+    assert_eq!(body["model"], "foo");
 }
 
 #[tokio::test]
