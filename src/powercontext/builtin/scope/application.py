@@ -27,7 +27,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.persistence.cursor_codec import Clock, SignedCursorCodec
-from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE, AsyncDatabase
 from powercontext.builtin.scope.errors import (
     ScopeBindingNotFoundError,
     ScopeBindingTargetMissingError,
@@ -312,8 +312,12 @@ class ScopeApplication:
             scope_ids = await self._repository.subtree_ids(connection, root_scope_id)
             if scope_ids is None:
                 raise ScopeNotFoundError(root_scope_id)
-            loaded = {scope.scope_id: scope for scope in await self._repository.get_many(connection, scope_ids)}
-            return tuple(loaded[scope_id] for scope_id in scope_ids)
+            subtree: list[ScopeDescriptor] = []
+            for offset in range(0, len(scope_ids), SELECTION_BATCH_SIZE):
+                batch = scope_ids[offset : offset + SELECTION_BATCH_SIZE]
+                loaded = {scope.scope_id: scope for scope in await self._repository.get_many(connection, batch)}
+                subtree.extend(loaded[scope_id] for scope_id in batch)
+            return tuple(subtree)
 
     async def _required(self, connection: AsyncConnection, scope_id: str) -> ScopeDescriptor:
         scope = await self._repository.get(connection, scope_id)

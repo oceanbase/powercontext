@@ -23,6 +23,7 @@ from hashlib import sha256
 from sqlalchemy import bindparam, delete, false, insert, literal, null, select, true, union_all, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE
 from powercontext.builtin.persistence.tables import (
     SCOPE_BINDINGS_TABLE,
     SCOPE_CONTEXT_REFERENCES_TABLE,
@@ -150,10 +151,12 @@ class ScopeRepository:
         pending = [str(root)]
         visited = {str(root)}
         while pending:
-            rows = (await connection.execute(_children_query(), {"parent_scope_ids": tuple(pending)})).mappings()
             children: dict[str, list[str]] = defaultdict(list)
-            for row in rows:
-                children[str(row["parent_scope_id"])].append(str(row["scope_id"]))
+            for offset in range(0, len(pending), SELECTION_BATCH_SIZE):
+                batch = pending[offset : offset + SELECTION_BATCH_SIZE]
+                rows = (await connection.execute(_children_query(), {"parent_scope_ids": batch})).mappings()
+                for row in rows:
+                    children[str(row["parent_scope_id"])].append(str(row["scope_id"]))
             next_pending: list[str] = []
             for parent_scope_id in pending:
                 for child_scope_id in children.get(parent_scope_id, ()):

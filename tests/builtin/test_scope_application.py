@@ -17,13 +17,16 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import sqlite3
 from contextlib import AsyncExitStack
+from typing import cast
 
+import aiosqlite
 import pytest
 from sqlalchemy.exc import IntegrityError
 
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
-from powercontext.builtin.persistence.tables import BUILTIN_TABLES
+from powercontext.builtin.persistence.tables import BUILTIN_TABLES, SCOPES_TABLE
 from powercontext.builtin.scope import (
     ScopeApplication,
     ScopeBindingKey,
@@ -417,6 +420,67 @@ def test_subtree_selection_loads_only_matching_descendants_in_breadth_first_orde
             with pytest.raises(ScopeNotFoundError):
                 await scopes.resolve_selection(ScopeSelection(mode="subtree", root_scope_id="scp_missing"))
             assert repository.loaded == []
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("child_count", [pytest.param(500, id="descriptors"), pytest.param(1_000, id="frontier")])
+def test_subtree_selection_stays_within_sqlite_variable_limit(child_count: int) -> None:
+    def scope_id(index: int) -> str:
+        return f"scp_{index:026d}"
+
+    def scope_row(identity: str, parent: str | None = None) -> dict[str, str | int | None]:
+        return {
+            "scope_id": identity,
+            "scope_id_search": identity,
+            "title": identity,
+            "title_search": identity,
+            "summary": "Scope",
+            "summary_search": "scope",
+            "parent_scope_id": parent,
+            "version": 1,
+        }
+
+    async def scenario() -> None:
+        root = scope_id(0)
+        last_leaf = scope_id(1)
+        parents = tuple(scope_id(index) for index in range(100, 100 + child_count))
+        first_leaves = tuple(scope_id(index) for index in range(2_000, 2_499))
+        async with SQLiteProfile.open(SQLiteConfig(), tables=BUILTIN_TABLES) as profile:
+            scopes = ScopeApplication(profile.database, id_factory=lambda: last_leaf)
+            async with profile.database.transaction() as connection:
+                await connection.execute(SCOPES_TABLE.insert(), [scope_row(root), scope_row(scope_id(2))])
+                await connection.execute(
+                    SCOPES_TABLE.insert(), [scope_row(parent, root) for parent in reversed(parents)]
+                )
+                await connection.execute(
+                    SCOPES_TABLE.insert(), [scope_row(leaf, parents[0]) for leaf in reversed(first_leaves)]
+                )
+                leaf = await scopes.create(
+                    ScopeDraft(
+                        title="Last leaf",
+                        summary="A grandchild of the last parent",
+                        parent_scope_id=parents[-1],
+                        context_references=(root,),
+                        external_references=(
+                            ScopeExternalReference(kind="ticket", value="OPS-2"),
+                            ScopeExternalReference(kind="ticket", value="OPS-1"),
+                        ),
+                        idempotency_key="last-leaf",
+                    )
+                )
+                # Exercise SQLite's actual cap regardless of the host build: the smaller case
+                # exceeds it only in descriptor loading; the wider case also exceeds it during BFS.
+                driver = cast(aiosqlite.Connection, (await connection.get_raw_connection()).driver_connection)
+                previous_limit = await driver._execute(driver._conn.setlimit, sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+                try:
+                    resolved = await scopes.resolve_selection(ScopeSelection(mode="subtree", root_scope_id=root))
+                finally:
+                    await driver._execute(driver._conn.setlimit, sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, previous_limit)
+
+            # The final leaf sorts before the others by identity but belongs to the last parent.
+            assert tuple(scope.scope_id for scope in resolved) == (root, *parents, *first_leaves, last_leaf)
+            assert resolved[-1] == leaf
 
     asyncio.run(scenario())
 
