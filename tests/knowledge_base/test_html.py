@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from lxml import etree
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
 import pc_knowledge_base.content as content
@@ -459,6 +460,17 @@ def test_markdown_line_range_locates_the_chunk_in_the_stored_document():
 def test_br_inside_preformatted_code_becomes_a_line_break():
     blocks = parse_html(b"<html><body><article><pre><code># install<br>make build</code></pre></article></body></html>")
     assert blocks[0].text == "```\n# install\nmake build\n```"
+
+
+@pytest.mark.parametrize("annotation", ["<!-- hidden -->", "<?hidden instruction?>"])
+def test_preformatted_annotations_are_omitted_without_losing_following_text(annotation):
+    element = etree.fromstring(f"<pre><code># install\n{annotation}echo hi</code></pre>".encode())
+    assert content._preformatted_body(element) == "# install\necho hi"
+    source = (
+        f"<html><body><article><pre><code># install\n{annotation}echo hi</code></pre></article></body></html>"
+    ).encode()
+    chunks = parse(source, "guide.html", {"max_chars": 12000, "overlap": 0})
+    assert [chunk["text"] for chunk in chunks] == ["```\n# install\necho hi\n```"]
 
 
 def test_mixed_quote_keeps_the_quote_kind_around_preformatted_code():

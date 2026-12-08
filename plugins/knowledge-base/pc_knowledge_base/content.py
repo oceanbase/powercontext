@@ -325,19 +325,19 @@ def _preformatted_body(element):
         parts.append("\n")
 
     def walk(node):
+        if not isinstance(node.tag, str):
+            return
+        if node.tag == "br":
+            newline(True)
+        elif node is not element and node.tag in _PREFORMATTED_BREAKS:
+            newline(False)
+        if node.text:
+            parts.append(node.text)
         for child in node:
-            if child.tag == "br":
-                newline(True)
-            elif child.tag in _PREFORMATTED_BREAKS:
-                newline(False)
-            if child.text:
-                parts.append(child.text)
             walk(child)
             if child.tail:
                 parts.append(child.tail)
 
-    if element.text:
-        parts.append(element.text)
     walk(element)
     return "".join(parts)
 
