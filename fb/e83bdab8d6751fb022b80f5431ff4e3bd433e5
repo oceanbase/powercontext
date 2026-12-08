@@ -1,0 +1,14 @@
+.licenserc.yaml
+  h_d8db45f291afbe 87-88
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "fbe83bdab8d6751fb022b80f5431ff4e3bd433e5",
+  "prompts": {},
+  "humans": {
+    "h_d8db45f291afbe": {
+      "author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
