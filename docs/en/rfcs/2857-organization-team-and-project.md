@@ -349,8 +349,9 @@ Authenticated account + organization slug
 Organization-managed Scopes reuse existing Access endpoints to create, replace, and revoke bindings, with organization
 eligibility checks applied:
 
-- Organization administrators can grant team Scope roles only to active members of that team and project Scope roles only
-  to active members of the organization, while still satisfying existing Access management permissions.
+- Organization administrators can grant team Scope roles only to active members of that team (`scope.admin` may also be
+  granted to another active organization administrator) and project Scope roles only to active members of the
+  organization, while still satisfying existing Access management permissions.
 - An administrator who creates a team or project receives `scope.admin` on its Scope; per existing role definitions,
   `scope.admin` does not imply `scope.read`.
 - When a member is activated, existing Access grants `scope.contributor` on their personal Scope and publishes it with
@@ -377,8 +378,9 @@ eligibility checks applied:
 ## Background processing and portable archives
 
 Server background processing runs under a configured service identity and checks its current Access grant on the target
-Scope. For a managed Scope, it also verifies the Scope's organization and ownership. HTTP requests sent by a service
-identity follow the same organization eligibility rules as other HTTP requests.
+Scope. For a managed Scope, it also verifies the Scope's organization and ownership. When a background service identity
+is configured, allocating a managed Scope grants it `scope.contributor` in the same transaction. HTTP requests sent by
+a service identity follow the same organization eligibility rules as other HTTP requests.
 
 Portable archives record the organization ID, owner kind, and owner ID for each managed Scope. Restore requires the
 target database to already have the same Scope, organization, and ownership. Restoring the organization catalog itself

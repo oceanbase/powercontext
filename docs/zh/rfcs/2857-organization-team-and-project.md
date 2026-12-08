@@ -311,8 +311,8 @@ Authenticated account + organization slug
 
 受组织管理的 Scope 沿用现有 Access 的绑定创建、替换和撤销接口，同时增加组织资格约束：
 
-- 组织管理员只能将团队 Scope 角色授予当前团队的活跃成员，将项目 Scope 角色授予当前组织的活跃成员，且仍须
-  满足 Access 原有的管理权限。
+- 组织管理员只能将团队 Scope 角色授予当前团队的活跃成员（`scope.admin` 也可授予其他活跃组织管理员），将项目
+  Scope 角色授予当前组织的活跃成员，且仍须满足 Access 原有的管理权限。
 - 创建团队或项目的管理员获得该 Scope 的 `scope.admin`；按现有权限定义，`scope.admin` 不隐含 `scope.read`。
 - 成员激活时，通过现有 Access 授予其个人 Scope 的 `scope.contributor`，并与成员记录一并发布。
 - Source 和 Artifact 修订版本仍归 Scope 所有，产品组织与 RFC 1345 的 `Organization Parent` 互不替代授权。
@@ -332,7 +332,8 @@ Authenticated account + organization slug
 ## 后台处理与便携归档
 
 Server 后台处理使用配置的服务身份，执行前检查该身份在目标 Scope 上的当前 Access 授权；对受管 Scope，
-还须核验其所属组织与归属关系。服务身份发起 HTTP 请求时，适用与普通请求相同的组织资格规则。
+还须核验其所属组织与归属关系。配置了后台服务身份时，分配受管 Scope 会在同一事务中向其授予
+`scope.contributor`。服务身份发起 HTTP 请求时，适用与普通请求相同的组织资格规则。
 
 便携归档为每个受管 Scope 记录组织 ID、所有者类型和所有者 ID。恢复要求目标数据库中已存在同一 Scope、
 同一组织和同一归属。恢复组织目录本身使用原生数据库恢复流程，见[便携归档](../docs/operate/portable-archive.md)。
