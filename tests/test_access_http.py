@@ -41,6 +41,7 @@ from powercontext.builtin.authz import (
     GroupRef,
     PrincipalRef,
     ResourceRef,
+    bounded_idempotency_key,
 )
 from powercontext.builtin.authz.repository import ACCESS_TABLES, RelationalAccessRepository
 from powercontext.builtin.authz.service import BindingSearchRequest
@@ -752,8 +753,9 @@ class _HandoffShareability:
 
 
 class _ArtifactPublicationApplication:
-    def __init__(self) -> None:
+    def __init__(self, target_artifact_id: str = "published-skill") -> None:
         self.requests: list[ArtifactPublicationRequest] = []
+        self._target_artifact_id = target_artifact_id
 
     async def publish(self, request: ArtifactPublicationRequest) -> ArtifactPublication:
         self.requests.append(request)
@@ -761,7 +763,9 @@ class _ArtifactPublicationApplication:
             source=request.source,
             target=ArtifactAddress(
                 scope_id=request.target_scope_id,
-                artifact=ArtifactRef(family=request.source.artifact.family, artifact_id="published-skill", revision=1),
+                artifact=ArtifactRef(
+                    family=request.source.artifact.family, artifact_id=self._target_artifact_id, revision=1
+                ),
             ),
             content_digest="0" * 64,
         )
@@ -1015,14 +1019,18 @@ def test_artifact_publication_requires_logical_share_and_target_scope_admin() ->
                 assert published.status_code == 201, published.json()
                 assert published.json()["source"] == payload["source"]
                 assert publications.requests[0].source.artifact.revision == 7
+                target_artifact_id = published.json()["target"]["artifact"]["artifact_id"]
                 target_resource = ResourceRef.artifact(
                     "scope-b",
                     family="skill",
-                    artifact_id=published.json()["target"]["artifact"]["artifact_id"],
+                    artifact_id=target_artifact_id,
                 )
                 target_owner = await service.artifact_owner(target_resource)
                 assert target_owner is not None
                 assert target_owner.owner == BOB
+                assert target_owner.idempotency_key == bounded_idempotency_key(
+                    "skill-owner", "scope-b", target_artifact_id
+                )
                 assert (
                     await service.check(
                         BOB,
@@ -1054,6 +1062,122 @@ def test_artifact_publication_requires_logical_share_and_target_scope_admin() ->
                 )
                 assert denied.status_code == 403
             assert len(publications.requests) == 2
+
+    asyncio.run(scenario())
+
+
+def test_artifact_publication_retry_accepts_legacy_key_for_same_owner_only() -> None:
+    async def scenario() -> None:
+        async with SQLiteProfile.open(SQLiteConfig(), tables=ACCESS_TABLES) as profile:
+            repository = RelationalAccessRepository(profile.database)
+            await _seed_admin(repository)
+            service = AccessControlService(
+                BuiltinAuthorizationProvider(repository),
+                relationships=repository,
+                audit=repository,
+            )
+            skill = ResourceRef.artifact("scope-a", family="skill", artifact_id="skill-a")
+            await service.establish_artifact_owner(
+                skill,
+                BOB,
+                idempotency_key="owner-skill-a",
+                context=AUDIT,
+            )
+            for principal, key in ((BOB, "bob-target-admin"), (ALICE, "alice-target-admin")):
+                await service.create_binding(
+                    ADMIN,
+                    CreateBinding(
+                        subject=principal,
+                        resource=ResourceRef.scope("scope-b"),
+                        role=AccessRole.SCOPE_ADMIN,
+                        idempotency_key=key,
+                    ),
+                    context=AUDIT,
+                )
+            await service.create_binding(
+                ADMIN,
+                CreateBinding(
+                    subject=ALICE,
+                    resource=ResourceRef.scope("scope-a"),
+                    role=AccessRole.SCOPE_ADMIN,
+                    idempotency_key="alice-source-admin",
+                ),
+                context=AUDIT,
+            )
+            target_resource = ResourceRef.artifact("scope-b", family="skill", artifact_id="published-skill")
+            legacy_owner = await service.establish_artifact_owner(
+                target_resource,
+                BOB,
+                idempotency_key="artifact-publication-owner:published-skill",
+                context=AUDIT,
+            )
+            publications = _ArtifactPublicationApplication()
+            application = SimpleNamespace(publications=publications)
+            payload = {
+                "source": {
+                    "scope_id": "scope-a",
+                    "artifact": {"family": "skill", "artifact_id": "skill-a", "revision": 7},
+                },
+                "target_scope_id": "scope-b",
+                "idempotency_key": "publish-skill-a-r7",
+            }
+
+            bob_provider = StaticBearerAuthenticationProvider("bob-token", BOB)
+            bob_app = create_app(
+                application=application,
+                access_control=service,
+                authentication_provider=bob_provider,
+                middleware=(Middleware(AuthenticationMiddleware, provider=bob_provider),),
+            )
+            async with _client(bob_app) as bob:
+                repeated = await bob.post(
+                    "/v1/artifact-publications",
+                    headers=_auth("bob-token"),
+                    json=payload,
+                )
+                assert repeated.status_code == 201, repeated.json()
+                assert await service.artifact_owner(target_resource) == legacy_owner
+
+            alice_provider = StaticBearerAuthenticationProvider("alice-token", ALICE)
+            alice_app = create_app(
+                application=application,
+                access_control=service,
+                authentication_provider=alice_provider,
+                middleware=(Middleware(AuthenticationMiddleware, provider=alice_provider),),
+            )
+            async with _client(alice_app) as alice:
+                conflict = await alice.post(
+                    "/v1/artifact-publications",
+                    headers=_auth("alice-token"),
+                    json=payload,
+                )
+                assert conflict.status_code == 409, conflict.json()
+                assert conflict.json()["error"]["code"] == "artifact-owner"
+                assert await service.artifact_owner(target_resource) == legacy_owner
+
+            unrelated_target = ResourceRef.artifact("scope-b", family="skill", artifact_id="unrelated-skill")
+            unrelated_owner = await service.establish_artifact_owner(
+                unrelated_target,
+                BOB,
+                idempotency_key="unrelated-owner-key",
+                context=AUDIT,
+            )
+            unrelated_publications = _ArtifactPublicationApplication("unrelated-skill")
+            unrelated_app = create_app(
+                application=SimpleNamespace(publications=unrelated_publications),
+                access_control=service,
+                authentication_provider=bob_provider,
+                middleware=(Middleware(AuthenticationMiddleware, provider=bob_provider),),
+            )
+            async with _client(unrelated_app) as bob:
+                unrelated_conflict = await bob.post(
+                    "/v1/artifact-publications",
+                    headers=_auth("bob-token"),
+                    json=payload,
+                )
+                assert unrelated_conflict.status_code == 409, unrelated_conflict.json()
+                assert unrelated_conflict.json()["error"]["code"] == "artifact-owner"
+                assert await service.artifact_owner(unrelated_target) == unrelated_owner
 
     asyncio.run(scenario())
 
