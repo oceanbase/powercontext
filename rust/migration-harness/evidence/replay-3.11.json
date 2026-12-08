@@ -1,5 +1,31 @@
 {
   "candidate": {
+    "callables": {
+      "analyze_text": {
+        "loader": "SourceFileLoader",
+        "location": "src/powercontext/builtin/artifacts/search.py",
+        "module": "powercontext.builtin.artifacts.search",
+        "native": false,
+        "qualname": "analyze_text",
+        "suffix": ".py"
+      },
+      "analyze_text_with_spans": {
+        "loader": "SourceFileLoader",
+        "location": "src/powercontext/builtin/artifacts/search.py",
+        "module": "powercontext.builtin.artifacts.search",
+        "native": false,
+        "qualname": "analyze_text_with_spans",
+        "suffix": ".py"
+      },
+      "lexical_terms_with_spans": {
+        "loader": "SourceFileLoader",
+        "location": "src/powercontext/builtin/artifacts/search.py",
+        "module": "powercontext.builtin.artifacts.search",
+        "native": false,
+        "qualname": "lexical_terms_with_spans",
+        "suffix": ".py"
+      }
+    },
     "loader": "SourceFileLoader",
     "location": "src/powercontext/builtin/artifacts/search.py",
     "module": "powercontext.builtin.artifacts.search",

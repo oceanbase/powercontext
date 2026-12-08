@@ -26,8 +26,8 @@
     "pydantic": {
       "name": "__init__.py",
       "present": true,
-      "sha256": "e5248cb9bbe293b3536dbed7fea54326dcdf3c03370ae5f03d794c58496ec01b",
-      "version": "2.14.4"
+      "sha256": "e62127278c07bf5384cdd2903f368a69929f3b8a524000bae4e0eb608ebf4bc6",
+      "version": "2.13.4"
     },
     "rfc8785": {
       "name": "__init__.py",

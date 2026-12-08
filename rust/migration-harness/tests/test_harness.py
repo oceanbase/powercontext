@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# ruff: noqa: S101  (pytest assertions are the point of these tests)
+# ruff: noqa: S101, S603  (pytest assertions and fixed-argv subprocess probes are intentional)
 
 """Harness self-tests: lossless codec, LF-only framing, and the comparator's failure modes.
 
@@ -22,8 +22,10 @@ product replay against a built native component is a separate stage.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
+import subprocess
 import sys
 from pathlib import Path
 
@@ -196,23 +198,43 @@ def test_recorded_inputs_are_not_folded_into_scalars(tmp_path: Path) -> None:
     )
 
 
-def _record_corpus(tmp_path: Path, selectors: list[str]) -> tuple[Path, Path]:
+def _record_corpus(tmp_path: Path, selectors: list[str], corpus: Path = CORPUS) -> tuple[Path, Path]:
     # The default selector set is registered from the imported reference package; module-level
     # registration is not done at import time because recording must happen explicitly.
+    tmp_path.mkdir(parents=True, exist_ok=True)
     recorder._register_default_selectors()
-    manifest = recorder.record(CORPUS, selectors)
+    manifest = recorder.record(corpus, selectors)
     records = manifest.pop("_records")
-    for row in records:
-        row["reference"] = {
-            "python": manifest["python"]["version"],
-            "unicode": manifest["python"]["unicode"],
-            "source_sha256": manifest["source"]["source_sha256"],
-        }
     records_path = tmp_path / "records.ndjson"
     codec.write_records(records_path, records)
     manifest_path = tmp_path / "manifest.json"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     return records_path, manifest_path
+
+
+def _change_first_corpus_input(path: Path) -> None:
+    document = json.loads(path.read_text(encoding="utf-8"))
+    assert len(document["cases"]) == 20
+    document["cases"][0]["input"] += " changed by the second genuine corpus"
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+
+def _install_python_candidate(monkeypatch: pytest.MonkeyPatch, path: Path, source: str) -> None:
+    path.write_text(source, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location(recorder.REFERENCE_MODULE, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, recorder.REFERENCE_MODULE, module)
+    spec.loader.exec_module(module)
+
+
+def _run_replay_cli(*arguments: object) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(HARNESS_ROOT / "replay.py"), *(str(argument) for argument in arguments)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
 def test_replay_matches_the_reference_and_reports_identity(tmp_path: Path) -> None:
@@ -228,14 +250,16 @@ def test_replay_matches_the_reference_and_reports_identity(tmp_path: Path) -> No
 
 def test_replay_refuses_empty_selection(tmp_path: Path) -> None:
     records_path, manifest_path = _record_corpus(tmp_path, ["analyze_text"])
-    with pytest.raises(ValueError):
+    with pytest.raises(replay.NothingComparable):
         replay.replay(records_path, manifest_path, [])
 
 
-def test_replay_refuses_unknown_selector(tmp_path: Path) -> None:
+def test_replay_refuses_unknown_and_duplicate_selectors(tmp_path: Path) -> None:
     records_path, manifest_path = _record_corpus(tmp_path, ["analyze_text"])
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="unknown selectors"):
         replay.replay(records_path, manifest_path, ["analyze_text_native_missing"])
+    with pytest.raises(ValueError, match="duplicates"):
+        replay.replay(records_path, manifest_path, ["analyze_text", "analyze_text"])
 
 
 def test_replay_refuses_a_limit_below_the_selection(tmp_path: Path) -> None:
@@ -363,3 +387,238 @@ def test_recording_refuses_a_substituted_selector(tmp_path: Path) -> None:
             recorder.record(CORPUS, ["analyze_text"])
     finally:
         recorder.SELECTORS["analyze_text"] = original
+
+
+def test_replay_does_not_execute_cached_reference_after_native_substitution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    records_path, manifest_path = _record_corpus(tmp_path, ["analyze_text"])
+    native = importlib.import_module("pydantic_core._pydantic_core")
+    monkeypatch.setitem(sys.modules, recorder.REFERENCE_MODULE, native)
+
+    with pytest.raises(RuntimeError, match="does not provide a callable selector"):
+        replay.replay(records_path, manifest_path, ["analyze_text"])
+
+
+def test_replay_identifies_and_executes_the_resolved_candidate_callables(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    records_path, manifest_path = _record_corpus(tmp_path, ["analyze_text"])
+    candidate_path = tmp_path / "replacement.py"
+    _install_python_candidate(
+        monkeypatch,
+        candidate_path,
+        "def analyze_text(text):\n    return text + '-candidate'\n",
+    )
+    cached_calls: list[str] = []
+
+    def stale_reference(text: str) -> str:
+        cached_calls.append(text)
+        return text
+
+    monkeypatch.setitem(recorder.SELECTORS, "analyze_text", stale_reference)
+
+    result = replay.replay(records_path, manifest_path, ["analyze_text"])
+
+    assert result["status"] == "FAIL"
+    assert result["executed_calls"] == 20
+    assert cached_calls == []
+    assert result["candidate"]["module"] == recorder.REFERENCE_MODULE
+    assert result["candidate"]["location"] == candidate_path.name
+    identity = result["candidate"]["callables"]["analyze_text"]
+    assert identity["qualname"] == "analyze_text"
+    assert identity["location"] == candidate_path.name
+    assert identity["native"] is False
+
+
+def test_records_reject_corpus_dependency_and_manifest_swaps(tmp_path: Path) -> None:
+    # Reproduce the review exactly: two genuine 20-case recordings with the same source, interpreter
+    # and corpus path; only the first input and the resulting corpus bytes differ.
+    corpus = tmp_path / "corpus.json"
+    corpus.write_bytes(CORPUS.read_bytes())
+    first_dir = tmp_path / "first"
+    second_dir = tmp_path / "second"
+    records_a, manifest_a_path = _record_corpus(first_dir, ["analyze_text"], corpus)
+    manifest_a = json.loads(manifest_a_path.read_text(encoding="utf-8"))
+
+    _change_first_corpus_input(corpus)
+    records_b, manifest_b_path = _record_corpus(second_dir, ["analyze_text"], corpus)
+    manifest_b = json.loads(manifest_b_path.read_text(encoding="utf-8"))
+
+    assert len(codec.read_records(records_a)) == len(codec.read_records(records_b)) == 20
+    assert manifest_a["corpus"]["cases"] == manifest_b["corpus"]["cases"] == 20
+    assert manifest_a["corpus"]["path"] == manifest_b["corpus"]["path"]
+    assert manifest_a["corpus"]["sha256"] != manifest_b["corpus"]["sha256"]
+    assert manifest_a["source"] == manifest_b["source"]
+    assert manifest_a["dependencies"] == manifest_b["dependencies"]
+
+    with pytest.raises(ValueError, match="corpus_sha256"):
+        replay.replay(records_a, manifest_b_path, ["analyze_text"])
+
+    dependency_manifest = json.loads(manifest_a_path.read_text(encoding="utf-8"))
+    dependency_manifest["dependencies"]["jieba"]["version"] = "0.0.0-other"
+    dependency_path = first_dir / "dependency-manifest.json"
+    dependency_path.write_text(json.dumps(dependency_manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="dependencies_sha256"):
+        replay.replay(records_a, dependency_path, ["analyze_text"])
+
+    altered_manifest = json.loads(manifest_a_path.read_text(encoding="utf-8"))
+    altered_manifest["python"]["platform"] = "another-platform"
+    altered_path = first_dir / "altered-manifest.json"
+    altered_path.write_text(json.dumps(altered_manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="manifest_sha256"):
+        replay.replay(records_a, altered_path, ["analyze_text"])
+
+    in_memory_manifest = json.loads(manifest_a_path.read_text(encoding="utf-8"))
+    in_memory_manifest["_records"] = [{"unauthenticated": "must not be ignored"}]
+    in_memory_path = first_dir / "in-memory-records-manifest.json"
+    in_memory_path.write_text(json.dumps(in_memory_manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="unknown or in-memory fields"):
+        replay.replay(records_a, in_memory_path, ["analyze_text"])
+
+    unknown_manifest = json.loads(manifest_a_path.read_text(encoding="utf-8"))
+    unknown_manifest["selectors"] = ["analyze_text", "unknown_selector"]
+    unknown_path = first_dir / "unknown-selector-manifest.json"
+    unknown_path.write_text(json.dumps(unknown_manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="unknown selectors"):
+        replay.replay(records_a, unknown_path, ["analyze_text"])
+
+
+def test_returned_codepoint_must_be_an_integer_not_equal_float(tmp_path: Path) -> None:
+    records_path, manifest_path = _record_corpus(tmp_path, ["analyze_text"])
+    records = codec.read_records(records_path)
+    value = records[0]["observations"]["analyze_text"]["value"]
+    assert value["$t"] == "str" and value["$v"][0] == 112
+    value["$v"][0] = 112.0
+    malformed_path = tmp_path / "float-codepoint.ndjson"
+    codec.write_records(malformed_path, records)
+
+    with pytest.raises(codec.MalformedRecord, match="codepoints"):
+        replay.replay(malformed_path, manifest_path, ["analyze_text"])
+
+
+def test_nested_return_and_exception_payloads_are_validated_recursively() -> None:
+    returned = {
+        "outcome": "returned",
+        "value": {
+            "$t": "tuple",
+            "$v": [{"$t": "list", "$v": [{"$t": "str", "$v": [112.0]}]}],
+        },
+    }
+    with pytest.raises(codec.MalformedRecord, match="codepoints"):
+        replay.validate_observation(returned)
+
+    exception = codec.encode_exception(ValueError(("nested", 1)))
+    exception["$v"]["args"][0]["$v"][0]["$v"][0] = 112.0
+    raised = {"outcome": "raised", "exception": exception}
+    with pytest.raises(codec.MalformedRecord, match="codepoints"):
+        replay.validate_observation(raised)
+
+
+def test_str_subclass_is_rejected_and_candidate_cannot_erase_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class TextSubclass(str):
+        pass
+
+    class IntSubclass(int):
+        pass
+
+    class ListSubclass(list[str]):
+        pass
+
+    for unsupported in (
+        TextSubclass("not plain str"),
+        IntSubclass(1),
+        ListSubclass(["plain list item"]),
+        [TextSubclass("nested")],
+        (IntSubclass(2),),
+    ):
+        with pytest.raises(codec.UnsupportedType):
+            codec.encode_value(unsupported)
+
+    records_path, manifest_path = _record_corpus(tmp_path, ["analyze_text"])
+    candidate_path = tmp_path / "subclass_candidate.py"
+    _install_python_candidate(
+        monkeypatch,
+        candidate_path,
+        "class TextSubclass(str):\n    pass\ndef analyze_text(text):\n    return TextSubclass(text)\n",
+    )
+    with pytest.raises(codec.UnsupportedType):
+        replay.replay(records_path, manifest_path, ["analyze_text"])
+
+
+def test_large_integer_codec_is_independent_of_decimal_digit_limit() -> None:
+    value = 10**4300
+    previous_limit = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(640)
+    try:
+        with pytest.raises(ValueError):
+            str(value)
+        encoded = codec.encode_value(value)
+        digits = "1" + "0" * 4300
+        assert encoded["$v"] == digits
+        assert len(encoded["$v"]) == 4301
+        assert codec.decode_value(encoded) == value
+        assert codec.canonical_value(encoded) == encoded
+
+        # Decode an independently supplied payload, not only this encoder's own output.
+        independent = {"$t": "int", "$v": digits}
+        assert codec.decode_value(independent) == 10**4300
+        assert codec.canonical_value(independent) == independent
+        negative = {"$t": "int", "$v": "-" + digits}
+        assert codec.decode_value(negative) == -(10**4300)
+        assert codec.canonical_value(negative) == negative
+        assert codec.encode_value(-value)["$v"] == "-" + digits
+    finally:
+        sys.set_int_max_str_digits(previous_limit)
+
+
+def test_empty_records_are_nothing_comparable(tmp_path: Path) -> None:
+    _, manifest_path = _record_corpus(tmp_path, ["analyze_text"])
+    empty_path = tmp_path / "empty.ndjson"
+    empty_path.write_bytes(b"")
+
+    with pytest.raises(replay.NothingComparable):
+        replay.replay(empty_path, manifest_path, ["analyze_text"])
+
+
+def test_replay_cli_exit_codes_cover_pass_mismatch_empty_and_missing_coverage(tmp_path: Path) -> None:
+    records_path, manifest_path = _record_corpus(tmp_path, ["analyze_text"])
+
+    passed = _run_replay_cli("--records", records_path, "--manifest", manifest_path, "--selector", "analyze_text")
+    assert passed.returncode == 0, passed.stderr
+    assert "PASS:" in passed.stdout
+
+    controls_dir = tmp_path / "controls"
+    controls_dir.mkdir()
+    records = codec.read_records(records_path)
+    wrong_value = negative_controls.control_wrong_value(records, controls_dir)
+    mismatched = _run_replay_cli(
+        "--records", wrong_value["records"], "--manifest", manifest_path, "--selector", "analyze_text"
+    )
+    assert mismatched.returncode == 1, mismatched.stderr
+    assert "mismatched=1" in mismatched.stdout
+
+    empty_path = tmp_path / "empty.ndjson"
+    empty_path.write_bytes(b"")
+    empty = _run_replay_cli("--records", empty_path, "--manifest", manifest_path, "--selector", "analyze_text")
+    assert empty.returncode == 2, empty.stderr
+    assert "NO_COMPARABLE" in empty.stdout
+
+    no_observations = codec.read_records(records_path)
+    for row in no_observations:
+        row["observations"] = {}
+    zero_path = tmp_path / "zero.ndjson"
+    codec.write_records(zero_path, no_observations)
+    zero = _run_replay_cli("--records", zero_path, "--manifest", manifest_path, "--selector", "analyze_text")
+    assert zero.returncode == 2, zero.stderr
+    assert "compared=0" in zero.stdout
+
+    partial = codec.read_records(records_path)
+    del partial[0]["observations"]["analyze_text"]
+    partial_path = tmp_path / "partial.ndjson"
+    codec.write_records(partial_path, partial)
+    incomplete = _run_replay_cli("--records", partial_path, "--manifest", manifest_path, "--selector", "analyze_text")
+    assert incomplete.returncode == 1, incomplete.stderr
+    assert "uncompared=1" in incomplete.stdout

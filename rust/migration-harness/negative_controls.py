@@ -39,7 +39,6 @@ from typing import Any
 if __package__ in {None, ""}:  # allow `python rust/migration-harness/negative_controls.py`
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import recorder
 import replay
 from codec import SCHEMA_ID, decode_value, dump_record, encode_value, read_records
 
@@ -124,7 +123,6 @@ def main() -> None:
 
     delivered = [arguments.records, arguments.manifest]
     before = copy_identity(delivered)
-    recorder._register_default_selectors()  # the closed selector set must be populated before replay
     manifest = json.loads(arguments.manifest.read_text(encoding="utf-8"))
     selectors = list(manifest["selectors"])
     records = read_records(arguments.records)

@@ -60,11 +60,18 @@ SERIAL_E2E_TESTS := tests/e2e/test_zcode_service_chain.py
 test: ## Test the code with pytest
 	@echo "🚀 Testing code: Running pytest"
 	@uv run python -m pytest -n $(PYTEST_WORKERS) --doctest-modules $(addprefix --ignore=,$(SERIAL_E2E_TESTS))
+	@$(MAKE) migration-harness-test
 	@uv run python -m pytest -n 0 --doctest-modules $(SERIAL_E2E_TESTS)
 
 .PHONY: unit-test
 unit-test: ## Run tests that do not cross the Server boundary end to end.
 	@uv run python -m pytest -n $(PYTEST_WORKERS) --doctest-modules --ignore=tests/e2e $(PYTEST_ARGS)
+	@$(MAKE) migration-harness-test
+
+.PHONY: migration-harness-test
+migration-harness-test: PYTEST_ADDOPTS =
+migration-harness-test: ## Run the migration harness suite in an isolated pytest process.
+	@uv run python -m pytest rust/migration-harness/tests -q
 
 .PHONY: e2e-test
 e2e-test: ## Run CLI to Client SDK to Server end-to-end tests.

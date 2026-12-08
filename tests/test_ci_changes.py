@@ -43,6 +43,8 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
         (["tests/native/test_installation.py"], {"tests", "native", "packaging"}),
         (["tests/native/test_install_sources.py"], {"tests", "native", "packaging"}),
         (["tests/e2e/test_blog_site.py"], {"website", "tests"}),
+        (["rust/migration-harness/replay.py"], {"tests"}),
+        (["rust/migration-harness/tests/test_harness.py"], {"tests"}),
         (["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"], set()),
         (["deploy/helm/powercontext/templates/deployments.yaml"], {"helm"}),
         (["deploy/helm/powercontext/README.md"], {"helm"}),
@@ -156,6 +158,30 @@ RULES = tomllib.loads((ROOT / ".github/ci-paths.toml").read_text(encoding="utf-8
 def test_pr_selects_affected_suites(paths: list[str], expected: set[str]) -> None:
     selected = select_suites(paths, RULES)
     assert {suite for suite, enabled in selected.items() if enabled} == expected
+
+
+def _make_target_recipe(name: str) -> str:
+    lines = (ROOT / "Makefile").read_text(encoding="utf-8").splitlines()
+    start = next(index for index, line in enumerate(lines) if line.startswith(f"{name}:"))
+    end = next(
+        (
+            index
+            for index in range(start + 1, len(lines))
+            if lines[index] and not lines[index].startswith("\t") and not lines[index].startswith(f"{name}:")
+        ),
+        len(lines),
+    )
+    return "\n".join(lines[start:end])
+
+
+def test_migration_harness_tests_are_in_default_test_targets() -> None:
+    harness_recipe = _make_target_recipe("migration-harness-test")
+    assert "pytest rust/migration-harness/tests" in harness_recipe
+    # The harness has a test_harness.py basename collision with another root suite. It must run in
+    # its own pytest process rather than being added to the global testpaths collection.
+    assert "PYTEST_ADDOPTS =" in harness_recipe
+    assert "$(MAKE) migration-harness-test" in _make_target_recipe("test")
+    assert "$(MAKE) migration-harness-test" in _make_target_recipe("unit-test")
 
 
 @pytest.mark.parametrize(

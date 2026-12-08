@@ -14,12 +14,14 @@ component is `BLOCKED` until the lexical PR (#2735) is merged into `master`; see
 
 | Path | Role |
 |---|---|
-| `codec.py` | Lossless, LF-delimited record codec (closed type set, explicit rejection) |
+| `codec.py` | Lossless, LF-delimited record codec (closed type set, exact types, explicit rejection) |
 | `recorder.py` | Records reference observations + source/dependency/environment identity |
-| `replay.py` | Compares recorded observations against the candidate that is actually imported |
+| `replay.py` | Resolves and executes candidate callables, validates expectations, and compares observations |
 | `negative_controls.py` | Proves the comparator fails for the right reason (4 controls, disposable copies) |
+| `snapshot.py` | Records repository state and toolchain identity for delivery evidence |
 | `fixtures/corpus.json` | Fixed synthetic corpus, 20 cases, public text only |
-| `tests/test_harness.py` | Isolated self-tests (codec, framing, comparator, controls) |
+| `tests/test_harness.py` | Codec, provenance, candidate identity, comparator, negative-control and CLI tests |
+| `tests/test_snapshot.py` | Snapshot determinism, path and untracked-file tests |
 
 ## Commands
 
@@ -43,8 +45,12 @@ python rust/migration-harness/replay.py \
   --output rust/migration-harness/evidence/replay-3.11.json
 ```
 
-Exit codes: `0` identical, `1` mismatch or missing coverage (paths are printed), `2` nothing
-comparable. A missing or unknown selector is an error, never a fallback to the Python reference.
+Without `--selector`, replay requests all three known selectors. For a partial recording, pass the same
+`--selector` values used during recording. Exit codes: `0` a complete passing comparison, `1` at least
+one mismatch or missing requested coverage, `2` nothing comparable (empty records, an empty selector
+set passed to `replay()`, or zero comparisons). A missing/unknown/duplicate selector, malformed
+recording, provenance mismatch or candidate-resolution failure aborts before a verdict and must never
+be treated as a pass.
 
 3. Negative controls on disposable copies:
 
@@ -70,6 +76,14 @@ python rust/migration-harness/snapshot.py \
 python -m pytest rust/migration-harness/tests -q
 ```
 
+`make test` and `make unit-test` also invoke `make migration-harness-test`, which runs this suite in
+its own pytest process. It must remain separate from the root `testpaths`: `test_harness.py` has the
+same basename as a root evaluation test, and collecting both in one process causes an import-file
+mismatch. The target clears `PYTEST_ADDOPTS` because options registered by the root `tests/conftest.py`
+are not available to this isolated suite. `.github/ci-paths.toml` maps `rust/migration-harness/**` to
+the `tests` suite, so changes here select the repository's unit-test job. This describes the CI wiring;
+it is not evidence that a remote GitHub Actions run has completed.
+
 ## Record format
 
 One JSON object per line, `schema = powercontext.migration-harness.v1`. Values are tagged
@@ -77,11 +91,14 @@ One JSON object per line, `schema = powercontext.migration-harness.v1`. Values a
 
 - `str` → codepoint array, so an explicit surrogate pair stays distinct from the real scalar
   (`"A\ud83d\ude00B"` vs `"A\U0001F600B"` cannot collide).
-- `bool` before `int`; `int` as a decimal string (arbitrary precision).
+- `bool` before `int`; `int` as a decimal string (arbitrary precision). Integer conversion uses
+  bounded nine-digit chunks and does not depend on Python's process-wide decimal digit limit.
 - `float` keeps `-0.0`, `nan`, `inf`; `bytes` as hex; `tuple` vs `list` distinct; `None` explicit.
 - structured exception → `{module, qualname, args}`; the failure identity is compared, not a message
   string.
-- Anything else raises `UnsupportedType`; there is no `repr` fallback.
+- Only the exact built-in types above are accepted. `str`, `int`, `list` and other subclasses raise
+  `UnsupportedType` rather than silently losing their distinct type when decoded. Anything outside the
+  closed type set is rejected; there is no `repr` fallback.
 
 A corpus case carries either `input` (plain text) or `codepoints` (an explicit code point list).
 `codepoints` is required wherever `json.loads` would fold the input: JSON text cannot express an
@@ -90,29 +107,46 @@ six surrogate fixtures are therefore written as `codepoints`, and the recorded `
 distinction (`[65, 55357, 56832, 66]` vs `[65, 128512, 66]`).
 
 Lines are split on `\n` **only** — a record containing U+0085/U+2028/U+2029 is never cut by a
-`splitlines()`-style reader. Unknown `$t`, extra fields and malformed payloads are rejected.
+`splitlines()`-style reader. Unknown `$t`, extra fields and malformed payloads are rejected. Every
+recorded return value and exception payload is recursively decoded and canonicalised through the same
+closed codec before any candidate call. Equal Python values with different tags or types, such as
+`112` and `112.0`, cannot compare as equal.
 
-Every recorded case carries the reference fingerprint (`python`, `unicode`, `source_sha256`), and the
-manifest additionally records the CPython build, Unicode database version, Jieba dictionary identity,
-source tree fingerprint and resolved dependency versions. Replay refuses to run when the recording's
-case count or any per-case fingerprint disagrees with the manifest, so a truncated recording or a
-manifest from another run cannot produce a verdict.
+## Provenance and candidate identity
 
-Recording also verifies reference provenance, not just the file suffix: the imported module must be
-the packaged `powercontext/builtin/artifacts/search.py` and every selected callable must be defined
-in that file. A `.py` candidate substituted under the reference module name is rejected.
+Every recorded case carries six reference bindings: `python`, `unicode`, `source_sha256`,
+`corpus_sha256`, `dependencies_sha256` and `manifest_sha256`. The manifest records the CPython build,
+Unicode database version, corpus bytes/count/hash, Jieba dictionary identity, resolved dependency
+versions and hashes, source tree fingerprint, selected entry points and record count. Replay validates
+the complete manifest and requires every record's fingerprint fields to be present, known and equal
+to that manifest. Exchanging corpora, dependency sets or whole manifests is therefore rejected before
+comparison, even when record counts and the interpreter match.
 
-A replay is `PASS` only when every requested observation was actually compared. A selected selector
-that is absent from a case is a coverage failure (`FAIL` with `summary.reason`), never a skip.
+Recording verifies reference provenance, not just the file suffix: the imported module must be the
+packaged `powercontext/builtin/artifacts/search.py` and every selected callable must be defined in that
+file. A `.py` candidate substituted under the reference module name is rejected.
 
-## Status (this commit)
+Replay resolves each requested name again from the live `REFERENCE_MODULE`; it does not execute the
+cached functions in `recorder.SELECTORS`, which are used by recording. The reported candidate identity
+is derived from the exact callables that will be executed, including module, qualified name, defining
+file/code location, loader, suffix and native status. Missing or non-callable selectors and selected
+callables with mixed implementation identities fail closed.
+
+The selector set is closed to `analyze_text`, `analyze_text_with_spans` and
+`lexical_terms_with_spans`; empty, duplicate and unknown selections are rejected. A replay is `PASS`
+only when every requested observation was actually compared. A selected selector that is absent from a
+case is a coverage failure (`FAIL` with `summary.reason`), never a skip. Zero comparisons are `FAIL`
+with `compared = 0` and exit `2` on the CLI.
+
+## Status (this tree)
 
 | Item | State |
 |---|---|
-| Codec round-trip, framing, rejection rules, corpus codepoint fidelity | `PASS` (63 self-tests) |
+| Codec, provenance, candidate identity, framing, rejection and CLI tests | `PASS` (72 harness tests) |
 | Reference recording, 20 cases × 3 selectors | `PASS` on CPython 3.11.14 / UCD 14.0.0 |
 | Reference replay (Python candidate) | `PASS`, 60/60 compared, 0 uncompared, 0 skipped |
 | Negative controls (wrong value / mispaired records / wrong type / missing native) | `PASS`, delivered files unchanged |
+| Standalone CLI probes | `PASS`: exit `0` pass, `1` mismatch/partial coverage, `2` empty/zero comparisons |
 | **Real product replay against built native** | `BLOCKED` — depends on #2735 being merged; no native module is built or loaded here, so `R/F/E = N/A` |
 | Performance / product speed-up | `N/A` (harness cost only, no product claim) |
 

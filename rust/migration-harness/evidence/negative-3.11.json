@@ -45,21 +45,21 @@
   "delivered_after": {
     "reference-3.11.manifest.json": {
       "bytes": 1908,
-      "sha256": "440446eb964ef8e3e4b1966ee353f64bfc702f47ae7008eb3dff1ecfd9c439aa"
+      "sha256": "31369b78d3e71717bfa7c94d920bfaf50e20d3d47063b50d66eaf2de44617107"
     },
     "reference-3.11.ndjson": {
-      "bytes": 29216,
-      "sha256": "19b3855f6e0def339d53a540351d63ab03c187ca6d3f6f35a2790d4cd7155437"
+      "bytes": 34356,
+      "sha256": "4b3bfb6d9479322f0faf75639c0147134412bb8278b39dd56a5ba324c899695b"
     }
   },
   "delivered_before": {
     "reference-3.11.manifest.json": {
       "bytes": 1908,
-      "sha256": "440446eb964ef8e3e4b1966ee353f64bfc702f47ae7008eb3dff1ecfd9c439aa"
+      "sha256": "31369b78d3e71717bfa7c94d920bfaf50e20d3d47063b50d66eaf2de44617107"
     },
     "reference-3.11.ndjson": {
-      "bytes": 29216,
-      "sha256": "19b3855f6e0def339d53a540351d63ab03c187ca6d3f6f35a2790d4cd7155437"
+      "bytes": 34356,
+      "sha256": "4b3bfb6d9479322f0faf75639c0147134412bb8278b39dd56a5ba324c899695b"
     }
   },
   "delivered_unchanged": true,

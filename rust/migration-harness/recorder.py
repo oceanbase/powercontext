@@ -47,17 +47,29 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # The closed selection set. A record is only as good as the entry points behind it, so the set is
 # fixed here and recorded per file; an empty selection is a hard error, never a silent Python fallback.
+SELECTOR_NAMES = ("analyze_text", "analyze_text_with_spans", "lexical_terms_with_spans")
 SELECTORS: dict[str, Callable[[str], Any]] = {}
 
 
 def _register_default_selectors() -> None:
-    search = importlib.import_module("powercontext.builtin.artifacts.search")
+    search = importlib.import_module(REFERENCE_MODULE)
+    for name in SELECTOR_NAMES:
+        SELECTORS[name] = getattr(search, name)
 
-    SELECTORS.update({
-        "analyze_text": search.analyze_text,
-        "analyze_text_with_spans": search.analyze_text_with_spans,
-        "lexical_terms_with_spans": search.lexical_terms_with_spans,
-    })
+
+def validate_selection(selectors: list[str]) -> None:
+    """Validate the closed selector contract shared by recording and replay."""
+
+    if not selectors:
+        message = "the selector set must be non-empty"
+        raise ValueError(message)
+    if len(set(selectors)) != len(selectors):
+        message = "selector set must not contain duplicates"
+        raise ValueError(message)
+    unknown = sorted(set(selectors) - set(SELECTOR_NAMES))
+    if unknown:
+        message = f"unknown selectors: {unknown}"
+        raise ValueError(message)
 
 
 def _portable(path: str | None) -> dict[str, Any]:
@@ -225,14 +237,35 @@ def observe(function: Callable[[str], Any], text: str) -> dict[str, Any]:
     return {"outcome": "returned", "value": encode_value(result)}
 
 
+def canonical_json_sha256(document: Any) -> str:
+    """Hash a manifest without depending on its indentation or key order."""
+
+    serialised = json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+    return hashlib.sha256(serialised.encode("utf-8")).hexdigest()
+
+
+def public_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Exclude only the in-memory record collection from the manifest identity."""
+
+    return {key: value for key, value in manifest.items() if key != "_records"}
+
+
+def reference_fingerprint(manifest: dict[str, Any]) -> dict[str, str]:
+    """Bind every case to the complete provenance of its recording manifest."""
+
+    provenance = public_manifest(manifest)
+    return {
+        "python": manifest["python"]["version"],
+        "unicode": manifest["python"]["unicode"],
+        "source_sha256": manifest["source"]["source_sha256"],
+        "corpus_sha256": manifest["corpus"]["sha256"],
+        "dependencies_sha256": canonical_json_sha256(manifest["dependencies"]),
+        "manifest_sha256": canonical_json_sha256(provenance),
+    }
+
+
 def record(corpus: Path, selectors: list[str]) -> dict[str, Any]:
-    if not selectors:
-        message = "the selector set must be non-empty"
-        raise ValueError(message)
-    unknown = sorted(set(selectors) - set(SELECTORS))
-    if unknown:
-        message = f"unknown selectors: {unknown}"
-        raise ValueError(message)
+    validate_selection(selectors)
     ensure_reference_only()
     cases = load_corpus(corpus)
     records = []
@@ -248,7 +281,7 @@ def record(corpus: Path, selectors: list[str]) -> dict[str, Any]:
             "selectors": selectors,
             "observations": observations,
         })
-    return {
+    manifest = {
         "schema": SCHEMA_ID,
         "record": "manifest",
         "corpus": {
@@ -269,8 +302,12 @@ def record(corpus: Path, selectors: list[str]) -> dict[str, Any]:
         "dependencies": dependency_fingerprint(),
         "native_loaded": False,
         "records": len(records),
-        "_records": records,
     }
+    fingerprint = reference_fingerprint(manifest)
+    for row in records:
+        row["reference"] = dict(fingerprint)
+    manifest["_records"] = records
+    return manifest
 
 
 def main() -> None:
@@ -282,15 +319,9 @@ def main() -> None:
     arguments = parser.parse_args()
 
     _register_default_selectors()
-    selectors = arguments.selector or sorted(SELECTORS)
+    selectors = arguments.selector or sorted(SELECTOR_NAMES)
     manifest = record(arguments.corpus, selectors)
     records = manifest.pop("_records")
-    for row in records:
-        row["reference"] = {
-            "python": manifest["python"]["version"],
-            "unicode": manifest["python"]["unicode"],
-            "source_sha256": manifest["source"]["source_sha256"],
-        }
     write_records(arguments.output, records)
     manifest_path = arguments.manifest or arguments.output.with_name(arguments.output.stem + ".manifest.json")
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
