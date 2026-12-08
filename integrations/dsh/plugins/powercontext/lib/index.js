@@ -7528,6 +7528,7 @@ var LocalDeliveryService = class {
 	requestIndex = /* @__PURE__ */ new Map();
 	limits;
 	options;
+	readersDrained;
 	closing;
 	constructor(options) {
 		this.options = options;
@@ -7914,6 +7915,7 @@ var LocalDeliveryService = class {
 			const remaining = this.launchReaders.get(deliveryId) - 1;
 			if (remaining) this.launchReaders.set(deliveryId, remaining);
 			else this.launchReaders.delete(deliveryId);
+			if (!this.launchReaders.size) this.readersDrained?.();
 		};
 	}
 	async getForLaunch(context, deliveryId) {
@@ -7971,6 +7973,18 @@ var LocalDeliveryService = class {
 			throw safeError(error);
 		}
 	}
+	metadataRetentionElapsed(record$3) {
+		const endedAt = record$3.deletedAt ?? record$3.expiredAt ?? ([
+			"failed",
+			"cancelled",
+			"needs_input"
+		].includes(record$3.preparationState) ? record$3.updatedAt : void 0);
+		return endedAt !== void 0 && this.now - Date.parse(endedAt) >= THIRTY_DAYS;
+	}
+	canForgetLaunchHistory(ownerId, deliveryId) {
+		const record$3 = this.store.records.get(deliveryId);
+		return !record$3 || record$3.ownerId === ownerId && (!record$3.pinned || !!record$3.deletedAt) && !this.active.has(deliveryId) && !this.launchReaders.has(deliveryId) && this.metadataRetentionElapsed(record$3);
+	}
 	/** Only the future exact ACK verifier may supply confirmedAt. No ACK state is written here. */
 	async prune(context, confirmedAt) {
 		this.caller(context);
@@ -7978,12 +7992,7 @@ var LocalDeliveryService = class {
 			this.caller(context);
 			if (original.ownerId !== context.ownerId || original.pinned && !original.deletedAt || this.active.has(original.deliveryId) || this.launchReaders.has(original.deliveryId)) continue;
 			const id = original.deliveryId;
-			const age = this.now - Date.parse(original.deletedAt ?? original.expiredAt ?? original.updatedAt);
-			if ((original.deletedAt || original.expiredAt || [
-				"failed",
-				"cancelled",
-				"needs_input"
-			].includes(original.preparationState)) && age >= THIRTY_DAYS) try {
+			if (this.metadataRetentionElapsed(original)) try {
 				this.store.forget(id);
 				for (const request$2 of original.requests) this.requestIndex.delete(key$1(original.ownerId, request$2.id));
 			} catch (error) {
@@ -8012,11 +8021,14 @@ var LocalDeliveryService = class {
 		}
 	}
 	/** Dispose on Host shutdown. Requests that may have run recover as unknown. */
-	close() {
-		if (this.launchReaders.size) return Promise.reject(new DeliveryError("not_ready"));
+	close({ waitForReaders = false } = {}) {
+		if (!waitForReaders && this.launchReaders.size) return Promise.reject(new DeliveryError("not_ready"));
 		return this.closing ??= (async () => {
 			for (const operation of this.active.values()) operation.controller.abort();
 			await Promise.allSettled([...this.active.values()].map((operation) => operation.done));
+			if (this.launchReaders.size) await new Promise((resolve$1) => {
+				this.readersDrained = resolve$1;
+			});
 			this.store.close();
 		})();
 	}
@@ -8802,8 +8814,8 @@ var TargetCatalog = class {
 const SCHEMA = "powercontext.dsh-launch-attempts.v1";
 const MAX_ATTEMPTS = 64;
 const CHECK_TIMEOUT_MS = PREFLIGHT_CHECK_TIMEOUT_MS + 15e3;
-function launchRecords(root) {
-	return new HandoffRecords(root, SCHEMA);
+function launchRecords(root, maxRecords) {
+	return new HandoffRecords(root, SCHEMA, maxRecords);
 }
 function result(attempt, state) {
 	return {
@@ -8888,7 +8900,6 @@ var LaunchService = class {
 		return pending.done;
 	}
 	async run(context, key$2, deliveryId, previous, pending) {
-		const { input } = pending;
 		const deadline = AbortSignal.timeout(CHECK_TIMEOUT_MS);
 		const signal = AbortSignal.any([
 			context.signal,
@@ -8901,12 +8912,16 @@ var LaunchService = class {
 			signal
 		};
 		signal.throwIfAborted();
-		const bundle = await this.options.delivery.getForLaunch(call$1, deliveryId);
+		return this.options.delivery.withLaunchBundle(call$1, deliveryId, (bundle) => this.runWithBundle(call$1, key$2, deliveryId, bundle, previous, pending, deadline));
+	}
+	async runWithBundle(call$1, key$2, deliveryId, bundle, previous, pending, deadline) {
+		const { input } = pending;
+		const { signal } = call$1;
 		if (bundle.source.sessionId !== input.sessionId || bundle.deliveryId !== deliveryId) throw new HandoffError("not_found");
 		if (bundle.binding.targetId !== input.targetId || !sameSource(bundle.source, bundle.binding.source) || previous && (bundle.packageSha256 !== previous.packageSha256 || bundle.receiptAttempt.receiptAttemptId !== previous.receiptAttemptId)) throw new HandoffError("binding_mismatch");
 		const record$3 = {
 			schema: SCHEMA,
-			ownerId: context.ownerId,
+			ownerId: call$1.ownerId,
 			sessionId: bundle.source.sessionId,
 			deliveryId,
 			targetId: bundle.binding.targetId,
@@ -8938,7 +8953,7 @@ var LaunchService = class {
 			signal.throwIfAborted();
 			this.options.requireLocal();
 			record$3.attempts.push(attempt);
-			this.options.records.save(key$2, record$3, previous === void 0);
+			this.options.records.save(key$2, record$3, previous === void 0, (candidate) => this.canReclaim(candidate));
 			pending.dispatched = true;
 			let state;
 			try {
@@ -8964,9 +8979,16 @@ var LaunchService = class {
 				...attempt,
 				...cancelled
 			});
-			this.options.records.save(key$2, record$3, previous === void 0);
+			this.options.records.save(key$2, record$3, previous === void 0, (candidate) => this.canReclaim(candidate));
 			return publicAttempt(cancelled);
 		}
+	}
+	canReclaim(record$3) {
+		return typeof record$3.ownerId === "string" && typeof record$3.deliveryId === "string" && !this.pending.has(keyFor(record$3.ownerId, record$3.deliveryId)) && Array.isArray(record$3.attempts) && record$3.attempts.length > 0 && record$3.attempts.every((attempt) => [
+			"opened",
+			"failed",
+			"cancelled"
+		].includes(attempt?.state)) && this.options.delivery.canForgetLaunchHistory(record$3.ownerId, record$3.deliveryId);
 	}
 	read(context, key$2, sessionId) {
 		const record$3 = this.options.records.read(key$2);
@@ -9090,7 +9112,7 @@ function createHandoffServices({ root, authority, catalog, client, signal, autho
 			const [, , shutdown] = await Promise.allSettled([
 				preflight.drain(),
 				launch.drain(),
-				delivery.close()
+				delivery.close({ waitForReaders: true })
 			]);
 			if (shutdown.status === "rejected") throw shutdown.reason;
 		}

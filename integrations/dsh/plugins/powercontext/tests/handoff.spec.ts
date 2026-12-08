@@ -127,6 +127,8 @@ async function fixture(options: { maxPreflights?: number; referenced?: ReadonlyS
   }
   const delivery = {
     get: vi.fn(get), getForLaunch: vi.fn(getForLaunch),
+    withLaunchBundle: async (context, id, use) => use(await getForLaunch(context, id)),
+    canForgetLaunchHistory: () => false,
     prepare: vi.fn<DeliveryService['prepare']>(async (context, input) => {
       await setDelivery(await preflight.validateForPrepare(context, input))
       return get(context, id)

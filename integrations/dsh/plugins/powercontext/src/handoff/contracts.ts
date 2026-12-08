@@ -144,6 +144,8 @@ export interface DeliveryService {
   prepare(context: CallContext, input: PrepareDeliveryInput): Promise<DeliveryView>
   get(context: CallContext, deliveryId: string): Promise<DeliveryView>
   getForLaunch(context: CallContext, deliveryId: string): Promise<LaunchBundle>
+  withLaunchBundle<T>(context: CallContext, deliveryId: string, use: (bundle: LaunchBundle) => Promise<T>): Promise<T>
+  canForgetLaunchHistory(ownerId: string, deliveryId: string): boolean
   cancelPreparation(context: CallContext, deliveryId: string): Promise<DeliveryView>
   exportPackage(context: CallContext, deliveryId: string): Promise<PackageExport>
 }

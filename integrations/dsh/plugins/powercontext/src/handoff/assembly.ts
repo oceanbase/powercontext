@@ -68,9 +68,10 @@ export function createHandoffServices({
   return {
     preflight, delivery, launch,
     async close() {
-      // Closing delivery stops any pending preparation. Hold the Host lease until
-      // both stores have finished settling work and recording outcomes.
-      const [, , shutdown] = await Promise.allSettled([preflight.drain(), launch.drain(), delivery.close()])
+      // Stop preparation immediately, but keep the writer lease while a launch consumes its package.
+      const [, , shutdown] = await Promise.allSettled([
+        preflight.drain(), launch.drain(), delivery.close({ waitForReaders: true }),
+      ])
       if (shutdown.status === 'rejected') throw shutdown.reason
     },
   }
