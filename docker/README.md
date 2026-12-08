@@ -40,6 +40,32 @@ With the image's default `POWERCONTEXT_HOME=/data`, embedded seekdb stores its d
 as a persistent volume so both the database and scheduler state survive container replacement. A regular Python
 installation still defaults to SQLite; the seekdb default applies to this image.
 
+### Use a bind mount or a fixed mount path
+
+The image runs as UID/GID `10001:10001`. Docker initializes a fresh named volume at `/data` from the image's
+directory. A bind mount exposes an existing host directory with its own permissions. On a Linux host, prepare a
+dedicated directory for the container user. On platforms with user namespace remapping, grant access to the
+corresponding mapped IDs.
+
+```bash
+sudo install -d -m 0750 -o 10001 -g 10001 /srv/powercontext-state
+docker run --rm \
+  --name powercontext-server \
+  --publish 127.0.0.1:8000:8000 \
+  --mount type=bind,source=/srv/powercontext-state,target=/state \
+  --env POWERCONTEXT_HOME=/state \
+  powercontext-server:local
+```
+
+If your platform mounts a persistent volume at a fixed path, set `POWERCONTEXT_HOME` to that writable path.
+The default seekdb location is `$POWERCONTEXT_HOME/seekdb`. If you already set
+`POWERCONTEXT_SERVER_DATABASE_PATH`, keep it pointed at the existing database through its mounted path.
+Moving a mount or changing the database path does not migrate the stored data.
+
+A permission error for `seekdb.pc-migration.lock` points to the parent of the configured seekdb path.
+A permission error for `cursor-signing.key.lock` points to the PowerContext state directory. The container
+user needs write access to both directories.
+
 ### Keep an existing SQLite database
 
 When upgrading a deployment that uses SQLite, explicitly set `POWERCONTEXT_SERVER_DATABASE_KIND=sqlite` and reuse
