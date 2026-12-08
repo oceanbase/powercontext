@@ -893,6 +893,7 @@ export function QuickConnectDialog({
     savedProfile?.name === connectionName ? savedProfile : null;
   const supportsCustomCa =
     !preview && endpoint.trim().toLowerCase().startsWith("https://");
+  const certificate = supportsCustomCa ? caPem.trim() || null : null;
   const certificateError =
     supportsCustomCa &&
     advancedOpen &&
@@ -906,6 +907,7 @@ export function QuickConnectDialog({
     usesCredential &&
     retryProfile?.authentication === authentication &&
     retryProfile.endpoint === endpoint.trim() &&
+    retryProfile.caPem === certificate &&
     (retryProfile.credentialState === "stored" ||
       retryProfile.credentialState === "session_only");
   const needsCredential = usesCredential && !canKeepCredential;
@@ -916,12 +918,15 @@ export function QuickConnectDialog({
         (usesCredential &&
           profile.authenticatedClients?.includes(contractSha256)),
     ) ?? [];
-  const qualified = profiles.some((profile) => profile.id === compatibility);
+  const selectedQualification =
+    profiles.length === 1
+      ? profiles[0]?.id
+      : profiles.find((profile) => profile.id === compatibility)?.id;
   const fieldErrors = {
     name: submitted && !name.trim(),
     endpoint: submitted && !endpoint.trim(),
     credential: submitted && needsCredential && !credential.trim(),
-    compatibility: submitted && !preview && !qualified,
+    compatibility: submitted && !preview && !selectedQualification,
   };
 
   useEffect(() => {
@@ -936,7 +941,7 @@ export function QuickConnectDialog({
       !name.trim() ||
       !endpoint.trim() ||
       (needsCredential && !credential.trim()) ||
-      (!preview && !qualified)
+      (!preview && !selectedQualification)
     ) {
       setSubmitted(true);
       setError(null);
@@ -973,8 +978,8 @@ export function QuickConnectDialog({
         name: connectionName,
         endpoint: endpoint.trim(),
         authentication,
-        caPem: supportsCustomCa && caPem.trim() ? caPem : null,
-        compatibility,
+        caPem: certificate,
+        compatibility: selectedQualification ?? null,
         keepCredential: canKeepCredential && !credential.trim(),
         credential:
           usesCredential && credential.trim()
@@ -987,18 +992,35 @@ export function QuickConnectDialog({
       if (!profile) throw { code: "not_found" };
       attemptedProfile = profile;
       setSavedProfile(profile);
+      setEndpoint((current) =>
+        current.trim() === endpoint.trim() ? profile.endpoint : current,
+      );
       const checked = await desktopApi.check(profile.id, true);
       const active = checked.active;
-      if (active?.connectionId !== profile.id)
-        throw { code: "compatibility_unverified" };
-      if (!active.report.compatibilityVerified) {
-        const { discovery, connectionIdentity, liveness } = active.report;
-        const tlsError = [
-          discovery?.error,
-          connectionIdentity?.error,
-          liveness.error,
-        ].find((error) => error?.code === "tls");
-        throw tlsError ?? { code: "compatibility_unverified" };
+      if (
+        active?.connectionId !== profile.id ||
+        !active.report.compatibilityVerified
+      ) {
+        const report =
+          checked.reports.find((item) => item.connectionId === profile.id) ??
+          (active?.connectionId === profile.id ? active.report : undefined);
+        const discovery = report?.discovery;
+        // A qualified identity check can proceed without discovery permission.
+        const discoveryCanBeSkipped =
+          discovery?.error?.code === "forbidden" &&
+          discovery.operations.get_connection_identity?.status === "qualified";
+        const errors = [
+          discoveryCanBeSkipped ? undefined : discovery?.error,
+          report?.connectionIdentity?.error,
+          report?.identity.error,
+          report?.liveness.error,
+        ];
+        throw (
+          errors.find((error) => error?.code === "tls") ??
+          errors.find((error) => error != null) ?? {
+            code: "compatibility_unverified",
+          }
+        );
       }
       const defaultScope = await desktopApi.defaultScope(active.generation);
       const selected = await desktopApi.selectScope(
@@ -1141,7 +1163,7 @@ export function QuickConnectDialog({
                   </SelectContent>
                 </Select>
               </Field>
-              {!preview && (
+              {!preview && profiles.length > 1 && (
                 <Field>
                   <FieldLabel htmlFor="quick-connection-compatibility">
                     {t.compatibility}
@@ -1176,6 +1198,14 @@ export function QuickConnectDialog({
                     </FieldError>
                   )}
                 </Field>
+              )}
+              {fieldErrors.compatibility && profiles.length === 0 && (
+                <FieldError>
+                  {connectionError(
+                    { code: "compatibility_unverified" },
+                    language,
+                  )}
+                </FieldError>
               )}
               {usesCredential && (
                 <Field>
