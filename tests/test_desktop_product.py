@@ -37,7 +37,9 @@ def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, platform: str = 
     (root / "ops/runtime").mkdir(parents=True)
     (root / "ops/entry.py").write_text("# fixture")
     (root / "ops/.runtime-marker").write_bytes(b"included")
-    python = root / "ops/runtime/python.exe"
+    python_relative = "runtime/python.exe" if platform == "windows" else "runtime/bin/python3"
+    python = root / "ops" / python_relative
+    python.parent.mkdir(parents=True, exist_ok=True)
     python.write_bytes(b"synthetic interpreter")
     python.chmod(0o755)
     content = inventory(root / "ops")
@@ -45,9 +47,9 @@ def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, platform: str = 
         "format_version": 1,
         "python_version": "3.13.0",
         "requirements_sha256": "d" * 64,
-        "platform": "win32" if platform == "windows" else "darwin",
-        "architecture": "amd64",
-        "python_relative": "runtime/python.exe",
+        "platform": {"linux": "linux", "macos": "darwin", "windows": "win32"}[platform],
+        "architecture": "amd64" if platform == "windows" else "x86_64",
+        "python_relative": python_relative,
         "arguments": ["-I", "-S", "-B", "entry.py"],
         "installed_bytes": sum(f["size"] for f in content),
         "files_sha256": {f["path"]: f["sha256"] for f in content},
@@ -190,9 +192,9 @@ def test_tauri_cli_bundles_the_complete_helper_inventory(tmp_path: Path, monkeyp
     assert (bundle / "server/catalog.json").read_bytes() == (output / "server/catalog.json").read_bytes()
 
 
-@pytest.mark.parametrize("platform", ["macos", "windows"])
+@pytest.mark.parametrize(("platform", "ops_platform"), [("macos", "darwin"), ("windows", "win32"), ("linux", "linux")])
 def test_product_staging_preserves_ops_and_pins_the_download(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, ops_platform: str
 ) -> None:
     inputs = fixture(tmp_path, monkeypatch, platform=platform)
     run(inputs)
@@ -200,6 +202,8 @@ def test_product_staging_preserves_ops_and_pins_the_download(
     provision = json.loads((output / "ops-provision.json").read_bytes())
     assert provision["catalog_sha256"] == digest(output / "server/catalog.json")
     catalog = json.loads((output / "server/catalog.json").read_bytes())
+    assert catalog["resources"][0]["platform"] == platform
+    assert catalog["resources"][0]["architecture"] == "x86_64"
     assert catalog["resources"][0]["qualification_ref"] == "qualified"
     assert catalog["resources"][0]["source_refs"] == [
         "git+https://github.com/oceanbase/powercontext@" + "a" * 40,
@@ -216,6 +220,7 @@ def test_product_staging_preserves_ops_and_pins_the_download(
         assert not (output / "ops").exists()
     else:
         assert inventory(output / "ops") == inventory(root / "ops")
+        assert json.loads((output / "ops/bundle.json").read_bytes())["platform"] == ops_platform
         assert config["bundle"]["resources"][str(output / "ops")] == "ops/"
     with pytest.raises(ValueError, match="output already exists"):
         run(inputs)

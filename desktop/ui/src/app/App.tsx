@@ -316,6 +316,16 @@ export function App() {
         return false;
       currentState.current = next;
       setDesktop(next);
+      setQuickConnect((current) => {
+        if (!current.retryProfile) return current;
+        const latest =
+          next.profiles.find(
+            (profile) => profile.id === current.retryProfile?.id,
+          ) ?? null;
+        return latest === current.retryProfile
+          ? current
+          : { ...current, retryProfile: latest };
+      });
       if (next.active && !previous?.active) {
         setNativeError(null);
       } else if (
@@ -781,8 +791,11 @@ export function App() {
             void desktopApi
               .selectScope(desktop.active.generation, scope.scope_id)
               .then(receiveState, async (error: unknown) => {
-                setNativeError(error);
-                await refreshConnectionState(receiveState);
+                const next = await refreshConnectionState((state) => {
+                  if (receiveState(state, error) === false) return;
+                  if (state.active) setNativeError(error);
+                });
+                if (!next) setNativeError(error);
               })
               .finally(() => connectionPending(false));
           }}
@@ -909,7 +922,7 @@ export function App() {
               language={language}
               onState={receiveState}
               onOpenExistingServer={openQuickConnect}
-              activationPending={quickConnectPending}
+              activationPending={contextSwitchPending}
               onActivateConnection={(id) => {
                 void activateConnection(id).then((activated) => {
                   if (activated) void navigate("home");

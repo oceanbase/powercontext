@@ -273,7 +273,12 @@ class Ops:
         return {"outcome": "succeeded", "plan": plan}
 
     def preflight(
-        self, operation: object, options: object, *, snapshot: dict[str, Any] | None = None
+        self,
+        operation: object,
+        options: object,
+        *,
+        snapshot: dict[str, Any] | None = None,
+        verified_resource: Callable[[dict[str, int]], None] | None = None,
     ) -> dict[str, Any]:
         selected = protocol.options(operation, options)
         if snapshot is None:
@@ -281,10 +286,23 @@ class Ops:
         if operation in {"install", "repair"}:
             if self.installer is None:
                 raise OpsError("managed_installation_unavailable")
-            return self.installer.preflight(self, str(operation), selected, snapshot)
-        return self._service_plan(str(operation), selected, snapshot)
+            return self.installer.preflight(
+                self,
+                str(operation),
+                selected,
+                snapshot=snapshot,
+                verified_resource=verified_resource,
+            )
+        return self._service_plan(str(operation), selected, snapshot, verified_resource=verified_resource)
 
-    def _service_plan(self, operation: str, selected: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any]:
+    def _service_plan(
+        self,
+        operation: str,
+        selected: dict[str, Any],
+        snapshot: dict[str, Any],
+        *,
+        verified_resource: Callable[[dict[str, int]], None] | None,
+    ) -> dict[str, Any]:
         self._assert_target(snapshot, operation)
         identity = None
         if operation in {"register", "start", "restart", "config_apply"}:
@@ -308,7 +326,7 @@ class Ops:
             )
         database = None
         if self.installer is not None and may_start:
-            database = self.installer.admit_start(self, snapshot)
+            database = self.installer.admit_start(self, snapshot, verified_resource=verified_resource)
         result = {
             "protocol_version": 1,
             "target_id": self.target.target_id,
@@ -416,6 +434,25 @@ class Ops:
             raise OpsError("attempt_conflict")
         return None
 
+    def _revalidate(self, plan: dict[str, Any]) -> None:
+        verified_identity: dict[str, int] | None = None
+
+        def remember_verified_identity(identity: dict[str, int]) -> None:
+            nonlocal verified_identity
+            verified_identity = identity
+
+        if (
+            self.preflight(
+                plan["operation"],
+                plan["options"],
+                verified_resource=remember_verified_identity,
+            )
+            != plan
+        ):
+            raise OpsError("plan_stale")
+        if self.installer is not None and verified_identity is not None:
+            self.installer.record_verified_identity(self, verified_identity)
+
     def _apply(self, request: dict[str, Any], emit: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
         plan = protocol.plan(request["plan"])
         protocol.authorize(request["authorization"], plan)
@@ -431,8 +468,7 @@ class Ops:
                 return duplicate
             record = self._new_attempt(request, plan)
             current = record["attempts"][-1]
-            if self.preflight(plan["operation"], plan["options"]) != plan:
-                raise OpsError("plan_stale")
+            self._revalidate(plan)
             try:
                 self.store.save(record)
                 self.store.write("_latest.json", {"operation_id": record["operation_id"]})

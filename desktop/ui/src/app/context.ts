@@ -20,9 +20,10 @@ import { desktopApi } from "../shared/ipc";
 
 export async function refreshConnectionState(
   onState: (state: DesktopState) => void,
-) {
+): Promise<DesktopState | null> {
   const next = await desktopApi.state().catch(() => null);
   if (next) onState(next);
+  return next;
 }
 
 export function canonicalEndpoint(endpoint: string) {

@@ -15,8 +15,6 @@
 import asyncio
 import json
 import os
-import subprocess
-import sys
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from types import SimpleNamespace, TracebackType
@@ -799,35 +797,26 @@ def test_server_identity_reset_rejects_nonpersistent_sqlite(tmp_path, url: str) 
     assert "identity reset requires a persistent database" in result.output
 
 
-def test_service_command_provider_requires_the_complete_server_role() -> None:
-    script = """
-import builtins
+@pytest.mark.parametrize("dependency", ["fastapi", "fastmcp", "uvicorn"])
+@pytest.mark.parametrize("installed", [None, "0.0.0"])
+def test_cli_requires_the_complete_server_role(monkeypatch, dependency, installed) -> None:
+    def distribution_version(name):
+        if name == dependency:
+            if installed is None:
+                raise PackageNotFoundError(name)
+            return installed
+        return version(name)
 
-real_import = builtins.__import__
+    monkeypatch.setattr("powercontext.cli.app.version", distribution_version)
+    cli = create_cli()
+    help_result = CliRunner().invoke(cli, ["--help"])
 
-def guarded_import(name, *args, **kwargs):
-    if name == "fastapi" or name.startswith("fastapi."):
-        raise ModuleNotFoundError("blocked server dependency", name="fastapi")
-    return real_import(name, *args, **kwargs)
-
-builtins.__import__ = guarded_import
-try:
-    import powercontext.service.cli  # noqa: F401
-except ModuleNotFoundError as error:
-    if error.name != "fastapi":
-        raise
-else:
-    raise AssertionError("service command loaded without the complete Server role")
-"""
-
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-    assert result.returncode == 0, result.stderr
+    assert help_result.exit_code == 0
+    assert all(command in help_result.output for command in ("capabilities", "candidate", "stats"))
+    for command in ("server", "service"):
+        result = CliRunner().invoke(cli, [command, "--help"])
+        assert result.exit_code == 2
+        assert f"No such command '{command}'" in result.output
 
 
 def test_client_settings_load_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -876,8 +865,8 @@ def test_server_command_layers_partial_cli_overrides_over_environment_settings(
     run_server = Mock()
     tracing = Mock()
     monkeypatch.setattr("powercontext.server.cli._run_server", run_server)
-    monkeypatch.setattr("powercontext.server.cli.configure_server_logging", lambda _config, **_kwargs: None)
-    monkeypatch.setattr("powercontext.server.cli.configure_server_tracing", lambda _config, **_kwargs: tracing)
+    monkeypatch.setattr("powercontext.server.logging.configure_server_logging", lambda _config, **_kwargs: None)
+    monkeypatch.setattr("powercontext.server.tracing.configure_server_tracing", lambda _config, **_kwargs: tracing)
     monkeypatch.setenv("POWERCONTEXT_SERVER_ALLOW_UNAUTHENTICATED_NON_LOOPBACK", "true")
     for name, value in environment.items():
         monkeypatch.setenv(name, value)
@@ -916,8 +905,8 @@ def test_server_command_layers_process_environment_over_env_file(
 
     tracing = Mock()
     monkeypatch.setattr("powercontext.server.cli._run_server", run_server)
-    monkeypatch.setattr("powercontext.server.cli.configure_server_logging", lambda _config, **_kwargs: None)
-    monkeypatch.setattr("powercontext.server.cli.configure_server_tracing", lambda _config, **_kwargs: tracing)
+    monkeypatch.setattr("powercontext.server.logging.configure_server_logging", lambda _config, **_kwargs: None)
+    monkeypatch.setattr("powercontext.server.tracing.configure_server_tracing", lambda _config, **_kwargs: tracing)
 
     result = CliRunner().invoke(
         create_cli([server_app]),
@@ -1007,8 +996,8 @@ def test_server_command_uses_discovered_models_for_inference_notice(
         monkeypatch.delenv(name, raising=False)
     tracing = Mock()
     monkeypatch.setattr("powercontext.server.cli._run_server", Mock())
-    monkeypatch.setattr("powercontext.server.cli.configure_server_logging", lambda _config, **_kwargs: None)
-    monkeypatch.setattr("powercontext.server.cli.configure_server_tracing", lambda _config, **_kwargs: tracing)
+    monkeypatch.setattr("powercontext.server.logging.configure_server_logging", lambda _config, **_kwargs: None)
+    monkeypatch.setattr("powercontext.server.tracing.configure_server_tracing", lambda _config, **_kwargs: tracing)
 
     result = CliRunner().invoke(create_cli([server_app]), ["server", "run"])
 
@@ -1183,8 +1172,8 @@ def test_server_command_rejects_an_unauthenticated_non_loopback_host_override(
     run_server = Mock()
     tracing = Mock()
     monkeypatch.setattr("powercontext.server.cli._run_server", run_server)
-    monkeypatch.setattr("powercontext.server.cli.configure_server_logging", lambda _config, **_kwargs: None)
-    monkeypatch.setattr("powercontext.server.cli.configure_server_tracing", lambda _config, **_kwargs: tracing)
+    monkeypatch.setattr("powercontext.server.logging.configure_server_logging", lambda _config, **_kwargs: None)
+    monkeypatch.setattr("powercontext.server.tracing.configure_server_tracing", lambda _config, **_kwargs: tracing)
     monkeypatch.delenv("POWERCONTEXT_SERVER_AUTH_ENABLED", raising=False)
     monkeypatch.delenv("POWERCONTEXT_SERVER_AUTH_TOKEN", raising=False)
 
@@ -1209,8 +1198,8 @@ def test_server_command_reports_a_friendly_error_when_auth_lacks_a_token(
     run_server = Mock()
     tracing = Mock()
     monkeypatch.setattr("powercontext.server.cli._run_server", run_server)
-    monkeypatch.setattr("powercontext.server.cli.configure_server_logging", lambda _config, **_kwargs: None)
-    monkeypatch.setattr("powercontext.server.cli.configure_server_tracing", lambda _config, **_kwargs: tracing)
+    monkeypatch.setattr("powercontext.server.logging.configure_server_logging", lambda _config, **_kwargs: None)
+    monkeypatch.setattr("powercontext.server.tracing.configure_server_tracing", lambda _config, **_kwargs: tracing)
     monkeypatch.setenv("POWERCONTEXT_SERVER_ACCESS_MODE", "enforced")
     monkeypatch.delenv("POWERCONTEXT_SERVER_AUTH_TOKEN", raising=False)
 
@@ -1233,8 +1222,8 @@ def test_server_command_lets_a_loopback_override_repair_an_unsafe_environment_ho
     run_server = Mock()
     tracing = Mock()
     monkeypatch.setattr("powercontext.server.cli._run_server", run_server)
-    monkeypatch.setattr("powercontext.server.cli.configure_server_logging", lambda _config, **_kwargs: None)
-    monkeypatch.setattr("powercontext.server.cli.configure_server_tracing", lambda _config, **_kwargs: tracing)
+    monkeypatch.setattr("powercontext.server.logging.configure_server_logging", lambda _config, **_kwargs: None)
+    monkeypatch.setattr("powercontext.server.tracing.configure_server_tracing", lambda _config, **_kwargs: tracing)
     monkeypatch.setenv("POWERCONTEXT_SERVER_HTTP_HOST", "0.0.0.0")  # noqa: S104 - unsafe env value the CLI repairs.
 
     result = CliRunner().invoke(
@@ -1253,8 +1242,8 @@ def test_server_command_does_not_load_client_settings(monkeypatch: pytest.Monkey
     monkeypatch.setenv("POWERCONTEXT_CLIENT_SERVER_URL", "not-a-url")
     monkeypatch.setenv("POWERCONTEXT_SERVER_ACCESS_MODE", "disabled")
     monkeypatch.setattr("powercontext.server.cli._run_server", run_server)
-    monkeypatch.setattr("powercontext.server.cli.configure_server_logging", lambda _config, **_kwargs: None)
-    monkeypatch.setattr("powercontext.server.cli.configure_server_tracing", lambda _config, **_kwargs: tracing)
+    monkeypatch.setattr("powercontext.server.logging.configure_server_logging", lambda _config, **_kwargs: None)
+    monkeypatch.setattr("powercontext.server.tracing.configure_server_tracing", lambda _config, **_kwargs: tracing)
 
     result = CliRunner().invoke(create_cli([server_app]), ["server", "run", "--no-env-file"])
 

@@ -3130,6 +3130,7 @@ dependencies = [
  "keyring",
  "libc",
  "native-tls",
+ "objc2",
  "objc2-foundation",
  "plist",
  "rcgen",
