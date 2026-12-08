@@ -277,7 +277,10 @@ impl LocalModelStore {
         if !use_stored_credential {
             return Err(SafeError::CredentialMissing);
         }
-        self.load_matching_or_env(&normalized, capability)
+        Ok(match self.load_matching(&normalized, capability)? {
+            Some((secret, _)) => PreparedModelCredential::Secret(secret),
+            None => PreparedModelCredential::UseOpsEnv,
+        })
     }
 
     /// Stage a credential for atomic save. Persistent Vault writes happen now so unavailable OS
@@ -292,77 +295,78 @@ impl LocalModelStore {
         storage: StorageChoice,
     ) -> Result<(PreparedModelCredential, Option<StagedVaultEntry>), SafeError> {
         let normalized = normalize_model_endpoint(endpoint)?;
-        if let Some(secret) = provided_api_key {
-            let staged = match storage {
-                StorageChoice::Persistent => {
-                    let id_str = new_id();
-                    let cred_id = CredentialId::new(id_str.clone())?;
-                    let _op = self.0.op_lock.lock().map_err(|_| SafeError::Storage)?;
-                    let (path, vault, mut next, in_flight) = {
-                        let inner = self.0.inner.lock().map_err(|_| SafeError::Storage)?;
-                        (
-                            inner.path.clone(),
-                            inner.vault.clone(),
-                            inner.document.clone(),
-                            inner.in_flight_staged.clone(),
-                        )
-                    };
-                    if next.pending_deletions.len() >= 100 {
-                        next.pending_deletions = Self::retain_failed_deletes(
-                            &vault,
-                            &next.pending_deletions,
-                            &in_flight,
-                        );
-                        Self::persist(&path, &next)?;
-                        let mut inner = self.0.inner.lock().map_err(|_| SafeError::Storage)?;
-                        inner.document = next.clone();
-                    }
-                    if next.pending_deletions.len() >= 100 {
-                        return Err(SafeError::CredentialUnavailable);
-                    }
-                    // Pre-register the staged ID on disk before writing to OS Vault so a crash
-                    // between `vault.put` and `commit`/`rollback` cannot orphan the secret, while
-                    // tracking `in_flight_staged` in memory so concurrent commits do not delete it.
-                    next.pending_deletions.push(id_str.clone());
+        let secret = match provided_api_key {
+            Some(secret) => secret,
+            None if !use_stored_credential => return Err(SafeError::CredentialMissing),
+            None => match self.load_matching(&normalized, capability)? {
+                Some((secret, current)) if storage == current => {
+                    return Ok((PreparedModelCredential::Secret(secret), None));
+                }
+                Some((secret, _)) => secret,
+                None => return Ok((PreparedModelCredential::UseOpsEnv, None)),
+            },
+        };
+        let staged = match storage {
+            StorageChoice::Persistent => {
+                let id_str = new_id();
+                let cred_id = CredentialId::new(id_str.clone())?;
+                let _op = self.0.op_lock.lock().map_err(|_| SafeError::Storage)?;
+                let (path, vault, mut next, in_flight) = {
+                    let inner = self.0.inner.lock().map_err(|_| SafeError::Storage)?;
+                    (
+                        inner.path.clone(),
+                        inner.vault.clone(),
+                        inner.document.clone(),
+                        inner.in_flight_staged.clone(),
+                    )
+                };
+                if next.pending_deletions.len() >= 100 {
+                    next.pending_deletions =
+                        Self::retain_failed_deletes(&vault, &next.pending_deletions, &in_flight);
                     Self::persist(&path, &next)?;
-                    {
-                        let mut inner = self.0.inner.lock().map_err(|_| SafeError::Storage)?;
-                        inner.document = next.clone();
-                        inner.in_flight_staged.insert(id_str.clone());
-                    }
-                    if let Err(err) = vault.put(&cred_id, &secret) {
-                        next.pending_deletions.retain(|id| id != &id_str);
-                        let persist_ok = Self::persist(&path, &next).is_ok();
-                        if let Ok(mut inner) = self.0.inner.lock() {
-                            inner.in_flight_staged.remove(&id_str);
-                            if persist_ok {
-                                inner.document = next;
-                            }
+                    let mut inner = self.0.inner.lock().map_err(|_| SafeError::Storage)?;
+                    inner.document = next.clone();
+                }
+                if next.pending_deletions.len() >= 100 {
+                    return Err(SafeError::CredentialUnavailable);
+                }
+                // Pre-register the staged ID on disk before writing to OS Vault so a crash
+                // between `vault.put` and `commit`/`rollback` cannot orphan the secret, while
+                // tracking `in_flight_staged` in memory so concurrent commits do not delete it.
+                next.pending_deletions.push(id_str.clone());
+                Self::persist(&path, &next)?;
+                {
+                    let mut inner = self.0.inner.lock().map_err(|_| SafeError::Storage)?;
+                    inner.document = next.clone();
+                    inner.in_flight_staged.insert(id_str.clone());
+                }
+                if let Err(err) = vault.put(&cred_id, &secret) {
+                    next.pending_deletions.retain(|id| id != &id_str);
+                    let persist_ok = Self::persist(&path, &next).is_ok();
+                    if let Ok(mut inner) = self.0.inner.lock() {
+                        inner.in_flight_staged.remove(&id_str);
+                        if persist_ok {
+                            inner.document = next;
                         }
-                        return Err(err);
                     }
-                    StagedVaultEntry::Persistent {
-                        capability,
-                        endpoint: normalized,
-                        credential_ref: id_str,
-                    }
+                    return Err(err);
                 }
-                StorageChoice::SessionOnly => {
-                    let copy = Secret::new(secret.expose().to_owned())?;
-                    StagedVaultEntry::SessionOnly {
-                        capability,
-                        endpoint: normalized,
-                        secret: copy,
-                    }
+                StagedVaultEntry::Persistent {
+                    capability,
+                    endpoint: normalized,
+                    credential_ref: id_str,
                 }
-            };
-            return Ok((PreparedModelCredential::Secret(secret), Some(staged)));
-        }
-        if !use_stored_credential {
-            return Err(SafeError::CredentialMissing);
-        }
-        let prepared = self.load_matching_or_env(&normalized, capability)?;
-        Ok((prepared, None))
+            }
+            StorageChoice::SessionOnly => {
+                let copy = Secret::new(secret.expose().to_owned())?;
+                StagedVaultEntry::SessionOnly {
+                    capability,
+                    endpoint: normalized,
+                    secret: copy,
+                }
+            }
+        };
+        Ok((PreparedModelCredential::Secret(secret), Some(staged)))
     }
 
     pub fn commit(&self, staged: Option<StagedVaultEntry>) -> Result<(), SafeError> {
@@ -501,11 +505,11 @@ impl LocalModelStore {
         }
     }
 
-    fn load_matching_or_env(
+    fn load_matching(
         &self,
         normalized_endpoint: &str,
         capability: LocalModelCapability,
-    ) -> Result<PreparedModelCredential, SafeError> {
+    ) -> Result<Option<(Secret, StorageChoice)>, SafeError> {
         let inner = self.0.inner.lock().map_err(|_| SafeError::Storage)?;
         let session = match capability {
             LocalModelCapability::Generation => &inner.session.generation,
@@ -514,9 +518,10 @@ impl LocalModelStore {
         if let Some(entry) = session
             && entry.endpoint == normalized_endpoint
         {
-            return Ok(PreparedModelCredential::Secret(Secret::new(
-                entry.secret.expose().to_owned(),
-            )?));
+            return Ok(Some((
+                Secret::new(entry.secret.expose().to_owned())?,
+                StorageChoice::SessionOnly,
+            )));
         }
         let stored = match capability {
             LocalModelCapability::Generation => &inner.document.generation,
@@ -528,9 +533,9 @@ impl LocalModelStore {
             let id = CredentialId::new(entry.credential_ref.clone())?;
             let vault = inner.vault.clone();
             drop(inner);
-            return Ok(PreparedModelCredential::Secret(vault.read(&id)?));
+            return Ok(Some((vault.read(&id)?, StorageChoice::Persistent)));
         }
-        Ok(PreparedModelCredential::UseOpsEnv)
+        Ok(None)
     }
 
     fn cleanup(&self) -> Result<(), SafeError> {
@@ -707,6 +712,45 @@ mod tests {
             }
             self.entries.lock().unwrap().remove(id.as_str());
             Ok(())
+        }
+    }
+
+    #[test]
+    fn reused_key_moves_between_vault_and_session_without_reentry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("local-models.json");
+        let vault = MemoryVault::available();
+        let store = LocalModelStore::open(path.clone(), vault.clone()).unwrap();
+        let cap = LocalModelCapability::Generation;
+        let url = "https://api.example.com/v1";
+        let (_, staged) = store
+            .prepare_write(
+                cap,
+                url,
+                Some(Secret::new("fixture".into()).unwrap()),
+                false,
+                StorageChoice::Persistent,
+            )
+            .unwrap();
+        store.commit(staged).unwrap();
+        for (storage, expected_count) in [
+            (StorageChoice::SessionOnly, 0),
+            (StorageChoice::Persistent, 1),
+        ] {
+            let (prepared, staged) = store.prepare_write(cap, url, None, true, storage).unwrap();
+            assert!(
+                matches!(prepared, PreparedModelCredential::Secret(key) if key.expose() == "fixture")
+            );
+            store.commit(staged).unwrap();
+            assert_eq!(vault.entry_count(), expected_count);
+            let reopened = LocalModelStore::open(path.clone(), vault.clone()).unwrap();
+            assert_eq!(
+                matches!(
+                    reopened.resolve_for_check(cap, url, None, true).unwrap(),
+                    PreparedModelCredential::Secret(_)
+                ),
+                storage == StorageChoice::Persistent
+            );
         }
     }
 

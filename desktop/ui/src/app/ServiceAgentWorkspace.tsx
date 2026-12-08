@@ -1086,7 +1086,7 @@ export function ServiceAgentWorkspace({
     try {
       const preflight = await opsApi.preflight({
         operation: "config_apply",
-        options: { startOnLogin: enabled },
+        options: { startOnLogin: enabled, restart: true },
       });
       if (preflight.outcome !== "succeeded" || !preflight.approval) {
         setLocalServiceError(
@@ -1098,6 +1098,10 @@ export function ServiceAgentWorkspace({
         approvalId: preflight.approval.approvalId,
         planId: preflight.approval.planId,
       });
+      await refreshRealOpsState();
+      if (matchedLocalService) {
+        await refreshConnectionState(onState).catch(() => undefined);
+      }
       if (reply.outcome !== "succeeded") {
         setLocalServiceError(
           extractOpsErrorMessage(reply, t.localActionFailed, language),
@@ -2628,36 +2632,40 @@ function ModelEditDialog({
                   </span>
                 )}
               </div>
-              {!simulated && (
-                <div className="form-field">
-                  <label htmlFor={`edit-${target}-storage`}>
-                    {zh ? "凭据保存方式" : "Credential storage"}
-                  </label>
-                  <Select
-                    value={storage}
-                    onValueChange={(value) =>
-                      setStorage(value as StorageChoice)
-                    }
-                  >
-                    <SelectTrigger id={`edit-${target}-storage`}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="persistent">
-                        {zh ? "系统凭据存储" : "System credential store"}
-                      </SelectItem>
-                      <SelectItem value="session_only">
-                        {zh ? "仅本次会话" : "Current session only"}
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <p className="model-field-hint">
-                    {zh
-                      ? "本机服务会在校验通过后于受保护的 .env 文件中使用该凭据。"
-                      : "Desktop keeps keys in your chosen storage; the local Server reads active credentials from its protected .env file."}
-                  </p>
-                </div>
-              )}
+              {!simulated &&
+                !(
+                  useStoredCredential &&
+                  initialSummary?.credentialState === "env_stored"
+                ) && (
+                  <div className="form-field">
+                    <label htmlFor={`edit-${target}-storage`}>
+                      {zh ? "凭据保存方式" : "Credential storage"}
+                    </label>
+                    <Select
+                      value={storage}
+                      onValueChange={(value) =>
+                        setStorage(value as StorageChoice)
+                      }
+                    >
+                      <SelectTrigger id={`edit-${target}-storage`}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="persistent">
+                          {zh ? "系统凭据存储" : "System credential store"}
+                        </SelectItem>
+                        <SelectItem value="session_only">
+                          {zh ? "仅本次会话" : "Current session only"}
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <p className="model-field-hint">
+                      {zh
+                        ? "本机服务会在校验通过后于受保护的 .env 文件中使用该凭据。"
+                        : "Desktop keeps keys in your chosen storage; the local Server reads active credentials from its protected .env file."}
+                    </p>
+                  </div>
+                )}
               {(generation || !simulated) && (
                 <div className="form-field">
                   <label htmlFor={`edit-${target}-model`}>

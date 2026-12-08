@@ -493,6 +493,7 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
             embedding_model="text-embedding-3-small",
             embedding_base_url=provider_url,
             embedding_protocol="openai_chat",
+            embedding_profile_id="custom-embedding",
             embedding_dimension=4,
             restart=True,
         )
@@ -525,6 +526,20 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
 
         # Incompatible vector profile change on existing SQLite storage is rejected before mutating .env.
         assert emb_ops.handle(_apply_request(_plan(emb_ops, "stop"), "stop-emb-c"))["outcome"] == "succeeded"
+        provider_state.embedding_key = "rotated-test-fixture"
+        rotation = _plan(
+            emb_ops,
+            "config_apply",
+            embedding_model="text-embedding-3-small",
+            embedding_base_url=provider_url,
+            embedding_protocol="openai_chat",
+            embedding_dimension=4,
+        )
+        rotated = emb_ops.handle({
+            **_apply_request(rotation, "rotate-emb-c"),
+            "secrets": {"embedding_api_key": provider_state.embedding_key},
+        })
+        assert rotated["outcome"] == "succeeded", rotated
         emb_mismatch = emb_ops.handle(
             _request(
                 "preflight",
@@ -545,6 +560,7 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
         assert emb_reopened["models"]["embedding"]["configured"] is True
         assert emb_reopened["models"]["embedding"]["model"] == "text-embedding-3-small"
         assert emb_reopened["models"]["embedding"]["dimension"] == 4
+        assert emb_reopened["models"]["embedding"]["profile_id"] == "custom-embedding"
         del modelfree_target
     finally:
         modelfree_adapter._terminate_process()

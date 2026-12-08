@@ -846,6 +846,77 @@ test("shows disabled model selectors and validates credentials before connectivi
   expect(within(generationError).getByText(/无法连接到模型服务/)).toBeTruthy();
 });
 
+test("permits restart on login changes and shows the service state after apply", async () => {
+  const components = {
+    support: "supported",
+    registration: "installed",
+    definition: "current",
+    managerOwnership: "owned",
+    endpoint: "http://127.0.0.1:8000",
+  } as const;
+  vi.spyOn(opsApi, "inspect")
+    .mockResolvedValueOnce({
+      outcome: "succeeded",
+      components: { ...components, manager: "active", liveness: "live" },
+    })
+    .mockResolvedValue({
+      outcome: "succeeded",
+      components: {
+        ...components,
+        manager: "inactive",
+        liveness: "unreachable",
+      },
+    });
+  vi.spyOn(opsApi, "references").mockResolvedValue({
+    bindingAvailable: true,
+    loginStartChoice: true,
+    operations: [],
+  });
+  vi.spyOn(opsApi, "localModelStatus").mockResolvedValue({
+    outcome: "succeeded",
+  });
+  const preflight = vi
+    .spyOn(opsApi, "preflight")
+    .mockImplementation(async ({ operation, options }) => ({
+      outcome: "succeeded",
+      approval: {
+        approvalId: "approval",
+        planId: "plan",
+        operation,
+        options,
+        effects: { mayStart: true, preservesData: true },
+        target: {
+          targetId: "local",
+          pythonExecutable: "python",
+          packageVersion: "1",
+          envFile: "env",
+          startOnLogin: false,
+        },
+      },
+    }));
+  vi.spyOn(opsApi, "apply").mockResolvedValue({
+    operationId: "toggle",
+    outcome: "failed",
+  });
+  render(
+    <ServiceAgentWorkspace
+      state={state}
+      language="en"
+      onState={vi.fn()}
+      onOpenExistingServer={vi.fn()}
+    />,
+  );
+  await screen.findByText("Running");
+  const toggle = screen.getByRole("switch", { name: "Start automatically" });
+  const enabled = toggle.getAttribute("aria-checked") !== "true";
+  await userEvent.click(toggle);
+  expect(preflight).toHaveBeenCalledWith({
+    operation: "config_apply",
+    options: { startOnLogin: enabled, restart: true },
+  });
+  expect(await screen.findByText("Stopped")).toBeTruthy();
+});
+
 test("reads back persisted local models in real mode and deduplicates managed local profile", async () => {
   vi.spyOn(opsApi, "inspect").mockResolvedValue({
     outcome: "succeeded",

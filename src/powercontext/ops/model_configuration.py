@@ -521,7 +521,15 @@ def _apply_embedding_options(
     dimension = options.get("embedding_dimension")
     if type(dimension) is not int or dimension < 1:
         raise OpsError("invalid_request")
-    profile_id = options.get("embedding_profile_id") or embedding_profile_id(model_id, dimension)
+    previous = {key.upper(): value for key, value in next_values.items()}
+    same_vector = (
+        previous.get(f"{_PREFIX}EMBEDDING_MODEL") == model_id
+        and previous.get(f"{_PREFIX}EMBEDDING_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+        == endpoint.rstrip("/")
+        and previous.get(f"{_PREFIX}EMBEDDING_DIMENSION") == str(dimension)
+    )
+    previous_profile = previous.get(f"{_PREFIX}EMBEDDING_PROFILE_ID") if same_vector else None
+    profile_id = options.get("embedding_profile_id") or previous_profile or embedding_profile_id(model_id, dimension)
     send_dimensions = options.get("embedding_send_dimensions", True)
     if type(send_dimensions) is not bool:
         raise OpsError("invalid_request")
@@ -551,7 +559,9 @@ def _apply_embedding_options(
     next_values[f"{_PREFIX}EMBEDDING_HEADERS"] = json.dumps(headers, ensure_ascii=False, separators=(",", ":"))
     next_values[f"{_PREFIX}EMBEDDING_DIMENSION"] = str(dimension)
     next_values[f"{_PREFIX}EMBEDDING_PROFILE_ID"] = str(profile_id)
-    next_values[f"{_PREFIX}EMBEDDING_NORMALIZATION"] = "unit"
+    next_values[f"{_PREFIX}EMBEDDING_NORMALIZATION"] = (
+        previous.get(f"{_PREFIX}EMBEDDING_NORMALIZATION", "unit") if same_vector else "unit"
+    )
     next_values[f"{_PREFIX}EMBEDDING_SEND_DIMENSIONS"] = "true" if send_dimensions else "false"
 
 
