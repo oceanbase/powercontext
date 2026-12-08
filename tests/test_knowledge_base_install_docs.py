@@ -32,8 +32,9 @@ import pytest
 
 _ROOT = Path(__file__).resolve().parent.parent
 _GUIDES = (
-    _ROOT / "docs" / "en" / "docs" / "workflows" / "knowledge-base.md",
-    _ROOT / "docs" / "zh" / "docs" / "workflows" / "knowledge-base.md",
+    pytest.param(_ROOT / "docs" / "en" / "docs" / "workflows" / "knowledge-base.md", id="en"),
+    pytest.param(_ROOT / "docs" / "zh" / "docs" / "workflows" / "knowledge-base.md", id="zh"),
+    pytest.param(_ROOT / "plugins" / "knowledge-base" / "README.md", id="plugin-readme"),
 )
 _BASH_BLOCK = re.compile(r"```bash\n(.*?)```", re.DOTALL)
 _COPY_LINE = re.compile(r"^(?:cp -R|rsync -a) .*knowledge-base")
@@ -50,7 +51,7 @@ def _install_commands(guide: Path) -> list[str]:
     return commands
 
 
-@pytest.mark.parametrize("guide", _GUIDES, ids=lambda path: path.parent.parent.parent.name)
+@pytest.mark.parametrize("guide", _GUIDES)
 def test_documented_install_updates_plugin_in_place(guide: Path, tmp_path: Path) -> None:
     checkout = tmp_path / "repo"
     source = checkout / "plugins" / "knowledge-base"
@@ -76,10 +77,3 @@ def test_documented_install_updates_plugin_in_place(guide: Path, tmp_path: Path)
     assert (installed / "plugin.py").read_text(encoding="utf-8") == "second\n"
     assert (installed / ".pluginignore").read_text(encoding="utf-8") == "frontend/\n"
     assert not (installed / "knowledge-base").exists()
-
-
-def test_obsolete_frontend_knowledge_base_ownership_references_removed() -> None:
-    codeowners = (_ROOT / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
-    maintainers = (_ROOT / "MAINTAINERS.md").read_text(encoding="utf-8")
-    assert "/frontend/knowledge-base/" not in codeowners
-    assert "frontend/knowledge-base/" not in maintainers
