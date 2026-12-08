@@ -250,6 +250,10 @@ Errors use one JSON envelope:
 }
 ```
 
+For `invalid_request`, `details` may contain `{"reason": "<stable-code>"}` when a route rejected a known
+request-level condition. The reason is a fixed lowercase identifier such as `context-binding-required`; it never
+echoes request content. The Gateway uses this code to report a non-retryable rejection.
+
 Atomic Memory text is limited to 8192 UTF-8 bytes; oversized content returns HTTP `422`.
 Legacy citation reads and mutations and collection revision preconditions return `legacy_memory_operation_unsupported`.
 Do not retry by silently discarding a precondition. Content edits return `428` for a missing `If-Match` or `412`

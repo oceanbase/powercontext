@@ -30,6 +30,7 @@ import {
   ArrowUp,
   ChevronRight,
   CircleCheck,
+  Info,
   Maximize2,
   Minimize2,
   ListFilter,
@@ -189,7 +190,8 @@ const copy = {
     cancel: "取消",
     closeEntry: "关闭记忆录入",
     save: "保存到当前空间",
-    saved: "已保存到当前空间",
+    saved: (count: number) => `已保存 ${count} 条记忆到当前空间`,
+    noNewRecords: "保存请求已完成，未创建新记忆",
     searchPrompt: "输入关键词搜索当前空间的记忆",
     searching: "正在搜索记忆…",
     reading: "正在读取记忆…",
@@ -260,7 +262,9 @@ const copy = {
     cancel: "Cancel",
     closeEntry: "Close memory entry",
     save: "Save to current space",
-    saved: "Saved to the current space",
+    saved: (count: number) =>
+      `Saved ${count} ${count === 1 ? "memory" : "memories"} to the current space`,
+    noNewRecords: "Save completed without creating a new memory",
     searchPrompt: "Enter a keyword to search this space",
     searching: "Searching memories…",
     reading: "Reading memory…",
@@ -783,7 +787,10 @@ export function MemoryWorkspaceContent({
   const native = generation !== undefined;
   const operations = nativeContext?.report.supportedOperations;
   const [contextBlocked, setContextBlocked] = useState(false);
+  const [readAccessDenied, setReadAccessDenied] = useState(false);
+  // Search errors belong to their query. This is the feedback for a detail read.
   const [readAccessError, setReadAccessError] = useState<unknown>(null);
+  const [searchRetry, setSearchRetry] = useState(0);
   // Responses started before access was denied cannot restore private results.
   const readAccessVersion = useRef(0);
   const canSearch =
@@ -794,6 +801,8 @@ export function MemoryWorkspaceContent({
   const canSave =
     !native || (!contextBlocked && operations?.includes("remember_memory"));
   const searchTerm = query.trim();
+  const searchTermRef = useRef(searchTerm);
+  searchTermRef.current = searchTerm;
   const [search, setSearch] = useState<{
     term: string;
     items: NativeMemoryItem[];
@@ -805,17 +814,27 @@ export function MemoryWorkspaceContent({
   >();
   const [savedItems, setSavedItems] = useState<NativeMemoryItem[]>([]);
   const [saving, setSaving] = useState(false);
-  const [savedNotice, setSavedNotice] = useState(false);
+  const [savedCount, setSavedCount] = useState<number | null>(null);
   const [saveError, setSaveError] = useState<unknown>(null);
   const writePending = submissions?.drafts.some(
     (submission) => submission.phase === "pending",
   );
-  const retryBlocked = submissions?.drafts.some(
-    (submission) =>
-      submission.text.trim() === draft.trim() &&
-      !submission.acknowledged &&
-      (submission.phase === "unknown" || submission.phase === "unconfirmed"),
-  );
+  const activeTarget = nativeContext
+    ? {
+        connectionId: nativeContext.connectionId,
+        endpoint: serviceEndpoint,
+        serverId:
+          nativeContext.report.connectionIdentity?.value?.server_id ??
+          nativeContext.report.discovery?.server?.server_id ??
+          null,
+        principal: connectionPrincipal(nativeContext.report) ?? null,
+        generation: nativeContext.generation,
+        scopeId,
+      }
+    : null;
+  const retryBlocked = activeTarget
+    ? submissions?.blocksRetry(activeTarget, draft)
+    : false;
   const workspaceRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const selectedTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -836,11 +855,11 @@ export function MemoryWorkspaceContent({
   const clearPrivateResults = useCallback(() => {
     readAccessVersion.current++;
     setSavedItems([]);
-    setSearch((previous) => (previous?.error ? previous : undefined));
+    setSearch(undefined);
+    setReadAccessError(null);
     setDetail(undefined);
     setSelectedId(null);
     setDetailsExpanded(false);
-    setSavedNotice(false);
   }, []);
 
   const refreshAfterFailure = useCallback(
@@ -854,6 +873,7 @@ export function MemoryWorkspaceContent({
       ) {
         setContextBlocked(true);
         clearPrivateResults();
+        setSavedCount(null);
       }
       if (onState) {
         void desktopApi.state().then(
@@ -876,14 +896,18 @@ export function MemoryWorkspaceContent({
   );
 
   const refreshAfterReadFailure = useCallback(
-    (error: unknown, current: boolean, access: number) => {
-      if (access !== readAccessVersion.current) return;
+    (error: unknown, current: boolean) => {
       const code = connectionErrorCode(error);
-      if (code === "forbidden" || code === "unauthorized") {
+      const denied = code === "forbidden" || code === "unauthorized";
+      if (denied) {
         clearPrivateResults();
-        setReadAccessError(error);
+        setReadAccessDenied(true);
+        // A superseded read can invalidate an in-flight search. Start it again
+        // using the new access version without reporting the old read's error.
+        if (!current) setSearchRetry((attempt) => attempt + 1);
       }
       refreshAfterFailure(error, current);
+      return denied;
     },
     [clearPrivateResults, refreshAfterFailure],
   );
@@ -896,6 +920,7 @@ export function MemoryWorkspaceContent({
       void desktopApi.search(generation, searchTerm).then(
         ({ hits }) => {
           if (current && access === readAccessVersion.current) {
+            setReadAccessDenied(false);
             setReadAccessError(null);
             setSearch({
               term: searchTerm,
@@ -906,9 +931,9 @@ export function MemoryWorkspaceContent({
           }
         },
         (error: unknown) => {
-          if (current && access === readAccessVersion.current)
-            setSearch({ term: searchTerm, items: [], error });
-          refreshAfterReadFailure(error, current, access);
+          if (access !== readAccessVersion.current) return;
+          refreshAfterReadFailure(error, current);
+          if (current) setSearch({ term: searchTerm, items: [], error });
         },
       );
     }, 250);
@@ -916,7 +941,7 @@ export function MemoryWorkspaceContent({
       current = false;
       window.clearTimeout(timer);
     };
-  }, [canSearch, generation, refreshAfterReadFailure, searchTerm]);
+  }, [canSearch, generation, refreshAfterReadFailure, searchRetry, searchTerm]);
 
   useEffect(() => {
     setMemoriesByScope((current) =>
@@ -928,6 +953,7 @@ export function MemoryWorkspaceContent({
           },
     );
     setQuery("");
+    setSearch(undefined);
     setStatus("active");
     setSource("all");
     setSort("created");
@@ -971,7 +997,7 @@ export function MemoryWorkspaceContent({
 
   const visible = useMemo(() => {
     if (native) {
-      if (contextBlocked || readAccessError != null) return [];
+      if (contextBlocked || readAccessDenied) return [];
       if (!searchTerm) return savedItems;
       return search?.term === searchTerm ? search.items : [];
     }
@@ -993,7 +1019,7 @@ export function MemoryWorkspaceContent({
     memories,
     native,
     query,
-    readAccessError,
+    readAccessDenied,
     savedItems,
     search,
     searchTerm,
@@ -1071,9 +1097,13 @@ export function MemoryWorkspaceContent({
           setDetail({ item: selected, entry });
       },
       (error: unknown) => {
-        if (current && access === readAccessVersion.current)
-          setDetail({ item: selected, error });
-        refreshAfterReadFailure(error, current, access);
+        if (access !== readAccessVersion.current) return;
+        if (current) setDetail({ item: selected, error });
+        if (
+          refreshAfterReadFailure(error, current) &&
+          (current || !searchTermRef.current)
+        )
+          setReadAccessError(error);
       },
     );
     return () => {
@@ -1153,10 +1183,18 @@ export function MemoryWorkspaceContent({
   }
 
   function closeEntry() {
-    setAdding(false);
     setDraft("");
+    setAdding(false);
     setAddSubmitted(false);
     setSaveError(null);
+  }
+
+  function updateQuery(value: string) {
+    if (value.trim() !== searchTerm) {
+      setSearch(undefined);
+      setReadAccessError(null);
+    }
+    setQuery(value);
   }
 
   async function requestCloseEntry() {
@@ -1172,33 +1210,24 @@ export function MemoryWorkspaceContent({
     setAddSubmitted(true);
     const text = draft.trim();
     if (!text || !canSave || saving || writePending || retryBlocked) return;
-    if (nativeContext) {
+    if (activeTarget) {
       if (new TextEncoder().encode(draft).length > 8192) {
         setSaveError({ code: "invalid_input" });
         return;
       }
       const finish = submissions?.begin(
         draft,
-        {
-          connectionId: nativeContext.connectionId,
-          endpoint: serviceEndpoint,
-          serverId:
-            nativeContext.report.connectionIdentity?.value?.server_id ??
-            nativeContext.report.discovery?.server?.server_id ??
-            null,
-          principal: connectionPrincipal(nativeContext.report) ?? null,
-          generation: nativeContext.generation,
-          scopeId,
-        },
+        activeTarget,
         serviceName,
         scopeTitle,
       );
       setSaving(true);
       setSaveError(null);
+      setSavedCount(null);
       const access = readAccessVersion.current;
       try {
         const outcome = await desktopApi.remember(
-          nativeContext.generation,
+          activeTarget.generation,
           draft,
         );
         finish?.(outcome.record);
@@ -1220,8 +1249,14 @@ export function MemoryWorkspaceContent({
           closeEntry();
           return;
         }
-        if (access === readAccessVersion.current && readAccessError == null) {
-          const recorded = outcome.result.records.map((record) =>
+        const { changed, records } = outcome.result;
+        const createdCount = changed ? records.length : 0;
+        if (
+          createdCount > 0 &&
+          access === readAccessVersion.current &&
+          !readAccessDenied
+        ) {
+          const recorded = records.map((record) =>
             nativeMemoryItem(record.artifact, record.text),
           );
           setSavedItems((current) => [
@@ -1231,9 +1266,10 @@ export function MemoryWorkspaceContent({
             ),
           ]);
           setQuery("");
-          setSelectedId(canRead ? (recorded[0]?.id ?? null) : null);
+          setSearch(undefined);
+          setSelectedId(canRead ? recorded[0].id : null);
         }
-        setSavedNotice(true);
+        setSavedCount(createdCount);
         closeEntry();
       } catch (error) {
         const dispatched =
@@ -1290,7 +1326,7 @@ export function MemoryWorkspaceContent({
               adornment="leading"
               disabled={!canSearch}
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => updateQuery(event.target.value)}
               placeholder={t.search}
             />
           </label>
@@ -1641,13 +1677,13 @@ export function MemoryWorkspaceContent({
           tone="success"
         />
       )}
-      {savedNotice && (
+      {savedCount !== null && (
         <ActionNotification
-          icon={<CircleCheck />}
-          title={t.saved}
+          icon={savedCount > 0 ? <CircleCheck /> : <Info />}
+          title={savedCount > 0 ? t.saved(savedCount) : t.noNewRecords}
           closeLabel={t.closeNotification}
-          onClose={() => setSavedNotice(false)}
-          tone="success"
+          onClose={() => setSavedCount(null)}
+          tone={savedCount > 0 ? "success" : "default"}
         />
       )}
 
