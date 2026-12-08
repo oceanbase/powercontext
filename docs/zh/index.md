@@ -8,7 +8,7 @@ home:
       - 拥有强大的上下文与记忆。
     lead: PowerContext 是本地运行的项目上下文服务，把架构决定、约束、验收依据和任务进度留在项目中。无论切换到 Claude Code、Codex 还是其他协作者，都能直接读取最新状态并接着开发。
     action:
-      label: 安装并开始使用
+      label: 快速开始
       href: zh/docs/get-started/quickstart/
     learn_more:
       label: 了解工作原理

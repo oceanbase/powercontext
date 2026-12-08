@@ -206,7 +206,7 @@ def test_background_runner_closes_runtime_and_removes_signal_handlers(monkeypatc
                 events.append("listener-closed")
 
         monkeypatch.setattr("powercontext.server.cli.open_builtin_runtime", runtime)
-        monkeypatch.setattr("powercontext.server.cli.serve_background_metrics", listener)
+        monkeypatch.setattr("powercontext.server.background_metrics.serve_background_metrics", listener)
         tracing = ServerTracing.context_only(role="background")
         if outcome in {"failed", "cancelled"}:
             with pytest.raises(OSError if outcome == "failed" else asyncio.CancelledError):
