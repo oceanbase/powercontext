@@ -150,6 +150,8 @@ pub struct GithubConfig {
     pub api_base: String,
     pub bot_login: String,
     pub write_mode: GithubWriteMode,
+    /// Allow explicitly requested issues from task chats without per-issue approval.
+    pub issue_auto_create: bool,
     /// Actors allowed to resolve a case or approve a public write.
     pub maintainers: Vec<String>,
     /// The pull request a finished implementation opens, and the review loop around it.
@@ -173,6 +175,7 @@ impl Default for GithubConfig {
             api_base: "https://api.github.com".into(),
             bot_login: String::new(),
             write_mode: GithubWriteMode::Off,
+            issue_auto_create: false,
             maintainers: Vec::new(),
             pull_request: PullRequestConfig::default(),
         }
@@ -184,7 +187,7 @@ impl Default for GithubConfig {
 pub enum GithubWriteMode {
     /// M1: no GitHub issue, comment or label may be created.
     Off,
-    /// M2: every GitHub write is an approved pending action.
+    /// M2: GitHub writes use pending approval, except when issueAutoCreate is explicitly enabled.
     Approved,
 }
 
@@ -277,6 +280,8 @@ pub struct FeishuConfig {
     pub chats: Vec<FeishuChat>,
     /// Accept mentions from any member of a group the bot has joined.
     pub all_group_members: bool,
+    /// Group chat IDs whose members may request implementation by mentioning the bot.
+    pub task_chats: Vec<String>,
     /// Continue a topic conversation after the bot has been mentioned in it.
     pub topic_followups: bool,
     pub direct_messages: bool,
@@ -299,6 +304,7 @@ impl Default for FeishuConfig {
             cli: "lark-cli".into(),
             chats: Vec::new(),
             all_group_members: false,
+            task_chats: Vec::new(),
             topic_followups: false,
             direct_messages: true,
             bot_id: String::new(),
@@ -308,6 +314,14 @@ impl Default for FeishuConfig {
             maintainers: Vec::new(),
             approval_chat: String::new(),
         }
+    }
+}
+
+impl FeishuConfig {
+    pub fn is_task_chat(&self, chat_id: &str) -> bool {
+        self.task_chats
+            .iter()
+            .any(|task_chat| task_chat.eq_ignore_ascii_case(chat_id))
     }
 }
 
@@ -726,12 +740,32 @@ impl Settings {
             }
         }
         self.validate_pull_request()?;
+        if self.github.issue_auto_create
+            && (!self.github.enabled
+                || !matches!(self.github.write_mode, GithubWriteMode::Approved)
+                || !self.feishu.enabled)
+        {
+            bail!(
+                "github.issueAutoCreate requires github and feishu, with github.writeMode approved"
+            );
+        }
         if self.feishu.enabled
             && self.feishu.chats.is_empty()
             && !self.feishu.all_group_members
+            && self.feishu.task_chats.is_empty()
             && !self.feishu.direct_messages
         {
             bail!("feishu is enabled but neither chats nor directMessages is configured");
+        }
+        if self
+            .feishu
+            .task_chats
+            .iter()
+            .any(|chat| chat.trim().is_empty() || chat.trim() != chat)
+        {
+            bail!(
+                "feishu.taskChats must contain non-empty chat IDs without surrounding whitespace"
+            );
         }
         if self.feishu.enabled
             && self.feishu.all_group_members
@@ -1005,6 +1039,7 @@ github:
   apiBase: https://api.github.com
   botLogin: ""
   writeMode: off               # off | approved
+  issueAutoCreate: false       # opt in to direct issue requests from feishu.taskChats
   maintainers: []
   # The pull request a finished implementation opens, and the review loop around it. The
   # switch and the submitter account are the authorization.
@@ -1023,6 +1058,7 @@ feishu:
   cli: lark-cli
   chats: []
   allGroupMembers: false
+  taskChats: []               # group chat IDs where every member may request implementation
   directMessages: true
   botId: ""
   appId: ""

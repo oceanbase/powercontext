@@ -18,6 +18,7 @@ use std::time::Duration;
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::agent_cli::{self, AgentRun};
 use crate::approvals::{parse_approval, ActionTarget, ApprovalInput};
@@ -33,7 +34,7 @@ use crate::feishu_topics::TopicStore;
 use crate::kernel::contracts::DeliveryMessage;
 use crate::keynotes::KeynotesManager;
 use crate::runtime_state::StateStore;
-use crate::store::{AuditEntry, Reserve, Store};
+use crate::store::{AuditEntry, IssueReservation, Reserve, Store};
 use crate::supervisor::Supervisor;
 
 /// How many times a queued reply is tried before it is dropped.
@@ -1063,6 +1064,12 @@ impl App {
     /// was declined.
     async fn handle_command(&self, trigger: &InboundEvent) -> Result<bool> {
         let text = trigger.command_text();
+        if trigger.source == Source::Feishu {
+            if let Some(request) = crate::issue_request::parse(text) {
+                self.request_issue(trigger, request).await?;
+                return Ok(true);
+            }
+        }
         let command = match (parse_confirmation(text), parse_approval(text)) {
             (Some(attempt), _) => Command::Confirmation(attempt),
             (None, Some(approval)) => Command::Approval(approval),
@@ -1088,6 +1095,95 @@ impl App {
             Command::Approval(approval) => self.approve(trigger, approval).await?,
         }
         Ok(true)
+    }
+
+    /// Publish exactly the issue explicitly requested in an authorized group.
+    async fn request_issue(
+        &self,
+        trigger: &InboundEvent,
+        request: std::result::Result<crate::issue_request::IssueRequest, &'static str>,
+    ) -> Result<()> {
+        let permitted = self.settings.github.issue_auto_create
+            && self.settings.triage.enabled
+            && self.settings.triage.mode != IntentMode::Observe
+            && matches!(
+                self.settings.github.write_mode,
+                crate::config::GithubWriteMode::Approved
+            )
+            && !trigger.channel.direct
+            && trigger
+                .meta
+                .get("feishu_group")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            && trigger
+                .channel
+                .chat_id
+                .as_deref()
+                .is_some_and(|chat| self.settings.feishu.is_task_chat(chat))
+            && crate::supervisor::authority::AuthorityGate::new(&self.settings)
+                .allows_feishu_request(trigger);
+        if !permitted {
+            self.reply(
+                trigger,
+                "当前群未开放自动创建 Issue，或者自动创建功能尚未启用。",
+            )
+            .await?;
+            return Ok(());
+        }
+        let request = match request {
+            Ok(request) => request,
+            Err(help) => {
+                self.reply(trigger, help).await?;
+                return Ok(());
+            }
+        };
+        let Some(github) = self.github.as_ref() else {
+            self.reply(trigger, "GitHub 未启用，无法创建 Issue。")
+                .await?;
+            return Ok(());
+        };
+        let repository = self.settings.github.repository.trim();
+        let mut digest = Sha256::new();
+        for part in [repository, request.title.as_str(), request.body.as_str()] {
+            digest.update((part.len() as u64).to_be_bytes());
+            digest.update(part.as_bytes());
+        }
+        let hash = hex::encode(digest.finalize());
+        let (status, remote_id) = match self.store.reserve_issue(&hash, &trigger.id, Utc::now())? {
+            IssueReservation::Started => {
+                let (status, remote_id) = match github
+                    .create_issue(repository, &request.title, &request.body)
+                    .await
+                {
+                    WriteOutcome::Sent { remote_id } => ("sent", remote_id),
+                    WriteOutcome::Failed { .. } => ("failed", None),
+                    WriteOutcome::Unknown { .. } => ("unknown", None),
+                };
+                self.store
+                    .finish_issue(&hash, status, remote_id.as_deref(), Utc::now())?;
+                let _ = self.store.record_audit(&AuditEntry {
+                    at: Utc::now(),
+                    event: "issue.auto_create".into(),
+                    trigger_id: Some(trigger.id.clone()),
+                    actor: Some(trigger.actor.clone()),
+                    outcome: status.into(),
+                    detail: Some(format!("request={}", &hash[..12])),
+                });
+                (status.to_string(), remote_id)
+            }
+            IssueReservation::Existing { status, remote_id } => (status, remote_id),
+        };
+        let reply = match status.as_str() {
+            "sent" => format!(
+                "Issue 已创建：{}",
+                remote_id.as_deref().unwrap_or("已提交到 GitHub")
+            ),
+            "failed" => "Issue 创建失败。请检查服务状态后重新发送创建请求。".into(),
+            _ => "Issue 的创建结果暂时无法确认，我不会重复提交；请先到 GitHub 检查。".into(),
+        };
+        self.reply(trigger, &reply).await?;
+        Ok(())
     }
 
     /// Record a resolution. The only path that can set a case to `resolved` (RFC 2919 L216).
@@ -1665,6 +1761,138 @@ mod tests {
             checkout: temp.path().to_path_buf(),
             ..Settings::default()
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn direct_issue_requests_are_scoped_and_duplicate_messages_reuse_the_result() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let cli = temp.path().join("fake-lark");
+        std::fs::write(
+            &cli,
+            r##"#!/bin/sh
+dir=$(/usr/bin/dirname "$0")
+message=$(/usr/bin/basename "$(/usr/bin/dirname "$3")")
+case "$3" in
+  */reply) /bin/cat > "$dir/reply-$message.json" ;;
+  *) /bin/cat > /dev/null ;;
+esac
+printf '%s' '{"code":0}'
+"##,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        // Use the repository's loopback-only test key, never a production credential.
+        let fixture = include_str!("../../tests/fixtures/loopback_test_ca.pem");
+        let (_, key) = fixture
+            .split_once("-----BEGIN RSA PRIVATE KEY-----")
+            .unwrap();
+        let key_path = temp.path().join("test-key.pem");
+        std::fs::write(&key_path, format!("-----BEGIN RSA PRIVATE KEY-----{key}")).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_base = format!("http://{}", listener.local_addr().unwrap());
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut paths = Vec::new();
+            for index in 0..2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(socket.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse::<usize>().unwrap();
+                        }
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                paths.push((first, body));
+                let response = if index == 0 {
+                    serde_json::json!({
+                        "token": "test-installation-token",
+                        "expires_at": (Utc::now() + chrono::Duration::minutes(30)).to_rfc3339(),
+                        "permissions": {"issues":"write", "metadata":"read"},
+                        "repositories": [{"full_name":"example/project"}]
+                    })
+                } else {
+                    serde_json::json!({"html_url":"https://example.test/project/issues/1"})
+                }
+                .to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response.len(),
+                    response
+                )
+                .unwrap();
+            }
+            sent.send(paths).unwrap();
+        });
+
+        let mut settings = settings_in(&temp);
+        settings.feishu.enabled = true;
+        settings.feishu.cli = cli.to_string_lossy().into_owned();
+        settings.feishu.all_group_members = true;
+        settings.feishu.bot_id = "ou_bot".into();
+        settings.feishu.task_chats = vec!["oc_selected".into()];
+        settings.triage.mode = IntentMode::Response;
+        settings.github.enabled = true;
+        settings.github.repository = "example/project".into();
+        settings.github.api_base = api_base;
+        settings.github.app_id = 1;
+        settings.github.installation_id = 1;
+        settings.github.private_key_path = key_path;
+        settings.github.write_mode = crate::config::GithubWriteMode::Approved;
+        settings.github.issue_auto_create = true;
+        let config = settings.feishu.clone();
+        let mut app = App::with_runner(
+            settings,
+            Arc::new(StubRunner {
+                calls: Arc::new(AtomicUsize::new(0)),
+                answer: String::new(),
+            }),
+        )
+        .unwrap();
+        let mut event = serde_json::json!({
+            "chat_id":"oc_other", "chat_type":"group", "message_id":"om_denied",
+            "sender_id":"ou_member", "sender_type":"user", "message_type":"text",
+            "content":"@pc-mate 创建 issue\n标题：登录失败\n内容：登录后报错。",
+            "mentions":[{"id":"ou_bot","name":"pc-mate"}]
+        });
+        let denied = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(denied).await.unwrap());
+        event["chat_id"] = serde_json::json!("oc_selected");
+        event["message_id"] = serde_json::json!("om_first");
+        let first = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(first).await.unwrap());
+        let calls = received.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(calls[0].0.contains("/app/installations/1/access_tokens"));
+        assert!(calls[1].0.contains("/repos/example/project/issues"));
+        let body: serde_json::Value = serde_json::from_slice(&calls[1].1).unwrap();
+        assert_eq!(body["title"], "登录失败");
+        assert_eq!(body["body"], "登录后报错。");
+
+        event["message_id"] = serde_json::json!("om_duplicate");
+        event["sender_id"] = serde_json::json!("ou_another_member");
+        let duplicate = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(duplicate).await.unwrap());
+        let response =
+            std::fs::read_to_string(temp.path().join("reply-om_duplicate.json")).unwrap();
+        assert!(response.contains("https://example.test/project/issues/1"));
     }
 
     #[cfg(unix)]

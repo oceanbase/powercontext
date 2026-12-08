@@ -516,7 +516,8 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<InboundEvent>
         .and_then(Value::as_str)
         .unwrap_or("");
     let direct = chat_type.eq_ignore_ascii_case("p2p");
-    let open_group = config.all_group_members && chat_type.eq_ignore_ascii_case("group");
+    let open_group = chat_type.eq_ignore_ascii_case("group")
+        && (config.all_group_members || config.is_task_chat(chat_id));
     if !config.allowed.is_empty()
         && !open_group
         && !config
@@ -721,6 +722,7 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<InboundEvent>
         root_id,
         Some(command.trim().to_string()).filter(|command| !command.is_empty()),
     );
+    trigger.meta["feishu_group"] = Value::Bool(chat_type.eq_ignore_ascii_case("group"));
     if config.topic_followups {
         if let Some(topic_id) = topic_id {
             // Explicit requests and implicit conversation never share an active work item. In
@@ -1127,6 +1129,27 @@ mod tests {
             parse_event(&event, &config).is_none(),
             "bot messages remain ignored"
         );
+    }
+
+    #[test]
+    fn a_task_group_accepts_members_without_opening_other_chats_or_direct_messages() {
+        let mut config = config();
+        config.allowed = vec!["ou_maintainer".into()];
+        config.direct_messages = false;
+        config.task_chats = vec!["oc_selected".into()];
+        let mut event = serde_json::json!({
+            "message_id": "om_request", "sender_id": "ou_member", "sender_type": "user",
+            "chat_id": "oc_selected", "chat_type": "group", "message_type": "text",
+            "content": "@PC-Mate fix this", "mentions": [{"id": "ou_bot"}]
+        });
+        let trigger = parse_event(&event, &config).expect("selected group member is admitted");
+        assert!(trigger.addressed);
+        assert_eq!(trigger.meta["feishu_group"], true);
+        event["chat_id"] = serde_json::json!("oc_other");
+        assert!(parse_event(&event, &config).is_none());
+        event["chat_id"] = serde_json::json!("oc_selected");
+        event["chat_type"] = serde_json::json!("p2p");
+        assert!(parse_event(&event, &config).is_none());
     }
 
     #[test]

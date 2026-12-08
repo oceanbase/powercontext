@@ -24,6 +24,7 @@ pub mod entrypoint;
 mod feishu_images;
 pub mod feishu_topics;
 pub mod intent;
+mod issue_request;
 pub mod kernel;
 pub mod keynotes;
 pub mod powercontext;
