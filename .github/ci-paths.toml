@@ -241,7 +241,7 @@ patterns = ["src/**", "openapi/**", "pyproject.toml", "uv.lock"]
 suites = [
   "tests", "evaluation", "database", "dify", "hermes", "dsh", "cindy", "pi", "opencode", "bub", "openclaw", "codex",
   "claude_code", "opendal", "website", "native", "harness", "oceanbase_acceptance", "zcode", "kimi", "upgrade",
-  "observability", "packaging", "desktop", "managed_resources",
+  "observability", "packaging", "desktop", "managed_resources", "pc-mate",
 ]
 
 [shared.openapi_guidance]

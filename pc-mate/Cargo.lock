@@ -882,6 +882,7 @@ dependencies = [
  "fs2",
  "hex",
  "jsonwebtoken",
+ "libc",
  "regex",
  "reqwest",
  "rusqlite",
