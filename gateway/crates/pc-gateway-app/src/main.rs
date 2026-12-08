@@ -630,7 +630,7 @@ fn classify_access_probe(
     use pc_gateway_core::GateError;
     let value = match result {
         Ok(value) => value,
-        Err(GateError::GateRejected(404)) => {
+        Err(GateError::GateRejected(rejection)) if rejection.status == 404 => {
             tracing::warn!("Core access principal endpoint is not available (HTTP 404)");
             return TargetBinding::Unavailable;
         }
@@ -638,8 +638,11 @@ fn classify_access_probe(
             tracing::warn!("Core access principal probe unavailable");
             return TargetBinding::Unverified;
         }
-        Err(GateError::GateRejected(status)) => {
-            tracing::warn!("Core access principal probe rejected (HTTP {status})");
+        Err(GateError::GateRejected(rejection)) => {
+            tracing::warn!(
+                "Core access principal probe rejected (HTTP {})",
+                rejection.status
+            );
             return TargetBinding::Unverified;
         }
         Err(GateError::Malformed(_)) => {
@@ -878,7 +881,7 @@ mod target_binding_tests {
     #[test]
     fn missing_access_endpoint_is_a_confirmed_absence() {
         assert_eq!(
-            classify_access_probe(Err(GateError::GateRejected(404))),
+            classify_access_probe(Err(GateError::GateRejected(404.into()))),
             TargetBinding::Unavailable
         );
     }
@@ -886,9 +889,9 @@ mod target_binding_tests {
     #[test]
     fn failed_discovery_of_an_advertised_capability_is_unverified() {
         for error in [
-            GateError::GateRejected(401),
-            GateError::GateRejected(403),
-            GateError::GateRejected(503),
+            GateError::GateRejected(401.into()),
+            GateError::GateRejected(403.into()),
+            GateError::GateRejected(503.into()),
             GateError::GateUnavailable("Core RPC transport failed".into()),
             GateError::Malformed("decode access principal".into()),
         ] {

@@ -67,6 +67,16 @@ impl<'a> CallRecorder<'a> {
         self.call.target_fingerprint = fingerprint(endpoint);
     }
 
+    pub(crate) fn call_id(&self) -> &str {
+        &self.call.call_id
+    }
+
+    pub(crate) fn gate_rejected(&mut self, rejection: &crate::GateRejection) {
+        self.call.core_status = Some(rejection.status);
+        self.call.core_error_code = rejection.code.clone();
+        self.call.core_reason = rejection.reason.clone();
+    }
+
     pub(crate) fn begin_attempt(&mut self) -> (u32, &mut TransportObservation) {
         self.call.attempts += 1;
         self.call.sending = Sending::PossiblySent;

@@ -18,7 +18,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import cast
@@ -947,8 +947,14 @@ def test_invalid_structured_output_maps_to_stable_error() -> None:
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("allow_continuations", [True, False])
-def test_instrumented_generation_spans_exclude_schema_retry_content(allow_continuations: bool) -> None:
+@pytest.mark.parametrize("budget_binding", ["none", "generator", "exchange"])
+@pytest.mark.parametrize("allow_continuations", [False, True])
+def test_instrumented_generation_spans_exclude_schema_retry_content(
+    budget_binding: str, allow_continuations: bool
+) -> None:
+    from powercontext.builtin.inference.request_accounting import BudgetedModel, budgeted_exchange
+    from powercontext.builtin.runtime.config import InferenceConfig
+
     exporter = InMemorySpanExporter()
     provider = TracerProvider(shutdown_on_exit=False)
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -969,15 +975,24 @@ def test_instrumented_generation_spans_exclude_schema_retry_content(allow_contin
         return ModelResponse(parts=[TextPart(pending.pop(0))])
 
     async def scenario() -> None:
+        budget = InferenceConfig().generation_budget("skill.generate")
+        model = InstrumentedModel(FunctionModel(reply), instrumentation)
         generator = PydanticAIStructuredGenerator(
-            model=InstrumentedModel(FunctionModel(reply), instrumentation),
+            model=BudgetedModel.wrap(model) if budget_binding == "exchange" else model,
             instructions="Propose candidates.",
             input_type=Question,
             output_type=Proposal,
             limits=InferenceLimits(allow_continuations=allow_continuations),
+            budget=budget if budget_binding == "generator" else None,
+            operation="skill.generate" if budget_binding == "generator" else None,
+            name="instrumented_generation",
         )
 
-        result = await generator.generate(Question("bounded evidence"))
+        exchange = (
+            budgeted_exchange(budget, operation="skill.generate") if budget_binding == "exchange" else nullcontext()
+        )
+        with exchange:
+            result = await generator.generate(Question("bounded evidence"))
 
         assert result.output.candidates[0].intent == "add"
 
@@ -986,13 +1001,14 @@ def test_instrumented_generation_spans_exclude_schema_retry_content(allow_contin
     spans = exporter.get_finished_spans()
     # Both responses consumed and two chat spans recorded prove the retry path ran.
     assert not pending
-    inference = [span for span in spans if span.name.startswith("invoke_agent ")]
-    assert len(inference) == 1
-    requests = [span for span in spans if span.name.startswith("chat ")]
-    assert len(requests) == 2
-    for span in requests:
-        assert span.parent is not None
-        assert span.parent.span_id == inference[0].context.span_id
+    assert len([span for span in spans if span.name.startswith("chat ")]) == 2
+    agent_spans = [span for span in spans if span.name == "invoke_agent instrumented_generation"]
+    assert len(agent_spans) == 1
+    agent_span = agent_spans[0]
+    for span in spans:
+        if span.name.startswith("chat "):
+            assert span.parent is not None
+            assert span.parent.span_id == agent_span.context.span_id
     for span in spans:
         assert "traveler prefers aisle seats" not in str(span.attributes)
 
@@ -1235,10 +1251,13 @@ def test_native_provider_context_errors_keep_their_classification(provider: str,
 
 
 @pytest.mark.parametrize("allow_continuations", [True, False])
+@pytest.mark.parametrize("budgeted", [False, True])
 @pytest.mark.parametrize("state", ["complete", "incomplete", "interrupted"])
 def test_structured_generator_classifies_a_length_finish_reason_as_truncated_output(
-    allow_continuations: bool, state: ModelResponseState
+    allow_continuations: bool, budgeted: bool, state: ModelResponseState
 ) -> None:
+    from powercontext.builtin.runtime.config import InferenceConfig
+
     async def truncated(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         del messages, info
         return ModelResponse(
@@ -1255,6 +1274,8 @@ def test_structured_generator_classifies_a_length_finish_reason_as_truncated_out
             input_type=Question,
             output_type=Answer,
             limits=InferenceLimits(allow_continuations=allow_continuations),
+            budget=InferenceConfig().generation_budget("skill.generate") if budgeted else None,
+            operation="skill.generate" if budgeted else None,
         )
 
         with pytest.raises(InvalidInferenceOutputError) as error:
@@ -1607,6 +1628,44 @@ def test_embedding_public_path_reports_usage_limit_in_embedding_stage() -> None:
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("query", [False, True])
+def test_embedding_budget_checks_later_items_before_sending_any_batch(query: bool) -> None:
+    from powercontext.builtin.inference.budget import EmbeddingBudget
+    from powercontext.builtin.inference.errors import InferenceBudgetExceededError
+
+    async def scenario():
+        recording = RecordingEmbeddingModel()
+        adapter = PydanticAIEmbeddingModel(
+            embedder=Embedder(recording),
+            profile=TEST_PROFILE,
+            batch_size=1,
+            budget=EmbeddingBudget(max_input_tokens_per_text=2),
+        )
+        with pytest.raises(InferenceBudgetExceededError):
+            await (adapter.embed_query(("ok", "X" * 100)) if query else adapter.embed(("ok", "X" * 100)))
+        assert recording.calls == []
+
+    asyncio.run(scenario())
+
+
+def test_embedding_failure_retains_usage_from_the_previous_batch() -> None:
+    async def scenario():
+        class FailingEmbedding(RecordingEmbeddingModel):
+            async def embed(self, inputs, *, input_type, settings=None):
+                if self.calls:
+                    raise InferenceUnavailableError("embed")
+                return await super().embed(inputs, input_type=input_type, settings=settings)
+
+        adapter = PydanticAIEmbeddingModel(embedder=Embedder(FailingEmbedding()), profile=TEST_PROFILE, batch_size=1)
+        with pytest.raises(InferenceUnavailableError) as rejected:
+            await adapter.embed(("first", "second"))
+        assert rejected.value.usage is not None
+        assert rejected.value.usage.requests == 1
+        assert rejected.value.usage.input_tokens == 1
+
+    asyncio.run(scenario())
+
+
 def test_conversation_turns_share_one_request_prefix_and_correct_a_rejected_reply() -> None:
     from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart
     from pydantic_ai.models.function import FunctionModel
@@ -1652,5 +1711,115 @@ def test_conversation_turns_share_one_request_prefix_and_correct_a_rejected_repl
         assert second.output.transcript[:4] == ("evidence", "reply 1", "memories", "reply 2")
         assert "use only the labels shown" in second.output.transcript[4]
         assert second.output.transcript[5:] == ("reply 3",)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("settings_source", ["model", "embedder"])
+@pytest.mark.parametrize("query", [False, True])
+def test_embedding_rejects_input_overrides_before_any_sdk_request(settings_source, query) -> None:
+    from openai import AsyncOpenAI
+    from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
+
+    from powercontext.builtin.inference.budget import EmbeddingBudget
+
+    requests = []
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return httpx2.Response(
+            200,
+            json={
+                "object": "list",
+                "model": "embedding-fixture",
+                "data": [{"object": "embedding", "index": 0, "embedding": [1.0, 0.0, 0.0]}],
+                "usage": {"prompt_tokens": 1, "total_tokens": 1},
+            },
+        )
+
+    async def scenario():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
+            sdk = AsyncOpenAI(api_key="synthetic", http_client=client)
+            settings: EmbeddingSettings = {"extra_body": {"input": "X" * 900}}
+            model = OpenAIEmbeddingModel(
+                "embedding-fixture",
+                provider=OpenAIProvider(openai_client=sdk),
+                settings=settings if settings_source == "model" else None,
+            )
+            adapter = PydanticAIEmbeddingModel(
+                embedder=Embedder(model, settings=settings if settings_source == "embedder" else None),
+                profile=TEST_PROFILE,
+                batch_size=1,
+                budget=EmbeddingBudget(max_input_tokens_per_text=4, max_input_tokens_per_batch=4),
+            )
+            with pytest.raises(PydanticAIConfigurationError) as rejected:
+                await (adapter.embed_query(("ok", "ok")) if query else adapter.embed(("ok", "ok")))
+            assert rejected.value.code == "embedding-input-override"
+            assert "X" * 900 not in str(rejected.value)
+
+    asyncio.run(scenario())
+    assert requests == []
+
+
+@pytest.mark.parametrize("oversized_later_batch", [False, True])
+def test_embedding_sdk_keeps_effective_inputs_and_preflights_all_batches(oversized_later_batch) -> None:
+    from openai import AsyncOpenAI
+    from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
+
+    from powercontext.builtin.inference.budget import EmbeddingBudget
+    from powercontext.builtin.inference.errors import InferenceBudgetExceededError
+
+    requests = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        return httpx2.Response(
+            200,
+            json={
+                "object": "list",
+                "model": "embedding-fixture",
+                "data": [{"object": "embedding", "index": 0, "embedding": [1.0, 0.0, 0.0]}],
+                "usage": {"prompt_tokens": 1, "total_tokens": 1},
+            },
+        )
+
+    async def scenario():
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as client:
+            sdk = AsyncOpenAI(api_key="synthetic", http_client=client)
+            model = OpenAIEmbeddingModel(
+                "embedding-fixture",
+                provider=OpenAIProvider(openai_client=sdk),
+                settings={"extra_body": {"input": "X" * 900}},
+            )
+            # Embedder settings replace the whole model-level extra_body, just as in the SDK.
+            adapter = PydanticAIEmbeddingModel(
+                embedder=Embedder(model, settings={"extra_body": {"fixture_extension": "preserved"}}),
+                profile=TEST_PROFILE,
+                batch_size=1,
+                budget=EmbeddingBudget(max_input_tokens_per_text=4, max_input_tokens_per_batch=4),
+            )
+            if oversized_later_batch:
+                with pytest.raises(InferenceBudgetExceededError):
+                    await adapter.embed(("ok", "X" * 900))
+            else:
+                result = await adapter.embed(("ok", "also ok"))
+                assert len(result.vectors) == 2
+
+    asyncio.run(scenario())
+    assert [body["input"] for body in requests] == ([] if oversized_later_batch else [["ok"], ["also ok"]])
+    assert all(body["fixture_extension"] == "preserved" for body in requests)
+
+
+@pytest.mark.parametrize("input_override", [None, "", []], ids=["null", "empty", "empty-list"])
+def test_embedding_rejects_even_empty_input_overrides_without_a_budget(input_override) -> None:
+    async def scenario():
+        adapter = PydanticAIEmbeddingModel(
+            embedder=Embedder(RecordingEmbeddingModel(), settings={"extra_body": {"input": input_override}}),
+            profile=TEST_PROFILE,
+        )
+        with pytest.raises(PydanticAIConfigurationError) as rejected:
+            await adapter.embed(("ok",))
+        assert rejected.value.code == "embedding-input-override"
 
     asyncio.run(scenario())
