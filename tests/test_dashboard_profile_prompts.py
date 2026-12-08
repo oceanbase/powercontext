@@ -2184,7 +2184,9 @@ def test_system_prompt_binding_changes_require_server_admin(
     records = cast(FastAPI, dashboard.app).state.application._records()
 
     async def stale_head(scope_id: str, family: str, artifact_id: str, *, execution_context=None):
-        return await records.get_artifact_revision(scope_id, family, artifact_id, 2, execution_context=execution_context)
+        return await records.get_artifact_revision(
+            scope_id, family, artifact_id, 2, execution_context=execution_context
+        )
 
     with monkeypatch.context() as patch:
         patch.setattr(records, "get_artifact", stale_head)
