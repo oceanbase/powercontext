@@ -296,10 +296,12 @@ def test_builtin_time_and_datetime_styles_preserve_stored_time():
 def test_elapsed_duration_formats_preserve_whole_days():
     styles = (
         f'<styleSheet xmlns="{NS}"><numFmts><numFmt numFmtId="164" formatCode="[h]:mm:ss"/>'
+        '<numFmt numFmtId="165" formatCode="mm:ss"/><numFmt numFmtId="166" formatCode="mmss.0"/>'
         '</numFmts><cellXfs><xf numFmtId="45"/><xf numFmtId="46"/><xf numFmtId="47"/>'
-        '<xf numFmtId="164"/><xf numFmtId="21"/></cellXfs></styleSheet>'
+        '<xf numFmtId="164"/><xf numFmtId="21"/><xf numFmtId="165"/><xf numFmtId="166"/>'
+        "</cellXfs></styleSheet>"
     )
-    cells = "".join(_cell(f"{column}1", "1.5", kind="n", style=index) for index, column in enumerate("ABCDE"))
+    cells = "".join(_cell(f"{column}1", "1.5", kind="n", style=index) for index, column in enumerate("ABCDEFG"))
     source = _workbook(
         [_sheet(_row(1, cells))],
         relations=[("styles", "styles.xml")],
@@ -307,11 +309,35 @@ def test_elapsed_duration_formats_preserve_whole_days():
     )
     document = ADAPTER.parse_document(source)
     assert [(block.text, block.locator) for block in document.blocks] == [
-        ("36:00:00", _span(0, 0, 0)),
+        ("12:00:00", _span(0, 0, 0)),
         ("36:00:00", _span(0, 0, 1)),
-        ("36:00:00", _span(0, 0, 2)),
+        ("12:00:00", _span(0, 0, 2)),
         ("36:00:00", _span(0, 0, 3)),
         ("12:00:00", _span(0, 0, 4)),
+        ("12:00:00", _span(0, 0, 5)),
+        ("12:00:00", _span(0, 0, 6)),
+    ]
+    assert (document.coverage.covered, document.coverage.total, document.coverage.warnings) == (1, 1, ())
+
+
+def test_mixed_conditional_number_format_preserves_numeric_values():
+    styles = (
+        f'<styleSheet xmlns="{NS}"><numFmts><numFmt numFmtId="164" formatCode="[>=1]0.00;hh:mm"/>'
+        '</numFmts><cellXfs><xf numFmtId="164"/></cellXfs></styleSheet>'
+    )
+    cells = "".join(
+        _cell(f"{column}1", value, kind="n", style=0) for column, value in zip("ABC", ("42", "43", "0.5"), strict=True)
+    )
+    source = _workbook(
+        [_sheet(_row(1, cells))],
+        relations=[("styles", "styles.xml")],
+        extra={"xl/styles.xml": ("spreadsheetml.styles", styles)},
+    )
+    document = ADAPTER.parse_document(source)
+    assert [(block.text, block.locator) for block in document.blocks] == [
+        ("42", _span(0, 0, 0)),
+        ("43", _span(0, 0, 1)),
+        ("0.5", _span(0, 0, 2)),
     ]
     assert (document.coverage.covered, document.coverage.total, document.coverage.warnings) == (1, 1, ())
 
@@ -341,6 +367,27 @@ def test_excel_text_escapes_decode_once_in_shared_and_inline_strings():
     assert (document.coverage.covered, document.coverage.total, document.coverage.warnings) == (1, 1, ())
 
 
+def test_excel_text_escapes_decode_once_in_cached_formula_strings():
+    cells = (
+        '<c r="A1" t="str"><f>formula</f><v>A_x000D_B</v></c>'
+        + _cell("B1", "A_x000D_B")
+        + '<c r="C1" t="str"><f>formula</f><v>Literal _x005F_x0041_</v></c>'
+        + _cell("D1", "Literal _x005F_x0041_")
+    )
+    document = ADAPTER.parse_document(_workbook([_sheet(_row(1, cells))]))
+    assert [(block.text, block.locator) for block in document.blocks] == [
+        ("A\rB", _span(0, 0, 0)),
+        ("A\rB", _span(0, 0, 1)),
+        ("Literal _x0041_", _span(0, 0, 2)),
+        ("Literal _x0041_", _span(0, 0, 3)),
+    ]
+    assert (document.coverage.covered, document.coverage.total) == (0, 1)
+    assert [warning.feature for warning in document.coverage.warnings] == [
+        "formula_not_recalculated",
+        "formula_not_recalculated",
+    ]
+
+
 def test_background_image_reduces_coverage_only_for_its_worksheet():
     first = _sheet(_row(1, _cell("A1", "Title")), '<picture r:id="rId1"/>')
     second = _sheet(_row(1, _cell("A1", "Other")))
@@ -349,6 +396,28 @@ def test_background_image_reduces_coverage_only_for_its_worksheet():
         extra={
             "xl/worksheets/_rels/sheet1.xml.rels": ("", relationships([("image", "../media/background.png")])),
             "xl/media/background.png": ("", b"PNG image bytes are not decoded by this parser"),
+        },
+    )
+    document = ADAPTER.parse_document(source)
+    assert [(block.text, block.locator) for block in document.blocks] == [
+        ("Title", _span(0, 0, 0)),
+        ("Other", _span(1, 0, 0)),
+    ]
+    assert (document.coverage.covered, document.coverage.total) == (1, 2)
+    assert [(warning.code, warning.feature) for warning in document.coverage.warnings] == [
+        ("unsupported_content", "image")
+    ]
+
+
+def test_header_image_reduces_coverage_only_for_its_worksheet():
+    first = _sheet(_row(1, _cell("A1", "Title")))
+    second = _sheet(_row(1, _cell("A1", "Other")), '<legacyDrawingHF r:id="rId1"/>')
+    source = _workbook(
+        [first, second],
+        extra={
+            "xl/worksheets/_rels/sheet2.xml.rels": ("", relationships([("vmlDrawing", "../drawings/header.vml")])),
+            "xl/drawings/header.vml": ("", "<xml/>"),
+            "xl/media/header.png": ("", b"PNG image bytes are not decoded by this parser"),
         },
     )
     document = ADAPTER.parse_document(source)

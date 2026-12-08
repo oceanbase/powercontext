@@ -294,18 +294,24 @@ def _shared_strings(
 
 def _date_kind(format_code: str) -> str | None:
     code = re.sub(r'"(?:[^"]|"")*"|\\.|_.|\*.', "", format_code.lower())
-    if re.search(r"\[(?:h+|m+|s+)\]", code):
-        return "duration"
-    code = re.sub(r"\[[^]]*\]", "", code)
-    has_date = bool(re.search(r"[yd]", code))
-    has_time = bool(re.search(r"[hs]", code))
-    if has_date and has_time:
-        return "datetime"
-    if has_date or ("m" in code and not has_time):
-        return "date"
-    if has_time:
-        return "time"
-    return None
+    kinds: set[str | None] = set()
+    for section in code.split(";")[:3]:
+        if re.search(r"\[(?:h+|m+|s+)\]", section):
+            kinds.add("duration")
+            continue
+        section = re.sub(r"\[[^]]*\]", "", section)
+        has_date = bool(re.search(r"[yd]", section))
+        has_time = bool(re.search(r"[hs]", section))
+        if has_date and has_time:
+            kinds.add("datetime")
+        elif has_date or ("m" in section and not has_time):
+            kinds.add("date")
+        elif has_time:
+            kinds.add("time")
+        else:
+            kinds.add(None)
+    # A mixed format needs per-cell section selection; retain the stored number if that is ambiguous.
+    return kinds.pop() if len(kinds) == 1 else None
 
 
 def _styles(archive: ZipFile, members: dict[str, ZipInfo], name: str, counts: _Counts, limit: int) -> list[str | None]:
@@ -318,8 +324,8 @@ def _styles(archive: ZipFile, members: dict[str, ZipInfo], name: str, counts: _C
     }
     built_in = {
         **dict.fromkeys((*range(14, 18), *range(27, 37), *range(50, 59)), "date"),
-        **dict.fromkeys(range(18, 22), "time"),
-        **dict.fromkeys(range(45, 48), "duration"),
+        **dict.fromkeys((*range(18, 22), 45, 47), "time"),
+        46: "duration",
         22: "datetime",
     }
     return [
@@ -404,6 +410,8 @@ def _cell_value(cell, shared: list[str], styles: list[str | None], epoch_1904: b
         return "TRUE" if value == "1" else "FALSE"
     if kind not in {"n", "str", "e", "d"}:
         raise ContentError("XLSX contains an unsupported cell value type")  # noqa: TRY003
+    if kind == "str":
+        return _decode_xstring(value)
     if kind == "n":
         try:
             number = Decimal(value)
@@ -572,7 +580,7 @@ def _worksheet(  # noqa: C901
             elif element.tag in {f"{SHEET}drawing", f"{SHEET}legacyDrawing"}:
                 drawing_ids.append(element.get(f"{REL}id"))
                 element.clear()
-            elif element.tag == f"{SHEET}picture" and len(parents) >= 2 and parents[-2] == f"{SHEET}worksheet":
+            elif element.tag in {f"{SHEET}picture", f"{SHEET}legacyDrawingHF"} and len(parents) == 2:
                 warnings.add("image", sheet=sheet)
                 element.clear()
             elif element.tag in {f"{SHEET}oleObjects", f"{SHEET}controls", f"{SHEET}extLst"}:
