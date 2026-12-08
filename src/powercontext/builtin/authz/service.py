@@ -654,15 +654,17 @@ class ScopeEligibility(Protocol):
         subject: PrincipalRef,
         checks: Sequence[tuple[AccessAction, ResourceRef]],
         *,
-        scope_management: bool = False,
         background: bool = False,
     ) -> tuple[bool, ...]: ...
 
-    async def validate_grant(self, actor: PrincipalRef, recipient: AccessSubjectRef, resource: ResourceRef) -> bool: ...
-
-    async def may_revoke_background_binding(
-        self, actor: PrincipalRef, recipient: AccessSubjectRef, resource: ResourceRef
-    ) -> bool: ...
+    async def validate_grant(
+        self,
+        actor: PrincipalRef,
+        recipient: AccessSubjectRef,
+        resource: ResourceRef,
+        *,
+        role: AccessRole | None = None,
+    ) -> None: ...
 
 
 class AccessControlService:
@@ -941,20 +943,22 @@ class AccessControlService:
         context: AccessAuditContext,
         operation: str,
         reason: str,
+        granted_by: PrincipalRef | None = None,
     ) -> None:
         """Record a Scope allocator's initial role and audit in the creation transaction."""
         from powercontext.builtin.authz.repository import RelationalAccessRepository
 
         if not isinstance(self.relationships, RelationalAccessRepository):
             raise AccessUnavailableError("transactional_relationships_unavailable")
-        actor = _required_principal(principal)
+        subject = _required_principal(principal)
+        granter = subject if granted_by is None else _required_principal(granted_by)
         repository = self.relationships.with_connection(connection)
         binding = AccessBinding(
             binding_id=str(uuid4()),
-            subject=actor,
+            subject=subject,
             resource=ResourceRef.scope(scope_id),
             role=role,
-            granted_by=actor,
+            granted_by=granter,
             reason=reason,
             created_at=self._clock(),
             expires_at=None,
@@ -964,7 +968,7 @@ class AccessControlService:
             idempotency_key=f"{operation}:{scope_id}",
         )
         created = await repository.create_binding(binding)
-        await self._record_relationship(created, principal=actor, context=context, audit=repository)
+        await self._record_relationship(created, principal=granter, context=context, audit=repository)
 
     async def revoke_scope_bindings(
         self,
@@ -1181,7 +1185,6 @@ class AccessControlService:
         checks: Sequence[tuple[AccessAction, ResourceRef]],
         *,
         context: AccessAuditContext,
-        scope_management: bool = False,
     ) -> tuple[AccessDecision, ...]:
         if not self.provider_capabilities.multi_requirement_check:
             raise AccessUnavailableError("multi_requirement_check_unavailable")
@@ -1202,7 +1205,6 @@ class AccessControlService:
                 self.scope_eligibility.check(
                     actor,
                     checks,
-                    scope_management=scope_management,
                     background=actor == self._background_principal,
                 )
             )
@@ -1237,9 +1239,8 @@ class AccessControlService:
         checks: Sequence[tuple[AccessAction, ResourceRef]],
         *,
         context: AccessAuditContext,
-        scope_management: bool = False,
     ) -> tuple[AccessDecision, ...]:
-        decisions = await self.check_batch(principal, checks, context=context, scope_management=scope_management)
+        decisions = await self.check_batch(principal, checks, context=context)
         if not any(decision.allowed for decision in decisions):
             if any(decision.reason_code == "artifact-owner-pending" for decision in decisions):
                 raise AccessUnavailableError("artifact_owner_pending")
@@ -1359,7 +1360,7 @@ class AccessControlService:
         checks = await self._scope_management_checks(
             resource, _binding_list_checks(resource, deployment_id=self.deployment_id)
         )
-        decisions = await self.require_any(actor, checks, context=context, scope_management=True)
+        decisions = await self.require_any(actor, checks, context=context)
         policy_revision = next(
             (decision.policy_revision for decision in decisions if decision.allowed),
             None,
@@ -1423,7 +1424,7 @@ class AccessControlService:
             )
         else:
             raise AccessInvalidRequestError("action-resource")
-        decisions = await self.require_any(actor, checks, context=context, scope_management=True)
+        decisions = await self.require_any(actor, checks, context=context)
         policy_revision = next(
             (decision.policy_revision for decision in decisions if decision.allowed),
             None,
@@ -1598,11 +1599,9 @@ class AccessControlService:
         self,
         resource: ResourceRef,
         checks: tuple[tuple[AccessAction, ResourceRef], ...],
-        *,
-        background_binding: bool = False,
     ) -> tuple[tuple[AccessAction, ResourceRef], ...]:
         policy = self.scope_eligibility
-        if background_binding or policy is None or not await _access_call(policy.manages(resource.scope_id)):
+        if policy is None or not await _access_call(policy.manages(resource.scope_id)):
             return checks
         # A target check composes Access policy (including inherited roles) with organization eligibility.
         return tuple(check for check in checks if check[0] is not AccessAction.SERVER_ADMIN)
@@ -1629,13 +1628,13 @@ class AccessControlService:
         if request.expires_at is not None and request.expires_at <= now:
             raise AccessInvalidRequestError("binding-expired")
         actor = _required_principal(principal)
-        background = policy is not None and await policy.validate_grant(actor, request.subject, request.resource)
+        if policy is not None:
+            await policy.validate_grant(actor, request.subject, request.resource, role=request.role)
         checks = await self._scope_management_checks(
             request.resource,
             _administrative_checks(request.resource, deployment_id=self.deployment_id),
-            background_binding=background,
         )
-        await self.require_any(actor, checks, context=context, scope_management=True)
+        await self.require_any(actor, checks, context=context)
         if validate_resource is not None:
             await validate_resource(request.resource)
         candidate = AccessBinding(
@@ -1689,15 +1688,11 @@ class AccessControlService:
             if decision.allowed:
                 raise AccessBindingNotFoundError
             raise AccessDeniedError
-        background = policy is not None and await policy.may_revoke_background_binding(
-            actor, binding.subject, binding.resource
-        )
         checks = await self._scope_management_checks(
             binding.resource,
             _administrative_checks(binding.resource, deployment_id=self.deployment_id),
-            background_binding=background,
         )
-        await self.require_any(actor, checks, context=context, scope_management=True)
+        await self.require_any(actor, checks, context=context)
         revoked = await _access_call(
             self._relationship_writer().revoke_binding(
                 binding_id,
@@ -1746,7 +1741,8 @@ class AccessControlService:
                 raise AccessBindingNotFoundError
             raise AccessDeniedError
         validate_binding_subject(current.resource, current.role, request.subject.type)
-        background = policy is not None and await policy.validate_grant(actor, request.subject, current.resource)
+        if policy is not None:
+            await policy.validate_grant(actor, request.subject, current.resource, role=current.role)
         if isinstance(request.subject, GroupRef) and not self.provider_capabilities.group_subjects:
             raise AccessInvalidRequestError("group-subjects-unavailable")
         if request.expires_at is not None and request.expires_at <= self._clock():
@@ -1754,9 +1750,8 @@ class AccessControlService:
         checks = await self._scope_management_checks(
             current.resource,
             _administrative_checks(current.resource, deployment_id=self.deployment_id),
-            background_binding=background,
         )
-        await self.require_any(actor, checks, context=context, scope_management=True)
+        await self.require_any(actor, checks, context=context)
         changed = await _access_call(
             self._relationship_writer().replace_binding(
                 request,

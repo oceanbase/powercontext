@@ -634,6 +634,7 @@ async def _organization_application(
             if isinstance(authentication, (StaticBearerAuthenticationProvider, MultiBearerAuthenticationProvider))
             else None
         ),
+        background_principal_id=background_principal_id,
     )
     if isinstance(
         authentication, StaticBearerAuthenticationProvider

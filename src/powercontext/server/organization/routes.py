@@ -23,10 +23,11 @@ from fastapi import Depends, Request, Response
 
 from powercontext.builtin.authz.errors import AccessIdentityRequiredError, AccessUnavailableError
 from powercontext.builtin.authz.models import PrincipalRef
+from powercontext.builtin.runtime.errors import InvalidRuntimeRequestError
 from powercontext.http._generated import models, operations
 from powercontext.server.authentication import bearer_token_digest
 from powercontext.server.context import current_principal
-from powercontext.server.organization.application import OrganizationApplication
+from powercontext.server.organization.application import OrganizationApplication, OrganizationError
 
 
 def _application(request: Request) -> OrganizationApplication:
@@ -61,12 +62,21 @@ def _no_content() -> Response:
     return Response(status_code=204)
 
 
+def _require_https(request: Request, *, reason: str) -> None:
+    from powercontext.server.app import _require_secure_remote_transport
+
+    try:
+        _require_secure_remote_transport(request, reason=reason)
+    except InvalidRuntimeRequestError as error:
+        raise OrganizationError(
+            400, "https_required", "HTTPS is required for remote organization credential requests."
+        ) from error
+
+
 async def bootstrap_organization(
     payload: models.OrganizationBootstrapRequest, organization: Organization, request: Request, response: Response
 ):
-    from powercontext.server.app import _require_secure_remote_transport
-
-    _require_secure_remote_transport(request, reason="organization-bootstrap-https")
+    _require_https(request, reason="organization-bootstrap-https")
     response.headers["Cache-Control"] = "no-store"
     return await organization.bootstrap(
         _principal(),
@@ -83,9 +93,7 @@ async def register_account(
     request: Request,
     response: Response,
 ):
-    from powercontext.server.app import _require_secure_remote_transport
-
-    _require_secure_remote_transport(request, reason="organization-registration-https")
+    _require_https(request, reason="organization-registration-https")
     response.headers["Cache-Control"] = "no-store"
     return await organization.register(
         payload.invitation_code,
@@ -152,9 +160,7 @@ async def get_my_session(organization: Organization):
 async def rotate_my_account_token(
     payload: models.RotateOrganizationAccountTokenRequest, organization: Organization, request: Request
 ) -> Response:
-    from powercontext.server.app import _require_secure_remote_transport
-
-    _require_secure_remote_transport(request, reason="organization-account-token-https")
+    _require_https(request, reason="organization-account-token-https")
     await organization.rotate_token(_principal(), bearer_token_digest(request.headers), payload.token_digest)
     return _no_content()
 

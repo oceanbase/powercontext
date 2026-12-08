@@ -146,6 +146,7 @@ class OrganizationApplication:
         *,
         invitation_secret: bytes,
         credential_in_use: Callable[[str], bool] | None = None,
+        background_principal_id: str | None = None,
     ) -> None:
         self.database = database
         self.scopes = scopes
@@ -154,6 +155,9 @@ class OrganizationApplication:
         self._invitation_secret = invitation_secret
         self._invitation_key_id = invitation_key_id(invitation_secret)
         self._credential_in_use = credential_in_use
+        self._background_principal = (
+            None if background_principal_id is None else PrincipalRef(type="service", id=background_principal_id)
+        )
 
     @asynccontextmanager
     async def _write(self) -> AsyncIterator[AsyncConnection]:
@@ -266,6 +270,17 @@ class OrganizationApplication:
             operation="organization",
             reason="Organization scope allocation",
         )
+        if self._background_principal is not None:
+            await self.access.grant_new_scope(
+                connection,
+                self._background_principal,
+                scope.scope_id,
+                role=AccessRole.SCOPE_CONTRIBUTOR,
+                context=context,
+                operation="organization-background",
+                reason="Organization background processing grant",
+                granted_by=principal,
+            )
         return scope.scope_id
 
     async def _activate(

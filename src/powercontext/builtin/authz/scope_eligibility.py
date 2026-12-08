@@ -31,6 +31,7 @@ from powercontext.builtin.authz.models import (
     AccessAction,
     AccessBindingState,
     AccessResourceType,
+    AccessRole,
     AccessSubjectRef,
     PrincipalRef,
     ResourceRef,
@@ -179,7 +180,6 @@ class RelationalScopeEligibility:
         subject: PrincipalRef,
         checks: Sequence[tuple[AccessAction, ResourceRef]],
         *,
-        scope_management: bool = False,
         background: bool = False,
     ) -> tuple[bool, ...]:
         scope_ids = tuple({resource.scope_id for _, resource in checks if resource.scope_id is not None})
@@ -192,35 +192,36 @@ class RelationalScopeEligibility:
         return tuple(
             _eligible(
                 memberships.get(resource.scope_id),
-                scope_management=scope_management and action is AccessAction.SCOPE_ADMIN,
+                scope_management=action is AccessAction.SCOPE_ADMIN,
             )
             for action, resource in checks
         )
 
-    async def validate_grant(self, actor: PrincipalRef, recipient: AccessSubjectRef, resource: ResourceRef) -> bool:
-        """Validate a grant and report whether it delegates to the configured background service."""
+    async def validate_grant(
+        self,
+        actor: PrincipalRef,
+        recipient: AccessSubjectRef,
+        resource: ResourceRef,
+        *,
+        role: AccessRole | None = None,
+    ) -> None:
+        """Validate a managed-Scope grant against organization membership and ownership."""
         if resource.scope_id is None:
-            return False
+            return
         scope_ids = (resource.scope_id,)
         assignment = (await self.membership(recipient, scope_ids)).get(resource.scope_id)
         if assignment is None:
-            return False
+            return
         manager = (await self.membership(actor, scope_ids)).get(resource.scope_id)
-        if not _active_admin(manager):
+        if not _active_admin(manager) or not _eligible(manager, scope_management=True):
             raise AccessDeniedError
         if self._is_background_service(recipient):
-            return True
-        if _eligible(manager, scope_management=True) and _eligible(assignment, granting=True):
-            return False
+            return
+        granting = resource.type is AccessResourceType.SCOPE
+        admin_handoff = granting and role is AccessRole.SCOPE_ADMIN and assignment["kind"] == "admin"
+        if _eligible(assignment, scope_management=admin_handoff, granting=granting):
+            return
         raise AccessDeniedError
-
-    async def may_revoke_background_binding(
-        self, actor: PrincipalRef, recipient: AccessSubjectRef, resource: ResourceRef
-    ) -> bool:
-        if resource.scope_id is None or not self._is_background_service(recipient):
-            return False
-        manager = (await self.membership(actor, (resource.scope_id,))).get(resource.scope_id)
-        return _active_admin(manager)
 
     def _is_background_service(self, recipient: AccessSubjectRef) -> bool:
         return recipient.type == "service" and recipient.id == self.background_principal_id
@@ -237,9 +238,11 @@ def _eligible(assignment, *, scope_management: bool = False, granting: bool = Fa
             assignment["member_id"] == assignment["owner_id"]
             and assignment["personal_scope_id"] == assignment["scope_id"]
         )
+    if scope_management:
+        return assignment["kind"] == "admin"
     if kind == "team":
-        return assignment["team_id"] == assignment["owner_id"] or (scope_management and assignment["kind"] == "admin")
-    return granting or scope_management or assignment["project_role"]
+        return assignment["team_id"] == assignment["owner_id"]
+    return granting or assignment["project_role"]
 
 
 def _active_scope(assignment) -> bool:

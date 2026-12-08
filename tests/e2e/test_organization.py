@@ -656,7 +656,6 @@ async def test_managed_scope_background_processing_requires_current_service_gran
     operator, mei = _headers("admin"), _headers("mei")
     async with _replica(settings, accounts) as client, SQLiteProfile.open(config, tables=()) as profile:
         admin, _ = await _bootstrap_admin(client, operator)
-        await _grant_server_role(client, operator, admin, "server.admin", settings.access.deployment_id)
         base = "/v1/orgs/example"
         await client.post(
             f"{base}/members/invite",
@@ -666,6 +665,9 @@ async def test_managed_scope_background_processing_requires_current_service_gran
         assert (await client.post("/v1/my/org-membership-requests/example/accept", headers=mei)).status_code == 204
         scope_id = (await client.get("/v1/my/org-session", headers=mei)).json()["personal_scope_id"]
         (member,) = (await client.get("/v1/my/orgs", headers=mei)).json()
+        project = await client.post(f"{base}/projects", headers=admin, json={"name": "Search"})
+        assert project.status_code == 201, project.text
+        project_scope = project.json()["scope_id"]
         binding_name = FAMILY_BINDINGS["memory"]
         async with profile.database.transaction() as connection:
             lease = await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "worker")
@@ -686,27 +688,35 @@ async def test_managed_scope_background_processing_requires_current_service_gran
             principal=PrincipalRef(type="service", id=worker_id),
             deployment_id=settings.access.deployment_id,
         )
-        async with open_worker_security(spec.model_dump(mode="json"), profile.database) as worker:
-            assert worker is not None
+        other_spec = WorkerSecuritySpec(
+            principal=PrincipalRef(type="service", id="other-worker"),
+            deployment_id=settings.access.deployment_id,
+        )
+        async with (
+            open_worker_security(spec.model_dump(mode="json"), profile.database) as worker,
+            open_worker_security(other_spec.model_dump(mode="json"), profile.database) as other_worker,
+        ):
+            assert worker is not None and other_worker is not None
             with pytest.raises(AccessDeniedError):
-                await worker.authorize_scope(scope_id)
-            grant = await client.post(
-                "/v1/access/bindings/create",
-                headers=admin,
-                json={
-                    "subject": {"type": "service", "id": worker_id},
-                    "resource": {"type": "scope", "scope_id": scope_id},
-                    "role": "scope.contributor",
-                    "idempotency_key": "background-grant",
-                },
-            )
-            assert grant.status_code == 201, grant.text
+                await other_worker.authorize_scope(scope_id)
             await worker.authorize_scope(scope_id)
             assert (await client.get(f"/v1/scopes/{scope_id}", headers=_headers(worker_id))).status_code == 403
             assert (await client.delete(f"{base}/members/{member['id']}", headers=admin)).status_code == 204
             async with profile.database.transaction() as connection:
                 await worker.authorize_transaction(connection, scope_id)
-            binding = grant.json()
+
+            await worker.authorize_scope(project_scope)
+            bindings = await client.post(
+                "/v1/access/bindings/list",
+                headers=admin,
+                json={"management_resource": {"type": "scope", "scope_id": project_scope}},
+            )
+            assert bindings.status_code == 200, bindings.text
+            binding = next(
+                item
+                for item in bindings.json()["items"]
+                if item["subject"] == {"type": "service", "id": worker_id, "description": None}
+            )
             revoked = await client.post(
                 "/v1/access/bindings/revoke",
                 headers=admin,
@@ -718,7 +728,19 @@ async def test_managed_scope_background_processing_requires_current_service_gran
             )
             assert revoked.is_success, revoked.text
             with pytest.raises(AccessDeniedError):
-                await worker.authorize_scope(scope_id)
+                await worker.authorize_scope(project_scope)
+            regranted = await client.post(
+                "/v1/access/bindings/create",
+                headers=admin,
+                json={
+                    "subject": {"type": "service", "id": worker_id},
+                    "resource": {"type": "scope", "scope_id": project_scope},
+                    "role": "scope.contributor",
+                    "idempotency_key": "background-regrant",
+                },
+            )
+            assert regranted.status_code == 201, regranted.text
+            await worker.authorize_scope(project_scope)
 
 
 @pytest.mark.anyio

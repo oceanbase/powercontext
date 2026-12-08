@@ -2591,7 +2591,7 @@ async def _migration_scope_ids(
     if not managed:
         return scope_ids
     checks = tuple((AccessAction.SCOPE_ADMIN, ResourceRef.scope(scope_id)) for scope_id in managed)
-    decisions = await access.check_batch(_require_principal(), checks, context=context, scope_management=True)
+    decisions = await access.check_batch(_require_principal(), checks, context=context)
     denied = {scope_id for scope_id, decision in zip(managed, decisions, strict=True) if not decision.allowed}
     if denied and requested is not None:
         raise AccessDeniedError
@@ -2862,7 +2862,11 @@ async def resolve_scope_binding(
 async def set_scope_binding(
     request: SetScopeBindingRequest,
     scopes: Annotated[ScopeApplication, Depends(_require_scope_application)],
+    http_request: Request,
 ) -> ScopeBinding:
+    await _require_organization_scope_visibility(
+        http_request, await scopes.get(request.root.scope_id), operation=SET_SCOPE_BINDING.operation_id
+    )
     binding = await scopes.bind(_domain_binding_key(request.root.key), request.root.scope_id)
     return ScopeBinding(
         key=_transport_binding_key(binding.key),
