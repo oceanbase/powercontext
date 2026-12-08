@@ -247,7 +247,7 @@ function legacyBundleLayers(boot, anchor, dir, bundles) {
         if (name === plugin) fail('PowerContext is incompatible with the installed DSH; resolve its version compatibility', file)
         // Native DSH omits incompatible bundle layers. Composing their patches after
         // merely warning would validate transport settings the host will never use.
-        skippedBundles.push(`DSH skipped an incompatible third-party bundle; its patches were not applied: ${file}`)
+        skippedBundles.push(`DSH skipped an incompatible profile bundle; its patches were not applied: ${file}`)
         return []
       }
     }
@@ -314,10 +314,11 @@ function nativeBundleLayers(boot, anchor, dir, bundles, manifest) {
         resolved.set(name, packageDir)
       }
     }
-    const compatibility = join(dir, 'compatibility.json')
-    if (existsSync(compatibility)) {
-      read(compatibility, () => writeFileSync(join(snapshot, 'compatibility.json'), readFileSync(compatibility),
-        { mode: 0o600 }))
+    let compatibility
+    try { compatibility = readFileSync(join(dir, 'compatibility.json')) }
+    catch { /* The native reader treats an unreadable file as no exemptions. */ }
+    if (compatibility !== undefined) {
+      read(dir, () => writeFileSync(join(snapshot, 'compatibility.json'), compatibility, { mode: 0o600 }))
     }
     const loaded = new Map()
     const skipped = new Map()
@@ -329,15 +330,24 @@ function nativeBundleLayers(boot, anchor, dir, bundles, manifest) {
       }
       read(manifestPath, () => writeFileSync(join(snapshot, 'package.json'), JSON.stringify(metadata), { mode: 0o600 }))
       const composition = read(dir, () => boot.loadProfileDirectory('powercontext', snapshot, bundleAnchor, { userLayer: false }))
+      const reportedSkips = composition?.skippedBundles
       if (!Array.isArray(composition?.layers)
         || composition.layers.some(layer => !Array.isArray(layer?.patches) || !selected.has(layer.packageName)
           || !resolved.has(layer.packageName) || layer.packageDir !== resolved.get(layer.packageName))
-        || !Array.isArray(composition.skippedBundles)
-        || composition.skippedBundles.some(entry => !selected.has(entry?.packageName) || typeof entry.reason !== 'string')) {
+        || (reportedSkips !== undefined && (!Array.isArray(reportedSkips)
+          || reportedSkips.some(entry => !selected.has(entry?.packageName) || typeof entry.reason !== 'string')))) {
         fail('Installed DSH does not expose the expected profile composition; upgrade or reinstall DSH', anchor)
       }
       for (const layer of composition.layers) loaded.set(layer.packageName, layer)
-      for (const entry of composition.skippedBundles) skipped.set(entry.packageName, entry.reason)
+      if (reportedSkips === undefined) {
+        // Early loaders either throw for an unavailable bundle or omit its layer
+        // without returning skip details. Strict loader errors still propagate.
+        for (const name of selected) {
+          if (!loaded.has(name)) skipped.set(name, '')
+        }
+      } else {
+        for (const { packageName, reason } of reportedSkips) skipped.set(packageName, reason)
+      }
     }
     const skippedBundles = bundles.filter(name => skipped.has(name)).map(packageName => {
       const incompatible = /incompatible with (?:@deepseek-ai\/)?dsh\b/.test(skipped.get(packageName))
@@ -345,7 +355,7 @@ function nativeBundleLayers(boot, anchor, dir, bundles, manifest) {
         ? 'PowerContext is incompatible with the installed DSH; resolve its version compatibility'
         : 'PowerContext cannot be loaded by the installed DSH; check host compatibility and reinstall its bundle', manifestPath)
       // Native reasons may include patch contents; report only the bundle name.
-      return `DSH skipped ${incompatible ? 'an incompatible third-party' : 'a third-party'} bundle; its patches were not applied: ${packageName}`
+      return `DSH skipped ${incompatible ? 'an incompatible profile' : 'a profile'} bundle; its patches were not applied: ${packageName}`
     })
     const powercontext = loaded.get(plugin)
     const memoryProtocol = powercontext

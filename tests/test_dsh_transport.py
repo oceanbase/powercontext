@@ -997,6 +997,57 @@ def test_uninstalled_optional_bundle_is_skipped_but_powercontext_bundle_is_requi
         read_dsh_settings(require_installed=True)
 
 
+@pytest.mark.parametrize("loader", ["absent", "strict", "skips"])
+def test_older_dsh_loaders_keep_their_bundle_selection(
+    dsh_native_api_profile, dsh_config_boot, tmp_path, capsys, loader
+):
+    profile = dsh_native_api_profile
+    compatibility_profile(profile, tmp_path, incompatible="none")
+    boot = tmp_path / "carrier/node_modules/@deepseek-ai/dsh-app-boot"
+    wrapper = boot / "wrapper.mjs"
+    native = json.dumps(dsh_config_boot.as_uri())
+    if loader == "absent":
+        adapter = "export const loadProfileDirectory = undefined;\n"
+    else:
+        adapter = (
+            f"import {{ loadProfileDirectory as loadNative }} from {native};\n"
+            "export function loadProfileDirectory(...args) {\n"
+            "  const { skippedBundles, ...profile } = loadNative(...args);\n"
+            f"  if ({str(loader == 'strict').lower()} && skippedBundles.length) throw new Error('cannot load bundle');\n"
+            "  return profile;\n}\n"
+        )
+    wrapper.write_text(f"export * from {native};\n{adapter}")
+    (boot / "package.json").write_text(json.dumps({"type": "module", "main": str(wrapper)}))
+
+    settings = {"baseUrl": "https://unexpected.example"}
+    assert read_dsh_settings(require_installed=True) == settings
+    manifest = profile / "package.json"
+    metadata = json.loads(manifest.read_text())
+    metadata["dsh"]["profile"]["bundles"].append("missing-bundle")
+    manifest.write_text(json.dumps(metadata))
+    before = manifest.read_bytes()
+
+    if loader == "skips":
+        assert read_dsh_settings(require_installed=True) == settings
+        assert "DSH skipped a profile bundle; its patches were not applied: missing-bundle" in capsys.readouterr().err
+    else:
+        with pytest.raises(ValueError, match="Cannot read or compose DSH configuration"):
+            read_dsh_settings(require_installed=True)
+    assert manifest.read_bytes() == before
+
+
+def test_unreadable_compatibility_file_applies_no_exemptions(dsh_native_api_profile, tmp_path, capsys):
+    profile = dsh_native_api_profile
+    compatibility_profile(profile, tmp_path)
+    (profile / "compatibility.json").mkdir()
+
+    assert read_dsh_settings(require_installed=True) == {}
+    assert "DSH skipped an incompatible profile bundle; its patches were not applied: custom-bundle" in (
+        capsys.readouterr().err
+    )
+    assert (profile / "compatibility.json").is_dir()
+
+
 def test_active_hoisted_bundle_still_contributes_its_transport(dsh_native_api_profile, tmp_path):
     profile = dsh_native_api_profile
     compatibility_profile(profile, tmp_path, incompatible="none")
@@ -1071,7 +1122,8 @@ def test_incompatible_third_party_bundle_is_excluded_from_first_and_repeated_set
         )
         assert result.exit_code == 0, result.output
         assert json.loads(result.stdout)["hosts"]["dsh"]["setup"] == "complete"
-        assert "incompatible third-party bundle" in result.stderr
+        assert "incompatible profile bundle" in result.stderr
+        assert "DSH skipped" not in result.stdout
         assert json.loads((tmp_path / "clients.json").read_text())["hosts"]["dsh"]["server_url"] == (
             "https://selected.example"
         )

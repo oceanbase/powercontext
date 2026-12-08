@@ -33,10 +33,6 @@ The same options work with `setup codex dsh` for multiple agents and `config age
 A declined or missing consent fails before installation starts. A warning is written to stderr, leaving JSON stdout
 parseable. Successful installation saves the endpoint and consent for new sessions; it does not save credentials.
 
-When the installed DSH filters profile bundles, Setup checks only the selected layers. Retired bundles and
-third-party bundles skipped by DSH contribute no transport overrides. Setup names skipped third-party bundles
-and reports an unavailable PowerContext bundle as an error. Preflight preserves the profile manifest and user patches.
-
 ## Settings and precedence
 
 Setup writes `~/.config/powercontext/clients.json`; override this path with `POWERCONTEXT_CLIENT_CONFIG_FILE`.
@@ -78,12 +74,16 @@ installed DSH's native parser and patch composition to check PowerContext's `bas
 then checks the actual candidate against the complete bundle stack the native installer will enable, including
 installed but inactive dependencies on DSH versions that reactivate them. Existing bundle order and the selected
 CLI's activation rules are preserved. Matching settings pass; an override that would
-undo the selected endpoint or HTTP consent must be aligned or removed. The check does not rewrite user patches,
-start plugins, or evaluate `!!js`. Dynamic PowerContext transport fields, disabled/ambiguous entries, and unreadable
-bundles are reported explicitly. PowerContext's own version incompatibility blocks setup. On DSH versions that
-skip incompatible third-party bundles, setup warns and excludes their patch layers as the host does; explicit
-version exemptions retain those layers and their transport overrides. Unrelated dynamic plugin configuration
-does not block setup.
+undo the selected endpoint or HTTP consent must be aligned or removed. Preflight preserves the profile manifest
+and user patches without starting plugins or evaluating `!!js`. Dynamic PowerContext transport fields and
+disabled or ambiguous PowerContext entries block setup. Unrelated dynamic plugin configuration can remain in place.
+
+Setup and doctor follow the installed DSH's bundle selection. DSH started skipping missing or unreadable bundles in
+`0.1.7-alpha.1`, retiring bundles in `0.2.1-alpha.1`, and filtering bundles by platform in `0.2.2-alpha.2`.
+Hosts before `0.1.7-alpha.1`, including `0.1.2-rc.1`, fail inspection when a listed bundle is missing or unreadable.
+Setup and doctor report skipped profile bundle names on stderr and keep `--json` output on stdout. An unavailable
+PowerContext bundle still fails inspection. On hosts that check bundle version compatibility, an explicit version
+exemption retains the exempted layer and its transport overrides.
 
 After installation, setup reads the actual enabled configuration again before saving connection settings or
 credentials. If the result cannot be verified or disagrees with the selected transport, setup fails and leaves
