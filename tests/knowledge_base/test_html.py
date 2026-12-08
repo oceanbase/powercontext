@@ -473,6 +473,37 @@ def test_preformatted_annotations_are_omitted_without_losing_following_text(anno
     assert [chunk["text"] for chunk in chunks] == ["```\n# install\necho hi\n```"]
 
 
+@pytest.mark.parametrize(
+    "invisible",
+    [
+        "<span hidden>hidden label</span>",
+        "<div hidden><span>hidden label</span></div>",
+        "<style>pre { color: red; }</style>",
+        '<script type="application/json">{"hidden": true}</script>',
+        "<template><div>hidden label</div></template>",
+        "<br hidden>",
+    ],
+)
+def test_preformatted_invisible_subtrees_preserve_only_visible_code(invisible):
+    source = f"<html><body><article><pre>make {invisible}build</pre></article></body></html>".encode()
+    chunks = parse(source, "guide.html", {"max_chars": 12000, "overlap": 0})
+    assert [chunk["text"] for chunk in chunks] == ["```\nmake build\n```"]
+
+
+@pytest.mark.parametrize(
+    "preformatted",
+    [
+        "<pre><span hidden>hidden label</span></pre>",
+        "<pre hidden>hidden label</pre>",
+        "<pre><template>hidden label</template></pre>",
+    ],
+)
+def test_invisible_preformatted_bodies_leave_no_code_chunk(preformatted):
+    source = (f"<html><body><article><p>Visible text.</p>{preformatted}<p>After.</p></article></body></html>").encode()
+    chunks = parse(source, "guide.html", {"max_chars": 12000, "overlap": 0})
+    assert [chunk["text"] for chunk in chunks] == ["Visible text.\n\nAfter."]
+
+
 def test_mixed_quote_keeps_the_quote_kind_around_preformatted_code():
     blocks = parse_html(
         b"<html><body><article><blockquote><p>Note this.</p><pre>make test</pre>"

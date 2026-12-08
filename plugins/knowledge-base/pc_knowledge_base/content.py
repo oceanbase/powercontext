@@ -325,7 +325,7 @@ def _preformatted_body(element):  # noqa: C901 - keep whitespace handling in one
         parts.append("\n")
 
     def walk(node):
-        if not isinstance(node.tag, str):
+        if not isinstance(node.tag, str) or "hidden" in node.attrib or node.tag in {"style", "script", "template"}:
             return
         if node.tag == "br":
             newline(True)
@@ -363,9 +363,15 @@ def mask_preformatted(data):
     # A `<pre>` that carries no code text of its own only wraps structured children, which the
     # extractor reads on its own. Masking it would replace that content with an empty fenced block.
     bodies = [(element, _preformatted_body(element)) for element in root.iter("pre")]
+    if not bodies:
+        return data, (), None
+    for element, body in bodies:
+        if not body.strip():
+            # Do not let fallback extraction recover content the renderer deliberately omitted.
+            element.clear(keep_tail=True)
     markers = [(element, body) for element, body in bodies if body.strip()]
     if not markers:
-        return data, (), None
+        return etree.tostring(root, encoding="unicode", method="html"), (), None
     texts = [body for _, body in markers]
     source = etree.tostring(root, encoding="unicode", method="html")
     runs = re.findall(r"pckbpre(_*)", source)
