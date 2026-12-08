@@ -101,6 +101,11 @@ The plugin exposes five memory tools: `powercontext_memory_search`, `powercontex
 `powercontext_memory_store`, `powercontext_memory_revise`, and `powercontext_memory_retire`. The mutating tools
 require the model to call them explicitly; OpenClaw controls side-effecting tool execution.
 
+`powercontext_memory_get` returns excerpt text and a continuation position when more content is available.
+If a line exceeds the excerpt budget, reuse the same `path` and `from` and pass `nextOffset` as `offset`.
+This offset counts UTF-16 code units within the starting line. Join chunks of the same line directly.
+When the tool returns `nextFrom`, use it as `from`, omit `offset`, and join the excerpts with a newline.
+
 ### Pre-compaction checkpoint
 
 The plugin implements **best-effort** pre-compaction checkpointing on OpenClaw's public `before_compaction` event.
