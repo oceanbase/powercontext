@@ -33,7 +33,7 @@ set +a
 powercontext setup antigravity --server-url "$POWERCONTEXT_ANTIGRAVITY_SERVER_URL"
 ```
 
-setup 会在 `~/.gemini/config/plugins/powercontext`（或 `$ANTIGRAVITY_CONFIG_DIR/plugins/powercontext`）安装或更新插件，写入 `powercontext.json`（含 `server_url`、`allow_insecure_http` 和 `capture_prompts`）与 `mcp_config.json`，并在更新时保留用户自定义内容及省略的采集偏好。若目标路径是已识别的开发软链接，setup 会替换为受管副本并保留既有偏好设置和用户指引修改。
+setup 会在 `~/.gemini/config/plugins/powercontext` 安装或更新插件，写入 `powercontext.json`（含 `server_url`、`allow_insecure_http` 和 `capture_prompts`）与 `mcp_config.json`，并在更新时保留用户自定义内容及省略的采集偏好。若目标路径是已识别的开发软链接，setup 会替换为受管副本并保留既有偏好设置和用户指引修改。
 
 使用本地 checkout 时，传入目录：
 
@@ -74,7 +74,11 @@ agy
 
 启用后，`SessionStart` 按 `powercontext.scope-bootstrap.v1` 最多注入 6 个标记为 `bootstrap-context` 的 active Atomic Memory Artifact（默认预算 4096 bytes，可通过 `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_MAX_BYTES` 在 512 到 8192 之间调整），也可通过 `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_HANDOFF` 指定一个 exact committed Handoff。
 
-`PreToolUse` Hook（`hooks/bind_tools.py`）拦截 PowerContext MCP 调用（`call_mcp_tool` 与 `mcp_powercontext*`），校验 Hook 与 `mcp_config.json` 的 Server URL 一致性，并在保持 `"decision": "ask"` 宿主审批规则的前提下，将 `scope_id`、`selection`、`binding_keys` 或会话 `key` 重写为当前会话与工作区绑定的 Scope。
+`PreToolUse` Hook（`hooks/bind_tools.py`）拦截 PowerContext MCP 调用（`call_mcp_tool` 与 `mcp_powercontext*`），校验 Hook 与 `mcp_config.json` 的 Server URL 一致性，并在保持 `"decision": "ask"` 宿主审批规则的前提下，将 `scope_id`、`selection`、`binding_keys` 或会话 `key` 重写为当前会话与工作区绑定的 Scope。在无头运行（`agy -p`）中，Antigravity 默认拒绝未被放行规则覆盖的 MCP 工具；若非交互运行需要调用 PowerContext MCP 工具，请传入显式放行规则：
+
+```bash
+agy -p "…" --settings '{"permissions":{"allow":["mcp(powercontext_powercontext/*)"]}}'
+```
 
 Scope 按以下顺序解析：
 
@@ -100,12 +104,14 @@ powercontext setup antigravity \
   --no-capture-prompts
 ```
 
-也可以只覆盖单次启动的采集开关（修改 Server URL 时需同步执行 `powercontext setup antigravity --server-url` 保持 `mcp_config.json` 对齐）：
+环境变量可以只为单次启动覆盖 Hook 进程配置：
 
 ```bash
 export POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS=false
 agy
 ```
+
+若要切换到不同的 Server URL，请重新运行 `powercontext setup antigravity --server-url …`，不要只单独设置 `POWERCONTEXT_ANTIGRAVITY_SERVER_URL`：`PreToolUse` 会在 Hook 的 URL 与 `mcp_config.json` 不一致时拒绝 PowerContext MCP 调用。
 
 ## 连接启用认证的 Server
 
@@ -146,6 +152,14 @@ setup 会以 `0600` 权限保存与 URL 绑定的凭据，并将规范化后的 
 | `POWERCONTEXT_ANTIGRAVITY_REQUEST_TIMEOUT_SECONDS` | `6` | Hook 单次请求超时 |
 | `POWERCONTEXT_ANTIGRAVITY_HTTP_BUDGET_SECONDS` | `9` | 召回、采集和可选 flush 共用的 Hook HTTP 时间预算 |
 | `POWERCONTEXT_ANTIGRAVITY_FLUSH_MAX_CALLS` | `4` | 每个 prompt 最多执行的 flush 次数（1 到 16） |
+
+## 移除插件
+
+```bash
+powercontext setup antigravity --remove
+```
+
+该命令会删除 setup 安装在 `~/.gemini/config/plugins/powercontext` 的插件目录（含已保存的采集偏好）、已保存的 Antigravity 凭据以及已保存的 Antigravity 连接。Server 数据、Scope 绑定以及其他 Antigravity 插件与设置会保留。完成后请重新加载窗口或重启正在运行的 Antigravity。移除会保留哪些内容见 [CLI](../develop/interfaces.md#cli)。
 
 ## 自动输入隐私
 

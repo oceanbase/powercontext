@@ -34,7 +34,7 @@ set +a
 powercontext setup antigravity --server-url "$POWERCONTEXT_ANTIGRAVITY_SERVER_URL"
 ```
 
-Setup installs or updates the plugin at `~/.gemini/config/plugins/powercontext` (or `$ANTIGRAVITY_CONFIG_DIR/plugins/powercontext`), writes `powercontext.json` (`server_url`, `allow_insecure_http`, and `capture_prompts`) and `mcp_config.json`, and preserves user customizations and omitted capture preferences across updates. If `~/.gemini/config/plugins/powercontext` is a recognized development symlink, setup replaces it with a managed copy while preserving saved preferences and user guidance edits.
+Setup installs or updates the plugin at `~/.gemini/config/plugins/powercontext`, writes `powercontext.json` (`server_url`, `allow_insecure_http`, and `capture_prompts`) and `mcp_config.json`, and preserves user customizations and omitted capture preferences across updates. If `~/.gemini/config/plugins/powercontext` is a recognized development symlink, setup replaces it with a managed copy while preserving saved preferences and user guidance edits.
 
 For a local checkout, pass its directory:
 
@@ -75,7 +75,11 @@ agy
 
 When enabled, `SessionStart` injects at most six active Atomic Memory Artifacts tagged `bootstrap-context` under `powercontext.scope-bootstrap.v1` (4096 bytes by default, configurable from 512 through 8192 bytes via `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_MAX_BYTES`), with an optional exact committed Handoff in `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_HANDOFF`.
 
-The `PreToolUse` Hook (`hooks/bind_tools.py`) intercepts PowerContext MCP calls (`call_mcp_tool` and `mcp_powercontext*`), verifies that the Hook and `mcp_config.json` Server URLs match, and rewrites `scope_id`, `selection`, `binding_keys`, or session `key` to the active session and workspace Scope while preserving `"decision": "ask"` host approval rules.
+The `PreToolUse` Hook (`hooks/bind_tools.py`) intercepts PowerContext MCP calls (`call_mcp_tool` and `mcp_powercontext*`), verifies that the Hook and `mcp_config.json` Server URLs match, and rewrites `scope_id`, `selection`, `binding_keys`, or session `key` to the active session and workspace Scope while preserving `"decision": "ask"` host approval rules. In headless runs (`agy -p`), Antigravity denies MCP tools that no allow rule covers; pass an explicit allow rule when a non-interactive run should invoke PowerContext MCP tools:
+
+```bash
+agy -p "…" --settings '{"permissions":{"allow":["mcp(powercontext_powercontext/*)"]}}'
+```
 
 Scope resolution uses this order:
 
@@ -101,12 +105,14 @@ powercontext setup antigravity \
   --no-capture-prompts
 ```
 
-You can also override the Hook process for one launch, keeping `mcp_config.json` aligned via `powercontext setup antigravity --server-url`:
+Environment variables can override the Hook process for a single launch:
 
 ```bash
 export POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS=false
 agy
 ```
+
+To switch to a different Server URL, rerun `powercontext setup antigravity --server-url …` rather than setting `POWERCONTEXT_ANTIGRAVITY_SERVER_URL` alone, because `PreToolUse` denies PowerContext MCP calls whenever the Hook's URL and `mcp_config.json` disagree.
 
 ## Connect an authenticated Server
 
@@ -147,6 +153,14 @@ Recall and capture are independent and fail open. When Scope resolution fails, `
 | `POWERCONTEXT_ANTIGRAVITY_REQUEST_TIMEOUT_SECONDS` | `6` | Per-request Hook timeout |
 | `POWERCONTEXT_ANTIGRAVITY_HTTP_BUDGET_SECONDS` | `9` | Shared Hook HTTP budget for recall, capture, and optional flush |
 | `POWERCONTEXT_ANTIGRAVITY_FLUSH_MAX_CALLS` | `4` | Maximum flush calls per prompt (1 through 16) |
+
+## Remove the plugin
+
+```bash
+powercontext setup antigravity --remove
+```
+
+This deletes the plugin directory that setup installed at `~/.gemini/config/plugins/powercontext` (including saved capture preferences), removes the stored Antigravity credential, and deletes the saved Antigravity connection. Server data, Scope bindings, and other Antigravity plugins and settings stay. Reload the window or restart a running Antigravity instance afterwards. See [CLI](../develop/interfaces.md#cli) for what removal keeps.
 
 ## Automatic input privacy
 

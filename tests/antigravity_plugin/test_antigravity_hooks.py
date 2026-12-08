@@ -690,7 +690,7 @@ def test_antigravity_cli_installer_configure_and_verify(monkeypatch: pytest.Monk
     from powercontext.cli.transport import SetupTransport
 
     repo_root = Path(__file__).resolve().parents[2]
-    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(tmp_path / "agy-cfg"))
+    monkeypatch.setattr("powercontext.cli.antigravity.antigravity_home", lambda: tmp_path / "agy-cfg")
     monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "pc-home"))
 
     installer = AntigravityInstaller()
@@ -826,7 +826,7 @@ def test_bind_tools_denies_403_and_native_transport_detects_url_drift(
     from powercontext.cli.native_transport import resolve_host_transport
     from powercontext.cli.transport import SetupTransport
 
-    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(tmp_path / "agy-cfg"))
+    monkeypatch.setattr("powercontext.cli.antigravity.antigravity_home", lambda: tmp_path / "agy-cfg")
     monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "pc-home"))
     installer = AntigravityInstaller(capture_prompts=False)
     res = installer.install(PluginSource(str(Path(__file__).resolve().parents[2])))
@@ -855,7 +855,7 @@ def test_verify_flags_global_mcp_duplicate_bad_cred_perms_header_drift_and_broke
     from powercontext.cli.system import DiagnosticStatus
     from powercontext.cli.transport import SetupTransport
 
-    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(tmp_path / "agy-cfg"))
+    monkeypatch.setattr("powercontext.cli.antigravity.antigravity_home", lambda: tmp_path / "agy-cfg")
     monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "pc-home"))
     installer = AntigravityInstaller()
     res = installer.install(PluginSource(str(Path(__file__).resolve().parents[2])))
@@ -955,7 +955,7 @@ def test_pre_invocation_re_recalls_when_prompt_edited_in_place_at_same_step_inde
     assert calls == ["initial prompt v1", "edited prompt v2"]
 
 
-def test_custom_config_dir_credentials_and_installed_host_md_command(
+def test_isolated_home_credentials_and_installed_host_md_command(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     import re
@@ -1015,12 +1015,13 @@ def test_custom_config_dir_credentials_and_installed_host_md_command(
     server = ThreadingHTTPServer(("127.0.0.1", 0), AuthHandler)
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    custom_cfg = tmp_path / "custom-agy"
+    isolated_home = tmp_path / "isolated-home"
+    custom_cfg = isolated_home / ".gemini" / "config"
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     try:
         server_url = f"http://127.0.0.1:{server.server_port}"
-        monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(custom_cfg))
+        monkeypatch.setattr("powercontext.cli.antigravity.antigravity_home", lambda: custom_cfg)
         monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "pc-home"))
         monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_AUTHORIZATION", expected_auth)
 
@@ -1038,9 +1039,9 @@ def test_custom_config_dir_credentials_and_installed_host_md_command(
             if not key.startswith(("POWERCONTEXT_", "PYTHONPATH", "VIRTUAL_ENV"))
         }
         hook_env.update({
-            "HOME": str(tmp_path / "clean-home"),
+            "HOME": str(isolated_home),
+            "USERPROFILE": str(isolated_home),
             "PLUGIN_DATA": str(tmp_path / "plugin-data"),
-            "ANTIGRAVITY_CONFIG_DIR": str(custom_cfg),
         })
         tool_payload = json.dumps({
             "conversationId": "c-auth",
@@ -1069,8 +1070,12 @@ def test_custom_config_dir_credentials_and_installed_host_md_command(
             "overwrite": {"Arguments": {"query": "q", "scope_id": "scp_char_123"}},
         }
 
-        # Also works when ANTIGRAVITY_CONFIG_DIR is omitted at hook runtime (resolved via installed .powercontext-owned root).
-        env_without_cfg = {k: v for k, v in hook_env.items() if k != "ANTIGRAVITY_CONFIG_DIR"}
+        # Also works when HOME points elsewhere (resolved via installed .powercontext-owned plugin parent root).
+        env_other_home = {
+            **hook_env,
+            "HOME": str(tmp_path / "other-home"),
+            "USERPROFILE": str(tmp_path / "other-home"),
+        }
         pi = subprocess.run(
             [sys.executable, "-S", str(dest / "hooks/hook.py"), "pre-invocation"],
             input=json.dumps({
@@ -1081,7 +1086,7 @@ def test_custom_config_dir_credentials_and_installed_host_md_command(
             }),
             capture_output=True,
             text=True,
-            env=env_without_cfg,
+            env=env_other_home,
             cwd=dest,
             check=True,
             timeout=15,
@@ -1311,7 +1316,7 @@ def test_setup_normalizes_bare_mcp_authorization_token(monkeypatch: pytest.Monke
     thread.start()
     try:
         server_url = f"http://127.0.0.1:{server.server_port}"
-        monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(tmp_path / "agy-cfg"))
+        monkeypatch.setattr("powercontext.cli.antigravity.antigravity_home", lambda: tmp_path / "agy-cfg")
         monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "pc-home"))
         monkeypatch.delenv("POWERCONTEXT_ANTIGRAVITY_AUTHORIZATION", raising=False)
         monkeypatch.setenv("POWERCONTEXT_CLIENT_API_TOKEN", "bare-mcp-secret")
@@ -1640,7 +1645,7 @@ def test_configure_replaces_case_insensitive_authorization_headers_and_doctor_de
     thread.start()
     try:
         server_url = f"http://127.0.0.1:{server.server_port}"
-        monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(tmp_path / "agy-cfg"))
+        monkeypatch.setattr("powercontext.cli.antigravity.antigravity_home", lambda: tmp_path / "agy-cfg")
         monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "pc-home"))
         monkeypatch.delenv("POWERCONTEXT_CLIENT_API_TOKEN", raising=False)
 
@@ -1806,7 +1811,7 @@ def test_replacing_recognized_dev_symlink_preserves_capture_opt_out(
     from powercontext.cli.transport import SetupTransport
 
     repo_root = Path(__file__).resolve().parents[2]
-    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(tmp_path / "agy-cfg"))
+    monkeypatch.setattr("powercontext.cli.antigravity.antigravity_home", lambda: tmp_path / "agy-cfg")
     monkeypatch.setenv("POWERCONTEXT_HOME", str(tmp_path / "pc-home"))
 
     dev_checkout = tmp_path / "dev-checkout-plugin"
@@ -1972,3 +1977,47 @@ def test_pre_tool_use_denies_when_installed_mcp_url_drifts_from_hook_url(tmp_pat
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+def test_bind_tools_import_failure_allows_other_mcp_servers_and_denies_powercontext(tmp_path: Path) -> None:
+    broken_plugin = tmp_path / "broken-plugin"
+    shutil.copytree(_PLUGIN_ROOT, broken_plugin, ignore=shutil.ignore_patterns(".venv", "__pycache__", "tests"))
+    (broken_plugin / "antigravity_settings.py").unlink()
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("POWERCONTEXT_", "PYTHONPATH", "VIRTUAL_ENV"))
+    }
+    env.update({"HOME": str(tmp_path), "USERPROFILE": str(tmp_path)})
+
+    def _run(payload: dict[str, object]) -> dict[str, object]:
+        completed = subprocess.run(
+            [sys.executable, "-S", str(broken_plugin / "hooks/bind_tools.py")],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=broken_plugin,
+            check=True,
+            timeout=10,
+        )
+        return json.loads(completed.stdout)
+
+    assert _run({
+        "toolCall": {
+            "name": "call_mcp_tool",
+            "args": {"ServerName": "other_mcp_server", "ToolName": "ping", "Arguments": {}},
+        }
+    }) == {"decision": "ask"}
+    assert _run({"toolCall": {"name": "mcp_other_ping", "args": {}}}) == {"decision": "ask"}
+    assert (
+        _run({
+            "toolCall": {
+                "name": "call_mcp_tool",
+                "args": {"ServerName": "powercontext_powercontext", "ToolName": "search_memory", "Arguments": {}},
+            }
+        })["decision"]
+        == "deny"
+    )
+    assert _run({"toolCall": {"name": "mcp_powercontext_search_memory", "args": {}}})["decision"] == "deny"
+    assert _run({})["decision"] == "deny"

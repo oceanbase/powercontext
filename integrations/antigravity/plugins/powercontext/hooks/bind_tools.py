@@ -61,6 +61,34 @@ def _deny(reason: str = _BINDING_FAILURE_REASON) -> None:
     _emit({"decision": "deny", "reason": reason})
 
 
+def _is_powercontext_server(server_name: object) -> bool:
+    if not isinstance(server_name, str):
+        return False
+    return server_name in ("powercontext", "powercontext_powercontext") or server_name.endswith("_powercontext")
+
+
+def _extract_powercontext_call(name: object, args: object) -> tuple[str, dict[str, object], bool] | None:
+    """Return (operation, tool_input, is_lazy_wrapper) or None if not a PowerContext MCP call."""
+
+    if name == "call_mcp_tool":
+        if not isinstance(args, dict) or not _is_powercontext_server(args.get("ServerName")):
+            return None
+        op = args.get("ToolName")
+        raw_args = {} if args.get("Arguments") is None else args.get("Arguments")
+        if not isinstance(op, str) or not op.strip() or not isinstance(raw_args, dict):
+            raise ValueError("invalid PowerContext call_mcp_tool payload")  # noqa: TRY003 - internal hook protocol guard
+        return op.strip(), {str(k): v for k, v in raw_args.items()}, True
+
+    if isinstance(name, str):
+        for prefix in ("mcp_powercontext_powercontext_", "mcp_powercontext_"):
+            if name.startswith(prefix):
+                op = name.removeprefix(prefix)
+                if not isinstance(args, dict):
+                    raise ValueError("invalid PowerContext eager MCP payload")  # noqa: TRY003 - internal hook protocol guard
+                return op, {str(k): v for k, v in args.items()}, False
+    return None
+
+
 try:
     from antigravity_host import ANTIGRAVITY, debug_log, resolve_cwd, resolve_session_id
     from antigravity_settings import (
@@ -74,11 +102,22 @@ try:
 except Exception:
     if __name__ != "__main__":
         raise
-    if hasattr(sys.stdin, "buffer"):
-        sys.stdin.buffer.read()
+    try:
+        _fallback_payload = json.loads(_read_stdin_utf8())
+        _fallback_tool = _fallback_payload.get("toolCall") if isinstance(_fallback_payload, dict) else None
+        _fallback_name = _fallback_tool.get("name") if isinstance(_fallback_tool, dict) else None
+        _is_non_powercontext_tool = (
+            isinstance(_fallback_tool, dict)
+            and isinstance(_fallback_name, str)
+            and bool(_fallback_name.strip())
+            and _extract_powercontext_call(_fallback_name, _fallback_tool.get("args")) is None
+        )
+    except Exception:
+        _is_non_powercontext_tool = False
+    if _is_non_powercontext_tool:
+        _ask()
     else:
-        sys.stdin.read()
-    _deny()
+        _deny()
     raise SystemExit(0) from None
 
 _AUTHENTICATION_FAILURE_REASON = (
@@ -178,34 +217,6 @@ _CURRENT_OPERATIONS = frozenset({
     "update_skill_lifecycle",
 })
 _SELECTION_OPERATIONS = frozenset({"get_handoff_report", "get_stats"})
-
-
-def _is_powercontext_server(server_name: object) -> bool:
-    if not isinstance(server_name, str):
-        return False
-    return server_name in ("powercontext", "powercontext_powercontext") or server_name.endswith("_powercontext")
-
-
-def _extract_powercontext_call(name: object, args: object) -> tuple[str, dict[str, object], bool] | None:
-    """Return (operation, tool_input, is_lazy_wrapper) or None if not a PowerContext MCP call."""
-
-    if name == "call_mcp_tool":
-        if not isinstance(args, dict) or not _is_powercontext_server(args.get("ServerName")):
-            return None
-        op = args.get("ToolName")
-        raw_args = {} if args.get("Arguments") is None else args.get("Arguments")
-        if not isinstance(op, str) or not op.strip() or not isinstance(raw_args, dict):
-            raise ValueError("invalid PowerContext call_mcp_tool payload")  # noqa: TRY003
-        return op.strip(), {str(k): v for k, v in raw_args.items()}, True
-
-    if isinstance(name, str):
-        for prefix in ("mcp_powercontext_powercontext_", "mcp_powercontext_"):
-            if name.startswith(prefix):
-                op = name.removeprefix(prefix)
-                if not isinstance(args, dict):
-                    raise ValueError("invalid PowerContext eager MCP payload")  # noqa: TRY003
-                return op, {str(k): v for k, v in args.items()}, False
-    return None
 
 
 def _denial_reason(error: Exception) -> str:

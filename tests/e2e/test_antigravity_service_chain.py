@@ -71,10 +71,11 @@ def _install_antigravity_plugin(
     base_url: str,
     authentication_enabled: bool,
 ) -> tuple[Path, dict[str, str]]:
-    agy_cfg = tmp_path / "agy-config"
+    clean_home = tmp_path / "clean-home"
+    agy_cfg = clean_home / ".gemini" / "config"
     pc_home = tmp_path / "pc-home"
     plugin_data = tmp_path / "plugin-data"
-    monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(agy_cfg))
+    monkeypatch.setattr("powercontext.cli.antigravity.antigravity_home", lambda: agy_cfg)
     monkeypatch.setenv("POWERCONTEXT_HOME", str(pc_home))
     if authentication_enabled:
         monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_AUTHORIZATION", AUTHORIZATION)
@@ -92,8 +93,8 @@ def _install_antigravity_plugin(
         if not key.startswith(("POWERCONTEXT_", "PYTHONPATH", "VIRTUAL_ENV"))
     }
     env.update({
-        "HOME": str(tmp_path / "clean-home"),
-        "ANTIGRAVITY_CONFIG_DIR": str(agy_cfg),
+        "HOME": str(clean_home),
+        "USERPROFILE": str(clean_home),
         "POWERCONTEXT_HOME": str(pc_home),
         "PLUGIN_DATA": str(plugin_data),
         "POWERCONTEXT_ANTIGRAVITY_FLUSH_ON_CAPTURE": "true",

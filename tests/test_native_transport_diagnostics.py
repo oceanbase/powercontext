@@ -29,8 +29,8 @@ def isolated_native_settings(monkeypatch, tmp_path):
         if key.startswith(("POWERCONTEXT_", "CLAUDE_PLUGIN_OPTION_", "DSH_", "OPENCLAW_")):
             monkeypatch.delenv(key)
     monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", str(tmp_path / "clients.json"))
+    monkeypatch.setattr("powercontext.cli.antigravity.antigravity_home", lambda: tmp_path / "antigravity")
     for name in (
-        "ANTIGRAVITY_CONFIG_DIR",
         "CODEX_HOME",
         "CLAUDE_CONFIG_DIR",
         "HERMES_HOME",
@@ -64,7 +64,7 @@ def test_native_http_configuration_is_not_mistaken_for_loopback(host, tmp_path, 
     url = "http://memory.example:8000"
     if host == "antigravity":
         _write(
-            tmp_path / "ANTIGRAVITY_CONFIG_DIR/plugins/powercontext/powercontext.json",
+            tmp_path / "antigravity/plugins/powercontext/powercontext.json",
             {"server_url": url, "allow_insecure_http": True},
         )
         prefix, url_key = "ANTIGRAVITY", "SERVER_URL"

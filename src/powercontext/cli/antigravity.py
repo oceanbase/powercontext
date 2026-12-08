@@ -45,7 +45,7 @@ from powercontext.cli.guidance import (
 from powercontext.cli.installation import SetupError, publish
 from powercontext.cli.memory_protocol import installed_memory_protocol, read_plugin_memory_protocol
 from powercontext.cli.system import Diagnostic, DiagnosticStatus
-from powercontext.cli.transport import configure_connection
+from powercontext.cli.transport import configure_connection, remove_connection
 from powercontext.client.transport_policy import normalize_client_url
 
 OWNER_MARKER = ".powercontext-owned"
@@ -64,8 +64,7 @@ _HOOK_EVENTS = ("SessionStart", "PreInvocation", "PreToolUse")
 def antigravity_home() -> Path:
     """Return Antigravity's global customization directory (~/.gemini/config)."""
 
-    configured = os.environ.get("ANTIGRAVITY_CONFIG_DIR", "").strip()
-    return Path(configured).expanduser() if configured else Path.home() / ".gemini" / "config"
+    return Path.home() / ".gemini" / "config"
 
 
 def antigravity_plugin_dir() -> Path:
@@ -450,6 +449,17 @@ class AntigravityInstaller:
         }
         auth_state = configure_connection(connection, writes=writes)
         return {"plugin_path": str(destination), "authorization_state": auth_state, "server_url": endpoint}
+
+    def remove(self) -> dict[str, Any]:
+        """Delete the owned plugin copy and forget the saved Antigravity connection."""
+        destination = antigravity_plugin_dir()
+        writes: dict[Path, bytes | None] = {}
+        removed: list[str] = []
+        if (destination / OWNER_MARKER).is_file() and not destination.is_symlink():
+            writes[destination] = None
+            removed.append(str(destination))
+        publish(writes=writes)
+        return {"removed": removed + remove_connection("antigravity")}
 
     def verify(self) -> dict[str, Diagnostic]:
         home = antigravity_home()

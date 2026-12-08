@@ -82,7 +82,7 @@ def isolated_client_connection_settings(tmp_path, monkeypatch, request):
         monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", str(tmp_path / "client-settings.json"))
         monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes-home"))
         monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh-home"))
-        monkeypatch.setenv("ANTIGRAVITY_CONFIG_DIR", str(tmp_path / "antigravity-config"))
+        monkeypatch.setattr("powercontext.cli.antigravity.antigravity_home", lambda: tmp_path / "antigravity-config")
 
 
 @pytest.fixture(scope="session")

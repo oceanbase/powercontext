@@ -314,9 +314,6 @@ def _authorization_header(value: str | None) -> str | None:
 
 
 def _config_root() -> Path:
-    configured = os.environ.get("ANTIGRAVITY_CONFIG_DIR", "").strip()
-    if configured:
-        return Path(configured).expanduser()
     plugin_dir = Path(__file__).resolve().parent
     if (plugin_dir / ".powercontext-owned").is_file() and plugin_dir.parent.name == "plugins":
         return plugin_dir.parents[1]
