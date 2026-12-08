@@ -4526,7 +4526,10 @@ class BuiltinRuntime:
         self._review_evidence_authorizer: ScopedEvidenceAuthorizer | None = None
         self._review_evidence_batch_authorizer: ScopedEvidenceBatchAuthorizer | None = None
         self._review_authorization_context: AuthorizationContext = nullcontext
+        self._generation_concurrency = generation_concurrency
         self._generation_slots = asyncio.Semaphore(generation_concurrency)
+        self._generation_active = 0
+        self._generation_waiting = 0
         self._generation_owners: set[asyncio.Task[Any]] = set()
         self._experience_recall = experience_recall
         self._skill_recall = skill_recall
@@ -4640,6 +4643,18 @@ class BuiltinRuntime:
     def owner_write_database(self) -> AsyncDatabase | None:
         """Return the database when composition guarantees owner commit hooks."""
         return self._primary_database if self._owner_write_transactions else None
+
+    def runtime_pressure_snapshot(self) -> dict[str, dict[str, int] | None]:
+        """Read local capacity counters without probing a dependency or opening a connection."""
+        database = self._primary_database
+        return {
+            "generation": {
+                "active": self._generation_active,
+                "waiting": self._generation_waiting,
+                "limit": self._generation_concurrency,
+            },
+            "database_pool": None if database is None else database.pool_status(),
+        }
 
     @asynccontextmanager
     async def read_snapshot(self, scope_id: str, *, flush_usage: bool = False) -> AsyncIterator[ScopeReadSnapshot]:
@@ -4847,12 +4862,19 @@ class BuiltinRuntime:
         if not required or task is None or task in self._generation_owners:
             yield
             return
-        async with self._generation_slots:
-            self._generation_owners.add(task)
-            try:
-                yield
-            finally:
-                self._generation_owners.remove(task)
+        self._generation_waiting += 1
+        try:
+            await self._generation_slots.acquire()
+        finally:
+            self._generation_waiting -= 1
+        self._generation_active += 1
+        self._generation_owners.add(task)
+        try:
+            yield
+        finally:
+            self._generation_owners.remove(task)
+            self._generation_active -= 1
+            self._generation_slots.release()
 
     @asynccontextmanager
     async def _context(

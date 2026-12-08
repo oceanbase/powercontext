@@ -23,6 +23,7 @@ from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
 from powercontext.builtin.inference.observability import ProviderObservationReport
+from powercontext.builtin.persistence.progress import ArtifactProgressDelta
 from powercontext.builtin.persistence.supervision import ArtifactProcessingFence
 from powercontext.builtin.processing_diagnostics import ProcessingDiagnostics, processing_error_code
 
@@ -105,6 +106,8 @@ class ArtifactProcessingWorkerFailure:
     model_usage: ArtifactProcessingModelUsageDelta | None = None
     diagnostics: ProcessingDiagnostics | None = None
     provider_observations: ProviderObservationReport | None = None
+    # Append protocol fields so existing positional launcher implementations keep their meaning.
+    progress: ArtifactProgressDelta | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +120,8 @@ class ArtifactProcessingWorkerCompletion:
     model_usage: ArtifactProcessingModelUsageDelta | None = None
     noop: bool = False
     provider_observations: ProviderObservationReport | None = None
+    # Append protocol fields so existing positional launcher implementations keep their meaning.
+    progress: ArtifactProgressDelta | None = None
 
 
 class ArtifactProcessingWorkerHandle(Protocol):

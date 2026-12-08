@@ -73,7 +73,7 @@ from powercontext.server.factory import _ServerReadinessProbe, create_background
 from powercontext.server.identity import open_server_identity_repository
 from powercontext.server.inference_notice import write_inference_capability_notice
 from powercontext.server.logging import configure_server_logging, shutdown_server_logging, worker_logging
-from powercontext.server.metrics import ServerMetrics
+from powercontext.server.metrics import ServerMetrics, process_loop_observability
 from powercontext.server.observability_notice import write_observability_notice
 from powercontext.server.ownership import (
     apply_ownership_migration,
@@ -1013,6 +1013,7 @@ async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
         installed.append(signum)
     try:
         async with AsyncExitStack() as resources:
+            await resources.enter_async_context(process_loop_observability(metrics))
             configured_target = tracing.provider.resource.attributes.get("powercontext.service.target")
             worker_target = configured_target if isinstance(configured_target, str) else None
             logging_bootstrap = resources.enter_context(
@@ -1041,6 +1042,7 @@ async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
                     worker_security=worker_security,
                     model_usage_observer=None if metrics is None else metrics.observe_model_usage,
                     worker_model_usage_observer=None if metrics is None else metrics.observe_worker_model_usage,
+                    progress_observer=None if metrics is None else metrics.observe_progress,
                     provider_observer=None if metrics is None else metrics.observe_provider,
                     worker_provider_observer=None if metrics is None else metrics.observe_worker_provider,
                     processing_observer=None if metrics is None else metrics.observe_processing,

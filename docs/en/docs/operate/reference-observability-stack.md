@@ -238,13 +238,15 @@ preserve evidence across shutdown; review backups and disk limits before product
 ## Scope and business dashboards
 
 The default home is **全服务总览** (all-service overview). It refreshes every 15 seconds and reads
-Prometheus plus the current rule-state endpoint. It does not query Scope inventory, so an unavailable statistics
-adapter does not hide service and telemetry health. Select service roles and instances, then inspect current
-exceptions, freshness, dependency states, request trends and background progress.
+Prometheus plus the current rule-state endpoint. It does not query Scope inventory or run full `/v1/stats` scans, so
+an unavailable statistics adapter does not hide service and telemetry health. Select service roles and instances,
+then use L1 for Source writes, retrieval/read latency, cursor advances, committed revisions, blocked Scopes and
+log-based Scope activity; L2 for capacity, 503 attribution, dependencies and optional platform probe/ejection data;
+and expand the collapsed L3 row only for event-loop, Executor, Worker-failure and Topic-window diagnostics.
 
 | Dashboard | Filter | Default measurements |
 | --- | --- | --- |
-| All-service overview | Role, Instance | Current exceptions and actions, readiness, scrape timestamp, dependencies, traffic, execution failures, latency and backlog |
+| All-service overview | Role, Instance, Family | L1 business progress and current exceptions, L2 readiness/capacity/503 triage, and collapsed L3 kernel diagnostics |
 | Scope business progress | Scope ID, UTC usage period | Current processing, failed-attempt evidence, Artifact inventory, Candidate and feedback data |
 | Background processing | Role, Instance, family | Running/queued tasks, concurrency limit, results awaiting confirmation, outcomes, latency and family-specific logs |
 | Model calls | Role, Instance, Provider, capability, execution | Calls, outcome fractions, P50/P95, parent/Worker, HTTP status and per-call logs |

@@ -58,6 +58,7 @@ from powercontext.builtin.inference.observability import (
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
+from powercontext.builtin.persistence.progress import ArtifactProgressDelta, ProgressObserver, capture_progress
 from powercontext.builtin.persistence.supervision import (
     ArtifactProcessingBindingStateRepository,
     ArtifactProcessingFence,
@@ -155,6 +156,7 @@ class ArtifactProcessingBinding:
     # Receives one fixed telemetry summary after every worker execution attempt.
     # It must not affect domain scheduling or completion semantics.
     worker_model_usage_observer: Callable[[ArtifactProcessingModelUsageDelta | None], None] | None = None
+    worker_progress_observer: ProgressObserver | None = None
     work_failure: Callable[[AsyncConnection, str, str, str], Awaitable[None]] | None = None
     worker_provider_observer: Callable[[ProviderObservationReport | None], None] | None = None
 
@@ -589,6 +591,7 @@ class _RunningWorker:
     assignment: ArtifactProcessingWorkAssignment
     started_at: float
     task: asyncio.Task[ArtifactProcessingWorkerCompletion] = field(init=False)
+    started_monotonic: float = field(default_factory=time.monotonic)
     trace_id: str | None = None
     queue_wait_ms: float | None = None
 
@@ -756,6 +759,11 @@ class ArtifactProcessingSupervisor:
                 ),
                 "used_workers": len(state.running),
                 "available_workers": max(0, state.binding.max_workers - len(state.running)),
+                "oldest_running_seconds": max(
+                    (max(0.0, time.monotonic() - running.started_monotonic) for running in state.running.values()),
+                    default=0.0,
+                ),
+                "worker_timeout_seconds": state.binding.worker_timeout_seconds,
                 "unacknowledged_requests": state.unacknowledged,
                 "discovery_seconds": state.discovery_seconds,
                 "last_invocation_seconds": state.invocation_seconds,
@@ -1556,6 +1564,7 @@ class ArtifactProcessingSupervisor:
         )
         model_usage: ArtifactProcessingModelUsageDelta | None = None
         provider_observations: ProviderObservationReport | None = None
+        progress: ArtifactProgressDelta | None = None
         with log_context(_worker_log_fields(assignment)), background as span, _observe_worker_error(span):
             # Optional adapter capability; unconfigured/custom SDK tracing stays valid.
             with suppress(Exception):
@@ -1592,6 +1601,7 @@ class ArtifactProcessingSupervisor:
                         completion = await handle.wait()
                     model_usage = completion.model_usage
                     provider_observations = completion.provider_observations
+                    progress = completion.progress
                     if completion.outcome is ArtifactProcessingWorkerOutcome.LEADERSHIP_LOST:
                         raise ArtifactProcessingLeadershipLostError(  # noqa: TRY301
                             self._supervisor_group, self.holder_id, 0
@@ -1642,6 +1652,8 @@ class ArtifactProcessingSupervisor:
                     model_usage = error.failure.model_usage
                 if isinstance(error, _WorkerExecutionError):
                     provider_observations = error.failure.provider_observations
+                    if error.failure.progress is not None:
+                        progress = error.failure.progress
                 if isinstance(error, (asyncio.CancelledError, TimeoutError)):
                     log_safely(
                         logger,
@@ -1673,6 +1685,9 @@ class ArtifactProcessingSupervisor:
                 if binding.worker_provider_observer is not None:
                     with suppress(Exception):
                         binding.worker_provider_observer(provider_observations)
+                if binding.worker_progress_observer is not None and progress is not None:
+                    with suppress(Exception):
+                        binding.worker_progress_observer(progress)
 
     def _log_completion_hold(
         self,
@@ -2158,6 +2173,8 @@ def _run_spawned_worker(
         collector = WorkerModelUsageCollector() if collect_model_usage else None
         provider_collector = ProviderObservationCollector() if collect_provider_observations else None
         token = None if collector is None else worker_model_usage_collector.set(collector)
+        progress_stack = ExitStack()
+        progress_collector = progress_stack.enter_context(capture_progress())
         try:
             with (
                 bind_provider_observer(provider_collector.observe) if provider_collector is not None else nullcontext()
@@ -2168,6 +2185,9 @@ def _run_spawned_worker(
                 completed = replace(completed, model_usage=collector.snapshot())
             if provider_collector is not None and isinstance(completed, ArtifactProcessingWorkerCompletion):
                 completed = replace(completed, provider_observations=provider_collector.snapshot())
+            progress = progress_collector.snapshot()
+            if isinstance(completed, ArtifactProcessingWorkerCompletion) and (progress.cursors or progress.revisions):
+                completed = replace(completed, progress=progress)
             sender.send(completed)
             log_safely(
                 logger,
@@ -2187,6 +2207,7 @@ def _run_spawned_worker(
             )
         except BaseException as error:
             error_code = _worker_error_code(error)
+            progress = progress_collector.snapshot()
             diagnostics = safe_classify_processing_error(error)
             block = error.block if isinstance(error, ArtifactProcessingBlockedError) else None
             level = logging.ERROR
@@ -2229,11 +2250,13 @@ def _run_spawned_worker(
                     block=error.block if isinstance(error, ArtifactProcessingBlockedError) else None,
                     cancelled=isinstance(error, asyncio.CancelledError),
                     model_usage=None if collector is None else collector.snapshot(),
+                    progress=progress if progress.cursors or progress.revisions else None,
                     diagnostics=diagnostics,
                     provider_observations=None if provider_collector is None else provider_collector.snapshot(),
                 )
             )
         finally:
+            progress_stack.close()
             if token is not None:
                 worker_model_usage_collector.reset(token)
             sender.close()

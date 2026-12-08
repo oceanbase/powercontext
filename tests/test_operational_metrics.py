@@ -16,8 +16,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from types import SimpleNamespace
-from typing import cast
+from typing import Literal, cast
 from unittest.mock import Mock
 
 import pytest
@@ -36,7 +37,7 @@ from powercontext.builtin.runtime.observations import DurationObservations
 from powercontext.builtin.runtime.readiness import DependencyReadinessSnapshot, RuntimeReadinessSnapshot
 from powercontext.server.factory import create_server_app
 from powercontext.server.logging import _OperationalStreamHandler, log_record_failures
-from powercontext.server.metrics import ServerMetrics
+from powercontext.server.metrics import ServerMetrics, observe_executor_submits
 from tests.test_server_metrics import _settings
 
 
@@ -158,6 +159,8 @@ def test_collection_cost_and_labels_depend_on_registered_families_not_scope_coun
             "requested_snapshot_timestamp_seconds": 110,
             "observed_pending_scopes": 1000,
             "oldest_observed_pending_age_seconds": 50,
+            "oldest_running_seconds": 12,
+            "worker_timeout_seconds": 600,
         }
         for family in ("memory", "profile")
     }
@@ -168,6 +171,7 @@ def test_collection_cost_and_labels_depend_on_registered_families_not_scope_coun
     )
     metrics = ServerMetrics(role="background")
     metrics.operational.replace(cast(BuiltinRuntime, runtime))
+    metrics.set_processing_families(families)
     rendered = metrics.render().decode()
     assert "private-error" not in rendered
     samples = _samples(rendered)
@@ -175,6 +179,8 @@ def test_collection_cost_and_labels_depend_on_registered_families_not_scope_coun
     assert _value(samples, "artifact_processing_attempt_duration_seconds_count", family="memory", outcome="noop") == 1
     assert _value(samples, "artifact_processing_oldest_observed_pending_age_seconds", family="memory") == 50
     assert _value(samples, "artifact_processing_observed_pending_scopes", family="memory") == 1000
+    assert _value(samples, "artifact_processing_oldest_running_seconds", family="memory") == 12
+    assert _value(samples, "artifact_processing_worker_timeout_seconds", family="memory") == 600
     for family in ("memory", "profile"):
         assert _value(samples, "artifact_processing_supervisor_role", family=family, state="leader") == 1
     names = [family.name for family in text_string_to_metric_families(rendered)]
@@ -184,6 +190,77 @@ def test_collection_cost_and_labels_depend_on_registered_families_not_scope_coun
         values["unacknowledged_requests"] = 0
     metrics.operational.replace(cast(BuiltinRuntime, runtime))
     assert abs(len(metrics.render().decode()) - size) < 100
+
+
+def test_generation_pressure_tracks_waiters_reentrancy_and_cancellation():
+    async def scenario() -> None:
+        class SignaledSemaphore(asyncio.Semaphore):
+            def __init__(self, value: int) -> None:
+                super().__init__(value)
+                self.acquire_started = asyncio.Event()
+
+            async def acquire(self) -> Literal[True]:
+                self.acquire_started.set()
+                return await super().acquire()
+
+        slots = SignaledSemaphore(1)
+        runtime = object.__new__(BuiltinRuntime)
+        runtime._generation_slots = slots
+        runtime._generation_owners = set()
+        runtime._generation_active = 0
+        runtime._generation_waiting = 0
+        runtime._generation_concurrency = 1
+        runtime._primary_database = None
+
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def hold_slot() -> None:
+            async with runtime._generation_slot(True):
+                async with runtime._generation_slot(True):
+                    assert runtime._generation_active == 1
+                entered.set()
+                await release.wait()
+
+        holder = asyncio.create_task(hold_slot())
+        await asyncio.wait_for(entered.wait(), timeout=1)
+
+        async def acquire_slot() -> None:
+            async with runtime._generation_slot(True):
+                pass
+
+        slots.acquire_started.clear()
+        waiter = asyncio.create_task(acquire_slot())
+
+        await asyncio.wait_for(slots.acquire_started.wait(), timeout=1)
+        assert runtime._generation_waiting == 1
+        assert runtime.runtime_pressure_snapshot()["database_pool"] is None
+
+        view = SimpleNamespace(
+            readiness_snapshot=lambda: RuntimeReadinessSnapshot("unobserved", None, ()),
+            artifact_processing_supervisor=None,
+            runtime_pressure_snapshot=runtime.runtime_pressure_snapshot,
+        )
+        metrics = ServerMetrics(role="api")
+        metrics.refresh_runtime(cast(BuiltinRuntime, view))
+        samples = _samples(metrics.render().decode())
+        assert _value(samples, "generation_in_progress") == 1
+        assert _value(samples, "generation_waiting") == 1
+        assert _value(samples, "generation_concurrency_limit") == 1
+        assert not any(name.startswith("powercontext_server_database_pool_") for name, _ in samples)
+
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        assert runtime._generation_waiting == 0
+        assert runtime._generation_active == 1
+
+        release.set()
+        await holder
+        assert runtime._generation_active == 0
+        assert runtime._generation_waiting == 0
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("prior_failure", [False, True])
@@ -407,5 +484,24 @@ def test_standby_metrics_distinguish_unobserved_backlog_from_idle_leader(tmp_pat
                         samples, "artifact_processing_requested_snapshot_timestamp_seconds", family="memory"
                     )
                     assert (observed_at > 0) == (role == "leader")
+
+    asyncio.run(scenario())
+
+
+def test_observe_executor_submits_tracks_thread_pools_and_leaves_process_pools_unchanged():
+    async def scenario() -> None:
+        metrics = ServerMetrics(role="api")
+        loop = asyncio.get_running_loop()
+        with (
+            ThreadPoolExecutor(max_workers=1) as thread_pool,
+            ProcessPoolExecutor(max_workers=1) as process_pool,
+            observe_executor_submits(metrics),
+        ):
+            assert await loop.run_in_executor(None, abs, -1) == 1
+            assert await loop.run_in_executor(thread_pool, abs, -3) == 3
+            assert await loop.run_in_executor(process_pool, abs, -2) == 2
+
+        samples = _samples(metrics.render().decode())
+        assert _value(samples, "executor_submit_wait_seconds_count") == 2
 
     asyncio.run(scenario())

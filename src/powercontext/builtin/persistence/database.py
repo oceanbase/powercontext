@@ -21,14 +21,21 @@ import time
 from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from sqlite3 import SQLITE_INTERRUPT
-from typing import Any
 
 from aiosqlite import Connection as SQLiteConnection
 from aiosqlite import Cursor as SQLiteCursor
 from sqlalchemy.exc import OperationalError, PendingRollbackError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+from sqlalchemy.pool import QueuePool
 
 from powercontext.builtin.persistence.errors import DatabaseClosedError, PersistenceError
+from powercontext.builtin.persistence.progress import (
+    ProgressObserver,
+    bind_progress_observer,
+    discard_progress,
+    install_progress_events,
+    publish_progress,
+)
 
 # Repositories that read a whole Scope selection in one statement chunk it to stay
 # below the lowest bind-parameter ceiling across the supported backends.
@@ -84,9 +91,20 @@ class AsyncDatabase:
     object. Closing an attached database leaves the caller's engine available.
     """
 
-    def __init__(self, engine: AsyncEngine, *, owns_engine: bool, shared_connection: bool = False) -> None:
+    def __init__(
+        self,
+        engine: AsyncEngine,
+        *,
+        owns_engine: bool,
+        shared_connection: bool = False,
+        progress_observer: ProgressObserver | None = None,
+    ) -> None:
         self._engine = engine
         self._owns_engine = owns_engine
+        self._progress_observer = progress_observer
+        sync_engine = getattr(engine, "sync_engine", None)
+        if sync_engine is not None:
+            install_progress_events(sync_engine)
         self._closed = False
         self._closing = False
         self._active_transactions = 0
@@ -116,6 +134,35 @@ class AsyncDatabase:
 
         return self._engine
 
+    @property
+    def progress_observer(self) -> ProgressObserver | None:
+        return self._progress_observer
+
+    @progress_observer.setter
+    def progress_observer(self, observer: ProgressObserver | None) -> None:
+        self._progress_observer = observer
+
+    def pool_status(self) -> dict[str, int] | None:
+        """Return passive QueuePool occupancy, or None when the backend has no comparable pool."""
+        sync_engine = getattr(self._engine, "sync_engine", None)
+        pool = getattr(sync_engine, "pool", None)
+        if not isinstance(pool, QueuePool):
+            return None
+        try:
+            checked_out = pool.checkedout()
+            base_capacity = pool.size()
+            max_overflow = getattr(pool, "_max_overflow", 0)
+            if not isinstance(max_overflow, int) or max_overflow < 0:
+                max_overflow = 0
+            return {
+                "checked_out": checked_out,
+                "capacity": base_capacity + max_overflow,
+                "base_capacity": base_capacity,
+                "overflow": pool.overflow(),
+            }
+        except (AttributeError, NotImplementedError):
+            return None
+
     @asynccontextmanager
     async def transaction(self, *, consistent_snapshot: bool = False) -> AsyncIterator[AsyncConnection]:
         """Yield an owned transaction, optionally pinning its short read snapshot.
@@ -138,12 +185,11 @@ class AsyncDatabase:
         connection = await context.__aenter__()
         sqlite_stop = None
         sqlite_cursors: Collection[SQLiteCursor] | None = None
-        info: dict[str, Any] | None = None
-        if connection.dialect.name == "sqlite":
-            # Hold the info dict itself. `connection.info` re-resolves the DBAPI
-            # connection and raises once it has been invalidated, and cleanup has
-            # to survive that.
-            info = connection.info
+        # Hold the info dict itself. `connection.info` re-resolves the DBAPI
+        # connection and raises once it has been invalidated, and progress and
+        # interrupt cleanup have to survive that.
+        info = getattr(connection, "info", None)
+        if connection.dialect.name == "sqlite" and info is not None:
             sqlite_stop = info.get("_powercontext_sqlite_stop")
             sqlite_cursors = info.get("_powercontext_sqlite_cursors")
             # An interrupt recorded by a statement outside this transaction (the
@@ -152,26 +198,43 @@ class AsyncDatabase:
         try:
             yield connection
         except BaseException as error:
-            if info is not None:
+            if connection.dialect.name == "sqlite" and info is not None:
                 info.pop("_powercontext_sqlite_interrupted", None)
-            await _finish_transaction(context, connection, error, sqlite_stop, sqlite_cursors)
+            try:
+                await _finish_transaction(context, connection, error, sqlite_stop, sqlite_cursors)
+            finally:
+                discard_progress(info)
             raise
-        if info is not None and info.pop("_powercontext_sqlite_interrupted", False):
+        if (
+            connection.dialect.name == "sqlite"
+            and info is not None
+            and info.pop("_powercontext_sqlite_interrupted", False)
+        ):
             # An interrupted statement rolled SQLite's whole native transaction
             # back, so writes that already reported success are gone. Committing
             # now would persist only the later ones; fail the transaction instead.
             interrupted = PendingRollbackError(
                 "The transaction was interrupted, so its earlier writes were rolled back.", code="8s2b"
             )
-            await _finish_transaction(context, connection, interrupted, sqlite_stop, sqlite_cursors)
+            try:
+                await _finish_transaction(context, connection, interrupted, sqlite_stop, sqlite_cursors)
+            finally:
+                discard_progress(info)
             raise interrupted
         try:
             await context.__aexit__(None, None, None)
+        except BaseException:
+            # A failed or cancelled commit has an uncertain outcome. Do not claim
+            # progress that was not confirmed by a successful context exit.
+            discard_progress(info)
+            raise
+        else:
+            publish_progress(info)
         finally:
             # The commit itself can be cancelled, and its error handler records the
             # mark after the check above; clear it so the next borrower of this
             # pooled connection cannot inherit an interrupt that was not theirs.
-            if info is not None:
+            if connection.dialect.name == "sqlite" and info is not None:
                 info.pop("_powercontext_sqlite_interrupted", None)
 
     @asynccontextmanager
@@ -184,6 +247,7 @@ class AsyncDatabase:
         try:
             guard = self._shared_connection_lock if self._shared_connection_lock is not None else nullcontext()
             async with guard, self._engine.begin() as connection:
+                bind_progress_observer(connection, self._progress_observer)
                 if connection.dialect.name == "mysql":
                     # The MySQL dialect's begin hook is a no-op. Explicitly start
                     # the owned transaction even when the server session uses autocommit.

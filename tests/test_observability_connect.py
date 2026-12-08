@@ -207,6 +207,36 @@ def test_alert_diagnostics_distinguish_failed_requests_from_processing_evidence(
     assert service.get("refresh", "") == ""
 
 
+def test_overview_dashboard_uses_valid_probe_range_and_regex_family_filter():
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "src/powercontext/observability/resources/grafana/dashboards/main/pc-overview.json"
+    )
+
+    def reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            assert key not in result, f"duplicate JSON key: {key}"
+            result[key] = value
+        return result
+
+    dashboard = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicate_keys)
+    panels = {panel["id"]: panel for panel in dashboard["panels"] for panel in [panel, *panel.get("panels", [])]}
+
+    family_var = next(var for var in dashboard["templating"]["list"] if var["name"] == "family")
+    assert family_var["multi"] is True
+    scope_activity_expr = panels[29]["targets"][0]["expr"]
+    assert "family=~`${family:regex}`" in scope_activity_expr
+    assert "${family:raw}" not in scope_activity_expr
+
+    probe_panel = panels[36]
+    assert probe_panel["datasource"]["uid"] == "prometheus"
+    probe_expr = probe_panel["targets"][0]["expr"]
+    assert "== 0[$__range]" not in probe_expr
+    assert 'count_over_time(probe_success{job=~"blackbox.*"}[$__range])' in probe_expr
+    assert 'sum_over_time(probe_success{job=~"blackbox.*"}[$__range])' in probe_expr
+
+
 @pytest.mark.usefixtures("otlp_exporter")
 def test_connect_generates_portable_imports_without_docker_or_network(isolated, monkeypatch, tmp_path):
     def forbidden(*args, **kwargs):

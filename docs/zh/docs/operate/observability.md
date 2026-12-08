@@ -234,6 +234,9 @@ API 与后台进程同机部署时应使用不同端口。设置 `POWERCONTEXT_S
 | `telemetry_log_records_dropped_total` | 进程自有 handler 或 Worker 接收端确认未能交付的记录数；干净的 EOF/reset 不计入丢失，未观测到的丢失不计数 |
 | `http_responses_total{operation,status_code}` | 按实际状态码统计成功发给 ASGI Server 的最终 REST 响应头 |
 | `http_response_observation_enabled` | 此进程启用 REST 响应观测时为 `1`；仅后台监听器为 `0` |
+| `http_admission_decisions_total{request_group,outcome}` | 外部 HTTP 准入决策，包含健康检查和 `/metrics`；`request_group` 为 `health_ready`、`health_live`、`metrics` 或 `other`，`outcome` 为 `admitted` 或 `rejected` |
+| `http_admission_in_progress`、`http_admission_max_concurrent_requests` | 当前占用的外部请求槽位和配置的进程内上限 |
+| `readiness_evaluations_total{state}` | 按最终 `ready`、`degraded`、`not_ready` 状态统计完成的总体就绪评估，包含周期性后台评估；不是就绪请求接收次数 |
 
 详细探测观察覆盖 `database`、`inference.generation`、`inference.rerank`、`inference.decision` 和
 `inference.embedding`。同一 `dependency_state` 指标还包含有界总体检查：`runtime`、
@@ -271,6 +274,30 @@ HTTP 响应计数排除健康检查、`/metrics`、MCP 挂载路径和内部 bri
 后台进程在启用指标时于启动阶段及每 30 秒评估就绪状态；`/metrics` 本身不触发探测。
 首次评估完成前，或不执行就绪评估的嵌入式应用中，`unobserved` 是有效状态。
 
+排查 503 时，先区分 HTTP 准入拒绝与已完成的就绪评估。准入槽位饱和时，`/health/ready` 可能在执行检查前就以
+`server_overloaded` 被拒绝；此时增加的是
+`http_admission_decisions_total{request_group="health_ready",outcome="rejected"}` 和进程内拒绝计数，而不是
+`readiness_evaluations_total`。评估计数器包含显式与周期评估，其速率不是请求 QPS。再将两类应用侧信号与负载均衡、
+黑盒探测和平台摘除指标对照。平台指标取决于部署且为可选项：缺少平台数据表示未知，不表示健康。
+
+### 提交派生进展与本地压力
+
+| 指标后缀 | 标签与含义 |
+| --- | --- |
+| `source_cursor_advances_total{family}` | 已提交的向前 Source cursor 更新次数；每次使 sequence 增加的保存计一次，不是不同 Source 的数量 |
+| `source_cursor_advance_positions_total{family}` | 正向 cursor sequence 距离之和，包含被领域 gate 暂留的位置；不是修订或 Artifact 数量 |
+| `source_cursor_advance_distance{family}` | 每次已提交更新的 sequence 距离直方图，桶边界为 1、5、10、25、50、100、250、500、1000、5000 和 `+Inf` 个位置；`_count` 等于 cursor 推进次数，`_sum` 等于推进位置总数 |
+| `artifact_revisions_committed_total{family}` | 已插入并提交的不可变 Artifact 修订行数；一次操作可插入多行，因此不是不同 Artifact 的数量 |
+| `generation_in_progress`、`generation_waiting`、`generation_concurrency_limit` | 已持有的本地 generation 槽位、尚未持有槽位而正在获取的任务数，以及配置上限；持有槽位不一定表示正在调用模型 |
+| `database_pool_checked_out{pool="primary"}`、`database_pool_capacity{pool="primary"}` | 主 Runtime 数据库已借出连接数，以及 SQLAlchemy 可提供同类 `QueuePool` 时的基础容量加 overflow 上限；其他连接池实现不输出 |
+| `event_loop_lag_seconds` | 最近一次 event loop 唤醒延迟减去一秒监控间隔后的值；不是 event loop 总忙碌时间 |
+| `executor_submit_wait_seconds` | Server event loop 上 `run_in_executor` 从提交到线程开始执行的等待直方图，不包含执行时间，也不包含始终未开始的提交 |
+
+Cursor 与修订计数器只在所属数据库事务提交后发布；回滚和 savepoint 回滚会丢弃对应记录。Child Worker 增量只合并
+一次到所属 Server 进程。这些是进程本地写入观察，不是集群级 Source 清单、唯一 Scope 总数或计费计数。未映射或非法的
+有界 child-report family 归一为 `other`；Source binding 名称和 Scope ID 不会成为标签。Generation 与连接池值在采集时
+被动复制，不会打开数据库连接；缺少压力序列表示 Runtime 或连接池未提供该观察，而不是零压力。
+
 ### 后台处理指标
 
 下表后缀均以 `powercontext_server_artifact_processing_` 开头。逐 Family 指标使用 `family` 标签，额外标签
@@ -284,6 +311,7 @@ HTTP 响应计数排除健康检查、`/metrics`、MCP 挂载路径和内部 bri
 | `supervisor_role` | 额外 `state`：`leader`、`standby` |
 | `status` | 额外 `state`：`disabled`、`leader`、`standby`、`degraded` |
 | `max_workers`、`available_workers`、`used_workers` | 配置容量与当前 Worker 槽位 |
+| `oldest_running_seconds`、`worker_timeout_seconds` | 当前运行中本地调用的最长年龄（空闲为 `0`）及配置的超时值；两者比值用于判断接近超时的风险，不代表每次 attempt 的保证截止时间 |
 | `ready`、`retry_wait`、`blocked_wait` | 本地就绪队列、保留的等待重试数（含阻塞项）和被阻塞 Scope 数 |
 | `unacknowledged_requests` | 最近持久 pending 快照中的待处理 Scope 数，不是请求 generation 数，也不是抓取时的实时查询 |
 | `requested_snapshot_timestamp_seconds` | 上述 pending 快照的数据库 UTC 观察时间，单位为 UNIX 秒；首次观察前为 `0` |

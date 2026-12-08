@@ -102,13 +102,18 @@ from powercontext.server.context import current_principal, current_request_id
 from powercontext.server.cursor_secret import resolve_cursor_secret
 from powercontext.server.dashboard import mount_dashboard
 from powercontext.server.dream_access import DreamAccess
-from powercontext.server.http_limits import HttpAdmissionMiddleware, HttpRequestBodyLimitMiddleware
+from powercontext.server.http_limits import HttpAdmissionMiddleware, HttpAdmissionState, HttpRequestBodyLimitMiddleware
 from powercontext.server.identity import ServerIdentityRepository
 from powercontext.server.info import server_info
 from powercontext.server.logging import worker_logging
 from powercontext.server.mapping import MAX_CAPTURE_BATCH_SOURCES
 from powercontext.server.mcp import mount_mcp
-from powercontext.server.metrics import HttpMetricsMiddleware, ServerMetrics, http_operations
+from powercontext.server.metrics import (
+    HttpMetricsMiddleware,
+    ServerMetrics,
+    http_operations,
+    process_loop_observability,
+)
 from powercontext.server.middleware import AuthenticationMiddleware
 from powercontext.server.plugins import PluginManager
 from powercontext.server.processing_security import build_host_security, build_worker_security
@@ -217,6 +222,7 @@ def create_server_app(  # noqa: C901
     )
     if metrics is not None:
         metrics.set_ready(False)
+    http_admission = HttpAdmissionState(resolved.http.max_concurrent_requests)
     readiness_probe = _ServerReadinessProbe(metrics, tracing=resolved_tracing)
 
     @asynccontextmanager
@@ -240,6 +246,7 @@ def create_server_app(  # noqa: C901
         configured_target = resolved_tracing.provider.resource.attributes.get("powercontext.service.target")
         worker_target = configured_target if isinstance(configured_target, str) else None
         async with AsyncExitStack() as resources:
+            await resources.enter_async_context(process_loop_observability(metrics))
             logging_bootstrap = resources.enter_context(
                 worker_logging(
                     resolved.logging,
@@ -302,6 +309,7 @@ def create_server_app(  # noqa: C901
                     tracing=resolved_tracing,
                     model_usage_observer=None if metrics is None else metrics.observe_model_usage,
                     worker_model_usage_observer=None if metrics is None else metrics.observe_worker_model_usage,
+                    progress_observer=None if metrics is None else metrics.observe_progress,
                     provider_observer=None if metrics is None else metrics.observe_provider,
                     worker_provider_observer=None if metrics is None else metrics.observe_worker_provider,
                     processing_observer=None if metrics is None else metrics.observe_processing,
@@ -505,9 +513,15 @@ def create_server_app(  # noqa: C901
         tag_limits=resolved.runtime.tag_limits,
     )
     app.state.source_content_max_chars = resolved.source_content_max_chars
+    app.state.http_admission = http_admission
     # Admission must see the outward send; only non-buffering instrumentation
     # wraps it so early rejections retain the same correlation and observations.
-    app.add_middleware(HttpAdmissionMiddleware, max_concurrent_requests=resolved.http.max_concurrent_requests)
+    app.add_middleware(
+        HttpAdmissionMiddleware,
+        max_concurrent_requests=resolved.http.max_concurrent_requests,
+        state=http_admission,
+        metrics=metrics,
+    )
     app.add_middleware(HttpRequestIdMiddleware)
     if metrics is not None:
         app.add_api_route(
