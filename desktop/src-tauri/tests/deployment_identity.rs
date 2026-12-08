@@ -19,7 +19,7 @@ mod common;
 use powercontext_desktop::{
     connections::{
         profiles::ProfileRepository,
-        session::{CompatibilityProfile, ConnectionManager, WriteStatus},
+        session::{ConnectionManager, WriteStatus},
     },
     credentials::NativeVault,
     error::SafeError,
@@ -33,8 +33,6 @@ use tokio::{
     sync::Notify,
     time::{Duration, timeout},
 };
-
-const LEGACY_PROFILE_ID: &str = "synthetic-authenticated-legacy-fixture";
 
 struct State {
     discovery: (u16, Value),
@@ -85,16 +83,6 @@ fn record() -> Value {
 }
 impl Fixture {
     async fn new(authenticated: bool) -> Self {
-        Self::with_profile(authenticated, None).await
-    }
-    async fn with_profile(authenticated: bool, compatibility: Option<&str>) -> Self {
-        Self::with_legacy_qualification(authenticated, compatibility, true).await
-    }
-    async fn with_legacy_qualification(
-        authenticated: bool,
-        compatibility: Option<&str>,
-        qualify_legacy: bool,
-    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let state = Arc::new(Mutex::new(State {
@@ -236,42 +224,10 @@ impl Fixture {
             Arc::new(NativeVault),
         )
         .unwrap();
-        let manager = Arc::new(match compatibility {
-            Some(LEGACY_PROFILE_ID) => {
-                let mut profile = common::compatibility_profile();
-                profile.id = LEGACY_PROFILE_ID.into();
-                let client_contract =
-                    std::mem::replace(&mut profile.contract_sha256, "0".repeat(64));
-                profile.authenticated_clients = Some([client_contract].into());
-                profile.operations.retain(|operation| {
-                    !matches!(operation.as_str(), "get_connection_identity" | "get_stats")
-                });
-                ConnectionManager::with_compatibility(repository, vec![profile])
-            }
-            Some(id)
-                if qualify_legacy
-                    && ["sqlite-atomic-112db11e-v1", "sqlite-atomic-3cefa45a-v1"].contains(&id) =>
-            {
-                let mut records: Vec<CompatibilityProfile> =
-                    serde_json::from_str(include_str!("../src/connections/compatibility.json"))
-                        .unwrap();
-                let contract: Value =
-                    serde_json::from_str(include_str!("../src/transport/operations.json")).unwrap();
-                records
-                    .iter_mut()
-                    .find(|record| record.id == id)
-                    .unwrap()
-                    .authenticated_clients
-                    .get_or_insert_with(Default::default)
-                    .insert(contract["contractSha256"].as_str().unwrap().into());
-                ConnectionManager::with_compatibility(repository, records)
-            }
-            Some(_) => ConnectionManager::new(repository),
-            None => common::connection_manager(repository),
-        });
+        let manager = Arc::new(ConnectionManager::new(repository));
         let saved = manager.save_profile(serde_json::from_value(json!({"id":null,"revision":null,"name":"Synthetic",
             "endpoint":endpoint,"authentication":if authenticated {"bearer"} else {"unauthenticated_loopback"},
-            "caPem":null,"compatibility":compatibility.unwrap_or(common::PROFILE_ID),"keepCredential":false,
+            "caPem":null,"keepCredential":false,
             "credential":if authenticated {json!({"secret":"synthetic-token","storage":"session_only"})} else {Value::Null}})).unwrap()).unwrap();
         Self {
             manager,
@@ -312,145 +268,6 @@ impl Fixture {
                 .reports
                 .iter()
                 .all(|report| report.connection_id != self.id)
-        );
-    }
-}
-
-#[tokio::test]
-async fn authenticated_legacy_profile_keeps_its_operations_and_principal_fence() {
-    let fixture = Fixture::with_profile(true, Some(LEGACY_PROFILE_ID)).await;
-    fixture.state.lock().unwrap().discovery.1["feature_contracts"]
-        .as_object_mut()
-        .unwrap()
-        .remove("connection.identity");
-    let generation = fixture.select().await;
-    let report = fixture.manager.state().unwrap().active.unwrap().report;
-    assert!(report.connection_identity.is_none());
-    assert!(!report.anonymous_access);
-    assert_eq!(report.supported_operations.len(), 11);
-    assert!(
-        !report
-            .supported_operations
-            .iter()
-            .any(|op| op == "get_connection_identity")
-    );
-    assert_eq!(
-        fixture
-            .manager
-            .remember(generation, "legacy authenticated note")
-            .await
-            .unwrap()
-            .record
-            .status,
-        WriteStatus::Succeeded
-    );
-    fixture.state.lock().unwrap().principal = Some("changed-principal".into());
-    assert_eq!(
-        fixture
-            .manager
-            .search_memory(generation, "private")
-            .await
-            .err()
-            .unwrap()
-            .code,
-        SafeError::StaleContext
-    );
-    fixture.assert_disconnected(generation);
-    assert!(
-        !fixture
-            .state
-            .lock()
-            .unwrap()
-            .requests
-            .iter()
-            .any(|path| path == "/health/ready" || path == "/v1/connection/identity")
-    );
-}
-
-#[tokio::test]
-async fn legacy_profile_requires_the_current_client_contract() {
-    let directory = tempfile::tempdir().unwrap();
-    let manager = ConnectionManager::new(
-        ProfileRepository::open(
-            directory.path().join("profiles.json"),
-            Arc::new(NativeVault),
-        )
-        .unwrap(),
-    );
-    let current_contract = common::compatibility_profile().contract_sha256;
-    let historical: Vec<_> = manager
-        .state()
-        .unwrap()
-        .compatibility_profiles
-        .into_iter()
-        .filter(|profile| {
-            profile.contract_sha256 != current_contract
-                && profile
-                    .authenticated_clients
-                    .as_ref()
-                    .is_some_and(|clients| {
-                        !clients.is_empty() && !clients.contains(&current_contract)
-                    })
-        })
-        .collect();
-    assert!(!historical.is_empty());
-    for profile in historical {
-        let fixture = Fixture::with_legacy_qualification(true, Some(&profile.id), false).await;
-        let state = fixture.manager.check(&fixture.id, true).await.unwrap();
-        let active = state.active.unwrap();
-        assert!(active.report.identity.value.is_some());
-        assert!(!active.report.compatibility_verified);
-        assert!(active.report.supported_operations.is_empty());
-        assert_eq!(
-            fixture
-                .manager
-                .scopes(active.generation, "", None)
-                .await
-                .err()
-                .unwrap()
-                .code,
-            SafeError::CompatibilityUnverified
-        );
-    }
-}
-
-#[tokio::test]
-async fn bundled_legacy_profile_without_a_matching_client_contract_is_unavailable() {
-    let fixture =
-        Fixture::with_legacy_qualification(true, Some("sqlite-atomic-112db11e-v1"), false).await;
-    let state = fixture.manager.check(&fixture.id, true).await.unwrap();
-    let report = state.active.unwrap().report;
-    assert!(!report.compatibility_verified);
-    assert_eq!(
-        fixture
-            .manager
-            .scopes(state.generation, "", None)
-            .await
-            .err()
-            .unwrap()
-            .code,
-        SafeError::CompatibilityUnverified
-    );
-}
-
-#[tokio::test]
-async fn legacy_client_contract_requires_bearer_mode_and_a_valid_principal() {
-    for bearer in [false, true] {
-        let fixture = Fixture::with_profile(bearer, Some(LEGACY_PROFILE_ID)).await;
-        fixture.state.lock().unwrap().principal = None;
-        let state = fixture.manager.check(&fixture.id, true).await.unwrap();
-        let report = state.active.unwrap().report;
-        assert!(!report.compatibility_verified);
-        assert!(!report.anonymous_access);
-        assert_eq!(
-            fixture
-                .manager
-                .scopes(state.generation, "", None)
-                .await
-                .err()
-                .unwrap()
-                .code,
-            SafeError::CompatibilityUnverified
         );
     }
 }
@@ -919,7 +736,7 @@ async fn review_switching_connection_supersedes_a_delayed_readiness_probe() {
         .clone();
     let other = fixture.manager.save_profile(serde_json::from_value(json!({
         "id":null,"revision":null,"name":"Other","endpoint":endpoint,"authentication":"bearer",
-        "caPem":null,"compatibility":common::PROFILE_ID,"keepCredential":false,
+        "caPem":null,"keepCredential":false,
         "credential":{"secret":"synthetic-token","storage":"session_only"}
     })).unwrap()).unwrap().profiles.into_iter().find(|p|p.name=="Other").unwrap().id;
     let state = timeout(Duration::from_secs(5), fixture.manager.check(&other, true))
@@ -967,37 +784,6 @@ async fn a_late_readiness_probe_cannot_repopulate_an_invalidated_report() {
             .is_err()
     );
     assert!(fixture.manager.state().unwrap().reports.is_empty());
-}
-
-#[tokio::test]
-async fn failed_discovery_cannot_downgrade_an_active_deployment_to_legacy() {
-    for status in [404, 401, 403, 503] {
-        let fixture = Fixture::with_profile(true, Some(LEGACY_PROFILE_ID)).await;
-        let generation = fixture.activate().await;
-        fixture.state.lock().unwrap().discovery = (status, json!({}));
-        assert!(fixture.manager.scopes(generation, "", None).await.is_err());
-        fixture.assert_disconnected(generation);
-    }
-}
-
-#[tokio::test]
-async fn a_legacy_session_requires_explicit_recheck_when_discovery_appears() {
-    let fixture = Fixture::with_profile(true, Some(LEGACY_PROFILE_ID)).await;
-    fixture.state.lock().unwrap().discovery = (404, json!({}));
-    let generation = fixture.activate().await;
-    assert!(fixture.manager.scopes(generation, "", None).await.is_ok());
-    fixture.replace();
-    assert_eq!(
-        fixture
-            .manager
-            .scopes(generation, "", None)
-            .await
-            .err()
-            .unwrap()
-            .code,
-        SafeError::StaleContext
-    );
-    fixture.assert_disconnected(generation);
 }
 
 #[tokio::test]
@@ -1561,12 +1347,7 @@ async fn local_handoff_fences_default_and_exact_scope_reads_with_the_observed_de
         let manager = fixture.manager.clone();
         let handoff = tokio::spawn(async move {
             manager
-                .connect_local(
-                    before.generation,
-                    endpoint,
-                    common::PROFILE_ID.into(),
-                    "synthetic".into(),
-                )
+                .connect_local(before.generation, endpoint, "synthetic".into())
                 .await
         });
         fixture.entered().await;
@@ -1605,7 +1386,6 @@ async fn local_scope_retention_requires_the_same_deployment_and_rechecks_it_afte
             .connect_local(
                 before.generation,
                 before.profiles[0].endpoint.clone(),
-                common::PROFILE_ID.into(),
                 "synthetic".into(),
             )
             .await

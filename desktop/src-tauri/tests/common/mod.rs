@@ -14,13 +14,7 @@
  * limitations under the License.
  */
 
-use powercontext_desktop::connections::{
-    profiles::ProfileRepository,
-    session::{CompatibilityProfile, ConnectionManager},
-};
-use sha2::{Digest, Sha256};
-
-pub const PROFILE_ID: &str = "synthetic-native-fixture";
+use powercontext_desktop::connections::{profiles::ProfileRepository, session::ConnectionManager};
 
 #[allow(dead_code)] // Each integration test is compiled as a separate crate.
 pub fn discovery_document(id: &str) -> serde_json::Value {
@@ -32,24 +26,7 @@ pub fn discovery_document(id: &str) -> serde_json::Value {
             "memory.explicit":{"version":{"major":1,"minor":0},"operations":["remember_memory","search_memory"]}}})
 }
 
+#[allow(dead_code)] // Each integration test is compiled as a separate crate.
 pub fn connection_manager(profiles: ProfileRepository) -> ConnectionManager {
-    ConnectionManager::with_compatibility(profiles, vec![compatibility_profile()])
-}
-
-pub fn compatibility_profile() -> CompatibilityProfile {
-    let contract: serde_json::Value =
-        serde_json::from_str(include_str!("../../src/transport/operations.json")).unwrap();
-    CompatibilityProfile {
-        id: PROFILE_ID.into(),
-        server_commit: "synthetic-http-fixture-not-a-server-release".into(),
-        contract_sha256: contract["contractSha256"].as_str().unwrap().into(),
-        artifact_sha256: format!("{:x}", Sha256::digest(include_bytes!("mod.rs"))),
-        authenticated_clients: Default::default(),
-        operations: contract["operations"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .cloned()
-            .collect(),
-    }
+    ConnectionManager::new(profiles)
 }

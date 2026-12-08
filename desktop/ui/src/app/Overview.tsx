@@ -41,7 +41,6 @@ import type {
   StatsPeriod,
   StorageChoice,
 } from "../generated/ipc";
-import { contractSha256 } from "../generated/operations";
 import { desktopApi } from "../shared/ipc";
 import { messages, type Language } from "./messages";
 import {
@@ -849,9 +848,6 @@ export function QuickConnectDialog({
   const [authentication, setAuthentication] = useState<Authentication>(
     initialProfile?.authentication ?? "bearer",
   );
-  const [compatibility, setCompatibility] = useState(
-    initialProfile?.compatibility ?? "",
-  );
   const [credential, setCredential] = useState("");
   const [storage, setStorage] = useState<StorageChoice>(
     initialProfile?.credentialState === "session_only"
@@ -900,22 +896,10 @@ export function QuickConnectDialog({
     (retryProfile.credentialState === "stored" ||
       retryProfile.credentialState === "session_only");
   const needsCredential = usesCredential && !canKeepCredential;
-  const profiles =
-    state?.compatibilityProfiles.filter(
-      (profile) =>
-        profile.contractSha256 === contractSha256 ||
-        (usesCredential &&
-          profile.authenticatedClients?.includes(contractSha256)),
-    ) ?? [];
-  const selectedQualification =
-    profiles.length === 1
-      ? profiles[0]?.id
-      : profiles.find((profile) => profile.id === compatibility)?.id;
   const fieldErrors = {
     name: submitted && !name.trim(),
     endpoint: submitted && !endpoint.trim(),
     credential: submitted && needsCredential && !credential.trim(),
-    compatibility: submitted && !preview && !selectedQualification,
   };
 
   useEffect(() => {
@@ -929,8 +913,7 @@ export function QuickConnectDialog({
     if (
       !name.trim() ||
       !endpoint.trim() ||
-      (needsCredential && !credential.trim()) ||
-      (!preview && !selectedQualification)
+      (needsCredential && !credential.trim())
     ) {
       setSubmitted(true);
       setError(null);
@@ -968,7 +951,6 @@ export function QuickConnectDialog({
         endpoint: endpoint.trim(),
         authentication,
         caPem: certificate,
-        compatibility: selectedQualification ?? null,
         keepCredential: canKeepCredential && !credential.trim(),
         credential:
           usesCredential && credential.trim()
@@ -994,10 +976,10 @@ export function QuickConnectDialog({
           checked.reports.find((item) => item.connectionId === profile.id) ??
           (active?.connectionId === profile.id ? active.report : undefined);
         const discovery = report?.discovery;
-        // A qualified identity check can proceed without discovery permission.
+        // Discovery 403 falls through to connection identity, so surface the identity failure when present.
         const discoveryCanBeSkipped =
           discovery?.error?.code === "forbidden" &&
-          discovery.operations.get_connection_identity?.status === "qualified";
+          Boolean(report?.connectionIdentity?.error);
         const errors = [
           discoveryCanBeSkipped ? undefined : discovery?.error,
           report?.connectionIdentity?.error,
@@ -1006,7 +988,7 @@ export function QuickConnectDialog({
         ];
         throw (
           errors.find((error) => error?.code === "tls") ??
-          errors.find((error) => error != null) ?? {
+          errors.find((error) => error !== null && error !== undefined) ?? {
             code: "compatibility_unverified",
           }
         );
@@ -1137,7 +1119,6 @@ export function QuickConnectDialog({
                   value={authentication}
                   onValueChange={(value) => {
                     setAuthentication(value as Authentication);
-                    setCompatibility("");
                     setError(null);
                   }}
                 >
@@ -1152,50 +1133,6 @@ export function QuickConnectDialog({
                   </SelectContent>
                 </Select>
               </Field>
-              {!preview && profiles.length > 1 && (
-                <Field>
-                  <FieldLabel htmlFor="quick-connection-compatibility">
-                    {t.compatibility}
-                  </FieldLabel>
-                  <Select
-                    value={compatibility}
-                    onValueChange={setCompatibility}
-                  >
-                    <SelectTrigger
-                      id="quick-connection-compatibility"
-                      aria-invalid={fieldErrors.compatibility || undefined}
-                      aria-describedby="quick-connection-compatibility-help"
-                    >
-                      <SelectValue placeholder={t.compatibility} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {profiles.map((profile) => (
-                        <SelectItem key={profile.id} value={profile.id}>
-                          {profile.id}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <FieldDescription id="quick-connection-compatibility-help">
-                    {t.compatibilityHint}
-                  </FieldDescription>
-                  {fieldErrors.compatibility && (
-                    <FieldError>
-                      {zh
-                        ? "请选择已验证兼容配置"
-                        : "Select a verified compatibility profile"}
-                    </FieldError>
-                  )}
-                </Field>
-              )}
-              {fieldErrors.compatibility && profiles.length === 0 && (
-                <FieldError>
-                  {connectionError(
-                    { code: "compatibility_unverified" },
-                    language,
-                  )}
-                </FieldError>
-              )}
               {usesCredential && (
                 <Field>
                   <FieldLabel>
@@ -1400,14 +1337,12 @@ export function demoConnectedState(
         endpoint,
         authentication,
         caPem: null,
-        compatibility: null,
         credentialState:
           authentication === "bearer" ? "stored" : "not_required",
       },
     ],
     reports: [report],
     active: { connectionId, generation, report, scope },
-    compatibilityProfiles: [],
     pendingCredentialCleanup: 0,
     lastWrite: null,
   };

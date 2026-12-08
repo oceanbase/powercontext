@@ -22,8 +22,8 @@ use powercontext_desktop::{
         },
         profiles::{Authentication, CredentialState, ProfileInput, ProfileView},
         session::{
-            ActiveView, CheckReport, CompatibilityProfile, DesktopState, Fact, MemoryContext,
-            RuntimeCapabilities, RuntimeFact, WriteOutcome, WriteRecord, WriteStatus,
+            ActiveView, CheckReport, DesktopState, Fact, MemoryContext, RuntimeCapabilities,
+            RuntimeFact, WriteOutcome, WriteRecord, WriteStatus,
         },
     },
     credentials::{CredentialWriteReceipt, CredentialWriteRequest, StorageChoice},
@@ -121,7 +121,6 @@ fn main() {
         OperationCompatibility::decl(&config),
         DiscoveryResult::decl(&config),
         CheckReport::decl(&config),
-        CompatibilityProfile::decl(&config),
         ActiveView::decl(&config),
         MemoryContext::decl(&config),
         WriteStatus::decl(&config),

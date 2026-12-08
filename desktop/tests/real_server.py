@@ -28,7 +28,6 @@ import io
 import json
 import os
 import platform
-import re
 import secrets
 import socket
 import ssl
@@ -49,17 +48,12 @@ class HarnessFailure(RuntimeError):
         super().__init__(f"Desktop isolated fixture failed ({code}): {detail}")
 
 
-def probe_measurement(
-    output: str, product_profile_id: str | None = None, *, require_scoped_authorization: bool = False
-) -> dict[str, object]:
+def probe_measurement(output: str, *, require_scoped_authorization: bool = False) -> dict[str, object]:
     measurement = json.loads(output)
     if measurement.get("result") != "passed":
         raise HarnessFailure("native_probe_result")
-    if product_profile_id is not None and (
-        measurement.get("qualificationSource") != "bundled product records"
-        or measurement.get("qualificationId") != product_profile_id
-    ):
-        raise HarnessFailure("product_probe_qualification")
+    if measurement.get("compatibilitySource") != "server discovery":
+        raise HarnessFailure("native_probe_compatibility_source")
     if require_scoped_authorization and measurement.get("scopedAuthorizationWithoutObservation") is not True:
         raise HarnessFailure("scoped_authorization_probe_required")
     return measurement["performance"]
@@ -353,98 +347,33 @@ def retained_fixture_server(
                 print("Fixture Server diagnostics could not be retained.", file=sys.stderr)
 
 
-def catalog_profile(desktop: Path, profile_id: str):
-    catalog = json.loads((desktop / "src-tauri/src/connections/compatibility.json").read_text(encoding="utf-8"))
-    profile = next((profile for profile in catalog if profile["id"] == profile_id), None)
-    if profile is None:
-        raise HarnessFailure("product_qualification_missing")
-    return profile
-
-
-def product_profile(desktop: Path, profile_id: str, wheel: Path | None = None):
-    """Verify the actual archive before extraction, subprocesses, or product evidence."""
+def verify_contract_and_wheel(desktop: Path, wheel: Path | None = None) -> tuple[Path, bytes, str, str]:
+    """Verify the actual wheel and ensure Desktop's generated contract matches OpenAPI."""
     if wheel is None:
         wheels = list((desktop / ".artifacts/server-wheel").glob("*.whl"))
         if len(wheels) != 1:
             raise HarnessFailure("wheel_count")
         wheel = wheels[0]
-    profile = catalog_profile(desktop, profile_id)
+    if not wheel.is_file() or wheel.is_symlink():
+        raise HarnessFailure("wheel_missing")
     contract = json.loads((desktop / "src-tauri/src/transport/operations.json").read_text(encoding="utf-8"))
-    if (
-        hashlib.sha256(wheel.read_bytes()).hexdigest() != profile["artifactSha256"]
-        or profile["contractSha256"] != contract["contractSha256"]
-        or not set(contract["operations"]).issubset(profile["operations"])
-    ):
-        raise HarnessFailure("product_qualification_mismatch")
-    return profile
+    openapi_digest = hashlib.sha256(
+        (desktop.parent / "openapi/powercontext.yaml").read_text(encoding="utf-8").replace("\r\n", "\n").encode("utf-8")
+    ).hexdigest()
+    if contract["contractSha256"] != openapi_digest:
+        raise HarnessFailure("generated_contract_drift")
+    wheel_bytes = wheel.read_bytes()
+    wheel_sha256 = hashlib.sha256(wheel_bytes).hexdigest()
+    return wheel, wheel_bytes, wheel_sha256, openapi_digest
 
 
-def rebuilt_profile(desktop: Path, profile_id: str, wheel: Path):
-    """Build distinct fixture evidence only after comparing every runtime file to Git."""
-    original = catalog_profile(desktop, profile_id)
-    commit = original["serverCommit"]
-    if not re.fullmatch(r"[0-9a-f]{40}", commit):
-        raise HarnessFailure("rebuilt_source_required")
-    source = subprocess.check_output(
-        ["git", "-c", "core.autocrlf=false", "archive", "--format=zip", commit], cwd=desktop.parent
-    )
-    prefixes = ("powercontext/", "powercontext_service_bootstrap/")
-    with zipfile.ZipFile(io.BytesIO(source)) as archive, zipfile.ZipFile(wheel) as built:
-        expected = {
-            name[4:]: archive.read(name).replace(b"\r\n", b"\n")
-            for name in archive.namelist()
-            if name.startswith(tuple("src/" + prefix for prefix in prefixes)) and not name.endswith("/")
-        }
-        actual = {
-            name: built.read(name).replace(b"\r\n", b"\n")
-            for name in built.namelist()
-            if name.startswith(prefixes) and not name.endswith("/")
-        }
-    if not expected or expected != actual:
-        raise HarnessFailure("rebuilt_source_mismatch")
-    contract = json.loads((desktop / "src-tauri/src/transport/operations.json").read_text(encoding="utf-8"))
-    return {
-        **original,
-        "id": "rebuilt-" + original["id"],
-        "artifactSha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
-        "contractSha256": contract["contractSha256"],
-    }
-
-
-def selected_qualification(desktop: Path, wheel: Path, product: str | None, rebuilt: str | None):
-    from fixture_qualification import fixture_profile
-
-    if product:
-        return product_profile(desktop, product, wheel)
-    if rebuilt:
-        return rebuilt_profile(desktop, rebuilt, wheel)
-    profile = fixture_profile()
-    if hashlib.sha256(wheel.read_bytes()).hexdigest() != profile["artifactSha256"]:
-        raise HarnessFailure("fixture_qualification_mismatch")
-    return profile
-
-
-def main(
-    *,
-    product_qualification: str | None = None,
-    wheel_path: Path | None = None,
-    rebuilt_qualification: str | None = None,
-) -> None:
+def main(*, wheel_path: Path | None = None) -> None:
     import httpx
 
     root = Path(__file__).resolve().parents[2]
     desktop = root / "desktop"
     artifact_dir = desktop / ".artifacts"
-    wheels = [wheel_path] if wheel_path else list((artifact_dir / "server-wheel").glob("*.whl"))
-    if len(wheels) != 1:
-        raise HarnessFailure("wheel_count")
-    wheel = wheels[0]
-    wheel_bytes = wheel.read_bytes()
-    compatibility = selected_qualification(desktop, wheel, product_qualification, rebuilt_qualification)
-    wheel_sha256 = hashlib.sha256(wheel_bytes).hexdigest()
-    if wheel_sha256 != compatibility["artifactSha256"]:
-        raise HarnessFailure("qualification_artifact_changed")
-    authenticated_legacy = "get_connection_identity" not in compatibility["operations"]
+    wheel, wheel_bytes, wheel_sha256, contract_sha256 = verify_contract_and_wheel(desktop, wheel_path)
     executable = (
         desktop / "src-tauri/target/debug/examples" / ("server_probe.exe" if os.name == "nt" else "server_probe")
     )
@@ -456,8 +385,6 @@ def main(
             archive.extractall(wheel_root)
         subprocess.run([str(executable), "certificates", str(temp)], check=True, capture_output=True)
         for mode in ("loopback-anonymous", "loopback-bearer", "https-bearer-base-path", "loopback-provider"):
-            if authenticated_legacy and mode == "loopback-anonymous":
-                continue
             case = temp / mode
             case.mkdir()
             with socket.socket() as reservation:
@@ -543,8 +470,6 @@ def main(
                     result.raise_for_status()
                     scope_id = result.json()["scope_id"]
                     fixture = {
-                        "compatibility_profile": compatibility,
-                        "product_qualification": bool(product_qualification),
                         "response_loss_path": config["response_loss_path"],
                         "statistics_usage_path": config["statistics_usage_path"],
                         "reader_token": config["reader_token"] if config["provider"] else None,
@@ -574,23 +499,14 @@ def main(
                         "providerIdentityChangeInvalidatesContext": bool(config["provider"]),
                         "sameIdentityRevocationDeniesExactMemoryRead": bool(config["provider"]),
                         "sameTitleScopePagination51": bool(config["provider"]),
-                        "scopedNativeAuthorizationWithoutServerObservation": config["provider"]
-                        and not authenticated_legacy,
+                        "scopedNativeAuthorizationWithoutServerObservation": bool(config["provider"]),
                         "performance": probe_measurement(
                             probe.stdout,
-                            product_qualification,
-                            require_scoped_authorization=config["provider"] and not authenticated_legacy,
+                            require_scoped_authorization=bool(config["provider"]),
                         ),
                     })
     report = {
-        "qualificationMode": (
-            "bundled-product"
-            if product_qualification
-            else "rebuilt-source-fixture"
-            if rebuilt_qualification
-            else "disposable-fixture"
-        ),
-        "qualificationReference": product_qualification or rebuilt_qualification,
+        "compatibilitySource": "server discovery",
         "environment": {
             "os": platform.platform(),
             "architecture": platform.machine(),
@@ -599,14 +515,9 @@ def main(
             "percentileMethod": "nearest rank",
             "budget": "No approved numerical budget; observation only",
         },
-        "qualificationId": compatibility["id"],
-        "qualificationSource": "bundled product records" if product_qualification else "explicit fixture",
         "serverWheel": wheel.name,
         "serverWheelSha256": wheel_sha256,
-        "contractSha256": compatibility["contractSha256"],
-        "clientContractSha256": hashlib.sha256(
-            (root / "openapi/powercontext.yaml").read_text(encoding="utf-8").replace("\r\n", "\n").encode()
-        ).hexdigest(),
+        "contractSha256": contract_sha256,
         "desktopCommit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip(),
         "desktopWorkingTreeDirty": bool(
             subprocess.check_output(["git", "status", "--porcelain"], cwd=root, text=True).strip()
@@ -625,15 +536,6 @@ if __name__ == "__main__":
         serve(Path(sys.argv[2]))
     else:
         parser = argparse.ArgumentParser(description=__doc__)
-        qualification = parser.add_mutually_exclusive_group()
-        qualification.add_argument("--product-qualification", help="Require an exact bundled product artifact")
-        qualification.add_argument(
-            "--rebuilt-qualification", help="Verify source equivalence and report distinct fixture evidence"
-        )
         parser.add_argument("--wheel", type=Path)
         args = parser.parse_args()
-        main(
-            product_qualification=args.product_qualification,
-            wheel_path=args.wheel,
-            rebuilt_qualification=args.rebuilt_qualification,
-        )
+        main(wheel_path=args.wheel)

@@ -1260,7 +1260,7 @@ fn local_handoff_requires_independent_positive_ownership_and_service_facts() {
 }
 
 #[test]
-fn local_qualification_is_bound_to_the_pinned_catalog_and_observed_resource_digest() {
+fn local_handoff_is_bound_to_the_pinned_catalog_and_observed_resource_digest() {
     let f = Fixture::new();
     // This valid catalog omits ResourceFile.executable=false. Python's ResourceCatalog accepts it.
     let catalog = include_bytes!("../../tests/fixtures/local-setup-catalog.json").to_vec();
@@ -1276,42 +1276,13 @@ fn local_qualification_is_bound_to_the_pinned_catalog_and_observed_resource_dige
         serde_json::from_value(json!({"resourceId":"resource-a", "resourceDigest":digest}))
             .unwrap();
     let host = f.host();
-    let mut qualifications = vec![crate::connections::session::CompatibilityProfile {
-        authenticated_clients: None,
-        id: "qualified-profile-a".into(),
-        server_commit: "d".repeat(40),
-        artifact_sha256: "e".repeat(64),
-        contract_sha256: "synthetic-fixture".into(),
-        operations: vec![],
-    }];
     assert_eq!(
-        host.0
-            .trust
-            .connection_qualification(&components, &qualifications)
-            .unwrap(),
-        ("qualified-profile-a".into(), "1.4.2".into())
+        host.0.trust.connection_server_version(&components).unwrap(),
+        "1.4.2"
     );
-    qualifications[0].artifact_sha256 = "f".repeat(64);
-    assert!(matches!(
-        host.0
-            .trust
-            .connection_qualification(&components, &qualifications),
-        Err(OpsBridgeError::IntegrityFailure)
-    ));
-    qualifications[0].artifact_sha256 = "e".repeat(64);
-    qualifications[0].server_commit = "f".repeat(40);
-    assert!(matches!(
-        host.0
-            .trust
-            .connection_qualification(&components, &qualifications),
-        Err(OpsBridgeError::IntegrityFailure)
-    ));
-    qualifications[0].server_commit = "d".repeat(40);
     components.resource_digest = Some("a".repeat(64));
     assert!(matches!(
-        host.0
-            .trust
-            .connection_qualification(&components, &qualifications),
+        host.0.trust.connection_server_version(&components),
         Err(OpsBridgeError::IntegrityFailure)
     ));
 }

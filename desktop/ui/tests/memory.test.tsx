@@ -57,7 +57,6 @@ const connectedState: DesktopState = {
   generation: 1,
   profiles: [],
   reports: [],
-  compatibilityProfiles: [],
   pendingCredentialCleanup: 0,
   lastWrite: null,
   active: {
@@ -840,7 +839,6 @@ test.each([false, true])(
             endpoint,
             authentication: "unauthenticated_loopback",
             caPem: null,
-            compatibility: "v1",
             credentialState: "not_required",
           },
         ],

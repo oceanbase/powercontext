@@ -49,25 +49,14 @@ export const connectionMessages = {
     notActiveBadge: "未启用",
     ca: "显式 CA 证书（PEM，可选）",
     systemTrust: "留空使用系统证书信任；不支持跳过证书校验。",
-    compatibility: "已验证兼容配置",
-    unselected: "未选择：仅检查连接",
-    availableProfiles: "此 Desktop 构建可用",
-    historicalProfiles: "历史验证记录：此构建不可用",
-    unavailableProfile: "此构建不可用",
-    profileContractMismatch:
-      "该配置的 API 契约与此 Desktop 构建不同。请选择可用配置，保存后重新检查连接。",
-    profileMissing:
-      "此 Desktop 未包含该兼容配置的验证记录。请选择可用配置，保存后重新检查连接。",
-    compatibilityHint:
-      "配置表示已测试的 Server 构建，不证明远端二进制身份。请先核对安装版本。",
     discovery: "Server 发现",
-    discovery_supported: "发现协议受支持；操作仍需要已验证的兼容配置。",
+    discovery_supported: "已通过 Server 发现确认协议与支持的操作。",
     discovery_missing:
-      "Server 未提供发现接口；仅可使用明确选择的旧版兼容配置已验证的操作。",
+      "Server 未提供发现接口，此 Desktop 版本无法验证兼容性。请升级 Server 后重新检查连接。",
     discovery_denied:
       "Server 拒绝访问发现接口。请核对凭据与访问权限，然后重新检查连接。",
-    discovery_denied_qualified:
-      "Server 发现观察被拒绝；已独立验证的操作仍按各自权限执行。",
+    discovery_denied_verified:
+      "Server 发现观察被拒绝；连接身份已验证，支持的操作仍按各自权限执行。",
     discovery_unavailable:
       "Server 发现暂时不可用。请检查服务和网络，然后重新检查连接；兼容性确认前业务操作不可用。",
     discovery_invalid:
@@ -77,14 +66,12 @@ export const connectionMessages = {
     discovery_schema_version: "发现响应的 major 版本不受支持。",
     discovery_api_version: "Server API 的 major 版本不受支持。",
     operation_feature_missing:
-      "Server 未声明此操作所需的功能，请核对受支持的 Server 构建。",
+      "Server 未声明此操作所需的功能，请核对受支持的 Server 版本。",
     operation_feature_version:
-      "此操作所需的功能版本不受支持，请核对 Server 构建。",
-    operation_missing: "Server 未声明支持此操作，其他已验证操作仍可使用。",
-    operation_qualification_required:
-      "所选兼容配置没有此操作的独立验证记录，请核对该操作支持的 Server 构建和兼容配置。",
+      "此操作所需的功能版本不受支持，请核对 Server 版本。",
+    operation_missing: "Server 未声明支持此操作，其他受支持的操作仍可使用。",
     operation_unverified:
-      "此连接的该项操作尚未验证，请核对 Server 支持情况和兼容配置。",
+      "此连接的该项操作尚未验证，请检查 Server 连接与协议支持情况。",
     save: "保存配置",
     check: "检查连接",
     activate: "使用此连接",
@@ -136,7 +123,6 @@ export const connectionMessages = {
     currentScope: "当前范围",
     scopeHint: "选择只影响此桌面，不创建范围或修改 Agent 绑定。",
     noConnection: "连接并明确启用服务后，才能选择范围。",
-    noCompatibility: "请选择已验证的兼容配置并重新检查连接。",
     compatibility_unverified:
       "这个 Desktop 版本无法验证服务支持的操作。请检查服务地址和版本。",
     not_connected: "请先启用连接。",
@@ -205,26 +191,15 @@ export const connectionMessages = {
     ca: "Explicit CA certificate (PEM, optional)",
     systemTrust:
       "Leave blank for system trust. Certificate verification cannot be disabled.",
-    compatibility: "Verified compatibility profile",
-    unselected: "Not selected: connection checks only",
-    availableProfiles: "Available for this Desktop build",
-    historicalProfiles: "Historical records: unavailable for this build",
-    unavailableProfile: "Unavailable for this build",
-    profileContractMismatch:
-      "This profile uses a different API contract from this Desktop build. Select an available profile, save, and check the connection again.",
-    profileMissing:
-      "This Desktop does not include a qualification record for this profile. Select an available profile, save, and check the connection again.",
-    compatibilityHint:
-      "A profile identifies a tested Server build, not the identity of the remote binary. Check the installed version.",
     discovery: "Server discovery",
     discovery_supported:
-      "The discovery contract is supported; operations still require a verified compatibility profile.",
+      "Server protocol and supported operations were verified through discovery.",
     discovery_missing:
-      "The Server has no discovery endpoint; only operations verified by an explicitly selected legacy profile can be used.",
+      "The Server does not expose the discovery endpoint, so this Desktop build cannot verify compatibility. Upgrade the Server and check the connection again.",
     discovery_denied:
       "Server discovery access was denied. Check credentials and access permissions, then check this connection again.",
-    discovery_denied_qualified:
-      "Server discovery observation was denied; independently qualified operations retain their own authorization.",
+    discovery_denied_verified:
+      "Server discovery observation was denied; connection identity is verified and supported operations retain their own authorization.",
     discovery_unavailable:
       "Server discovery is temporarily unavailable. Check the service and network, then check this connection again; business operations remain unavailable until compatibility is verified.",
     discovery_invalid:
@@ -237,15 +212,13 @@ export const connectionMessages = {
       "The discovery response major version is unsupported.",
     discovery_api_version: "The Server API major version is unsupported.",
     operation_feature_missing:
-      "The Server does not declare the feature required for this operation. Check the supported Server build.",
+      "The Server does not declare the feature required for this operation. Check the supported Server version.",
     operation_feature_version:
-      "The feature version required for this operation is unsupported. Check the Server build.",
+      "The feature version required for this operation is unsupported. Check the Server version.",
     operation_missing:
-      "The Server does not declare support for this operation. Other verified operations remain available.",
-    operation_qualification_required:
-      "The selected profile has no independent qualification for this operation. Check the Server build and profile verified for this operation.",
+      "The Server does not declare support for this operation. Other supported operations remain available.",
     operation_unverified:
-      "This operation is unverified for this connection. Check Server support and the compatibility profile.",
+      "This operation is unverified for this connection. Check the Server connection and protocol support.",
     save: "Save configuration",
     check: "Check connection",
     activate: "Use this connection",
@@ -302,8 +275,6 @@ export const connectionMessages = {
       "Selection affects only Desktop, without creating scopes or changing Agent bindings.",
     noConnection:
       "Connect and explicitly activate a server before choosing a scope.",
-    noCompatibility:
-      "Select a verified compatibility profile and check the connection again.",
     compatibility_unverified:
       "This version of Desktop could not verify the Server's supported operations. Check the address and version.",
     not_connected: "Activate a connection first.",
@@ -361,10 +332,10 @@ export function discoveryMessage(
   if (
     result.status === "denied" &&
     Object.values(result.operations).some(
-      (operation) => operation.status === "qualified",
+      (operation) => operation.status === "supported",
     )
   )
-    return text.discovery_denied_qualified;
+    return text.discovery_denied_verified;
   const detail =
     reason === "product_mismatch" ||
     reason === "schema_version" ||
@@ -395,8 +366,6 @@ export function operationRestriction(
       return text.operation_feature_version;
     case "operation_missing":
       return text.operation_missing;
-    case "qualification_required":
-      return text.operation_qualification_required;
     default:
       return report?.discovery && report.discovery.status !== "supported"
         ? discoveryMessage(report.discovery, language)

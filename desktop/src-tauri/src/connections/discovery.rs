@@ -14,14 +14,13 @@
  * limitations under the License.
  */
 
-//! Operation availability requires discovery compatibility and an explicit compatibility profile.
+//! Operation availability is discovered from the Server's protocol and capability contracts.
 //! A failed discovery observation gates operations until a successful recheck; health is not proof.
-use super::session::CompatibilityProfile;
 use crate::{
     error::SafeError,
     transport::{
         ApiFailure, DiscoveryDocument,
-        wire::{ContractVersion, ServerInfo},
+        wire::{Capabilities, ContractVersion, MemorySearchMode, ServerInfo},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -49,8 +48,8 @@ pub enum CompatibilityReason {
     DiscoveryDenied,
     DiscoveryUnavailable,
     InvalidDiscovery,
-    QualificationRequired,
-    QualifiedProfile,
+    DiscoveredContract,
+    VerifiedIdentity,
     FeatureMissing,
     FeatureVersion,
     OperationMissing,
@@ -59,7 +58,7 @@ pub enum CompatibilityReason {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum CompatibilityStatus {
-    Qualified,
+    Supported,
     Unsupported,
     Unverified,
 }
@@ -69,7 +68,6 @@ pub enum CompatibilityStatus {
 pub struct OperationCompatibility {
     pub status: CompatibilityStatus,
     pub reason: CompatibilityReason,
-    pub qualification_id: Option<String>,
 }
 
 #[derive(Clone, Serialize, TS)]
@@ -90,11 +88,33 @@ struct Requirements {
     operation_features: BTreeMap<String, Vec<String>>,
 }
 
+fn capability_restriction(
+    operation: &str,
+    capabilities: Option<&Capabilities>,
+) -> Option<CompatibilityReason> {
+    let capabilities = capabilities?;
+    match operation {
+        "get_artifact_revision"
+            if !capabilities
+                .artifact_families
+                .iter()
+                .any(|family| family == "atomic-memory") =>
+        {
+            Some(CompatibilityReason::FeatureMissing)
+        }
+        "search_memory" if !capabilities.search_modes.contains(&MemorySearchMode::Fts) => {
+            Some(CompatibilityReason::FeatureMissing)
+        }
+        _ => None,
+    }
+}
+
 impl DiscoveryResult {
-    /// The native manager selects and checks the compatibility profile.
+    /// Assess Server protocol and operation compatibility from discovery and capabilities.
     pub fn assess(
         response: Result<DiscoveryDocument, ApiFailure>,
-        qualification: Option<&CompatibilityProfile>,
+        capabilities: Option<&Capabilities>,
+        verified_denied_identity: bool,
     ) -> Self {
         let manifest: serde_json::Value =
             serde_json::from_str(include_str!("../transport/operations.json"))
@@ -156,87 +176,77 @@ impl DiscoveryResult {
                 (status, None, Some(error), Some(reason))
             }
         };
-        let qualified_denial = status == DiscoveryStatus::Denied
+        let verified_observation_denial = verified_denied_identity
+            && status == DiscoveryStatus::Denied
             && error
                 .as_ref()
-                .is_some_and(|error| error.code == SafeError::Forbidden)
-            && qualification.is_some_and(|profile| {
-                profile
-                    .operations
-                    .iter()
-                    .any(|op| op == "get_connection_identity")
-            });
+                .is_some_and(|error| error.code == SafeError::Forbidden);
         let operations = requirements
             .operation_features
             .iter()
             .map(|(operation, features)| {
-                let known = qualification.filter(|q| q.operations.contains(operation));
-                let restriction = if status == DiscoveryStatus::Supported {
+                let (op_status, op_reason) = if status == DiscoveryStatus::Supported {
                     let server = server.as_ref().expect("supported discovery");
-                    features.iter().find_map(|feature| {
-                        let minimum = &requirements.features[feature];
-                        match server.feature_contracts.get(feature) {
-                            None => Some(CompatibilityReason::FeatureMissing),
-                            Some(actual)
-                                if actual.version.major != minimum.major
-                                    || actual.version.minor < minimum.minor =>
-                            {
-                                Some(CompatibilityReason::FeatureVersion)
+                    let restriction = features
+                        .iter()
+                        .find_map(|feature| {
+                            let minimum = &requirements.features[feature];
+                            match server.feature_contracts.get(feature) {
+                                None => Some(CompatibilityReason::FeatureMissing),
+                                Some(actual)
+                                    if actual.version.major != minimum.major
+                                        || actual.version.minor < minimum.minor =>
+                                {
+                                    Some(CompatibilityReason::FeatureVersion)
+                                }
+                                Some(actual) if !actual.operations.contains(operation) => {
+                                    Some(CompatibilityReason::OperationMissing)
+                                }
+                                _ => None,
                             }
-                            Some(actual) if !actual.operations.contains(operation) => {
-                                Some(CompatibilityReason::OperationMissing)
-                            }
-                            _ => None,
+                        })
+                        .or_else(|| capability_restriction(operation, capabilities));
+                    match restriction {
+                        Some(restriction) => (CompatibilityStatus::Unsupported, restriction),
+                        None => (
+                            CompatibilityStatus::Supported,
+                            CompatibilityReason::DiscoveredContract,
+                        ),
+                    }
+                } else if verified_observation_denial {
+                    if operation == "get_server_info" {
+                        (
+                            CompatibilityStatus::Unverified,
+                            CompatibilityReason::DiscoveryDenied,
+                        )
+                    } else {
+                        match capability_restriction(operation, capabilities) {
+                            Some(restriction) => (CompatibilityStatus::Unsupported, restriction),
+                            None => (
+                                CompatibilityStatus::Supported,
+                                CompatibilityReason::VerifiedIdentity,
+                            ),
                         }
-                    })
+                    }
                 } else {
-                    reason
-                };
-                let (status, reason) = if status == DiscoveryStatus::Missing
-                    && matches!(
-                        operation.as_str(),
-                        "get_server_info" | "get_connection_identity"
+                    let op_status = if matches!(
+                        status,
+                        DiscoveryStatus::Missing | DiscoveryStatus::Incompatible
                     ) {
+                        CompatibilityStatus::Unsupported
+                    } else {
+                        CompatibilityStatus::Unverified
+                    };
                     (
-                        CompatibilityStatus::Unsupported,
-                        CompatibilityReason::DiscoveryMissing,
-                    )
-                } else if (status == DiscoveryStatus::Missing || qualified_denial)
-                    && known.is_some()
-                {
-                    (
-                        CompatibilityStatus::Qualified,
-                        CompatibilityReason::QualifiedProfile,
-                    )
-                } else if let Some(restriction) = restriction {
-                    (
-                        if matches!(
-                            status,
-                            DiscoveryStatus::Supported | DiscoveryStatus::Incompatible
-                        ) {
-                            CompatibilityStatus::Unsupported
-                        } else {
-                            CompatibilityStatus::Unverified
-                        },
-                        restriction,
-                    )
-                } else if known.is_some() {
-                    (
-                        CompatibilityStatus::Qualified,
-                        CompatibilityReason::QualifiedProfile,
-                    )
-                } else {
-                    (
-                        CompatibilityStatus::Unverified,
-                        CompatibilityReason::QualificationRequired,
+                        op_status,
+                        reason.unwrap_or(CompatibilityReason::InvalidDiscovery),
                     )
                 };
                 (
                     operation.clone(),
                     OperationCompatibility {
-                        status,
-                        reason,
-                        qualification_id: known.map(|q| q.id.clone()),
+                        status: op_status,
+                        reason: op_reason,
                     },
                 )
             })
@@ -249,10 +259,18 @@ impl DiscoveryResult {
             operations,
         }
     }
+    pub fn mark_unverified(&mut self, reason: CompatibilityReason) {
+        for operation in self.operations.values_mut() {
+            if operation.status == CompatibilityStatus::Supported {
+                operation.status = CompatibilityStatus::Unverified;
+                operation.reason = reason;
+            }
+        }
+    }
     pub fn supported_operations(&self) -> Vec<String> {
         self.operations
             .iter()
-            .filter(|(_, result)| result.status == CompatibilityStatus::Qualified)
+            .filter(|(_, result)| result.status == CompatibilityStatus::Supported)
             .map(|(operation, _)| operation.clone())
             .collect()
     }

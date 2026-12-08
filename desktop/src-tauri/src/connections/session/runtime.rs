@@ -84,9 +84,8 @@ impl From<Capabilities> for RuntimeCapabilities {
 }
 struct RuntimeTarget {
     api: Arc<ServerApi>,
-    server_id: Option<String>,
     identity: Option<NativeIdentity>,
-    readiness_qualified: bool,
+    readiness_supported: bool,
     changed: watch::Receiver<u32>,
     cancelled: watch::Receiver<u32>,
 }
@@ -100,15 +99,12 @@ impl ConnectionManager {
         let report = &active.view.report;
         Ok(RuntimeTarget {
             api: active.api.clone(),
-            server_id: report.server_id().map(str::to_owned),
-            identity: if let Some(fact) = &report.connection_identity {
-                fact.value.clone().map(NativeIdentity::Connection)
-            } else if report.compatibility_verified {
-                report.identity.value.clone().map(NativeIdentity::Principal)
-            } else {
-                None
-            },
-            readiness_qualified: report
+            identity: report
+                .connection_identity
+                .as_ref()
+                .and_then(|fact| fact.value.clone())
+                .map(NativeIdentity::Connection),
+            readiness_supported: report
                 .supported_operations
                 .iter()
                 .any(|op| op == "get_readiness"),
@@ -134,11 +130,7 @@ impl ConnectionManager {
             .identity
             .as_ref()
             .ok_or(SafeError::CompatibilityUnverified)?;
-        identity.verify(&target.api).await?;
-        if matches!(identity, NativeIdentity::Principal(_)) {
-            Self::deployment_unchanged(&target.api, target.server_id.as_deref()).await?;
-        }
-        Ok(())
+        identity.verify(&target.api).await
     }
 
     async fn runtime_budget<T>(
@@ -207,7 +199,7 @@ impl ConnectionManager {
             Self::cancellable(&mut cancelled, async {
                 let result = Self::runtime_budget(async {
                     Self::runtime_identity(&target).await?;
-                    if !target.readiness_qualified {
+                    if !target.readiness_supported {
                         return Err(SafeError::CompatibilityUnverified.into());
                     }
                     // The health URL is public. Desktop requires current observation access

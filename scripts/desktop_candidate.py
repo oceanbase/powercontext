@@ -39,7 +39,6 @@ OPTIONAL_TARGETS = {
 TARGETS = {**REQUIRED_TARGETS, **OPTIONAL_TARGETS}
 CONTRACT_FILES = {
     "operations.json": "desktop/src-tauri/src/transport/operations.json",
-    "compatibility.json": "desktop/src-tauri/src/connections/compatibility.json",
 }
 PRODUCT_NAME = "PowerContext Desktop"
 PRODUCT_ID = "com.powercontext.desktop"
@@ -238,9 +237,7 @@ def stage_target(
         )
 
 
-def validate_target(
-    root: Path, target: str, release: dict[str, str], contract: dict[str, Any], profiles: list[dict[str, Any]]
-) -> dict[str, Any]:
+def validate_target(root: Path, target: str, release: dict[str, str]) -> dict[str, Any]:
     path = root / target
     directory(path)
     inputs = read(path / "inputs.json")
@@ -353,20 +350,11 @@ def validate_target(
         and smoke["server"]["launcher"] == "passed",
         f"{target}: native resource smoke missing or mismatched",
     )
-    records = [
-        {"id": profile["id"]}
-        for profile in profiles
-        if not profile["id"].startswith("ci-")
-        and profile["serverCommit"] == release["server_source_sha"]
-        and profile["artifactSha256"] == hashes["server_wheel"]
-        and profile["contractSha256"] == contract["contractSha256"]
-        and set(contract["operations"]).issubset(profile["operations"])
-    ]
     return {
         "build_kind": "product",
         "assets": {key: assets.pop(key) for key in ("desktop", "server_archive", "server_catalog", "ops_archive")},
         "provenance": assets,
-        "qualification": {"producer_ref": expected_ref, "matching_product_records": records, "status": UNQUALIFIED},
+        "qualification": {"producer_ref": expected_ref, "status": UNQUALIFIED},
         "runtime": {
             "server_version": server["server_version"],
             "python_version": server["python_version"],
@@ -392,7 +380,6 @@ def manifest(root: Path, release: dict[str, str], *, verifying: bool) -> dict[st
     contract_path = root / "contract"
     expect_entries(contract_path, set(CONTRACT_FILES))
     operations = read(contract_path / "operations.json")
-    profiles = read(contract_path / "compatibility.json")
     return {
         "schema_version": 1,
         "kind": "desktop-product-candidate",
@@ -404,7 +391,7 @@ def manifest(root: Path, release: dict[str, str], *, verifying: bool) -> dict[st
             "operations": sorted(operations["operations"]),
             "assets": {name: asset(root, contract_path / name) for name in CONTRACT_FILES},
         },
-        "targets": {target: validate_target(root, target, release, operations, profiles) for target in sorted(targets)},
+        "targets": {target: validate_target(root, target, release) for target in sorted(targets)},
     }
 
 

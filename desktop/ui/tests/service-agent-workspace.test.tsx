@@ -49,13 +49,11 @@ const state: DesktopState = {
       endpoint: "https://context.example.com",
       authentication: "bearer",
       caPem: null,
-      compatibility: null,
       credentialState: "stored",
     },
   ],
   reports: [],
   active: null,
-  compatibilityProfiles: [],
   pendingCredentialCleanup: 0,
   lastWrite: null,
 };

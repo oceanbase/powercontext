@@ -35,6 +35,7 @@ struct Fixture {
     scope_started: Arc<Notify>,
     release: Arc<Notify>,
     changed_identity: Arc<AtomicBool>,
+    discovery_missing: Arc<AtomicBool>,
     task: tokio::task::JoinHandle<()>,
 }
 impl Drop for Fixture {
@@ -49,15 +50,22 @@ async fn fixture() -> Fixture {
     let scope_started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let changed_identity = Arc::new(AtomicBool::new(false));
-    let (started, ready, changed) = (
+    let discovery_missing = Arc::new(AtomicBool::new(false));
+    let (started, ready, changed, missing) = (
         scope_started.clone(),
         release.clone(),
         changed_identity.clone(),
+        discovery_missing.clone(),
     );
     let task = tokio::spawn(async move {
         loop {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let (started, ready, changed) = (started.clone(), ready.clone(), changed.clone());
+            let (started, ready, changed, missing) = (
+                started.clone(),
+                ready.clone(),
+                changed.clone(),
+                missing.clone(),
+            );
             tokio::spawn(async move {
                 let mut request = vec![];
                 loop {
@@ -75,7 +83,11 @@ async fn fixture() -> Fixture {
                 let path = text.split_whitespace().nth(1).unwrap();
                 let discovery = common::discovery_document("fixture").to_string();
                 let (status, body) = if path.contains("/server-info") {
-                    (200, discovery.as_str())
+                    if missing.load(Ordering::Relaxed) {
+                        (404, r#"{}"#)
+                    } else {
+                        (200, discovery.as_str())
+                    }
                 } else if path.contains("/connection/identity") {
                     if changed.load(Ordering::Relaxed) {
                         (401, r#"{}"#)
@@ -118,16 +130,21 @@ async fn fixture() -> Fixture {
         scope_started,
         release,
         changed_identity,
+        discovery_missing,
         task,
     }
 }
 fn add(manager: &ConnectionManager, name: &str, endpoint: &str) -> String {
-    let compatibility = common::PROFILE_ID;
-    let state = manager.save_profile(serde_json::from_value(serde_json::json!({
-        "id":null,"revision":null,"name":name,"endpoint":endpoint,
-        "authentication":"unauthenticated_loopback","caPem":null,"compatibility":compatibility,
-        "keepCredential":false,"credential":null
-    })).unwrap()).unwrap();
+    let state = manager
+        .save_profile(
+            serde_json::from_value(serde_json::json!({
+                "id":null,"revision":null,"name":name,"endpoint":endpoint,
+                "authentication":"unauthenticated_loopback","caPem":null,
+                "keepCredential":false,"credential":null
+            }))
+            .unwrap(),
+        )
+        .unwrap();
     state
         .profiles
         .iter()
@@ -142,45 +159,19 @@ fn manager(dir: &tempfile::TempDir) -> Arc<ConnectionManager> {
     ))
 }
 #[tokio::test]
-async fn successful_probes_do_not_qualify_a_synthetic_profile_in_the_product_manager() {
+async fn liveness_only_server_never_enables_business_operations() {
     let server = fixture().await;
+    server.discovery_missing.store(true, Ordering::Relaxed);
     let dir = tempfile::tempdir().unwrap();
     let manager = ConnectionManager::new(
         ProfileRepository::open(dir.path().join("profiles.json"), Arc::new(NativeVault)).unwrap(),
     );
-    let id = add(&manager, "Unqualified", &server.endpoint);
+    let id = add(&manager, "LivenessOnly", &server.endpoint);
     let state = manager.check(&id, true).await.unwrap();
     let active = state.active.unwrap();
+    assert_eq!(active.report.liveness.value.unwrap().status, "ok");
     assert!(!active.report.compatibility_verified);
     assert!(active.report.supported_operations.is_empty());
-    assert_eq!(
-        manager
-            .scopes(active.generation, "", None)
-            .await
-            .err()
-            .unwrap()
-            .code,
-        SafeError::CompatibilityUnverified
-    );
-}
-
-#[tokio::test]
-async fn explicit_fixture_evidence_with_a_different_contract_remains_unverified() {
-    let server = fixture().await;
-    let dir = tempfile::tempdir().unwrap();
-    let qualified = common::connection_manager(
-        ProfileRepository::open(dir.path().join("qualified.json"), Arc::new(NativeVault)).unwrap(),
-    );
-    let mut evidence = qualified.state().unwrap().compatibility_profiles[0].clone();
-    evidence.contract_sha256 = "0".repeat(64);
-    let manager = ConnectionManager::with_compatibility(
-        ProfileRepository::open(dir.path().join("profiles.json"), Arc::new(NativeVault)).unwrap(),
-        vec![evidence],
-    );
-    let id = add(&manager, "Mismatched", &server.endpoint);
-    let state = manager.check(&id, true).await.unwrap();
-    let active = state.active.unwrap();
-    assert!(!active.report.compatibility_verified);
     assert_eq!(
         manager
             .scopes(active.generation, "", None)
@@ -299,75 +290,18 @@ async fn editing_a_scope_query_cancels_its_read_without_disconnecting() {
 }
 
 #[tokio::test]
-async fn historical_qualification_cannot_authorize_the_current_contract() {
+async fn discovered_server_allows_explicit_scope_browsing() {
     let server = fixture().await;
     let dir = tempfile::tempdir().unwrap();
     let manager = ConnectionManager::new(
         ProfileRepository::open(dir.path().join("profiles.json"), Arc::new(NativeVault)).unwrap(),
     );
-    let contract: serde_json::Value =
-        serde_json::from_str(include_str!("../src/transport/operations.json")).unwrap();
-    let current_contract = contract["contractSha256"]
-        .as_str()
-        .expect("the bundled contract needs a SHA-256 digest");
-    let state = manager.state().unwrap();
-    let historical = state
-        .compatibility_profiles
-        .iter()
-        .find(|profile| profile.contract_sha256 != current_contract)
-        .expect("the compatibility catalog needs a historical contract for this test");
-    assert_ne!(
-        Some(historical.contract_sha256.as_str()),
-        Some(current_contract)
-    );
     let state = manager
         .save_profile(
             serde_json::from_value(serde_json::json!({
-                "id":null,"revision":null,"name":"Historical Server","endpoint":server.endpoint,
+                "id":null,"revision":null,"name":"Discovered Server","endpoint":server.endpoint,
                 "authentication":"unauthenticated_loopback","caPem":null,
-                "compatibility":historical.id,"keepCredential":false,"credential":null
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-    let state = manager.check(&state.profiles[0].id, true).await.unwrap();
-    let active = state.active.unwrap();
-    assert!(!active.report.compatibility_verified);
-    assert!(active.report.supported_operations.is_empty());
-    assert_eq!(
-        manager
-            .scopes(active.generation, "", None)
-            .await
-            .err()
-            .unwrap()
-            .code,
-        SafeError::CompatibilityUnverified
-    );
-}
-
-#[tokio::test]
-async fn bundled_qualification_allows_explicit_scope_browsing() {
-    let server = fixture().await;
-    let dir = tempfile::tempdir().unwrap();
-    let manager = ConnectionManager::new(
-        ProfileRepository::open(dir.path().join("profiles.json"), Arc::new(NativeVault)).unwrap(),
-    );
-    let contract: serde_json::Value =
-        serde_json::from_str(include_str!("../src/transport/operations.json")).unwrap();
-    let state = manager.state().unwrap();
-    let qualification = state
-        .compatibility_profiles
-        .iter()
-        .find(|profile| {
-            Some(profile.contract_sha256.as_str()) == contract["contractSha256"].as_str()
-        })
-        .expect("the bundled contract has a qualified Server record");
-    let state = manager
-        .save_profile(
-            serde_json::from_value(serde_json::json!({
-                "id":null,"revision":null,"name":"Explicit qualified Server","endpoint":server.endpoint,
-                "authentication":"unauthenticated_loopback","caPem":null,
-                "compatibility":qualification.id,"keepCredential":false,"credential":null
+                "keepCredential":false,"credential":null
             }))
             .unwrap(),
         )
@@ -381,23 +315,4 @@ async fn bundled_qualification_allows_explicit_scope_browsing() {
     assert!(active.report.compatibility_verified);
     server.release.notify_one();
     assert!(manager.scopes(active.generation, "", None).await.is_ok());
-}
-
-#[test]
-fn bundled_product_qualification_covers_every_desktop_operation() {
-    // Read only checked-in product records: CI fixture injection must not satisfy this gate.
-    let profiles: Vec<powercontext_desktop::connections::session::CompatibilityProfile> =
-        serde_json::from_str(include_str!("../src/connections/compatibility.json")).unwrap();
-    let contract: serde_json::Value =
-        serde_json::from_str(include_str!("../src/transport/operations.json")).unwrap();
-    let required = contract["operations"].as_object().unwrap();
-    assert!(
-        profiles.iter().any(|profile| {
-            Some(profile.contract_sha256.as_str()) == contract["contractSha256"].as_str()
-                && required
-                    .keys()
-                    .all(|operation| profile.operations.contains(operation))
-        }),
-        "the bundled contract needs a product qualification covering all Desktop operations, including statistics"
-    );
 }

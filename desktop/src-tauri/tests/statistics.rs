@@ -234,7 +234,7 @@ async fn setup() -> Fixture {
     let manager = Arc::new(common::connection_manager(
         ProfileRepository::open(dir.path().join("profiles.json"), Arc::new(NativeVault)).unwrap(),
     ));
-    let profile = manager.save_profile(serde_json::from_value(serde_json::json!({"id":null,"revision":null,"name":"Statistics fixture","endpoint":endpoint,"authentication":"unauthenticated_loopback","caPem":null,"compatibility":common::PROFILE_ID,"keepCredential":false,"credential":null})).unwrap()).unwrap().profiles[0].id.clone();
+    let profile = manager.save_profile(serde_json::from_value(serde_json::json!({"id":null,"revision":null,"name":"Statistics fixture","endpoint":endpoint,"authentication":"unauthenticated_loopback","caPem":null,"keepCredential":false,"credential":null})).unwrap()).unwrap().profiles[0].id.clone();
     let generation = manager.check(&profile, true).await.unwrap().generation;
     manager.select_scope(generation, "scope-a").await.unwrap();
     Fixture {

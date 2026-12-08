@@ -82,22 +82,9 @@ def fixture(
     }
     (root / "candidate.json").write_bytes(json_bytes(candidate))
     repo = tmp_path / "repository"
-    for folder in ("connections", "transport"):
-        (repo / "desktop/src-tauri/src" / folder).mkdir(parents=True)
+    (repo / "desktop/src-tauri/src/transport").mkdir(parents=True)
     (repo / "desktop/src-tauri/src/transport/operations.json").write_bytes(
         json_bytes({"contractSha256": "c" * 64, "operations": {"search_memory": {}}})
-    )
-    (repo / "desktop/src-tauri/src/connections/compatibility.json").write_bytes(
-        json_bytes([
-            {
-                "id": "qualified",
-                "serverCommit": "a" * 40,
-                "artifactSha256": "b" * 64,
-                "contractSha256": "c" * 64,
-                "operations": ["search_memory"],
-                "evidence": "synthetic",
-            }
-        ])
     )
     monkeypatch.setattr(product, "ROOT", repo)
     return root, digest(root / "candidate.json"), tmp_path / "product"
@@ -254,18 +241,18 @@ def test_product_staging_rejects_invalid_inputs_without_publishing(
     assert not output.exists()
 
 
-@pytest.mark.parametrize("field", ["serverCommit", "artifactSha256", "contractSha256", "operations"])
-def test_product_requires_exact_bundled_qualification(
+@pytest.mark.parametrize("field", ["contractSha256", "operations"])
+def test_product_requires_valid_desktop_contract_manifest(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     field: str,
 ) -> None:
     inputs = fixture(tmp_path, monkeypatch)
-    path = product.ROOT / "desktop/src-tauri/src/connections/compatibility.json"
-    profiles = json.loads(path.read_bytes())
-    profiles[0][field] = [] if field == "operations" else "mismatch"
-    path.write_bytes(json_bytes(profiles))
-    with pytest.raises(ValueError, match="no exact bundled product qualification"):
+    path = product.ROOT / "desktop/src-tauri/src/transport/operations.json"
+    manifest = json.loads(path.read_bytes())
+    manifest[field] = {} if field == "operations" else "mismatch"
+    path.write_bytes(json_bytes(manifest))
+    with pytest.raises(ValueError, match="missing or invalid Desktop HTTP contract manifest"):
         run(inputs)
     assert not inputs[2].exists()
 

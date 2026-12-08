@@ -70,29 +70,24 @@ export type OpsExecutorObservation = "exited" | "not_confirmed_exited" | "unknow
 export type OpsObservationState = "unknown";
 export type OpsRecoveryAction = "inspect" | "preflight" | "operation_status";
 export type Authentication = "unauthenticated_loopback" | "bearer";
-export type ProfileView = { id: string, revision: number, name: string, endpoint: string, authentication: Authentication, caPem: string | null, compatibility: string | null, credentialState: CredentialState, };
-export type ProfileInput = { id: string | null, revision: number | null, name: string, endpoint: string, authentication: Authentication, caPem: string | null, compatibility: string | null, keepCredential: boolean, credential: CredentialWriteRequest | null, };
+export type ProfileView = { id: string, revision: number, name: string, endpoint: string, authentication: Authentication, caPem: string | null, credentialState: CredentialState, };
+export type ProfileInput = { id: string | null, revision: number | null, name: string, endpoint: string, authentication: Authentication, caPem: string | null, keepCredential: boolean, credential: CredentialWriteRequest | null, };
 export type CredentialState = "not_required" | "stored" | "session_only" | "missing";
 export type Fact<T> = { value: T | null, error: ApiFailure | null, };
 export type RuntimeFact<T> = { checkedAt: number, fact: Fact<T>, };
 export type RuntimeCapabilities = { memory_extraction: boolean, handoff_generation: boolean, search_modes: Array<MemorySearchMode>, extraction: ExtractionStatus | null, };
 export type DiscoveryStatus = "supported" | "missing" | "denied" | "unavailable" | "invalid" | "incompatible";
-export type CompatibilityReason = "product_mismatch" | "schema_version" | "api_version" | "discovery_missing" | "discovery_denied" | "discovery_unavailable" | "invalid_discovery" | "qualification_required" | "qualified_profile" | "feature_missing" | "feature_version" | "operation_missing";
-export type CompatibilityStatus = "qualified" | "unsupported" | "unverified";
-export type OperationCompatibility = { status: CompatibilityStatus, reason: CompatibilityReason, qualificationId: string | null, };
+export type CompatibilityReason = "product_mismatch" | "schema_version" | "api_version" | "discovery_missing" | "discovery_denied" | "discovery_unavailable" | "invalid_discovery" | "discovered_contract" | "verified_identity" | "feature_missing" | "feature_version" | "operation_missing";
+export type CompatibilityStatus = "supported" | "unsupported" | "unverified";
+export type OperationCompatibility = { status: CompatibilityStatus, reason: CompatibilityReason, };
 export type DiscoveryResult = { status: DiscoveryStatus, server: ServerInfo | null, error: ApiFailure | null, reason: CompatibilityReason | null, operations: { [key in string]: OperationCompatibility }, };
 export type CheckReport = { connectionId: string, revision: number, checkedAt: number, liveness: Fact<HealthResponse>, readiness: Fact<ReadinessResponse>, readinessCheckedAt?: number, identity: Fact<AccessMeResponse>, connectionIdentity?: Fact<ConnectionIdentity>, capabilities: Fact<Capabilities>, compatibilityVerified: boolean, anonymousAccess: boolean, supportedOperations: Array<string>, discovery?: DiscoveryResult, };
-export type CompatibilityProfile = { id: string, serverCommit: string, contractSha256: string, artifactSha256: string, operations: Array<string>,
-/**
- * Additional client contract digests supported in Bearer mode.
- */
-authenticatedClients?: Array<string>, };
 export type ActiveView = { connectionId: string, generation: number, report: CheckReport, scope: ScopeDescriptor | null, };
 export type MemoryContext = { connectionId: string, endpoint: string, serverId: string | null, principal: AccessPrincipal | null, generation: number, scopeId: string, };
 export type WriteStatus = "pending" | "succeeded" | "failed" | "unknown";
 export type WriteRecord = { operationId: string, context: MemoryContext, status: WriteStatus, references: Array<ArtifactReference>, error: ApiFailure | null, };
 export type WriteOutcome = { record: WriteRecord, result: MemorySaveResponse | null, };
-export type DesktopState = { generation: number, profiles: Array<ProfileView>, reports: Array<CheckReport>, active: ActiveView | null, retryGeneration?: number, compatibilityProfiles: Array<CompatibilityProfile>, pendingCredentialCleanup: number, lastWrite: WriteRecord | null, };
+export type DesktopState = { generation: number, profiles: Array<ProfileView>, reports: Array<CheckReport>, active: ActiveView | null, retryGeneration?: number, pendingCredentialCleanup: number, lastWrite: WriteRecord | null, };
 export type ApiFailure = { code: SafeError, requestId: string | null,
 /**
  * Conservatively true once handed to the HTTP client, even if delivery is uncertain.

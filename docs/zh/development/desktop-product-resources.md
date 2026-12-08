@@ -11,7 +11,7 @@ description: 为产品构建准备固定摘要的独立 Ops 运行时和长期�
 
 使用目标原生平台的完整[资源生产器输出](managed-resource-production.md)：`candidate.json`、`server/catalog.json`、`server/server.tar.gz` 和展开的 `ops/`。这里要求生产器的原始输出目录，不是文件已重命名的桌面端汇总构件。保留生产证据，并从可信生产运行取得 `candidate.json` 的 SHA-256；与不可信下载一起取得的校验文件不能独立建立信任。
 
-从 `desktop/src-tauri/src/connections/compatibility.json` 选择已纳入仓库、ID 不以 `ci-` 开头的资格记录。Server 提交、实际 wheel 摘要、HTTP 契约摘要和操作覆盖范围必须与资源及 Desktop 检出版本匹配。没有匹配记录时，先按 [#2101](https://github.com/oceanbase/powercontext/issues/2101) 对该精确 Server 构建取得资格，不能复制测试记录或直接修改未验收候选的标签。
+为已验证的 Server 构建选择不以 `ci-` 或 `unqualified-candidate:` 开头的资格引用。Server 提交、实际 wheel 摘要和 HTTP 契约摘要必须与资源及 Desktop 检出版本匹配。准备产品前，先按 [#2101](https://github.com/oceanbase/powercontext/issues/2101) 对该精确 Server 构建取得资格，不能使用测试标识或直接修改未验收候选的标签。
 
 在客户端使用前，将准确的 Server 归档发布到获准的不可变 HTTPS 构件地址。允许列表应包含初始来源和经过批准的重定向来源。带签名查询参数的临时地址、占位域名、Actions 构件下载和可变的 `latest` 路径不适用。脚本拒绝查询参数和保留的占位域名；地址的不可变性、来源策略、保留期及实际可下载性仍由发布负责人确认。脚本不发网络请求。Ops 继续使用现有归档大小、摘要、文件清单检查和中断下载恢复能力。
 
@@ -25,7 +25,7 @@ uv run --locked --no-dev --group resource-build python scripts/prepare_desktop_p
   --version <桌面端X.Y.Z> \
   --server-url <已批准的不可变Server归档HTTPS地址> \
   --allowed-origin <获准的HTTPS来源> \
-  --qualification <内置产品资格记录ID>
+  --qualification <Server资格引用>
 ```
 
 重定向来源通过重复 `--allowed-origin` 提供。每次使用全新输出目录。脚本验证生产绑定、实际 Server 归档字节、完整 Ops 文件及可执行入口、目标身份和精确产品资格；复制 helper，更新目录的 URL 和资格引用，固定新目录及 Ops 清单摘要，全部验证后才原子发布暂存目录。输入保持不变。输出包括：
@@ -34,7 +34,7 @@ uv run --locked --no-dev --group resource-build python scripts/prepare_desktop_p
 - `tauri.product.conf.json`，包含产品标识 `com.powercontext.desktop`、选定的 Desktop 版本，以及保留完整 Ops 树（含隐藏文件）的目录映射。构建结束前保持暂存目录的绝对位置不变。
 - `product-resources.json`，记录生产和资源绑定及选定资格。签名和安装验收明确标记为 `not_performed`；它不是正式发布清单。
 
-从 `desktop/` 执行，不启用 `ci-fixtures` 或预览特性：
+从 `desktop/` 执行，不启用预览特性：
 
 ```sh
 pnpm install --frozen-lockfile

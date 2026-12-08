@@ -15,7 +15,9 @@
  */
 
 //! Native-owned connection and Scope context. Viewing a profile never activates it.
-use super::discovery::{DiscoveryResult, DiscoveryStatus};
+use super::discovery::{
+    CompatibilityReason, CompatibilityStatus, DiscoveryResult, DiscoveryStatus,
+};
 use super::profiles::{ProfileInput, ProfileRepository, ProfileView};
 use crate::{
     error::SafeError,
@@ -24,9 +26,9 @@ use crate::{
     },
     transport::{ApiFailure, ServerApi, wire::*},
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     future::Future,
     sync::{Arc, Mutex},
 };
@@ -93,19 +95,6 @@ impl CheckReport {
             })
     }
 }
-#[derive(Clone, Deserialize, Serialize, TS)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CompatibilityProfile {
-    pub id: String,
-    pub server_commit: String,
-    pub contract_sha256: String,
-    pub artifact_sha256: String,
-    pub operations: Vec<String>,
-    /// Additional client contract digests supported in Bearer mode.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub authenticated_clients: Option<BTreeSet<String>>,
-}
 #[derive(Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ActiveView {
@@ -124,7 +113,6 @@ pub struct DesktopState {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub retry_generation: Option<u32>,
-    pub compatibility_profiles: Vec<CompatibilityProfile>,
     pub pending_credential_cleanup: usize,
     pub last_write: Option<WriteRecord>,
 }
@@ -177,35 +165,27 @@ impl Drop for WriteGuard<'_> {
 }
 #[derive(PartialEq)]
 enum NativeIdentity {
-    Principal(AccessMeResponse),
     Connection(ConnectionIdentity),
 }
 impl NativeIdentity {
     fn from_report(report: &CheckReport) -> Result<Self, SafeError> {
-        match &report.connection_identity {
-            Some(fact) => Ok(Self::Connection(fact.value.clone().ok_or_else(|| {
-                fact.error
-                    .as_ref()
-                    .map_or(SafeError::Unauthorized, |error| error.code)
-            })?)),
-            None => Ok(Self::Principal(
-                report
-                    .identity
-                    .value
-                    .clone()
-                    .ok_or(SafeError::Unauthorized)?,
-            )),
-        }
+        let fact = report
+            .connection_identity
+            .as_ref()
+            .ok_or(SafeError::CompatibilityUnverified)?;
+        Ok(Self::Connection(fact.value.clone().ok_or_else(|| {
+            fact.error
+                .as_ref()
+                .map_or(SafeError::Unauthorized, |error| error.code)
+        })?))
     }
 
     async fn verify(&self, api: &ServerApi) -> Result<(), ApiFailure> {
-        let unchanged = match self {
-            Self::Principal(original) => api.principal().await.map(|current| current == *original),
-            Self::Connection(original) => api
-                .connection_identity()
-                .await
-                .map(|current| current == *original),
-        }?;
+        let Self::Connection(original) = self;
+        let unchanged = api
+            .connection_identity()
+            .await
+            .map(|current| current == *original)?;
         if unchanged {
             Ok(())
         } else {
@@ -237,7 +217,6 @@ pub struct ConnectionManager {
     inner: Mutex<Inner>,
     changed: watch::Sender<u32>,
     scope_reads: watch::Sender<u32>,
-    compatibility: Vec<CompatibilityProfile>,
     probes: tokio::sync::Semaphore,
     readiness_probes: tokio::sync::Semaphore,
     writes: tokio::sync::Semaphore,
@@ -249,30 +228,6 @@ pub struct ConnectionManager {
 }
 impl ConnectionManager {
     pub fn new(profiles: ProfileRepository) -> Self {
-        // No configuration becomes qualified merely because a health probe returned 200.
-        let compatibility: Vec<CompatibilityProfile> =
-            serde_json::from_str(include_str!("compatibility.json"))
-                .expect("bundled compatibility manifest");
-        #[cfg(feature = "ci-fixtures")]
-        let compatibility = {
-            let mut compatibility = compatibility;
-            compatibility.push(
-                serde_json::from_str(include_str!(concat!(
-                    env!("OUT_DIR"),
-                    "/ci-compatibility.json"
-                )))
-                .expect("explicit CI fixture qualification"),
-            );
-            compatibility
-        };
-        Self::with_compatibility(profiles, compatibility)
-    }
-    /// Supply explicit native compatibility profiles, including synthetic test fixtures.
-    /// This constructor is never exposed through IPC or renderer configuration.
-    pub fn with_compatibility(
-        profiles: ProfileRepository,
-        compatibility: Vec<CompatibilityProfile>,
-    ) -> Self {
         let (changed, _) = watch::channel(0);
         Self {
             observations: SessionObservations::default(),
@@ -286,7 +241,6 @@ impl ConnectionManager {
             }),
             changed,
             scope_reads: watch::channel(0).0,
-            compatibility,
             probes: tokio::sync::Semaphore::new(1),
             readiness_probes: tokio::sync::Semaphore::new(1),
             writes: tokio::sync::Semaphore::new(1),
@@ -326,7 +280,6 @@ impl ConnectionManager {
                 .interrupted
                 .as_ref()
                 .map(|active| active.view.generation),
-            compatibility_profiles: self.compatibility.clone(),
             pending_credential_cleanup: inner.profiles.pending_cleanup(),
             last_write: inner.last_write.clone(),
         }
@@ -414,7 +367,7 @@ impl ConnectionManager {
         let report = &interrupted.view.report;
         let identity = NativeIdentity::from_report(report)?;
         let result = Self::cancellable(&mut cancelled, async {
-            Self::verify_identity(&interrupted.api, &identity, report.server_id()).await?;
+            Self::verify_identity(&interrupted.api, &identity).await?;
             let scope = match interrupted.api.scope(scope_id).await {
                 Ok(scope) => Some(scope),
                 Err(error) if matches!(error.code, SafeError::Forbidden | SafeError::NotFound) => {
@@ -422,7 +375,7 @@ impl ConnectionManager {
                 }
                 Err(error) => return Err(error),
             };
-            Self::verify_identity(&interrupted.api, &identity, report.server_id()).await?;
+            Self::verify_identity(&interrupted.api, &identity).await?;
             Ok(scope)
         })
         .await;
@@ -454,22 +407,12 @@ impl ConnectionManager {
         &self,
         expected_generation: u32,
         endpoint: String,
-        qualification: String,
         server_version: String,
     ) -> Result<DesktopState, ApiFailure> {
         use super::profiles::Authentication;
         let endpoint = crate::transport::Endpoint::parse(&endpoint)?
             .as_str()
             .to_owned();
-        let contract: serde_json::Value =
-            serde_json::from_str(include_str!("../transport/operations.json"))
-                .map_err(|_| SafeError::InvalidResponse)?;
-        if !self.compatibility.iter().any(|profile| {
-            profile.id == qualification
-                && Some(profile.contract_sha256.as_str()) == contract["contractSha256"].as_str()
-        }) {
-            return Err(SafeError::CompatibilityUnverified.into());
-        }
         let (id, generation) = {
             let mut inner = self.lock()?;
             if inner.generation != expected_generation {
@@ -480,7 +423,6 @@ impl ConnectionManager {
                 p.endpoint == endpoint
                     && p.authentication == Authentication::UnauthenticatedLoopback
                     && p.ca_pem.is_none()
-                    && p.compatibility.as_deref() == Some(qualification.as_str())
             });
             let id = if let Some(profile) = existing {
                 profile.id.clone()
@@ -498,7 +440,6 @@ impl ConnectionManager {
                         endpoint,
                         authentication: Authentication::UnauthenticatedLoopback,
                         ca_pem: None,
-                        compatibility: Some(qualification),
                         keep_credential: false,
                         credential: None,
                     })?
@@ -571,70 +512,73 @@ impl ConnectionManager {
         };
         let mut report = Self::cancellable(&mut cancelled, async {
             // Discovery is separate from the bounded observation batch (four transport slots).
-            let discovery = api.server_info().await;
+            let discovery_response = api.server_info().await;
             let (live, identity, capabilities) =
                 tokio::join!(api.live(), api.principal(), api.capabilities());
-            let contract: serde_json::Value =
-                serde_json::from_str(include_str!("../transport/operations.json"))
-                    .map_err(|_| SafeError::InvalidResponse)?;
-            let compatible = self.compatibility.iter().find(|c| {
-                profile.compatibility.as_ref() == Some(&c.id)
-                    && (contract["contractSha256"].as_str() == Some(&c.contract_sha256)
-                        || (profile.authentication == super::profiles::Authentication::Bearer
-                            && identity.is_ok()
-                            && contract["contractSha256"].as_str().is_some_and(|digest| {
-                                c.authenticated_clients
-                                    .as_ref()
-                                    .is_some_and(|clients| clients.contains(digest))
-                            })))
-                    && !identity
+            let invalid_aux_response = identity
+                .as_ref()
+                .is_err_and(|e| e.code == SafeError::InvalidResponse)
+                || capabilities
+                    .as_ref()
+                    .is_err_and(|e| e.code == SafeError::InvalidResponse)
+                || live
+                    .as_ref()
+                    .is_err_and(|e| e.code == SafeError::InvalidResponse);
+            let capability_value = capabilities.as_ref().ok();
+            let discovery_forbidden = discovery_response
+                .as_ref()
+                .is_err_and(|e| e.code == SafeError::Forbidden);
+            let mut discovery =
+                DiscoveryResult::assess(discovery_response, capability_value, false);
+            let identity_advertised = discovery
+                .operations
+                .get("get_connection_identity")
+                .is_some_and(|op| op.status == CompatibilityStatus::Supported);
+            let connection_identity = if identity_advertised || discovery_forbidden {
+                let result = api.connection_identity().await.and_then(|value| {
+                    let deployment_matches = discovery
+                        .server
                         .as_ref()
-                        .is_err_and(|e| e.code == SafeError::InvalidResponse)
-                    && !capabilities
-                        .as_ref()
-                        .is_err_and(|e| e.code == SafeError::InvalidResponse)
-            });
-            let discovery = DiscoveryResult::assess(discovery, compatible);
-            let mut supported_operations = discovery.supported_operations();
-            let requires_identity = compatible.is_some_and(|profile| {
-                profile
-                    .operations
-                    .iter()
-                    .any(|op| op == "get_connection_identity")
-            });
-            let connection_identity = if requires_identity {
-                let result = if supported_operations
-                    .iter()
-                    .any(|op| op == "get_connection_identity")
-                {
-                    api.connection_identity().await.and_then(|value| {
-                        let deployment_matches = discovery
-                            .server
-                            .as_ref()
-                            .map_or(discovery.status == DiscoveryStatus::Denied, |server| {
-                                server.server_id == value.server_id
-                            });
-                        if deployment_matches
-                            && (value.authentication != ConnectionAuthentication::Disabled
-                                || profile.authentication
-                                    == super::profiles::Authentication::UnauthenticatedLoopback)
-                        {
-                            Ok(value)
-                        } else {
-                            Err(SafeError::StaleContext.into())
+                        .map_or(discovery.status == DiscoveryStatus::Denied, |server| {
+                            server.server_id == value.server_id
+                        });
+                    let auth_matches = match profile.authentication {
+                        super::profiles::Authentication::Bearer => {
+                            value.authentication == ConnectionAuthentication::Authenticated
                         }
-                    })
-                } else {
-                    supported_operations.clear();
-                    Err(SafeError::CompatibilityUnverified.into())
-                };
+                        super::profiles::Authentication::UnauthenticatedLoopback => {
+                            value.authentication == ConnectionAuthentication::Disabled
+                        }
+                    };
+                    if deployment_matches && auth_matches {
+                        Ok(value)
+                    } else {
+                        Err(SafeError::StaleContext.into())
+                    }
+                });
                 if result
                     .as_ref()
                     .is_err_and(|error| error.code == SafeError::StaleContext)
                 {
                     return Err(SafeError::StaleContext.into());
                 }
+                if discovery_forbidden && result.is_ok() {
+                    discovery = DiscoveryResult::assess(
+                        Err(discovery
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| SafeError::Forbidden.into())),
+                        capability_value,
+                        true,
+                    );
+                }
                 Some(Fact::from(result))
+            } else if discovery.status == DiscoveryStatus::Supported {
+                // Supported discovery without connection.identity never downgrades to Principal-only mode.
+                Some(Fact {
+                    value: None,
+                    error: Some(SafeError::CompatibilityUnverified.into()),
+                })
             } else if identity
                 .as_ref()
                 .is_err_and(|error| error.code == SafeError::RuntimeNotReady)
@@ -651,32 +595,25 @@ impl ConnectionManager {
                 .as_ref()
                 .and_then(|fact| fact.value.as_ref())
                 .is_some_and(|value| value.authentication == ConnectionAuthentication::Disabled);
-            if requires_identity
-                && connection_identity
-                    .as_ref()
-                    .and_then(|fact| fact.value.as_ref())
-                    .is_none()
-            {
+            let identity_verified = connection_identity
+                .as_ref()
+                .and_then(|fact| fact.value.as_ref())
+                .is_some();
+            if invalid_aux_response {
+                discovery.mark_unverified(CompatibilityReason::InvalidDiscovery);
+            }
+            let mut supported_operations = discovery.supported_operations();
+            if !identity_verified || invalid_aux_response {
                 supported_operations.clear();
             }
-            if !supported_operations.is_empty() {
-                if let Some(value) = connection_identity
+            if !supported_operations.is_empty()
+                && let Some(value) = connection_identity
                     .as_ref()
                     .and_then(|fact| fact.value.as_ref())
-                {
-                    NativeIdentity::Connection(value.clone())
-                        .verify(&api)
-                        .await?;
-                } else {
-                    Self::deployment_unchanged(
-                        &api,
-                        discovery
-                            .server
-                            .as_ref()
-                            .map(|server| server.server_id.as_str()),
-                    )
+            {
+                NativeIdentity::Connection(value.clone())
+                    .verify(&api)
                     .await?;
-                }
             }
             Ok(CheckReport {
                 anonymous_access,
@@ -942,8 +879,7 @@ impl ConnectionManager {
         api: &ServerApi,
         original: Option<&str>,
     ) -> Result<(), ApiFailure> {
-        // Re-observation never creates qualification or silently upgrades a legacy session.
-        let current = DiscoveryResult::assess(api.server_info().await, None);
+        let current = DiscoveryResult::assess(api.server_info().await, None, false);
         let unchanged = match current.status {
             DiscoveryStatus::Supported => original.is_some_and(|id| {
                 current
@@ -962,17 +898,8 @@ impl ConnectionManager {
                 .unwrap_or_else(|| SafeError::StaleContext.into()))
         }
     }
-    async fn verify_identity(
-        api: &ServerApi,
-        original: &NativeIdentity,
-        server_id: Option<&str>,
-    ) -> Result<(), ApiFailure> {
-        match original.verify(api).await {
-            Ok(()) if matches!(original, NativeIdentity::Principal(_)) => {
-                Self::deployment_unchanged(api, server_id).await
-            }
-            result => result,
-        }
+    async fn verify_identity(api: &ServerApi, original: &NativeIdentity) -> Result<(), ApiFailure> {
+        original.verify(api).await
     }
     fn retryable_interruption(code: SafeError) -> bool {
         matches!(
@@ -989,10 +916,10 @@ impl ConnectionManager {
         &self,
         api: &ServerApi,
         original: &NativeIdentity,
-        server_id: Option<&str>,
+        _server_id: Option<&str>,
         generation: u32,
     ) -> Result<(), ApiFailure> {
-        let result = Self::verify_identity(api, original, server_id).await;
+        let result = Self::verify_identity(api, original).await;
         if result.is_ok() {
             return result;
         }
@@ -1141,7 +1068,6 @@ impl ConnectionManager {
             .ok_or(SafeError::NotConnected)?
             .endpoint;
         let principal = match &snapshot.identity {
-            NativeIdentity::Principal(value) => Some(value.principal.clone()),
             NativeIdentity::Connection(value) => value.principal.clone(),
         };
         let server_id = snapshot.server_id.clone();
