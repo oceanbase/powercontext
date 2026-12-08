@@ -1,0 +1,182 @@
+desktop/src-tauri/src/connections/compatibility.json
+  s_52cdcb31682ac0::t_912383f7bcf7c0 2090-2109
+  s_52cdcb31682ac0::t_5cc6334654961b 2089
+pc-mate/settings.example.yaml
+  s_52cdcb31682ac0::t_07690d8c8489a1 16-18,26-30,39-43,48-50,209-211,226-227
+docs/zh/docs/operate/database-migrations.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 124
+pc-mate/src/kernel/entities.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 839-841,936-956
+  s_52cdcb31682ac0::t_e1d8e7e1fcbf62 957
+pc-mate/src/kernel/workitems.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 109
+README_CN.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 136,141,166
+pc-mate/src/powercontext.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 44,86,129-195,537-603
+pc-mate/src/run_result.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 119-133,201-227
+  s_52cdcb31682ac0::t_328e38d451cb68 228
+tests/builtin/runtime/test_statistics.py
+  s_52cdcb31682ac0::t_07690d8c8489a1 18,20,22-25,59-60,69-70,74-76,78,214-638,640
+  s_52cdcb31682ac0::t_b8b462a77b51f9 639,641-642
+pc-mate/src/intent.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 98,109-111,268-278,529-552,688-709
+  s_52cdcb31682ac0::t_6268adaddfa91e 710
+desktop/ui/src/generated/operations.ts
+  s_52cdcb31682ac0::t_039e6be0a6733c 18
+pc-mate/src/agent_cli/opencode.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 17,19,21,25,61-62,81,88,96-128,209-242
+pc-mate/src/kernel/judgements.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 206-209,318-319,321-327
+pc-mate/src/supervisor/mailbox.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 47-54,78-80,110-140,166-168,210-220
+  s_52cdcb31682ac0::t_191958c7fa1f2f 221
+src/powercontext/http/_generated/operations.py
+  s_52cdcb31682ac0::t_07690d8c8489a1 251
+docs/zh/rfcs/0072_scoped_statistics_and_usage.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 158-161
+docs/zh/index.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 11
+pc-mate/src/app.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 38-53,105-120,190-193,299,302-311,313-317,319-326,329-345,352,360,396,405,415,442,447,457-460,489-491,498-503,507-513,556-558,569,573,594,612-615,685,814-816,894,1274-1278,1618-1668
+  s_52cdcb31682ac0::t_7c678fe4401e70 1669
+pc-mate/src/channels/github.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 35-65,73,76,96-116,393,431-441,456-463,476,483-491,493-495,506-515,527-533,808-811,885-891,990-1001,1004-1005,1065-1103,1108-1125,1127-1130,1132,1135-1142,1144,1146-1187,1191-1195,1203-1204,1214-1215,1217-1224,1232-1235,1356-1368,1628-1693,1752-1761,2157-2171,2181,2211,2224-2561
+pc-mate/src/kernel/delegations.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 338-346
+README.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 136,141,166
+src/powercontext/builtin/runtime/composition.py
+  s_52cdcb31682ac0::t_07690d8c8489a1 942,1357-1359,1446-1448
+pc-mate/src/supervisor/authority.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 40-41,61,172-175,179,300,304-305,309-311
+pc-mate/src/entrypoint.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 36,188,197-212,382-399,413-417,420-421,471,481
+docs/en/docs/operate/configuration.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 233-235
+pc-mate/docs/rfc-conformance.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 38,45-47,51,57-58,70,78-80,98,109-114,121-122,152
+src/powercontext/builtin/runtime/relational.py
+  s_52cdcb31682ac0::t_07690d8c8489a1 214,348,519,578-580,679-686,692,931,938,1058-1070,1739
+src/powercontext/http/_generated/schema.py
+  s_52cdcb31682ac0::t_07690d8c8489a1 10
+website/src/data/contributors/records.jsonl
+  s_52cdcb31682ac0::t_07690d8c8489a1 4341-4567
+docs/zh/docs/get-started/manual-start.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 52,182,217
+pc-mate/src/kernel/tests.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 102,525-595
+pc-mate/src/site.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 15,18,51-53,56-58,66,76,92-107,110-112,126-131,327-370
+  s_52cdcb31682ac0::t_8ce1c1df7f1193 371
+src/powercontext/builtin/runtime/application.py
+  s_52cdcb31682ac0::t_07690d8c8489a1 26,548,1313-1314,1316,1320-1321,1323,1326,1329,4484,4578,4662
+pc-mate/src/worktree.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 32,41,66-68,212-235,237-249,298-323,329-334,387,392,404-405,409-413,417-442,457-458,466-472,475,477-483,488-493,601,633-646,662-667,686-687,835-905,909,916-1049,1080-1084,1102-1106,1130,1144-1157,1174-1175,1177-1178,1180,1188-1189,1191-1212,1220-1231,1301-1304,1387-1699,1768,1787-1884,1916-2008
+  s_52cdcb31682ac0::t_775143210d8039 2009
+docs/en/development/releasing.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 263
+integrations/dify/plugin/powercontext_dify/contract.json
+  s_52cdcb31682ac0::t_07690d8c8489a1 2
+pc-mate/src/agent_cli/mod.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 58-77,133-135,141
+pc-mate/src/kernel/contracts.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 76-78
+docs/zh/docs/operate/configuration.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 219-221
+pc-mate/src/config.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 68,169,529-531,540,557-559,567,649-654,824-832,933-935,946,985,1012,1022-1023,1055-1056,1059-1066,1118-1199,1425-1436
+  s_52cdcb31682ac0::t_67368d9fd42e53 1437
+website/src/data/contributors/README.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 3
+tests/e2e/test_topic_memory_generic_api.py
+  s_52cdcb31682ac0::t_07690d8c8489a1 706,746
+src/powercontext/builtin/runtime/statistics.py
+  s_52cdcb31682ac0::t_07690d8c8489a1 53,123,134,190-191,199,425,427
+website/src/lib/releases.ts
+  s_52cdcb31682ac0::t_07690d8c8489a1 35-73
+  s_52cdcb31682ac0::t_4ba4553fdb43a5 34
+docs/en/index.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 11
+docs/en/rfcs/0072_scoped_statistics_and_usage.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 165-170
+README_JP.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 136,141,166
+src/powercontext/builtin/runtime/config.py
+  s_52cdcb31682ac0::t_07690d8c8489a1 318-320
+desktop/src-tauri/src/transport/operations.json
+  s_52cdcb31682ac0::t_039e6be0a6733c 2
+docs/zh/docs/get-started/install-and-run.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 93,96,101,162,165-166,179,182,240,343,347,363
+tests/release_upgrades/README.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 9
+pc-mate/src/supervisor/operator.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 48-61
+docs/en/docs/get-started/install-and-run.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 93,96,101,162,165-166,179,182,240,350,354,370
+pc-mate/Cargo.toml
+  s_52cdcb31682ac0::t_07690d8c8489a1 56-60
+pc-mate/src/supervisor/mod.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 37-38,54-55,124-135,156-164,199-208,251-292,323-336,344-369,371-414,416-466,468,470-471,473,476-517,520-568,574-631,758-767,1014-1015,1019-1022,1024-1027,1032,1038-1043,1049-1050,1072-1076,1249-1269,1278-1284,1332-1352,1389,1413,1420-1423,1445-1448,1451-1458,1577-1580,1600-1603,1617-1620,1624-1640,1681-1685,1695-1717,1739-1742,1763-1766,1974-1977,2208-2210,2365-2368,2378-2380,2432,2496,2587,2589,2619,2722-2728,2730-2734,2755-2766,2768,2770,2778-2783,2788,2790,2798-2799,2802-2803,2810,2812,2819-2821,2826-2965,3031-3109,3198-3201,3264,3337-3385,3462-3505,3571-3699,3705,3708,3712-3713,3715-3772,4074,4102-4436,4547,4661-4778,5544,5568-5658
+integrations/dsh/plugins/powercontext/README.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 49-50
+pc-mate/README.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 13-16,94-97,112-114,143,370-379,419-424,484-507,515-521,542-545,559-563,639-645,673-678,713,726-728,731-734,739,743-744,747-753,913-920,944-953,964-979,993-1019,1030-1032,1058-1066
+pc-mate/src/agent_cli/claude.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 23,58-79
+src/powercontext/builtin/runtime/recall.py
+  s_52cdcb31682ac0::t_07690d8c8489a1 19-20,22-25,27-28,31,35,37-38,44-45,131,138,141-147,150,158-159,177,184-380,397
+pc-mate/src/channels/feishu.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 240-252,255,260,1016-1025
+docs/en/docs/operate/database-migrations.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 18,152
+openapi/powercontext.yaml
+  s_52cdcb31682ac0::t_07690d8c8489a1 19
+pc-mate/src/agent_cli/codex.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 20,25,45,60-81,96,100-128,171-175,205-228,261-265,282-283
+pc-mate/src/util.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 17,19,22,24-25,27,66-374,386-419,428-429,431,433-451,463-473,481-564,566,728-748,767-848,962-1137
+tests/builtin/runtime/test_relational_contexts.py
+  s_52cdcb31682ac0::t_07690d8c8489a1 27,205-208
+pc-mate/tests/command_smoke.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 62-68,164-207
+  s_52cdcb31682ac0::t_165185b91a11c4 208
+website/src/data/contributors/people.jsonl
+  s_52cdcb31682ac0::t_07690d8c8489a1 1-5,7-10,12-15,18-21,23-25,30-31,35,38-39,97,132,145,216-220
+release/upgrade-support.json
+  s_52cdcb31682ac0::t_07690d8c8489a1 3
+.github/ci-paths.toml
+  s_52cdcb31682ac0::t_07690d8c8489a1 244
+docs/en/docs/get-started/manual-start.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 52,182,217
+pc-mate/tests/settings_example.rs
+  s_52cdcb31682ac0::t_07690d8c8489a1 36-37
+release/notes/powercontext-v1.6.2.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 1-69
+docs/zh/development/releasing.md
+  s_52cdcb31682ac0::t_07690d8c8489a1 235
+pc-mate/Cargo.lock
+  s_52cdcb31682ac0::t_2bbeb53fd3cf7d 885
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "bd5358436675d8149dce50716ab38114b965ff42",
+  "prompts": {},
+  "sessions": {
+    "s_52cdcb31682ac0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23625-e3f3-7df1-9579-27c067e66238",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_039e6be0a6733c": 29,
+    "t_07690d8c8489a1": 29,
+    "t_912383f7bcf7c0": 29
+  }
+}
