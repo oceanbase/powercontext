@@ -17,7 +17,8 @@
 
 import { readFileSync } from "node:fs";
 import { request as httpsRequest } from "node:https";
-import { Readable } from "node:stream";
+import { isIP } from "node:net";
+import { addAbortSignal, Readable } from "node:stream";
 import * as tls from "node:tls";
 import type { PowerContextConfig } from "./config.js";
 import { normalizeServerUrl } from "./transport.js";
@@ -38,10 +39,50 @@ export class PowerContextRequestError extends Error {
 
 export type PowerContextClient = ReturnType<typeof createPowerContextClient>;
 
+const UNKNOWN_CA_ERRORS = new Set([
+  "CERT_UNTRUSTED",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+]);
+
+async function connectWithLegacyTrust(url: string, ca: Buffer, signal: AbortSignal): Promise<tls.TLSSocket> {
+  const target = new URL(url);
+  const host = target.hostname.replace(/^\[|\]$/g, "");
+  function connect(ca?: Buffer): Promise<tls.TLSSocket> {
+    return new Promise((resolve, reject) => {
+      const socket = tls.connect({
+        host,
+        port: Number(target.port || 443),
+        servername: isIP(host) ? undefined : host,
+        rejectUnauthorized: true,
+        ca,
+      });
+      socket.once("error", reject);
+      socket.once("secureConnect", () => {
+        socket.removeListener("error", reject);
+        resolve(socket);
+      });
+      addAbortSignal(signal, socket);
+    });
+  }
+
+  // Older Node versions can't enumerate their effective defaults. Try the private
+  // bundle only for a trust-chain failure. Both handshakes precede any HTTP bytes.
+  try {
+    return await connect();
+  } catch (error) {
+    if (!UNKNOWN_CA_ERRORS.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    return connect(ca);
+  }
+}
+
 // Send one HTTPS request that trusts the configured CA bundle in addition to the Node.js default roots.
 // Trust stays scoped to this request: nothing touches the process trust store, other clients, or plain HTTP.
 // Like fetch with `redirect: "manual"`, redirects come back as responses and are never followed.
-function requestWithCa(
+async function requestWithCa(
   url: string,
   method: string,
   headers: Record<string, string>,
@@ -49,18 +90,18 @@ function requestWithCa(
   signal: AbortSignal,
   ca: Buffer,
 ): Promise<Response> {
+  const tlsOptions = typeof tls.getCACertificates === "function"
+    ? { ca: [ca, ...tls.getCACertificates("default")], agent: false as const }
+    : await connectWithLegacyTrust(url, ca, signal).then((socket) => ({ createConnection: () => socket }));
   return new Promise((resolve, reject) => {
     const requestHeaders: Record<string, string> = { "accept-encoding": "identity", ...headers };
     if (body !== undefined) requestHeaders["content-length"] = String(Buffer.byteLength(body));
-    const defaultCAs = typeof tls.getCACertificates === "function"
-      ? tls.getCACertificates("default")
-      : tls.rootCertificates;
     const outgoing = httpsRequest(url, {
       method,
       headers: requestHeaders,
-      ca: [ca, ...defaultCAs],
+      ...tlsOptions,
+      rejectUnauthorized: true,
       signal,
-      agent: false,
     }, (incoming) => {
       try {
         const responseHeaders = new Headers();
