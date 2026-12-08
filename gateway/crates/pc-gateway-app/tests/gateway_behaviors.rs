@@ -896,6 +896,17 @@ async fn a_check_rejection_names_core_reason_and_does_not_retry() {
     assert_eq!(payload["reason_codes"], json!(["context-binding-required"]));
     assert!(gateway.peers.sent.lock().unwrap().is_empty());
     assert_eq!(gateway.peers.checks.lock().unwrap().len(), 1);
+    let metrics = gateway.metrics().await;
+    for sample in [
+        r#"powercontext_gateway_calls_total{route="chat_completions",turn_kind="user_turn",terminal="gate_rejected",outcome="no_send"} 1"#,
+        r#"powercontext_gateway_upstream_events_total{event="pre_send_block"} 1"#,
+        r#"powercontext_gateway_blocked_total{reason_class="core_send"} 1"#,
+    ] {
+        assert!(
+            metrics.lines().any(|line| line == sample),
+            "missing {sample}"
+        );
+    }
 
     for status in [401, 403, 408, 409, 413, 429, 500] {
         *gateway.peers.reject_check.lock().unwrap() = Some((

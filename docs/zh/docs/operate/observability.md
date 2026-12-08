@@ -437,7 +437,7 @@ Rust 网关在 `/gateway/metrics` 导出进程级 OpenMetrics，独立运行时�
 - `request_body_bytes` 直方图记录每次尝试交给 HTTP 客户端的最终请求体字节数。
   `response_complete_ms` 直方图记录从 HTTP 发送至正文 EOF 的毫秒数。两者均无标签。
 - `upstream_events_total` 统计编号为 2 或以上的尝试（`retry`）、收到的 HTTP 响应头（`http_response`），以及
-  零次尝试即被拦截、暂缓或准入过期的调用（`pre_send_block`）。
+  零次尝试即被拦截、暂缓、准入过期或被 Core 拒绝的调用（`pre_send_block`）。
   `upstream_http_responses_total{route,status_class}` 在观测尝试时统计已收到 HTTP 响应头的尝试。
   状态类别为 `1xx`、`2xx`、`3xx`、`4xx`、`5xx` 和 `other`。
   `upstream_http_rate_limited_total{route}` 统计 HTTP 429，属于 `4xx` 的子集。响应体未读完时，
@@ -450,6 +450,10 @@ Rust 网关在 `/gateway/metrics` 导出进程级 OpenMetrics，独立运行时�
   `main_call_duration_ms{route}` 以毫秒记录已完成的主调用流程，包含工具续轮。
   `recall_queries_total{route,path}` 对符合条件的用户回合按首次路径计一次。
   `rewritten_prepare_total{route,result}` 统计改写查询已记录的准备结果，包含刷新。
+  `recall_rewrite_total{route,result}` 统计辅助回忆的决策。
+  `recall_aux_calls_total{route,terminal}`、`recall_aux_attempts_total{route,status}`、
+  `recall_aux_cache_tokens_total{route,direction}` 和 `recall_aux_cache_responses_total{route,usage}`
+  分别统计辅助调用、其传输尝试、配对的缓存 Token 以及缓存用量覆盖情况。
   `recall_aux_duration_ms{route}` 和 `recall_aux_attempt_duration_ms{route}` 以毫秒记录辅助流程和尝试的耗时。
   `rewritten_context_bytes{route}` 以 UTF-8 字节记录改写查询取得的可复用上下文大小。
   已采样 trace 的 `recall_path`、`recall_rewrite`、`prepare_prepared`、`prepare_empty` 和 `prepare_failed`
@@ -458,7 +462,7 @@ Rust 网关在 `/gateway/metrics` 导出进程级 OpenMetrics，独立运行时�
 - `prepare_total` 按 `hit_replay`、`prepared`、`skipped`、`failed` 或 `empty` 统计准备决定。
   `injected_bytes_total` 和 `injected_contexts_total` 统计发送准入时的 UTF-8 字节与声明的上下文块。
   `context_refresh_total` 统计准备上下文的绑定失效后触发的恢复。
-- `blocked_total` 按 `local`、`core_send` 或 `core_release` 统计阻止。`withheld_total` 按是否
+- `blocked_total` 按 `local`、`core_send` 或 `core_release` 统计阻止和 Core 的请求级拒绝。`withheld_total` 按是否
   可重试统计暂扣。`degraded_total`、`send_indeterminate_total`、`evidence_dropped_total` 和
   `evidence_write_failed_total` 分别统计降级调用、可能已发送但未得到完整响应的调用、stdout 证据队列丢弃
   和 stdout 证据写入失败。

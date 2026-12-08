@@ -231,6 +231,21 @@ fn terminal_label(terminal: Terminal) -> &'static str {
     }
 }
 
+/// Every label `terminal_label` can produce, used to seed bounded series.
+pub(crate) const TERMINAL_LABELS: [&str; 11] = [
+    "release_authorized",
+    "blocked",
+    "withheld",
+    "send_indeterminate",
+    "not_sent",
+    "gate_paused",
+    "gate_rejected",
+    "degraded",
+    "admission_expired",
+    "stopped",
+    "abandoned",
+];
+
 impl EvidenceSink for ModelCall {
     fn client_route(&self) -> Option<ClientRoute> {
         Some(self.route)
@@ -272,7 +287,10 @@ impl EvidenceSink for ModelCall {
         if call.attempts == 0
             && matches!(
                 call.terminal,
-                Terminal::Blocked | Terminal::Withheld | Terminal::AdmissionExpired
+                Terminal::Blocked
+                    | Terminal::Withheld
+                    | Terminal::AdmissionExpired
+                    | Terminal::GateRejected
             )
         {
             metrics
@@ -310,7 +328,7 @@ impl EvidenceSink for ModelCall {
             metrics.release_authorized.observe(value as f64);
         }
         match call.terminal {
-            Terminal::Blocked => {
+            Terminal::Blocked | Terminal::GateRejected => {
                 let class = if call.release_decision_ms.is_some() {
                     "core_release"
                 } else if self.blocked_by_core.load(Ordering::Relaxed) {
@@ -726,6 +744,22 @@ impl EvidenceSink for ModelCall {
 mod tests {
     use super::*;
     use pc_gateway_evidence::{NoopEvidenceSink, TokenUsage, UsageEvidence};
+
+    #[test]
+    fn a_fresh_scrape_establishes_terminal_and_recall_baselines() {
+        let telemetry = Telemetry::new(Arc::new(NoopEvidenceSink), None, None);
+        let text = telemetry.metrics.render().unwrap();
+        for sample in [
+            r#"powercontext_gateway_calls_total{route="chat_completions",turn_kind="user_turn",terminal="gate_rejected",outcome="no_send"} 0"#,
+            r#"powercontext_gateway_recall_rewrite_total{route="chat_completions",result="rewritten"} 0"#,
+            r#"powercontext_gateway_recall_aux_calls_total{route="chat_completions",terminal="gate_rejected"} 0"#,
+            r#"powercontext_gateway_recall_aux_attempts_total{route="chat_completions",status="no_response"} 0"#,
+            r#"powercontext_gateway_recall_aux_cache_tokens_total{route="chat_completions",direction="cache_read"} 0"#,
+            r#"powercontext_gateway_recall_aux_cache_responses_total{route="chat_completions",usage="paired"} 0"#,
+        ] {
+            assert!(text.lines().any(|line| line == sample), "missing {sample}");
+        }
+    }
 
     #[test]
     fn first_rare_terminal_events_increment_existing_series_and_keep_tail_buckets() {

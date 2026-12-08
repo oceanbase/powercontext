@@ -333,19 +333,48 @@ impl Metrics {
                         .get_or_create(&[("route", route), ("path", path.as_str())]),
                 );
             }
+            for result in [
+                "rewritten",
+                "unchanged",
+                "skipped",
+                "invalid_response",
+                "fallback",
+            ] {
+                drop(
+                    metrics
+                        .recall_rewrite
+                        .get_or_create(&[("route", route), ("result", result)]),
+                );
+            }
+            for terminal in crate::telemetry::TERMINAL_LABELS {
+                drop(
+                    metrics
+                        .recall_aux_termination
+                        .get_or_create(&[("route", route), ("terminal", terminal)]),
+                );
+            }
+            // An attempt without observed response headers is the only status that is not an
+            // HTTP code; the observed codes appear with the first auxiliary attempt.
+            drop(metrics.recall_aux_status.get_or_create(&[
+                ("route", route.to_owned()),
+                ("status", "no_response".to_owned()),
+            ]));
+            for direction in ["input", "cache_read"] {
+                drop(
+                    metrics
+                        .recall_aux_cache_tokens
+                        .get_or_create(&[("route", route), ("direction", direction)]),
+                );
+            }
+            for usage in ["paired", "missing"] {
+                drop(
+                    metrics
+                        .recall_aux_cache_coverage
+                        .get_or_create(&[("route", route), ("usage", usage)]),
+                );
+            }
             for turn_kind in ["user_turn", "tool_continuation", "assistant_only", "empty"] {
-                for terminal in [
-                    "release_authorized",
-                    "blocked",
-                    "withheld",
-                    "send_indeterminate",
-                    "not_sent",
-                    "gate_paused",
-                    "degraded",
-                    "admission_expired",
-                    "stopped",
-                    "abandoned",
-                ] {
+                for terminal in crate::telemetry::TERMINAL_LABELS {
                     for outcome in [
                         "no_send",
                         "definitely_not_sent",

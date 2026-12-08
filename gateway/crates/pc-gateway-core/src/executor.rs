@@ -1680,6 +1680,7 @@ fn check_outcome(
             && crate::is_request_rejection(rejection.status)
         {
             recording.gate_rejected(rejection);
+            recording.sink().record_core_block();
             let call_id = recording.call_id().to_owned();
             tracing::warn!(
                 call_id,

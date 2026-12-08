@@ -496,7 +496,7 @@ or `responses`.
 - `request_body_bytes` measures final entity bytes handed to the HTTP client per attempt.
   `response_complete_ms` measures the time from HTTP send start to body EOF. Both histograms are unlabelled.
 - `upstream_events_total` counts attempts numbered two or higher (`retry`), observed HTTP headers
-  (`http_response`), and blocked, withheld or expired calls with zero attempts (`pre_send_block`).
+  (`http_response`), and blocked, withheld, expired or Core-rejected calls with zero attempts (`pre_send_block`).
   At attempt observation, `upstream_http_responses_total{route,status_class}` counts attempts with observed
   HTTP response headers. The classes are `1xx`, `2xx`, `3xx`, `4xx`, `5xx`, and `other`.
   `upstream_http_rate_limited_total{route}` counts HTTP 429 responses, a subset of `4xx`. An attempt can
@@ -510,6 +510,10 @@ or `responses`.
   `main_call_duration_ms{route}` measures completed main pipeline duration in milliseconds, including tool continuations.
   `recall_queries_total{route,path}` counts each eligible user turn once by initial path.
   `rewritten_prepare_total{route,result}` counts recorded results for changed queries, including refreshes.
+  `recall_rewrite_total{route,result}` counts auxiliary recall decisions.
+  `recall_aux_calls_total{route,terminal}`, `recall_aux_attempts_total{route,status}`,
+  `recall_aux_cache_tokens_total{route,direction}` and `recall_aux_cache_responses_total{route,usage}`
+  count auxiliary calls, their transport attempts, paired cache tokens and cache usage coverage.
   `recall_aux_duration_ms{route}` and `recall_aux_attempt_duration_ms{route}` record auxiliary pipeline and attempt duration in milliseconds.
   `rewritten_context_bytes{route}` records reusable context size in UTF-8 bytes for changed queries.
   On sampled traces, `recall_path`, `recall_rewrite`, `prepare_prepared`, `prepare_empty`, and `prepare_failed`
@@ -518,7 +522,8 @@ or `responses`.
 - `prepare_total` counts preparation decisions as `hit_replay`, `prepared`, `skipped`, `failed`, or `empty`.
   `injected_bytes_total` and `injected_contexts_total` count UTF-8 bytes and declared blocks at send admission.
   `context_refresh_total` counts recovery after a stale prepared-context binding.
-- `blocked_total` groups blocks by `local`, `core_send`, or `core_release`. `withheld_total` groups withholds
+- `blocked_total` groups blocks and Core request-level rejections by `local`, `core_send`, or `core_release`.
+  `withheld_total` groups withholds
   by retryability. `degraded_total`, `send_indeterminate_total`, `evidence_dropped_total`, and
   `evidence_write_failed_total` count degraded calls, calls possibly sent without a complete response, stdout
   evidence queue drops, and stdout evidence write failures respectively.
