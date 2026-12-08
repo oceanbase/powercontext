@@ -28,7 +28,7 @@ import math
 import sqlite3
 import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -36,6 +36,8 @@ from typing import Any, cast
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.artifacts.atomic_memory import AtomicMemoryContent
 from powercontext.builtin.artifacts.atomic_memory.errors import AtomicMemoryConflictError
@@ -50,6 +52,7 @@ from powercontext.builtin.artifacts.topic_memory import (
 )
 from powercontext.builtin.artifacts.topic_memory.search import bounded_topic_memory_query
 from powercontext.builtin.inference import EmbeddingResult, InferenceUnavailableError
+from powercontext.builtin.persistence.database import ModelUsageAttemptExpired
 from powercontext.builtin.persistence.records import RelationalRecordService
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.persistence.statistics import StatisticsRepository
@@ -82,6 +85,7 @@ from powercontext.builtin.runtime.recall_sufficiency import (
     RecallSufficiencyGate,
     recall_effort_measurement,
 )
+from powercontext.builtin.runtime.statistics import RelationalScopedStatistics
 from powercontext.builtin.runtime.topic_memory_search import TopicMemorySearcher
 from powercontext.builtin.scope import ScopeDraft
 
@@ -1631,23 +1635,41 @@ def test_default_recorder_failure_rolls_back_and_preserves_preparation(tmp_path,
     assert "private query" not in caplog.text
 
 
+@pytest.mark.parametrize("expire_at_checkout", [False, True])
 def test_default_recorder_write_contention_is_bounded_and_does_not_break_later_operations(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, expire_at_checkout
 ) -> None:
-    original = StatisticsRepository.record_recall_effort
+    original = RelationalScopedStatistics.record_recall_effort
     database = tmp_path / "effort-lock.db"
     elapsed = []
+    failures = []
 
-    async def contended_write(repository, connection, scope_id, usage_date, measurement) -> None:
-        with sqlite3.connect(database) as writer:
+    async def contended_write(statistics, effort, usage_date) -> None:
+        with closing(sqlite3.connect(database)) as writer:
             writer.execute("BEGIN IMMEDIATE")
+            # The budget includes checkout and SQLite setup, so observe the entire
+            # accounting attempt even when it expires before the repository runs.
             started = time.monotonic()
             # A loaded CI runner can spend more than a second in a generation-2 collection. Keep
             # that unrelated pause out of the measurement so the bound covers the write itself.
             was_enabled = gc.isenabled()
             gc.disable()
             try:
-                await original(repository, connection, scope_id, usage_date, measurement)
+                with monkeypatch.context() as checkout_patch:
+                    if expire_at_checkout:
+                        start = AsyncConnection.start
+
+                        async def stalled_checkout(connection, *args, **kwargs):
+                            # The native 50 ms budget must stop this before the
+                            # wall-time assertion, without hanging on a regression.
+                            await asyncio.sleep(1.2)
+                            return await start(connection, *args, **kwargs)
+
+                        checkout_patch.setattr(AsyncConnection, "start", stalled_checkout)
+                    await original(statistics, effort, usage_date)
+            except Exception as error:
+                failures.append(error)
+                raise
             finally:
                 finished = time.monotonic()
                 if was_enabled:
@@ -1655,7 +1677,7 @@ def test_default_recorder_write_contention_is_bounded_and_does_not_break_later_o
                 elapsed.append(finished - started)
                 writer.rollback()
 
-    monkeypatch.setattr(StatisticsRepository, "record_recall_effort", contended_write)
+    monkeypatch.setattr(RelationalScopedStatistics, "record_recall_effort", contended_write)
 
     async def scenario() -> None:
         async with _runtime(
@@ -1671,6 +1693,13 @@ def test_default_recorder_write_contention_is_bounded_and_does_not_break_later_o
             await _seed(runtime, scope_id, ["later business write still succeeds"])
         assert len(elapsed) == 1
         assert elapsed[0] < 1.0  # Accounting cannot consume SQLite's normal 5-second busy timeout.
+        assert len(failures) == 1
+        failure = failures[0]
+        assert isinstance(failure, (OperationalError, ModelUsageAttemptExpired))
+        if isinstance(failure, OperationalError):
+            assert failure.orig.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY
+        if expire_at_checkout:
+            assert isinstance(failure, ModelUsageAttemptExpired)
 
     asyncio.run(scenario())
 

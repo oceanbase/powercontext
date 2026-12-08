@@ -7,7 +7,26 @@ A knowledge base is a core Scope; spaces and their membership/defaults live only
 - [中文指南](../../docs/zh/docs/workflows/knowledge-base.md)
 - [Design RFC #2570](https://github.com/oceanbase/powercontext/pull/2570)
 
-Copy this **whole directory**, keeping its name `knowledge-base`, into the configured Server plugin directory.
+All commands run from the repository root. Rebuild the Dashboard first only if you changed `frontend/`; the checked-in
+assets under `ui/` are normally used as-is:
+
+```bash
+npm ci --prefix plugins/knowledge-base/frontend
+npm run build --prefix plugins/knowledge-base/frontend
+```
+
+Then copy the **whole plugin directory** to the configured Server plugin directory, keeping its name `knowledge-base`:
+
+```bash
+: "${POWERCONTEXT_SERVER_PLUGINS_DIR:?Set this to the Server plugin directory}"
+mkdir -p "$POWERCONTEXT_SERVER_PLUGINS_DIR"
+cp -R plugins/knowledge-base "$POWERCONTEXT_SERVER_PLUGINS_DIR/knowledge-base"
+```
+
+`.pluginignore` keeps `frontend/` out of discovery, fingerprinting and the runtime snapshot. `cp -R` still copies those
+files to disk; deploy from a clean checkout, or exclude `node_modules` while copying (for example with
+`rsync -a --exclude node_modules`).
+
 Install `powercontext[server,knowledge-base]` into the same environment used by Server and Workers. The plugin is
 copy-installed rather than automatically enabled by installing the Python extra.
 
@@ -16,4 +35,4 @@ and [#2660](https://github.com/oceanbase/powercontext/pull/2660). The plugin doe
 It uses `ctx.storage`, the framework writer, and the Dashboard `client.artifacts` bridge.
 
 The bundled Dashboard provides a document table, separate chunk reader, retrieval testing and settings.
-Frontend development and rebuild instructions are in [frontend/knowledge-base](../../frontend/knowledge-base/README.md).
+Frontend development and rebuild instructions are in [frontend](frontend/README.md).

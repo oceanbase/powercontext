@@ -52,6 +52,8 @@ pub enum ExecutionTerminal {
     SendIndeterminate,
     NotSent,
     GatePaused,
+    /// Core rejected a request-level check; this is not retryable and not a transport pause.
+    GateRejected,
     Degraded,
     AdmissionExpired,
     Stopped(LifecycleStopReason),

@@ -76,13 +76,22 @@ saved/restored context. Continue ordinary work and avoid repeated failed calls.
 Use the installed powercontext-project-context Skill and its references when workflow detail is needed and the Skill
 is available. Loading a Skill is not required before every response.`
 
-export function registerGuidance(ctx: { get: (name: string) => unknown }): void {
+/**
+ * The guidance describes the MCP tools and the plugin's automatic hooks. A step whose model is `withoutProvider`
+ * has neither, so its system prompt omits the section; DSH assembles the prompt per step with that step's model.
+ */
+export function registerGuidance(ctx: { get: (name: string) => unknown }, withoutProvider?: string): void {
   const systemPrompt = requireService<{
-    section: (section: { name: string; order: number; text: string }) => unknown
+    section: (section: {
+      name: string; order: number
+      text: string | ((context: { modelSelection?: { provider?: string } }) => string)
+    }) => unknown
   }>(ctx, 'systemPrompt')
   systemPrompt.section({
     name: 'tool:powercontext',
     order: 120,
-    text: GUIDANCE,
+    text: withoutProvider === undefined
+      ? GUIDANCE
+      : context => context.modelSelection?.provider === withoutProvider ? '' : GUIDANCE,
   })
 }
