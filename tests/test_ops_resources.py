@@ -224,6 +224,17 @@ def test_bad_download_never_becomes_a_cache_or_extracted_resource(
     assert not list((tmp_path / "stage").iterdir())
 
 
+def test_pinned_archive_with_a_missing_file_does_not_publish(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    archive = _archive({name: content for name, content in _FILES.items() if name != "LICENSE"})
+    _transport(monkeypatch, lambda request: httpx.Response(200, stream=httpx.ByteStream(archive)))
+    stage = tmp_path / "stage"
+
+    with pytest.raises(ResourceError, match="resource_corrupt"):
+        ResourceStore(tmp_path / "cache").prepare(_spec(archive), stage)
+
+    assert not list(stage.iterdir())
+
+
 @pytest.mark.parametrize(
     "member",
     ["../escaped", "/absolute", "C:/escaped", "python/../escape", "python/name:stream", "python/NUL", "python/name. "],

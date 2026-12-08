@@ -986,7 +986,6 @@ def _run_background(settings: ServerSettings, tracing: Any) -> None:
 
 
 async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
-    from powercontext.server.app import access_readiness_checks
     from powercontext.server.background_metrics import serve_background_metrics
     from powercontext.server.factory import _ServerReadinessProbe, create_background_metrics_app
     from powercontext.server.logging import worker_logging
@@ -1061,10 +1060,7 @@ async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
                     settings, runtime=runtime, metrics=metrics, access_control=access
                 )
 
-                async def background_access_checks() -> dict[str, str]:
-                    return await access_readiness_checks(application.state)
-
-                probe = _ServerReadinessProbe(metrics, tracing=tracing, access_checks=background_access_checks)
+                probe = _ServerReadinessProbe(application.state, metrics, tracing=tracing)
                 probe.bind(runtime)
                 resources.callback(probe.unbind)
                 await probe()

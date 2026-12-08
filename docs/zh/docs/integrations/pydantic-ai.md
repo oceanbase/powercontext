@@ -122,7 +122,7 @@ prompt 不会采集，见[自动 prompt 隐私策略](index.md#自动-prompt-隐
 
 Agent 的模型请求经过 PowerContext gateway 时，gateway 为每次模型调用准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，
 gateway 也会采集这一轮。Core 检查 gateway 转发的每个请求，拒绝不是 gateway 注入的 prepared-context 块，
-在每种隐私模式下都是如此：Core 返回 HTTP 422，gateway 返回 HTTP 503 `gate_paused`。本适配器有两处会产生这样的块：
+在每种隐私模式下都是如此：Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`。本适配器有两处会产生这样的块：
 
 - `PowerContext` Capability 在每次运行中添加一个。请改用 `PowerContextToolset`，由 gateway 采集各轮。
 - `powercontext_context` 的工具结果带有一个，Core 会拒绝把它返回给模型的请求。

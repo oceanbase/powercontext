@@ -133,12 +133,12 @@ https://powercontext.oceanbase.io/en/llms.mdx/docs/get-started/agent-install/con
 <details>
 <summary><b>自分でインストールする</b></summary>
 
-Python 3.11+、Git、[uv](https://docs.astral.sh/uv/getting-started/installation/) と、接続する Agent の CLI が必要です。以下は macOS と Linux 向けに**PowerContext 1.6.1** をインストールする手順です。Windows のサポートは実験段階です。[インストールスクリプト](https://powercontext.oceanbase.io/en/docs/get-started/install-and-run/#install-with-the-recommended-script)を使えば、Python と uv も用意できます。
+Python 3.11+、Git、[uv](https://docs.astral.sh/uv/getting-started/installation/) と、接続する Agent の CLI が必要です。以下は macOS と Linux 向けに**PowerContext 1.6.2** をインストールする手順です。Windows のサポートは実験段階です。[インストールスクリプト](https://powercontext.oceanbase.io/en/docs/get-started/install-and-run/#install-with-the-recommended-script)を使えば、Python と uv も用意できます。
 
 ウィザードは英語で表示されます。Server 用の追加のモデル API なしで明示的な保存と想起を試すには、**Basic memory** を選んでください。自動抽出には、Generation と Embedding の認証情報を設定した **Full memory** が必要です。最初のストレージには SQLite が手軽です。
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.6.1"
+uv tool install --force "powercontext[cli,server]==1.6.2"
 mkdir -p powercontext-config && cd powercontext-config
 powercontext config init --language en --output .env
 powercontext config validate --env-file .env
@@ -163,7 +163,7 @@ powercontext capabilities
 Codex には対応するバージョンの連携をインストールします。
 
 ```bash
-powercontext setup codex --env-file .env --ref powercontext-v1.6.1
+powercontext setup codex --env-file .env --ref powercontext-v1.6.2
 powercontext doctor codex
 ```
 
@@ -221,6 +221,17 @@ Codex 連携は公式メンテナンス、その他の Agent と Python フレ�
 [その他の連携と機能一覧 →](https://powercontext.oceanbase.io/en/docs/integrations/capabilities/)
 
 **アプリケーションとチーム** — [Python / HTTP / MCP](https://powercontext.oceanbase.io/en/docs/develop/interfaces/) · [Memory と Handoff](https://powercontext.oceanbase.io/en/docs/workflows/memory-and-handoff/) · [デプロイとアクセス制御](https://powercontext.oceanbase.io/en/docs/workflows/scopes-and-access/)
+
+## メンテナー Agent
+
+`pc-mate` は Feishu の会話と GitHub Issue を扱う常駐メンテナー Agent です。
+supervisor がメッセージの受信と重複排除、会話が静まるまでの待機、プロジェクト
+独自の四分類（`question`、`bug_report`、`feature_request`、`other`）の意図判定を
+行い、承認された作業を独立した Git worktree 内で動く agent に渡します。根拠と
+経験は PowerContext を通じて読み書きし、GitHub への書き込みはすべて
+メンテナーの確認を必要とします。
+
+[pc-mate：アーキテクチャ、設定、テスト手順 →](pc-mate/README.md)
 
 ## 最新情報
 

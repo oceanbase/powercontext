@@ -17,12 +17,12 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 
 use super::{check_binary, checkout_status, finish_run, AgentResult, AgentRun, AgentRunner};
 use crate::config::AgentConfig;
-use crate::util::run_command;
+use crate::util::{attempt_lease_path, run_command, run_command_with_lease};
 
 pub struct CodexRunner {
     pub binary: String,
@@ -42,11 +42,7 @@ impl AgentRunner for CodexRunner {
     }
 
     async fn run(&self, run: AgentRun, _agent: &AgentConfig) -> Result<AgentResult> {
-        let last_message = last_message_path();
-        // Remove before spawning. The path is per-invocation, but a crash can still leave this
-        // process' own earlier attempt behind, and a run that dies before writing would otherwise
-        // report that text as its answer.
-        let _ = tokio::fs::remove_file(&last_message).await;
+        let last_message = last_message_path()?;
         let args = self.args_for(&run, &last_message);
         let checkout_before = if run.read_only {
             checkout_status(&run.cwd).await
@@ -61,15 +57,28 @@ impl AgentRunner for CodexRunner {
                 run.cwd.display()
             );
         }
-        let output = run_command(
-            &self.binary,
-            &args,
-            &run.cwd,
-            Some(&run.env),
-            Some(&run.prompt),
-            run.timeout,
-        )
-        .await?;
+        let output = if run.read_only {
+            run_command(
+                &self.binary,
+                &args,
+                &run.cwd,
+                Some(&run.env),
+                Some(&run.prompt),
+                run.timeout,
+            )
+            .await?
+        } else {
+            run_command_with_lease(
+                &self.binary,
+                &args,
+                &run.cwd,
+                Some(&run.env),
+                Some(&run.prompt),
+                run.timeout,
+                &attempt_lease_path(&run.cwd),
+            )
+            .await?
+        };
         let final_text = read_last_message(&last_message)
             .await
             .filter(|text| !text.trim().is_empty())
@@ -84,15 +93,39 @@ impl AgentRunner for CodexRunner {
 /// The name used to be shared per checkout, so a controller crash left the previous answer in place
 /// and the next run, failing before it overwrote the file, was read as if that old verdict were its
 /// own. The pid separates controllers and the counter separates runs inside one process.
-fn last_message_path() -> PathBuf {
+fn last_message_path() -> Result<PathBuf> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     // Keep the helper's own file out of the checkout: a read-only run must not create `.pc-mate/`
-    // in the repository either.
-    std::env::temp_dir().join(format!(
-        "pc-mate-codex-last-message-{}-{sequence}.txt",
-        std::process::id()
-    ))
+    // in the repository either. The file is created exclusively here, so a predictable path in a
+    // shared temp directory cannot be pre-created or replaced by a symlink.
+    for attempt in 0..16 {
+        let path = std::env::temp_dir().join(format!(
+            "pc-mate-codex-last-message-{}-{sequence}-{attempt}-{}.txt",
+            std::process::id(),
+            chrono::Utc::now()
+                .timestamp_nanos_opt()
+                .unwrap_or_default()
+                .unsigned_abs()
+        ));
+        match create_private_file(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error).context("create the Codex last-message file"),
+        }
+    }
+    bail!("could not create a private Codex last-message file")
+}
+
+fn create_private_file(path: &std::path::Path) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path).map(|_| ())
 }
 
 async fn read_last_message(path: &PathBuf) -> Option<String> {
@@ -135,6 +168,11 @@ impl CodexRunner {
             "--ignore-user-config".to_string(),
             // Project execpolicy rules can also start processes; the bot has no use for them.
             "--ignore-rules".to_string(),
+            // Ignoring the user config also drops its approval policy, and the CLI default asks a
+            // human. A non-interactive run cannot answer that request, so it aborts the whole
+            // turn. The sandbox flag below is the boundary; nothing here needs an approval.
+            "-c".to_string(),
+            "approval_policy=\"never\"".to_string(),
             "--ephemeral".to_string(),
             "--sandbox".to_string(),
             if run.read_only {
@@ -163,6 +201,30 @@ impl CodexRunner {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn the_last_message_file_cannot_be_pre_created() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("message.txt");
+        create_private_file(&path).expect("the first creation succeeds");
+        assert!(
+            create_private_file(&path).is_err(),
+            "an existing file is never reused"
+        );
+        #[cfg(unix)]
+        {
+            let link = temp.path().join("link.txt");
+            std::os::unix::fs::symlink(temp.path().join("outside.txt"), &link).unwrap();
+            assert!(
+                create_private_file(&link).is_err(),
+                "a pre-created symlink is not followed"
+            );
+        }
+        let first = last_message_path().expect("a private file is created");
+        let second = last_message_path().expect("a second private file is created");
+        assert_ne!(first, second);
+        assert!(first.is_file() && second.is_file());
+    }
 
     fn runner() -> CodexRunner {
         CodexRunner {
@@ -196,6 +258,11 @@ mod tests {
         // A user MCP server can perform network writes even when the filesystem is read-only.
         assert!(args.iter().any(|arg| arg == "--ignore-user-config"));
         assert!(args.iter().any(|arg| arg == "--ignore-rules"));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "-c" && pair[1] == "approval_policy=\"never\""),
+            "a non-interactive run must not stop at an approval prompt"
+        );
         assert!(args.iter().any(|arg| arg == "--ephemeral"));
         // The prompt arrives on stdin, so a `-` must be the last argument and nothing may follow it.
         assert_eq!(args.last().map(String::as_str), Some("-"));
@@ -212,8 +279,8 @@ mod tests {
         // A shared path let a crashed run leave its answer behind, and a later run that failed
         // before writing reported that text as its own verdict. The file also lives outside the
         // checkout so a read-only run does not create `.pc-mate/` in the repository.
-        let first = last_message_path();
-        let second = last_message_path();
+        let first = last_message_path().expect("a private file is created");
+        let second = last_message_path().expect("a second private file is created");
 
         assert_ne!(first, second);
         assert_eq!(first.parent(), Some(std::env::temp_dir().as_path()));
