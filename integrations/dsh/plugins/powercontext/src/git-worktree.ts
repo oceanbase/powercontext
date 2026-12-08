@@ -120,36 +120,46 @@ function guardedGitTop(directory: string, top: string): string {
  */
 export async function workspaceLocations(directory: string, gitRoot: boolean, timeout: number): Promise<string[][]> {
   const deadline = Date.now() + timeout
-  const [rawTop = '', gitDir = '', common = ''] = gitPaths(await gitOutput(directory, GIT_ARGUMENTS, timeout))
-  const top = guardedGitTop(directory, rawTop)
+  const [sharedRawTop = '', legacyRawTop = '', gitDir = '', common = ''] = gitPaths(
+    await gitOutput(directory, GIT_ARGUMENTS, timeout),
+  )
+  const top = guardedGitTop(directory, sharedRawTop)
   const sharedOwn = top || directory
-  const hostOwn = gitRoot ? (rawTop || directory) : directory
-  if (!rawTop) return [[sharedOwn, hostOwn]]
-  const mainRoot = mainWorktreeRoot(rawTop, gitDir, common)
-  if (mainRoot === undefined) return [[sharedOwn, hostOwn]]
+  const hostOwn = gitRoot ? (legacyRawTop || directory) : directory
+  if (!sharedRawTop || !common) return [[sharedOwn, hostOwn]]
+  const sharedMain = mainWorktreeRoot(sharedRawTop, gitDir, common)
+  const legacyMain = mainWorktreeRoot(legacyRawTop, gitDir, common)
+  if (sharedMain === undefined && legacyMain === undefined) return [[sharedOwn, hostOwn]]
   // An unknown answer leaves the second path out, as for a bare repository.
   const bare = await gitOutput(directory, ['--git-dir', common, ...BARE_ARGUMENTS], deadline - Date.now())
   if (bare.trim() !== 'false') return [[sharedOwn, hostOwn]]
-  const hostMain = gitRoot ? mainRoot : mainWorktreeSubdir(directory, rawTop, mainRoot)
-  if (!top) return hostMain === undefined ? [[sharedOwn, hostOwn]] : [[sharedOwn, hostOwn], ['', hostMain]]
-  return hostMain === undefined ? [[sharedOwn, hostOwn], [mainRoot]] : [[sharedOwn, hostOwn], [mainRoot, hostMain]]
+  const hostMain =
+    legacyMain === undefined ? undefined : (gitRoot ? legacyMain : mainWorktreeSubdir(directory, legacyRawTop, legacyMain))
+  const sharedSecond = !top || sharedMain === undefined ? '' : sharedMain
+  if (!sharedSecond && hostMain === undefined) return [[sharedOwn, hostOwn]]
+  return hostMain === undefined ? [[sharedOwn, hostOwn], [sharedSecond]] : [[sharedOwn, hostOwn], [sharedSecond, hostMain]]
 }
 
 /** Return what `workspaceLocations` returns, for hosts whose hooks compute their keys synchronously. */
 export function workspaceLocationsSync(directory: string, gitRoot: boolean, timeout: number): string[][] {
   const deadline = Date.now() + timeout
-  const [rawTop = '', gitDir = '', common = ''] = gitPaths(gitOutputSync(directory, GIT_ARGUMENTS, timeout))
-  const top = guardedGitTop(directory, rawTop)
+  const [sharedRawTop = '', legacyRawTop = '', gitDir = '', common = ''] = gitPaths(
+    gitOutputSync(directory, GIT_ARGUMENTS, timeout),
+  )
+  const top = guardedGitTop(directory, sharedRawTop)
   const sharedOwn = top || directory
-  const hostOwn = gitRoot ? (rawTop || directory) : directory
-  if (!rawTop) return [[sharedOwn, hostOwn]]
-  const mainRoot = mainWorktreeRoot(rawTop, gitDir, common)
-  if (mainRoot === undefined) return [[sharedOwn, hostOwn]]
+  const hostOwn = gitRoot ? (legacyRawTop || directory) : directory
+  if (!sharedRawTop || !common) return [[sharedOwn, hostOwn]]
+  const sharedMain = mainWorktreeRoot(sharedRawTop, gitDir, common)
+  const legacyMain = mainWorktreeRoot(legacyRawTop, gitDir, common)
+  if (sharedMain === undefined && legacyMain === undefined) return [[sharedOwn, hostOwn]]
   const bare = gitOutputSync(directory, ['--git-dir', common, ...BARE_ARGUMENTS], deadline - Date.now())
   if (bare.trim() !== 'false') return [[sharedOwn, hostOwn]]
-  const hostMain = gitRoot ? mainRoot : mainWorktreeSubdir(directory, rawTop, mainRoot)
-  if (!top) return hostMain === undefined ? [[sharedOwn, hostOwn]] : [[sharedOwn, hostOwn], ['', hostMain]]
-  return hostMain === undefined ? [[sharedOwn, hostOwn], [mainRoot]] : [[sharedOwn, hostOwn], [mainRoot, hostMain]]
+  const hostMain =
+    legacyMain === undefined ? undefined : (gitRoot ? legacyMain : mainWorktreeSubdir(directory, legacyRawTop, legacyMain))
+  const sharedSecond = !top || sharedMain === undefined ? '' : sharedMain
+  if (!sharedSecond && hostMain === undefined) return [[sharedOwn, hostOwn]]
+  return hostMain === undefined ? [[sharedOwn, hostOwn], [sharedSecond]] : [[sharedOwn, hostOwn], [sharedSecond, hostMain]]
 }
 
 export async function workspacePaths(directory: string, gitRoot: boolean, timeout: number): Promise<string[]> {
@@ -199,15 +209,18 @@ function gitOutputSync(directory: string, args: string[], timeout: number): stri
   }
 }
 
-// Return the top level and the absolute Git and common directories in Git's output, each empty when unknown.
+// Return untrimmed and legacy-trimmed top levels plus absolute Git and common directories, each empty when unknown.
 function gitPaths(output: string): string[] {
   const lines = output.replace(/\r\n/gu, '\n').replace(/\n+$/u, '')
   const commonSplit = lines.lastIndexOf('\n')
   const rest = commonSplit < 0 ? '' : lines.slice(0, commonSplit)
   const gitDirSplit = rest.lastIndexOf('\n')
   const head = gitDirSplit < 0 ? '' : rest.slice(0, gitDirSplit)
-  if (head.endsWith(UNKNOWN_FORMAT)) return [head.slice(0, -UNKNOWN_FORMAT.length).trim(), '', '']
-  return [head.trim(), rest.slice(gitDirSplit + 1), lines.slice(commonSplit + 1)]
+  if (head.endsWith(UNKNOWN_FORMAT)) {
+    const rawHead = head.slice(0, -UNKNOWN_FORMAT.length)
+    return [rawHead.replace(/\r+$/u, ''), rawHead.trim(), '', '']
+  }
+  return [head.replace(/\r+$/u, ''), head.trim(), rest.slice(gitDirSplit + 1), lines.slice(commonSplit + 1)]
 }
 
 function mainWorktreeRoot(top: string, gitDir: string, common: string): string | undefined {

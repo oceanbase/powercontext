@@ -60,7 +60,7 @@ slash command 提供足够的调用上下文，因此该插件会拒绝 gateway 
 Hermes tools。
 
 provider 默认连接 `http://127.0.0.1:8000`。Server 依次解析显式 Scope、持久 session binding、当前 checkout 的跨宿主 `shared` workspace 绑定（真实 Git 根路径，优先于 Hermes 旧目录绑定）和默认 Scope。Hermes 只把 workspace 路径哈希用作外部 binding key，不会根据 profile、user、repository
-或目录生成 Scope ID。执行绑定会写入 `shared` 工作区键使本机所有 PowerContext 宿主共用该 Scope，执行清除则会一并移除共享绑定与 Hermes 的旧绑定。在没有自己 workspace binding 的 linked Git worktree 中，解析会回退使用主 checkout 的绑定；在 worktree 中建立的绑定优先，在那里绑定或清除只会改动该 worktree 自己的绑定。
+或目录生成 Scope ID。执行绑定会写入 `shared` 工作区键使本机所有 PowerContext 宿主共用该 Scope；执行清除则会一并移除共享绑定与 Hermes 的旧绑定（同时解除该 checkout 上其他宿主的共享绑定，仍保有旧绑定的宿主将回退至各自旧绑定；如需恢复请执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` 重新绑定并运行各宿主诊断核对）。在没有自己 workspace binding 的 linked Git worktree 中，解析会回退使用主 checkout 的绑定；在 worktree 中建立的绑定优先，在那里绑定或清除只会改动该 worktree 自己的绑定。
 
 ## 配置连接
 

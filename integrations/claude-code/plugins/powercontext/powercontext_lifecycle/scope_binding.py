@@ -177,7 +177,7 @@ def diagnose_scope_binding(
         return {
             "scope_id": scope_id,
             "source": "explicit",
-            "matched_key": None,
+            "matched_key": "explicit",
         }
     for key in binding_keys(host, cwd, session_id=session_id, deadline=deadline):
         try:
@@ -198,7 +198,7 @@ def diagnose_scope_binding(
         return {
             "scope_id": scope_id,
             "source": "binding",
-            "matched_key": key,
+            "matched_key": f"{key['integration']}:{key['kind']}:{key['external_id']}",
         }
     response = _request_json(
         "/v1/scope-bindings/resolve",
@@ -213,7 +213,7 @@ def diagnose_scope_binding(
     return {
         "scope_id": scope_id,
         "source": "default",
-        "matched_key": None,
+        "matched_key": "default",
     }
 
 

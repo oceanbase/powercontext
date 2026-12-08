@@ -38,10 +38,10 @@ powercontext scope binding set scp_repo --cwd /path/to/repo
 
 - 在某个检出目录写入共享绑定之前，各宿主继续命中各自原有的宿主工作区绑定。
 - 在该检出目录重新绑定一次即会写入 `("shared", "workspace", <id>)`，所有已升级宿主均会优先命中该共享绑定并覆盖旧的宿主级绑定。
-- 在宿主中清除工作区绑定会同时删除该检出目录的共享绑定与当前宿主的旧工作区绑定，避免清除后旧绑定重新生效；运行 `powercontext scope binding clear --cwd /path/to/repo` 默认清除 `shared` 共享绑定，传入 `--integration <host>` 时同时清除 `shared` 与指定宿主的旧工作区绑定。
-- 在会话启动时自动钉住已解析 Scope 的宿主（Codex 与 OpenCode）在会话中途修改工作区绑定时，已开启的活跃会话保持原 Scope，新启动会话采用新的工作区绑定。
+- 在宿主中清除工作区绑定会同时删除该检出目录的共享绑定与当前宿主的旧工作区绑定，避免清除后旧绑定重新生效。由于 `shared` 共享绑定被一并移除，该检出目录下的所有其他宿主也会同步失去共享绑定（仍保有升级前旧绑定的宿主将回退到各自的旧绑定）；运行 `powercontext scope binding clear --cwd /path/to/repo` 同样默认清除 `shared`，传入 `--integration <host>` 时一并清除 `shared` 与 `<host>`。若需在清除后重新统一各宿主，请执行 `powercontext scope binding set <scope_id> --cwd /path/to/repo` 重新绑定，并运行各宿主的诊断命令核对。
+- 在会话启动时钉住或缓存已解析 Scope 的宿主（Codex 与 OpenCode 写入持久会话绑定，Hermes 在 `initialize` 阶段解析并缓存，除非通过 Hermes 自身重绑或清除）在外部中途修改工作区绑定时，已启动的活跃会话保持原 Scope，新启动会话采用新的工作区绑定。
 - 若某个宿主确实需要使用独立 Scope，可通过显式 Scope 配置（例如 `POWERCONTEXT_CODEX_SCOPE_ID`）或会话级绑定覆盖。
-- 各宿主 Scope 诊断工具以 `allow_default=false` 逐键探测候选绑定键，并报告实际命中的键来源（`shared`、宿主自有工作区键或 `session`）。
+- 各宿主 Scope 诊断工具以 `allow_default=false` 逐键探测候选绑定键，并在 Python 与 Node 宿主间统一使用同一字符串格式报告 `matched_key`：`"explicit"`、`"<integration>:<kind>:<external_id>"`（例如 `"shared:workspace:<sha256>"` 或 `"zcode:workspace:<sha256>"`，可精确区分链接工作树自身与主检出目录的键），或 `"default"`。
 
 遵循 [RFC 1345](1345_scope_organization_and_agent_integration.md) 约束，工作区键仅用于查找既有绑定，绝不直接派生或自动创建 `scope_id`。PowerContext MCP 服务端点永远不自行计算工作区键，由宿主层利用每次事件自带的工作目录解析并注入 `scope_id`。
 
@@ -52,12 +52,12 @@ powercontext scope binding set scp_repo --cwd /path/to/repo
 给定宿主为当前会话上报的目录 `dir`（存在前导 `~` 时先展开）：
 
 ```text
-top  = 在 dir 中执行 `git rev-parse --show-toplevel` 的输出（Python 与 Node.js 均按 UTF-8 解码）
+top  = 在 dir 中执行 `git rev-parse --show-toplevel` 的输出（Python 与 Node.js 均按 UTF-8 解码，仅剥离尾部 `\r`/`\n` 以保证末尾带空格的目录名在子目录间共享同一根路径）
 root = top；但若 Git 无输出，或当 top != dir 且 top 的规范路径等于用户家目录或文件系统根目录时，
        root 回退为 dir 自身
 path = 已存在目录 root 的操作系统规范路径：
        - Node.js：`fs.realpathSync.native(root)`（并通过 `statSync` 确认为目录）
-       - Python： `os.path.realpath(root)`（在 macOS 上进一步通过 `fcntl.F_GETPATH` 获取内核规范大小写与 NFD/NFC 形式，与 `realpathSync.native` 保持逐字节一致）
+       - Python： `os.path.realpath(root)`（在 macOS 上进一步通过 `fcntl.F_GETPATH` 获取内核规范大小写与 NFD/NFC 形式，与 `realpathSync.native` 保持逐字节一致；若 `os.open` 因仅执行权限遇到 `PermissionError` 则回退至 `os.path.realpath(root)`）
        - Windows：剥离前导 `\\?\` 并将 `\\?\UNC\` 转为 `\\`，盘符 `[A-Za-z]:` 统一为大写
 id   = 严格 UTF-8(path) 字节序列的小写十六进制 SHA-256
 ```
@@ -93,14 +93,14 @@ Server 端 `ScopeBindingKey.integration` 本身为非空自由字符串（`1..12
 
 更近的位置优先于主检出目录回退（保持 #2875 语义），同一位置下 `shared` 优先于宿主旧私有键，从而保证重新绑定一次即可统一所有宿主。由于 Server 解析逻辑保持不变，若命中的绑定所指向的目标 Scope 已被删除，解析仍按契约停止并返回 `409 scope_binding_target_missing`。
 
-Codex 与 OpenCode 在未配置显式 Scope 时会将新会话首次解析出的 Scope 写入 `(host, "session", session_id)`。由于会话绑定排在工作区绑定之前，在会话中途修改工作区绑定不会改变已钉住的旧会话，新开启的会话将自动命中新的工作区绑定。
+Codex 与 OpenCode 在未配置显式 Scope 时会将新会话首次解析出的 Scope 写入 `(host, "session", session_id)`，Hermes 则在 `initialize` 时解析一次工作区 Scope（除非通过 Hermes 自身执行重绑或清除）。由于会话绑定与进程内启动状态优先于后续外部工作区变更，在会话中途从外部修改工作区绑定不会改变已启动的旧会话，新开启的会话将自动命中新的工作区绑定。
 
 ## 4. 绑定、清除、CLI 与诊断
 
-- **绑定（Bind）**：各宿主工作区脚本对已存在目录写入 `("shared", "workspace", shared_id_own)`。`powercontext scope binding set <scope_id> --cwd <dir>` 校验 `<dir>` 存在、拒绝非 `shared` 的 `--integration` 参数并写入共享绑定。
-- **清除（Clear）**：各宿主工作区脚本同时清除 `("shared", "workspace", shared_id_own)` 与 `(host, "workspace", legacy_id_own)`，任一存在即返回 `cleared=true`。`powercontext scope binding clear --cwd <dir>` 要求 `<dir>` 存在，未指定 `--integration` 时默认清除 `shared`（与 `set --cwd` 对称），指定 `--integration <host>` 时同时清除 `shared` 与 `<host>`。
+- **绑定（Bind）**：各宿主工作区脚本对已存在目录写入 `("shared", "workspace", shared_id_own)`。`powercontext scope binding set <scope_id> --cwd <dir>` 校验 `<dir>` 为已存在目录、拒绝非 `shared` 的 `--integration` 参数并为所有宿主写入共享绑定。
+- **清除（Clear）**：各宿主工作区脚本同时清除 `("shared", "workspace", shared_id_own)` 与 `(host, "workspace", legacy_id_own)`，任一存在即返回 `cleared=true`。`powercontext scope binding clear --cwd <dir>` 要求 `<dir>` 为已存在目录，未指定 `--integration` 时默认清除 `shared`（与 `set --cwd` 对称），指定 `--integration <host>` 时同时清除 `shared` 与 `<host>`。清除操作会移除所有宿主共用的 `shared` 绑定，因此仍保有升级前旧绑定的其他宿主会回退至各自旧绑定，其余宿主回退至默认 Scope。
 - **CLI 解析**：`powercontext scope resolve` 支持 `--integration shared` 及全部支持工作区绑定的宿主名（`claude-code`、`codex`、`dsh`、`hermes`、`kimi-code`、`opencode`、`pi`、`workbuddy`、`zcode`、`bub`），输出与对应宿主完全一致的键序列。
-- **诊断（Diagnostics）**：宿主 doctor 与 Scope 诊断脚本（仅限诊断命令，不在每轮对话 Hook 中执行）通过 `allow_default=false` 逐键探测 `binding_keys`，报告 `matched_key`。
+- **诊断（Diagnostics）**：宿主 doctor 与 Scope 诊断脚本（仅限诊断命令，不在每轮对话 Hook 中执行）在主 Scope 解析与 prepare 探测完成后，使用独立的有界超时预算通过 `allow_default=false` 逐键探测 `binding_keys`，将 `matched_key` 统一报告为 `"explicit"`、`"<integration>:<kind>:<external_id>"` 或 `"default"`（若慢服务端下可选逐键探测超时，则仅省略 `matched_key` 而不使主检查失败）。
 
 # Drawbacks
 
@@ -122,7 +122,8 @@ Codex 与 OpenCode 在未配置显式 Scope 时会将新会话首次解析出的
 
 - **多机或容器相同挂载路径边界**：工作区身份仅哈希本地检出目录规范路径，不引入机器 ID。当多台机器或多个 devcontainer 在完全相同的路径（例如 `/workspaces/app`）挂载仓库并连接同一个 PowerContext Server 时，它们会共享该路径对应的工作区绑定；不同路径仍保持独立。
 - **Git 未安装、超时或 `safe.directory` 拒绝**：当 Git 在超时预算内无法返回顶层目录时，`root` 安全回退为 `dir`，不会阻断会话请求。
-- **存量宿主私有工作区绑定的清除**：通过 CLI 清除本 RFC 之前的 `<host>:workspace` 绑定时，使用 `powercontext scope binding clear --cwd <dir> --integration <host>`（对于 `dsh`、`opencode`、`pi`、`kimi-code`、`hermes`、`bub` 等按当前目录派生的宿主，若无遮蔽它的共享绑定，需对曾绑定的对应目录传入 `--cwd`）。由于 `--cwd` 要求目录存在，目录从磁盘删除后的残留绑定通过 `--kind workspace --external-id <id>` 清除。
+- **存量宿主私有工作区绑定的清除**：若要退役本 RFC 之前的 `<host>:workspace` 旧绑定并让检出目录继续使用共享 Scope，采用“先清除、再重绑”两步操作：先执行 `powercontext scope binding clear --cwd <dir> --integration <host>`（对于 `dsh`、`opencode`、`pi`、`kimi-code`、`hermes`、`bub` 等按当前目录派生的宿主，对曾绑定的目录传入 `--cwd`）一并删除 `shared` 与 `<host>`，随后立即执行 `powercontext scope binding set <scope_id> --cwd <dir>` 恢复共享绑定并运行各宿主诊断核对。若已知旧绑定的 `<external_id>` 哈希（例如通过 `matched_key` 获取，或目录已从磁盘删除），也可直接执行 `powercontext scope binding clear --integration <host> --kind workspace --external-id <id>` 单独退役该旧键而不影响 `shared`。
+- **非 Git 目录下 macOS `/System/Volumes/Data` 前缀与 `0111` 权限边界**：在 Git 工作树之外，若直接传入显式带 `/System/Volumes/Data/...` firmlink 前缀的路径，Python `fcntl.F_GETPATH` 会消去该前缀而 Node.js `fs.realpathSync.native` 保留该前缀，改用常规 `/Users/...` 路径访问即可保持一致（Git 工作树内 `git rev-parse --show-toplevel` 已先行规范化）。当目录权限为 `0111`（仅执行无读权限）导致 `os.open` 报 `PermissionError` 时，Python 回退为 `os.path.realpath`，大小写一致时仍能生成相同哈希，但不再做 APFS 大小写反查。
 - **Windows 长路径策略（`LongPathsEnabled=0`）**：在未开启长路径支持（Windows 默认 `LongPathsEnabled=0`）的系统上，当工作区根路径本身达到或超过 `MAX_PATH`（约 260 字符）且未携带 `\\?\` 前缀时，Python 标准库目录检查会失败并省略 `shared` 键，而 Node.js（`libuv`）仍能解析；根路径短于 `MAX_PATH` 的常规检出不受影响。
 - **跨平台验证覆盖范围**：在 Windows 上，Python `ntpath.realpath` 与 Node `fs.realpathSync.native` 底层均调用 `GetFinalPathNameByHandleW`，跨运行时路径、目录联接（junction）与家目录守卫一致性在 CI 的 Linux 与 `windows-latest` 任务中持续验证；macOS `fcntl.F_GETPATH` 的 APFS 大小写与 NFD/NFC 一致性已在 macOS 本机验证（CI 未单独配置 macOS Python 测试任务）。
 

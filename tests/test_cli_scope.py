@@ -677,3 +677,55 @@ def test_scope_binding_clear_help_describes_shared_default() -> None:
     cleaned = unstyle(result.output).replace("│", " ")
     help_text = " ".join(cleaned.split())
     assert "defaults to 'shared' with --cwd" in help_text
+    assert "hosts with older bindings fall back to them" in help_text
+
+
+def test_scope_binding_set_rejects_regular_file_with_clear_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    regular_file = tmp_path / "README.md"
+    regular_file.write_text("hi\n", encoding="utf-8")
+    client = _recording_type(_descriptor())()
+    monkeypatch.setattr(client_cli, "PowerContextClient", lambda *_args, **_kwargs: client)
+    result = CliRunner().invoke(create_cli([]), ["scope", "binding", "set", "scp_test", "--cwd", str(regular_file)])
+    assert result.exit_code == 2
+    assert "Workspace path is not a directory." in unstyle(result.output)
+
+
+def test_zcode_cli_resolve_and_clear_preserve_legacy_fallback_on_trailing_whitespace_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if os.name == "nt":
+        pytest.skip("Windows strips trailing spaces from directory names")
+    git = which("git")
+    assert git is not None
+    checkout = tmp_path.resolve() / "ws "
+    sub = checkout / "sub"
+    subprocess.run([git, "init", "-q", str(checkout)], check=True, timeout=10)
+    sub.mkdir()
+
+    expected_shared = client_cli.workspace_identity(str(checkout))
+    assert expected_shared is not None
+    expected_zcode_legacy = hashlib.sha256(os.path.realpath(str(sub)).encode("utf-8")).hexdigest()
+
+    resolve_client, _ = _invoke(
+        monkeypatch,
+        _descriptor("scp_legacy"),
+        ["scope", "resolve", "--cwd", str(sub), "--integration", "zcode"],
+    )
+    resolve_req = resolve_client.calls[0]
+    assert isinstance(resolve_req, ResolveScopeBindingRequest)
+    assert [(k.integration, k.kind, k.external_id) for k in resolve_req.binding_keys] == [
+        ("shared", "workspace", expected_shared),
+        ("zcode", "workspace", expected_zcode_legacy),
+    ]
+
+    clear_client, _ = _invoke(
+        monkeypatch,
+        ClearScopeBindingResponse(cleared=True),
+        ["scope", "binding", "clear", "--cwd", str(sub), "--integration", "zcode"],
+    )
+    assert [(call.key.integration, call.key.kind, call.key.external_id) for call in clear_client.calls] == [
+        ("shared", "workspace", expected_shared),
+        ("zcode", "workspace", expected_zcode_legacy),
+    ]

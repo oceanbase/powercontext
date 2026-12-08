@@ -782,7 +782,7 @@ def test_diagnose_scope_binding_identifies_the_matching_key(
     assert report == {
         "scope_id": "scp_legacy",
         "source": "binding",
-        "matched_key": legacy_key,
+        "matched_key": f"codex:workspace:{legacy_key['external_id']}",
     }
 
 

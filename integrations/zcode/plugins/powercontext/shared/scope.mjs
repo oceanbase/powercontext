@@ -42,14 +42,13 @@ export function sessionIdentity(input) {
   return id
 }
 
-function legacyPath(path) {
-  try { return realpathSync(path) } catch { return resolve(path) }
+function realPath(path) {
+  if (!path) return undefined
+  try { return realpathSync(path) } catch { return undefined }
 }
 
-export function currentWorkspace(cwd) {
-  const directory = resolve(cwd)
-  const [sharedRoot = directory] = workspaceLocationsSync(directory, true, 500)[0] ?? [directory]
-  return legacyPath(sharedRoot)
+function legacyOwnPath(hostPath, directory) {
+  return realPath(hostPath) ?? realPath(directory) ?? directory
 }
 
 // Binding writes the shared key; clearing removes both the shared key and ZCode's legacy key.
@@ -64,7 +63,7 @@ export function workspaceKey(cwd) {
 export function legacyWorkspaceKey(cwd) {
   const directory = resolve(cwd)
   const [, hostPath = directory] = workspaceLocationsSync(directory, true, 500)[0] ?? [directory, directory]
-  return { integration: 'zcode', kind: 'workspace', external_id: sha256(legacyPath(hostPath)) }
+  return { integration: 'zcode', kind: 'workspace', external_id: sha256(legacyOwnPath(hostPath, directory)) }
 }
 
 export function bindingKeys(input, settings) {
@@ -74,13 +73,16 @@ export function bindingKeys(input, settings) {
   if (sessionId) keys.push({ integration: 'zcode', kind: 'session', external_id: sessionId })
   if (nonempty(input.cwd)) {
     const directory = resolve(input.cwd)
-    for (const [sharedRoot = directory, hostPath] of workspaceLocationsSync(directory, true, 500)) {
+    const locations = workspaceLocationsSync(directory, true, 500)
+    for (let index = 0; index < locations.length; index += 1) {
+      const [sharedRoot = directory, hostPath] = locations[index]
       const externalId = workspaceIdentity(sharedRoot)
       if (externalId !== undefined) {
         keys.push({ integration: SHARED_WORKSPACE_INTEGRATION, kind: 'workspace', external_id: externalId })
       }
       if (hostPath !== undefined) {
-        keys.push({ integration: 'zcode', kind: 'workspace', external_id: sha256(legacyPath(hostPath)) })
+        const workspace = index === 0 ? legacyOwnPath(hostPath, directory) : (realPath(hostPath) ?? resolve(hostPath))
+        keys.push({ integration: 'zcode', kind: 'workspace', external_id: sha256(workspace) })
       }
     }
   }

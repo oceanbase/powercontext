@@ -2658,21 +2658,23 @@ function guardedGitTop(directory, top) {
 */
 async function workspaceLocations(directory, gitRoot, timeout) {
 	const deadline = Date.now() + timeout;
-	const [rawTop = "", gitDir = "", common = ""] = gitPaths(await gitOutput(directory, GIT_ARGUMENTS, timeout));
-	const top = guardedGitTop(directory, rawTop);
+	const [sharedRawTop = "", legacyRawTop = "", gitDir = "", common = ""] = gitPaths(await gitOutput(directory, GIT_ARGUMENTS, timeout));
+	const top = guardedGitTop(directory, sharedRawTop);
 	const sharedOwn = top || directory;
-	const hostOwn = gitRoot ? rawTop || directory : directory;
-	if (!rawTop) return [[sharedOwn, hostOwn]];
-	const mainRoot = mainWorktreeRoot(rawTop, gitDir, common);
-	if (mainRoot === void 0) return [[sharedOwn, hostOwn]];
+	const hostOwn = gitRoot ? legacyRawTop || directory : directory;
+	if (!sharedRawTop || !common) return [[sharedOwn, hostOwn]];
+	const sharedMain = mainWorktreeRoot(sharedRawTop, gitDir, common);
+	const legacyMain = mainWorktreeRoot(legacyRawTop, gitDir, common);
+	if (sharedMain === void 0 && legacyMain === void 0) return [[sharedOwn, hostOwn]];
 	if ((await gitOutput(directory, [
 		"--git-dir",
 		common,
 		...BARE_ARGUMENTS
 	], deadline - Date.now())).trim() !== "false") return [[sharedOwn, hostOwn]];
-	const hostMain = gitRoot ? mainRoot : mainWorktreeSubdir(directory, rawTop, mainRoot);
-	if (!top) return hostMain === void 0 ? [[sharedOwn, hostOwn]] : [[sharedOwn, hostOwn], ["", hostMain]];
-	return hostMain === void 0 ? [[sharedOwn, hostOwn], [mainRoot]] : [[sharedOwn, hostOwn], [mainRoot, hostMain]];
+	const hostMain = legacyMain === void 0 ? void 0 : gitRoot ? legacyMain : mainWorktreeSubdir(directory, legacyRawTop, legacyMain);
+	const sharedSecond = !top || sharedMain === void 0 ? "" : sharedMain;
+	if (!sharedSecond && hostMain === void 0) return [[sharedOwn, hostOwn]];
+	return hostMain === void 0 ? [[sharedOwn, hostOwn], [sharedSecond]] : [[sharedOwn, hostOwn], [sharedSecond, hostMain]];
 }
 function existingDirectory(directory) {
 	if (!directory) return false;
@@ -2704,12 +2706,17 @@ function gitPaths(output) {
 	const rest = commonSplit < 0 ? "" : lines.slice(0, commonSplit);
 	const gitDirSplit = rest.lastIndexOf("\n");
 	const head = gitDirSplit < 0 ? "" : rest.slice(0, gitDirSplit);
-	if (head.endsWith(UNKNOWN_FORMAT)) return [
-		head.slice(0, -23).trim(),
-		"",
-		""
-	];
+	if (head.endsWith(UNKNOWN_FORMAT)) {
+		const rawHead = head.slice(0, -23);
+		return [
+			rawHead.replace(/\r+$/u, ""),
+			rawHead.trim(),
+			"",
+			""
+		];
+	}
 	return [
+		head.replace(/\r+$/u, ""),
 		head.trim(),
 		rest.slice(gitDirSplit + 1),
 		lines.slice(commonSplit + 1)

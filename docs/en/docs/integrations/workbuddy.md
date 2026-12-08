@@ -253,8 +253,10 @@ operation persists the workspace binding in PowerContext. The workspace path is 
 key; the plugin never derives a Scope ID from it.
 
 The workspace is the Git root and writes the cross-host `shared` workspace key (resolved ahead of any legacy `workbuddy`
-workspace key), so binding a checkout once applies across every PowerContext host on the machine and clearing removes
-both the shared binding and WorkBuddy's legacy binding. A linked Git worktree that has no workspace binding of its own
+workspace key), so binding a checkout once applies across every PowerContext host on the machine. Clearing removes both
+the shared binding and WorkBuddy's legacy binding, which also unbinds the checkout for every other host (hosts that
+still have older per-host bindings return to them); re-bind with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`
+and check each host's diagnostic to restore a shared Scope. A linked Git worktree that has no workspace binding of its own
 uses its main checkout's binding, so a checkout's binding also covers its linked worktrees. Bind inside the worktree to
 give it a separate Scope; binding and clearing there change only the worktree's own binding.
 

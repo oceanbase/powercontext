@@ -367,35 +367,7 @@ export async function diagnoseServer(
       return check('resolve_scope_binding', 'unscoped', 'Scope resolution returned no usable Scope.',
         'Check the explicit Scope override, workspace binding and Server default Scope. Doctor does not create bindings.')
     }
-    const workspace = sessionCwd(cwd)
-    let matchedKey: string | undefined = runtime.config.scopeId ? 'explicit' : 'default'
-    if (!runtime.config.scopeId && workspace) {
-      for (const candidate of await workspaceBindingKeys(workspace)) {
-        try {
-          const single = await runtime.client.request('resolve_scope_binding', {
-            explicit_scope_id: undefined,
-            allow_default: false,
-            binding_keys: [candidate],
-          }, signal)
-          const singleScope = record(single.value) && typeof single.value.scope_id === 'string'
-            ? single.value.scope_id.trim() : ''
-          if (singleScope) {
-            matchedKey = `${candidate.integration}:${candidate.kind}`
-            break
-          }
-        } catch (error) {
-          if (error instanceof ServerResponseError && error.statusCode === 404 && error.code === 'scope_not_found') {
-            continue
-          }
-          matchedKey = undefined
-          break
-        }
-      }
-    }
-    return {
-      ...check('resolve_scope_binding', 'scope_resolved', 'The Server resolved the current session Scope.', undefined, 'ok'),
-      ...(matchedKey ? { matched_key: matchedKey } : {}),
-    }
+    return check('resolve_scope_binding', 'scope_resolved', 'The Server resolved the current session Scope.', undefined, 'ok')
   })
   checks.prepare = scopeId ? await probe('prepare_context', async () => {
     const response = await runtime.client.request('prepare_context', {
@@ -414,6 +386,41 @@ export async function diagnoseServer(
         : 'The prepare route returned valid context; Doctor discarded the content without injecting it.')
   }) : check('prepare_context', 'scope_unavailable', 'Not checked because the current Scope could not be resolved.',
     'Resolve the Scope check first.', 'skipped')
+  if (scopeId && checks.scope.state === 'ok') {
+    if (runtime.config.scopeId) {
+      checks.scope.matched_key = 'explicit'
+    } else {
+      const workspace = sessionCwd(cwd)
+      if (workspace) {
+        const keySignal = AbortSignal.timeout(1500)
+        let keyProbeFailed = false
+        for (const candidate of await workspaceBindingKeys(workspace)) {
+          try {
+            const single = await runtime.client.request('resolve_scope_binding', {
+              explicit_scope_id: undefined,
+              allow_default: false,
+              binding_keys: [candidate],
+            }, keySignal)
+            const singleScope = record(single.value) && typeof single.value.scope_id === 'string'
+              ? single.value.scope_id.trim() : ''
+            if (singleScope) {
+              checks.scope.matched_key = `${candidate.integration}:${candidate.kind}:${candidate.external_id}`
+              break
+            }
+          } catch (error) {
+            if (error instanceof ServerResponseError && error.statusCode === 404 && error.code === 'scope_not_found') {
+              continue
+            }
+            keyProbeFailed = true
+            break
+          }
+        }
+        if (!keyProbeFailed && !checks.scope.matched_key) {
+          checks.scope.matched_key = 'default'
+        }
+      }
+    }
+  }
   checks.mcp_catalog = nativeMcpCatalog(toolCatalog, toolScope)
   return {
     ok: Object.entries(checks).every(([name, value]) => (name === 'mcp_catalog' && value.code !== 'legacy_memory_operation_unsupported') || value.state === 'ok'),

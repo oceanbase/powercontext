@@ -128,7 +128,7 @@ powercontext doctor zcode --json
 | `hooks` | 检查 `node --version`、`hooks/hooks.json` 和 `hooks/user_prompt_submit.mjs`。 |
 | `mcp` | 检查安装后的 `.mcp.json` 与 `powercontext.json` 是否指向同一 Server，鉴权占位符是否匹配。 |
 | `server` | 启动 Server，核对监听地址及 `/health/ready`；这个检查不执行 Memory 读写。 |
-| `protected_api` / `scope_probe` | 检查启动诊断进程的鉴权、CA、Scope 权限与显式 Scope；不要关闭证书校验。 |
+| `protected_api` / `scope_probe` | 检查启动诊断进程的鉴权、CA、Scope 权限与显式 Scope（`scope_probe` 报告 `scope_id`、`session_key_used` 与 `matched_key`）；不要关闭证书校验。 |
 | `runtime` | 检查实际 data 路径、时间、配置一致性与各阶段；缺失记录不表示当前宿主加载成功。 |
 
 ## 查询 Hook 运行观察
@@ -337,7 +337,7 @@ TLS 握手失败，因此远端端口的直接 HTTPS 接入尚未验收。
   `PreparedHandoff`，不要省略或编造字段。读取结果标记为 `untrusted_history`，需结合当前项目状态核实。
 
 Hook 按 `POWERCONTEXT_ZCODE_SCOPE_ID`、当前 session binding、当前 checkout 的跨宿主 `shared` workspace 绑定（优先于旧的 `zcode` workspace 绑定）、Server 默认 Scope
-解析 Scope。workspace 使用 Git 根目录或工作目录的规范化路径哈希作为 binding key；路径本身不是 Scope ID。执行 `bind` 会写入 `shared` 键使本机所有 PowerContext 宿主共用该 Scope，`unbind` 则同时清除 `shared` 键与 ZCode 的旧键。
+解析 Scope。workspace 使用 Git 根目录或工作目录的规范化路径哈希作为 binding key；路径本身不是 Scope ID。执行 `bind` 会写入 `shared` 键使本机所有 PowerContext 宿主共用该 Scope，`unbind` 则同时清除 `shared` 键与 ZCode 的旧键（这也会同步解除该 checkout 上其他宿主的共享绑定，仍保有旧绑定的宿主将回退至各自旧绑定；如需恢复请执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` 重新绑定并运行各宿主诊断核对）。
 没有自己 workspace binding 的 linked Git worktree 会使用其主 checkout 的绑定，
 所以 checkout 的绑定也覆盖它的 linked worktree。要让 worktree 使用单独的 Scope，在 worktree 内执行绑定；
 在那里执行 `bind` 和 `unbind`，只会改动该 worktree 自己的绑定。

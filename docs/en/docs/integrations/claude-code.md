@@ -152,10 +152,12 @@ remote or directory. Set an explicit Scope only when that separation or sharing 
 
 The workspace is the Git root, so the binding covers the checkout's subdirectories and uses the cross-host `shared`
 workspace key (ahead of any legacy `claude-code` workspace key). Binding a checkout once therefore applies across every
-PowerContext host on the machine, and clearing removes both the shared binding and Claude Code's legacy workspace
-binding. A linked Git worktree that has no workspace binding of its own uses its main checkout's binding, so a session
-started in such a worktree shares the checkout's Scope. Bind inside the worktree to give it a separate Scope. Binding
-and clearing there change only the worktree's own binding.
+PowerContext host on the machine. Clearing removes both the shared binding and Claude Code's legacy workspace binding,
+which also unbinds the checkout for every other host (any host that still has an older per-host binding returns to it);
+to restore a shared Scope across hosts, re-bind with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and check
+each host's diagnostic. A linked Git worktree that has no workspace binding of its own uses its main checkout's binding,
+so a session started in such a worktree shares the checkout's Scope. Bind inside the worktree to give it a separate
+Scope. Binding and clearing there change only the worktree's own binding.
 
 ## Use explicit Memory and Handoff operations
 

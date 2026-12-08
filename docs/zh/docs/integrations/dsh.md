@@ -444,7 +444,7 @@ finalization 结果，不额外包装或只提取其中的内容。
 
 插件按 `POWERCONTEXT_DSH_SCOPE_ID`、当前 checkout 的跨宿主 `shared` workspace 绑定（真实 Git 根路径，优先于 DSH 旧目录绑定）、Server 默认 Scope 的顺序解析一个由
 Server 管理的 Scope。workspace 路径只会哈希为外部 binding key。缺少 workspace 时使用 Server 默认 Scope，
-不会把 Harness 进程目录作为 Scope。通过 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` 或其他宿主脚本绑定一次 checkout，即可在 DSH 的各子目录与符号链接路径下生效；在没有自己 workspace binding 的 linked Git worktree 中，主 checkout 的绑定同样会自动回退生效。
+不会把 Harness 进程目录作为 Scope。通过 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` 或其他宿主脚本绑定一次 checkout，即可在 DSH 的各子目录与符号链接路径下生效；在没有自己 workspace binding 的 linked Git worktree 中，主 checkout 的绑定同样会自动回退生效。通过 CLI 或任意宿主清除该 checkout 绑定会移除所有宿主共用的 `shared` 绑定（仍保有升级前旧绑定的宿主将回退至各自旧绑定），如需恢复请执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` 重新绑定并运行各宿主诊断核对。
 
 插件在模型分析提示词前只调用一次 `POST /v1/context/prepare`，关闭提示词召回时不调用。显式 `remember_memory` 不需要模型。
 

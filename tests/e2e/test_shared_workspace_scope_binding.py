@@ -41,6 +41,7 @@ from powercontext.cli.app import create_cli
 from powercontext.client import PowerContextClient
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import McpConfig, ServerSettings
+from powercontext_integration_lifecycle.git_worktree import workspace_identity
 from tests.e2e.server_startup import wait_for_server_startup
 from tests.git_worktree_support import make_git_layout
 
@@ -291,11 +292,7 @@ def test_shared_workspace_binding_resolves_across_all_hosts_and_preserves_legacy
             assert _resolve_ts_hosts(node, base_url, subdir)["pi"] == legacy_pi_scope
             claude_diag_legacy = json.loads(run_py_script(CLAUDE_SCRIPT, "--cwd", str(subdir), "--diagnose"))
             assert claude_diag_legacy["scope_id"] == legacy_claude_scope
-            assert claude_diag_legacy["matched_key"] == {
-                "integration": "claude-code",
-                "kind": "workspace",
-                "external_id": claude_legacy_id,
-            }
+            assert claude_diag_legacy["matched_key"] == f"claude-code:workspace:{claude_legacy_id}"
 
             # 2. Bind once via Codex from a symlinked subdirectory; every host resolves main_scope everywhere.
             assert run_py_script(codex_script, "--cwd", str(symlink_subdir), "--bind-scope", main_scope) == main_scope
@@ -304,11 +301,12 @@ def test_shared_workspace_binding_resolves_across_all_hosts_and_preserves_legacy
                 resolved = resolve_all_hosts(target_dir)
                 assert set(resolved.values()) == {main_scope}, (target_dir, resolved)
 
-            # Verify diagnostics report shared:workspace as the winning key.
+            # Verify diagnostics report shared:workspace:<id> in one canonical string shape across Python and Node.
+            expected_shared_key = f"shared:workspace:{workspace_identity(str(layout.checkout))}"
             codex_diag = json.loads(run_py_script(codex_script, "--cwd", str(subdir), "--diagnose"))
             assert codex_diag["scope_id"] == main_scope
             assert codex_diag["source"] == "binding"
-            assert codex_diag["matched_key"]["integration"] == "shared"
+            assert codex_diag["matched_key"] == expected_shared_key
 
             zcode_doc = json.loads(
                 subprocess.run(
@@ -321,7 +319,7 @@ def test_shared_workspace_binding_resolves_across_all_hosts_and_preserves_legacy
                     timeout=15,
                 ).stdout
             )
-            assert zcode_doc["checks"]["scope_probe"]["matched_key"] == "shared:workspace"
+            assert zcode_doc["checks"]["scope_probe"]["matched_key"] == expected_shared_key
 
             kimi_doc = json.loads(
                 subprocess.run(
@@ -333,7 +331,7 @@ def test_shared_workspace_binding_resolves_across_all_hosts_and_preserves_legacy
                     timeout=15,
                 ).stdout
             )
-            assert kimi_doc["checks"]["scope"]["checks"]["matched_key"] == "shared:workspace"
+            assert kimi_doc["checks"]["scope"]["checks"]["matched_key"] == expected_shared_key
 
             # 3. A linked worktree's own shared binding overrides the main checkout across all hosts.
             assert run_zcode_scope("bind", worktree_subdir, "--scope-id", worktree_scope)["scope_id"] == worktree_scope

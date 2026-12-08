@@ -38,10 +38,10 @@ Existing deployments need no migration:
 
 - Before a checkout receives a shared binding, each host continues resolving its existing per-host binding.
 - Binding the checkout once writes `("shared", "workspace", <id>)`, which takes precedence over older per-host workspace bindings in every updated host.
-- Clearing a workspace binding from a host removes both the shared binding and that host's legacy workspace binding for the checkout so the old per-host binding does not reappear; `powercontext scope binding clear --cwd /path/to/repo` clears `shared` by default, or `shared` plus a specific host's legacy workspace binding when `--integration <host>` is supplied.
-- Hosts that pin a resolved Scope to the session at startup (Codex and OpenCode) keep an active session on its existing Scope when a workspace binding changes mid-session; new sessions pick up the workspace binding.
+- Clearing a workspace binding from a host removes both the shared binding and that host's legacy workspace binding for the checkout so the old per-host binding does not reappear. Because the `shared` binding is removed, every other host on that checkout also loses the shared binding (and any host that still has an older per-host binding falls back to it); `powercontext scope binding clear --cwd /path/to/repo` likewise clears `shared` by default, or `shared` plus `<host>` when `--integration <host>` is supplied. To re-unify hosts after clearing, re-bind with `powercontext scope binding set <scope_id> --cwd /path/to/repo` and check each host's diagnostic.
+- Hosts that pin or cache a resolved Scope at startup (Codex and OpenCode via durable session bindings, and Hermes in `initialize` unless rebound or cleared through Hermes itself) keep an active session on its existing Scope when a workspace binding changes externally mid-session; new sessions pick up the workspace binding.
 - A host that intentionally needs a separate Scope overrides resolution with its explicit Scope setting (for example `POWERCONTEXT_CODEX_SCOPE_ID`) or a session binding.
-- Scope diagnostics probe candidate keys with `allow_default=false` and report which key matched (`shared`, the host's own workspace key, or `session`).
+- Scope diagnostics probe candidate keys with `allow_default=false` and report `matched_key` using one canonical string shape across Python and Node hosts: `"explicit"`, `"<integration>:<kind>:<external_id>"` (for example `"shared:workspace:<sha256>"` or `"zcode:workspace:<sha256>"`, distinguishing a linked worktree's own key from its main checkout's), or `"default"`.
 
 As required by [RFC 1345](1345_scope_organization_and_agent_integration.md), a workspace key only looks up an existing binding and never derives or creates a `scope_id`. PowerContext MCP endpoints never compute workspace keys; host hooks and plugins resolve and supply `scope_id` from each event's working directory.
 
@@ -52,13 +52,15 @@ As required by [RFC 1345](1345_scope_organization_and_agent_integration.md), a w
 Given the session directory `dir` reported by the host (expanding a leading `~` when applicable):
 
 ```text
-top  = `git rev-parse --show-toplevel` in dir (decoded as UTF-8 in both Python and Node.js)
+top  = `git rev-parse --show-toplevel` in dir (decoded as UTF-8 in both Python and Node.js,
+       stripping only trailing `\r`/`\n` so checkouts whose names end in spaces keep one root)
 root = top, except when Git produces no output, or when top != dir and top's canonical path is
        the user's home directory or a filesystem root (in which case root falls back to dir)
 path = OS-canonical real path of existing directory root:
        - Node.js: `fs.realpathSync.native(root)` (directory verified via `statSync`)
        - Python:  `os.path.realpath(root)` (plus `fcntl.F_GETPATH` on macOS so case-insensitive
-                  APFS casing and NFD/NFC normalization match `realpathSync.native`)
+                  APFS casing and NFD/NFC normalization match `realpathSync.native`, falling back
+                  to `os.path.realpath(root)` when `os.open` raises `PermissionError`)
        - Windows: strip leading `\\?\` and convert `\\?\UNC\` to `\\`; uppercase `[A-Za-z]:`
 id   = lowercase hex SHA-256 of strict UTF-8(path)
 ```
@@ -94,14 +96,14 @@ Shared workspace bindings use:
 
 Nearer locations win over main-checkout fallbacks (preserving #2875), and `shared` wins over legacy per-host keys at the same location so one new bind unifies every host immediately. Because Server resolution is unchanged, a matched binding whose target Scope was deleted still stops resolution with `409 scope_binding_target_missing`.
 
-Codex and OpenCode persist the Scope resolved at session start to `(host, "session", session_id)` when no explicit Scope is configured. Because session bindings precede workspace bindings, binding a workspace mid-session leaves already-pinned sessions on their original Scope and applies to newly started sessions.
+Codex and OpenCode persist the Scope resolved at session start to `(host, "session", session_id)` when no explicit Scope is configured, and Hermes resolves its workspace Scope once during `initialize` unless rebound or cleared through Hermes itself. Because session bindings and in-process startup state precede later external workspace changes, binding a workspace externally mid-session leaves already-started sessions on their original Scope and applies to newly started sessions.
 
 ## 4. Bind, clear, CLI, and diagnostics
 
-- **Bind**: Host workspace helpers write `("shared", "workspace", shared_id_own)` for an existing directory. `powercontext scope binding set <scope_id> --cwd <dir>` validates that `<dir>` exists, rejects non-`shared` `--integration` flags, and writes the `shared` binding.
-- **Clear**: Host workspace helpers remove `("shared", "workspace", shared_id_own)` and `(host, "workspace", legacy_id_own)`, reporting `cleared=true` when either existed. `powercontext scope binding clear --cwd <dir>` requires `<dir>` to exist and clears `shared` by default (symmetric with `set --cwd`), or clears `shared` plus `<host>` when `--integration <host>` is passed.
+- **Bind**: Host workspace helpers write `("shared", "workspace", shared_id_own)` for an existing directory. `powercontext scope binding set <scope_id> --cwd <dir>` validates that `<dir>` is an existing directory, rejects non-`shared` `--integration` flags, and writes the `shared` binding for every host.
+- **Clear**: Host workspace helpers remove `("shared", "workspace", shared_id_own)` and `(host, "workspace", legacy_id_own)`, reporting `cleared=true` when either existed. `powercontext scope binding clear --cwd <dir>` requires `<dir>` to be an existing directory and clears `shared` by default (symmetric with `set --cwd`), or clears `shared` plus `<host>` when `--integration <host>` is passed. Clearing removes the checkout's shared binding for every host, so hosts with older pre-upgrade bindings fall back to them and other hosts fall back to the default Scope.
 - **CLI resolution**: `powercontext scope resolve` supports `--integration shared` as well as all workspace-capable host names (`claude-code`, `codex`, `dsh`, `hermes`, `kimi-code`, `opencode`, `pi`, `workbuddy`, `zcode`, `bub`), emitting the exact key sequence that host sends.
-- **Diagnostics**: Host doctor and Scope diagnostic scripts (never per-turn hooks) probe `binding_keys` one at a time with `allow_default=false` to report `matched_key`.
+- **Diagnostics**: Host doctor and Scope diagnostic scripts (never per-turn hooks) probe `binding_keys` one at a time with `allow_default=false` under a separate bounded timeout after primary Scope/prepare checks complete, reporting `matched_key` as `"explicit"`, `"<integration>:<kind>:<external_id>"`, or `"default"` (omitting `matched_key` without failing the check if optional per-key probing times out).
 
 # Drawbacks
 
@@ -123,7 +125,8 @@ Codex and OpenCode persist the Scope resolved at session start to `(host, "sessi
 
 - **Identical container or devcontainer paths across machines**: Workspace identity hashes the canonical local checkout path without a machine identifier. Two machines or devcontainers mounting a repository at the exact same path (such as `/workspaces/app`) and sharing one PowerContext Server share that binding; separate paths on different machines remain distinct checkouts.
 - **Git unavailable, timed out, or refused (`safe.directory`)**: When Git cannot report a top level within the helper budget, `root` falls back to `dir` rather than failing closed.
-- **Legacy per-host workspace bindings**: Clearing a pre-RFC `<host>:workspace` binding from the CLI uses `powercontext scope binding clear --cwd <dir> --integration <host>` (pointing `--cwd` at the bound subdirectory for cwd-keyed hosts `dsh`, `opencode`, `pi`, `kimi-code`, `hermes`, and `bub` if no shared binding shadows it). Because `--cwd` requires an existing directory, clearing a binding after its directory has been deleted uses `--kind workspace --external-id <id>`.
+- **Legacy per-host workspace bindings**: Retiring a pre-RFC `<host>:workspace` binding while keeping the checkout on a shared Scope uses a two-step clear-and-rebind sequence: run `powercontext scope binding clear --cwd <dir> --integration <host>` (pointing `--cwd` at the bound subdirectory for cwd-keyed hosts `dsh`, `opencode`, `pi`, `kimi-code`, `hermes`, and `bub`), which removes both `shared` and `<host>`, then immediately run `powercontext scope binding set <scope_id> --cwd <dir>` to restore the shared binding and check each host's diagnostic. When a legacy binding's `<external_id>` hash is already known (for example from `matched_key` or after the directory was deleted), `powercontext scope binding clear --integration <host> --kind workspace --external-id <id>` retires that legacy key alone without touching `shared`.
+- **macOS `/System/Volumes/Data` firmlink spelling outside Git**: Outside a Git work tree, passing a path explicitly prefixed with `/System/Volumes/Data/...` resolves without that prefix under `fcntl.F_GETPATH` in Python while Node.js `fs.realpathSync.native` preserves `/System/Volumes/Data/...`, producing different hashes until accessed through the standard `/Users/...` path (inside Git, `git rev-parse --show-toplevel` already normalizes the root path). Directory mode `0111` (execute-only without read permission) falls back from `F_GETPATH` to `os.path.realpath` on `PermissionError`, preserving exact-case paths while losing APFS case canonicalization if opened with non-canonical casing.
 - **Windows long-path policy (`LongPathsEnabled=0`)**: On Windows systems with `LongPathsEnabled=0` (the OS default), Python's standard Win32 directory checks fail on workspace root paths of `MAX_PATH` (~260 characters) or longer when passed without an extended `\\?\` prefix, causing Python hosts and CLI `--cwd` to omit the `shared` key while Node.js (`libuv`) still resolves it. Checkouts whose root path stays under `MAX_PATH` are unaffected.
 - **Platform verification coverage**: On Windows, Python `ntpath.realpath` and Node `fs.realpathSync.native` both delegate to `GetFinalPathNameByHandleW`; cross-runtime path, junction, and home-guard parity is exercised in CI on Linux and `windows-latest`. macOS `fcntl.F_GETPATH` APFS case and NFD/NFC parity is verified on macOS development hosts (CI does not run a dedicated macOS Python test job).
 

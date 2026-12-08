@@ -71,7 +71,9 @@ checkout's cross-host `shared` workspace binding (real Git root path) ahead of O
 then the Server default. The resolved Scope is fixed to the Session so resume keeps the same boundary. Binding a
 checkout once through `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` or another host's workspace helper
 applies in OpenCode across subdirectories and symlinks, and in a linked Git worktree that has no workspace binding of
-its own, the main checkout's binding applies. Set the explicit variable only to an existing Server-owned Scope.
+its own, the main checkout's binding applies. Clearing a checkout binding from the CLI or any host removes `shared` for
+every host (hosts with older pre-upgrade bindings return to them); re-bind with
+`powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and check each host's diagnostic to restore a shared Scope. Set the explicit variable only to an existing Server-owned Scope.
 
 For a Server using bearer authentication, supply its token while running setup, through the complete header in
 `POWERCONTEXT_OPENCODE_AUTHORIZATION` or the token in `POWERCONTEXT_CLIENT_API_TOKEN`:

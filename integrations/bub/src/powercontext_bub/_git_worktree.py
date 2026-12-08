@@ -65,7 +65,10 @@ def _darwin_canonical_path(path: str) -> str:
         return path
     import fcntl
 
-    fd = os.open(path, os.O_RDONLY)
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except PermissionError:
+        return path
     try:
         raw = fcntl.fcntl(fd, fcntl.F_GETPATH, b"\x00" * 1024)
     finally:
@@ -125,23 +128,29 @@ def workspace_locations(cwd: str, *, git_root: bool, timeout: float = 2.0) -> li
     """
 
     deadline = time.monotonic() + timeout
-    raw_top, git_dir, common = _git_paths(_git_output(cwd, _ARGUMENTS, timeout))
-    top = _guarded_git_top(cwd, raw_top)
+    shared_raw_top, legacy_raw_top, git_dir, common = _git_paths(_git_output(cwd, _ARGUMENTS, timeout))
+    top = _guarded_git_top(cwd, shared_raw_top)
     shared_own = top or cwd
-    host_own = (raw_top or cwd) if git_root else cwd
-    if raw_top is None:
+    host_own = (legacy_raw_top or cwd) if git_root else cwd
+    if shared_raw_top is None or common is None:
         return [(shared_own, host_own)]
-    main_root = _main_worktree_root(raw_top, git_dir, common)
-    if main_root is None or common is None:
+    shared_main = _main_worktree_root(shared_raw_top, git_dir, common)
+    legacy_main = _main_worktree_root(legacy_raw_top, git_dir, common)
+    if shared_main is None and legacy_main is None:
         return [(shared_own, host_own)]
     # An unknown answer leaves the second path out, as for a bare repository.
     bare = _git_output(cwd, ("--git-dir", common, *_BARE_ARGUMENTS), deadline - time.monotonic())
     if bare.strip() != "false":
         return [(shared_own, host_own)]
-    host_main = main_root if git_root else _main_worktree_subdir(cwd, raw_top, main_root)
-    if top is None:
-        return [(shared_own, host_own), ("", host_main)] if host_main is not None else [(shared_own, host_own)]
-    return [(shared_own, host_own), (main_root, host_main)]
+    host_main = (
+        None
+        if legacy_main is None
+        else (legacy_main if git_root else _main_worktree_subdir(cwd, legacy_raw_top, legacy_main))
+    )
+    shared_second = "" if top is None or shared_main is None else shared_main
+    if not shared_second and host_main is None:
+        return [(shared_own, host_own)]
+    return [(shared_own, host_own), (shared_second, host_main)]
 
 
 def workspace_paths(cwd: str, *, git_root: bool, timeout: float = 2.0) -> list[str]:
@@ -191,14 +200,17 @@ def _git_output(cwd: str, arguments: tuple[str, ...], timeout: float) -> str:
     return completed.stdout
 
 
-def _git_paths(stdout: str) -> tuple[str | None, str | None, str | None]:
-    """Return the top level and the absolute Git and common directories in Git's output, when known."""
+def _git_paths(stdout: str) -> tuple[str | None, str | None, str | None, str | None]:
+    """Return untrimmed and legacy-trimmed top levels plus absolute Git and common directories, when known."""
 
     rest, _, common = stdout.rstrip("\n").rpartition("\n")
+    common = common.rstrip("\r")
     head, _, git_dir = rest.rpartition("\n")
+    git_dir = git_dir.rstrip("\r")
     if head.endswith(_UNKNOWN_FORMAT):
-        return head[: -len(_UNKNOWN_FORMAT)].strip() or None, None, None
-    return head.strip() or None, git_dir or None, common or None
+        raw_head = head[: -len(_UNKNOWN_FORMAT)]
+        return raw_head.rstrip("\r") or None, raw_head.strip() or None, None, None
+    return head.rstrip("\r") or None, head.strip() or None, git_dir or None, common or None
 
 
 def _main_worktree_root(top: str | None, git_dir: str | None, common: str | None) -> str | None:

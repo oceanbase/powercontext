@@ -190,3 +190,90 @@ test('a linked Git worktree uses its checkout binding until it binds its own', a
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('trailing-whitespace checkout preserves legacy directory fallback and unifies shared root across subdirectories', async t => {
+  if (process.platform === 'win32') { t.skip('Windows strips trailing spaces from directory names'); return }
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pc-zcode-trailing-ws-')))
+  const bindings = new Map()
+  const keyOf = key => `${key.integration}:${key.external_id}`
+  const server = createServer(async (req, res) => {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    const body = raw ? JSON.parse(raw) : {}
+    res.setHeader('Content-Type', 'application/json')
+    if (req.url === '/v1/scope-bindings' && req.method === 'PUT') {
+      bindings.set(keyOf(body.key), body.scope_id)
+      res.end(JSON.stringify(body))
+    } else if (req.url === '/v1/scope-bindings/clear') {
+      res.end(JSON.stringify({ cleared: bindings.delete(keyOf(body.key)) }))
+    } else if (req.url === '/v1/scope-bindings/resolve') {
+      const scopeId = body.binding_keys.map(key => bindings.get(keyOf(key))).find(Boolean)
+      if (!scopeId && body.allow_default === false) { res.statusCode = 404; res.end('{}'); return }
+      res.end(JSON.stringify({ scope_id: scopeId ?? 'default' }))
+    } else { res.statusCode = 404; res.end('{}') }
+  })
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    const installed = join(root, 'plugin')
+    await cp(plugin, installed, { recursive: true, filter: path => !path.includes('node_modules') })
+    await writeFile(join(installed, 'powercontext.json'), JSON.stringify({ server_url: `http://127.0.0.1:${server.address().port}`, capture_prompts: false }))
+    const git = (...args) => promisify(execFile)('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args])
+    const checkout = join(root, 'ws ')
+    const sub = join(checkout, 'sub')
+    await git('init', '-q', checkout)
+    await mkdir(sub)
+    const hash = path => createHash('sha256').update(path).digest('hex')
+    const scope = async (action, cwd, extra = []) => {
+      const result = await run(join(installed, 'scripts', 'scope.mjs'), [action, '--cwd', cwd, ...extra], {})
+      assert.equal(result.stderr, '')
+      return JSON.parse(result.stdout)
+    }
+
+    // Legacy ZCode binding made in `ws /sub` hashed realPath(`ws /sub`) when trimmed `ws` did not exist.
+    bindings.set(`zcode:${hash(sub)}`, 'legacy-sub-scope')
+    assert.equal((await scope('resolve', sub)).scope_id, 'legacy-sub-scope')
+    assert.equal((await scope('unbind', sub)).binding.status, 'cleared')
+    assert.equal((await scope('resolve', sub)).scope_id, 'default')
+
+    // Shared binding set at `ws ` root covers `ws /sub` with the identical shared key.
+    assert.equal((await scope('bind', checkout, ['--scope-id', 'shared-ws-scope'])).binding.status, 'saved')
+    assert.equal((await scope('resolve', sub)).scope_id, 'shared-ws-scope')
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('doctor --prepare succeeds on a slow 800 ms Server with no workspace binding', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pc-zcode-slow-doc-')))
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
+  const server = createServer(async (req, res) => {
+    for await (const _chunk of req) { /* drain */ }
+    await delay(800)
+    res.setHeader('Content-Type', 'application/json')
+    if (req.url === '/health/ready') {
+      res.end(JSON.stringify({ status: 'ready', checks: {} }))
+    } else if (req.url === '/v1/capabilities') {
+      res.end(JSON.stringify({}))
+    } else if (req.url === '/v1/scope-bindings/resolve') {
+      res.end(JSON.stringify({ scope_id: 'default-scope' }))
+    } else if (req.url === '/v1/context/prepare') {
+      res.end(JSON.stringify({ schema: 'powercontext.prepared-context.v1', status: 'empty', content: null, content_bytes: 0 }))
+    } else { res.statusCode = 404; res.end('{}') }
+  })
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    const installed = join(root, 'plugin')
+    await cp(plugin, installed, { recursive: true, filter: path => !path.includes('node_modules') })
+    await writeFile(join(installed, 'powercontext.json'), JSON.stringify({ server_url: `http://127.0.0.1:${server.address().port}`, capture_prompts: false }))
+    const result = await run(join(installed, 'scripts', 'doctor.mjs'), ['--prepare'], {})
+    assert.equal(result.code, 0, result.stderr)
+    const report = JSON.parse(result.stdout)
+    assert.equal(report.checks.scope_probe.status, 'ok')
+    assert.equal(report.checks.scope_probe.scope_id, 'default-scope')
+    assert.equal(report.checks.prepare_probe.status, 'ok')
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    await rm(root, { recursive: true, force: true })
+  }
+})

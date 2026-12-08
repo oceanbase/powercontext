@@ -458,3 +458,57 @@ def test_legacy_worktree_fallback_preserves_case_spelling_after_case_only_rename
     if node is not None:
         assert _javascript(worktree_sub, False) == expected_legacy
         assert _javascript_identity(upper) == workspace_identity(str(lower))
+
+
+def test_trailing_whitespace_checkout_keeps_shared_root_and_trimmed_legacy_path(tmp_path: Path) -> None:
+    if os.name == "nt":
+        pytest.skip("Windows strips trailing spaces from directory names")
+    git = shutil.which("git")
+    assert git is not None
+    root = tmp_path.resolve()
+    checkout = root / "ws "
+    trimmed = root / "ws"
+    sub = checkout / "sub"
+    subprocess.run([git, "init", "-q", str(checkout)], check=True, timeout=10)
+    sub.mkdir()
+
+    assert workspace_locations(str(sub), git_root=True) == [(str(checkout), str(trimmed))]
+    assert workspace_paths(str(sub), git_root=True) == [str(trimmed)]
+    assert workspace_identity(workspace_locations(str(sub), git_root=True)[0][0]) == workspace_identity(str(checkout))
+
+    node = shutil.which("node")
+    if node is not None:
+        script = (
+            "const [helper, dir] = process.argv.slice(1);"
+            "const m = await import(helper);"
+            "console.log(JSON.stringify({"
+            " loc: await m.workspaceLocations(dir, true, 2000),"
+            " locSync: m.workspaceLocationsSync(dir, true, 2000),"
+            " paths: await m.workspacePaths(dir, true, 2000)"
+            "}));"
+        )
+        out = json.loads(
+            subprocess.check_output(
+                [node, "--input-type=module", "-e", script, JAVASCRIPT_HELPER.as_uri(), str(sub)],
+                text=True,
+                timeout=15,
+            )
+        )
+        assert out["loc"] == out["locSync"] == [[str(checkout), str(trimmed)]]
+        assert out["paths"] == [str(trimmed)]
+
+
+def test_execute_only_directory_falls_back_when_darwin_open_is_denied(tmp_path: Path) -> None:
+    if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0):
+        pytest.skip("POSIX execute-only directory permissions require a non-root POSIX user")
+    locked = tmp_path.resolve() / "exec_only"
+    locked.mkdir()
+    locked.chmod(0o111)
+    try:
+        identity = workspace_identity(str(locked))
+        assert identity is not None
+        node = shutil.which("node")
+        if node is not None:
+            assert _javascript_identity(locked) == identity
+    finally:
+        locked.chmod(0o755)

@@ -51,7 +51,9 @@ The package resolves one Server-owned Scope in this order: `POWERCONTEXT_PI_SCOP
 workspace path is hashed only as an external binding key; it never becomes a Scope ID. Binding a checkout once through
 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` or another host's workspace helper applies in Pi across
 subdirectories and symlinks, and in a linked Git worktree that has no workspace binding of its own, the main checkout's
-binding applies. Keep the explicit variable unset unless the host must force one existing Scope.
+binding applies. Clearing a checkout binding from the CLI or any host removes `shared` for every host (hosts with older
+pre-upgrade bindings return to them); re-bind with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and check
+each host's diagnostic to restore a shared Scope. Keep the explicit variable unset unless the host must force one existing Scope.
 
 With these capabilities enabled, Pi satisfies the repository's Full core integration profile.
 

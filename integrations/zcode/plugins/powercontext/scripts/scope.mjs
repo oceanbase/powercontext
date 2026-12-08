@@ -16,7 +16,7 @@
 
 import { isAbsolute } from 'node:path'
 import { parseArgs } from 'node:util'
-import { loadSettings, nonempty } from '../shared/settings.mjs'
+import { loadSettings } from '../shared/settings.mjs'
 import { isScopeId, legacyWorkspaceKey, resolveScope, sessionIdentity, workspaceKey } from '../shared/scope.mjs'
 import { failureCode, HOOK_BUDGET_MS, request, serverOrigin } from '../shared/transport.mjs'
 
@@ -30,7 +30,8 @@ try {
     } })
   } catch { throw new Error('invalid_arguments') }
   const action = args.positionals[0]
-  const cwd = nonempty(args.values.cwd)
+  const rawCwd = args.values.cwd
+  const cwd = typeof rawCwd === 'string' && rawCwd.trim() && !/[\r\n\0]/u.test(rawCwd) ? rawCwd : undefined
   if (args.positionals.length !== 1 || !['resolve', 'bind', 'unbind'].includes(action) || !cwd || !isAbsolute(cwd) ||
       action !== 'bind' && args.values['scope-id'] !== undefined || action === 'bind' && !isScopeId(args.values['scope-id'])) {
     throw new Error('invalid_arguments')

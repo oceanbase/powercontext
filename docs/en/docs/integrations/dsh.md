@@ -530,7 +530,9 @@ The plugin resolves one Server-owned Scope in this order: `POWERCONTEXT_DSH_SCOP
 workspace path is hashed only as an external binding key. A missing workspace therefore uses the Server default instead
 of the Harness process directory. Binding a checkout once through `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`
 or another host's workspace helper applies in DSH across subdirectories and symlinks, and in a linked Git worktree that
-has no workspace binding of its own, the main checkout's binding applies.
+has no workspace binding of its own, the main checkout's binding applies. Clearing a checkout binding from the CLI or
+any host removes `shared` for every host (hosts with older pre-upgrade bindings return to them); re-bind with
+`powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and check each host's diagnostic to restore a shared Scope.
 
 The plugin calls `POST /v1/context/prepare` once before the model analyzes the prompt, unless prompt recall is off.
 Explicit `remember_memory` calls do not require a model.
