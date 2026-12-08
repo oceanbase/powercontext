@@ -25,6 +25,15 @@ use std::{
 
 const DRAIN: Duration = Duration::from_secs(25);
 const EXIT: Duration = Duration::from_secs(30);
+// Windows terminates the process shortly after a console-close handler returns
+// (~5s control-event timeout). Keep the handler alive within a conservative 4s
+// budget and shorten the drain deadline so in-flight work flushes before return.
+#[cfg(windows)]
+const CONSOLE_CLOSE_DRAIN: Duration = Duration::from_millis(3500);
+#[cfg(windows)]
+const CONSOLE_CLOSE_EXIT: Duration = Duration::from_secs(4);
+#[cfg(windows)]
+const CONSOLE_CLOSE_WAIT: Duration = Duration::from_secs(4);
 // Bound observation of earlier signal timestamps without millisecond wakeups.
 const SIGNAL_POLL: Duration = Duration::from_millis(50);
 
@@ -101,20 +110,21 @@ unsafe extern "system" fn console_handler(control: u32) -> i32 {
     use windows_sys::Win32::System::Console::{
         CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT, CTRL_C_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT,
     };
-    if matches!(
-        control,
-        CTRL_C_EVENT
-            | CTRL_BREAK_EVENT
-            | CTRL_CLOSE_EVENT
-            | CTRL_LOGOFF_EVENT
-            | CTRL_SHUTDOWN_EVENT
-    ) {
-        if let Some(shutdown) = CONSOLE_SHUTDOWN.get() {
-            shutdown.record_signal();
+    match control {
+        CTRL_C_EVENT | CTRL_BREAK_EVENT => {
+            if let Some(shutdown) = CONSOLE_SHUTDOWN.get() {
+                shutdown.record_signal();
+            }
+            1
         }
-        1
-    } else {
-        0
+        CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT | CTRL_SHUTDOWN_EVENT => {
+            if let Some(shutdown) = CONSOLE_SHUTDOWN.get() {
+                shutdown.record_console_close();
+                let _ = shutdown.wait_for_completion(CONSOLE_CLOSE_WAIT);
+            }
+            1
+        }
+        _ => 0,
     }
 }
 
@@ -126,6 +136,7 @@ pub(crate) struct Deadlines {
 }
 
 impl Deadlines {
+    #[cfg(test)]
     pub(crate) fn from_signal(started: tokio::time::Instant) -> Self {
         Self {
             drain: started + DRAIN,
@@ -139,18 +150,18 @@ impl Deadlines {
     pub(crate) fn drain(&self) -> tokio::time::Instant {
         self.source
             .as_ref()
-            .and_then(Shutdown::started)
-            .map_or(self.drain, |start| {
-                tokio::time::Instant::from_std(start) + DRAIN
+            .and_then(|source| source.started().map(|start| (start, source.drain_budget())))
+            .map_or(self.drain, |(start, budget)| {
+                tokio::time::Instant::from_std(start) + budget
             })
     }
 
     pub(crate) fn exit(&self) -> tokio::time::Instant {
         self.source
             .as_ref()
-            .and_then(Shutdown::started)
-            .map_or(self.exit, |start| {
-                tokio::time::Instant::from_std(start) + EXIT
+            .and_then(|source| source.started().map(|start| (start, source.exit_budget())))
+            .map_or(self.exit, |(start, budget)| {
+                tokio::time::Instant::from_std(start) + budget
             })
     }
 
@@ -186,6 +197,10 @@ struct Shared {
     // handler, before any runtime scheduling or potentially blocking operation.
     first_signal: AtomicU64,
     admission: ModelAdmission,
+    #[cfg(windows)]
+    console_close: std::sync::atomic::AtomicBool,
+    #[cfg(windows)]
+    completed: (std::sync::Mutex<bool>, std::sync::Condvar),
 }
 
 #[derive(Clone)]
@@ -197,13 +212,74 @@ impl Shutdown {
             origin: Instant::now(),
             first_signal: AtomicU64::new(u64::MAX),
             admission,
+            #[cfg(windows)]
+            console_close: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(windows)]
+            completed: (std::sync::Mutex::new(false), std::sync::Condvar::new()),
         }))
+    }
+
+    fn drain_budget(&self) -> Duration {
+        #[cfg(windows)]
+        if self.0.console_close.load(Ordering::SeqCst) {
+            return CONSOLE_CLOSE_DRAIN;
+        }
+        DRAIN
+    }
+
+    fn exit_budget(&self) -> Duration {
+        #[cfg(windows)]
+        if self.0.console_close.load(Ordering::SeqCst) {
+            return CONSOLE_CLOSE_EXIT;
+        }
+        EXIT
     }
 
     fn record_signal(&self) {
         // Signal/console handlers only read a monotonic clock and use lock-free
         // atomics. No allocator, locks, logging, or Tokio in this path.
         self.record_signal_at(Instant::now());
+    }
+
+    #[cfg(windows)]
+    fn record_console_close(&self) {
+        self.0.console_close.store(true, Ordering::SeqCst);
+        self.record_signal();
+    }
+
+    #[cfg(windows)]
+    fn wait_for_completion(&self, timeout: Duration) -> bool {
+        let (lock, cvar) = &self.0.completed;
+        let deadline = Instant::now() + timeout;
+        let mut done = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        while !*done {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (guard, result) = cvar
+                .wait_timeout(done, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            done = guard;
+            if result.timed_out() {
+                break;
+            }
+        }
+        *done
+    }
+
+    pub(crate) fn mark_complete(&self) {
+        #[cfg(windows)]
+        {
+            let (lock, cvar) = &self.0.completed;
+            let mut done = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            *done = true;
+            cvar.notify_all();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = self;
+        }
     }
 
     fn record_signal_at(&self, timestamp: Instant) {
@@ -221,9 +297,13 @@ impl Shutdown {
     }
 
     pub(crate) fn deadlines(&self) -> Option<Deadlines> {
-        self.started().map(|start| Deadlines {
-            source: Some(self.clone()),
-            ..Deadlines::from_signal(start.into())
+        self.started().map(|start| {
+            let started = tokio::time::Instant::from_std(start);
+            Deadlines {
+                drain: started + self.drain_budget(),
+                exit: started + self.exit_budget(),
+                source: Some(self.clone()),
+            }
         })
     }
 
@@ -288,8 +368,8 @@ impl Shutdown {
                     }
                     let delay = match watchdog.started() {
                         Some(start) => {
-                            let remaining =
-                                (start + EXIT).saturating_duration_since(Instant::now());
+                            let remaining = (start + watchdog.exit_budget())
+                                .saturating_duration_since(Instant::now());
                             if remaining.is_zero() {
                                 // No Rust drops, atexit hooks, task joins, runtime shutdown,
                                 // or logging may delay this final abnormal exit.
@@ -550,6 +630,26 @@ mod tests {
     #[test]
     fn default_watchdog_exits_when_request_runtime_cannot_yield() {
         assert_default_process_exit("request_runtime");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn console_close_shortens_budgets_and_waits_for_completion() {
+        let signal = Shutdown::unarmed(pc_gateway_core::ModelAdmission::default());
+        signal.record_console_close();
+        let deadlines = signal.deadlines().unwrap();
+        let started = tokio::time::Instant::from_std(signal.started().unwrap());
+        assert_eq!(deadlines.drain() - started, CONSOLE_CLOSE_DRAIN);
+        assert_eq!(deadlines.exit() - started, CONSOLE_CLOSE_EXIT);
+        assert!(!signal.wait_for_completion(Duration::from_millis(20)));
+
+        let completer = signal.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(25));
+            completer.mark_complete();
+        });
+        assert!(signal.wait_for_completion(Duration::from_secs(1)));
+        handle.join().unwrap();
     }
 
     #[test]

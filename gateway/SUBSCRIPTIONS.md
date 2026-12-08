@@ -101,3 +101,7 @@ cargo test --locked --workspace -- --skip live_
 ```
 
 The [shared OAuth fixtures](../tests/fixtures/oauth/README.md) and [upstream vector notes](../tests/fixtures/oauth/upstream/README.md) describe credential, protocol and process coverage. Tests use synthetic credentials and local peers; live entitlement, quota and installed CLI compatibility require separate verification. Copyright and license terms are in [LICENSES/oauth.md](../LICENSES/oauth.md).
+
+## Target binding mode
+
+Existing subscriptions keep their configured destinations in the default compatible mode. With `PC_GATEWAY_TARGET_BINDING=required`, each Core-approved endpoint must match the subscription's credential destination and protocol; a mismatch sends nothing. Claude CLI cannot satisfy this mode and is rejected before listening. It remains supported in compatible mode only when Core is confirmed non-enforcing. Environment proxy behavior and its trust limits are described in [Gateway installation](../docs/en/docs/operate/install-gateway.md#optional-core-target-binding).

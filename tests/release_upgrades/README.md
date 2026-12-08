@@ -6,7 +6,7 @@ embedded seekDB Code configurations. Missing full migration integration (#2154) 
 
 ## Reviewed sources and current target
 
-The declared target release is **1.6.1**. Public migration output maps the two source baselines to
+The declared target release is **1.6.2**. Public migration output maps the two source baselines to
 `v1_3_0_000` / `v1_4_0_000` and the shared steps to `v1_4_1_001`–`v1_4_1_006`, followed by
 `v1_5_0_001`–`v1_5_0_006`. The suite checks the first three `v1_4_1_*` display names while retaining
 the original revision IDs in execution and recovery evidence.
@@ -96,7 +96,10 @@ owned-descendant cleanup remain unchanged. Wall time depends on the slowest case
 not the sum of twelve cases. This increases concurrent runner use and does not promise a fixed speedup.
 
 The runner creates separate source/target environments, installs the exact published source package and the built
-target wheel, pins both seekDB environments to the `pylibseekdb` version in the checkout's `uv.lock`, verifies their versions, then executes the reviewed suite in an isolated working directory. Repository
+target wheel. Historical source environments apply `compatibility-constraints.txt` for known upstream dependency
+incompatibilities that cannot be corrected in already-published wheel metadata; the source artifact and hash remain
+unchanged. The current Server wheel declares its compatible dependency range in package metadata. The runner
+pins both seekDB environments to the `pylibseekdb` version in the checkout's `uv.lock`, verifies their versions, then executes the reviewed suite in an isolated working directory. Repository
 pytest configuration and deployment environment variables are excluded. The suite must exercise those installed
 processes, not import the current checkout's runtime in place of either version. Use `-I` when invoking their Python.
 

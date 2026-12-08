@@ -194,7 +194,12 @@ jobs:
             --volume "$RUNNER_TEMP:$RUNNER_TEMP" \
             --env PC_GATEWAY_CORE_UDS --env PC_GATEWAY_CORE_TOKEN \
             --env PC_GATEWAY_API_KEY --env PC_GATEWAY_LISTEN \
-            --env PC_GATEWAY_INJECTION --env PC_GATEWAY_SEDIMENT --env RUST_LOG \
+            --env PC_GATEWAY_DEFAULT_SCOPE --env PC_GATEWAY_UPSTREAM_PROFILE \
+            --env PC_GATEWAY_UPSTREAM_URL_CHAT --env PC_GATEWAY_UPSTREAM_URL_RESPONSES \
+            --env PC_GATEWAY_UPSTREAM_API_KEY \
+            --env PC_GATEWAY_INJECTION --env PC_GATEWAY_SEDIMENT \
+            --env PC_GATEWAY_PREFIX_EXTRACTION --env PC_GATEWAY_STEERING \
+            --env RUST_LOG \
             "$GATEWAY_GLIBC_IMAGE" "$RUNNER_TEMP/gateway-unpacked/pc-gateway" "$@"
           SH
           chmod +x "$RUNNER_TEMP/gateway-glibc-baseline"

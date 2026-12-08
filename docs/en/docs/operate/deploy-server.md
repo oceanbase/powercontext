@@ -214,6 +214,12 @@ The combined deployment default skips injection if no explicit or inferred ID is
 
 Set `PC_GATEWAY_INJECTION_CODE=on` to include code evidence from the Scope's code index in the prepared context; it is off by default and requires a configured repository for the Scope. When a replayed value no longer passes the check because a cited source changed (for example, the agent edited a cited file), the gateway discards that conversation's replay and prepares once more for the request instead of returning the withhold.
 
+### Gateway recall for follow-up requests
+
+Set `PC_GATEWAY_CONTEXT_DISAMBIGUATION=on` and restart the Gateway to let a model resolve follow-up references before recall. This option defaults to `off` and applies to the Chat and Responses routes using API upstreams. It requires context injection. A new user turn with text and no replay entry adds up to one call to the same upstream and model. Tool continuations, internal requests, replay hits, and requests that reference provider-managed history bypass disambiguation.
+
+The auxiliary request retains the conversation prefix and appends a decision instruction. Its output can select a retrieval query or skip recall. Chat auxiliary requests ask the provider for a JSON object, and the Gateway validates the decision before using it. The main request keeps the user's original wording. Both calls receive independent Core send and release checks. The auxiliary call has up to eight seconds within the parent deadline. If it fails or the decision cannot be parsed, the Gateway uses the original query while the parent request is still active. A handoff with an uncertain outcome is never repeated. Actual cache reuse, latency and cost depend on the provider and the request.
+
 ### Gateway instruction
 
 The gateway adds a built-in cost-guidance instruction (S) to every request on the Chat (`/gateway/v1/chat/completions`) and Responses (`/gateway/v1/responses`) routes by default, except requests marked `X-PowerContext-Turn: internal`. The text encourages targeted searches, batched reads, concise edits, and focused validation. `PC_GATEWAY_STEERING=off` disables it; unset or `on` enables it. Other values prevent startup.
@@ -348,6 +354,32 @@ docker run --rm \
 
 The image listens on `0.0.0.0:8000` inside the container, so the host-side address in `--publish` is important. With the image's default `POWERCONTEXT_HOME=/data`, embedded seekdb stores its data in `/data/seekdb`. The named volume persists the database and scheduler state after the container stops or is replaced.
 
+### Use a bind mount or a fixed mount path
+
+The image runs as UID/GID `10001:10001`. Docker initializes a fresh named volume at `/data` from the image's
+directory. A bind mount exposes an existing host directory with its own permissions. On a Linux host, prepare a
+dedicated directory for the container user. On platforms with user namespace remapping, grant access to the
+corresponding mapped IDs.
+
+```bash
+sudo install -d -m 0750 -o 10001 -g 10001 /srv/powercontext-state
+docker run --rm \
+  --name powercontext-server \
+  --publish 127.0.0.1:8000:8000 \
+  --mount type=bind,source=/srv/powercontext-state,target=/state \
+  --env POWERCONTEXT_HOME=/state \
+  powercontext-server:local
+```
+
+If your platform mounts a persistent volume at a fixed path, set `POWERCONTEXT_HOME` to that writable path.
+The default seekdb location is `$POWERCONTEXT_HOME/seekdb`. If you already set
+`POWERCONTEXT_SERVER_DATABASE_PATH`, keep it pointed at the existing database through its mounted path.
+Moving a mount or changing the database path does not migrate the stored data.
+
+A permission error for `seekdb.pc-migration.lock` points to the parent of the configured seekdb path.
+A permission error for `cursor-signing.key.lock` points to the PowerContext state directory. The container
+user needs write access to both directories.
+
 ### Keep an existing SQLite database
 
 When upgrading a deployment that uses SQLite, explicitly set `POWERCONTEXT_SERVER_DATABASE_KIND=sqlite` and reuse its data volume and any existing `POWERCONTEXT_SERVER_DATABASE_URL` override:
@@ -427,7 +459,14 @@ Use readiness before sending application traffic:
 curl --fail http://127.0.0.1:8000/health/ready
 ```
 
-Readiness returns HTTP 503 when a required runtime or database binding is unavailable. An optional inference provider can make the response `degraded` with HTTP 200 while database-backed operations remain available. Therefore, `curl --fail` checks only the HTTP status and does not treat `degraded` as a failure. If the deployment depends on inference, also require the response `status` to be `ready`:
+Point the Kubernetes readiness probe or load balancer at `GET /health/ready` on each `api` or `all` instance.
+HTTP 200 keeps the instance in rotation. A failed optional inference check or a degraded local Artifact Processing
+Supervisor yields `200 / degraded` when the required checks pass. HTTP 503 (`not_ready`) takes the instance out of
+rotation when the Runtime, database, or an enabled authentication or access provider is unavailable.
+
+Monitor background processing separately on each `all` or `background` instance using the
+[Supervisor metric](observability.md#processing-metrics). For a deployment check that requires all configured
+capabilities to be healthy, test the response status explicitly:
 
 ```bash
 curl --fail --silent --show-error http://127.0.0.1:8000/health/ready \

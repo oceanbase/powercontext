@@ -31,13 +31,15 @@ WINDOWS_TARGET = distribution.WINDOWS_TARGET
 
 
 @pytest.fixture(autouse=True)
-def windows_binary_identity(monkeypatch):
-    """Avoid executing shell fixtures on Windows while keeping archive checks real."""
-    if os.name != "nt":
-        return
+def cross_host_binary_identity(monkeypatch):
+    """Avoid executing non-native shell fixtures while keeping archive checks real."""
+    real_check_output = distribution.subprocess.check_output
 
-    def report(command, **_kwargs):
-        text = Path(command[0]).read_text(encoding="utf-8")
+    def report(command, **kwargs):
+        binary = Path(command[0])
+        if os.name != "nt" and not binary.name.endswith(".exe"):
+            return real_check_output(command, **kwargs)
+        text = binary.read_text(encoding="utf-8")
         for line in text.splitlines():
             if line.startswith("# identity: "):
                 return line.removeprefix("# identity: ")
@@ -94,7 +96,7 @@ def test_downloaded_archive_preserves_executable_and_identity(tmp_path, target):
     binary = distribution.unpack(archive, tmp_path / "installed", VERSION, COMMIT, target)
     assert binary.is_file()
     assert binary.name == distribution.binary_name(target)
-    if os.name != "nt":
+    if os.name != "nt" and not distribution.is_windows(target):
         assert os.access(binary, os.X_OK)
     metadata = json.loads((binary.parent / "manifest.json").read_text())
     assert metadata["source_commit"] == COMMIT

@@ -79,6 +79,26 @@ impl CoreLink {
     }
 }
 
+impl CoreLink {
+    /// Startup and admission share the HTTP client's privileged transport rules.
+    pub fn validate_target_resolution_transport(&self) -> Result<(), GateError> {
+        match self {
+            #[cfg(unix)]
+            Self::Uds(_) => Ok(()),
+            Self::Http(client) => client.validate_target_resolution_transport(),
+        }
+    }
+
+    /// 只在 bound 部署请求 Core 解析批准目标。
+    pub fn with_target_resolution(self, enabled: bool) -> Self {
+        match self {
+            #[cfg(unix)]
+            Self::Uds(client) => Self::Uds(client.with_target_resolution(enabled)),
+            Self::Http(client) => Self::Http(client.with_target_resolution(enabled)),
+        }
+    }
+}
+
 impl GateClient for CoreLink {
     async fn check(&self, request: ContextCheckRequest) -> Result<ContextCheckResult, GateError> {
         match self {
@@ -93,6 +113,14 @@ impl GateClient for CoreLink {
             #[cfg(unix)]
             CoreLink::Uds(c) => c.capabilities().await,
             CoreLink::Http(c) => c.capabilities().await,
+        }
+    }
+
+    async fn access_principal(&self) -> Result<serde_json::Value, GateError> {
+        match self {
+            #[cfg(unix)]
+            CoreLink::Uds(c) => c.access_principal().await,
+            CoreLink::Http(c) => c.access_principal().await,
         }
     }
 

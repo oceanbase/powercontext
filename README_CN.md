@@ -133,12 +133,12 @@ Agent 通过 Hooks、MCP 或 SDK 接入 Server；也可以让模型请求经过�
 <details>
 <summary><b>自己动手安装</b></summary>
 
-需要 Python 3.11+、Git 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)；接入 Agent 时还需安装对应的 CLI。以下命令安装 **PowerContext 1.6.1**，适用于 macOS 和 Linux；Windows 为实验性支持。需要自动准备 Python 和 uv 时，可使用[安装脚本](https://powercontext.oceanbase.io/zh/docs/get-started/install-and-run/#使用推荐安装脚本)。
+需要 Python 3.11+、Git 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)；接入 Agent 时还需安装对应的 CLI。以下命令安装 **PowerContext 1.6.2**，适用于 macOS 和 Linux；Windows 为实验性支持。需要自动准备 Python 和 uv 时，可使用[安装脚本](https://powercontext.oceanbase.io/zh/docs/get-started/install-and-run/#使用推荐安装脚本)。
 
 首次体验可在向导中选择**基础记忆**，显式保存与召回不需要为 Server 配置模型 API；自动提取需要选择**完整记忆能力**并配置生成模型和 Embedding 凭据。存储可先选 SQLite。
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.6.1"
+uv tool install --force "powercontext[cli,server]==1.6.2"
 mkdir -p powercontext-config && cd powercontext-config
 powercontext config init --language zh --output .env
 powercontext config validate --env-file .env
@@ -163,7 +163,7 @@ powercontext capabilities
 接入 Codex 时，安装对应版本的集成：
 
 ```bash
-powercontext setup codex --env-file .env --ref powercontext-v1.6.1
+powercontext setup codex --env-file .env --ref powercontext-v1.6.2
 powercontext doctor codex
 ```
 
@@ -221,6 +221,16 @@ Codex 为官方维护；其余 Agent 和 Python 框架集成为社区维护；Bu
 [其他集成与能力对照 →](https://powercontext.oceanbase.io/zh/docs/integrations/capabilities/)
 
 **应用与团队** — [Python / HTTP / MCP](https://powercontext.oceanbase.io/zh/docs/develop/interfaces/) · [记忆与任务交接](https://powercontext.oceanbase.io/zh/docs/workflows/memory-and-handoff/) · [部署与访问控制](https://powercontext.oceanbase.io/zh/docs/workflows/scopes-and-access/)
+
+## 维护者 Agent
+
+`pc-mate` 是面向飞书会话和 GitHub Issue 的常驻维护者 Agent。supervisor
+负责接收并去重消息、等待一轮对话安静下来、执行项目自己的四类意图判断
+（`question`、`bug_report`、`feature_request`、`other`），再把获准的工作交给
+运行在独立 Git worktree 里的 agent。证据与经验都通过 PowerContext 读写，
+所有 GitHub 写入仍需维护者确认。
+
+[pc-mate：架构、配置与测试手册 →](pc-mate/README.md)
 
 ## 最新动态
 

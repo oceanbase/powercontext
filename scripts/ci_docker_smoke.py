@@ -21,6 +21,7 @@ import base64
 import json
 import subprocess
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -98,6 +99,43 @@ def require(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
+def verify_license_files(image: str) -> None:
+    root = Path(__file__).resolve().parents[1]
+    with (root / "pyproject.toml").open("rb") as project:
+        patterns = tomllib.load(project)["project"]["license-files"]
+    expected = {
+        path.relative_to(root).as_posix() for pattern in patterns for path in root.glob(pattern) if path.is_file()
+    }
+    result = docker(
+        "run",
+        "--rm",
+        "--entrypoint",
+        "python",
+        image,
+        "-c",
+        """
+import json
+from importlib.metadata import distribution
+
+project = distribution("powercontext")
+files = [
+    path.as_posix().split("/licenses/", 1)[1]
+    for path in project.files or ()
+    if ".dist-info/licenses/" in path.as_posix() and project.locate_file(path).is_file()
+]
+print(json.dumps({"files": files, "metadata": project.metadata.get_all("License-File") or []}))
+""",
+    )
+    installed = json.loads(result.stdout)
+    require(
+        set(installed["files"]) == expected, f"Installed license files differ from project declaration: {installed}"
+    )
+    require(
+        set(installed["metadata"]) == expected, f"License-File metadata differs from project declaration: {installed}"
+    )
+    print("Installed PowerContext license files and metadata match pyproject.toml", flush=True)
+
+
 def request(
     base_url: str, path: str, *, body: dict[str, Any] | None = None, status: int = 200, timeout: float = 10
 ) -> dict[str, Any]:
@@ -111,9 +149,9 @@ def request(
 
 
 def wait_until_ready(container: str, base_url: str) -> None:
-    # Fresh seekdb initialization took 57 seconds in the real Linux image acceptance.
+    # Repeated Linux measurements found fresh-volume seekdb startup taking up to 151 seconds.
     started = time.monotonic()
-    deadline = started + 120
+    deadline = started + 180
     last_error = "Server did not respond"
     while time.monotonic() < deadline:
         state = json.loads(docker("inspect", "--format", "{{json .State}}", container).stdout)
@@ -127,7 +165,7 @@ def wait_until_ready(container: str, base_url: str) -> None:
             print(f"{container}: ready after {time.monotonic() - started:.3f} seconds", flush=True)
             return
         time.sleep(1)
-    raise RuntimeError(f"Server was not ready within 120 seconds: {last_error}")  # noqa: TRY003
+    raise RuntimeError(f"Server was not ready within 180 seconds: {last_error}")  # noqa: TRY003
 
 
 def save_diagnostics(container: str, output: Path) -> None:
@@ -235,6 +273,7 @@ def main() -> None:
     parser.add_argument("--image", required=True)
     parser.add_argument("--output", type=Path, default=Path("docker-smoke"))
     arguments = parser.parse_args()
+    verify_license_files(arguments.image)
     cases = (
         ("seekdb", "seekdb", {}),
         ("sqlite", "sqlite", {"POWERCONTEXT_SERVER_DATABASE_KIND": "sqlite"}),

@@ -322,6 +322,54 @@ impl Drop for ProcessGroup {
     }
 }
 
+#[cfg(windows)]
+fn resume_process_threads(process_id: u32) -> Result<(), ()> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    };
+    use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+
+    // SAFETY: snapshot and thread handles are checked and closed on every path.
+    // The child was spawned with CREATE_SUSPENDED and already assigned to the Job
+    // Object, so resuming its initial thread(s) starts execution inside the job.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
+            return Err(());
+        }
+        let mut entry = THREADENTRY32 {
+            dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+            ..std::mem::zeroed()
+        };
+        let mut resumed_any = false;
+        let mut ok = Thread32First(snapshot, &mut entry) != 0;
+        while ok {
+            if entry.th32OwnerProcessID == process_id {
+                let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                if thread.is_null() {
+                    CloseHandle(snapshot);
+                    return Err(());
+                }
+                let prev_count = ResumeThread(thread);
+                CloseHandle(thread);
+                if prev_count == u32::MAX {
+                    CloseHandle(snapshot);
+                    return Err(());
+                }
+                resumed_any = true;
+            }
+            ok = Thread32Next(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+        if resumed_any {
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+}
+
 async fn bounded_read(stream: impl AsyncRead + Unpin) -> Result<Vec<u8>, ()> {
     let mut bytes = Vec::new();
     stream
@@ -352,9 +400,13 @@ async fn run(
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
     let mut child = command.spawn().map_err(|_| ())?;
     let process_id = child.id().ok_or(())?;
     let mut group = ProcessGroup::new(process_id)?;
+    #[cfg(windows)]
+    resume_process_threads(process_id)?;
     let stdout = child.stdout.take().ok_or(())?;
     let mut stdin = child.stdin.take().ok_or(())?;
     let exchange = async {

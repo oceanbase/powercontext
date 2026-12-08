@@ -76,6 +76,7 @@ including code stages. Code-specific diagnostic fields are included only for `co
 | `receipt_id` | Opaque UUID for one successfully built, opt-in PreparedContext Receipt; join its event to the bound `request_id` without logging query or evidence text |
 | `worker_id`, `family`, `binding`, `request_generation`, `supervisor_group`, `supervisor_generation` | One worker attempt and its accepted work/fence; correlate child output with supervisor diagnostics |
 | `duration_ms`, `error_code`, `error_category` | Duration in milliseconds, diagnostic code, and bounded operational error classification |
+| `read_started_monotonic`, `read_finished_monotonic` | Start and end of the awaited Dashboard processing read, in monotonic seconds on the emitting process's clock; correlate with pauses in the same clock domain, not calendar time or another host |
 | `stage`, `processing_stage`, `failure_reason`, `input_item_count`, `estimated_input_tokens`, `token_estimator_id`, `effective_budget`, `provider_request_id`, `finish_reason`, `failure_location`, `cause_exception_type` | Processing failure stage/reason and safe accounting fields; `stage` names the emitting boundary or domain location (Worker/supervisor stage, domain block name, or `worker` fallback), `processing_stage` the bounded domain stage. See [Processing failure diagnostics](../../development/processing-failures.md) |
 | `queue_wait_ms` | Processing observation boundary and nonnegative milliseconds from local queue admission to dispatch; an unavailable queue duration is omitted |
 | `last_error_code`, `last_error_stage`, `last_error_at` | Diagnostic code, stage and ISO-8601 UTC time of the most recent failed attempt before a policy block; omitted when there was no prior failure |
@@ -91,6 +92,13 @@ declaration bodies, or requested content. Its `unit` is the retained fact (`sour
 `decode_failed`, `legacy_unverifiable`, `invalid_declaration`, `manifest_conflict`, `definition_missing`, or
 `evidence_mismatch`. Integrity causes are emitted at `WARNING`; expected historical gaps stay at `INFO` or `DEBUG`.
 Integrity causes such as `manifest_conflict` are alertable and distinct from an absent declaration.
+
+The `dashboard.processing.failed` warning explains an unsuccessful processing-inspection fragment without logging
+its request or response content. Its `reason` distinguishes `deadline_expired` (the fragment's three-second read
+deadline actually expired), `api_error` (the internal API returned a read failure), and `unexpected_timeout`
+(a `TimeoutError` occurred without that deadline expiring). `duration_ms` measures the fragment operation;
+`status_code`, `error_code`, and `error_category` retain its mapped outcome. The fragment still returns its original
+empty, non-cacheable error response. This event does not by itself identify why a deadline expired.
 
 Server roles are `all` (API and supervisor), `api`, and `background`; child processes use `worker`. Explicit logging
 configuration without a deployment role uses `server`. JSON identity fields correspond to trace resource attributes
@@ -283,17 +291,30 @@ or an idle observation do not establish a zero error fraction. Overview's execut
 transport failures and is distinct from an HTTP 5xx fraction. An absent failure series is zero only when an observed,
 positive total execution rate supplies the denominator. Background-only processes have no REST traffic to classify.
 
-`powercontext_server_runtime_ready=1` means only that the Runtime can accept operations. It may still be `1` while the
-Server is `degraded`, so it does not prove that model capabilities are fully available. Combine it with the `status` from
-`/health/ready` and `powercontext capabilities`.
-
-`runtime_ready=1` may coexist with `degraded`: it means operations can be admitted, not that all models are available.
-Use `runtime_readiness_state` with dependency states and freshness, or request `powercontext ready` and
-`powercontext capabilities` to diagnose an unavailable database versus an optional model failure. A background-only
-process evaluates readiness at startup and every 30 seconds when metrics are enabled; `/metrics` itself never probes.
-Before a completed evaluation, or in an embedding application that does not evaluate readiness, `unobserved` is valid.
+`powercontext_server_runtime_ready=1` means the Runtime can accept operations. An authentication or access provider
+failure alone can leave this gauge at `1` while the Server returns HTTP 503. For the full Server status, use
+`powercontext_server_readiness_state`. For the Runtime's last dependency observations, use
+`powercontext_server_runtime_readiness_state` and the corresponding freshness metrics. The Runtime state is
+`unobserved` until the first evaluation.
 
 ### Processing metrics
+
+To alert on a degraded local Artifact Processing Supervisor, evaluate this expression for each `all` or `background` instance:
+
+```text
+powercontext_server_dependency_state{dependency="artifact_processing_supervisor",state="degraded"} == 1
+```
+
+For each enabled processing family, also alert on `powercontext_server_artifact_processing_supervisor_alive == 0`.
+An unexpectedly stopped scheduler task can still report standby. On a standalone `background` instance, a degraded
+Supervisor sets `readiness_state{state="not_ready"}` to 1 and `runtime_ready` to 0.
+
+The dependency check covers family discovery failures, errors caught by the Supervisor loop, and workers whose exit cannot be confirmed.
+It retains the Supervisor observation when another dependency also fails. The per-family
+`powercontext_server_artifact_processing_degraded` gauge measures discovery failures. The overall Server status can
+also be `degraded` from an inference failure alone. With metrics enabled, a standalone `background` process evaluates
+readiness before opening its listener and every 30 seconds thereafter. Scrape that process's own `/metrics` endpoint
+(default port `8001`) to see its Supervisor. A scrape uses the latest evaluation.
 
 The following suffixes have the prefix `powercontext_server_artifact_processing_`. All per-Family series use `family`;
 additional labels are listed explicitly. Only registered, validated Family names are exported. No scope, worker,
@@ -520,6 +541,10 @@ starting more model work. Common `error_code` values are:
 
 - `window_attempt_limit`: the same frontier has used three attempts and has not completed. Attempts that lost a
   Topic head conflict to a concurrent replace or Dream are not counted. Request and token budgets may still be available.
+- `invalid_topic_placeholder` or `invalid_topic_coordination_content`: the frontier used its three attempts and the
+  final one was rejected with this [recoverable code](#topic-generation-rejection-codes). When the final attempt failed
+  for another reason, the block reports `window_attempt_limit` even if an earlier attempt was rejected with one of
+  these codes.
 - `window_provider_budget_exceeded`: the same frontier reached its request or token budget.
 - `source_complexity_limit`: the Source window exceeds the processing limit.
 
@@ -601,6 +626,8 @@ trace storage, log shipping and alert delivery are separate deployment capabilit
 
 ### Direct Artifact read observations
 
+`inference.budget.rejected` records one inference request rejected before dispatch: `operation` is the protected generation operation, `stage` is a Topic Memory stage (empty elsewhere), `budget_dimension` and `budget_phase` name the failing dimension and dispatch phase, `estimated_value`, `limit_value`, and `budget_unit` carry the bounded comparison, `estimator_id` and `estimator_version` name the estimator, and `outcome` is always `rejected`. The record carries no Prompt, message, evidence text, or Scope content, and one exception produces at most one record.
+
 `artifact.read.completed` observes dispatched `get_artifact` and `get_artifact_revision` operations after the conditional-read decision and response assembly. The `family` field is a supported Artifact read family or `other`. The string field `read_outcome` is `success` when content is returned, `not_modified` for HTTP 304, `failure`, or `cancelled`. A 304 keeps the ordinary `outcome` as `success`. Failures retain the mapped `error_code`, `status_code`, and bounded `error_category`. JSON and console output share the allowlist; the reference Collector retains `read_outcome` as a structured field, not an indexed label.
 
 `powercontext_server_artifact_read_duration_seconds` is a histogram in seconds with bounded `operation`, `family`, and `outcome` labels; its `_count` series provides completion counts for each read outcome. Log `duration_ms` uses milliseconds. Timing covers application dispatch and excludes host network time. HTTP/MCP observes each application dispatch once, including conditional reads. Entry authentication/validation rejections remain transport observations. The bound request, Trace and Scope identities are reused only in logs and traces. No content, Artifact ID, ETag, query, or credentials are recorded.
@@ -612,7 +639,10 @@ Exact reads do not enter the retrieval denominator or establish semantic relevan
 Topic processing may report `invalid_topic_placeholder` for recognizable numbered placeholder bodies or
 `invalid_topic_coordination_content` for identity-coordination-only bodies. These content-free diagnostic codes
 identify recoverable generation rejection, not successful NOOP. Retries use the existing durable Window budget;
-exhaustion retains the pending frontier. Existing worker events and correlation fields carry the diagnostic code.
+exhaustion retains the pending frontier. A recorded code applies to the attempt that produced it: the next attempt
+clears it, so a block names it only when the final attempt was rejected with it. Each attempt's
+`artifact_processing.worker.failed` and `artifact_processing.failed` events carry its code with the correlation
+fields, so codes from earlier attempts remain in the processing logs.
 Source text, generated bodies and provider responses must not be added to operational logs.
 
 
