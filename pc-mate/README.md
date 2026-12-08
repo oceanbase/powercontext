@@ -550,7 +550,7 @@ See `settings.example.yaml`. The important switches are:
   listed senders retain explicit authority. This option requires `observe` or
   `response` mode so that unlisted senders cannot initiate implementation. It
   does not enable direct messages or change GitHub community access.
-- A group mention receives a best-effort thumbs-up reaction as soon as it is accepted, before
+- A group mention receives a best-effort raised-hand reaction as soon as it is accepted, before
   model work begins. Feishu replies mention the sender of the message being answered, including
   topic follow-ups. Reaction failure does not block the answer; the app needs the
   `im:message.reactions:write_only` permission or another permission accepted by the reaction API.

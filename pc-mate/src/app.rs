@@ -1920,7 +1920,7 @@ printf '%s' '{"code":0}'
             &std::fs::read_to_string(temp.path().join("reaction-om_alice.json")).unwrap(),
         )
         .unwrap();
-        assert_eq!(reaction["reaction_type"]["emoji_type"], "THUMBSUP");
+        assert_eq!(reaction["reaction_type"]["emoji_type"], "MeMeMe");
         assert!(temp.path().join("reaction-finished").exists());
         assert_eq!(
             std::fs::read_to_string(temp.path().join("reactions.log"))

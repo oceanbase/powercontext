@@ -190,7 +190,7 @@ impl FeishuSource {
             "--data".into(),
             "-".into(),
         ];
-        let body = serde_json::json!({"reaction_type": {"emoji_type": "THUMBSUP"}}).to_string();
+        let body = serde_json::json!({"reaction_type": {"emoji_type": "MeMeMe"}}).to_string();
         let output = run_command(
             &self.config.cli,
             &args,
