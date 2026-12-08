@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from typing import Literal, cast
 
 import pytest
@@ -178,7 +179,27 @@ def test_missing_configuration_falls_back_to_builtin_instructions(caplog: pytest
     assert resolved.selection == "built_in"
     assert resolved.compiled_instructions == definition.default_instructions
     assert resolved.system_prompt_id is None
-    assert "Configured system prompt is unavailable" in caplog.text
+    (record,) = caplog.records
+    assert "Configured system prompt is unavailable" in record.message
+    assert vars(record)["operation"] == KEY
+    assert vars(record)["reason"] == "system_prompt_unconfigured"
+
+
+def test_missing_configuration_falls_back_when_logging_raises() -> None:
+    class FailingHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            raise OSError
+
+    definition = _registry().get(KEY)
+    logger = logging.getLogger("powercontext.builtin.artifacts.prompt.definitions")
+    handler = FailingHandler(level=logging.ERROR)
+    logger.addHandler(handler)
+    try:
+        resolved = definition.resolve("scope-a", _prompt("auto", system_prompt_id="removed-baseline"))
+    finally:
+        logger.removeHandler(handler)
+    assert resolved.compiled_instructions == definition.default_instructions
+    assert resolved.system_prompt_id is None
 
 
 def test_prompt_service_reads_and_resolves_with_deployment_configuration() -> None:

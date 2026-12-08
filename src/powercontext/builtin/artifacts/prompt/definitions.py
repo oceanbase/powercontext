@@ -27,6 +27,7 @@ from typing import Literal
 import rfc8785
 from pydantic import BaseModel
 
+from powercontext._logging import log_safely
 from powercontext.builtin.artifacts.prompt.errors import PromptError
 from powercontext.builtin.artifacts.prompt.models import (
     PROMPT_KEYS,
@@ -108,9 +109,11 @@ class PromptDefinition:
         entry = None if system_prompts is None else system_prompts.get(system_prompt_id)
         text = None if entry is None else entry.keys.get(self.key)
         if entry is None or text is None:
-            logger.error(
+            log_safely(
+                logger,
+                logging.ERROR,
                 "Configured system prompt is unavailable for this operation; using built-in instructions",
-                extra={"prompt_key": self.key, "system_prompt_id": system_prompt_id},
+                extra={"operation": self.key, "reason": "system_prompt_unconfigured"},
             )
             return None, None
         return text, entry.version
