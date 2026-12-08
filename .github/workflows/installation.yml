@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest, windows-2025]
     runs-on: ${{ matrix.os == 'ubuntu-latest' && 'powercontext-ci-light' || matrix.os }}
     timeout-minutes: 30
     steps:
@@ -51,6 +51,7 @@ jobs:
             integrations/opendal/pyproject.toml
             integrations/deepagents/pyproject.toml
             tests/native/test_installation.py
+            tests/native/test_windows_gateway_install.py
             website/public/install.sh
             website/public/install.ps1
             .github/workflows/installation.yml
@@ -67,6 +68,7 @@ jobs:
         run: >-
           uv run --no-sync pytest -q ${{ runner.os == 'Linux' && '-n auto' || '' }}
           tests/test_installation_contract.py tests/native/test_install_sources.py
+          tests/native/test_windows_gateway_install.py
           --durations=20
           --junitxml "$RUNNER_TEMP/installation-contract.xml"
           --basetemp "$RUNNER_TEMP/installation-contract-tests"

@@ -11,22 +11,48 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-#![cfg(unix)]
-
 use pc_gateway_transport::{
     AdmittedSend, GatewayTransport, ReqwestTransport, SendOutcome, Transport,
 };
 use serde_json::{json, Value};
-use std::{os::unix::fs::PermissionsExt, path::Path};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 
+#[cfg(unix)]
 fn quote(path: &Path) -> String {
     format!("'{}'", path.to_str().unwrap().replace('\'', "'\\''"))
 }
 
+#[cfg(unix)]
 fn script(directory: &Path, body: &str) -> std::path::PathBuf {
     let path = directory.join("claude-test");
     std::fs::write(&path,format!("#!/bin/sh\nif [ \"$1\" = auth ]; then printf '%s' '{{\"authMethod\":\"claude.ai\"}}'; exit 0; fi\n{body}\n")).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    path
+}
+
+#[cfg(windows)]
+fn script(directory: &Path, _body: &str) -> std::path::PathBuf {
+    let path = directory.join("claude-test.cmd");
+    let powershell = r#"
+$ErrorActionPreference = 'Stop'
+if ($args[0] -eq 'auth') {
+    [Console]::Out.Write('{"authMethod":"claude.ai"}')
+    exit 0
+}
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'arguments'), ($args -join "`n"), $utf8)
+[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'prompt'), [Console]::In.ReadToEnd(), $utf8)
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+[Console]::Out.Write([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'result.json')))
+"#;
+    std::fs::write(directory.join("claude-fixture.ps1"), powershell).unwrap();
+    std::fs::write(
+        &path,
+        "@echo off\r\npowershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%~dp0claude-fixture.ps1\" %*\r\nexit /b %ERRORLEVEL%\r\n",
+    )
+    .unwrap();
     path
 }
 
@@ -90,15 +116,16 @@ async fn goose_original_usage_and_errors_with_print_mode_adapter() {
         let arguments = directory.path().join("arguments");
         let fixture = directory.path().join("result.json");
         std::fs::write(&fixture, output).unwrap();
-        let path = script(
-            directory.path(),
-            &format!(
-                "printf '%s\\n' \"$@\" > {}\ncat > {}\ncat {}",
-                quote(&arguments),
-                quote(&prompt),
-                quote(&fixture)
-            ),
+        #[cfg(unix)]
+        let body = format!(
+            "printf '%s\\n' \"$@\" > {}\ncat > {}\ncat {}",
+            quote(&arguments),
+            quote(&prompt),
+            quote(&fixture)
         );
+        #[cfg(not(unix))]
+        let body = String::new();
+        let path = script(directory.path(), &body);
         let transport = GatewayTransport::new(ReqwestTransport::default())
             .with_claude(Some(path.into_os_string()));
         let send = admitted();
@@ -130,6 +157,89 @@ async fn goose_original_usage_and_errors_with_print_mode_adapter() {
             assert!(matches!(result, SendOutcome::Indeterminate(_)));
         }
     }
+}
+
+#[cfg(windows)]
+fn process_active(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut exit_code = 0;
+        let read = GetExitCodeProcess(handle, &mut exit_code);
+        CloseHandle(handle);
+        read != 0 && exit_code == STILL_ACTIVE as u32
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn cancellation_terminates_the_real_cli_process_tree() {
+    use std::time::Duration;
+
+    let directory = tempfile::tempdir().unwrap();
+    let powershell = r#"
+$ErrorActionPreference = 'Stop'
+if ($args[0] -eq 'auth') {
+    [Console]::Out.Write('{"authMethod":"claude.ai"}')
+    exit 0
+}
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'parent'), [string]$PID, $utf8)
+$start = New-Object System.Diagnostics.ProcessStartInfo
+$start.FileName = 'ping.exe'
+$start.Arguments = '-n 120 127.0.0.1'
+$start.UseShellExecute = $false
+$start.CreateNoWindow = $true
+$child = [Diagnostics.Process]::Start($start)
+[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'descendant'), [string]$child.Id, $utf8)
+[Console]::In.ReadToEnd() | Out-Null
+$child.WaitForExit()
+"#;
+    std::fs::write(directory.path().join("claude-tree.ps1"), powershell).unwrap();
+    let path = directory.path().join("claude-test.cmd");
+    std::fs::write(
+        &path,
+        "@echo off\r\npowershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"%~dp0claude-tree.ps1\" %*\r\nexit /b %ERRORLEVEL%\r\n",
+    )
+    .unwrap();
+    let transport =
+        GatewayTransport::new(ReqwestTransport::default()).with_claude(Some(path.into_os_string()));
+    let task = tokio::spawn(async move { transport.send(admitted()).await });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while std::fs::read_to_string(directory.path().join("descendant"))
+            .unwrap_or_default()
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let ids: Vec<u32> = ["parent", "descendant"]
+        .iter()
+        .map(|name| {
+            std::fs::read_to_string(directory.path().join(name))
+                .unwrap()
+                .parse()
+                .unwrap()
+        })
+        .collect();
+
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while ids.iter().any(|pid| process_active(*pid)) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[cfg(target_os = "linux")]

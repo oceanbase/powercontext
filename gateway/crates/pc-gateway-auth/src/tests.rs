@@ -431,8 +431,44 @@ async fn scenario_case(contract: &Value, scenario: &Value) {
                     0o600
                 );
             }
+            #[cfg(windows)]
+            assert!(crate::windows_security::private_to_current_user(&path));
         }
         _ => panic!("unsupported store expectation"),
+    }
+}
+
+#[tokio::test]
+async fn credential_store_round_trip_supports_unicode_paths_and_private_locks() {
+    let temporary = tempfile::tempdir().unwrap();
+    let directory = temporary.path().join("凭证 directory with spaces");
+    std::fs::create_dir(&directory).unwrap();
+    let path = directory.join("auth.json");
+    let value = json!({"schema": "test", "refresh_token": "synthetic"});
+
+    write_store(&path, &value).unwrap();
+    assert_eq!(read_store(&path).unwrap(), value);
+    let lock = lock_file(&directory.join("auth.json.lock")).await.unwrap();
+    drop(lock);
+    write_store(&path, &value).unwrap();
+    assert_eq!(read_store(&path).unwrap(), value);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for file in [&path, &directory.join("auth.json.lock")] {
+            assert_eq!(
+                std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+    #[cfg(windows)]
+    {
+        assert!(crate::windows_security::private_to_current_user(&path));
+        assert!(crate::windows_security::private_to_current_user(
+            &directory.join("auth.json.lock")
+        ));
     }
 }
 

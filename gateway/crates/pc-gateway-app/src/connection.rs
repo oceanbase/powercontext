@@ -918,26 +918,52 @@ mod tests {
                 }
             },
         ));
-        // Small real socket buffers force observable TCP write backpressure.
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.set_send_buffer_size(4096).unwrap();
-        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let listener = socket.listen(8).unwrap();
-        let addr = listener.local_addr().unwrap();
-        let socket = tokio::net::TcpSocket::new_v4().unwrap();
-        socket.set_recv_buffer_size(4096).unwrap();
-        let mut client = socket.connect(addr).await.unwrap();
-        let (stream, _) = listener.accept().await.unwrap();
         let pending = Arc::new(Notify::new());
         let (_signal, receiver) = watch::channel(None);
-        let connection = tokio::spawn(drive(
-            WriteProbe {
-                io: stream,
-                pending: pending.clone(),
-            },
-            app.clone(),
-            receiver,
-        ));
+        #[cfg(unix)]
+        let (mut client, connection) = {
+            // Small real socket buffers force observable TCP write backpressure.
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            socket.set_send_buffer_size(4096).unwrap();
+            socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let listener = socket.listen(8).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            socket.set_recv_buffer_size(4096).unwrap();
+            let client = socket.connect(addr).await.unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            let connection = tokio::spawn(drive(
+                WriteProbe {
+                    io: stream,
+                    pending: pending.clone(),
+                },
+                app.clone(),
+                receiver,
+            ));
+            (client, connection)
+        };
+        #[cfg(windows)]
+        let (mut client, connection, _output_state) = {
+            // Windows loopback can absorb a large response even with small
+            // socket buffers. Hold output deterministically so this exercises
+            // the same capacity and deadline state transition.
+            let (client, io) = tokio::io::duplex(4096);
+            let writable = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let writer = Arc::new(Mutex::new(None));
+            let written = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let connection = tokio::spawn(drive(
+                GatedOutput {
+                    io,
+                    writable: writable.clone(),
+                    blocked: pending.clone(),
+                    writer: writer.clone(),
+                    written: written.clone(),
+                },
+                app.clone(),
+                receiver,
+            ));
+            (client, connection, (writable, writer, written))
+        };
         client.write_all(REQUEST).await.unwrap();
         bounded(pending.notified()).await;
         let observation = observations.lock().unwrap()[0].clone();

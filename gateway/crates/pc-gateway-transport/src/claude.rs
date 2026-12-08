@@ -14,9 +14,13 @@
 
 use crate::{AdmittedSend, NotSentReason, RawResponse, SendIndeterminateReason, SendOutcome};
 use serde_json::{json, Value};
+#[cfg(windows)]
+use std::ffi::OsStr;
+use std::ffi::OsString;
+use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::{
-    ffi::OsString,
-    path::Path,
     process::Stdio,
     time::{Duration, Instant},
 };
@@ -164,19 +168,156 @@ pub(super) async fn send(executable: &OsString, send: AdmittedSend) -> SendOutco
     })
 }
 
+fn resolve_executable(executable: &OsString) -> Result<OsString, ()> {
+    #[cfg(windows)]
+    {
+        let paths = std::env::var_os("PATH").unwrap_or_default();
+        let extensions =
+            std::env::var_os("PATHEXT").unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into());
+        let paths: Vec<PathBuf> = std::env::split_paths(&paths).collect();
+        let extensions: Vec<OsString> = std::env::split_paths(&extensions)
+            .map(|path| path.into_os_string())
+            .collect();
+        let cwd = std::env::current_dir().map_err(|_| ())?;
+        resolve_windows_executable(executable, &cwd, &paths, &extensions)
+            .map(PathBuf::into_os_string)
+            .ok_or(())
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(executable.clone())
+    }
+}
+
+#[cfg(windows)]
+fn resolve_windows_executable(
+    executable: &OsStr,
+    cwd: &Path,
+    paths: &[PathBuf],
+    extensions: &[OsString],
+) -> Option<PathBuf> {
+    let name = Path::new(executable);
+    let explicit_location = name
+        .parent()
+        .is_some_and(|parent| !parent.as_os_str().is_empty());
+    let roots: Vec<PathBuf> = if explicit_location {
+        vec![PathBuf::new()]
+    } else {
+        paths.to_vec()
+    };
+    for root in roots {
+        let candidate = if root.as_os_str().is_empty() {
+            name.to_path_buf()
+        } else {
+            root.join(name)
+        };
+        let absolute = if candidate.is_absolute() {
+            candidate
+        } else {
+            cwd.join(candidate)
+        };
+        if name.extension().is_some() {
+            if absolute.is_file() {
+                return Some(absolute);
+            }
+            continue;
+        }
+        for extension in extensions {
+            let mut with_extension = absolute.clone().into_os_string();
+            with_extension.push(extension);
+            let with_extension = PathBuf::from(with_extension);
+            if with_extension.is_file() {
+                return Some(with_extension);
+            }
+        }
+    }
+    None
+}
+
 struct ProcessGroup {
+    #[cfg(unix)]
     id: u32,
+    #[cfg(windows)]
+    job: isize,
     active: bool,
+}
+
+impl ProcessGroup {
+    fn new(id: u32) -> Result<Self, ()> {
+        #[cfg(unix)]
+        {
+            Ok(Self { id, active: true })
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::CloseHandle;
+            use windows_sys::Win32::System::JobObjects::{
+                AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+                SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            };
+            use windows_sys::Win32::System::Threading::{
+                OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+            };
+
+            // SAFETY: all handles are checked and closed on every failure path.
+            // The job has no name or inherited attributes. Explicit termination
+            // on cancellation also covers descendants that hold stdout open.
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if job.is_null() {
+                    return Err(());
+                }
+                let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let configured = SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    &mut limits as *mut _ as *mut _,
+                    std::mem::size_of_val(&limits) as u32,
+                );
+                if configured == 0 {
+                    CloseHandle(job);
+                    return Err(());
+                }
+                let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, id);
+                if process.is_null() {
+                    CloseHandle(job);
+                    return Err(());
+                }
+                let assigned = AssignProcessToJobObject(job, process);
+                CloseHandle(process);
+                if assigned == 0 {
+                    CloseHandle(job);
+                    return Err(());
+                }
+                Ok(Self {
+                    job: job as isize,
+                    active: true,
+                })
+            }
+        }
+    }
 }
 
 impl Drop for ProcessGroup {
     fn drop(&mut self) {
-        #[cfg(unix)]
         if self.active {
+            #[cfg(unix)]
             // The child starts a new process group. Kill descendants holding stdout as well.
             unsafe {
                 libc::kill(-(self.id as i32), libc::SIGKILL);
             }
+            #[cfg(windows)]
+            unsafe {
+                use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+                TerminateJobObject(self.job as *mut _, 1);
+            }
+        }
+        #[cfg(windows)]
+        unsafe {
+            use windows_sys::Win32::Foundation::CloseHandle;
+            CloseHandle(self.job as *mut _);
         }
     }
 }
@@ -200,6 +341,7 @@ async fn run(
     directory: &Path,
     input: Option<&[u8]>,
 ) -> Result<Value, ()> {
+    let executable = resolve_executable(executable)?;
     let mut command = tokio::process::Command::new(executable);
     command
         .args(arguments)
@@ -211,10 +353,8 @@ async fn run(
     #[cfg(unix)]
     command.process_group(0);
     let mut child = command.spawn().map_err(|_| ())?;
-    let mut group = ProcessGroup {
-        id: child.id().ok_or(())?,
-        active: true,
-    };
+    let process_id = child.id().ok_or(())?;
+    let mut group = ProcessGroup::new(process_id)?;
     let stdout = child.stdout.take().ok_or(())?;
     let mut stdin = child.stdin.take().ok_or(())?;
     let exchange = async {

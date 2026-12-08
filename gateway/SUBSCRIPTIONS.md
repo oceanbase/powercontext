@@ -39,13 +39,13 @@ PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
 ./target/release/pc-gateway
 ```
 
-The same login command supports `copilot` and `kimi`. It creates a new `0600` file and refuses to overwrite an existing file. For reauthorization, choose a new path and update the service configuration. Keep credentials on a local filesystem that supports OS locks and atomic rename, writable only by the service user.
+The same login command supports `copilot` and `kimi`. It creates a new private credential file with mode `0600` on Unix or a current-user-only Windows DACL, and refuses to overwrite an existing file. For reauthorization, choose a new path and update the service configuration. Keep credentials on a local filesystem that supports OS locks and atomic rename, writable only by the service user.
 
 All HTTP channels require `PC_GATEWAY_SUBSCRIPTION_CREDENTIALS`; the Gateway does not search home directories or keychains. Qwen and Kimi use Gateway-owned grants, so their CLI refresh tokens cannot be copied into these stores as independent logins. Codex and Gemini files must remain usable by their original CLIs for renewal.
 
 For Gemini, set the credential path to the existing `oauth_creds.json`. The Gateway discovers an onboarded project and tier through `loadCodeAssist`; `GOOGLE_CLOUD_PROJECT` or `GOOGLE_CLOUD_PROJECT_ID` can select an already configured project. It does not perform onboarding or enable credit overage. Google OAuth login alone does not establish Code Assist entitlement.
 
-For Claude, no Gateway credential file is needed. Sign in with `claude auth login`, set `PC_GATEWAY_SUBSCRIPTION=claude`, and optionally set `CLAUDE_CLI_EXECUTABLE` to the installed executable. API-key, custom Anthropic endpoint, cloud-backend and explicit OAuth-token environment overrides are rejected. The installed CLI must support the adapter's print-mode flags.
+For Claude, no Gateway credential file is needed. Sign in with `claude auth login`, set `PC_GATEWAY_SUBSCRIPTION=claude`, and optionally set `CLAUDE_CLI_EXECUTABLE` to the installed executable. On native Windows, executable discovery searches `PATH` and honors `PATHEXT`; an explicit executable path can avoid ambiguity. The adapter assigns the CLI process to a Windows Job Object for process-tree cleanup. API-key, custom Anthropic endpoint, cloud-backend and explicit OAuth-token environment overrides are rejected. The installed CLI must support the adapter's print-mode flags, and this route still requires a confirmed non-enforcing Core deployment.
 
 HTTP destinations are limited to each provider's supported HTTPS endpoints, and redirects are disabled. `PC_GATEWAY_UPSTREAM_URL_CHAT` and `PC_GATEWAY_UPSTREAM_URL_RESPONSES` may select an allowed endpoint or disable a route with an empty value. Errors and uncertain delivery do not trigger authentication-layer model replay. An interrupted refresh can require a new login if the remote service rotated a token before its replacement was saved.
 
@@ -78,7 +78,7 @@ Do not route Core's own generation calls back through a Gateway with automatic r
 
 Point the client provider at the Gateway's `/gateway/v1` base URL and select the OpenAI Responses protocol. Give the client the Gateway API key and configure the Codex subscription credential file on the Gateway. The client can declare an output limit for its own budgeting, but the subscription endpoint cannot enforce that limit.
 
-The following clients completed a streamed text turn, a read-tool call and result, and a later turn in the same session against a real Codex subscription with `gpt-5.6-sol`. The Gateway used UDS to reach Core, with inference protection disabled and recall injection, capture, steering, and prefix extraction off.
+The following clients completed a streamed text turn, a read-tool call and result, and a later turn in the same session against a real Codex subscription with `gpt-5.6-sol`. The Gateway used UDS to reach Core, with inference protection disabled and recall injection, capture, steering, and prefix extraction off. These live checks were not a native Windows provider matrix. Not every subscription provider has been live-tested on Windows; validate the selected provider, CLI, account and route on that host separately.
 
 | Client | Provider configuration exercised |
 | --- | --- |

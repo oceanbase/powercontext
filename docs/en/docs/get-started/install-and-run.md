@@ -14,7 +14,7 @@ Use this guide to install PowerContext and run a personal Server. For your first
 | macOS, Linux | Supported |
 | Windows | `experimental` |
 
-Windows CLI, Server, and personal-service support is experimental. Each Agent host has its own requirements. Embedded seekDB is unavailable on Windows. Bash examples below require a Bash shell.
+Windows CLI, Server, and personal-service support is experimental, and Core remains experimental on native Windows. The native Windows Gateway is limited to Windows 11 x64 build 22000 or later. Each Agent host and provider CLI has its own requirements. Embedded seekDB is unavailable on Windows. Bash examples below require a Bash shell.
 
 ## Install with the recommended script
 
@@ -38,11 +38,16 @@ The default installs the latest stable release and local Server dependencies. Af
 
 Pass `--gateway` to also install the [Gateway](../operate/install-gateway.md) with the same version as the CLI:
 
-```bash
+```bash tab="macOS / Linux"
 curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --gateway
 ```
 
-The script checks the platform before installing anything, downloads the archive from the matching GitHub Release, verifies its SHA256 and the version that `pc-gateway --version` reports, and places `pc-gateway` in the same directory as `powercontext`. The option applies only to a local Server installation (`--profile local`) and needs Linux glibc 2.28+ or macOS 15+; the Windows installer does not offer it. Installing the Gateway does not configure or start it.
+```powershell tab="Windows"
+irm https://powercontext.oceanbase.io/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy Bypass -File .\install.ps1 --profile local --gateway
+```
+
+The script checks the platform before installing anything, downloads the archive from the matching GitHub Release, verifies its SHA256, manifest identity and binary hash, checks the exact `pc-gateway --version` output and `--help`, and places `pc-gateway` (`pc-gateway.exe` on Windows) in the same directory as `powercontext`. The option applies only to a local Server installation (`--profile local`) and needs Linux glibc 2.28+, macOS 15+, or Windows 11 x64 build 22000+. Select a Release that contains the Windows ZIP; older Releases may not. On Windows, the installer does not stop or restart a running Gateway, and a failed Gateway verification preserves the existing EXE but does not undo a CLI installation. Installing the Gateway does not configure or start it. See [Install the Gateway](../operate/install-gateway.md) for HTTP forwarding on Windows and manual verification.
 
 ## Configure and install a personal service
 

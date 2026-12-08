@@ -22,7 +22,6 @@ import os
 import shutil
 import socket
 import subprocess
-import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -32,12 +31,17 @@ import httpx
 import pytest
 
 from tests.e2e.test_rfc2086_transport_acceptance import completion, upstream
-from tests.e2e.test_server_uds import _TOKEN, _environment, _running_server
+from tests.e2e.test_server_uds import (
+    _TOKEN,
+    _environment,
+    _free_tcp_port,
+    _gateway_core_environment,
+    _running_server,
+)
 
 _ROOT = Path(__file__).resolve().parents[2]
 _KEY = "synthetic-gateway-key+/=="
 _PROVIDER_KEY = "synthetic-provider-key"
-pytestmark = pytest.mark.skipif(sys.platform not in {"linux", "darwin"}, reason="Gateway Core link requires UDS")
 
 
 @pytest.fixture(scope="session")
@@ -50,7 +54,8 @@ def gateway_binary() -> Path:
         check=True,
         timeout=300,
     )
-    return _ROOT / "gateway/target/debug/pc-gateway"
+    executable = "pc-gateway.exe" if os.name == "nt" else "pc-gateway"
+    return _ROOT / "gateway/target/debug" / executable
 
 
 def gateway_environment() -> dict[str, str]:
@@ -95,6 +100,7 @@ def test_invalid_key_configuration_is_rejected_without_disclosure(gateway_binary
     assert key.encode() not in output
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows environment blocks are Unicode, not byte strings")
 def test_non_unicode_key_configuration_is_rejected(gateway_binary: Path) -> None:
     environment = gateway_environment() | {"PC_GATEWAY_API_KEY": os.fsdecode(b"synthetic-invalid-\xff")}
     assert b"synthetic-invalid-" not in rejected_gateway(gateway_binary, environment)
@@ -142,12 +148,16 @@ def test_loopback_listener_retains_no_key_compatibility(
     gateway_binary: Path, tmp_path: Path, short_tmp_path: Path, host: str
 ) -> None:
     socket_path = short_tmp_path / "core.sock"
+    http_port = _free_tcp_port() if os.name == "nt" else None
     # A live Core confirms input capacity before the malformed body reaches ingress.
-    with _running_server(tmp_path, socket_path, _environment(tmp_path)):
-        environment = gateway_environment() | {
-            "PC_GATEWAY_CORE_UDS": str(socket_path),
-            "PC_GATEWAY_CORE_TOKEN": _TOKEN,
-        }
+    with _running_server(tmp_path, socket_path, _environment(tmp_path), http_port=http_port):
+        environment = (
+            gateway_environment()
+            | _gateway_core_environment(socket_path, http_port)
+            | {
+                "PC_GATEWAY_CORE_TOKEN": _TOKEN,
+            }
+        )
         with running_gateway(gateway_binary, environment, tmp_path, host=host) as client:
             response = client.post("/gateway/v1/chat/completions", content=b"invalid json")
             assert response.status_code == 400, response.text
@@ -197,7 +207,8 @@ def test_model_ingress_authentication_with_real_core_and_provider(
             }
         })
         socket_path = short_tmp_path / "core.sock"
-        with _running_server(tmp_path, socket_path, environment) as (_, core):
+        http_port = _free_tcp_port() if os.name == "nt" else None
+        with _running_server(tmp_path, socket_path, environment, http_port=http_port) as (_, core):
             created = core.post(
                 "/v1/scopes",
                 json={
@@ -218,17 +229,20 @@ def test_model_ingress_authentication_with_real_core_and_provider(
                 },
             )
             assert granted.status_code == 201, granted.text
-            gateway_env = gateway_environment() | {
-                "PC_GATEWAY_CORE_UDS": str(socket_path),
-                "PC_GATEWAY_CORE_TOKEN": _TOKEN,
-                "PC_GATEWAY_API_KEY": _KEY,
-                "PC_GATEWAY_UPSTREAM_API_KEY": _PROVIDER_KEY,
-                "PC_GATEWAY_DEFAULT_SCOPE": scope,
-                "PC_GATEWAY_UPSTREAM_PROFILE": "auth-test",
-                "PC_GATEWAY_UPSTREAM_URL_CHAT": endpoint,
-                "PC_GATEWAY_UPSTREAM_URL_RESPONSES": endpoint,
-                "PC_GATEWAY_INJECTION": "off",
-            }
+            gateway_env = (
+                gateway_environment()
+                | _gateway_core_environment(socket_path, http_port)
+                | {
+                    "PC_GATEWAY_CORE_TOKEN": _TOKEN,
+                    "PC_GATEWAY_API_KEY": _KEY,
+                    "PC_GATEWAY_UPSTREAM_API_KEY": _PROVIDER_KEY,
+                    "PC_GATEWAY_DEFAULT_SCOPE": scope,
+                    "PC_GATEWAY_UPSTREAM_PROFILE": "auth-test",
+                    "PC_GATEWAY_UPSTREAM_URL_CHAT": endpoint,
+                    "PC_GATEWAY_UPSTREAM_URL_RESPONSES": endpoint,
+                    "PC_GATEWAY_INJECTION": "off",
+                }
+            )
             payload: dict[str, object] = {"model": "rfc2086-controlled-model", "stream": False}
             payload |= (
                 {"messages": [{"role": "user", "content": "Return a safe answer."}], "max_tokens": 64}
@@ -280,3 +294,129 @@ def test_model_ingress_authentication_with_real_core_and_provider(
                 assert client.get("/v1/capabilities").status_code == 401
                 assert client.get("/v1/capabilities", headers={"Authorization": f"Bearer {_KEY}"}).status_code == 401
                 assert client.get("/v1/capabilities", headers={"Authorization": f"Bearer {_TOKEN}"}).status_code == 200
+
+
+def test_loopback_http_proxy_enforces_gateway_and_core_auth_boundaries(
+    gateway_binary: Path, tmp_path: Path, short_tmp_path: Path
+) -> None:
+    """Loopback TCP + PC_GATEWAY_CORE_PROXY=on never treats loopback as an auth boundary."""
+    with upstream(completion("loopback accepted")) as provider:
+        endpoint = f"http://127.0.0.1:{provider.server_address[1]}/v1/chat/completions"
+        environment = _environment(tmp_path)
+        environment["POWERCONTEXT_SERVER_MCP_ENABLED"] = "true"
+        environment["POWERCONTEXT_SERVER_INFERENCE"] = json.dumps({
+            "protection": {
+                "mode": "enforcing",
+                "policy_version": "gateway-loopback-auth.v1",
+                "targets": {
+                    "loopback-auth": {
+                        "endpoint": endpoint,
+                        "model": "rfc2086-controlled-model",
+                        "protocol": "openai-chat",
+                        "context_window_tokens": 65536,
+                        "max_output_tokens": 64,
+                        "validated_utf8_token_bound": True,
+                    }
+                },
+            }
+        })
+        socket_path = short_tmp_path / "unused.sock"
+        http_port = _free_tcp_port()
+        with _running_server(tmp_path, socket_path, environment, http_port=http_port) as (_, core):
+            created = core.post(
+                "/v1/scopes",
+                json={
+                    "title": "Loopback auth",
+                    "summary": "Loopback HTTP proxy auth boundary",
+                    "idempotency_key": "gateway-loopback-auth",
+                },
+            )
+            assert created.status_code == 201, created.text
+            scope = created.json()["scope_id"]
+            granted = core.post(
+                "/v1/access/bindings/create",
+                json={
+                    "subject": {"type": "service", "id": "server-token"},
+                    "resource": {"type": "scope", "scope_id": scope},
+                    "role": "scope.contributor",
+                    "idempotency_key": "gateway-loopback-auth-contributor",
+                },
+            )
+            assert granted.status_code == 201, granted.text
+            base_env = gateway_environment() | {
+                "PC_GATEWAY_CORE_BASE": f"http://127.0.0.1:{http_port}",
+                "PC_GATEWAY_CORE_TOKEN": _TOKEN,
+                "PC_GATEWAY_API_KEY": _KEY,
+                "PC_GATEWAY_UPSTREAM_API_KEY": _PROVIDER_KEY,
+                "PC_GATEWAY_DEFAULT_SCOPE": scope,
+                "PC_GATEWAY_UPSTREAM_PROFILE": "loopback-auth",
+                "PC_GATEWAY_UPSTREAM_URL_CHAT": endpoint,
+                "PC_GATEWAY_INJECTION": "off",
+            }
+            payload = {
+                "model": "rfc2086-controlled-model",
+                "stream": False,
+                "messages": [{"role": "user", "content": "Return a safe answer."}],
+                "max_tokens": 64,
+            }
+            # Combined loopback HTTP proxy mode: both Gateway key and Core token remain enforced.
+            combined_env = base_env | {"PC_GATEWAY_CORE_PROXY": "on"}
+            with running_gateway(gateway_binary, combined_env, tmp_path, host="127.0.0.1") as client:
+                for headers in [{}, {"Authorization": f"Bearer {_TOKEN}"}]:
+                    rejected = client.post("/gateway/v1/chat/completions", headers=headers, json=payload)
+                    assert rejected.status_code == 401, rejected.text
+                    assert rejected.json() == {"error": "invalid_gateway_key"}
+                assert provider.received == []
+
+                accepted = client.post(
+                    "/gateway/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {_KEY}"},
+                    json=payload,
+                )
+                assert accepted.status_code == 200, accepted.text
+                assert "loopback accepted" in accepted.text
+                assert len(provider.received) == 1
+
+                # Forwarded Core API & MCP routes never inherit PC_GATEWAY_CORE_TOKEN or accept PC_GATEWAY_API_KEY.
+                assert client.get("/v1/capabilities").status_code == 401
+                assert client.get("/v1/capabilities", headers={"Authorization": f"Bearer {_KEY}"}).status_code == 401
+                assert client.get("/v1/capabilities", headers={"Authorization": f"Bearer {_TOKEN}"}).status_code == 200
+
+                mcp_payload = {
+                    "jsonrpc": "2.0",
+                    "id": "loopback-auth-init",
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-11-25",
+                        "capabilities": {},
+                        "clientInfo": {"name": "loopback-auth", "version": "1"},
+                    },
+                }
+                mcp_headers = {"Accept": "application/json, text/event-stream"}
+                assert (
+                    client.post("/mcp", json=mcp_payload, headers=mcp_headers, follow_redirects=True).status_code == 401
+                )
+                assert (
+                    client.post(
+                        "/mcp",
+                        json=mcp_payload,
+                        headers=mcp_headers | {"Authorization": f"Bearer {_KEY}"},
+                        follow_redirects=True,
+                    ).status_code
+                    == 401
+                )
+                assert (
+                    client.post(
+                        "/mcp",
+                        json=mcp_payload,
+                        headers=mcp_headers | {"Authorization": f"Bearer {_TOKEN}"},
+                        follow_redirects=True,
+                    ).status_code
+                    == 200
+                )
+
+            # Standalone loopback mode (PC_GATEWAY_CORE_PROXY unset) does not expose Core routes.
+            with running_gateway(gateway_binary, base_env, tmp_path, host="127.0.0.1") as client:
+                standalone = client.get("/v1/capabilities", headers={"Authorization": f"Bearer {_TOKEN}"})
+                assert standalone.status_code == 404, standalone.text
+                assert standalone.json()["error"] == "not_found"

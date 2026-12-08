@@ -17,7 +17,7 @@
 use axum::{
     body::Body,
     extract::State,
-    http::StatusCode,
+    http::{header::AUTHORIZATION, header::HOST, header::LOCATION, HeaderMap, StatusCode},
     routing::{get, post},
     Json, Router,
 };
@@ -217,6 +217,9 @@ impl Gateway {
                 "reuse": {"schema": "powercontext.context-reuse.v1", "expires_at": "2999-01-01T00:00:00Z", "binding": "reuse"}
             })) }))
             .route("/echo", post(echo))
+            .route("/auth", get(forward_authorization))
+            .route("/mcp", post(mcp_redirect))
+            .route("/mcp/", post(forward_authorization))
             .route("/sse", get(|| async { axum::response::Response::builder()
                 .header("content-type", "text/event-stream").body(Body::new(OpenSse(false))).unwrap() }))
             .route("/provider", post(provider)).with_state(state.clone());
@@ -236,6 +239,7 @@ impl Gateway {
                 "SYNTHETIC_CAPACITY_PROVIDER_KEY",
             )
             .env("PC_GATEWAY_CORE_BASE", format!("http://{receiver_addr}"))
+            .env("PC_GATEWAY_CORE_TOKEN", "SYNTHETIC_CORE_TOKEN")
             .env(
                 "PC_GATEWAY_UPSTREAM_URL",
                 format!("http://{receiver_addr}/provider"),
@@ -249,6 +253,7 @@ impl Gateway {
             command.env("PC_GATEWAY_INJECTION", if injection { "on" } else { "off" });
         }
         command.env("PC_GATEWAY_MAX_CONCURRENT", "1");
+        #[cfg(unix)]
         let uds = combined.then(|| {
             let path = files.path().join("core.sock");
             let listener = tokio::net::UnixListener::bind(&path).unwrap();
@@ -275,6 +280,13 @@ impl Gateway {
             });
             (task, path)
         });
+        #[cfg(not(unix))]
+        let uds = {
+            if combined {
+                command.env("PC_GATEWAY_CORE_PROXY", "on");
+            }
+            None
+        };
         command.env("PC_GATEWAY_STEERING", if steering { "on" } else { "off" });
         let steering = steering.then(|| {
             let path = files.path().join("steering.txt");
@@ -743,6 +755,25 @@ impl http_body::Body for OpenSse {
         )))))
     }
 }
+async fn forward_authorization(headers: HeaderMap) -> (StatusCode, String) {
+    let value = headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    (StatusCode::OK, value.to_owned())
+}
+
+async fn mcp_redirect(headers: HeaderMap) -> impl axum::response::IntoResponse {
+    let host = headers
+        .get(HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("localhost");
+    (
+        StatusCode::TEMPORARY_REDIRECT,
+        [(LOCATION, format!("http://{host}/mcp/"))],
+    )
+}
+
 async fn echo(State(state): State<Arc<Receiver>>, mut body: Body) -> (StatusCode, String) {
     use http_body_util::BodyExt;
     let mut size = 0;
@@ -769,6 +800,36 @@ async fn echo(State(state): State<Arc<Receiver>>, mut body: Body) -> (StatusCode
         },
         size.to_string(),
     )
+}
+
+#[tokio::test]
+async fn combined_proxy_forwards_the_client_authorization_not_the_core_token() {
+    let gateway = Gateway::start(capabilities(json!(256)), 4096, false, false, false, true).await;
+    let response = reqwest::Client::new()
+        .get(format!("{}/auth", gateway.base))
+        .bearer_auth("CLIENT_OWNED_TOKEN")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.text().await.unwrap(),
+        "Bearer CLIENT_OWNED_TOKEN",
+        "Core credentials belong only to Gateway-initiated RPCs"
+    );
+}
+
+#[tokio::test]
+async fn combined_proxy_redirects_back_to_the_gateway_with_client_authorization() {
+    let gateway = Gateway::start(capabilities(json!(256)), 4096, false, false, false, true).await;
+    let response = reqwest::Client::new()
+        .post(format!("{}/mcp", gateway.base))
+        .bearer_auth("CLIENT_OWNED_TOKEN")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.text().await.unwrap(), "Bearer CLIENT_OWNED_TOKEN");
 }
 
 #[tokio::test]
@@ -848,6 +909,28 @@ async fn fallback_unknown_length_overflow_is_an_error_and_next_request_works() {
     );
 }
 
+fn request_process_stop(pid: u32, interrupt: bool) {
+    #[cfg(unix)]
+    {
+        let signal = if interrupt {
+            libc::SIGINT
+        } else {
+            libc::SIGTERM
+        };
+        assert_eq!(unsafe { libc::kill(pid as i32, signal) }, 0);
+    }
+    #[cfg(windows)]
+    {
+        let _ = interrupt;
+        let status = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
+            .arg("stop")
+            .arg(pid.to_string())
+            .status()
+            .unwrap();
+        assert!(status.success(), "pc-gateway stop failed: {status}");
+    }
+}
+
 #[tokio::test]
 async fn shutdown_bounds_an_indefinite_fallback_sse_in_the_real_gateway_process() {
     let mut gateway =
@@ -864,15 +947,9 @@ async fn shutdown_bounds_an_indefinite_fallback_sse_in_the_real_gateway_process(
         "confirm active streaming before signalling"
     );
     let started = std::time::Instant::now();
-    assert_eq!(
-        unsafe { libc::kill(gateway.process.id() as i32, libc::SIGTERM) },
-        0
-    );
+    request_process_stop(gateway.process.id(), false);
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(
-        unsafe { libc::kill(gateway.process.id() as i32, libc::SIGINT) },
-        0
-    );
+    request_process_stop(gateway.process.id(), true);
     let status = loop {
         if let Some(status) = gateway.process.try_wait().unwrap() {
             break status;
@@ -901,5 +978,8 @@ async fn shutdown_bounds_an_indefinite_fallback_sse_in_the_real_gateway_process(
         "an unfinished stream must not be reported as complete"
     );
     assert_eq!(gateway.state.sends.load(Ordering::SeqCst), 0);
-    eprintln!("linux HTTP/1 controlled UDS SSE budget=25/30s elapsed={elapsed:?} exit={status}");
+    eprintln!(
+        "platform={} HTTP/1 combined SSE budget=25/30s elapsed={elapsed:?} exit={status}",
+        std::env::consts::OS
+    );
 }

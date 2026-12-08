@@ -36,6 +36,7 @@ pub mod replay_epoch;
 mod transcript;
 mod turn;
 mod turn_message;
+#[cfg(unix)]
 mod uds_gate_client;
 
 pub use executor::*;
@@ -45,6 +46,7 @@ pub use lifecycle::*;
 pub use prefix_store::{PrefixEntry, PrefixOutput, PREFIX_TTL_MS, UPSTREAM_SESSION_HEADER};
 pub use transcript::source_token_limit;
 pub use turn::TurnCounterSnapshot;
+#[cfg(unix)]
 pub use uds_gate_client::*;
 
 mod evidence;

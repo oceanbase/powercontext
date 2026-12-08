@@ -51,6 +51,20 @@ impl GatewayFiles {
     }
 
     pub fn configure(&self, command: &mut Command) {
+        #[cfg(windows)]
+        for name in [
+            "SystemRoot",
+            "WINDIR",
+            "PATH",
+            "PATHEXT",
+            "ComSpec",
+            "TEMP",
+            "TMP",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
         command
             .env("PC_GATEWAY_LISTEN", "127.0.0.1:0")
             .env("RUST_LOG", "info")

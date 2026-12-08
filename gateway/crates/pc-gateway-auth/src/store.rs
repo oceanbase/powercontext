@@ -22,6 +22,23 @@ use std::{
     time::Duration,
 };
 
+#[cfg(unix)]
+fn restrict_file(_path: &Path, file: &File) -> Result<(), AuthError> {
+    use std::os::unix::fs::PermissionsExt;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .map_err(|_| AuthError::Store)
+}
+
+#[cfg(windows)]
+fn restrict_file(path: &Path, file: &File) -> Result<(), AuthError> {
+    crate::windows_security::restrict_file(path, file).map_err(|_| AuthError::Store)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn restrict_file(_path: &Path, _file: &File) -> Result<(), AuthError> {
+    Ok(())
+}
+
 pub(super) const STORE_LIMIT: u64 = 1024 * 1024;
 pub(super) const OWNED_SCHEMA: &str = "powercontext.gateway.oauth.v1";
 
@@ -55,6 +72,18 @@ pub(super) fn read_store(path: &Path) -> Result<Value, AuthError> {
     serde_json::from_slice(&bytes).map_err(|_| AuthError::Credentials)
 }
 
+fn lock_would_block(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::WouldBlock {
+        return true;
+    }
+    // Windows reports a contended byte-range lock as ERROR_LOCK_VIOLATION.
+    #[cfg(windows)]
+    if error.raw_os_error() == Some(33) {
+        return true;
+    }
+    false
+}
+
 pub(super) async fn lock_file(lock_path: &Path) -> Result<File, AuthError> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
@@ -64,10 +93,11 @@ pub(super) async fn lock_file(lock_path: &Path) -> Result<File, AuthError> {
         options.mode(0o600);
     }
     let file = options.open(lock_path).map_err(|_| AuthError::Store)?;
+    restrict_file(lock_path, &file)?;
     loop {
         match file.try_lock_exclusive() {
             Ok(()) => return Ok(file),
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            Err(error) if lock_would_block(&error) => {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             Err(_) => return Err(AuthError::Store),
@@ -85,6 +115,7 @@ pub(super) fn persist_store(path: &Path, data: &Value, replace: bool) -> Result<
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|_| AuthError::Store)?;
+    restrict_file(file.path(), file.as_file())?;
     serde_json::to_writer(file.as_file_mut(), data).map_err(|_| AuthError::Store)?;
     file.write_all(b"\n").map_err(|_| AuthError::Store)?;
     file.as_file().sync_all().map_err(|_| AuthError::Store)?;

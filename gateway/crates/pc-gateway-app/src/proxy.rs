@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! 端口接管代理：非 `/gateway/*` 的流量原样转发到 Python 的 UDS。
-//! 原 Core/MCP 路由由此透传；流式（SSE/分块）由 hyper 客户端透传保证。
+//! Combined-deployment forwarding for non-Gateway Core/MCP/Dashboard routes.
+//! The client's headers, including Core credentials, are forwarded unchanged.
 
 use crate::AppState;
 use axum::body::Body;
@@ -21,12 +21,19 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use hyper::Uri as HyperUri;
+use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::TokioExecutor;
+#[cfg(unix)]
+use hyper_util::rt::TokioIo;
+#[cfg(unix)]
 use std::future::Future;
+#[cfg(unix)]
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::pin::Pin;
 use std::sync::Arc;
+#[cfg(unix)]
 use tokio::net::UnixStream;
 
 pub type SharedProxy = (Arc<AppState>, ProxyState);
@@ -46,37 +53,117 @@ pub struct ProxyState {
 }
 
 struct ProxyInner {
-    socket: PathBuf,
-    client: Client<UnixConnector, Body>,
+    transport: ProxyTransport,
+}
+
+enum ProxyTransport {
+    #[cfg(unix)]
+    Unix {
+        #[allow(dead_code)]
+        socket: PathBuf,
+        client: Client<UnixConnector, Body>,
+    },
+    Http {
+        base: HyperUri,
+        authority: HeaderValue,
+        client: Client<HttpConnector, Body>,
+    },
 }
 
 impl ProxyState {
-    pub fn from_env() -> Self {
-        match std::env::var("PC_GATEWAY_CORE_UDS") {
-            Ok(sock) => {
-                let client = Client::builder(TokioExecutor::new()).build(UnixConnector {
-                    socket: PathBuf::from(&sock),
-                });
-                tracing::info!("proxy: forwarding non-gateway routes to Python UDS");
-                Self {
-                    inner: Some(Arc::new(ProxyInner {
-                        socket: PathBuf::from(sock),
-                        client,
-                    })),
-                    max_body_bytes: default_body_limit(),
-                }
-            }
-            Err(_) => {
-                tracing::info!("proxy: no UDS configured; standalone mode");
-                Self {
-                    inner: None,
-                    max_body_bytes: default_body_limit(),
-                }
-            }
+    pub fn from_env() -> Result<Self, String> {
+        let combined = crate::link::reverse_proxy_requested()?;
+        if !combined {
+            tracing::info!("proxy: standalone mode; Core routes are not forwarded");
+            return Ok(Self {
+                inner: None,
+                max_body_bytes: default_body_limit(),
+            });
         }
+
+        #[cfg(unix)]
+        if let Ok(socket) = std::env::var("PC_GATEWAY_CORE_UDS") {
+            let client = Client::builder(TokioExecutor::new()).build(UnixConnector {
+                socket: PathBuf::from(&socket),
+            });
+            tracing::info!("proxy: forwarding non-gateway routes to Core over UDS");
+            return Ok(Self {
+                inner: Some(Arc::new(ProxyInner {
+                    transport: ProxyTransport::Unix {
+                        socket: PathBuf::from(socket),
+                        client,
+                    },
+                })),
+                max_body_bytes: default_body_limit(),
+            });
+        }
+
+        let base = loopback_http_base()?;
+        let authority = base
+            .authority()
+            .expect("validated Core authority")
+            .as_str()
+            .parse()
+            .map_err(|_| "PC_GATEWAY_CORE_BASE has an invalid HTTP Host authority")?;
+        let client = Client::builder(TokioExecutor::new()).build(HttpConnector::new());
+        tracing::info!("proxy: forwarding non-gateway routes to loopback Core over HTTP");
+        Ok(Self {
+            inner: Some(Arc::new(ProxyInner {
+                transport: ProxyTransport::Http {
+                    base,
+                    authority,
+                    client,
+                },
+            })),
+            max_body_bytes: default_body_limit(),
+        })
+    }
+
+    pub fn is_combined(&self) -> bool {
+        self.inner.is_some()
     }
 }
 
+fn loopback_http_base() -> Result<HyperUri, String> {
+    validate_loopback_http_base(&crate::link::core_base())
+}
+
+fn validate_loopback_http_base(value: &str) -> Result<HyperUri, String> {
+    let base: HyperUri = value.parse().map_err(|_| {
+        "PC_GATEWAY_CORE_BASE must be a valid HTTP URL for PC_GATEWAY_CORE_PROXY=on"
+    })?;
+    if base.scheme_str() != Some("http") {
+        return Err("PC_GATEWAY_CORE_PROXY=on requires an http:// loopback Core base".into());
+    }
+    let host = base.host().unwrap_or_default();
+    // `Uri::host` retains the brackets on IPv6 literals.
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback());
+    if !loopback {
+        return Err(
+            "PC_GATEWAY_CORE_PROXY=on is limited to a loopback Core base; use a private UDS on Unix or keep standalone mode"
+                .into(),
+        );
+    }
+    if base.query().is_some() || value.contains('#') {
+        return Err("PC_GATEWAY_CORE_BASE must not contain a query or fragment".into());
+    }
+    if base
+        .authority()
+        .is_some_and(|authority| authority.as_str().contains('@'))
+    {
+        return Err("PC_GATEWAY_CORE_BASE must not contain credentials".into());
+    }
+    Ok(base)
+}
+
+#[cfg(unix)]
 /// UDS 连接器：忽略 URI，始终连配置的 socket 路径。
 /// 实现 tower Service（hyper-util legacy Client 的 Connect 约束）。
 #[derive(Clone)]
@@ -84,6 +171,7 @@ struct UnixConnector {
     socket: PathBuf,
 }
 
+#[cfg(unix)]
 impl tower::Service<HyperUri> for UnixConnector {
     type Response = TokioIo<UnixStream>;
     type Error = std::io::Error;
@@ -99,6 +187,38 @@ impl tower::Service<HyperUri> for UnixConnector {
     fn call(&mut self, _uri: HyperUri) -> Self::Future {
         let path = self.socket.clone();
         Box::pin(async move { UnixStream::connect(path).await.map(TokioIo::new) })
+    }
+}
+
+impl ProxyTransport {
+    fn uri(&self, path_q: &axum::http::uri::PathAndQuery) -> HyperUri {
+        match self {
+            #[cfg(unix)]
+            Self::Unix { .. } => HyperUri::builder()
+                .scheme("http")
+                .authority("powercontext.internal")
+                .path_and_query(path_q.clone())
+                .build()
+                .unwrap_or_else(|_| HyperUri::default()),
+            Self::Http { base, .. } => {
+                let prefix = base.path().trim_end_matches('/');
+                let path_and_query = format!("{prefix}{path_q}");
+                HyperUri::builder()
+                    .scheme("http")
+                    .authority(base.authority().expect("validated Core authority").clone())
+                    .path_and_query(path_and_query)
+                    .build()
+                    .unwrap_or_else(|_| HyperUri::default())
+            }
+        }
+    }
+
+    fn authority(&self) -> Option<&HeaderValue> {
+        match self {
+            #[cfg(unix)]
+            Self::Unix { .. } => None,
+            Self::Http { authority, .. } => Some(authority),
+        }
     }
 }
 
@@ -120,27 +240,23 @@ pub async fn fallback(State((_, proxy)): State<SharedProxy>, req: Request) -> Re
     // Limited 超限产生 body error；已发前缀不可收回，上游不能将它当作完整请求。
     let limited_body =
         axum::body::Body::new(http_body_util::Limited::new(body, proxy.max_body_bytes));
-    // hyper legacy client 要求绝对 URI；UDS 连接器忽略 host，用占位 authority。
     let path_q = parts
         .uri
         .path_and_query()
         .cloned()
         .unwrap_or_else(|| "/".parse().expect("root uri"));
-    let uri = HyperUri::builder()
-        .scheme("http")
-        .authority("powercontext.internal")
-        .path_and_query(path_q)
-        .build()
-        .unwrap_or_else(|_| HyperUri::default());
+    let uri = inner.transport.uri(&path_q);
 
-    let mut fwd = hyper::Request::builder()
-        .method(parts.method)
-        .uri(uri)
-        .header("host", HeaderValue::from_static("powercontext"));
+    let mut fwd = hyper::Request::builder().method(parts.method).uri(uri);
     if let Some(headers) = fwd.headers_mut() {
         *headers = parts.headers;
         if !headers.contains_key("host") {
-            headers.insert("host", HeaderValue::from_static("powercontext"));
+            let host = inner
+                .transport
+                .authority()
+                .cloned()
+                .unwrap_or_else(|| HeaderValue::from_static("powercontext"));
+            headers.insert("host", host);
         }
     }
     let hyper_req = match fwd.body(limited_body) {
@@ -154,8 +270,12 @@ pub async fn fallback(State((_, proxy)): State<SharedProxy>, req: Request) -> Re
         }
     };
 
-    let _ = inner.socket; // socket 路径已注入连接器
-    match inner.client.request(hyper_req).await {
+    let result = match &inner.transport {
+        #[cfg(unix)]
+        ProxyTransport::Unix { client, .. } => client.request(hyper_req).await,
+        ProxyTransport::Http { client, .. } => client.request(hyper_req).await,
+    };
+    match result {
         Ok(resp) => {
             let (rparts, rbody) = resp.into_parts();
             let mut response = Response::builder().status(rparts.status);
@@ -174,5 +294,39 @@ pub async fn fallback(State((_, proxy)): State<SharedProxy>, req: Request) -> Re
             })),
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_loopback_http_base;
+
+    #[test]
+    fn http_proxy_accepts_only_explicit_loopback_origins() {
+        for base in [
+            "http://127.0.0.1:8000",
+            "http://127.0.0.1:8000/core",
+            "http://[::1]:8000",
+            "http://localhost:8000",
+        ] {
+            assert!(
+                validate_loopback_http_base(base).is_ok(),
+                "{base} should be accepted"
+            );
+        }
+        for base in [
+            "https://127.0.0.1:8000",
+            "http://192.168.1.2:8000",
+            "http://example.com:8000",
+            "http://user:secret@127.0.0.1:8000",
+            "http://127.0.0.1:8000?next=/admin",
+            "http://127.0.0.1:8000#fragment",
+            "not a URL",
+        ] {
+            assert!(
+                validate_loopback_http_base(base).is_err(),
+                "{base} must be rejected"
+            );
+        }
     }
 }

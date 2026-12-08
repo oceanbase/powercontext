@@ -551,6 +551,7 @@ async fn chat_captures_a_streamed_turn_after_tool_continuation() {
         "\u{feff}{}",
         String::from_utf8(terminal.body)
             .unwrap()
+            .replace("\r\n", "\n")
             .replace('\n', "\r\n")
     )
     .into_bytes();
@@ -1427,7 +1428,9 @@ async fn headerless_requests_replay_preparation_within_each_turn() {
         assert_eq!(checks.len(), 6);
         assert_eq!(sent.len(), 3);
         for (index, (send, release)) in checks
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| (&pair[0], &pair[1]))
             .enumerate()
         {
