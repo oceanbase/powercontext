@@ -476,9 +476,10 @@ class ArtifactPlugin(BaseModel):          # fields in guide 4.2
   `scopes`, time-limit relations, and family naming. `setup` must be an async function.
 - The parts of a declaration other than code objects such as `setup` and `definitions` are
   serializable. Server obtains them from the check child process to register bindings and answer operational queries.
-- During the check, core records the plugin directory's **code fingerprint** (computed from file contents). Workers
-  and host processes check it before importing the plugin, and a mismatch fails the call and asks for a Server restart,
-  so calls in one Server process never mix old and new code.
+- During the check, core records the plugin directory's **code fingerprint** (computed from file contents, except the
+  top-level entries listed in `.pluginignore`; see RFC #2579 1.1). Workers and host processes check it before importing
+  the plugin, and a mismatch fails the call and asks for a Server restart, so calls in one Server process never mix old
+  and new code.
 
 ### 1.2 Context
 

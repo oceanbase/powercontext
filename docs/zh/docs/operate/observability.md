@@ -74,6 +74,7 @@ Code 专用诊断字段仅在 `code.*` events 中输出。
 | `receipt_id` | 成功生成的单次可选 PreparedContext Receipt 的不透明 UUID；通过已绑定 `request_id` 关联日志，不记录查询或证据正文 |
 | `worker_id`、`family`、`binding`、`request_generation`、`supervisor_group`、`supervisor_generation` | 一次 worker attempt 及其已接受的工作和 fence，用于关联 child 与 supervisor logs |
 | `duration_ms`、`error_code`、`error_category` | 毫秒耗时、诊断 code 和有限取值的 operational error category |
+| `read_started_monotonic`、`read_finished_monotonic` | Dashboard 处理状态读取 await 的起止时间，单位为日志进程时钟的单调秒；用于与同一时钟域的暂停对应，不能当作日历时间或与其他主机直接比较 |
 | `stage`、`processing_stage`、`failure_reason`、`input_item_count`、`estimated_input_tokens`、`token_estimator_id`、`effective_budget`、`provider_request_id`、`finish_reason`、`failure_location`、`cause_exception_type` | 处理失败 stage/reason 与安全计数字段；`stage` 表示发出失败的位置或领域位置（Worker/supervisor stage、领域 block 名称或 `worker` 兜底），`processing_stage` 表示有界的领域阶段。详见 [处理失败诊断](../../development/processing-failures.md) |
 | `queue_wait_ms` | Processing 的观察边界，以及从本地入队到派发的非负毫秒数；无法取得排队耗时时省略该值 |
 | `last_error_code`、`last_error_stage`、`last_error_at` | 进入规则阻止前最近一次 failed attempt 的诊断 code、stage 和 ISO-8601 UTC 时间；没有前置失败时省略 |
@@ -89,6 +90,12 @@ Code 专用诊断字段仅在 `code.*` events 中输出。
 `invalid_declaration`、`manifest_conflict`、`definition_missing` 或 `evidence_mismatch` 之一。
 已登记的完整性原因以 `WARNING` 输出；可预期的历史缺口保持 `INFO` 或 `DEBUG`。`manifest_conflict` 这类完整性原因
 可告警，并与“从未声明”区分开。
+
+`dashboard.processing.failed` 警告说明处理状态片段的读取失败，不记录请求或响应内容。
+`reason` 区分 `deadline_expired`（片段的三秒读取期限确实到期）、`api_error`（内部 API 返回读取失败）
+和 `unexpected_timeout`（发生 `TimeoutError`，但该期限并未到期）。`duration_ms` 记录片段操作耗时；
+`status_code`、`error_code` 和 `error_category` 保留映射后的结果。片段仍返回原有的空正文、不可缓存的错误响应。
+仅凭这个事件不能确定期限到期的原因。
 
 Server role 为 `all`（API 与 supervisor）、`api` 或 `background`，child process 使用 `worker`。
 显式配置 logging 但没有指定 deployment role 时使用 `server`。JSON identity 字段对应 trace resource attributes：
@@ -256,15 +263,28 @@ HTTP 响应计数排除健康检查、`/metrics`、MCP 挂载路径和内部 bri
 与 HTTP 5xx 比例不同。只有有效且大于零的执行总速率存在时，缺少失败序列才可解释为失败为零。
 仅后台进程没有可分类的 REST 流量。
 
-`powercontext_server_runtime_ready=1` 只表示 Runtime 可以接收操作。即使 Server 处于 `degraded` 状态，该指标也可能为
-`1`，不能据此判断模型能力完整可用。请结合 `/health/ready` 返回的 `status` 和 `powercontext capabilities` 一起判断。
-
-`runtime_ready=1` 可以与 `degraded` 并存，只表示可以接收操作。结合 `runtime_readiness_state`、依赖状态及
-新鲜度判断，也可通过 `powercontext ready` 和 `powercontext capabilities` 区分数据库不可用与可选模型故障。
-后台进程在启用指标时于启动阶段及每 30 秒评估就绪状态；`/metrics` 本身不触发探测。
-首次评估完成前，或不执行就绪评估的嵌入式应用中，`unobserved` 是有效状态。
+`powercontext_server_runtime_ready=1` 表示 Runtime 可以接收操作。仅认证或访问控制提供方故障时，即使 Server 返回
+HTTP 503，这个指标也可以保持为 `1`。查看完整 Server 状态请使用 `powercontext_server_readiness_state`。
+查看 Runtime 最近观测到的依赖状态，请结合 `powercontext_server_runtime_readiness_state` 和对应的新鲜度指标。
+首次评估前，Runtime 状态为 `unobserved`。
 
 ### 后台处理指标
+
+要为本地 Artifact Processing Supervisor 降级设置告警，请在各 `all` 或 `background` 实例上使用以下表达式。
+
+```text
+powercontext_server_dependency_state{dependency="artifact_processing_supervisor",state="degraded"} == 1
+```
+
+对于每个已启用的加工 family，还应为 `powercontext_server_artifact_processing_supervisor_alive == 0` 设置告警。
+调度任务意外退出时，Supervisor 仍可能显示 standby。在独立的 `background` 实例上，
+Supervisor 降级会使 `readiness_state{state="not_ready"}` 变为 1，`runtime_ready` 变为 0。
+
+依赖检查覆盖 family 发现失败、Supervisor 主循环捕获的异常和无法确认 worker 已退出三种情况。其他依赖同时故障时，
+它仍能单独反映 Supervisor 的状态。按 family 上报的 `powercontext_server_artifact_processing_degraded` 衡量发现失败。
+仅推理服务故障也可能使 Server 整体状态变为 `degraded`。启用指标时，
+独立的 `background` 进程在开放监听端口前执行就绪评估，之后每 30 秒评估一次。抓取该进程自己的 `/metrics`（默认端口 `8001`）即可看到其 Supervisor
+最近一次评估的状态。
 
 下表后缀均以 `powercontext_server_artifact_processing_` 开头。逐 Family 指标使用 `family` 标签，额外标签
 在表中注明。只导出已注册且名称合法的 Family。Scope、Worker、请求、Trace、内容、Provider 错误文本或
@@ -429,7 +449,7 @@ Inference probe 保留原有正常结果 300 秒、临时失败 30 秒的缓存�
 | `readiness_state{state}` | `ready`、`degraded`、`not_ready` 的 one-hot 状态；与 `/health/ready` 使用同一份合并后的 aggregate，包含 access/authentication provider 的失败。兼容指标 `runtime_ready` 仍只表示可接收操作 |
 | `dependency_state{dependency,state}` | 与上文详细 Runtime 观察合并的有界 one-hot 状态。总体检查还包括 runtime、supervisor、access 与 authentication provider；`access_mode` 等配置回显不出现。详细观察中的 disabled/unobserved 依赖保留明确状态 |
 | `readiness_evaluated_timestamp_seconds` | 最近一次 aggregate 评估的 Unix 秒，评估可能使用 cached probe |
-| `artifact_processing_supervisor_alive`、`artifact_processing_leader`、`artifact_processing_degraded` | 按已注册 family 记录本进程 supervisor task、fence 持有状态和 discovery 状态 |
+| `artifact_processing_supervisor_alive`、`artifact_processing_leader`、`artifact_processing_degraded` | 按已注册 family 记录本进程 supervisor task、fence 持有状态和 discovery 状态。`artifact_processing_degraded` 在连续 3 次发现失败后置为 `1`，在连续 2 次按调度器 tick 间隔的成功（或一次成功发现填满该 family 的发现容量）后清零。前 2 次失败仍会记录在 `errors_total`、`discovery_duration_seconds` 的 `failure` outcome、`observation.last_failure` 和 `artifact_processing.failed` 日志中，但不会反映到 `artifact_processing_degraded` 或 `/health/ready` |
 | `artifact_processing_blocked` | 本地保留的 policy-blocked invocation 数量，不表示 worker failure |
 | `artifact_processing_discovered_timestamp_seconds`、`artifact_processing_unacknowledged_observed_timestamp_seconds` | 最近成功 discovery 和最近 unacknowledged count 查询的 Unix 秒；两者不是同一次观察 |
 | `artifact_processing_last_success_timestamp_seconds` | 最近一次 supervisor 验证 acknowledgement 的时间，不是 child return 时间 |
@@ -458,6 +478,9 @@ Scope 的后台处理结果尚未确认写入成功；长时间大于零可能�
 
 - `window_attempt_limit`：同一 Cursor 后的这批 Source 已尝试 3 次，仍未完成。因并发 replace 或 Dream 导致
   Topic head 冲突的尝试不计入。请求数和 Token 预算不一定用完。
+- `invalid_topic_placeholder` 或 `invalid_topic_coordination_content`：这批 Source 已尝试 3 次，
+  最后一次以该[可恢复拒绝码](#topic-生成拒绝码)被拒绝。最后一次尝试因其他原因失败时，
+  即使更早的尝试曾以这些码被拒绝，阻塞也报告 `window_attempt_limit`。
 - `window_provider_budget_exceeded`：同一批 Source 已达到请求数或 Token 预算。
 - `source_complexity_limit`：该窗口的 Source 结构超过处理上限。
 
@@ -524,6 +547,8 @@ Phoenix/Langfuse 或所选 backend 的部署文档执行。Metrics dashboard、t
 
 ### Artifact 直接读取观测
 
+`inference.budget.rejected` 记录一次在发出前被拒绝的推理请求：`operation` 是受保护的生成操作，`stage` 是 Topic Memory 阶段（其余为空），`budget_dimension` 与 `budget_phase` 说明触发的维度与派发阶段，`estimated_value`、`limit_value` 与 `budget_unit` 给出有界的比较事实，`estimator_id`、`estimator_version` 说明估算身份，`outcome` 固定为 `rejected`。该记录不含 Prompt、消息、证据正文或 Scope 内容；同一个异常只记录一次。
+
 `artifact.read.completed` 记录已派发的 `get_artifact` 和 `get_artifact_revision` 操作，计时包含条件读取判断与响应组装。`family` 是受支持的 Artifact 读取类型或 `other`。字符串字段 `read_outcome` 的值为：`success`（返回内容）、`not_modified`（HTTP 304）、`failure`、`cancelled`。304 的普通 `outcome` 仍为 `success`。失败保留映射后的 `error_code`、`status_code` 和有界 `error_category`。JSON 与控制台使用相同白名单；参考 Collector 保留 `read_outcome` 结构化字段，不将其提升为索引标签。
 
 `powercontext_server_artifact_read_duration_seconds` 是以秒为单位的直方图，仅使用有界 `operation`、`family`、`outcome` 标签；其 `_count` 序列提供各读取结果的完成计数。日志 `duration_ms` 的单位是毫秒。计时覆盖应用派发，不含宿主网络时间。HTTP/MCP 对每次应用派发只统计一次，条件读取也遵循该规则。入口认证和校验拒绝仍由 transport 记录。请求、Trace 与 Scope 复用已绑定标识，仅保留在日志和 Trace 中。不记录内容、Artifact ID、ETag、查询或凭据。
@@ -535,7 +560,10 @@ Phoenix/Langfuse 或所选 backend 的部署文档执行。Metrics dashboard、t
 Topic 处理可通过 `invalid_topic_placeholder` 标识可识别的编号占位正文，
 或通过 `invalid_topic_coordination_content` 标识纯身份协调正文。
 这些不含内容的诊断码表示可恢复的生成拒绝，不表示成功 NOOP。
-重试消耗现有 Window 持久化预算；耗尽后保留待处理前沿。诊断码由现有 Worker 事件及关联字段承载。
+重试消耗现有 Window 持久化预算；耗尽后保留待处理前沿。记录的拒绝码只属于产生它的那次尝试：下一次尝试会清除它，
+因此只有最后一次尝试以该码被拒绝时，阻塞才会报告它。
+每次尝试的 `artifact_processing.worker.failed` 和 `artifact_processing.failed` 事件都带有该次尝试的拒绝码及关联字段，
+因此更早尝试的拒绝码仍保留在处理日志中。
 不得将 Source 文本、生成正文或服务商响应写入运维日志。
 
 

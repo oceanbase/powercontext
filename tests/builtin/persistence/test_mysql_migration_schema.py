@@ -210,6 +210,23 @@ def extended_bundle(tmp_path: Path) -> MigrationBundle:
     return MigrationBundle(directory)
 
 
+def test_registered_ddl_preserves_literals_and_nondefault_options(server_schema: MySQLSchema) -> None:
+    from unittest.mock import Mock
+
+    connection = Mock(spec=Connection)
+    columns = "id INT, note VARCHAR(64) DEFAULT 'x) TABLET_SIZE = 134217728', PRIMARY KEY (id)"
+    custom_index = "FULLTEXT KEY ix (note) WITH PARSER space PARSER_PROPERTIES=(min_token_size=1,max_token_size=84)"
+    statement = (
+        f"CREATE TABLE example ({columns}, {custom_index} BLOCK_SIZE 16384) "
+        "ORGANIZATION HEAP AUTO_INCREMENT = 42 DEFAULT CHARSET=utf8mb4 TABLET_SIZE = 134217728 PCTFREE = 12"
+    )
+    server_schema.execute(connection, statement, {}, revision="s1300")
+    assert connection.exec_driver_sql.call_args.args[0] == (
+        f"CREATE TABLE example ({columns}, {custom_index}) "
+        "ORGANIZATION HEAP AUTO_INCREMENT = 42 DEFAULT CHARSET=utf8mb4 PCTFREE = 12"
+    )
+
+
 @pytest.mark.parametrize("table_charset", ["gbk", "utf8mb4"])
 def test_registered_additions_preserve_declared_encodings(table_charset: str) -> None:
     """Model inheritance to check emitted SQL; native tests cover execution/recovery."""

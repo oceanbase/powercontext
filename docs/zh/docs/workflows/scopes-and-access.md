@@ -91,6 +91,9 @@ recovery = app.state.owner_recovery
 if recovery is not None:
     pending = await recovery.pending(scope_id=scope_id, limit=100)
     for operation in pending:
+        if operation.reason == "payload_invalid":
+            # 按 operation_id 调查损坏的 intent；重放会拒绝它。
+            continue
         await recovery.replay(operation.operation_id)
 
     after = None
@@ -102,7 +105,9 @@ if recovery is not None:
             break
 ```
 
-`pending` 同样支持用 operation ID 作为 `after` 分页。使用 `kind="candidate"` 盘点拟定归属凭证。
+`pending` 同样支持用 operation ID 作为 `after` 分页。存储的 payload 无法解码或与行身份不匹配的 intent 会以
+`reason="payload_invalid"` 列出，只带 `operation_id` 和 `scope_id`，不含 payload 字段；重放它会以
+`owner_recovery_payload_invalid` 失败。使用 `kind="candidate"` 盘点拟定归属凭证。
 清单只返回 identity 元数据，不返回 Artifact 或 Candidate 正文。`after` 跟随扫描过的 identity，
 因此 `items` 为空时也可能有下一页。`unknown` 表示没有可信 intent；`delivered_relation_missing` 表示完成 receipt
 对应的外部 relation 已缺失；`legacy_selector_required` 表示旧 Memory collection 需要显式 entry 清单。

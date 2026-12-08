@@ -267,7 +267,7 @@ from powercontext.http._generated.models import (
 OPENAPI_VERSION = "3.0.3"
 API_TITLE = "PowerContext API"
 API_DESCRIPTION = "Remote PowerContext transport. Runtime behavior is reported by /v1/capabilities."
-API_VERSION = "1.6.1"
+API_VERSION = "1.6.2"
 FEATURE_CONTRACTS: dict[str, dict[str, JsonValue]] = {
     "connection.identity": {"version": {"major": 1, "minor": 0}, "operations": ["get_connection_identity"]},
     "access.principal": {"version": {"major": 1, "minor": 0}, "operations": ["get_access_principal"]},
@@ -1157,12 +1157,19 @@ GET_READINESS = Operation[None, ReadinessResponse](
     scope_mode="none",
     responses={
         200: {
-            "description": "Required Server bindings are ready; optional capabilities may be degraded.",
+            "description": "The Server can accept traffic. The status is ready or degraded.",
             "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
         },
         503: {
-            "description": "Required Server bindings are not ready.",
-            "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+            "description": "A required check failed (status not_ready), or HTTP admission rejected the "
+            "request before evaluating readiness (error code server_overloaded).",
+            "headers": {
+                "X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"},
+                "Retry-After": {
+                    "description": "Seconds to wait before retrying when HTTP admission rejects a request at capacity.",
+                    "schema": {"type": "integer", "minimum": 0.0},
+                },
+            },
         },
     },
     access=None,
@@ -3124,7 +3131,7 @@ GENERATE_EXPERIENCE = Operation[GenerateExperienceRequest, GeneratedCandidateRes
     scope_mode="current",
     responses={
         200: {
-            "description": "A pending Candidate or an explicit semantic no-op.",
+            "description": "A pending or automatically approved Candidate, or an explicit semantic no-op.",
             "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
         },
         409: {"$ref": "#/components/responses/Conflict"},
@@ -3207,7 +3214,7 @@ GENERATE_SKILL = Operation[GenerateSkillRequest, GeneratedCandidateResponse](
     scope_mode="current",
     responses={
         200: {
-            "description": "A pending Candidate or an explicit semantic no-op.",
+            "description": "A pending or automatically approved Candidate, or an explicit semantic no-op.",
             "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
         },
         409: {"$ref": "#/components/responses/Conflict"},
@@ -4245,6 +4252,7 @@ REPLACE_ARTIFACT = Operation[ReplaceArtifactRequest, ArtifactRevision](
         401: {"$ref": "#/components/responses/Unauthorized"},
         403: {"$ref": "#/components/responses/Forbidden"},
         404: {"$ref": "#/components/responses/NotFound"},
+        409: {"$ref": "#/components/responses/Conflict"},
         412: {"$ref": "#/components/responses/PreconditionFailed"},
         422: {"$ref": "#/components/responses/InvalidRequest"},
         428: {"$ref": "#/components/responses/PreconditionRequired"},

@@ -69,7 +69,7 @@ framework observations. Do not sum the three units or count delivery events as a
 | Call `release_authorized` or `degraded`, observed upstream status < 400 | `success` |
 | Same terminals with observed upstream status >= 400 | `failure` |
 | Same terminals with missing upstream status | null |
-| Call `blocked`, `withheld`, `admission_expired` | `blocked` |
+| Call `blocked`, `withheld`, `admission_expired`, `gate_rejected` | `blocked` |
 | Call `send_indeterminate`, `not_sent`, `gate_paused`, or a confirmed `stopped` cause | `failure` |
 | Call `abandoned`, regardless of observed interruption intent/deadline | null |
 | Attempt `delivered` | `success` |
@@ -124,14 +124,15 @@ such a tail does not hide that user turn. Classification itself reads no message
 request. Only a user turn queries Core for context; every other kind reuses the turn's prepared block when a replay
 entry exists and otherwise skips preparation and replay.
 
-`turn_kind` describes the shape of the request; `internal` records that the host marked it. A request can be both
+`turn_kind` describes the shape of the request. A request can be both
 `user_turn` and `internal` when a host sends a user-shaped request that is not a turn.
 
 The executor also emits one debug-level structured event per decision with a `turn_kind` field; raise `RUST_LOG` for
 the core crate to record it. Per-kind totals are process-local cumulative counters (`Executor::turn_counters()`) that
 cover every classified call, including requests that are not eligible for context injection. The skipped-preparation
-count covers calls eligible for injection whose tail is not a user turn and have no replay entry. All counters are
-never metric labels or per-record fields, and they reset on process restart. A call that skips preparation this way
+count covers calls eligible for injection whose tail is not a user turn and have no replay entry, and user
+turns where follow-up disambiguation selected no recall. Counters reset on process restart and stay out of metric
+labels and per-record fields. A call that skips preparation this way
 sets `prepare_skipped` to `true`; a call that prepares or reuses a replay entry keeps it `false`.
 When serving stops, the production host logs one `gateway turn classification totals` event at INFO with the same five
 counts (`user_turn`, `tool_continuation`, `assistant_only`, `empty`, `skipped_prepare`). It carries no request identity,
@@ -140,10 +141,16 @@ and `RUST_LOG` filtering applies.
 ## Terminal and send facts
 
 The `call` record contains `terminal`, `sending`, `attempts`, `upstream_status`, normalized `usage`, optional
-`interruption`, `internal`, and timing fields. `internal` is true when the host marked the request with
-`X-PowerContext-Turn: internal`; the request is still checked and forwarded, but it is never prepared, injected,
-replayed or captured as a turn. Terminal values are `release_authorized`, `blocked`, `withheld`,
-`send_indeterminate`, `not_sent`, `gate_paused`, `degraded`, `admission_expired`, and `abandoned`.
+`interruption`, `internal`, `core_status`, `core_error_code`, `core_reason`, and timing fields. `internal` is true when the host marks the request with
+`X-PowerContext-Turn: internal` or the Gateway creates a follow-up disambiguation call. Both kinds go through
+the model checks and bypass preparation, injection, replay and capture. The auxiliary call has its own
+`call_id`, shares the parent request fingerprint when present, and has a null `turn_kind`.
+`core_status`, `core_error_code` and `core_reason` are always present; they are `null` unless Core rejected a context
+check with HTTP 400 or 422. When present they carry the HTTP status, Core's error code and its bounded reason code,
+never request content. Terminal values are `release_authorized`, `blocked`, `withheld`, `send_indeterminate`,
+`not_sent`, `gate_paused`, `gate_rejected`, `degraded`, `admission_expired`, and `abandoned`.
+`gate_rejected` is Core's non-retryable 400/422 request rejection with a request-level reason code; it is classified as
+`blocked`, not as a retryable pause. A 400/422 with only an access-layer error code stays `gate_paused`.
 A known lifecycle stop is encoded as `{"stopped":"deadline_exceeded"}`, `{"stopped":"gateway_shutdown"}`,
 or `{"stopped":"request_cancelled"}`.
 Lifecycle snapshots and evidence share `ExecutionTerminal` and `ModelSendState` from `pc-gateway-types`;
@@ -243,13 +250,18 @@ Operators should inspect their protected configuration for endpoints and paths.
 The additive top-level `outcome` and `duration_ms` fields preserve the nested domain records. Consumers must accept
 null classifications, including abandoned execution and delivery observations.
 The additive `delivery.boundary=first_model_content` value requires consumers with exhaustive enum matching to
-accept the new value; consumers must not assume a fixed number of records per call.
+accept the new value; consumers must not assume a fixed number of records per call. The additive call `terminal`
+value `gate_rejected` likewise requires consumers that match terminal values exhaustively to accept it.
 Collectors that previously consumed human tracing from stdout must move that input to stderr and parse evidence
 stdout separately. No database migration, new HTTP endpoint, Python operational field or OpenAPI regeneration is
 required. The JSON schema is separate from the Server's allowlisted Python log fields and existing exporters.
 The Gateway's client-visible HTTP 503 `gate_paused` body normalizes `detail` for Core-unavailable errors to
 `gate_unavailable`, and for malformed Core-response errors to `malformed_gate_response`, instead of exposing raw
 diagnostic text. Clients must not depend on the former free-form detail; use the status and `decision` for handling.
+A Core 400/422 request rejection is instead a non-retryable HTTP 400 body with `decision=gate_rejected`,
+Core's `code` when available, and `reason_codes`; a missing or unusable Core code falls back to
+`core_http_<status>`. A rejected body that stalls past 2 seconds or exceeds 8 KiB is status-only and, having no Core
+envelope, also falls back to retryable `gate_paused`. 401/403, 408, 409, 413 and 429 stay on that path.
 Custom embedding sinks must keep synchronous callbacks bounded, nonblocking and free of I/O; route blocking writers
 through `JsonEvidenceSink` and keep one sink per host. Custom writers must return I/O errors without panicking.
 Rust integrations consume the nested per-field `CallEvidence.usage` instead of the demo record's former flat token/completeness fields. There is no production record-store migration. They must replace `RawResponse.ttft_ms` with the explicit first-byte/completion fields and handle

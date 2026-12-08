@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from hashlib import sha256
@@ -154,6 +155,7 @@ class MultiBearerAuthenticationProvider:
         from pathlib import Path
 
         self.path = Path(path)
+        self._readiness_read: asyncio.Future[ProviderReadiness] | None = None
         self._identities()
 
     def _identities(self) -> list[dict[str, Any]]:
@@ -243,6 +245,12 @@ class MultiBearerAuthenticationProvider:
         return AuthenticationResult(subject=PrincipalRef(**matched["subject"]), credential_id=matched["credential_id"])
 
     async def readiness(self) -> ProviderReadiness:
+        # A timed-out waiter cannot stop a filesystem read already running in a thread.
+        if self._readiness_read is None or self._readiness_read.done():
+            self._readiness_read = asyncio.get_running_loop().run_in_executor(None, self._check_identity_file)
+        return await asyncio.shield(self._readiness_read)
+
+    def _check_identity_file(self) -> ProviderReadiness:
         try:
             self._identities()
         except (OSError, ValueError, KeyError, TypeError):

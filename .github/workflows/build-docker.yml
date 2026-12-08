@@ -95,6 +95,7 @@ jobs:
               --platform "$platform" \
               --tag "${IMAGE_NAME}:${IMAGE_TAG}" \
               --build-arg "POWERCONTEXT_VERSION=${{ steps.metadata.outputs.package_version }}" \
+              --build-arg "POWERCONTEXT_SOURCE_REVISION=${{ steps.metadata.outputs.source_sha }}" \
               --build-arg "PC_CI_PYTHON_MIRROR=$mirror" \
               --build-arg "NO_PROXY=${NO_PROXY:-}" \
               --build-arg "no_proxy=${no_proxy:-}" \
@@ -103,35 +104,22 @@ jobs:
               .
           done
 
-      - name: Smoke test Linux amd64 image
+      - name: Verify Linux amd64 default seekdb and SQLite override
         env:
           IMAGE_TAG: ${{ steps.metadata.outputs.image_tag }}
         run: |
           image_archive="docker-images/${IMAGE_NAME}-${IMAGE_TAG}-linux-amd64.tar"
-          container_name="powercontext-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-
-          cleanup() {
-            docker rm --force "$container_name" >/dev/null 2>&1 || true
-          }
-          trap cleanup EXIT
-
           docker load --input "$image_archive"
-          docker run \
-            --detach \
-            --name "$container_name" \
-            --publish 127.0.0.1::8000 \
-            "${IMAGE_NAME}:${IMAGE_TAG}"
+          python3 scripts/ci_docker_smoke.py --image "${IMAGE_NAME}:${IMAGE_TAG}" --output docker-smoke
 
-          endpoint="$(docker port "$container_name" 8000/tcp)"
-          for attempt in $(seq 1 30); do
-            if curl --fail --silent --show-error "http://${endpoint}/health/ready"; then
-              exit 0
-            fi
-            sleep 1
-          done
-
-          docker logs "$container_name"
-          exit 1
+      - name: Upload Docker smoke diagnostics
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: docker-smoke-${{ github.sha }}-${{ github.run_attempt }}
+          path: docker-smoke/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload Docker image archives
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -153,4 +141,6 @@ jobs:
             echo "- Source SHA: \`$SOURCE_SHA\`"
             echo "- Artifact: \`$ARTIFACT_NAME\`"
             echo "- Retention: 30 days"
+            echo "- Runtime acceptance: Linux amd64, default seekdb and explicit SQLite, including volume persistence"
+            echo "- Linux arm64: build only; runtime acceptance was not run"
           } >> "$GITHUB_STEP_SUMMARY"

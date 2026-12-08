@@ -214,6 +214,12 @@ Gemini 关闭 Gateway 上下文注入。Claude CLI 只接受新的单轮文本�
 
 设置 `PC_GATEWAY_INJECTION_CODE=on` 后，准备的上下文同时包含 Scope 代码索引中的代码证据；该选项默认关闭，并要求 Scope 已配置代码仓库。重放的内容因被引用的来源变化（例如 Agent 修改了被引用的文件）而不再通过检查时，网关丢弃该会话的重放，为该请求重新准备一次，而不是把 withhold 返回给客户端。
 
+### 网关追问消歧
+
+设置 `PC_GATEWAY_CONTEXT_DISAMBIGUATION=on` 并重启网关，可以在召回前用模型解析追问中的指代。此选项默认为 `off`，适用于连接 API 上游的 Chat 和 Responses 入口，且要求开启上下文注入。包含文本且未命中重放的新用户回合最多增加一次调用，使用同一上游和模型。工具续写、内部请求、命中重放的请求，以及引用上游托管历史的请求跳过消歧。
+
+辅助请求保留会话前缀，在末尾追加判断指令。输出可以给出检索 query，也可以跳过召回。Chat 辅助请求会要求上游返回 JSON 对象，网关校验决策后再使用。主请求保留用户原文。两次调用各自接受 Core 的发送与释放检查。辅助调用在主请求总时限内最多用八秒。调用失败或决策无法解析时，如果主请求仍有效，网关使用原 query。已交付给传输层且结果不确定的请求不会重发。缓存命中、延迟和成本取决于实际上游和请求。
+
 ### 网关固定指令
 
 网关默认向 Chat 入口（`/gateway/v1/chat/completions`）和 Responses 入口（`/gateway/v1/responses`）的每个请求加入内置的成本指导指令（S），但带 `X-PowerContext-Turn: internal` 的请求除外，提示模型定向搜索、合并读取、集中修改并进行针对性验证。`PC_GATEWAY_STEERING=off` 关闭指令；未设置或设为 `on` 时开启，其他值会阻止启动。
@@ -299,6 +305,8 @@ Agent 自己的目标和账号。请求保留工具、`prompt_cache_key`、推�
 
 ## 使用 Docker 运行
 
+镜像内置 `pylibseekdb==1.4.0.post2`，默认使用嵌入式 seekdb。依赖固定为该精确版本，重新构建镜像不会自动选用更新的 seekdb 版本。这一默认值仅适用于 Docker；常规 Python 安装仍默认使用 SQLite。
+
 在仓库根目录构建镜像：
 
 ```bash
@@ -320,7 +328,45 @@ docker run --rm \
   powercontext-server:local
 ```
 
-镜像内部监听 `0.0.0.0:8000`，所以 `--publish` 中的宿主机地址非常重要。容器停止后，named volume 仍会保留 SQLite 数据库和 scheduler 状态。
+镜像内部监听 `0.0.0.0:8000`，所以 `--publish` 中的宿主机地址非常重要。镜像默认设置 `POWERCONTEXT_HOME=/data`，嵌入式 seekdb 的数据存放在 `/data/seekdb`。容器停止或替换后，named volume 仍会保留数据库和 scheduler 状态。
+
+### 使用绑定挂载或固定挂载点
+
+镜像以 UID/GID `10001:10001` 运行。Docker 会用镜像中的 `/data` 初始化新的命名卷。
+绑定挂载沿用宿主目录自身的权限。在 Linux 宿主机上，为容器用户准备专用目录。平台启用用户命名空间重映射时，
+应向对应的映射 ID 授权。
+
+```bash
+sudo install -d -m 0750 -o 10001 -g 10001 /srv/powercontext-state
+docker run --rm \
+  --name powercontext-server \
+  --publish 127.0.0.1:8000:8000 \
+  --mount type=bind,source=/srv/powercontext-state,target=/state \
+  --env POWERCONTEXT_HOME=/state \
+  powercontext-server:local
+```
+
+如果平台将持久卷挂载到固定路径，把 `POWERCONTEXT_HOME` 设为该可写路径。
+seekdb 默认位于 `$POWERCONTEXT_HOME/seekdb`。如果已设置 `POWERCONTEXT_SERVER_DATABASE_PATH`，
+请通过挂载后的路径继续指向原数据库。移动挂载点或修改数据库路径时，存量数据不会自动迁移。
+
+`seekdb.pc-migration.lock` 权限错误指向所配置的 seekdb 路径的父目录。
+`cursor-signing.key.lock` 权限错误指向 PowerContext 状态目录。容器用户需要对这两个目录有写权限。
+
+### 继续使用已有 SQLite 数据库
+
+升级使用 SQLite 的部署时，应显式设置 `POWERCONTEXT_SERVER_DATABASE_KIND=sqlite`，复用原数据卷，并保留已有的 `POWERCONTEXT_SERVER_DATABASE_URL` 自定义配置：
+
+```bash
+docker run --rm \
+  --name powercontext-server \
+  --publish 127.0.0.1:8000:8000 \
+  --volume powercontext-data:/data \
+  --env POWERCONTEXT_SERVER_DATABASE_KIND=sqlite \
+  powercontext-server:local
+```
+
+未自定义 URL 时，上述命令使用 `/data/powercontext.db`。选择 seekdb 会打开另一个数据库，不会自动迁移已有 SQLite 记录。使用嵌入式 seekdb 时，应移除 `POWERCONTEXT_SERVER_DATABASE_URL` 配置；该后端不接受 SQLAlchemy URL。其他后端配置参见[数据库设置](../get-started/install-and-run.md)。
 
 ## 启用鉴权
 
@@ -386,7 +432,13 @@ curl --fail http://127.0.0.1:8000/health/live
 curl --fail http://127.0.0.1:8000/health/ready
 ```
 
-必需的 Runtime 或数据库绑定不可用时，readiness 返回 HTTP 503。可选推理服务故障时可能返回 HTTP 200 和 `degraded`，数据库操作仍然可用。因此 `curl --fail` 只能判断 HTTP 状态，不能把 `degraded` 判定为失败。如果部署依赖推理能力，应进一步要求响应中的 `status` 为 `ready`：
+将 Kubernetes 就绪探针或负载均衡器指向各 `api` 或 `all` 实例的 `GET /health/ready`。
+HTTP 200 表示实例可以继续接收流量。必选检查通过时，可选推理检查失败或本地 Artifact Processing Supervisor
+降级均返回 `200 / degraded`。Runtime、数据库或已启用的认证或访问控制提供方不可用时，返回 HTTP 503
+（`not_ready`），负载均衡器可据此摘除此实例。
+
+在各 `all` 或 `background` 实例上使用 [Supervisor 指标](observability.md#后台处理指标)单独监控后台加工。
+如果部署检查要求所有已配置的能力都健康，可显式检查响应状态。
 
 ```bash
 curl --fail --silent --show-error http://127.0.0.1:8000/health/ready \
@@ -407,5 +459,6 @@ curl --fail \
 
 - 备份 `POWERCONTEXT_HOME` 指向的目录，或挂载到 `/data` 的 Docker volume。
 - 执行文件系统级 SQLite 备份时，应先停止写入或停止 Server。
+- 对嵌入式 seekdb 执行文件系统级备份前，应先停止 Server；Docker 的默认部署也适用。
 - 不要把数据库备份或 Bearer token 放进仓库。
 - 在依赖备份流程前先验证恢复操作。

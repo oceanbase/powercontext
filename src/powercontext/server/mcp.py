@@ -148,7 +148,8 @@ Prepared content is not proof of injection, a committed milestone, acceptance, o
 When available, prepare_handoff_hint provides optional bounded historical orientation for the selected Handoff.
 Hints never replace the complete Handoff, evidence checks, current instructions, or live validation.
 For requested Experience or Skill synthesis use generate_experience or generate_skill; caller-authored content uses
-propose_experience or propose_skill. These create pending candidates, not approved artifacts. Read an exact approved
+propose_experience or propose_skill. Manual proposals stay pending. Generation follows the Scope approval policy.
+Inspect the returned status and exact artifact reference when reporting publication. Read an exact approved
 revision with get_experience or get_skill; use list_managed_skills to discover approved Skills.
 For external Skills, scan_external_skills refreshes configured Server-host roots; list_external_skills and
 resolve_external_skill inspect exact host-local fingerprints. import_external_skill creates a pending candidate.

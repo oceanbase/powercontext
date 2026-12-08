@@ -50,10 +50,13 @@ tauri-plugin-opener = "=2.5.5"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_Pipes"] }
 keyring = { version = "=3.6.3", default-features = false, features = ["windows-native"] }
+tauri-plugin-autostart = "=2.5.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "=3.6.3", default-features = false, features = ["apple-native"] }
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSProcessInfo", "NSString"] }
+objc2 = "=0.6.4"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSProcessInfo", "NSString", "NSURL"] }
+plist = "=1.10.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.189"
@@ -64,8 +67,12 @@ libc = "=0.2.189"
 # invoke it from an async runtime thread without a blocking boundary.
 keyring = { version = "=3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
 
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+tauri-plugin-notification = "=2.4.0"
+
 [dev-dependencies]
 tauri = { version = "=2.11.0", features = ["test"] }
+plist = "=1.10.1"
 rcgen = "=0.14.8"
 tokio-rustls = "=0.26.4"
 rustls = { version = "=0.23.40", default-features = false, features = ["ring", "std", "tls12"] }

@@ -47,7 +47,7 @@ from starlette.middleware import Middleware
 from starlette.types import ASGIApp, Lifespan
 from typing_extensions import override
 
-from powercontext._logging import error_category, log_context, log_safely
+from powercontext._logging import current_log_context, error_category, log_context, log_safely
 from powercontext.artifacts import ArtifactAddress, ArtifactLineage, ArtifactRef, StableHandle
 from powercontext.artifacts.search import (
     ArtifactSearchExecutionContext,
@@ -217,9 +217,11 @@ from powercontext.builtin.handoff_report import (
     HandoffReportTooLargeError,
 )
 from powercontext.builtin.inference.errors import (
+    InferenceBudgetExceededError,
     InferencePrivacyError,
     InferenceTimeoutError,
     InferenceUnavailableError,
+    InvalidInferenceOutputError,
 )
 from powercontext.builtin.persistence.agent_skill_targets import RemoteAgentSkillTarget
 from powercontext.builtin.persistence.artifact_governance import (
@@ -1002,10 +1004,13 @@ from powercontext.sources import SourceDefinitionManifest as RuntimeSourceDefini
 from powercontext.sources import SourceRef
 
 if TYPE_CHECKING:
+    from starlette.datastructures import State
+
     from powercontext.server.metrics import ServerMetrics
     from powercontext.server.tracing import ServerTracing
 
 _SCALAR_JS_URL = "https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.66.1"
+_SECURITY_PROVIDER_READINESS_TIMEOUT_SECONDS = 5
 REPORT_SELECTION_DIGEST_HEADER = "X-PowerContext-Selection-Digest"
 REPORT_DIGEST_HEADER = "X-PowerContext-Report-Digest"
 MAX_HANDOFF_REPORT_BYTES = 10 * 1024 * 1024
@@ -1547,6 +1552,7 @@ def create_app(
     app.state.application = application
     app.state.capability_provider = capability_provider
     app.state.readiness_probe = readiness_probe
+    app.state.builtin_readiness_probe = None
     app.state.access_control = access_control
     app.state.authentication_provider = authentication_provider
     app.state.owner_recovery = None
@@ -1845,24 +1851,31 @@ async def get_liveness() -> HealthResponse:
 
 
 async def get_readiness(request: Request) -> JSONResponse:
-    readiness_probe: ReadinessProbe | None = request.app.state.readiness_probe
-    readiness = (
-        await readiness_probe() if readiness_probe is not None else _runtime_readiness(request.app.state.application)
+    state = request.app.state
+    probe: ReadinessProbe | None = state.readiness_probe
+    response = await probe() if probe is not None else _runtime_readiness(state.application)
+    # Only the probe composed for this Server has already checked its security providers.
+    if probe is None or probe is not state.builtin_readiness_probe:
+        response = await server_readiness(response, state)
+    response_status = (
+        status.HTTP_503_SERVICE_UNAVAILABLE if response.status is ReadinessStatus.NOT_READY else status.HTTP_200_OK
     )
-    checks = {**readiness.checks, **await _access_readiness_checks(request)}
-    response_status = status.HTTP_200_OK
-    readiness_status = readiness.status
-    if readiness.status is ReadinessStatus.NOT_READY or any(
-        checks[name] == "not_ready" for name in ("authentication_provider", "access_provider")
-    ):
-        readiness_status = ReadinessStatus.NOT_READY
-        response_status = status.HTTP_503_SERVICE_UNAVAILABLE
-    response = ReadinessResponse(status=readiness_status, checks=checks)
     return JSONResponse(content=response.model_dump(mode="json"), status_code=response_status)
 
 
-async def _access_readiness_checks(request: Request) -> dict[str, str]:
-    return await access_readiness_checks(request.app.state)
+async def server_readiness(runtime: ReadinessResponse, state: State) -> ReadinessResponse:
+    """Include the required Server security providers in this Runtime observation."""
+
+    try:
+        access = await access_readiness_checks(state)
+    except Exception:
+        # The access layer could not be evaluated. Keep the Runtime evidence and withhold traffic.
+        access = {"access_provider": "not_ready"}
+    unavailable = any(access.get(name) == "not_ready" for name in ("authentication_provider", "access_provider"))
+    return ReadinessResponse(
+        status=ReadinessStatus.NOT_READY if unavailable else runtime.status,
+        checks={**runtime.checks, **access},
+    )
 
 
 async def access_readiness_checks(state: Any) -> dict[str, str]:
@@ -1870,14 +1883,22 @@ async def access_readiness_checks(state: Any) -> dict[str, str]:
 
     mode: str = state.access_mode
     access: AccessControlService | None = state.access_control
-    provider = (
-        ("ready" if await access.readiness() else "not_ready")
-        if access is not None
-        else ("not_ready" if mode == "enforced" else "disabled")
-    )
+    if access is None:
+        provider = "not_ready" if mode == "enforced" else "disabled"
+    else:
+        try:
+            async with asyncio.timeout(_SECURITY_PROVIDER_READINESS_TIMEOUT_SECONDS):
+                provider = "ready" if await access.readiness() else "not_ready"
+        except Exception:
+            provider = "not_ready"
     guard = getattr(state, "organization_access_guard", None)
-    if guard is not None and await guard.access_required():
-        provider = "not_ready"
+    if guard is not None:
+        try:
+            async with asyncio.timeout(_SECURITY_PROVIDER_READINESS_TIMEOUT_SECONDS):
+                if await guard.access_required():
+                    provider = "not_ready"
+        except Exception:
+            provider = "not_ready"
     authentication: AuthenticationProvider | None = state.authentication_provider
     if mode == "disabled":
         authentication_status = "disabled"
@@ -1885,7 +1906,8 @@ async def access_readiness_checks(state: Any) -> dict[str, str]:
         authentication_status = "not_ready"
     else:
         try:
-            authentication_status = "ready" if (await authentication.readiness()).ready else "not_ready"
+            async with asyncio.timeout(_SECURITY_PROVIDER_READINESS_TIMEOUT_SECONDS):
+                authentication_status = "ready" if (await authentication.readiness()).ready else "not_ready"
         except Exception:
             authentication_status = "not_ready"
     # This process learns families at startup, on access, or through capabilities discovery.
@@ -2904,7 +2926,9 @@ async def publish_artifact(
                     target.scope_id, family=target.artifact.family, artifact_id=target.artifact.artifact_id
                 ),
                 principal,
-                idempotency_key=f"artifact-publication-owner:{target.artifact.artifact_id}",
+                idempotency_key=bounded_idempotency_key(
+                    f"{target.artifact.family}-owner", target.scope_id, target.artifact.artifact_id
+                ),
                 context=context,
             )
             owner_committed = True
@@ -2922,16 +2946,37 @@ async def publish_artifact(
     )
     await flush_owner_writes()
     if access is None and result.target.artifact.family != "topic-memory":
-        await _establish_created_owner(
-            http_request,
-            ResourceRef.artifact(
-                result.target.scope_id,
-                family=result.target.artifact.family,
-                artifact_id=result.target.artifact.artifact_id,
-            ),
-            idempotency_key=f"artifact-publication-owner:{result.target.artifact.artifact_id}",
-            operation=PUBLISH_ARTIFACT.operation_id,
+        target = result.target
+        resource = ResourceRef.artifact(
+            target.scope_id,
+            family=target.artifact.family,
+            artifact_id=target.artifact.artifact_id,
         )
+        try:
+            await _establish_created_owner(
+                http_request,
+                resource,
+                idempotency_key=bounded_idempotency_key(
+                    f"{target.artifact.family}-owner", target.scope_id, target.artifact.artifact_id
+                ),
+                operation=PUBLISH_ARTIFACT.operation_id,
+            )
+        except AccessConflictError:
+            # Pre-upgrade publications recorded the same owner under artifact-publication-owner:<id>.
+            legacy_key = f"artifact-publication-owner:{target.artifact.artifact_id}"
+            post_commit_access = access_control_for_mode(
+                http_request.app.state.access_control,
+                mode=http_request.app.state.access_mode,
+            )
+            existing = None if post_commit_access is None else await post_commit_access.artifact_owner(resource)
+            if existing is None or existing.owner != _require_principal() or existing.idempotency_key != legacy_key:
+                raise
+            await _establish_created_owner(
+                http_request,
+                resource,
+                idempotency_key=legacy_key,
+                operation=PUBLISH_ARTIFACT.operation_id,
+            )
     elif access is not None and not owner_committed and result.target.artifact.family != "topic-memory":
         target = result.target
         resource = ResourceRef.artifact(
@@ -3203,7 +3248,7 @@ async def flush_profile(
         if principal is None:
             raise AccessIdentityRequiredError
         bound = owner_write_access(access, connection)
-        if artifact is not None and await access.for_read(connection).artifact_owner(resource) is None:
+        if artifact is not None and await bound.artifact_owner(resource) is None:
             await bound.establish_artifact_owner(
                 resource,
                 principal,
@@ -7297,22 +7342,27 @@ def _observe_application_operation(
                 )
                 _observe_application(app, operation, "failure", started_at)
                 diagnostic_error = _application_log_error(operation, response_status, error)
-                _log_operation(
-                    logging.ERROR if response_status >= status.HTTP_500_INTERNAL_SERVER_ERROR else logging.WARNING,
-                    "PowerContext application operation failed",
-                    operation=operation.operation_id,
-                    outcome="failure",
-                    started_at=started_at,
-                    error=diagnostic_error,
-                    error_code=error_code,
-                    status_code=response_status,
-                )
-                _log_scope_operations(
-                    operation, scope_ids, "failure", started_at, error_code=error_code, status_code=response_status
-                )
-                _finish_span(
-                    span, "failure", error=diagnostic_error, error_code=error_code, status_code=response_status
-                )
+                try:
+                    _log_operation(
+                        logging.ERROR if response_status >= status.HTTP_500_INTERNAL_SERVER_ERROR else logging.WARNING,
+                        "PowerContext application operation failed",
+                        operation=operation.operation_id,
+                        outcome="failure",
+                        started_at=started_at,
+                        error=diagnostic_error,
+                        error_code=error_code,
+                        status_code=response_status,
+                    )
+                    _log_scope_operations(
+                        operation, scope_ids, "failure", started_at, error_code=error_code, status_code=response_status
+                    )
+                    _finish_span(
+                        span, "failure", error=diagnostic_error, error_code=error_code, status_code=response_status
+                    )
+                finally:
+                    # Unlike the except target, this alias is not cleared by Python.
+                    # Its traceback can otherwise retain this frame and the entire app.
+                    del diagnostic_error
                 raise
             resolved = getattr(result, "scope_ids", None)
             if isinstance(resolved, (list, tuple)) and all(isinstance(scope, str) for scope in resolved):
@@ -7405,6 +7455,7 @@ def _sensitive_operation_error(error: Exception) -> bool:
         error,
         (
             InferencePrivacyError,
+            InvalidInferenceOutputError,
             AccessControlError,
             RemoteSkillDistributionError,
         ),
@@ -8049,6 +8100,14 @@ def _map_domain_error(error: Exception) -> tuple[int, str, str, dict[str, Any] |
 
 
 def _map_context_inference_error(error: Exception) -> tuple[int, str, str, dict[str, Any] | None] | None:
+    if isinstance(error, InferenceBudgetExceededError):
+        _observe_inference_budget_rejection(error)
+        return (
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "inference_budget_exceeded",
+            "The inference request does not fit the configured budget.",
+            error.details(),
+        )
     if isinstance(error, InferencePrivacyError):
         code = 403 if error.decision == "block" else 503
         return (
@@ -8063,7 +8122,42 @@ def _map_context_inference_error(error: Exception) -> tuple[int, str, str, dict[
         return status.HTTP_503_SERVICE_UNAVAILABLE, "inference_timeout", "Model inference timed out.", None
     if isinstance(error, InferenceUnavailableError):
         return status.HTTP_503_SERVICE_UNAVAILABLE, "inference_unavailable", "Model inference is unavailable.", None
+    if isinstance(error, InvalidInferenceOutputError):
+        return status.HTTP_503_SERVICE_UNAVAILABLE, "invalid_model_output", "Model output failed validation.", None
     return None
+
+
+def _observe_inference_budget_rejection(error: InferenceBudgetExceededError) -> None:
+    """Record one budget rejection with its bounded, content-free facts."""
+
+    # The same exception is classified while building the response and while logging the
+    # request outcome, so one rejection must stay one record.
+    if getattr(error, "_budget_observed", False):
+        return
+    setattr(error, "_budget_observed", True)  # noqa: B010 - one exception must yield one record
+    decision = error.decision
+    log_safely(
+        logger,
+        logging.INFO,
+        "Inference request rejected by budget",
+        extra={
+            "event": "inference.budget.rejected",
+            "outcome": "rejected",
+            "operation": decision.operation,
+            "unit": "inference",
+            "budget_unit": decision.unit,
+            "output_reserve_tokens": decision.output_reserve_tokens,
+            "safety_margin_tokens": decision.safety_margin_tokens,
+            "scope": current_log_context().get("scope"),
+            "stage": decision.stage,
+            "budget_dimension": decision.dimension,
+            "budget_phase": decision.phase,
+            "estimated_value": decision.estimated_value,
+            "limit_value": decision.limit_value,
+            "estimator_id": decision.estimator_id,
+            "estimator_version": decision.estimator_version,
+        },
+    )
 
 
 def _map_artifact_merge_error(error: Exception) -> tuple[int, str, str, dict[str, Any] | None] | None:
@@ -8151,6 +8245,7 @@ def _invalid_request_details(error: Exception) -> dict[str, Any] | None:
         reason = _WORKING_NOTE_EXPIRY_REASONS.get(error.code)
         if reason is not None:
             return {"field": "expires_at", "reason": reason}
+        return {"reason": error.code}
     return None
 
 

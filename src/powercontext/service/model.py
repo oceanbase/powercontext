@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 import stat
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, cast
@@ -90,13 +90,14 @@ class ProbeState(StrEnum):
 @dataclass(frozen=True)
 class EnvironmentFileIdentity:
     path: str
-    device: int
     inode: int
     size: int
     modified_ns: int
     owner_uid: int
     mode: int
     owner_sid: str | None = None
+    # Equality ignores st_dev; _same_open_file checks replacement within one read.
+    device: int | None = field(default=None, compare=False)
 
     @classmethod
     def from_stat(
@@ -145,9 +146,12 @@ class ServiceDefinition:
         if not self.isolated_runtime:
             payload.pop("isolated_runtime", None)
         environment = payload.get("env_file")
-        if isinstance(environment, dict) and environment.get("owner_sid") is None:
-            # POSIX identities do not have a Windows owner SID. Keep their metadata compatible with older files.
-            environment.pop("owner_sid", None)
+        if isinstance(environment, dict):
+            if environment.get("owner_sid") is None:
+                # POSIX identities do not have a Windows owner SID. Keep their metadata compatible with older files.
+                environment.pop("owner_sid", None)
+            if environment.get("device") is None:
+                environment.pop("device", None)
         return payload
 
     @classmethod
@@ -174,13 +178,13 @@ class ServiceDefinition:
             environment_payload = cast(dict[str, object], environment)
             env_file = EnvironmentFileIdentity(
                 path=_required_string(environment_payload, "path"),
-                device=_required_int(environment_payload, "device"),
                 inode=_required_int(environment_payload, "inode"),
                 size=_required_int(environment_payload, "size"),
                 modified_ns=_required_int(environment_payload, "modified_ns"),
                 owner_uid=_optional_int(environment_payload, "owner_uid", default=-1),
                 mode=_optional_int(environment_payload, "mode", default=-1),
                 owner_sid=_optional_string(environment_payload, "owner_sid", default=None),
+                device=_optional_nullable_int(environment_payload, "device"),
             )
         start_on_login = payload.get("start_on_login", True)
         if not isinstance(start_on_login, bool):
@@ -224,9 +228,9 @@ class ServiceDefinition:
         if self.env_file is not None:
             arguments.extend(("--env-file", self.env_file.path))
             if include_env_identity:
+                if self.env_file.device is not None:
+                    arguments.extend(("--env-file-device", str(self.env_file.device)))
                 arguments.extend((
-                    "--env-file-device",
-                    str(self.env_file.device),
                     "--env-file-inode",
                     str(self.env_file.inode),
                     "--env-file-size",
@@ -337,6 +341,12 @@ def _required_int(value: dict[str, object], name: str) -> int:
 def _optional_int(value: dict[str, object], name: str, *, default: int) -> int:
     if name not in value:
         return default
+    return _required_int(value, name)
+
+
+def _optional_nullable_int(value: dict[str, object], name: str) -> int | None:
+    if name not in value or value[name] is None:
+        return None
     return _required_int(value, name)
 
 

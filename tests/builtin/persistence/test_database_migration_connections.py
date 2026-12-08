@@ -84,6 +84,30 @@ def test_unknown_nonempty_seekdb_directory_is_not_initialized(tmp_path: Path, wr
     assert existing.read_text(encoding="utf-8") == "preserve"
 
 
+@pytest.mark.parametrize(
+    ("binding_version", "markers"),
+    [
+        ("1.4.0.post2", ("store/local/data", "store/sstable/block_file")),
+        ("1.4.1.post2", ("etc/seekdb.data_version.bin", "store/sstable/meta.db")),
+    ],
+)
+def test_seekdb_rejects_incompatible_engine_before_opening_existing_storage(
+    tmp_path, monkeypatch, binding_version, markers
+):
+    for marker in markers:
+        file = tmp_path / marker
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.touch()
+    binding = Mock()
+    monkeypatch.setattr(connections.seekdb_profile, "_load_binding", lambda: binding)
+    monkeypatch.setattr(connections.seekdb_profile, "version", lambda _name: binding_version)
+
+    with pytest.raises(MigrationError, match="logical export/import") as error:
+        MaintenanceConnections(SeekDBConfig(path=tmp_path)).run(Mock(), writable=True)
+    assert error.value.code == "unsupported_target"
+    binding.aopen.assert_not_called()
+
+
 def test_seekdb_startup_failure_is_safe_to_report_and_releases_the_lock(tmp_path: Path, monkeypatch) -> None:
     path = tmp_path / "seekdb"
     private_diagnostic = "private engine diagnostic"
