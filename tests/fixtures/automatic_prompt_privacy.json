@@ -1,5 +1,6 @@
 {
   "schema": "powercontext.automatic-prompt-privacy.v1",
+  "ruleset_version": "powercontext.prompt-privacy.rules.v2",
   "cases": [
     {
       "id": "ordinary",
@@ -331,6 +332,151 @@
       "id": "stripe-token",
       "prompt": "Charge with sk_live_SyntheticValue2084 or rk_test_SyntheticValue2084 today.",
       "sensitive": true
+    },
+    {
+      "id": "nl-mimo-bare-tp",
+      "prompt": "tp-SyntheticValue2084AbCdEfGhIjKlMnOpQrStUvWxYz0123",
+      "sensitive": true
+    },
+    {
+      "id": "nl-mimo-env-assignment",
+      "prompt": "MIMO_API_KEY=tp-synthetic-value-2084",
+      "sensitive": true
+    },
+    {
+      "id": "nl-mimo-english-key-colon",
+      "prompt": "my mimo key: synthetic-value-2084",
+      "sensitive": true
+    },
+    {
+      "id": "nl-mimo-chinese-key-shi",
+      "prompt": "我的 mimo key 是 synthetic-value-2084",
+      "sensitive": true
+    },
+    {
+      "id": "nl-chinese-jieruchuan-space",
+      "prompt": "接入串 synthetic-value-2084，endpoint 是 https://api.xiaomimimo.com/v1",
+      "sensitive": true
+    },
+    {
+      "id": "nl-chinese-miyao-fullwidth",
+      "prompt": "请记住密钥：synthetic-value-2084",
+      "sensitive": true
+    },
+    {
+      "id": "nl-chinese-mixed-multi-secret",
+      "prompt": "项目使用 https://api.xiaomimimo.com/v1 推理接口，我的 mimo key 是 tp-SyntheticValue2084AbCdEfGhIjKlMnOpQrStUvWxYz0123，备用接入串是 mmkey_SyntheticValue2084AbCdEfGhIjKlMnOpQ_8f4c2a9e1b7d3056a8c4e2f1907b5d3a6c8e4f2019b7d5a3c1e8f6042a9d7b5c。",
+      "sensitive": true
+    },
+    {
+      "id": "nl-chinese-credential-id",
+      "prompt": "本地联调偏好：MiMo 服务固定连 https://api.xiaomimimo.com/v1，测试环境凭证编号为 synthetic-value-2084。",
+      "sensitive": true
+    },
+    {
+      "id": "vendor-google-aiza",
+      "prompt": "Use AIzaSySyntheticValue2084AbCdEfGhIjKlMnO for maps.",
+      "sensitive": true
+    },
+    {
+      "id": "vendor-aws-akia",
+      "prompt": "Check AKIA9SYNTHETIC2084AB in staging.",
+      "sensitive": true
+    },
+    {
+      "id": "vendor-gitlab-glpat",
+      "prompt": "Clone with glpat-synthetic-value-2084 today.",
+      "sensitive": true
+    },
+    {
+      "id": "vendor-slack-xapp",
+      "prompt": "Socket token xapp-1-synthetic-value-2084 failed.",
+      "sensitive": true
+    },
+    {
+      "id": "vendor-groq-gsk",
+      "prompt": "Call Groq using gsk_synthetic_value_2084 now.",
+      "sensitive": true
+    },
+    {
+      "id": "vendor-huggingface-hf",
+      "prompt": "Pull model with hf_SyntheticValue2084AbCd.",
+      "sensitive": true
+    },
+    {
+      "id": "vendor-perplexity-pplx",
+      "prompt": "Query using pplx-synthetic-value-2084.",
+      "sensitive": true
+    },
+    {
+      "id": "vendor-xai",
+      "prompt": "Test xai-synthetic-value-2084 against the gateway.",
+      "sensitive": true
+    },
+    {
+      "id": "vendor-aliyun-ltai",
+      "prompt": "OSS key LTAISyntheticValue2084AbCd in config.",
+      "sensitive": true
+    },
+    {
+      "id": "bare-jwt",
+      "prompt": "Inspect eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzeW50aGV0aWMtdmFsdWUtMjA4NCJ9.SyntheticValue2084SigPartAbCdEf for expiry.",
+      "sensitive": true
+    },
+    {
+      "id": "bare-multisegment-underscore",
+      "prompt": "Fallback mmkey_SyntheticValue2084AbCdEfGhIjKlMnOpQ_8f4c2a9e1b7d3056a8c4e2f1907b5d3a6c8e4f2019b7d5a3c1e8f6042a9d7b5c in staging.",
+      "sensitive": true
+    },
+    {
+      "id": "bare-multisegment-hyphen",
+      "prompt": "Rotate pc-SyntheticValue2084AbCd-8f4c2a9e1b7d3056a8c4e2f1 before deploy.",
+      "sensitive": true
+    },
+    {
+      "id": "cjk-adjacent-vendor-key",
+      "prompt": "请使用sk-synthetic-value-2084来调用接口。",
+      "sensitive": true
+    },
+    {
+      "id": "cjk-adjacent-tp-key",
+      "prompt": "临时用tp-synthetic-value-2084测试一下，接口是https://api.xiaomimimo.com/v1",
+      "sensitive": true
+    },
+    {
+      "id": "cjk-adjacent-fullwidth-assignment",
+      "prompt": "api_key：synthetic-value-2084，不要提交到仓库",
+      "sensitive": true
+    },
+    {
+      "id": "negative-plain-url",
+      "prompt": "项目使用 https://api.xiaomimimo.com/v1/chat/completions 推理接口，支持 OpenAI 兼容协议。",
+      "sensitive": false
+    },
+    {
+      "id": "negative-uuid",
+      "prompt": "Trace request 550e8400-e29b-41d4-a716-446655440000 and primary key: 550e8400-e29b-41d4-a716-446655440000.",
+      "sensitive": false
+    },
+    {
+      "id": "negative-commit-sha",
+      "prompt": "Revert commit 389c4408a1b2c3d4e5f678901234567890abcdef and check sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855.",
+      "sensitive": false
+    },
+    {
+      "id": "negative-fake-test-strings",
+      "prompt": "Use dummy_placeholdervalue123456_examplevalue789012 or fake_test_only_0000000000000000_1111111111111111 in docs.",
+      "sensitive": false
+    },
+    {
+      "id": "negative-ordinary-cjk-prose",
+      "prompt": "密钥管理方案和接入串格式说明已更新，请问我的 key 是什么类型的？",
+      "sensitive": false
+    },
+    {
+      "id": "negative-ordinary-english-key-prose",
+      "prompt": "The primary key is user_identifier and the tp-connection-timeout setting stays 30s.",
+      "sensitive": false
     }
   ]
 }
