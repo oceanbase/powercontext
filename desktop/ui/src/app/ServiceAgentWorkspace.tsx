@@ -409,6 +409,7 @@ type Props = {
   }) => void;
   modelConfigurationRequest?: "generation" | "embedding" | null;
   onModelConfigurationRequestHandled?: () => void;
+  onOpenDiagnostics?: () => void;
 };
 
 export function ServiceAgentWorkspace({
@@ -428,6 +429,7 @@ export function ServiceAgentWorkspace({
   onConfiguredModelsChange,
   modelConfigurationRequest = null,
   onModelConfigurationRequestHandled,
+  onOpenDiagnostics,
 }: Props) {
   const t = copy[language];
   const localService = model.simulated
@@ -1105,6 +1107,15 @@ export function ServiceAgentWorkspace({
               />
             ))}
           </div>
+          {onOpenDiagnostics && (
+            <div className="service-diagnostics-link">
+              <Button type="button" variant="text" onClick={onOpenDiagnostics}>
+                {language === "zh"
+                  ? "查看运行状态与会话诊断"
+                  : "View runtime status & session diagnostics"}
+              </Button>
+            </div>
+          )}
         </>
       )}
       {deployOpen && (
