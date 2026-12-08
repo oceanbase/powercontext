@@ -4487,6 +4487,7 @@ class BuiltinRuntime:
         publication_application: ArtifactPublicationApplication | None = None,
         scope_application: ScopeApplication | None = None,
         readiness: RuntimeReadinessChecks | None = None,
+        supervisor_required: bool = False,
         clock: Clock | None = None,
         tracing: RuntimeTracing | None = None,
         remote_ingestion: RemoteIngestion | None = None,
@@ -4582,6 +4583,7 @@ class BuiltinRuntime:
         self.publications = publication_application
         self.scopes = scope_application
         self._scope_operations: dict[tuple[asyncio.Task[Any] | None, str], ScopeDescriptor] = {}
+        self._supervisor_required = supervisor_required
         self._readiness = RuntimeReadinessChecks() if readiness is None else readiness
         self._clock = _utc_now if clock is None else clock
         self._tracing = tracing
@@ -4688,16 +4690,21 @@ class BuiltinRuntime:
         """Read dependency observations without probing storage or inference providers."""
 
         snapshot = self._readiness.snapshot()
-        if (
-            self._closing
-            or self._closed
-            or (
-                self.artifact_processing_supervisor is not None
-                and self.artifact_processing_supervisor.status.value == "degraded"
-            )
-        ):
+        if self._closing or self._closed:
             return replace(snapshot, status=RuntimeReadinessStatus.NOT_READY)
+        supervisor = self.artifact_processing_supervisor
+        if supervisor is not None and supervisor.status.value == "degraded":
+            status = self._supervisor_fault_status(snapshot.status)
+            if status is not None:
+                return replace(snapshot, status=status)
         return snapshot
+
+    def _supervisor_fault_status(self, dependency_status: str) -> RuntimeReadinessStatus | None:
+        if self._supervisor_required:
+            return RuntimeReadinessStatus.NOT_READY
+        if dependency_status == RuntimeReadinessStatus.READY:
+            return RuntimeReadinessStatus.DEGRADED
+        return None
 
     async def readiness(self) -> RuntimeReadiness:
         """Check whether the Runtime and its assembled dependencies can accept work."""
@@ -4711,7 +4718,7 @@ class BuiltinRuntime:
         )
         status = dependencies.status
         if supervisor_status == "degraded":
-            status = RuntimeReadinessStatus.NOT_READY
+            status = self._supervisor_fault_status(status) or status
         return RuntimeReadiness(
             status=status,
             checks={

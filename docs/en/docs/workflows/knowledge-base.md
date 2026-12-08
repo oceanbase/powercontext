@@ -18,6 +18,9 @@ Dashboard document operations use the framework `client.artifacts` bridge.
 Run from a repository checkout. These commands create a separate local instance, install optional model/OCR dependencies,
 and bind the Server to loopback. The first embedding call downloads the pinned public model; provision its cache before
 using an offline deployment. Server and Worker must use the same Python environment, plugin code and local data directory.
+The plugin uses `.pluginignore` to keep `frontend/` out of plugin discovery, fingerprinting and the runtime snapshot.
+You can stage the whole `plugins/knowledge-base/` directory as below, or point the Server directly at the checkout's
+`plugins/` during development; deploy from a clean checkout or exclude `node_modules` when copying.
 
 ```bash
 uv sync --locked --extra knowledge-base --extra server --extra cli
