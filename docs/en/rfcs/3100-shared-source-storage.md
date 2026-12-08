@@ -10,7 +10,7 @@ description: "Store immutable chat evidence once while scopes independently cons
 
 # Summary
 
-Separate evidence payloads from scope-local consumption records. Within an authorized storage domain, store each immutable message, sealed conversation segment, or call version once. Consuming scopes keep lightweight references and retain independent Memory, Profile, and Topic Memory cursors, artifacts, and model usage accounting.
+Separate evidence payloads from scope-local consumption records. Within an authorized owner scope, store each immutable message, sealed conversation segment, or call version once. Consuming scopes keep lightweight references and retain independent Memory, Profile, and Topic Memory cursors, artifacts, and model usage accounting.
 
 Evidence sharing does not share profiles, generated memories, scope permissions, or processing progress. This change adds RFC documents only; the database, runtime, and OpenAPI remain unchanged.
 
@@ -81,7 +81,7 @@ Implementation also affects public Source get/list, evidence readback, Profile/T
 
 ## Identity and immutability
 
-The business key is `(storage_domain_id, producer_namespace, external_id, version)`. The server allocates an unguessable `shared_source_id`. A domain is an authenticated tenant boundary, not a parent scope alias. The server verifies it against authentication context; an embedded application supplies its trusted domain and authorization context. A request body cannot select another tenant.
+The business key is `(owner_scope_id, producer_namespace, external_id, version)`. The server allocates an unguessable `shared_source_id`. Ownership points to an existing scope rather than introducing a storage-domain entity, domain membership, or tenant-mapping table. Group evidence can belong to the group scope; direct-chat evidence can belong to an existing conversation or business scope. No per-message scope is required. Ownership does not enable processing: attach an explicit reference when the owner scope also consumes evidence. Ownership is immutable; transfer is unsupported initially. The server checks existing owner-scope permissions; embedded SDKs retain their application-owned trusted-local authorization boundary.
 
 An external ID identifies a message, sealed segment, or call. Version is an immutable identifier, not necessarily a number. A digest verifies integrity and idempotency; it is neither a global deduplication identity nor an access credential. Identical words in different events remain distinct evidence.
 
@@ -97,8 +97,7 @@ The first implementation uses the existing database, avoiding external blob stor
 
 | Structure | Contents and constraints |
 | --- | --- |
-| New `pc_shared_source_domains` | Domain and owning server tenant; scope/domain membership must be verified through trusted tenant authorization, otherwise shared operations fail |
-| New `pc_shared_source_payloads` | Shared ID, domain, unique business key, schema, payload, digest, supersession, active/tombstoned/purged state; identity tombstones preserve idempotency |
+| New `pc_shared_source_payloads` | Shared ID, `owner_scope_id`, unique business key, schema, payload, digest, supersession, active/tombstoned/purged state; identity tombstones preserve idempotency |
 | New `pc_shared_source_links` | Shared ID, target scope, local SourceRef, perspective, active/revoked state and generation; unique identities and a shared-ID reverse index |
 | New `pc_shared_source_context_refs` | Ordered anchor-context dependencies and authorization generations; reverse index for deletion checks; no copied text |
 | Existing `pc_sources` | A versioned reference payload containing link identity; journal identity and position remain local |
@@ -106,7 +105,7 @@ The first implementation uses the existing database, avoiding external blob stor
 
 Resolution verifies matching Source, link, and payload identities. Corruption fails explicitly; it never produces empty evidence. Source definition manifests, encodings, migrations, and backup formats must evolve together; adding an optional JSON field alone does not establish compatibility.
 
-Domain authorization is required implementation work. String prefixes, parent scopes, and self-reported enterprise IDs do not prove access. Provision domains and their grants through existing deployment administration rather than adding another user/role management API.
+Reuse existing scope read/write checks without adding roles or authorization-management APIs. Capture requires owner-scope write access. Distribution requires write access to both owner and target scopes plus historical visibility. Reading the shared-payload management endpoint requires owner-scope read access; enumerating consumers and deleting payloads require owner-scope write access. Consumers read through an active reference and target-scope read access; background processing revalidates the reference grant. Consumers need not read everything in the owner scope. Either the owner-scope writer or the specific target-scope writer may revoke that reference. Consumer-scope permission alone cannot redistribute evidence or enumerate other consumers. Existing deployment isolation still applies; scope ancestry grants no implicit access.
 
 ## Proposed operations and fan-out
 
@@ -116,26 +115,26 @@ Corresponding SDK operations accompany these proposed HTTP contracts. Basic Sour
 | --- | --- |
 | `POST /v1/shared-sources` | Capture a business key and complete payload; return shared ID and digest, 201 for creation or 200 for replay |
 | `POST /v1/shared-sources/{id}/references` | Attach 1–100 scopes and perspectives; return each stable local SourceRef, 201 if any were created or 200 for complete replay |
-| `GET /v1/shared-sources/{id}` | Domain evidence administrators read payload and lifecycle state; consumers read via their own SourceRefs |
-| `GET /v1/shared-sources/{id}/references` | Administrators inspect actual fan-out using stable keyset pagination, default 50 and maximum 100 |
+| `GET /v1/shared-sources/{id}` | Owner-scope readers read payload and lifecycle state; consumers read via their own SourceRefs |
+| `GET /v1/shared-sources/{id}/references` | Owner-scope writers inspect actual fan-out using stable keyset pagination, default 50 and maximum 100 |
 | `DELETE /v1/shared-sources/{id}/references/{scope_id}` | Idempotently revoke one reference, 204; retain other scopes and shared text |
-| `DELETE /v1/shared-sources/{id}` | Administrators initiate evidence deletion, 202; GET reports durable deletion state |
+| `DELETE /v1/shared-sources/{id}` | Owner-scope writers initiate evidence deletion, 202; GET reports durable deletion state |
 
-Capture requires domain write permission. Attachment requires evidence-distribution permission, target-scope write permission, and a historical visibility decision. Ordinary scope access grants neither arbitrary global-ID reads nor redistribution. Unauthorized identities return 404 to avoid existence disclosure. Invalid types, formats, and visibility units return 422; oversized bodies or target sets return 413. Text retains the current Content capture limit; shared metadata and perspective are capped at 16 KiB and 4 KiB respectively. Implementation must also declare a finite total request limit in OpenAPI.
+Capture and attachment reuse the owner/target scope checks above. Ordinary scope access grants neither arbitrary global-ID reads nor redistribution. Unauthorized identities return 404 to avoid existence disclosure. Invalid types, formats, and visibility units return 422; oversized bodies or target sets return 413. Text retains the current Content capture limit; shared metadata and perspective are capped at 16 KiB and 4 KiB respectively. Implementation must also declare a finite total request limit in OpenAPI.
 
-Reference requests include consumption purpose, optional `context_refs`, and a sealed manifest; management reads return these bounded fields. Validate and commit each reference batch atomically. Any unauthorized, cross-domain, or conflicting target rejects the whole batch without journal writes. Lock scopes in stable order and rely on database uniqueness across processes, not process-local locks. Replayed references allocate no new positions; mixed batches allocate positions only for new links. Check authorization and revocation generations inside the transaction.
+Reference requests include consumption purpose, optional `context_refs`, and a sealed manifest; management reads return these bounded fields. Validate and commit each reference batch atomically. Any unauthorized target, deployment-isolation violation, or conflicting target rejects the whole batch without journal writes. Lock scopes in stable order and rely on database uniqueness across processes, not process-local locks. Replayed references allocate no new positions; mixed batches allocate positions only for new links. Check authorization and revocation generations inside the transaction.
 
 Capture and attachment are separate recoverable steps. A successful capture with failed attachment leaves an unassociated payload that the caller can retry by business identity. Success does not imply completed fan-out or generation. For more than 100 consumers, the integration submits bounded batches and tracks/retries their results. There is no cross-batch atomicity or generic server fan-out framework in the first release. Management reads expose actual attachments, not estimated completion percentages.
 
 ## Reading, processing, and lineage
 
-Resolve one bounded Source page in batches, deduplicating shared IDs before queries. Avoid per-reference queries, full-table scans, and persisted resolved-text copies. Any future cache must isolate domain, evidence version, and revocation generation; cross-request payload caching is not required initially.
+Resolve one bounded Source page in batches, deduplicating shared IDs before queries. Avoid per-reference queries, full-table scans, and persisted resolved-text copies. Any future cache must isolate owner scope, consumer scope, evidence version, and revocation generation; cross-request payload caching is not required initially.
 
 Both ordinary reads and generation resolve references. Generation additionally preserves eligibility checks. Family input assembly explicitly separates the current subject from other speakers. Without a speaker mapping, group facts may remain usable but personal attribution must not be invented. Merely reconstructing a Content Source does not prove correct Profile behavior.
 
 Cursors remain keyed by `(scope_id, binding_name)`. Memory, Profile, and Topic Memory succeed, fail, and retry independently. A failed window does not advance its cursor. A legitimately revoked row is a skippable tombstone in a journal window; success advances to the original `through`. Explicit selection of revoked evidence fails the entire request instead of silently omitting it. Storage errors, malformed payloads, and dangling references fail and retry; they are not revocation.
 
-Check reference/domain state before a model call and recheck the same generation at artifact commit, serialized with revocation. If revocation commits first, discard the result. If artifact commit wins, it is an already-generated artifact. Preserve each family's atomic commit or idempotent recovery protocol for outputs, lineage, and cursor CAS; do not assume identical transaction structures across families. Acceptance covers each family individually.
+Check reference, owner-scope, and payload state before a model call and recheck the same generation at artifact commit, serialized with revocation. If revocation commits first, discard the result. If artifact commit wins, it is an already-generated artifact. Preserve each family's atomic commit or idempotent recovery protocol for outputs, lineage, and cursor CAS; do not assume identical transaction structures across families. Acceptance covers each family individually.
 
 Lineage retains the local SourceRef and resolves to the exact shared ID, version, digest, and perspective. Publishing v2 does not change v1 evidence. Explicit v2 attachments enter local journals, but do not automatically remove old conclusions; existing artifact management determines replacement or regeneration.
 
@@ -178,7 +177,7 @@ For human-to-Agent conversations, enable long-term user-scope processing by defa
 
 The initial design supports integration-managed subscription semantics, not new PowerContext subscription APIs, membership services, or server-side subscription tables. Integrations own rules and durable distribution state; PowerContext owns idempotent reference admission, authorization, evidence resolution, and independent family processing. Explicit reference APIs do not require subscriptions.
 
-A subscription specifies a stable ID, storage domain, conversation ID, target scope, subject perspective, consumption purpose, selection rule, starting position, authorized history range, rule version, and enabled state. Rules are not authorization credentials. Rule changes apply prospectively; historical replay requires an explicitly authorized backfill rather than resetting an old cursor. Disabling processing does not revoke historical read access.
+A subscription specifies a stable ID, owner scope, conversation ID, target scope, subject perspective, consumption purpose, selection rule, starting position, authorized history range, rule version, and enabled state. Rules are not authorization credentials. Rule changes apply prospectively; historical replay requires an explicitly authorized backfill rather than resetting an old cursor. Disabling processing does not revoke historical read access.
 
 ```mermaid
 flowchart LR
@@ -232,9 +231,9 @@ Each local Source reference is a processing anchor. Reference creation can inclu
 
 Persist context as anchor dependencies, without separate local journal entries, independent processing, or recursive dependency expansion. If a context message later becomes an independent anchor, ordinary reference creation allocates its own journal position. Being read as context therefore does not prevent later consumption as new evidence.
 
-Add `pc_shared_source_context_refs`, storing the anchor link, shared context ID, version/digest, order, and authorization generation. Its unique key is `(anchor_link_id, context_shared_source_id)`, with a reverse shared-context-ID index; it contains no copied text. Store sealing parameters and consumption purpose in the link's versioned manifest, capped at 16 KiB; subject perspective retains its separate 4 KiB cap. Together with domains, payloads, and links, this makes four proposed new tables.
+Add `pc_shared_source_context_refs`, storing the anchor link, shared context ID, version/digest, order, and authorization generation. Its unique key is `(anchor_link_id, context_shared_source_id)`, with a reverse shared-context-ID index; it contains no copied text. Store sealing parameters and consumption purpose in the link's versioned manifest, capped at 16 KiB; subject perspective retains its separate 4 KiB cap. Together with payloads and links, this makes three proposed new tables; ownership and permissions reuse existing scopes.
 
-Authorize and commit each anchor batch and all dependencies together. Each dependency requires the same domain, distribution permission, target-scope historical visibility, and exact-version validation. Anchor authorization does not grant context authorization. Distribution explicitly grants each dependency; another scope's reference is not a grant. Recheck the whole authorization-generation set on read and artifact commit. Any revoked, deleted, or inaccessible dependency blocks generation for the complete anchor. Windows may commit terminal no-ops for explicitly revoked groups; explicit requests fail. Transient read errors still retry.
+Authorize and commit each anchor batch and all dependencies together. Each dependency requires the same owner scope, owner-scope write permission, target-scope historical visibility, and exact-version validation. Anchor authorization does not grant context authorization. Distribution explicitly grants each dependency; another scope's reference is not a grant. Recheck the whole authorization-generation set on read and artifact commit. Any revoked, deleted, or inaccessible dependency blocks generation for the complete anchor. Windows may commit terminal no-ops for explicitly revoked groups; explicit requests fail. Transient read errors still retry.
 
 Existing local Source GET text remains the anchor text rather than concatenated context. New reference-management responses return bounded manifests; generation uses the common resolver for anchors and dependencies. Evidence readback follows anchor authorization without exposing bypassable global addresses. Revoking a reference revokes its dependency grants. Revoking a subject's conversation-history access must cover both anchor and dependency grants, not merely delete independent anchors and leave context routes. Shared-payload tombstones block all anchor and context reads.
 
@@ -250,7 +249,7 @@ Three distinct actions must remain explicit in user-facing contracts:
 
 The first release does not promise complete forgetting through evidence deletion. “Delete all data about this person” requires separate scope/artifact deletion before evidence deletion. Backups and previously exported copies follow deployment retention policies; immediate erasure from backups is not promised.
 
-Deleting a scope removes its references and local state, not payloads used elsewhere. Zero-reference payloads are retained until an authorized retention operation deletes them, avoiding races between capture and attachment. Cleanup locks the shared row and rechecks final state, serializing against attachment. A reference count is at most an optimization, never the sole liveness proof. Only successful physical cleanup sets purged; tombstoned cleanup can retry.
+Deleting a consumer scope removes its references and local state, not payloads used elsewhere. Deleting an owner scope with unpurged shared payloads returns `409 shared_sources_owned`; explicitly purge its evidence before deleting the owner scope, without cascading deletion or dangling ownership. After purge, body-free tombstones retain the original owner ID as historical identity without requiring an accessible scope row. Zero-reference payloads are retained until an authorized retention operation deletes them, avoiding races between capture and attachment. Cleanup locks the shared row and rechecks final state, serializing against attachment. A reference count is at most an optimization, never the sole liveness proof. Only successful physical cleanup sets purged; tombstoned cleanup can retry.
 
 ## Migration, portability, and rollback
 
@@ -258,7 +257,7 @@ Existing inline Sources and default ingestion remain unchanged. Initially only n
 
 Deploy readers supporting both encodings before enabling shared writes. Old readers must not connect to a database using the new encoding. Accumulate storage changes in the unpublished Server revision `000`, keeping SQLite/MySQL migrations, snapshots, recovery layouts, and registrations synchronized; freeze it as `vX_Y_Z` at release. Rebuild unpublished `000` databases when the draft changes rather than promising development-database upgrades. Assign release versions and upgrade-support rules during implementation without modifying frozen migrations; use repository migrations on SQLite and supported MySQL-compatible backends.
 
-Portable export must contain the authorized closure: a single-scope package includes only its authorized payloads and references, never other scopes' perspectives or consumer lists. Deduplicate payloads inside the package; export revoked evidence only as tombstones. Import rechecks target-domain and scope authorization and records original-to-local identity mappings. Matching external package IDs must not silently connect another tenant's existing data. Restore all artifact evidence through those mappings; reject an incomplete package atomically. The first release requires this new versioned format; incompatible older formats explicitly reject reference data rather than producing unusable packages.
+Portable export must contain the authorized closure: a single-scope package includes only its authorized payloads and references, never other scopes' perspectives or consumer lists. Deduplicate payloads inside the package; export revoked evidence only as tombstones. Import rechecks target owner-scope and consumer-scope authorization and records original-to-local identity mappings. Matching external package IDs must not silently connect another owner scope's existing data. Restore all artifact evidence through those mappings; reject an incomplete package atomically. The first release requires this new versioned format; incompatible older formats explicitly reject reference data rather than producing unusable packages.
 
 Disabling new writes is not a reader downgrade. Downgrading existing data requires an offline expansion to inline Sources preserving local identity, journals, cursors, and lineage, followed by readback validation. Until that tool is implemented and verified, downgrading to old readers is unsupported.
 
@@ -282,7 +281,7 @@ This RFC claims no runtime acceptance. Implement persistence, authorization, rea
 | Three processors and restart | Independent progress and retry without loss/duplication through real spawned workers |
 | Concurrent retries and batch conflict | One business identity; failed batch creates no links/positions; cross-batch state is recoverable |
 | Version and perspective conflicts | Old artifacts retain v1; v2 is explicit; changed perspective cannot overwrite v1 |
-| Authorization | No cross-domain access, consumer enumeration, or export bypass |
+| Authorization | No unauthorized scope access, consumer enumeration, or export bypass |
 | Revocation versus generation | Revocation winning commit prevents new artifacts; windows skip tombstones while explicit selection fails; prior artifacts remain |
 | Scope deletion and physical purge | Other scopes remain readable; no attachments after tombstone; cleanup resumes after failure |
 | Portability and upgrade | Identity, perspective, exact evidence, and cursors survive; unknown encodings reject early; no dangling links |
@@ -298,7 +297,7 @@ Run an inline control on the same hardware, database version, dataset, batch siz
 
 # Drawbacks
 
-Four new tables, authorization, resolution, and migration increase complexity. Shared-payload failures affect multiple consumers. Small messages may not save space, and references retain O(K) fan-out. Revocation cannot retract content already sent to a model; independent generation still costs independently.
+Three new tables, authorization, resolution, and migration increase complexity. Shared-payload failures affect multiple consumers. Small messages may not save space, and references retain O(K) fan-out. Revocation cannot retract content already sent to a model; independent generation still costs independently.
 
 # Rationale and alternatives
 
@@ -314,7 +313,6 @@ This builds on the repository's [Source definition and observation model](1400_s
 
 # Unresolved questions
 
-- Map deployment tenant/enterprise identities and existing distribution roles to storage domains before implementation enables writes; absent a trusted mapping, reject shared operations.
 - Obtain aggregate customer unit-size, active-consumer, and membership-change statistics to recommend message versus sealed-segment granularity.
 - Allocate migration/package versions, SDK names, and total HTTP request limits during implementation without weakening the specified idempotency, authorization, or round-trip guarantees.
 
