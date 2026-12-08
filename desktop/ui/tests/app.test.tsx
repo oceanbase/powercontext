@@ -413,6 +413,46 @@ test("reactivates a saved connection from Services after losing the active conte
   );
 });
 
+test("keeps one entry when a scope reappears on the next page", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  const active = connected.active!;
+  const scope = active.scope!;
+  const first = { ...scope, scope_id: "first-page", title: "First-page space" };
+  const shared = { ...scope, scope_id: "shared-space", title: "Shared space" };
+  const last = { ...scope, scope_id: "last-space", title: "Last space" };
+  active.report.supportedOperations.push("list_scopes");
+  vi.mocked(desktopApi.state).mockResolvedValue(connected);
+  vi.mocked(desktopApi.scopes)
+    .mockResolvedValueOnce({ items: [first, shared], next_cursor: "page-two" })
+    .mockResolvedValueOnce({ items: [shared, last] });
+
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(
+    await screen.findByRole("button", {
+      name: "Current memory space: Original space",
+    }),
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Load more spaces" }),
+  );
+
+  expect(
+    await screen.findByRole("menuitemradio", { name: /Last space/ }),
+  ).toBeTruthy();
+  expect(
+    screen.getAllByRole("menuitemradio", { name: /Shared space/ }),
+  ).toHaveLength(1);
+  expect(
+    screen.getAllByRole("menuitemradio", { name: /First-page space/ }),
+  ).toHaveLength(1);
+  expect(vi.mocked(desktopApi.scopes).mock.calls).toEqual([
+    [active.generation, "", null],
+    [active.generation, "", "page-two"],
+  ]);
+});
+
 test.each(["switching services", "editing the current service"] as const)(
   "removes the old space when %s fails and disconnects the native session",
   async (operation) => {
