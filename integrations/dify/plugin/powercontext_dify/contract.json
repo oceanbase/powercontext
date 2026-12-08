@@ -4150,7 +4150,8 @@
           "schema_version": {
             "type": "string",
             "enum": [
-              "powercontext.prompt.v1"
+              "powercontext.prompt.v1",
+              "powercontext.prompt.v2"
             ]
           },
           "mode": {
@@ -4170,6 +4171,18 @@
             "items": {
               "$ref": "#/components/schemas/PromptDemonstration"
             }
+          },
+          "system_prompt_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

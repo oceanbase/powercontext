@@ -1256,6 +1256,7 @@ output_schema:
                       type: string
                       enum:
                       - powercontext.prompt.v1
+                      - powercontext.prompt.v2
                     mode:
                       type: string
                       enum:
@@ -1282,6 +1283,12 @@ output_schema:
                           expected_output:
                             description: Desired JSON output matching the registered
                               Prompt Definition.
+                    system_prompt_id:
+                      anyOf:
+                      - type: string
+                        maxLength: 128
+                        pattern: ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$
+                      - type: 'null'
                 - type: object
                   additionalProperties: false
                   required:
