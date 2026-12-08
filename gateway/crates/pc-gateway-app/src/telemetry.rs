@@ -223,6 +223,7 @@ fn terminal_label(terminal: Terminal) -> &'static str {
         Terminal::SendIndeterminate => "send_indeterminate",
         Terminal::NotSent => "not_sent",
         Terminal::GatePaused => "gate_paused",
+        Terminal::GateRejected => "gate_rejected",
         Terminal::Degraded => "degraded",
         Terminal::AdmissionExpired => "admission_expired",
         Terminal::Stopped(_) => "stopped",
