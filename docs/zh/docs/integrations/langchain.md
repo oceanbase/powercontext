@@ -118,7 +118,7 @@ agent state 或消息内容。
 
 应用的模型请求经过 PowerContext gateway 时，gateway 为每次模型调用准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，
 gateway 也会采集这一轮。Core 检查 gateway 转发的每个请求，拒绝不是 gateway 注入的 prepared-context 块，
-在每种隐私模式下都是如此：Core 返回 HTTP 422，gateway 返回 HTTP 503 `gate_paused`。middleware
+在每种隐私模式下都是如此：Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`。middleware
 会向每次模型调用添加这样的块，因此模型经过 gateway 的 agent 不要加入 `PowerContextMiddleware`，改由 gateway 采集各轮。
 middleware 从不把召回内容保存到 agent state，因此已有的 thread 可以继续经过 gateway。
 

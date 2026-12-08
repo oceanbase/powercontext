@@ -571,7 +571,7 @@ DeepSeek Harness 的模型请求经过 PowerContext gateway 时，gateway 为每
 设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 也会采集这一轮。Core 检查 gateway 转发的每个请求，
 拒绝不是 gateway 注入的 prepared-context 块，即使 Core 处于非 enforcing 模式也是如此。
 插件的召回会把这样的块作为快照消息加入会话，DSH 之后的每个请求都会带上会话历史。
-因此 Core 以 HTTP 422 拒绝这个请求，gateway 返回 HTTP 503 `gate_paused`，这一轮在模型收到请求前失败。
+因此 Core 以 HTTP 422 拒绝这个请求，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`，这一轮在模型收到请求前失败。
 
 DSH 直接调用模型时，gateway 不承载这些流量，请保留插件的默认值。要让 DSH 经过 gateway，
 按下面的步骤配置 Core、DSH、插件和 gateway。这些步骤适用于 DSH `0.2.2-rc.1` 及之后的 0.2.2 预发布版本，
