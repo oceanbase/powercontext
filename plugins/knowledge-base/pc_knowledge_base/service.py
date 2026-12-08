@@ -1022,6 +1022,14 @@ class KnowledgeBase:
         heads = {}
 
         # Resolve active explicit link aliases for query identifiers to boost exact matches.
+        path_index_cache: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+
+        async def cached_doc_index_by_path(scope_id: str, coll_id: str, target_path: str) -> list[dict[str, Any]]:
+            pkey = (scope_id, coll_id, target_path)
+            if pkey not in path_index_cache:
+                path_index_cache[pkey] = await self.store.doc_index_by_path(scope_id, coll_id, target_path)
+            return path_index_cache[pkey]
+
         alias_boost_docs: set[tuple[str, str]] = set()
         alias_boost_chunks: set[tuple[str, str, str]] = set()
         if mode != "vector" and query_ids:
@@ -1032,15 +1040,15 @@ class KnowledgeBase:
                         continue
                     alias_boost_chunks.add((lrow["scope_id"], lrow["source_document_id"], lrow["source_chunk_id"]))
                     alias_boost_docs.add((lrow["scope_id"], lrow["source_document_id"]))
-                    for trow in await self.store.doc_index_by_path(
+                    for trow in await cached_doc_index_by_path(
                         lrow["scope_id"], lrow["collection_id"], lrow["target_path"]
                     ):
                         tgt_head = await self._active_head(heads, trow["scope_id"], trow["document_id"])
                         if tgt_head is not None and tgt_head.content.get("result_id") == trow["result_id"]:
                             alias_boost_docs.add((trow["scope_id"], trow["document_id"]))
 
-        doc_index_cache: dict[tuple[str, str, str], dict[str, Any] | None] = {}
-        hits = []
+        hits: list[RetrievalHit] = []
+        hit_di_keys: list[tuple[str, str, str]] = []
         # Refill after filtering historical/orphan results; bound total work.
         for candidate_limit in (max(100, limit * 4), 1000, 5000):
             candidates = await self.store.candidates(
@@ -1052,8 +1060,25 @@ class KnowledgeBase:
                 path_prefix=path_prefix,
                 collection_id=collection_id,
             )
-            hits = []
+            ranked: list[tuple[float, str, list[str], dict[str, Any]]] = []
             for row in candidates:
+                key = (row["scope_id"], row["document_id"])
+                score = float(row["score"])
+                reasons: list[str] = []
+                # Keep post-processing boosts on the same scale as RRF (~0.008..0.032)
+                # and avoid doc-wide or substring heading boosts that drown out BM25/vector relevance.
+                if (key[0], key[1], row["chunk_id"]) in alias_boost_chunks:
+                    score += 0.015
+                    reasons.append("anchor_alias_chunk")
+                elif key in alias_boost_docs:
+                    score += 0.012
+                    reasons.append("anchor_alias")
+                ranked.append((score, row["chunk_id"], reasons, row))
+            ranked.sort(key=lambda item: (-item[0], item[1]))
+
+            hits = []
+            hit_di_keys = []
+            for score, chunk_id, match_reasons, row in ranked:
                 key = (row["scope_id"], row["document_id"])
                 head = await self._active_head(heads, key[0], key[1])
                 if (
@@ -1062,34 +1087,13 @@ class KnowledgeBase:
                     or head.content["embedding_profile"] != self.embedding.profile
                 ):
                     continue
-                di_key = (key[0], key[1], row["result_id"])
-                if di_key not in doc_index_cache:
-                    doc_index_cache[di_key] = await self.store.doc_index_row(key[0], key[1], row["result_id"])
-                di = doc_index_cache[di_key]
-
-                score = float(row["score"])
-                match_reasons: list[str] = []
-                # Keep post-processing boosts on the same scale as RRF (~0.008..0.032)
-                # and avoid doc-wide or substring heading boosts that drown out BM25/vector relevance.
-                if (key[0], key[1], row["chunk_id"]) in alias_boost_chunks:
-                    score += 0.015
-                    match_reasons.append("anchor_alias_chunk")
-                elif key in alias_boost_docs:
-                    score += 0.012
-                    match_reasons.append("anchor_alias")
-
                 hp = row["details"].get("heading_path") or []
-                if query_ids and di:
-                    doc_ids = set(di.get("identifiers_json") or [])
-                    if query_ids & doc_ids:
-                        match_reasons.append("exact_identifier")
-
                 hit: RetrievalHit = {
                     "scope_id": key[0],
                     "document": head.ref.model_dump(mode="json"),
                     "relative_path": head.content.get("relative_path"),
                     "collection_id": head.content.get("collection_id"),
-                    "chunk_id": row["chunk_id"],
+                    "chunk_id": chunk_id,
                     "text": row["text"],
                     "score": score,
                     "locator": row["details"]["locator"],
@@ -1101,14 +1105,25 @@ class KnowledgeBase:
                     "source": head.content["original_source"],
                     "match_reasons": match_reasons,
                 }
-                if include_outline and di:
-                    hit["outline"] = di.get("outline_json") or []
                 hits.append(hit)
+                hit_di_keys.append((key[0], key[1], row["result_id"]))
+                if len(hits) >= limit:
+                    break
             if len(hits) >= limit or len(candidates) < candidate_limit:
                 break
 
-        hits.sort(key=lambda item: (-item["score"], item["chunk_id"]))
-        hits = hits[:limit]
+        if hits and (query_ids or include_outline):
+            doc_index_by_key = await self.store.doc_index_rows(hit_di_keys)
+            for hit, di_key in zip(hits, hit_di_keys, strict=True):
+                di = doc_index_by_key.get(di_key)
+                if not di:
+                    continue
+                if query_ids:
+                    doc_ids = set(di.get("identifiers_json") or [])
+                    if query_ids & doc_ids:
+                        hit["match_reasons"].append("exact_identifier")
+                if include_outline:
+                    hit["outline"] = di.get("outline_json") or []
 
         if expand_document:
             await self._add_document_matches(hits, heads, query_text, vector, mode)
@@ -1171,7 +1186,7 @@ class KnowledgeBase:
                         break
                     target_rev = None
                     target_abstract = None
-                    for trow in await self.store.doc_index_by_path(scope_id, coll_id, lrow["target_path"]):
+                    for trow in await cached_doc_index_by_path(scope_id, coll_id, lrow["target_path"]):
                         tgt_head = await self._active_head(heads, scope_id, trow["document_id"])
                         if tgt_head is not None and tgt_head.content.get("result_id") == trow["result_id"]:
                             target_rev = tgt_head.ref.revision

@@ -680,3 +680,58 @@ def test_link_expansion_respects_path_prefix_in_both_directions(tmp_path):
             assert not center["links_truncated"]
 
     asyncio.run(scenario())
+
+
+def test_deferred_doc_index_and_alias_path_cache(tmp_path, monkeypatch):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            for i in range(25):
+                await ingest(f"d{i:02d}", "c", f"docs/d{i:02d}.md", f"# Doc {i}\n\nShared alpha content {i}.\n")
+            doc_index_row_calls = 0
+            doc_index_rows_calls = 0
+            orig_row = store.doc_index_row
+            orig_rows = store.doc_index_rows
+
+            async def track_row(*args, **kwargs):
+                nonlocal doc_index_row_calls
+                doc_index_row_calls += 1
+                return await orig_row(*args, **kwargs)
+
+            async def track_rows(*args, **kwargs):
+                nonlocal doc_index_rows_calls
+                doc_index_rows_calls += 1
+                return await orig_rows(*args, **kwargs)
+
+            monkeypatch.setattr(store, "doc_index_row", track_row)
+            monkeypatch.setattr(store, "doc_index_rows", track_rows)
+
+            hits, _ = await kb.search_with_signals(["s1"], "Shared alpha content", "hybrid", 5, expand_document=False)
+            assert len(hits) == 5
+            assert doc_index_row_calls == 0
+            assert doc_index_rows_calls == 0
+
+            hits_outline, _ = await kb.search_with_signals(
+                ["s1"], "Shared alpha content", "hybrid", 5, include_outline=True, expand_document=False
+            )
+            assert len(hits_outline) == 5
+            assert all("outline" in h for h in hits_outline)
+            assert doc_index_row_calls == 0
+            assert doc_index_rows_calls == 1
+
+            # Request-local path cache collapses repeated alias target lookups to one call
+            await ingest("target", "c", "tables/orders.md", "# prod.orders\n\nTable body.\n")
+            for i in range(10):
+                await ingest(f"ref{i}", "c", f"tasks/t{i}.md", f"# Task {i}\n\n[llm_prod.orders](../tables/orders.md)")
+            by_path_calls = 0
+            orig_by_path = store.doc_index_by_path
+
+            async def track_by_path(*args, **kwargs):
+                nonlocal by_path_calls
+                by_path_calls += 1
+                return await orig_by_path(*args, **kwargs)
+
+            monkeypatch.setattr(store, "doc_index_by_path", track_by_path)
+            await kb.search_with_signals(["s1"], "llm_prod.orders", "fts", 5, expand_document=False)
+            assert by_path_calls == 1
+
+    asyncio.run(scenario())

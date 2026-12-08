@@ -22,7 +22,8 @@ import json
 import os
 import posixpath
 import re
-from dataclasses import dataclass
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
 from importlib.metadata import version
 from inspect import getsource
 from pathlib import Path, PurePosixPath
@@ -395,6 +396,8 @@ _NUMERIC_ID_RE = re.compile(r"(?<![A-Za-z0-9_])(\d{3,})(?![A-Za-z0-9_])")
 _EXTERNAL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 _HEADING_ONLY_RE = re.compile(r"^ {0,3}#{1,6}(?:[ \t]+|$)")
 _MAX_INDEX_PREFIX_CHARS = 120
+_COMMONMARK_MD = MarkdownIt("commonmark")
+_TABLE_MD = MarkdownIt("commonmark").enable("table")
 
 
 @dataclass(frozen=True)
@@ -489,7 +492,7 @@ def _is_heading_only(text: str) -> bool:
         return bool(_HEADING_ONLY_RE.match(text))
     if not re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", text.splitlines()[-1]):
         return False
-    tokens = MarkdownIt("commonmark").parse(text)
+    tokens = _COMMONMARK_MD.parse(text, {})
     return bool(tokens and tokens[0].type == "heading_open" and tokens[-1].type == "heading_close")
 
 
@@ -498,7 +501,7 @@ def _parse_table_from_markdown(  # noqa: C901
 ) -> TableBlock | None:
     if "|" not in text or "\n" not in text:
         return None
-    parsed = MarkdownIt("commonmark").enable("table").parse(text)
+    parsed = _TABLE_MD.parse(text, {})
     if not parsed or parsed[0].type != "table_open":
         return None
     headers: list[str] = []
@@ -620,13 +623,12 @@ def _chunk_table(  # noqa: C901
     section_key: str,
     leading_heading: str | None = None,
     references: dict[str, str] | None = None,
-) -> list[TableChunk]:
-    """Chunk a TableBlock by complete rows with header inheritance and row provenance."""
+) -> Iterator[TableChunk]:
+    """Yield TableBlock chunks by complete rows with header inheritance and row provenance."""
     header_md = _format_table_header(table.headers)
-    items: list[TableChunk] = []
     environment = {}
     if references:
-        MarkdownIt("commonmark").parse("\n".join(references.values()), environment)
+        _COMMONMARK_MD.parse("\n".join(references.values()), environment)
 
     def definition_suffix(text):
         if not references:
@@ -653,7 +655,7 @@ def _chunk_table(  # noqa: C901
             suffix = definition_suffix(row_md)
             row_md += suffix
             if len(row_md) <= maximum:
-                items.append({
+                yield {
                     "text": row_md,
                     "heading_path": list(table.heading_path),
                     "locator": dict(table.locator),
@@ -664,10 +666,10 @@ def _chunk_table(  # noqa: C901
                     "part_index": 0,
                     "part_total": 1,
                     "synthetic_prefix": row_idx > 0,
-                })
+                }
             else:
                 for text, p_idx, p_total in oversized_parts(row, row_id, suffix):
-                    items.append({
+                    yield {
                         "text": text,
                         "heading_path": list(table.heading_path),
                         "locator": dict(table.locator),
@@ -678,16 +680,16 @@ def _chunk_table(  # noqa: C901
                         "part_index": p_idx,
                         "part_total": p_total,
                         "synthetic_prefix": True,
-                    })
-        return items
+                    }
+        return
 
     current_rows: list[tuple[int, str]] = []
     slice_idx = 0
 
-    def flush_packed():
+    def build_packed() -> TableChunk | None:
         nonlocal slice_idx, current_rows
         if not current_rows:
-            return
+            return None
         prefix = f"{leading_heading}\n\n" if (slice_idx == 0 and leading_heading) else ""
         body = f"{prefix}{header_md}\n" + "\n".join(line for _, line in current_rows)
         suffix = definition_suffix(body)
@@ -695,7 +697,7 @@ def _chunk_table(  # noqa: C901
             body = f"{header_md}\n" + "\n".join(line for _, line in current_rows)
         first_row = current_rows[0][0]
         last_row = current_rows[-1][0]
-        items.append({
+        chunk: TableChunk = {
             "text": body + suffix,
             "heading_path": list(table.heading_path),
             "locator": dict(table.locator),
@@ -708,9 +710,10 @@ def _chunk_table(  # noqa: C901
             "part_index": 0,
             "part_total": 1,
             "synthetic_prefix": slice_idx > 0,
-        })
+        }
         slice_idx += 1
         current_rows = []
+        return chunk
 
     for row_idx, row in enumerate(table.rows):
         row_line = _format_table_row(row)
@@ -718,10 +721,12 @@ def _chunk_table(  # noqa: C901
         suffix = definition_suffix(header_md + "\n" + row_line)
         single_len = len(header_md) + 1 + len(row_line) + len(suffix)
         if single_len > maximum:
-            flush_packed()
+            flushed = build_packed()
+            if flushed is not None:
+                yield flushed
             row_id = f"{table.table_id}:r{row_idx}"
             for text, p_idx, p_total in oversized_parts(row, row_id, suffix):
-                items.append({
+                yield {
                     "text": text,
                     "heading_path": list(table.heading_path),
                     "locator": dict(table.locator),
@@ -732,7 +737,7 @@ def _chunk_table(  # noqa: C901
                     "part_index": p_idx,
                     "part_total": p_total,
                     "synthetic_prefix": True,
-                })
+                }
             slice_idx += 1
             continue
         candidate_len = prefix_len + len(header_md) + 1 + sum(len(line) + 1 for _, line in current_rows) + len(row_line)
@@ -741,10 +746,13 @@ def _chunk_table(  # noqa: C901
                 definition_suffix("\n".join([header_md, *(line for _, line in current_rows), row_line]))
             )
         if current_rows and candidate_len > maximum:
-            flush_packed()
+            flushed = build_packed()
+            if flushed is not None:
+                yield flushed
         current_rows.append((row_idx, row_line))
-    flush_packed()
-    return items
+    flushed = build_packed()
+    if flushed is not None:
+        yield flushed
 
 
 def _bound_section_key(raw_key: str, limit: int = 256) -> str:
@@ -844,7 +852,6 @@ def build_doc_index(relative_doc_path: str, blocks: list[dict[str, object]]) -> 
 
 def extract_markdown_links(blocks: list[dict[str, object]], source_path: str) -> list[dict[str, str]]:
     """Extract normalized intra-collection relative links from parsed Markdown chunks."""
-    md = MarkdownIt("commonmark").enable("table")
     base_dir = posixpath.dirname(source_path)
     results: list[dict[str, str]] = []
 
@@ -878,7 +885,7 @@ def extract_markdown_links(blocks: list[dict[str, object]], source_path: str) ->
         text_val = str(block.get("text") or "")
         if "](" not in text_val and "][" not in text_val and "]:" not in text_val:
             continue
-        parsed = md.parse(text_val)
+        parsed = _TABLE_MD.parse(text_val, {})
         visit(parsed, str(block.get("chunk_id") or ""), str(block.get("section_key") or "_root#0"))
     return results
 
@@ -901,19 +908,20 @@ def _normalize_relative_href(href: str, base_dir: str) -> tuple[str, str] | None
     return validated, fragment
 
 
-def pack_markdown(blocks: tuple[ParsedBlock, ...], maximum: int) -> list[tuple[ParsedBlock, str | None]]:
-    """Pack adjacent Markdown blocks within a heading and attach standalone headings to following same-section blocks."""
-    packed: list[tuple[ParsedBlock, str | None]] = []
+def _pack_markdown_with_tables(
+    blocks: tuple[ParsedBlock, ...], maximum: int
+) -> list[tuple[ParsedBlock, str | None, TableBlock | None]]:
+    """Pack adjacent Markdown blocks while parsing each table at most once."""
+    packed: list[tuple[ParsedBlock, str | None, TableBlock | None]] = []
     for block in blocks:
-        is_table = _parse_table_from_markdown(block.text, "t", block.heading_path, {}) is not None
+        table_obj = _parse_table_from_markdown(block.text, "t", block.heading_path, {})
         if packed and isinstance(block.locator, LineLocator) and not _is_heading_only(block.text):
-            previous, prev_heading = packed[-1]
-            prev_is_table = _parse_table_from_markdown(previous.text, "t", previous.heading_path, {}) is not None
+            previous, prev_heading, prev_table = packed[-1]
             if (
                 isinstance(previous.locator, LineLocator)
                 and previous.heading_path == block.heading_path
-                and not prev_is_table
-                and not is_table
+                and prev_table is None
+                and table_obj is None
                 and len(previous.text) + len(block.text) + 2 <= maximum
             ):
                 packed[-1] = (
@@ -926,6 +934,7 @@ def pack_markdown(blocks: tuple[ParsedBlock, ...], maximum: int) -> list[tuple[P
                         references=tuple((dict(previous.references) | dict(block.references)).items()),
                     ),
                     prev_heading,
+                    None,
                 )
                 continue
             if (
@@ -937,7 +946,7 @@ def pack_markdown(blocks: tuple[ParsedBlock, ...], maximum: int) -> list[tuple[P
                 merged_locator = LineLocator(
                     lines=Span(start=previous.locator.lines.start, end=block.locator.lines.end)
                 )
-                if is_table:
+                if table_obj is not None:
                     packed.append((
                         ParsedBlock(
                             text=block.text,
@@ -946,6 +955,7 @@ def pack_markdown(blocks: tuple[ParsedBlock, ...], maximum: int) -> list[tuple[P
                             references=tuple((dict(previous.references) | dict(block.references)).items()),
                         ),
                         previous.text,
+                        table_obj,
                     ))
                 else:
                     packed.append((
@@ -956,10 +966,16 @@ def pack_markdown(blocks: tuple[ParsedBlock, ...], maximum: int) -> list[tuple[P
                             references=tuple((dict(previous.references) | dict(block.references)).items()),
                         ),
                         None,
+                        None,
                     ))
                 continue
-        packed.append((block, None))
+        packed.append((block, None, table_obj))
     return packed
+
+
+def pack_markdown(blocks: tuple[ParsedBlock, ...], maximum: int) -> list[tuple[ParsedBlock, str | None]]:
+    """Pack adjacent Markdown blocks within a heading and attach standalone headings to following same-section blocks."""
+    return [(block, heading) for block, heading, _ in _pack_markdown_with_tables(blocks, maximum)]
 
 
 def chunk_document(document: ParsedDocument, config, *, structured=True):  # noqa: C901
@@ -969,7 +985,9 @@ def chunk_document(document: ParsedDocument, config, *, structured=True):  # noq
     if overlap >= maximum:
         raise ContentError("Overlap must be smaller than chunk size")  # noqa: TRY003
     markdown = document.format == "markdown"
-    packed = pack_markdown(document.blocks, maximum) if markdown else [(b, None) for b in document.blocks]
+    packed = (
+        _pack_markdown_with_tables(document.blocks, maximum) if markdown else [(b, None, None) for b in document.blocks]
+    )
 
     # Assign collision-free section_keys across packed blocks before chunk emission.
     seen_sections: dict[str, int] = {}
@@ -981,7 +999,7 @@ def chunk_document(document: ParsedDocument, config, *, structured=True):  # noq
         for block in document.blocks
         if markdown and isinstance(block.locator, LineLocator) and _is_heading_only(block.text)
     }
-    for block, leading_heading in packed:
+    for block, leading_heading, _ in packed:
         path_str = " > ".join(block.heading_path) if block.heading_path else "_root"
         if (
             path_str != prev_path_str
@@ -996,37 +1014,36 @@ def chunk_document(document: ParsedDocument, config, *, structured=True):  # noq
 
     chunks = []
     table_idx = 0
-    for (block, leading_heading), sec_key in zip(packed, block_section_keys, strict=True):
+    for (block, leading_heading, parsed_table), sec_key in zip(packed, block_section_keys, strict=True):
         value = block.text
         legacy = legacy_location(block.locator, legacy_lines=markdown)
         references = dict(block.references)
 
-        if markdown:
-            table_obj = _parse_table_from_markdown(value, f"t{table_idx}", block.heading_path, legacy)
-            if table_obj is not None:
-                table_idx += 1
-                for t_item in _chunk_table(
-                    table_obj, maximum, table_row_mode, sec_key, leading_heading=leading_heading, references=references
-                ):
-                    item = {
-                        **t_item,
-                        "manually_modified": False,
-                        "length": len(t_item["text"]),
-                    }
-                    if not legacy:
-                        item["source_locator"] = block.locator.model_dump(mode="json", exclude_none=True)
-                    item["chunk_id"] = identity("parsed", len(chunks), item)
-                    if structured and legacy:
-                        item["source_locator"] = block.locator.model_dump(mode="json", exclude_none=True)
-                    chunks.append(item)
-                    if len(chunks) > max_chunks:
-                        raise ContentError(f"Document exceeds {max_chunks} chunks; split the input document")  # noqa: TRY003
-                continue
+        if markdown and parsed_table is not None:
+            table_obj = replace(parsed_table, table_id=f"t{table_idx}", locator=dict(legacy))
+            table_idx += 1
+            for t_item in _chunk_table(
+                table_obj, maximum, table_row_mode, sec_key, leading_heading=leading_heading, references=references
+            ):
+                item = {
+                    **t_item,
+                    "manually_modified": False,
+                    "length": len(t_item["text"]),
+                }
+                if not legacy:
+                    item["source_locator"] = block.locator.model_dump(mode="json", exclude_none=True)
+                item["chunk_id"] = identity("parsed", len(chunks), item)
+                if structured and legacy:
+                    item["source_locator"] = block.locator.model_dump(mode="json", exclude_none=True)
+                chunks.append(item)
+                if len(chunks) > max_chunks:
+                    raise ContentError(f"Document exceeds {max_chunks} chunks; split the input document")  # noqa: TRY003
+            continue
 
         included_references = set()
         environment = {}
         if references:
-            MarkdownIt("commonmark").parse("\n".join(references.values()), environment)
+            _COMMONMARK_MD.parse("\n".join(references.values()), environment)
         body_limit = maximum
         start = 0
         while start < len(value):

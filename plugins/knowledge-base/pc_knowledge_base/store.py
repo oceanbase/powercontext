@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import struct
 import time
+from typing import Any
 
 import jieba
 from sqlalchemy import (
@@ -40,6 +41,7 @@ from sqlalchemy import (
     or_,
     select,
     text,
+    tuple_,
     update,
 )
 from sqlalchemy.dialects.mysql import LONGTEXT
@@ -290,7 +292,7 @@ class Store:
                 cache[h] = list(struct.unpack(f"<{self.dimension}f", blob))
         return cache
 
-    async def prepare(
+    async def prepare(  # noqa: C901
         self,
         scope,
         document,
@@ -309,37 +311,59 @@ class Store:
                 raise RuntimeError("incomplete immutable result")  # noqa: TRY003
             return
         try:
+            batch_size = 500
+            chunk_rows = []
+            search_rows = []
+            for ordinal, (block, vector) in enumerate(zip(blocks, vectors, strict=True)):
+                row_id = identity(scope, document, result, block["chunk_id"])
+                source_for_tokens = index_texts[ordinal] if index_texts is not None else block["text"]
+                lexical = tokens(source_for_tokens)
+                chunk_rows.append({
+                    "row_id": row_id,
+                    "scope_id": scope,
+                    "document_id": document,
+                    "result_id": result,
+                    "chunk_id": block["chunk_id"],
+                    "ordinal": ordinal,
+                    "text": block["text"],
+                    "tokens": lexical,
+                    "details": {k: v for k, v in block.items() if k != "text"},
+                    "embedding": struct.pack(f"<{len(vector)}f", *vector),
+                })
+                if self.backend == "sqlite":
+                    search_rows.append({"id": row_id, "tokens": lexical})
+                else:
+                    search_rows.append({"id": row_id, "scope": scope, "tokens": lexical, "vector": canonical(vector)})
+            link_rows = [
+                {
+                    "link_id": identity(scope, document, result, link_ord),
+                    "scope_id": scope,
+                    "collection_id": entry["collection_id"],
+                    "source_document_id": document,
+                    "result_id": result,
+                    "source_section_key": entry["source_section_key"],
+                    "source_chunk_id": entry["source_chunk_id"],
+                    "anchor_text": entry["anchor_text"],
+                    "anchor_identifier": entry["anchor_identifier"],
+                    "target_path": entry["target_path"],
+                    "target_path_hash": entry["target_path_hash"],
+                    "target_fragment": entry["target_fragment"],
+                }
+                for link_ord, entry in enumerate(link_entries or ())
+            ]
             async with self.engine.begin() as c:
-                for ordinal, (block, vector) in enumerate(zip(blocks, vectors, strict=True)):
-                    row_id = identity(scope, document, result, block["chunk_id"])
-                    source_for_tokens = index_texts[ordinal] if index_texts is not None else block["text"]
-                    lexical = tokens(source_for_tokens)
-                    await c.execute(
-                        insert(chunks).values(
-                            row_id=row_id,
-                            scope_id=scope,
-                            document_id=document,
-                            result_id=result,
-                            chunk_id=block["chunk_id"],
-                            ordinal=ordinal,
-                            text=block["text"],
-                            tokens=lexical,
-                            details={k: v for k, v in block.items() if k != "text"},
-                            embedding=struct.pack(f"<{len(vector)}f", *vector),
-                        )
-                    )
+                for start in range(0, len(chunk_rows), batch_size):
+                    await c.execute(insert(chunks), chunk_rows[start : start + batch_size])
+                    search_batch = search_rows[start : start + batch_size]
                     if self.backend == "sqlite":
-                        await c.execute(
-                            text("INSERT INTO kb_fts(row_id,tokens) VALUES(:id,:tokens)"),
-                            {"id": row_id, "tokens": lexical},
-                        )
+                        await c.execute(text("INSERT INTO kb_fts(row_id,tokens) VALUES(:id,:tokens)"), search_batch)
                     else:
                         await c.execute(
                             text(
                                 "INSERT INTO kb_search(row_id,scope_id,tokens,embedding) "
                                 "VALUES(:id,:scope,:tokens,:vector)"
                             ),
-                            {"id": row_id, "scope": scope, "tokens": lexical, "vector": canonical(vector)},
+                            search_batch,
                         )
                 if doc_index_entry is not None:
                     await c.execute(
@@ -356,24 +380,8 @@ class Store:
                             abstract_text=doc_index_entry.get("abstract_text"),
                         )
                     )
-                if link_entries:
-                    for link_ord, entry in enumerate(link_entries):
-                        await c.execute(
-                            insert(links).values(
-                                link_id=identity(scope, document, result, link_ord),
-                                scope_id=scope,
-                                collection_id=entry["collection_id"],
-                                source_document_id=document,
-                                result_id=result,
-                                source_section_key=entry["source_section_key"],
-                                source_chunk_id=entry["source_chunk_id"],
-                                anchor_text=entry["anchor_text"],
-                                anchor_identifier=entry["anchor_identifier"],
-                                target_path=entry["target_path"],
-                                target_path_hash=entry["target_path_hash"],
-                                target_fragment=entry["target_fragment"],
-                            )
-                        )
+                for start in range(0, len(link_rows), batch_size):
+                    await c.execute(insert(links), link_rows[start : start + batch_size])
         except IntegrityError:
             # Concurrent deterministic preparations have identical content-addressed identities.
             if len(await self.rows(chunks, scope_id=scope, document_id=document, result_id=result)) != len(blocks):
@@ -466,6 +474,17 @@ class Store:
 
     async def doc_index_row(self, scope, document, result):
         return await self.one(doc_index, scope_id=scope, document_id=document, result_id=result)
+
+    async def doc_index_rows(self, keys: list[tuple[str, str, str]]) -> dict[tuple[str, str, str], dict[str, Any]]:
+        unique = list(dict.fromkeys(keys))
+        if not unique:
+            return {}
+        stmt = select(doc_index).where(
+            tuple_(doc_index.c.scope_id, doc_index.c.document_id, doc_index.c.result_id).in_(unique)
+        )
+        async with self.engine.connect() as c:
+            rows = (await c.execute(stmt)).mappings()
+            return {(row["scope_id"], row["document_id"], row["result_id"]): dict(row) for row in rows}
 
     async def list_doc_index(
         self,
@@ -619,10 +638,12 @@ class Store:
 
         ranks: dict[str, float] = {}
 
+        query_tokens = tokens(query) if mode != "vector" else ""
+
         async with self.engine.connect() as c:
-            if mode != "vector" and tokens(query):
+            if query_tokens:
                 if self.backend == "sqlite":
-                    params["query"] = " OR ".join('"' + term.replace('"', '""') + '"' for term in tokens(query).split())
+                    params["query"] = " OR ".join('"' + term.replace('"', '""') + '"' for term in query_tokens.split())
                     sql = (
                         f"SELECT c.row_id FROM kb_fts "
                         f"JOIN pc_knowledge_base_chunks c ON c.row_id=kb_fts.row_id{filter_join} "
@@ -630,7 +651,7 @@ class Store:
                         f"ORDER BY bm25(kb_fts),c.row_id LIMIT :limit"
                     )
                 else:
-                    params["query"] = tokens(query)
+                    params["query"] = query_tokens
                     if filter_where:
                         sql = (
                             f"SELECT c.row_id FROM kb_search s "
