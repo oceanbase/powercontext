@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import {
   act,
@@ -1073,5 +1074,68 @@ test("filters memories immediately while typing", async () => {
     screen.getByRole("button", {
       name: /PowerContext Desktop is built with React\s*, TypeScript, and Tauri/,
     }),
+  ).toBeTruthy();
+});
+
+test("retries an interrupted connection and falls back to space selection when the space is unavailable", async () => {
+  const user = userEvent.setup();
+  const active = connectedState.active!;
+  const interrupted: DesktopState = {
+    ...connectedState,
+    generation: 2,
+    active: null,
+    retryGeneration: active.generation,
+  };
+  const serviceOnly: DesktopState = {
+    ...connectedState,
+    generation: 3,
+    active: {
+      ...active,
+      generation: 3,
+      scope: null,
+      report: {
+        ...active.report,
+        supportedOperations: ["search_memory", "list_scopes"],
+      },
+    },
+  };
+  const retrySpy = vi
+    .spyOn(desktopApi, "retryConnection")
+    .mockRejectedValueOnce({ code: "server" })
+    .mockResolvedValueOnce(serviceOnly);
+  const stateSpy = vi.spyOn(desktopApi, "state").mockResolvedValue(interrupted);
+
+  function Harness() {
+    const [state, setState] = useState<DesktopState>(interrupted);
+    return (
+      <MemoryWorkspace
+        state={state}
+        language="en"
+        onState={(next) => setState(next)}
+      />
+    );
+  }
+
+  render(<Harness />);
+  expect(
+    screen.getByText(
+      "The connection was interrupted. Retry to return to your space.",
+    ),
+  ).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Retry read" }));
+  expect(retrySpy).toHaveBeenCalledWith(active.generation);
+  expect(stateSpy).toHaveBeenCalledTimes(1);
+  expect(
+    await screen.findByText(
+      "The Server cannot complete this request right now.",
+    ),
+  ).toBeTruthy();
+
+  await user.click(screen.getByRole("button", { name: "Retry read" }));
+  expect(
+    await screen.findByRole("heading", { name: "Choose a memory space" }),
+  ).toBeTruthy();
+  expect(
+    screen.getByText("Use the space picker above to continue."),
   ).toBeTruthy();
 });

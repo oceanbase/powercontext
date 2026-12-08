@@ -18,6 +18,7 @@ FROM python:3.11-slim-bookworm@sha256:eb769d88622468aea09986df8172151981bf6622b5
 COPY --from=uv /uv /bin/uv
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md LICENSE ./
+COPY LICENSES/ ./LICENSES/
 COPY src/ ./src/
 ENV SETUPTOOLS_SCM_PRETEND_VERSION=0.0.0 \
     UV_LINK_MODE=copy \
