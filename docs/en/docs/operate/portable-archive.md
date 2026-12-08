@@ -27,6 +27,11 @@ upgrade a deployment's schema; they do not replace this scope-transfer operation
 Checksums detect corruption, not producer authenticity or completeness against the source database. Domain decoding
 and dependency validation still run before restore.
 
+The archive includes unexpired Atomic Memory retry receipts for the selected scopes, with their original expiry
+times. A restored keyed `remember_memory` request can replay its original creation within that window, subject to
+the same scope, principal, and authorization checks. The archive stores key digests. Archives written before this
+record type was introduced remain readable and cannot recover retry bindings they did not contain.
+
 ## Prerequisites
 
 Install the CLI from the same PowerContext revision that created the local data. The archive command uses the persistent

@@ -81,6 +81,7 @@ from powercontext.builtin.persistence.atomic_memory_evidence_schema import (
     ATOMIC_MEMORY_EVIDENCE_HISTORY_TABLE,
     SOURCE_EVIDENCE_BINDINGS_TABLE,
 )
+from powercontext.builtin.persistence.atomic_memory_idempotency import DIGEST_VERSION, RETENTION
 from powercontext.builtin.persistence.candidates import decode_candidate_proposal_envelope
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import (
@@ -88,6 +89,7 @@ from powercontext.builtin.persistence.errors import (
     InvalidStoredPayloadError,
     RepositoryNotFoundError,
 )
+from powercontext.builtin.persistence.supervision import database_utc_now
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_HANDLES_TABLE,
     ARTIFACT_HEADS_TABLE,
@@ -97,6 +99,7 @@ from powercontext.builtin.persistence.tables import (
     ARTIFACT_SOURCE_LOCATORS_TABLE,
     ARTIFACT_TAGS_TABLE,
     ARTIFACTS_TABLE,
+    ATOMIC_MEMORY_IDEMPOTENCY_TABLE,
     CANDIDATE_HEADS_TABLE,
     CANDIDATE_VERSIONS_TABLE,
     MEMORY_ENTRY_HEADS_TABLE,
@@ -184,6 +187,7 @@ RecordType = Literal[
     "source_collect_target",
     "skill_package",
     "artifact_revision",
+    "atomic_memory_idempotency",
     "artifact_handle",
     "artifact_lineage_source",
     "artifact_source_locator",
@@ -368,6 +372,20 @@ _SPECS: dict[RecordType, _RecordSpec] = {
         ("content", "created_at", "created_by", "restored_from_revision", "rollback_reason", "metadata"),
         schema_version=3,
         earlier_payloads={2: ("content", "created_at", "created_by", "restored_from_revision", "rollback_reason")},
+    ),
+    "atomic_memory_idempotency": _RecordSpec(
+        ATOMIC_MEMORY_IDEMPOTENCY_TABLE,
+        ("namespace_digest",),
+        (
+            "digest_version",
+            "request_digest",
+            "scope_id",
+            "artifact_id",
+            "revision",
+            "state_version",
+            "created_at",
+            "expires_at",
+        ),
     ),
     "artifact_handle": _RecordSpec(
         ARTIFACT_HANDLES_TABLE,
@@ -1072,6 +1090,9 @@ async def _export_rows(
     spec = _SPECS[kind]
     if spec.scope_field is not None:
         predicate = spec.table.c[spec.scope_field].in_(scopes)
+        if kind == "atomic_memory_idempotency":
+            # An expired receipt has no replay semantics and does not need to travel.
+            predicate &= spec.table.c.expires_at > await database_utc_now(connection)
         if kind in {"memory_entry_version", "memory_entry_head"}:
             predicate &= (
                 select(ARTIFACTS_TABLE.c.artifact_id)
@@ -1594,6 +1615,21 @@ def _validate_record_values(record: _Record, /) -> None:  # noqa: C901 - one ver
             raise BundleFormatError("scope external reference has invalid value digest")
     elif kind == "scope_creation_request":
         strings("request_digest", "scope_id")
+    elif kind == "atomic_memory_idempotency":
+        strings("request_digest", "scope_id", "artifact_id", "created_at", "expires_at")
+        integers("digest_version", "revision", positive=True)
+        integers("state_version")
+        if payload["digest_version"] != DIGEST_VERSION:
+            raise BundleCompatibilityError("unsupported Atomic Memory retry digest version")
+        if payload["revision"] != 1:
+            raise BundleFormatError("Atomic Memory retry receipt must bind the creation revision")
+        for digest in (identity["namespace_digest"], payload["request_digest"]):
+            if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+                raise BundleFormatError("Atomic Memory retry receipt has an invalid digest")
+        _validate_datetime_text(payload["created_at"])
+        _validate_datetime_text(payload["expires_at"])
+        if datetime.fromisoformat(payload["expires_at"]) - datetime.fromisoformat(payload["created_at"]) != RETENTION:
+            raise BundleFormatError("Atomic Memory retry receipt has invalid retention")
     elif kind == "source_journal_head":
         integers("position")
     elif kind == "source_definition":
@@ -2238,6 +2274,17 @@ def _validate_record_dependencies(  # noqa: C901 - logical record kinds have dis
             },
         ):
             raise BundleFormatError("Source evidence binding references missing Source definition")
+    elif record.record_type == "atomic_memory_idempotency":
+        if not contains(
+            "artifact_revision",
+            {
+                "scope_id": scope,
+                "family": "atomic-memory",
+                "artifact_id": payload["artifact_id"],
+                "revision": payload["revision"],
+            },
+        ):
+            raise BundleFormatError("Atomic Memory retry receipt references missing creation revision")
     elif record.record_type == "atomic_memory_evidence_history":
         if not contains(
             "artifact_revision",

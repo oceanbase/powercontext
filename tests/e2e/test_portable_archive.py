@@ -61,7 +61,7 @@ from powercontext.builtin.portability import (
     PortableBundleService,
 )
 from powercontext.builtin.publication import ArtifactPublicationRequest
-from powercontext.builtin.records import ArtifactWrite
+from powercontext.builtin.records import ArtifactWrite, BaseValueConflictError
 from powercontext.builtin.review.models import CandidateAudit, CandidateStatus
 from powercontext.builtin.runtime import (
     BuiltinConfig,
@@ -265,6 +265,51 @@ def test_sqlite_portable_archive_restores_revisions_lineage_and_handoff_receipts
             assert latest.lineage.sources == (source.source_ref,)
             assert continuity.coverage.acknowledgement_records == 1
             assert continuity.coverage.active_receipt_ref == acknowledgement.receipt.source_ref
+
+    asyncio.run(scenario())
+
+
+def test_archive_preserves_keyed_memory_replay_and_expiry(tmp_path: Path) -> None:
+    archive_path = tmp_path / "memory.pcb"
+    restored_path = tmp_path / "restored.pcb"
+    source_config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'source.db'}"))
+    target_config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'target.db'}"))
+    content = (AtomicMemoryContent(kind="note", text="Remember this once"),)
+
+    async def authorize(_scopes: tuple[str, ...]) -> None:
+        pass
+
+    def receipt(path: Path) -> dict[str, JsonValue]:
+        with zipfile.ZipFile(path) as archive:
+            records = [json.loads(line) for line in archive.read("records.ndjson").splitlines()]
+        (record,) = [record for record in records if record["record_type"] == "atomic_memory_idempotency"]
+        return record
+
+    async def scenario() -> None:
+        async with open_builtin_runtime(source_config) as source:
+            assert source.scopes is not None and source.atomic_memory is not None and source.archive is not None
+            scope = await source.scopes.create(
+                ScopeDraft(title="Keyed Memory", summary="Portable retry fixture", idempotency_key="archive-scope")
+            )
+            memory = source.atomic_memory.for_scope(scope.scope_id)
+            created = await memory.create(content, idempotency_key="private-retry-key")
+            await source.archive.export([scope.scope_id], archive_path, authorize=authorize)
+
+        async with open_builtin_runtime(target_config) as target:
+            assert target.atomic_memory is not None and target.archive is not None
+            await target.archive.restore(archive_path)
+            memory = target.atomic_memory.for_scope(scope.scope_id)
+            replayed = await memory.create(content, idempotency_key="private-retry-key")
+            assert replayed.records[0].artifact == created.records[0].artifact
+            with pytest.raises(BaseValueConflictError):
+                await memory.create(
+                    (AtomicMemoryContent(kind="note", text="Different content"),),
+                    idempotency_key="private-retry-key",
+                )
+            await target.archive.export([scope.scope_id], restored_path, authorize=authorize)
+
+        assert receipt(restored_path) == receipt(archive_path)
+        assert "private-retry-key" not in json.dumps(receipt(archive_path))
 
     asyncio.run(scenario())
 
