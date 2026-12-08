@@ -40,6 +40,8 @@ JS_HELPER = ROOT / "integrations/kimi-code/plugins/powercontext/shared/prompt-pr
 EXTRA_SECRET_SUBSTRINGS = {
     "vendor-aws-akia": "AKIA9SYNTHETIC2084AB",
     "bare-jwt": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+    "cjk-assigned-password": "安全密码",
+    "mixed-cjk-assigned-password": "安全2084",
 }
 
 
@@ -119,3 +121,14 @@ def test_cjk_adjacent_and_mixed_prompts_preserve_surrounding_context() -> None:
 
     adjacent = "请使用sk-synthetic-value-2084来调用接口。"
     assert scrub_secrets(adjacent) == "请使用[REDACTED]来调用接口。"
+
+
+def test_cjk_password_assignments_and_ordinary_schema_keys() -> None:
+    assert scrub_secrets("DB_PASSWORD=安全密码") == "[REDACTED]"
+    assert scrub_secrets("DB_PASSWORD=AbCd安全2084") == "[REDACTED]"
+    assert scrub_secrets("DB_PASSWORD=AbCd安全2084，不要提交") == "[REDACTED]，不要提交"
+    assert scrub_secrets("The partition key is customer_id_2026.") == "The partition key is customer_id_2026."
+    assert scrub_secrets("The primary key is CustomerIdentifier.") == "The primary key is CustomerIdentifier."
+    assert scrub_secrets("The key is customer_id_2026.") == "The key is customer_id_2026."
+    assert scrub_secrets("The key is CustomerIdentifier.") == "The key is CustomerIdentifier."
+    assert scrub_secrets("The primary key is sk-synthetic-value-2084.") == "The primary key is [REDACTED]."

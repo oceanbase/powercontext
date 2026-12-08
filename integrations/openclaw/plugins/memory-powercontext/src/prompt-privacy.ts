@@ -34,8 +34,9 @@ const PRE_NATURAL_PATTERNS = [
   // A key name may carry any prefix, as in OPENAI_API_KEY, X-Api-Key, --password, or dbPassword, but must end with the
   // marker, so max_tokens and password_min_length stay ordinary. Markdown emphasis or code around the name, as in
   // **Password:** or `DB_PASSWORD`:, is part of it. Tokenizer special tokens such as pad_token are configuration. A
-  // scheme word belongs to the value that follows it. Full-width : and = are accepted and CJK delimiters end unquoted values.
-  /(?<![\w-])["']?(?!(?:bos|eos|pad|unk|sep|cls|mask)_token\b)[\w-]*?(?:api[_ -]?key|access[_ -]?(?:key(?:[_-]id)?|token)|client[_ -]?secret|secret(?:[_ -]?key)?|private[_ -]?key|password|passwd|passphrase|token|authorization|cookie)\b["'`*]*[\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[:=\uff1a\uff1d]\**(?![ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\r?\n[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:true|false|yes|no|on|off|null|none|(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})|"(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})"|'(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})')(?:[\s,;)\]}`'" \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\u2018-\u201f\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]|\.(?![^\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff])|$))[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\r?\n[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:(?:bearer|basic)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;}\] \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\u2018-\u201f\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+)/giu,
+  // scheme word belongs to the value that follows it. Full-width : and = are accepted and CJK punctuation ends unquoted
+  // values without blocking non-ASCII/CJK characters inside explicitly assigned passwords.
+  /(?<![\w-])["']?(?!(?:bos|eos|pad|unk|sep|cls|mask)_token\b)[\w-]*?(?:api[_ -]?key|access[_ -]?(?:key(?:[_-]id)?|token)|client[_ -]?secret|secret(?:[_ -]?key)?|private[_ -]?key|password|passwd|passphrase|token|authorization|cookie)\b["'`*]*[\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[:=\uff1a\uff1d]\**(?![ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\r?\n[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:true|false|yes|no|on|off|null|none|(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})|"(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})"|'(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})')(?:[\s,;)\]}`'" \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\u2018-\u201f\u3000-\u303f\uff00-\uffef]|\.(?![^\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff])|$))[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\r?\n[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:(?:bearer|basic)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;}\] \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\u2018-\u201f\u3000-\u303f\uff00-\uffef]+)/giu,
   /(?<![\w-])bearer[\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+[A-Za-z0-9._~+/=-]{8,}(?![\w-])/giu,
 ] as const
 
@@ -60,6 +61,12 @@ const HAS_DIGIT_PATTERN = /\d/u
 const HAS_LETTER_PATTERN = /[A-Za-z]/u
 const HAS_UPPER_PATTERN = /[A-Z]/u
 const HAS_LOWER_PATTERN = /[a-z]/u
+const ORDINARY_SNAKE_PATTERN = /^(?:[a-z]+(?:_(?:[a-z]+(?:\d{1,4})?|v?\d{1,4}))+|[A-Z]+(?:_(?:[A-Z]+(?:\d{1,4})?|V?\d{1,4}))+)$/u
+const ORDINARY_CAMEL_PATTERN = /^(?:[A-Z]{2,}(?=[A-Z][a-z]|[Vv]?\d{1,4}$|$)|[A-Z]?[a-z]+)+(?:[Vv]?\d{1,4})?$/u
+const HAS_WORD_LOWER_PATTERN = /[a-z]{3,}/u
+const RAPID_ALTERNATING_CASE_PATTERN = /(?:[A-Z][a-z]){3,}/u
+const BARE_KEY_MATCH_PATTERN = /^["'`*]*key\b/iu
+const SCHEMA_KEY_MODIFIER_PREFIX_PATTERN = /(?<![\w-])(?:primary|foreign|partition|sort|shard|sharding|clustering|composite|candidate|surrogate|natural|unique|index|join|hash|range|distribution|bucket|cache|routing|lookup|secondary|alternate)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff_-]+$/iu
 
 const OBVIOUSLY_FAKE_MARKERS = [
   'fake',
@@ -104,6 +111,19 @@ function isObviouslyFake(value: string): boolean {
   return OBVIOUSLY_FAKE_MARKERS.some((marker) => lowered.includes(marker))
 }
 
+function isOrdinaryIdentifier(value: string): boolean {
+  if (ORDINARY_SNAKE_PATTERN.test(value)) return true
+  return (
+    ORDINARY_CAMEL_PATTERN.test(value) &&
+    HAS_WORD_LOWER_PATTERN.test(value) &&
+    !RAPID_ALTERNATING_CASE_PATTERN.test(value)
+  )
+}
+
+function isSchemaKeyDescription(matchText: string, prefix: string): boolean {
+  return BARE_KEY_MATCH_PATTERN.test(matchText) && SCHEMA_KEY_MODIFIER_PREFIX_PATTERN.test(prefix)
+}
+
 function isNaturalLanguageSecretValue(rawValue: string): boolean {
   let value = rawValue.trim()
   if (value.length >= 2 && value[0] === value[value.length - 1] && (value[0] === '"' || value[0] === "'" || value[0] === '`')) {
@@ -112,11 +132,16 @@ function isNaturalLanguageSecretValue(rawValue: string): boolean {
   while (value.endsWith('.')) value = value.slice(0, -1)
   if (value.length < 12 || !PRINTABLE_ASCII_PATTERN.test(value)) return false
   if (SETTING_EXACT_PATTERN.test(value) || URL_OR_PATH_PATTERN.test(value) || UUID_PATTERN.test(value)) return false
-  if (isObviouslyFake(value)) return false
+  if (isObviouslyFake(value) || isOrdinaryIdentifier(value)) return false
   const hasDigit = HAS_DIGIT_PATTERN.test(value)
   const hasLetter = HAS_LETTER_PATTERN.test(value)
   if (hasDigit && hasLetter) return true
-  return value.length >= 16 && HAS_UPPER_PATTERN.test(value) && HAS_LOWER_PATTERN.test(value)
+  return (
+    value.length >= 16 &&
+    HAS_UPPER_PATTERN.test(value) &&
+    HAS_LOWER_PATTERN.test(value) &&
+    shannonEntropy(value) >= 3.5
+  )
 }
 
 function isHighEntropyMultisegmentKey(token: string): boolean {
@@ -130,7 +155,8 @@ function isHighEntropyMultisegmentKey(token: string): boolean {
   return segments.some((segment) => shannonEntropy(segment) >= 3.3)
 }
 
-function replaceNaturalLanguageMatch(match: string, value: string): string {
+function replaceNaturalLanguageMatch(match: string, value: string, offset: number, fullText: string): string {
+  if (isSchemaKeyDescription(match, fullText.slice(0, offset))) return match
   return isNaturalLanguageSecretValue(value) ? '[REDACTED]' : match
 }
 

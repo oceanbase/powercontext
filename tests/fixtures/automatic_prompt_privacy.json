@@ -449,6 +449,16 @@
       "sensitive": true
     },
     {
+      "id": "cjk-assigned-password",
+      "prompt": "DB_PASSWORD=安全密码",
+      "sensitive": true
+    },
+    {
+      "id": "mixed-cjk-assigned-password",
+      "prompt": "DB_PASSWORD=AbCd安全2084",
+      "sensitive": true
+    },
+    {
       "id": "negative-plain-url",
       "prompt": "项目使用 https://api.xiaomimimo.com/v1/chat/completions 推理接口，支持 OpenAI 兼容协议。",
       "sensitive": false
@@ -476,6 +486,16 @@
     {
       "id": "negative-ordinary-english-key-prose",
       "prompt": "The primary key is user_identifier and the tp-connection-timeout setting stays 30s.",
+      "sensitive": false
+    },
+    {
+      "id": "negative-partition-key-snake-digits",
+      "prompt": "The partition key is customer_id_2026.",
+      "sensitive": false
+    },
+    {
+      "id": "negative-primary-key-pascal-case",
+      "prompt": "The primary key is CustomerIdentifier.",
       "sensitive": false
     }
   ]

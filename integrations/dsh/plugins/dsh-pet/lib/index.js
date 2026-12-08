@@ -2230,7 +2230,7 @@ function boundedRecallQuery(prompt) {
 const PRE_NATURAL_PATTERNS = [
 	/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/giu,
 	/(?<![\w-])["']?(?:HTTP(?:_[A-Za-z0-9]+)*_|(?:[A-Za-z0-9]+-)*)(?:authorization|cookie)\b["'`*]*[ \t]*[:=]\**(?![ \t]*(?:true|false|yes|no|on|off|null|none|(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})|"(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})"|'(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})')[`")'\]}]*[,.;]?[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:$|\r?\n(?![ \t])))[ \t]*[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*/giu,
-	/(?<![\w-])["']?(?!(?:bos|eos|pad|unk|sep|cls|mask)_token\b)[\w-]*?(?:api[_ -]?key|access[_ -]?(?:key(?:[_-]id)?|token)|client[_ -]?secret|secret(?:[_ -]?key)?|private[_ -]?key|password|passwd|passphrase|token|authorization|cookie)\b["'`*]*[\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[:=\uff1a\uff1d]\**(?![ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\r?\n[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:true|false|yes|no|on|off|null|none|(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})|"(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})"|'(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})')(?:[\s,;)\]}`'" \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\u2018-\u201f\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]|\.(?![^\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff])|$))[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\r?\n[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:(?:bearer|basic)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;}\] \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\u2018-\u201f\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+)/giu,
+	/(?<![\w-])["']?(?!(?:bos|eos|pad|unk|sep|cls|mask)_token\b)[\w-]*?(?:api[_ -]?key|access[_ -]?(?:key(?:[_-]id)?|token)|client[_ -]?secret|secret(?:[_ -]?key)?|private[_ -]?key|password|passwd|passphrase|token|authorization|cookie)\b["'`*]*[\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[:=\uff1a\uff1d]\**(?![ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\r?\n[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:true|false|yes|no|on|off|null|none|(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})|"(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})"|'(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})')(?:[\s,;)\]}`'" \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\u2018-\u201f\u3000-\u303f\uff00-\uffef]|\.(?![^\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff])|$))[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\r?\n[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:(?:bearer|basic)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;}\] \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\u2018-\u201f\u3000-\u303f\uff00-\uffef]+)/giu,
 	/(?<![\w-])bearer[\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+[A-Za-z0-9._~+/=-]{8,}(?![\w-])/giu
 ];
 const NATURAL_LANGUAGE_PATTERNS = [/(?:\u5bc6\u94a5|\u79d8\u94a5|\u63a5\u5165\u4e32|\u5bc6\u7801|\u53e3\u4ee4|\u4ee4\u724c|\u79c1\u94a5|\u6388\u6743\u7801|(?:\u51ed\u8bc1|\u51ed\u636e)(?:\u7f16\u53f7|\u53f7|\u7801|\u503c)?)(?:[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[:=\uff1a\uff1d][ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*|[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\u662f|\u4e3a)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[:=\uff1a\uff1d]?[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*|[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)(?:(?:bearer|basic)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?("[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;}\])'"` \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\u2018-\u201f\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+)/giu, /(?<![\w-])["'`*]*(?:api[_ -]?key|access[_ -]?(?:key(?:[_-]id)?|token)|client[_ -]?secret|secret(?:[_ -]?key)?|private[_ -]?key|key|token|secret|password|passwd|passphrase|credential)\b["'`*]*(?:[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[:=\uff1a\uff1d][ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*|[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\u662f|\u4e3a)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[:=\uff1a\uff1d]?[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*|[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+(?:is|equals)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)(?:(?:bearer|basic)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?("[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;}\])'"` \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff\u2018-\u201f\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+)/giu];
@@ -2245,6 +2245,12 @@ const HAS_DIGIT_PATTERN = /\d/u;
 const HAS_LETTER_PATTERN = /[A-Za-z]/u;
 const HAS_UPPER_PATTERN = /[A-Z]/u;
 const HAS_LOWER_PATTERN = /[a-z]/u;
+const ORDINARY_SNAKE_PATTERN = /^(?:[a-z]+(?:_(?:[a-z]+(?:\d{1,4})?|v?\d{1,4}))+|[A-Z]+(?:_(?:[A-Z]+(?:\d{1,4})?|V?\d{1,4}))+)$/u;
+const ORDINARY_CAMEL_PATTERN = /^(?:[A-Z]{2,}(?=[A-Z][a-z]|[Vv]?\d{1,4}$|$)|[A-Z]?[a-z]+)+(?:[Vv]?\d{1,4})?$/u;
+const HAS_WORD_LOWER_PATTERN = /[a-z]{3,}/u;
+const RAPID_ALTERNATING_CASE_PATTERN = /(?:[A-Z][a-z]){3,}/u;
+const BARE_KEY_MATCH_PATTERN = /^["'`*]*key\b/iu;
+const SCHEMA_KEY_MODIFIER_PREFIX_PATTERN = /(?<![\w-])(?:primary|foreign|partition|sort|shard|sharding|clustering|composite|candidate|surrogate|natural|unique|index|join|hash|range|distribution|bucket|cache|routing|lookup|secondary|alternate)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff_-]+$/iu;
 const OBVIOUSLY_FAKE_MARKERS = [
 	"fake",
 	"dummy",
@@ -2285,17 +2291,24 @@ function isObviouslyFake(value$1) {
 	const lowered = value$1.toLowerCase();
 	return OBVIOUSLY_FAKE_MARKERS.some((marker) => lowered.includes(marker));
 }
+function isOrdinaryIdentifier(value$1) {
+	if (ORDINARY_SNAKE_PATTERN.test(value$1)) return true;
+	return ORDINARY_CAMEL_PATTERN.test(value$1) && HAS_WORD_LOWER_PATTERN.test(value$1) && !RAPID_ALTERNATING_CASE_PATTERN.test(value$1);
+}
+function isSchemaKeyDescription(matchText, prefix) {
+	return BARE_KEY_MATCH_PATTERN.test(matchText) && SCHEMA_KEY_MODIFIER_PREFIX_PATTERN.test(prefix);
+}
 function isNaturalLanguageSecretValue(rawValue) {
 	let value$1 = rawValue.trim();
 	if (value$1.length >= 2 && value$1[0] === value$1[value$1.length - 1] && (value$1[0] === "\"" || value$1[0] === "'" || value$1[0] === "`")) value$1 = value$1.slice(1, -1);
 	while (value$1.endsWith(".")) value$1 = value$1.slice(0, -1);
 	if (value$1.length < 12 || !PRINTABLE_ASCII_PATTERN.test(value$1)) return false;
 	if (SETTING_EXACT_PATTERN.test(value$1) || URL_OR_PATH_PATTERN.test(value$1) || UUID_PATTERN.test(value$1)) return false;
-	if (isObviouslyFake(value$1)) return false;
+	if (isObviouslyFake(value$1) || isOrdinaryIdentifier(value$1)) return false;
 	const hasDigit = HAS_DIGIT_PATTERN.test(value$1);
 	const hasLetter = HAS_LETTER_PATTERN.test(value$1);
 	if (hasDigit && hasLetter) return true;
-	return value$1.length >= 16 && HAS_UPPER_PATTERN.test(value$1) && HAS_LOWER_PATTERN.test(value$1);
+	return value$1.length >= 16 && HAS_UPPER_PATTERN.test(value$1) && HAS_LOWER_PATTERN.test(value$1) && shannonEntropy(value$1) >= 3.5;
 }
 function isHighEntropyMultisegmentKey(token) {
 	if (token.length < 40 || isObviouslyFake(token)) return false;
@@ -2307,7 +2320,8 @@ function isHighEntropyMultisegmentKey(token) {
 	if (shannonEntropy(payload) < 3.3) return false;
 	return segments.some((segment) => shannonEntropy(segment) >= 3.3);
 }
-function replaceNaturalLanguageMatch(match, value$1) {
+function replaceNaturalLanguageMatch(match, value$1, offset, fullText) {
+	if (isSchemaKeyDescription(match, fullText.slice(0, offset))) return match;
 	return isNaturalLanguageSecretValue(value$1) ? "[REDACTED]" : match;
 }
 function replaceMultisegmentMatch(token) {

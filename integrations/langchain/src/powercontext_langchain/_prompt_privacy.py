@@ -27,9 +27,12 @@ PROMPT_PRIVACY_RULESET_VERSION = "powercontext.prompt-privacy.rules.v2"
 # Horizontal space, spelled out so that Python's ASCII \s and JavaScript's Unicode \s agree: NBSP and the full-width
 # space that Chinese input methods produce separate a value just as a space does.
 _SPACES = r" \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
-# CJK punctuation, full-width forms, curly quotes, and CJK ideographs terminate an unquoted ASCII credential value so
-# tokens adjacent to Chinese text or full-width punctuation are redacted without swallowing surrounding prose.
-_CJK_DELIMITERS = r"\u2018-\u201f\u3000-\u303f\u4e00-\u9fff\uff00-\uffef"
+# CJK punctuation, full-width forms, and curly quotes terminate an unquoted assigned value without blocking
+# non-ASCII/CJK characters inside an explicitly assigned password (e.g. DB_PASSWORD=AbCd安全2084).
+_CJK_PUNCTUATION = r"\u2018-\u201f\u3000-\u303f\uff00-\uffef"
+# CJK punctuation, full-width forms, curly quotes, and CJK ideographs terminate natural-language ASCII credential
+# values so tokens adjacent to Chinese text are redacted without swallowing surrounding prose.
+_CJK_DELIMITERS = rf"{_CJK_PUNCTUATION}\u4e00-\u9fff"
 # A value starts on the separator's line or on an indented continuation line, as in YAML, so an empty .env value
 # cannot reach into the next line.
 _GAP = rf"[{_SPACES}]*(?:\r?\n[{_SPACES}]+)?"
@@ -37,12 +40,12 @@ _GAP = rf"[{_SPACES}]*(?:\r?\n[{_SPACES}]+)?"
 # A placeholder with a literal default, such as ${NAME:-value}, is not excluded.
 _PLACEHOLDER = r"(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})"
 _SETTING = rf"""(?:true|false|yes|no|on|off|null|none|{_PLACEHOLDER}|"{_PLACEHOLDER}"|'{_PLACEHOLDER}')"""
-_NOT_A_SETTING = rf"""(?!{_GAP}{_SETTING}(?:[\s,;)\]}}`'"{_SPACES}{_CJK_DELIMITERS}]|\.(?![^\s{_SPACES}])|$))"""
+_NOT_A_SETTING = rf"""(?!{_GAP}{_SETTING}(?:[\s,;)\]}}`'"{_SPACES}{_CJK_PUNCTUATION}]|\.(?![^\s{_SPACES}])|$))"""
 # A header value is a setting only when nothing more of the header follows it: the line ends, optionally after closing
 # punctuation, and the next line is not an indented continuation. Anything else, as in Cookie: on; sid=…,
 # Cookie: ${THEME} sid=…, or a setting followed by an indented line, keeps the whole header.
 _NOT_A_HEADER_SETTING = rf"""(?![ \t]*{_SETTING}[`")'\]}}]*[,.;]?[{_SPACES}]*(?:$|\r?\n(?![ \t])))"""
-_UNQUOTED_VALUE = rf"""[^\s,;}}\]{_SPACES}{_CJK_DELIMITERS}]+"""
+_UNQUOTED_VALUE = rf"""[^\s,;}}\]{_SPACES}{_CJK_PUNCTUATION}]+"""
 _NATURAL_VALUE = rf"""(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;}}\])'"`{_SPACES}{_CJK_DELIMITERS}]+)"""
 # Chinese credential markers: 密钥, 秘钥, 接入串, 密码, 口令, 令牌, 私钥, 授权码, 凭证[编号|号|码|值], 凭据[编号|号|码|值].
 _CJK_MARKERS = (
@@ -139,6 +142,22 @@ _HAS_DIGIT_PATTERN = re.compile(r"\d", re.ASCII)
 _HAS_LETTER_PATTERN = re.compile(r"[A-Za-z]", re.ASCII)
 _HAS_UPPER_PATTERN = re.compile(r"[A-Z]", re.ASCII)
 _HAS_LOWER_PATTERN = re.compile(r"[a-z]", re.ASCII)
+_ORDINARY_SNAKE_PATTERN = re.compile(
+    r"^(?:[a-z]+(?:_(?:[a-z]+(?:\d{1,4})?|v?\d{1,4}))+|[A-Z]+(?:_(?:[A-Z]+(?:\d{1,4})?|V?\d{1,4}))+)$",
+    re.ASCII,
+)
+_ORDINARY_CAMEL_PATTERN = re.compile(
+    r"^(?:[A-Z]{2,}(?=[A-Z][a-z]|[Vv]?\d{1,4}$|$)|[A-Z]?[a-z]+)+(?:[Vv]?\d{1,4})?$",
+    re.ASCII,
+)
+_HAS_WORD_LOWER_PATTERN = re.compile(r"[a-z]{3,}", re.ASCII)
+_RAPID_ALTERNATING_CASE_PATTERN = re.compile(r"(?:[A-Z][a-z]){3,}", re.ASCII)
+_BARE_KEY_MATCH_PATTERN = re.compile(r"""^["'`*]*key\b""", re.IGNORECASE | re.ASCII)
+_SCHEMA_KEY_MODIFIER_PREFIX_PATTERN = re.compile(
+    rf"(?<![\w-])(?:primary|foreign|partition|sort|shard|sharding|clustering|composite|candidate|surrogate|natural"
+    rf"|unique|index|join|hash|range|distribution|bucket|cache|routing|lookup|secondary|alternate)[{_SPACES}_-]+$",
+    re.IGNORECASE | re.ASCII,
+)
 
 _OBVIOUSLY_FAKE_MARKERS = (
     "fake",
@@ -178,6 +197,20 @@ def _is_obviously_fake(value: str) -> bool:
     return any(marker in lowered for marker in _OBVIOUSLY_FAKE_MARKERS)
 
 
+def _is_ordinary_identifier(value: str) -> bool:
+    if _ORDINARY_SNAKE_PATTERN.match(value):
+        return True
+    return bool(
+        _ORDINARY_CAMEL_PATTERN.match(value)
+        and _HAS_WORD_LOWER_PATTERN.search(value)
+        and not _RAPID_ALTERNATING_CASE_PATTERN.search(value)
+    )
+
+
+def _is_schema_key_description(match_text: str, prefix: str) -> bool:
+    return bool(_BARE_KEY_MATCH_PATTERN.match(match_text) and _SCHEMA_KEY_MODIFIER_PREFIX_PATTERN.search(prefix))
+
+
 def _is_natural_language_secret_value(raw_value: str) -> bool:
     value = raw_value.strip()
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'`":
@@ -187,13 +220,18 @@ def _is_natural_language_secret_value(raw_value: str) -> bool:
         return False
     if _SETTING_EXACT_PATTERN.match(value) or _URL_OR_PATH_PATTERN.match(value) or _UUID_PATTERN.match(value):
         return False
-    if _is_obviously_fake(value):
+    if _is_obviously_fake(value) or _is_ordinary_identifier(value):
         return False
     has_digit = bool(_HAS_DIGIT_PATTERN.search(value))
     has_letter = bool(_HAS_LETTER_PATTERN.search(value))
     if has_digit and has_letter:
         return True
-    return len(value) >= 16 and bool(_HAS_UPPER_PATTERN.search(value)) and bool(_HAS_LOWER_PATTERN.search(value))
+    return (
+        len(value) >= 16
+        and bool(_HAS_UPPER_PATTERN.search(value))
+        and bool(_HAS_LOWER_PATTERN.search(value))
+        and _shannon_entropy(value) >= 3.5
+    )
 
 
 def _is_high_entropy_multisegment_key(token: str) -> bool:
@@ -212,6 +250,8 @@ def _is_high_entropy_multisegment_key(token: str) -> bool:
 
 
 def _replace_natural_language_match(match: re.Match[str]) -> str:
+    if _is_schema_key_description(match.group(0), match.string[: match.start()]):
+        return match.group(0)
     return "[REDACTED]" if _is_natural_language_secret_value(match.group("value")) else match.group(0)
 
 
