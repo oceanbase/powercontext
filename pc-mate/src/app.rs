@@ -1103,6 +1103,7 @@ impl App {
         trigger: &InboundEvent,
         request: std::result::Result<crate::issue_request::IssueRequest, &'static str>,
     ) -> Result<()> {
+        let english = crate::issue_request::uses_english(trigger.command_text());
         let permitted = self.settings.github.issue_auto_create
             && self.settings.triage.enabled
             && self.settings.triage.mode != IntentMode::Observe
@@ -1126,7 +1127,11 @@ impl App {
         if !permitted {
             self.reply(
                 trigger,
-                "当前群未开放自动创建 Issue，或者自动创建功能尚未启用。",
+                if english {
+                    "Automatic issue creation is not enabled for this group."
+                } else {
+                    "当前群未开放自动创建 Issue，或者自动创建功能尚未启用。"
+                },
             )
             .await?;
             return Ok(());
@@ -1139,8 +1144,15 @@ impl App {
             }
         };
         let Some(github) = self.github.as_ref() else {
-            self.reply(trigger, "GitHub 未启用，无法创建 Issue。")
-                .await?;
+            self.reply(
+                trigger,
+                if english {
+                    "GitHub is not enabled, so the issue cannot be created."
+                } else {
+                    "GitHub 未启用，无法创建 Issue。"
+                },
+            )
+            .await?;
             return Ok(());
         };
         let repository = self.settings.github.repository.trim();
@@ -1174,13 +1186,26 @@ impl App {
             }
             IssueReservation::Existing { status, remote_id } => (status, remote_id),
         };
-        let reply = match status.as_str() {
-            "sent" => format!(
+        let reply = match (status.as_str(), english) {
+            ("sent", true) => format!(
+                "Issue created: {}",
+                remote_id.as_deref().unwrap_or("submitted to GitHub")
+            ),
+            ("sent", false) => format!(
                 "Issue 已创建：{}",
                 remote_id.as_deref().unwrap_or("已提交到 GitHub")
             ),
-            "failed" => "Issue 创建失败。请检查服务状态后重新发送创建请求。".into(),
-            _ => "Issue 的创建结果暂时无法确认，我不会重复提交；请先到 GitHub 检查。".into(),
+            ("failed", true) => {
+                "Issue creation failed. Check the service, then send a new request.".into()
+            }
+            ("failed", false) => "Issue 创建失败。请检查服务状态后重新发送创建请求。".into(),
+            (_, true) => {
+                "The issue creation result is unknown. I will not retry; please check GitHub first."
+                    .into()
+            }
+            (_, false) => {
+                "Issue 的创建结果暂时无法确认，我不会重复提交；请先到 GitHub 检查。".into()
+            }
         };
         self.reply(trigger, &reply).await?;
         Ok(())
@@ -1875,8 +1900,20 @@ printf '%s' '{"code":0}'
         });
         let denied = crate::channels::feishu::parse_event(&event, &config).unwrap();
         assert!(app.process_trigger_result(denied).await.unwrap());
+        event["message_id"] = serde_json::json!("om_denied_en");
+        event["content"] =
+            serde_json::json!("@pc-mate create issue\nTitle: Failure\nBody: Details");
+        let denied = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(denied).await.unwrap());
+        assert!(
+            std::fs::read_to_string(temp.path().join("reply-om_denied_en.json"))
+                .unwrap()
+                .contains("not enabled")
+        );
         event["chat_id"] = serde_json::json!("oc_selected");
         event["message_id"] = serde_json::json!("om_first");
+        event["content"] =
+            serde_json::json!("@pc-mate 创建 issue\n标题：登录失败\n内容：登录后报错。");
         let first = crate::channels::feishu::parse_event(&event, &config).unwrap();
         assert!(app.process_trigger_result(first).await.unwrap());
         let calls = received.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -1893,6 +1930,14 @@ printf '%s' '{"code":0}'
         let response =
             std::fs::read_to_string(temp.path().join("reply-om_duplicate.json")).unwrap();
         assert!(response.contains("https://example.test/project/issues/1"));
+        event["message_id"] = serde_json::json!("om_duplicate_en");
+        event["content"] =
+            serde_json::json!("@pc-mate create issue\nTitle: 登录失败\nBody: 登录后报错。");
+        let duplicate_en = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(duplicate_en).await.unwrap());
+        let response =
+            std::fs::read_to_string(temp.path().join("reply-om_duplicate_en.json")).unwrap();
+        assert!(response.contains("Issue created:"));
     }
 
     #[cfg(unix)]

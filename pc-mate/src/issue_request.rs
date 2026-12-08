@@ -22,10 +22,23 @@ pub struct IssueRequest {
 
 pub const HELP: &str =
     "请按以下格式发送完整内容：\n创建 issue\n标题：问题标题\n内容：问题背景、复现步骤或期望行为";
+const HELP_EN: &str = "Send the complete issue in this format:\ncreate issue\nTitle: Issue title\nBody: Background, reproduction steps, or expected behavior";
+
+pub fn uses_english(text: &str) -> bool {
+    let first = text
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    first.starts_with("create") || first.starts_with("/issue")
+}
 
 /// Only a standalone command line is a request. Ordinary discussion about issues must not
 /// publish one, and the issue body is kept as the person wrote it rather than invented by a model.
 pub fn parse(text: &str) -> Option<Result<IssueRequest, &'static str>> {
+    let english = uses_english(text);
+    let help = if english { HELP_EN } else { HELP };
     let mut lines = text.trim().lines();
     let command = lines.next()?.trim().to_lowercase().replace(' ', "");
     let mut command = command.as_str();
@@ -51,11 +64,11 @@ pub fn parse(text: &str) -> Option<Result<IssueRequest, &'static str>> {
         return None;
     }
     if !commands.contains(&command) {
-        return Some(Err(HELP));
+        return Some(Err(help));
     }
     let rest = lines.collect::<Vec<_>>().join("\n");
     let Some((title_line, body)) = rest.split_once('\n') else {
-        return Some(Err(HELP));
+        return Some(Err(help));
     };
     let title_line = title_line.trim();
     let title = ["标题：", "标题:", "Title:", "title:"]
@@ -70,13 +83,21 @@ pub fn parse(text: &str) -> Option<Result<IssueRequest, &'static str>> {
         .map(str::trim)
         .unwrap_or("");
     if title.is_empty() || body.is_empty() {
-        return Some(Err(HELP));
+        return Some(Err(help));
     }
     if title.chars().count() > 120 {
-        return Some(Err("Issue 标题不能超过 120 个字符，请缩短后重新发送。"));
+        return Some(Err(if english {
+            "Issue titles cannot exceed 120 characters. Please shorten the title and resend."
+        } else {
+            "Issue 标题不能超过 120 个字符，请缩短后重新发送。"
+        }));
     }
     if body.chars().count() > 12_000 {
-        return Some(Err("Issue 内容不能超过 12000 个字符，请缩短后重新发送。"));
+        return Some(Err(if english {
+            "Issue bodies cannot exceed 12000 characters. Please shorten the body and resend."
+        } else {
+            "Issue 内容不能超过 12000 个字符，请缩短后重新发送。"
+        }));
     }
     Some(Ok(IssueRequest {
         title: title.to_string(),
@@ -100,6 +121,17 @@ mod tests {
             .unwrap()
             .is_ok());
         assert!(parse("帮我创建 issue 标题：故障").unwrap().is_err());
+        assert_eq!(
+            parse("create issue\nTitle: Failure\nBody: Details")
+                .unwrap()
+                .unwrap()
+                .title,
+            "Failure"
+        );
+        assert!(parse("create issue")
+            .unwrap()
+            .unwrap_err()
+            .contains("Title:"));
         assert!(parse("创建 issue\n标题：缺正文").unwrap().is_err());
         assert!(
             parse(&format!("创建 issue\n标题：{}\n内容：x", "x".repeat(121)))
