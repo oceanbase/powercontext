@@ -95,7 +95,7 @@ pub fn compose_triage_prompt(context: TriageContext<'_>) -> String {
 
     // The model is told what this installation does with the ruling, so its answer does not
     // promise work that nobody asked for, or work that will not happen.
-    let mandate = match settings.triage.mode {
+    let mut mandate = match settings.triage.mode {
         IntentMode::Observe => {
             "This installation observes: it records what it would do and changes nothing. Never say that work is under way."
         }
@@ -106,6 +106,9 @@ pub fn compose_triage_prompt(context: TriageContext<'_>) -> String {
             "This installation carries out a request it judges to be a bug report or a feature request, in a worktree of its own. A request that does not name the agent is carried out as well."
         }
     };
+    if !settings.operator.enabled {
+        mandate = "This installation answers read-only. The implementation stage is disabled: never say that a branch, commit or pull request is being created, and plan the work only as a proposal for a person.";
+    }
     lines.extend([
         String::new(),
         "## What this installation does with your ruling".to_string(),
@@ -262,7 +265,17 @@ fn repair_json_object(text: &str) -> Option<String> {
             if escaped {
                 escaped = false;
             } else if ch == '\\' {
-                escaped = true;
+                match chars.get(index + 1) {
+                    Some('"') | Some('\\') | Some('/') | Some('b') | Some('f') | Some('n')
+                    | Some('r') | Some('t') | Some('u') => escaped = true,
+                    _ => {
+                        // An escape the JSON grammar does not know is dropped. A stray
+                        // backslash in a path or before a quote must not cost the whole
+                        // verdict: the rest of the answer is still worth reading.
+                        index += 1;
+                        continue;
+                    }
+                }
             } else if ch == '"' {
                 // A value ends where the JSON continues; a quote inside the text does not.
                 let mut next = index + 1;
@@ -514,6 +527,30 @@ mod tests {
     }
 
     #[test]
+    fn an_escape_the_json_grammar_does_not_know_is_dropped() {
+        // The model wrote a Windows path and escaped the quote with a backslash of its own.
+        let text = r#"{"category":"question","decision":"answer",
+            "analysis":"the file is at C:\Users\alex\'s folder","reply":"It is there."}"#;
+        assert!(
+            serde_json::from_str::<serde_json::Value>(text).is_err(),
+            "the text is only read after the repair, so it has to be invalid JSON"
+        );
+        let parsed = parse_triage_verdict(text, &TriageConfig::default()).unwrap();
+        assert_eq!(parsed.category, IntentCategory::Question);
+        assert_eq!(parsed.decision, IntentDecision::Answer);
+        assert!(parsed.analysis.contains("C:"));
+    }
+
+    #[test]
+    fn an_escape_the_json_grammar_knows_is_kept() {
+        let text = r#"{"category":"question","decision":"answer",
+            "analysis":"a \"quoted\" word and a\nnewline","reply":"It is there."}"#;
+        let parsed = parse_triage_verdict(text, &TriageConfig::default()).unwrap();
+        assert!(parsed.analysis.contains("\"quoted\""));
+        assert!(parsed.analysis.contains('\n'));
+    }
+
+    #[test]
     fn an_unreadable_output_is_reported_without_its_content() {
         let error = extract_json_value("there is no object here").unwrap_err();
         assert!(error.to_string().contains("JSON object"));
@@ -645,6 +682,29 @@ mod tests {
         assert!(
             prompt.contains("\"category\": \"bug_report\" | \"feature_request\" | \"question\" | \"other\" | \"performance_regression\""),
             "the output format names the configured intents: {prompt}"
+        );
+    }
+
+    #[test]
+    fn a_disabled_operator_is_not_told_the_installation_implements() {
+        let trigger = trigger();
+        let mut settings = Settings::default();
+        settings.triage.mode = IntentMode::Auto;
+        settings.operator.enabled = false;
+        let prompt = compose_triage_prompt(TriageContext {
+            trigger: &trigger,
+            settings: &settings,
+            memory: &[],
+            site_context: None,
+            powercontext: None,
+        });
+        assert!(
+            prompt.contains("The implementation stage is disabled"),
+            "the mandate must describe the read-only installation: {prompt}"
+        );
+        assert!(
+            !prompt.contains("in a worktree of its own"),
+            "the prompt must not promise a worktree when the operator is off"
         );
     }
 
