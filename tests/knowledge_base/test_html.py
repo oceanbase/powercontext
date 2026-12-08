@@ -494,6 +494,22 @@ def test_block_children_inside_preformatted_code_start_new_lines():
     assert blocks[0].text == "```\nline one\nline two\n```"
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "<div># install</div>make build",
+        "<div><span># install</span></div><span>make build</span>",
+        "<div># install</div>\nmake build",
+        "<div># install</div>\n\nmake build",
+    ],
+)
+def test_closing_preformatted_block_separates_following_code(body):
+    source = f"<html><body><article><pre>{body}</pre></article></body></html>".encode()
+    chunks = parse(source, "guide.html", {"max_chars": 12000, "overlap": 0})
+    separator = "\n\n" if "\n\n" in body else "\n"
+    assert [chunk["text"] for chunk in chunks] == [f"```\n# install{separator}make build\n```"]
+
+
 def test_consecutive_breaks_inside_preformatted_code_keep_a_blank_line():
     blocks = parse_html(b"<html><body><article><pre>install<br><br>verify</pre></article></body></html>")
     assert blocks[0].text == "```\ninstall\n\nverify\n```"

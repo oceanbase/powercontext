@@ -306,7 +306,7 @@ _PREFORMATTED_BREAKS = frozenset({
 })
 
 
-def _preformatted_body(element):
+def _preformatted_body(element):  # noqa: C901 - keep whitespace handling in one traversal
     """Read one `<pre>` body as the lines a browser renders.
 
     A `<pre>` keeps whichever line breaks its children express, and HTML starts a new line at an
@@ -337,6 +337,8 @@ def _preformatted_body(element):
             walk(child)
             if child.tail:
                 parts.append(child.tail)
+        if node is not element and node.tag in _PREFORMATTED_BREAKS and not (node.tail or "").startswith("\n"):
+            newline(False)
 
     walk(element)
     return "".join(parts)
