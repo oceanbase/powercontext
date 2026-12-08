@@ -90,7 +90,7 @@ using the command above. On an older core, configuring assembly raises an explic
 When Bub sends its model requests through the PowerContext gateway, the gateway prepares and injects context for each
 model request and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards
 and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP 422 and
-the gateway returns HTTP 503 `gate_paused`. The plugin adds such a block before each model call, so turn recall off.
+the Gateway returns a non-retryable HTTP 400 `gate_rejected` with `reason_codes: ["context-binding-required"]`. The plugin adds such a block before each model call, so turn recall off.
 Leave event capture off as well, because the gateway captures the turns instead. Keep the defaults where Bub calls its
 model directly, because the gateway does not carry that traffic.
 

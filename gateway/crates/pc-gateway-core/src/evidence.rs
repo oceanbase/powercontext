@@ -55,6 +55,26 @@ impl<'a> CallRecorder<'a> {
         }
     }
 
+    pub(crate) fn sink(&self) -> &'a dyn EvidenceSink {
+        self.sink
+    }
+
+    /// The authoritative endpoint is not known until Core admission. Record only the
+    /// destination selected for the latest transport attempt, never a client claim.
+    pub(crate) fn set_target(&mut self, endpoint: &str) {
+        self.call.target_fingerprint = fingerprint(endpoint);
+    }
+
+    pub(crate) fn call_id(&self) -> &str {
+        &self.call.call_id
+    }
+
+    pub(crate) fn gate_rejected(&mut self, rejection: &crate::GateRejection) {
+        self.call.core_status = Some(rejection.status);
+        self.call.core_error_code = rejection.code.clone();
+        self.call.core_reason = rejection.reason.clone();
+    }
+
     pub(crate) fn begin_attempt(&mut self) {
         self.call.attempts += 1;
         self.call.sending = Sending::PossiblySent;

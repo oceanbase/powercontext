@@ -725,7 +725,9 @@ def test_zcode_cli_resolve_and_clear_preserve_legacy_fallback_on_trailing_whites
         ClearScopeBindingResponse(cleared=True),
         ["scope", "binding", "clear", "--cwd", str(sub), "--integration", "zcode"],
     )
-    assert [(call.key.integration, call.key.kind, call.key.external_id) for call in clear_client.calls] == [
+    clear_reqs = [call for call in clear_client.calls if isinstance(call, ClearScopeBindingRequest)]
+    assert len(clear_reqs) == len(clear_client.calls)
+    assert [(call.key.integration, call.key.kind, call.key.external_id) for call in clear_reqs] == [
         ("shared", "workspace", expected_shared),
         ("zcode", "workspace", expected_zcode_legacy),
     ]

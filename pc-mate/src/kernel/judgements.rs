@@ -202,12 +202,11 @@ pub fn due(ctx: &Ctx, thread: &Conversation) -> CoreResult<()> {
         ctx.repo.thread_save(&thread)?;
         return Ok(());
     }
-    let delivered = thread.judging.as_ref().and_then(|item| item.delivered);
-    let Some(delivered) = delivered else {
-        return Ok(());
-    };
     let deadline = thread.judging.as_ref().map(|item| item.deadline).unwrap();
-    if delivered > deadline {
+    // The deadline starts when the judgement starts and moves forward when its candidate reaches
+    // the reviewer. It must not depend on `delivered`: a process that stopped between starting the
+    // judgement and handing it over used to hold the thread for ever.
+    if ctx.now < deadline {
         return Ok(());
     }
     expire(ctx, &mut thread)
@@ -316,9 +315,16 @@ pub fn decide(ctx: &Ctx, trigger_id: &str, outcome: ReviewResult) -> CoreResult<
         None => direct_judgement(ctx, &thread, &trigger, &outcome.kind)?,
     };
     // An inferred candidate is accepted only on enabled rules it matched.
-    if let ReviewOutcome::Accept { rules, .. } = &outcome.kind {
-        let allowed = ctx.policy.admits_inferred(rules);
+    if let ReviewOutcome::Accept { rules, scope, .. } = &outcome.kind {
+        let allowed = ctx.policy.admits_inferred(rules, scope);
         if judgement.strength != AuthorityLevel::Explicit && !allowed {
+            // A refusal is a decision too: finish the judgement so the thread is not held by a
+            // question that will never be answered.
+            let refusal = ReviewOutcome::Unavailable {
+                reason: "not_explicit".to_string(),
+                audit: None,
+            };
+            decide_judgement(ctx, &thread, &judgement, refusal)?;
             return Err(CoreError::new("not_explicit"));
         }
     }
