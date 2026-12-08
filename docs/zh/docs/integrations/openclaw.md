@@ -171,6 +171,20 @@ openclaw gateway restart
 `POWERCONTEXT_OPENCLAW_ALLOW_INSECURE_HTTP=true`（也可使用插件的 `allowInsecureHttp` 配置）。
 HTTPS 证书校验仍然启用。安装与持久化同意见[连接远程 Server](../operate/connect-remote-server.md)。
 
+### 为插件信任私有 CA
+
+当私有 CA 签发 Server 证书，而该 CA 不在 Gateway 的默认信任库中时，让插件使用 PEM CA 包：
+
+```bash
+openclaw config set plugins.entries.memory-powercontext.config.caFile /etc/powercontext/private-ca.pem
+openclaw gateway restart
+```
+
+`caFile` 只在该插件的 HTTPS PowerContext 请求中，将 CA 包追加到 Node.js 默认根证书。它不会改变 Gateway
+进程的信任库、其他插件或明文 HTTP 请求。保持未配置时继续使用 Node.js 默认证书校验。该文件必须包含 PEM 证书，
+并且 Gateway 进程可读；文件不可读、证书并非由该 CA 签发以及主机名不匹配仍会使请求失败，并作为 PowerContext
+请求错误报告。仅当 Gateway 进程中的每个请求都应信任该 CA 时才改用 `NODE_EXTRA_CA_CERTS`。
+
 ## 把提示词时上下文交给 gateway
 
 本节所说的 PowerContext gateway（`pc-gateway`）位于 OpenClaw 与其模型供应商之间，不是 OpenClaw 自己的 Gateway，即运行
