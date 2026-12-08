@@ -267,6 +267,81 @@ def _append_inline(parts, tail, collapse):
         parts.append(tail)
 
 
+_PREFORMATTED_BREAKS = frozenset({
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "dd",
+    "div",
+    "dl",
+    "dt",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hr",
+    "li",
+    "main",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "section",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "tr",
+    "ul",
+})
+
+
+def _preformatted_body(element):
+    """Read one `<pre>` body as the lines a browser renders.
+
+    A `<pre>` keeps whichever line breaks its children express, and HTML starts a new line at an
+    explicit `<br>` and at every block child. `itertext` yields only text nodes, so a command that
+    follows either break would otherwise join the line above it: a shell comment would read as if
+    it had swallowed the command beneath it.
+    """
+
+    parts: list[str] = []
+
+    def newline(explicit):
+        # A `<br>` always opens a line, so consecutive breaks keep an intentional blank line. A
+        # block boundary only separates content that would otherwise touch.
+        if not explicit and parts and parts[-1].endswith("\n"):
+            return
+        parts.append("\n")
+
+    def walk(node):
+        for child in node:
+            if child.tag == "br":
+                newline(True)
+            elif child.tag in _PREFORMATTED_BREAKS:
+                newline(False)
+            if child.text:
+                parts.append(child.text)
+            walk(child)
+            if child.tail:
+                parts.append(child.tail)
+
+    if element.text:
+        parts.append(element.text)
+    walk(element)
+    return "".join(parts)
+
+
 def mask_preformatted(data):
     """Replace each `<pre>` body with an indexed token before extraction.
 
@@ -283,14 +358,17 @@ def mask_preformatted(data):
     root = load_html(data)
     if root is None:
         return data, (), None
-    markers = list(root.iter("pre"))
+    # A `<pre>` that carries no code text of its own only wraps structured children, which the
+    # extractor reads on its own. Masking it would replace that content with an empty fenced block.
+    bodies = [(element, _preformatted_body(element)) for element in root.iter("pre")]
+    markers = [(element, body) for element, body in bodies if body.strip()]
     if not markers:
         return data, (), None
-    texts = ["".join(map(str, element.itertext())) for element in markers]
+    texts = [body for _, body in markers]
     source = etree.tostring(root, encoding="unicode", method="html")
     runs = re.findall(r"pckbpre(_*)", source)
     prefix = "pckbpre" + "_" * (max(map(len, runs), default=-1) + 1)
-    for index, element in enumerate(markers):
+    for index, (element, _) in enumerate(markers):
         for child in list(element):
             element.remove(child)
         element.text = f"{prefix}{index}pckbend"
@@ -299,7 +377,11 @@ def mask_preformatted(data):
 
 
 def unmask_preformatted(text, texts, pattern):
-    """Restore every token as the fenced block it stands for."""
+    """Restore every token as the fenced block it stands for.
+
+    Also reports whether prose survived beside a token, so a caller can keep the surrounding kind
+    instead of relabelling a mostly textual block as code.
+    """
 
     def restore(match):
         index = int(match.group(1))
@@ -310,18 +392,20 @@ def unmask_preformatted(text, texts, pattern):
     # A fenced block starts its own line, but a token that already begins the block does not need
     # a preceding break. Splitting on the slot keeps the surrounding prose and its spacing intact.
     restored = ""
+    prose = False
     for position, piece in enumerate(pattern.sub(restore, text).split("\x00")):
         if position % 2:
             if restored and not restored.endswith("\n"):
                 restored += "\n"
             restored += piece
             continue
-        prose = piece.strip(" \t\n")
-        if prose:
+        surrounding = piece.strip(" \t\n")
+        if surrounding:
             if restored and not restored.endswith("\n"):
                 restored += "\n"
-            restored += prose
-    return restored.strip()
+            restored += surrounding
+            prose = True
+    return restored.strip(), prose
 
 
 def _fenced_code(text, language):
@@ -441,10 +525,11 @@ def html_blocks(xml_text, preformatted=(), pattern=None):
         if block is None or not block.text.strip():
             continue
         if preformatted and pattern is not None and pattern.search(block.text):
-            block = block.model_copy(update={"text": unmask_preformatted(block.text, preformatted, pattern)})
+            text, prose = unmask_preformatted(block.text, preformatted, pattern)
+            block = block.model_copy(update={"text": text})
             if not block.text:
                 continue
-            if block.locator.block == "quote":
+            if block.locator.block == "quote" and not prose:
                 block = block.model_copy(update={"locator": block.locator.model_copy(update={"block": "code"})})
         blocks.append(block.model_copy(update={"heading_path": tuple(title for _, title in headings)}))
         covered.add(element)
@@ -533,6 +618,7 @@ def html_profile() -> ParserProfile:
             extract_config_snapshot(),
             _HTML_ADAPTER_SOURCE,
             sorted(_BLOCK_SEPARATORS.items()),
+            sorted(_PREFORMATTED_BREAKS),
         ),
     )
 
@@ -602,6 +688,7 @@ _HTML_ADAPTER_SOURCE = tuple(
             _render,
             _table_text,
             mask_preformatted,
+            _preformatted_body,
             unmask_preformatted,
             _fenced_code,
             _heading_level,

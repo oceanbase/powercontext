@@ -454,3 +454,45 @@ def test_markdown_line_range_locates_the_chunk_in_the_stored_document():
         end = chunk["locator"]["line_end"]
         cited = "\n".join(lines[start - 1 : end])
         assert chunk["text"].split("\n\n[", 1)[0] in cited
+
+
+def test_br_inside_preformatted_code_becomes_a_line_break():
+    blocks = parse_html(b"<html><body><article><pre><code># install<br>make build</code></pre></article></body></html>")
+    assert blocks[0].text == "```\n# install\nmake build\n```"
+
+
+def test_mixed_quote_keeps_the_quote_kind_around_preformatted_code():
+    blocks = parse_html(
+        b"<html><body><article><blockquote><p>Note this.</p><pre>make test</pre>"
+        b"<p>Then commit.</p></blockquote></article></body></html>"
+    )
+    assert blocks[0].locator.block == "quote"
+    assert blocks[0].text == "Note this.\n```\nmake test\n```\nThen commit."
+
+
+def test_fully_preformatted_quote_is_labelled_as_code():
+    blocks = parse_html(b"<html><body><article><blockquote><pre>make test</pre></blockquote></article></body></html>")
+    assert blocks[0].locator.block == "code"
+
+
+def test_block_children_inside_preformatted_code_start_new_lines():
+    blocks = parse_html(
+        b"<html><body><article><pre><div>line one</div><div>line two</div></pre></article></body></html>"
+    )
+    assert blocks[0].text == "```\nline one\nline two\n```"
+
+
+def test_consecutive_breaks_inside_preformatted_code_keep_a_blank_line():
+    blocks = parse_html(b"<html><body><article><pre>install<br><br>verify</pre></article></body></html>")
+    assert blocks[0].text == "```\ninstall\n\nverify\n```"
+
+
+def test_preformatted_wrapper_around_structured_children_leaves_no_empty_code_chunk():
+    blocks = parse_html(b"<html><body><article><pre><ul><li>alpha</li><li>beta</li></ul></pre></article></body></html>")
+    assert [block.locator.block for block in blocks] == ["list"]
+    assert blocks[0].text == "alpha\nbeta"
+
+
+def test_whitespace_only_preformatted_body_leaves_no_code_chunk():
+    blocks = parse_html(b"<html><body><article><p>Deploy the service.</p><pre>   </pre></article></body></html>")
+    assert [block.locator.block for block in blocks] == ["paragraph"]
