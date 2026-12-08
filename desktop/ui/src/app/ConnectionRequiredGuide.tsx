@@ -16,6 +16,7 @@
 
 import { Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { PageFeedback } from "@/components/ui/feedback";
 import type { CheckReport } from "../generated/ipc";
 import { operationSupported } from "./context";
 import { messages, type Language } from "./messages";
@@ -43,20 +44,14 @@ export function SpaceSelectionGuide({
   const canListSpaces = operationSupported(report, "list_scopes");
   const t = messages[language];
   return (
-    <section
-      className="memory-empty-state"
-      aria-labelledby="space-selection-title"
+    <PageFeedback
+      kind="empty"
+      title={canListSpaces ? t.chooseSpace : t.spaceSelectionUnavailable}
     >
-      <span className="memory-empty-icon" aria-hidden="true">
-        <Search />
-      </span>
-      <h2 id="space-selection-title">
-        {canListSpaces ? t.selectMemorySpace : t.spaceSelectionUnavailable}
-      </h2>
       <p>
-        {canListSpaces ? t.spaceSelectionHint : t.spaceSelectionUnavailableHint}
+        {canListSpaces ? t.chooseSpaceHint : t.spaceSelectionUnavailableHint}
       </p>
-    </section>
+    </PageFeedback>
   );
 }
 

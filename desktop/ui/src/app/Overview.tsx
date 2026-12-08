@@ -47,6 +47,7 @@ import { messages, type Language } from "./messages";
 import {
   activeCheckReport,
   connectionVerified,
+  operationSupported,
   refreshConnectionState,
 } from "./context";
 import { selectDefaultScope } from "./connection-activation";
@@ -651,7 +652,6 @@ const copy = {
     active: "使用中",
     inactive: "已停用",
     loading: "正在读取当前空间的统计…",
-    interrupted: "连接已中断。请重试以返回原空间。",
     initial: "读取统计后，可查看当前空间的使用价值和活跃情况。",
     unavailable:
       "当前服务暂不支持空间统计。Agent 接入和记忆功能仍可按实际能力使用。",
@@ -726,8 +726,6 @@ const copy = {
     active: "Active",
     inactive: "Inactive",
     loading: "Loading statistics for this Scope…",
-    interrupted:
-      "The connection was interrupted. Retry to return to your space.",
     initial: "Load statistics to see value and activity for this Scope.",
     unavailable:
       "This service does not currently support Space statistics. Agent connection and memory features remain available according to actual capabilities.",
@@ -748,13 +746,18 @@ const copy = {
 export function Overview(props: Props) {
   if (!props.state) return null;
   const { active, retryGeneration } = props.state;
-  if (!active?.scope && active && connectionVerified(active.report)) {
+  if (retryGeneration !== undefined) return <UsageDashboard {...props} />;
+  if (
+    active &&
+    !active.scope &&
+    (operationSupported(active.report, "list_scopes") ||
+      connectionVerified(active.report))
+  ) {
     return props.contextPending ? null : (
       <SpaceSelectionGuide report={active.report} language={props.language} />
     );
   }
-  if (!active?.scope && retryGeneration === undefined)
-    return <FirstRunHome {...props} />;
+  if (!active?.scope) return <FirstRunHome {...props} />;
   return <UsageDashboard {...props} />;
 }
 
@@ -885,6 +888,7 @@ export function QuickConnectDialog({
     savedProfile?.name === connectionName ? savedProfile : null;
   const supportsCustomCa =
     !preview && endpoint.trim().toLowerCase().startsWith("https://");
+  const certificate = supportsCustomCa ? caPem.trim() || null : null;
   const certificateError =
     supportsCustomCa &&
     advancedOpen &&
@@ -898,6 +902,7 @@ export function QuickConnectDialog({
     usesCredential &&
     retryProfile?.authentication === authentication &&
     retryProfile.endpoint === endpoint.trim() &&
+    retryProfile.caPem === certificate &&
     (retryProfile.credentialState === "stored" ||
       retryProfile.credentialState === "session_only");
   const needsCredential = usesCredential && !canKeepCredential;
@@ -908,12 +913,15 @@ export function QuickConnectDialog({
         (usesCredential &&
           profile.authenticatedClients?.includes(contractSha256)),
     ) ?? [];
-  const qualified = profiles.some((profile) => profile.id === compatibility);
+  const selectedQualification =
+    profiles.length === 1
+      ? profiles[0]?.id
+      : profiles.find((profile) => profile.id === compatibility)?.id;
   const fieldErrors = {
     name: submitted && !name.trim(),
     endpoint: submitted && !endpoint.trim(),
     credential: submitted && needsCredential && !credential.trim(),
-    compatibility: submitted && !preview && !qualified,
+    compatibility: submitted && !preview && !selectedQualification,
   };
 
   useEffect(() => {
@@ -928,7 +936,7 @@ export function QuickConnectDialog({
       !name.trim() ||
       !endpoint.trim() ||
       (needsCredential && !credential.trim()) ||
-      (!preview && !qualified)
+      (!preview && !selectedQualification)
     ) {
       setSubmitted(true);
       setError(null);
@@ -969,8 +977,8 @@ export function QuickConnectDialog({
         name: connectionName,
         endpoint: endpoint.trim(),
         authentication,
-        caPem: supportsCustomCa && caPem.trim() ? caPem : null,
-        compatibility,
+        caPem: certificate,
+        compatibility: selectedQualification ?? null,
         keepCredential: canKeepCredential && !credential.trim(),
         credential:
           usesCredential && credential.trim()
@@ -983,6 +991,9 @@ export function QuickConnectDialog({
       if (!profile) throw { code: "not_found" };
       attemptedProfile = profile;
       setSavedProfile(profile);
+      setEndpoint((current) =>
+        current.trim() === endpoint.trim() ? profile.endpoint : current,
+      );
       const checked = await desktopApi.check(profile.id, true);
       const connected = await selectDefaultScope(checked, profile.id);
       if (!onState(connected)) throw { code: "stale_context" };
@@ -1119,7 +1130,7 @@ export function QuickConnectDialog({
                   </SelectContent>
                 </Select>
               </Field>
-              {!preview && (
+              {!preview && profiles.length > 1 && (
                 <Field>
                   <FieldLabel htmlFor="quick-connection-compatibility">
                     {t.compatibility}
@@ -1154,6 +1165,14 @@ export function QuickConnectDialog({
                     </FieldError>
                   )}
                 </Field>
+              )}
+              {fieldErrors.compatibility && profiles.length === 0 && (
+                <FieldError>
+                  {connectionError(
+                    { code: "compatibility_unverified" },
+                    language,
+                  )}
+                </FieldError>
               )}
               {usesCredential && (
                 <Field>
@@ -1500,7 +1519,11 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
     return (
       <PageFeedback
         kind="error"
-        title={error == null ? t.interrupted : connectionError(error, language)}
+        title={
+          error == null
+            ? messages[language].interruptedConnection
+            : connectionError(error, language)
+        }
         action={retryAction}
       />
     );

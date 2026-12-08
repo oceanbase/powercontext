@@ -323,6 +323,20 @@ function ConnectionMenu({
   );
 }
 
+function appendScopes(
+  previous: ScopeDescriptor[],
+  next: ScopeDescriptor[],
+): ScopeDescriptor[] {
+  const seen = new Set(previous.map((scope) => scope.scope_id));
+  const items = [...previous];
+  for (const scope of next) {
+    if (seen.has(scope.scope_id)) continue;
+    seen.add(scope.scope_id);
+    items.push(scope);
+  }
+  return items;
+}
+
 function ScopeMenu({
   active,
   generation,
@@ -356,7 +370,7 @@ function ScopeMenu({
         if (!current) return;
         setPage((previous) =>
           cursor && previous
-            ? { ...next, items: [...previous.items, ...next.items] }
+            ? { ...next, items: appendScopes(previous.items, next.items) }
             : next,
         );
         setPaginationPending(false);

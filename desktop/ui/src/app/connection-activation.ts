@@ -23,16 +23,30 @@ export async function selectDefaultScope(
   profileId: string,
 ): Promise<DesktopState> {
   const active = checked.active;
-  if (active?.connectionId !== profileId)
-    throw { code: "compatibility_unverified" };
-  if (!active.report.compatibilityVerified) {
-    const { discovery, connectionIdentity, liveness } = active.report;
-    const tlsError = [
-      discovery?.error,
-      connectionIdentity?.error,
-      liveness.error,
-    ].find((error) => error?.code === "tls");
-    throw tlsError ?? { code: "compatibility_unverified" };
+  if (
+    active?.connectionId !== profileId ||
+    !active.report.compatibilityVerified
+  ) {
+    const report =
+      checked.reports.find((item) => item.connectionId === profileId) ??
+      (active?.connectionId === profileId ? active.report : undefined);
+    const discovery = report?.discovery;
+    // A qualified identity check can proceed without discovery permission.
+    const discoveryCanBeSkipped =
+      discovery?.error?.code === "forbidden" &&
+      discovery.operations.get_connection_identity?.status === "qualified";
+    const errors = [
+      discoveryCanBeSkipped ? undefined : discovery?.error,
+      report?.connectionIdentity?.error,
+      report?.identity.error,
+      report?.liveness.error,
+    ];
+    throw (
+      errors.find((error) => error?.code === "tls") ??
+      errors.find((error) => error != null) ?? {
+        code: "compatibility_unverified",
+      }
+    );
   }
 
   try {
