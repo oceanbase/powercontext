@@ -275,6 +275,10 @@ pub struct FeishuConfig {
     pub enabled: bool,
     pub cli: String,
     pub chats: Vec<FeishuChat>,
+    /// Accept mentions from any member of a group the bot has joined.
+    pub all_group_members: bool,
+    /// Continue a topic conversation after the bot has been mentioned in it.
+    pub topic_followups: bool,
     pub direct_messages: bool,
     pub bot_id: String,
     pub app_id: String,
@@ -294,6 +298,8 @@ impl Default for FeishuConfig {
             enabled: false,
             cli: "lark-cli".into(),
             chats: Vec::new(),
+            all_group_members: false,
+            topic_followups: false,
             direct_messages: true,
             bot_id: String::new(),
             app_id: String::new(),
@@ -720,8 +726,18 @@ impl Settings {
             }
         }
         self.validate_pull_request()?;
-        if self.feishu.enabled && self.feishu.chats.is_empty() && !self.feishu.direct_messages {
+        if self.feishu.enabled
+            && self.feishu.chats.is_empty()
+            && !self.feishu.all_group_members
+            && !self.feishu.direct_messages
+        {
             bail!("feishu is enabled but neither chats nor directMessages is configured");
+        }
+        if self.feishu.enabled
+            && self.feishu.all_group_members
+            && self.triage.mode == IntentMode::Auto
+        {
+            bail!("feishu.allGroupMembers requires observe or response mode so unlisted members cannot start implementation");
         }
         if self.feishu.enabled && self.feishu.maintainers.is_empty() {
             bail!("feishu.maintainers must name who may resolve a case");
@@ -1006,6 +1022,7 @@ feishu:
   enabled: false
   cli: lark-cli
   chats: []
+  allGroupMembers: false
   directMessages: true
   botId: ""
   appId: ""
@@ -1100,6 +1117,31 @@ mod tests {
             ..Settings::default()
         };
         settings.validate().unwrap();
+    }
+
+    #[test]
+    fn all_feishu_groups_work_without_a_chat_list_but_reject_auto_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings {
+            checkout: dir.path().to_path_buf(),
+            state_dir: dir.path().join(".pc-mate"),
+            ..Settings::default()
+        };
+        settings.feishu.enabled = true;
+        settings.feishu.all_group_members = true;
+        settings.feishu.direct_messages = false;
+        settings.feishu.maintainers = vec!["ou_maintainer".into()];
+        settings.triage.mode = IntentMode::Response;
+        settings
+            .validate()
+            .expect("all groups need no explicit chat list");
+
+        settings.triage.mode = IntentMode::Auto;
+        let error = settings.validate().unwrap_err().to_string();
+        assert!(
+            error.contains("allGroupMembers"),
+            "unexpected error: {error}"
+        );
     }
 
     #[test]

@@ -83,6 +83,8 @@ fresh installation responds to nothing and writes nothing.
 
 1. Poll open GitHub issues or consume Feishu `im.message.receive_v1` events.
 2. Skip self/bot messages, disallowed chats, ignored labels, and seen events.
+   Feishu accepts text and the plain-text rendering of rich-text (`post`)
+   messages from `lark-cli`, including topic-group posts.
 3. Take the message in. The supervisor stores it once and queues it for its
    thread. A message is never answered twice.
 4. Wait for the conversation to go quiet. Consecutive messages about one
@@ -543,6 +545,25 @@ See `settings.example.yaml`. The important switches are:
   switch unless `github.enabled`, `operator.enabled` and `operator.push` are on,
   the submitter is named, `maxReviewRounds` is at least 1, and
   `reviewPollSeconds` is at least 30.
+- `feishu.allGroupMembers`: receive mentions from any member of any Feishu group
+  the bot has joined. Unlisted group members get inferred, answer-only authority;
+  listed senders retain explicit authority. This option requires `observe` or
+  `response` mode so that unlisted senders cannot initiate implementation. It
+  does not enable direct messages or change GitHub community access.
+- `feishu.topicFollowups`: after the bot is mentioned in a Feishu topic, accept later
+  participant messages in that topic without another mention. Follow-ups are read-only;
+  explicit requests and participants have separate work-item identities. The application
+  needs the `im:message.group_msg` permission to receive unmentioned group messages.
+  Its context cache holds at most 20 messages per topic, for 30 days of inactivity;
+  expired entries are cleaned up as messages arrive. Existing event and work-item records
+  follow their own retention rules. Messages outside activated topics are not stored or sent
+  to the model by this feature. After the context expires, a new mention starts it again.
+  When Feishu supplies only a root message ID, an existing addressed reply chain can also
+  continue under the same answer-only rules.
+- Feishu answers follow the latest person's message language, or an explicitly requested
+  response language. A clearly different writing system triggers one bounded read-only review
+  before sending; code spans, code blocks, and URLs must be preserved. Ambiguous or same-script
+  languages rely on the answer model, and the original answer is retained if review fails.
 - `feishu.maintainers`: Feishu `open_id` values allowed to resolve or approve.
 - `feishu.botName`: the bot display name, for example `ClawBot`. Some event
   transports flatten the callback and drop the structured `mentions` array. When
@@ -585,13 +606,13 @@ See `settings.example.yaml`. The important switches are:
 
 ### Who may start work
 
-A non-empty `allowed` list limits intake to those accounts. An empty list
-disables the channel's sender filter, and `triage.allowCommunity` then controls
-whether eligible unlisted messages can reach triage. Add Feishu testers to
-`feishu.allowed` to restrict `response` mode to those senders. A listed Feishu
-sender who addresses the bot can make an explicit request. GitHub reports and
-other eligible requests are inferred. Inferred requests can receive replies in
-`response` mode and can start implementation in `auto` mode.
+A non-empty `allowed` list limits intake to those accounts, except that
+`feishu.allGroupMembers` admits mentions from unlisted group members for
+answer-only work in `response` mode. An empty list disables the channel's sender
+filter, and `triage.allowCommunity` controls other eligible unlisted traffic.
+A listed Feishu sender who addresses the bot can make an explicit request.
+GitHub reports and other eligible requests are inferred. Inferred requests can
+receive replies in `response` mode and can start implementation in `auto` mode.
 
 `maintainers` grants permission to resolve a case and, on Feishu, approve a
 public write. With a non-empty Feishu allowlist, include maintainers who need

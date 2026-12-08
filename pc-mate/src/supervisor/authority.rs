@@ -35,6 +35,8 @@ pub struct AuthorityGate {
     listed: Vec<String>,
     /// Whether a person who is not on the list may still ask for read-only work.
     allow_community: bool,
+    /// Whether unlisted people may ask from groups the Feishu bot has joined.
+    all_feishu_group_members: bool,
     /// Whether a triaged request may be implemented rather than only answered.
     triage_auto: bool,
     /// How long a judgement may take. It must cover the slowest triage the agent timeout allows.
@@ -57,12 +59,18 @@ impl AuthorityGate {
         Self {
             listed,
             allow_community: settings.triage.allow_community,
+            all_feishu_group_members: settings.feishu.all_group_members,
             triage_auto: settings.triage.mode == crate::domain::IntentMode::Auto,
             judgement_timeout: settings.agent_timeout_read_only() + Duration::from_secs(300),
             version: format!(
-                "pc-mate:{}:{}",
+                "pc-mate:{}:{}{}",
                 settings.triage.mode.as_str(),
-                settings.triage.allow_community
+                settings.triage.allow_community,
+                if settings.feishu.all_group_members {
+                    ":all-feishu-groups"
+                } else {
+                    ""
+                }
             ),
         }
     }
@@ -108,15 +116,20 @@ impl Gatekeeper for AuthorityGate {
                         rules: Vec::new(),
                     },
                 },
-                Some(addressed) if self.allow_community => GateDecision::Admissible {
-                    strength: AuthorityLevel::Inferred,
-                    basis: AuthorityBasis::Contact {
-                        slot: ContactSlot::UnlistedDirect,
-                        addressed: Some(addressed),
-                        observation: None,
-                        rules: Vec::new(),
-                    },
-                },
+                Some(addressed)
+                    if self.allow_community
+                        || (self.all_feishu_group_members && !trigger.channel.direct) =>
+                {
+                    GateDecision::Admissible {
+                        strength: AuthorityLevel::Inferred,
+                        basis: AuthorityBasis::Contact {
+                            slot: ContactSlot::UnlistedDirect,
+                            addressed: Some(addressed),
+                            observation: None,
+                            rules: Vec::new(),
+                        },
+                    }
+                }
                 Some(_) => GateDecision::Refused {
                     reason: "not_allowed".to_string(),
                 },
@@ -129,6 +142,24 @@ impl Gatekeeper for AuthorityGate {
                         rules: Vec::new(),
                     },
                 },
+                None if self.all_feishu_group_members
+                    && !trigger.channel.direct
+                    && trigger
+                        .meta
+                        .get("topic_followup")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true) =>
+                {
+                    GateDecision::Admissible {
+                        strength: AuthorityLevel::Inferred,
+                        basis: AuthorityBasis::Contact {
+                            slot: ContactSlot::UnlistedQuiet,
+                            addressed: None,
+                            observation: None,
+                            rules: Vec::new(),
+                        },
+                    }
+                }
                 None => GateDecision::Refused {
                     reason: "not_allowed".to_string(),
                 },
@@ -256,6 +287,28 @@ mod tests {
     }
 
     #[test]
+    fn a_community_topic_followup_has_only_inferred_authority() {
+        let mut settings = settings();
+        settings.triage.allow_community = false;
+        settings.feishu.all_group_members = true;
+        let policy = AuthorityGate::new(&settings);
+        let mut followup = message("stranger", false);
+        followup.meta["topic_followup"] = serde_json::json!(true);
+        assert!(matches!(
+            policy.gate(&followup, &thread(), &[], None),
+            GateDecision::Admissible {
+                strength: AuthorityLevel::Inferred,
+                ..
+            }
+        ));
+        followup.meta["topic_followup"] = serde_json::json!(false);
+        assert!(matches!(
+            policy.gate(&followup, &thread(), &[], None),
+            GateDecision::Refused { .. }
+        ));
+    }
+
+    #[test]
     fn a_person_who_is_not_on_the_list_may_only_ask_when_the_community_is_allowed() {
         let mut settings = settings();
         settings.triage.allow_community = false;
@@ -281,6 +334,55 @@ mod tests {
                 },
             }
         );
+    }
+
+    #[test]
+    fn all_feishu_groups_admits_unlisted_questions_without_opening_github_or_writes() {
+        let mut settings = settings();
+        settings.triage.allow_community = false;
+        settings.triage.mode = crate::domain::IntentMode::Response;
+        settings.feishu.all_group_members = true;
+        let policy = AuthorityGate::new(&settings);
+
+        assert!(matches!(
+            policy.gate(&message("stranger", true), &thread(), &[], None),
+            GateDecision::Admissible {
+                strength: AuthorityLevel::Inferred,
+                ..
+            }
+        ));
+        assert!(policy.admits_inferred(&[TRIAGE_RULE.to_string()], SCOPE_ANSWER));
+        assert!(!policy.admits_inferred(&[TRIAGE_RULE.to_string()], SCOPE_IMPLEMENT));
+        assert!(matches!(
+            policy.gate(&message("yuyu", true), &thread(), &[], None),
+            GateDecision::Admissible {
+                strength: AuthorityLevel::Explicit,
+                ..
+            }
+        ));
+
+        let mut direct = message("stranger", true);
+        direct.channel.direct = true;
+        assert!(matches!(
+            policy.gate(&direct, &thread(), &[], None),
+            GateDecision::Refused { .. }
+        ));
+        let github = InboundEvent::github(
+            "oceanbase/powercontext",
+            42,
+            "Question",
+            "body",
+            "stranger",
+            Utc::now(),
+            None,
+            "2026-11-30T00:00:00Z",
+            None,
+            None,
+        );
+        assert!(matches!(
+            policy.gate(&github, &thread(), &[], None),
+            GateDecision::Refused { .. }
+        ));
     }
 
     #[test]

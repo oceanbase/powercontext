@@ -29,6 +29,7 @@ use crate::channels::github::WriteOutcome;
 use crate::channels::{FeishuEventStream, FeishuSource, GithubSource};
 use crate::config::Settings;
 use crate::domain::{InboundEvent, IntentMode, Source};
+use crate::feishu_topics::TopicStore;
 use crate::kernel::contracts::DeliveryMessage;
 use crate::keynotes::KeynotesManager;
 use crate::runtime_state::StateStore;
@@ -85,6 +86,7 @@ pub struct App {
     supervisor: Arc<Supervisor>,
     github: Option<GithubSource>,
     feishu_source: Option<FeishuSource>,
+    topics: TopicStore,
     /// The last recovery line written to the main log, so an unchanged snapshot is not repeated.
     recovery_signature: Option<String>,
 }
@@ -156,6 +158,7 @@ impl App {
             .feishu
             .enabled
             .then(|| FeishuSource::from_settings(&settings));
+        let topics = TopicStore::new(state.root());
         Ok(Self {
             settings,
             state,
@@ -165,6 +168,7 @@ impl App {
             supervisor,
             github,
             feishu_source,
+            topics,
             recovery_signature: None,
         })
     }
@@ -298,6 +302,17 @@ impl App {
             match self.deliver(&message).await {
                 Ok(ReplyOutcome::Delivered) => {
                     self.supervisor.mark_sent(&message.id)?;
+                    // Topic history is a derived cache. A failure to update it must not make an
+                    // already delivered reply pending again or prevent other replies from sending.
+                    if self
+                        .topics
+                        .record_reply(&message.channel, &message.id, &message.text)
+                        .is_err()
+                    {
+                        let _ = self
+                            .state
+                            .append_main_log("could not record delivered topic reply");
+                    }
                     delivered += 1;
                     self.state.append_main_log(&format!(
                         "reply {} delivered to {}{}",
@@ -826,7 +841,33 @@ impl App {
     }
 
     /// Handle one message. `Ok(true)` means work was done, `Ok(false)` that the event was skipped.
-    async fn process_trigger_result(&mut self, trigger: InboundEvent) -> Result<bool> {
+    async fn process_trigger_result(&mut self, mut trigger: InboundEvent) -> Result<bool> {
+        let topic_followup = trigger
+            .meta
+            .get("topic_followup")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        // Do not even reserve unrelated group messages: the topic must first be addressed to the bot.
+        if topic_followup && !self.topics.is_active(&trigger.channel)? {
+            // A topic may already have been addressed before topic tracking was enabled. Its
+            // original root message is durable, so it can be activated without reading unrelated
+            // conversations from Feishu.
+            let original = match trigger.channel.thread_id.as_deref() {
+                Some(root) => self.supervisor.inbound(&format!("feishu:{root}"))?,
+                None => None,
+            };
+            match original {
+                Some(mut original)
+                    if original.addressed
+                        && original.channel.chat_id == trigger.channel.chat_id
+                        && original.at >= Utc::now() - chrono::Duration::days(30) =>
+                {
+                    original.channel.topic_id = trigger.channel.topic_id.clone();
+                    self.topics.record_inbound(&original)?;
+                }
+                _ => return Ok(false),
+            }
+        }
         // Taking a message in is `Store::reserve` alone. The readable triage mirror is written by a delivery
         // that may then have failed, so treating the mirror as "already handled" would strand a
         // failed reply forever: the reservation, not the file, decides whether work happens.
@@ -836,7 +877,11 @@ impl App {
         }
         // A confirmation or an approval is a deterministic command and is applied without a model.
         // A model deciding whether a problem is resolved is exactly what RFC 2919 excludes.
-        match self.handle_command(&trigger).await {
+        match if topic_followup {
+            Ok(false)
+        } else {
+            self.handle_command(&trigger).await
+        } {
             Ok(true) => {
                 // The authoritative mark comes first: if the process dies while writing the file
                 // mirror, the event must not be replayed.
@@ -853,7 +898,7 @@ impl App {
         // The approval chat is admitted without a mention so typed approvals work. Anything else
         // written there is private discussion, not a request addressed to the bot: it must not
         // become model input, a case, or a reply.
-        if !trigger.addressed {
+        if !trigger.addressed && !topic_followup {
             self.state
                 .append_main_log(&format!("ignored unaddressed message: {}", trigger.id))?;
             self.store
@@ -877,6 +922,14 @@ impl App {
             )?;
             self.state.mark_seen(&trigger.id)?;
             return Ok(false);
+        }
+        match self.topics.record_inbound(&trigger) {
+            Ok(Some(context)) => trigger.meta["topic_context"] = serde_json::Value::String(context),
+            Ok(None) => {}
+            Err(error) => {
+                self.store.fail(&key, &format!("{error:#}"))?;
+                return Err(error);
+            }
         }
         // The message is the supervisor's business now. It takes the message in, applies the
         // authority, and works on it in its own time: the reply comes later, from the work_item the
@@ -1425,6 +1478,39 @@ mod tests {
         calls: Arc<AtomicUsize>,
     }
 
+    struct TopicRunner {
+        prompts: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl AgentRunner for TopicRunner {
+        fn name(&self) -> &'static str {
+            "topic-test"
+        }
+        async fn available(&self) -> bool {
+            true
+        }
+        async fn run(
+            &self,
+            run: crate::agent_cli::AgentRun,
+            _agent: &crate::config::AgentConfig,
+        ) -> Result<AgentResult> {
+            assert!(run.read_only);
+            self.prompts.lock().unwrap().push(run.prompt.clone());
+            let answer = if run.prompt.contains("# Incoming feedback triage") {
+                r#"{"category":"question","decision":"answer","confidence":0.9,"title":"Explain TLS","reply":"Checking"}"#
+            } else {
+                "You can enable TLS 🙂"
+            };
+            Ok(AgentResult {
+                ok: true,
+                exit_code: Some(0),
+                final_text: answer.to_string(),
+                ..AgentResult::default()
+            })
+        }
+    }
+
     #[async_trait::async_trait]
     impl AgentRunner for StubRunner {
         fn name(&self) -> &'static str {
@@ -1476,6 +1562,235 @@ mod tests {
             checkout: temp.path().to_path_buf(),
             ..Settings::default()
         }
+    }
+
+    #[tokio::test]
+    async fn topic_followups_share_context_without_accepting_unrelated_groups_or_commands() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_in(&temp);
+        settings.feishu.enabled = true;
+        settings.feishu.all_group_members = true;
+        settings.feishu.topic_followups = true;
+        settings.feishu.bot_id = "ou_bot".into();
+        settings.feishu.allowed = vec!["ou_alice".into()];
+        settings.triage.enabled = true;
+        settings.triage.mode = IntentMode::Response;
+        let config = settings.feishu.clone();
+        let mut app = App::with_runner(
+            settings,
+            Arc::new(StubRunner {
+                calls: Arc::new(AtomicUsize::new(0)),
+                answer: String::new(),
+            }),
+        )
+        .unwrap();
+        let mut event = serde_json::json!({
+            "chat_id": "oc_group", "chat_type": "group", "thread_id": "omt_topic",
+            "message_id": "om_root", "sender_id": "ou_alice", "sender_type": "user",
+            "message_type": "post", "content": "@pc-mate How do I deploy?",
+            "mentions": [{"id": "ou_bot", "name": "pc-mate"}]
+        });
+        let root = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(root.clone()).await.unwrap());
+        app.topics
+            .record_reply(&root.channel, "reply-1", "Read the guide 🙂")
+            .unwrap();
+
+        event["message_id"] = serde_json::json!("om_followup");
+        event["sender_id"] = serde_json::json!("ou_bob");
+        event["root_id"] = serde_json::json!("om_root");
+        event["thread_id"] = serde_json::Value::Null;
+        event["content"] = serde_json::json!("What about TLS?");
+        event["mentions"] = serde_json::json!([]);
+        let followup = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(followup.clone()).await.unwrap());
+        let saved = app.supervisor.inbound(&followup.id).unwrap().unwrap();
+        let context = saved.meta["topic_context"].as_str().unwrap();
+        assert!(context.contains("How do I deploy?"));
+        assert!(context.contains("Read the guide 🙂"));
+        assert!(!context.contains("What about TLS?"));
+        assert!(!app.process_trigger_result(followup).await.unwrap());
+
+        event["message_id"] = serde_json::json!("om_other");
+        event["thread_id"] = serde_json::json!("omt_other");
+        event["root_id"] = serde_json::json!("om_unknown");
+        let unrelated = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(!app.process_trigger_result(unrelated.clone()).await.unwrap());
+        assert!(app.store.status(&unrelated.id).unwrap().is_none());
+
+        event["message_id"] = serde_json::json!("om_command");
+        event["thread_id"] = serde_json::json!("omt_topic");
+        event["root_id"] = serde_json::json!("om_root");
+        event["content"] = serde_json::json!("确认写入 act_1 abc");
+        let command = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(command.clone()).await.unwrap());
+        assert!(
+            app.supervisor.inbound(&command.id).unwrap().is_some(),
+            "unaddressed topic text must not execute a command"
+        );
+    }
+
+    #[tokio::test]
+    async fn previously_addressed_topic_can_continue_after_enabling_followups() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_in(&temp);
+        settings.feishu.enabled = true;
+        settings.feishu.all_group_members = true;
+        settings.feishu.bot_id = "ou_bot".into();
+        settings.triage.enabled = true;
+        settings.triage.mode = IntentMode::Response;
+        let runner = || {
+            Arc::new(StubRunner {
+                calls: Arc::new(AtomicUsize::new(0)),
+                answer: String::new(),
+            })
+        };
+        let mut app = App::with_runner(settings.clone(), runner()).unwrap();
+        let mut event = serde_json::json!({
+            "chat_id": "oc_group", "chat_type": "group", "thread_id": "omt_topic",
+            "message_id": "om_root", "sender_id": "ou_alice", "sender_type": "user",
+            "message_type": "post", "content": "@pc-mate How do I deploy?",
+            "mentions": [{"id": "ou_bot", "name": "pc-mate"}]
+        });
+        let root = crate::channels::feishu::parse_event(&event, &settings.feishu).unwrap();
+        assert!(app.process_trigger_result(root).await.unwrap());
+        drop(app);
+        settings.feishu.topic_followups = true;
+        let mut app = App::with_runner(settings.clone(), runner()).unwrap();
+        event["message_id"] = serde_json::json!("om_followup");
+        event["root_id"] = serde_json::json!("om_root");
+        event["sender_id"] = serde_json::json!("ou_bob");
+        event["content"] = serde_json::json!("What about TLS?");
+        event["mentions"] = serde_json::json!([]);
+        let followup = crate::channels::feishu::parse_event(&event, &settings.feishu).unwrap();
+        assert!(app.process_trigger_result(followup.clone()).await.unwrap());
+        assert!(
+            app.supervisor.inbound(&followup.id).unwrap().unwrap().meta["topic_context"]
+                .as_str()
+                .unwrap()
+                .contains("How do I deploy?")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unmentioned_topic_question_reaches_a_read_only_contextual_answer() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_in(&temp);
+        settings.feishu.enabled = true;
+        settings.feishu.all_group_members = true;
+        settings.feishu.topic_followups = true;
+        settings.feishu.bot_id = "ou_bot".into();
+        settings.feishu.allowed = vec!["ou_alice".into()];
+        settings.triage.enabled = true;
+        settings.triage.mode = IntentMode::Response;
+        settings.triage.website_urls.clear();
+        settings.supervisor.batch_window_seconds = 0;
+        settings.keynotes.enabled = false;
+        let config = settings.feishu.clone();
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut app = App::with_runner(
+            settings,
+            Arc::new(TopicRunner {
+                prompts: prompts.clone(),
+            }),
+        )
+        .unwrap();
+        let mut root = InboundEvent::feishu(
+            "oc_group",
+            "om_root",
+            "ou_alice",
+            "How do I deploy?",
+            Utc::now(),
+            false,
+            true,
+            None,
+            None,
+            None,
+        );
+        root.channel.topic_id = Some("omt_topic".into());
+        app.topics.record_inbound(&root).unwrap();
+        app.topics
+            .record_reply(&root.channel, "reply-1", "Use the guide.")
+            .unwrap();
+        let event = serde_json::json!({
+            "chat_id": "oc_group", "chat_type": "group", "thread_id": "omt_topic", "root_id": "om_root",
+            "message_id": "om_followup", "sender_id": "ou_bob", "sender_type": "user",
+            "message_type": "text", "content": "What about TLS?"
+        });
+        let followup = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(followup).await.unwrap());
+        app.supervisor.tick().await.unwrap();
+        for _ in 0..200 {
+            if app
+                .supervisor
+                .pending_replies()
+                .iter()
+                .any(|reply| reply.text.contains("TLS 🙂"))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(app
+            .supervisor
+            .pending_replies()
+            .iter()
+            .any(|reply| reply.text.contains("TLS 🙂")));
+        let prompts = prompts.lock().unwrap();
+        assert!(prompts.len() >= 2);
+        assert!(prompts
+            .iter()
+            .all(|prompt| prompt.contains("How do I deploy?")
+                && prompt.contains("Use the guide.")
+                && prompt.contains("What about TLS?")));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_delivered_reply_is_settled_even_when_topic_history_cannot_be_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_in(&temp);
+        settings.feishu.enabled = true;
+        settings.feishu.cli = "/usr/bin/true".into();
+        settings.feishu.allowed = vec!["ou_alice".into()];
+        settings.feishu.topic_followups = true;
+        settings.triage.mode = IntentMode::Response;
+        settings.supervisor.batch_window_seconds = 0;
+        let topic_dir = settings.state_path().join("feishu-topics");
+        let mut app = App::with_runner(
+            settings,
+            Arc::new(StubRunner {
+                calls: Arc::new(AtomicUsize::new(0)),
+                answer: r#"{"category":"bug_report","decision":"decline","confidence":0.9,"reply":"This request is out of scope."}"#.to_string(),
+            }),
+        )
+        .unwrap();
+        let mut trigger = InboundEvent::feishu(
+            "oc_topic",
+            "om_root",
+            "ou_alice",
+            "Is this issue supported?",
+            Utc::now(),
+            false,
+            true,
+            None,
+            None,
+            None,
+        );
+        trigger.channel.topic_id = Some("omt_topic".into());
+        assert!(app.process_trigger_result(trigger).await.unwrap());
+        app.supervisor.tick().await.unwrap();
+        assert_eq!(app.supervisor.pending_replies().len(), 1);
+
+        let history = std::fs::read_dir(topic_dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        std::fs::write(history, "invalid history").unwrap();
+        assert_eq!(app.deliver_pending().await.unwrap(), 1);
+        assert!(app.supervisor.pending_replies().is_empty());
     }
 
     #[tokio::test]
@@ -1769,6 +2084,50 @@ mod tests {
         let log =
             std::fs::read_to_string(app.state().root().join("logs").join("main.log")).unwrap();
         assert!(log.contains("observe mode: approval"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unlisted_group_member_cannot_approve_an_issue_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_in(&temp);
+        settings.triage.mode = IntentMode::Response;
+        settings.feishu.enabled = true;
+        settings.feishu.all_group_members = true;
+        settings.feishu.allowed = vec!["ou_maintainer".into()];
+        settings.feishu.maintainers = vec!["ou_maintainer".into()];
+        settings.feishu.bot_id = "ou_bot".into();
+        settings.feishu.cli = "/usr/bin/true".into();
+        let mut app = App::new(settings.clone()).unwrap();
+        let case = Case::new("feishu:oc_group", Utc::now());
+        app.store().save_case(&case).unwrap();
+        let action = PendingAction::new(
+            "act_1",
+            &case.id,
+            case.version,
+            crate::approvals::ActionTarget::GithubIssue {
+                repository: "oceanbase/powercontext".into(),
+                title: "Fix startup".into(),
+            },
+            "body",
+            Utc::now(),
+        );
+        app.store().save_action(&action).unwrap();
+        let event = serde_json::json!({
+            "message_id": "om_approval", "sender_id": "ou_member", "sender_type": "user",
+            "chat_id": "oc_group", "chat_type": "group", "message_type": "text",
+            "content": format!("@_user_1 确认写入 {} {}", action.id, action.token()),
+            "mentions": [{"key": "@_user_1", "id": "ou_bot", "name": "PC-Mate"}]
+        });
+        let trigger = crate::channels::feishu::parse_event(&event, &settings.feishu)
+            .expect("the group member's mention is received");
+
+        assert!(app.process_trigger_result(trigger).await.unwrap());
+        assert_eq!(
+            app.store().load_action(&action.id).unwrap().unwrap().status,
+            ActionStatus::Pending,
+            "opening group questions must not grant approval authority"
+        );
     }
 
     #[test]
