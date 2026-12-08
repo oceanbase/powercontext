@@ -696,6 +696,21 @@ impl Store {
         Ok(actions)
     }
 
+    pub fn outstanding_issue_results(&self) -> Result<Vec<PendingAction>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(&format!("SELECT {ACTION_COLUMNS} FROM pending_actions a
+            WHERE id GLOB 'act-feishu-issue-*' AND status IN ('sent','failed','unknown','cancelled')
+              AND NOT EXISTS (SELECT 1 FROM approval_notices n
+                WHERE n.action_id=a.id AND n.chat='issue-result' AND n.action_updated_at=a.updated_at)
+            ORDER BY created_at,id"))?;
+        let mut rows = stmt.query([])?;
+        let mut actions = Vec::new();
+        while let Some(row) = rows.next()? {
+            actions.push(read_action(row)?);
+        }
+        Ok(actions)
+    }
+
     pub fn record_notice(&self, action: &PendingAction, chat: &str) -> Result<()> {
         self.lock()?.execute("INSERT OR REPLACE INTO approval_notices(action_id,action_updated_at,chat) VALUES (?1,?2,?3)",
               params![action.id, action.updated_at.to_rfc3339(), chat])?;
@@ -1163,6 +1178,7 @@ mod tests {
             ActionTarget::GithubIssue {
                 repository: "oceanbase/powercontext".to_string(),
                 title: "startup fails after upgrade".to_string(),
+                origin: None,
             },
             "body",
             now,
@@ -1194,6 +1210,7 @@ mod tests {
         let target = ActionTarget::GithubIssue {
             repository: "oceanbase/powercontext".to_string(),
             title: "t".to_string(),
+            origin: None,
         };
         let mut sent = PendingAction::new("act_sent", "CASE-1", 1, target.clone(), "sent", now);
         let token = sent.token();
@@ -1232,6 +1249,7 @@ mod tests {
         let target = ActionTarget::GithubIssue {
             repository: "oceanbase/powercontext".to_string(),
             title: "startup fails".to_string(),
+            origin: None,
         };
         let pending = PendingAction::new("act_p", "CASE-1", 1, target.clone(), "waiting", now);
         store.save_action(&pending).unwrap();

@@ -320,6 +320,7 @@ impl<'de> Deserialize<'de> for IntentCategory {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IntentDecision {
+    FileIssue,
     Implement,
     Answer,
     Decline,
@@ -332,6 +333,7 @@ pub enum IntentDecision {
 impl IntentDecision {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::FileIssue => "file_issue",
             Self::Implement => "implement",
             Self::Answer => "answer",
             Self::Decline => "decline",
@@ -438,6 +440,12 @@ pub struct IntentVerdict {
     pub analysis: String,
     #[serde(default)]
     pub plan: String,
+    #[serde(
+        rename = "issueBody",
+        default,
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub issue_body: String,
     #[serde(default)]
     pub reply: String,
     #[serde(default)]
@@ -644,6 +652,7 @@ mod tests {
             evidence,
             analysis: String::new(),
             plan: String::new(),
+            issue_body: String::new(),
             reply: String::new(),
             labels: Vec::new(),
             reason: String::new(),

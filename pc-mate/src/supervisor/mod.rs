@@ -42,13 +42,15 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use sha2::{Digest, Sha256};
 
 use crate::agent_cli::{AgentRun, AgentRunner};
-use crate::case::case_key;
+use crate::approvals::{ActionTarget, PendingAction};
+use crate::case::{case_key, Case};
+use crate::casework::bounded_action_text;
 use crate::channels::github::PullRequestReview;
-use crate::config::Settings;
-use crate::domain::{IntentCategory, IntentDecision, IntentMode, IntentVerdict};
+use crate::config::{GithubWriteMode, Settings};
+use crate::domain::{IntentCategory, IntentDecision, IntentMode, IntentVerdict, Source};
 use crate::intent::{compose_triage_prompt, parse_triage_verdict, TriageContext};
 use crate::kernel::contracts::{DeliveryMessage, ReviewOutcome};
-use crate::kernel::contracts::{Operator as _, Storage as _};
+use crate::kernel::contracts::{Mailbox as _, Operator as _, Storage as _};
 use crate::kernel::delegations::DelegationReport;
 use crate::kernel::entities::{
     AuthorityLevel, CommunityVerification, Delegation, DelegationStage, DelegationState,
@@ -618,7 +620,14 @@ impl Supervisor {
         let opens_work_item = matches!(outcome, ReviewOutcome::Accept { .. });
         if !opens_work_item {
             if let Some(verdict) = verdict.as_ref() {
-                self.answer_in_conversation(&primary, verdict)?;
+                if verdict.decision == IntentDecision::FileIssue
+                    && self.settings.triage.mode != IntentMode::Observe
+                {
+                    let text = self.propose_issue(&primary, verdict, candidate.strength)?;
+                    self.queue_triage_reply(&primary, text);
+                } else {
+                    self.answer_in_conversation(&primary, verdict)?;
+                }
             }
         }
         let work_item_id = self.decide(&primary.id, &candidate.judgement_id, outcome)?;
@@ -649,15 +658,75 @@ impl Supervisor {
         if text.trim().is_empty() {
             return Ok(());
         }
-        let pipeline = self.pipeline();
-        pipeline.mailbox.send(DeliveryMessage {
+        self.queue_triage_reply(trigger, text);
+        Ok(())
+    }
+
+    fn queue_triage_reply(&self, trigger: &InboundEvent, text: String) {
+        self.mailbox.send(DeliveryMessage {
             id: crate::kernel::keys::key(&["triage-reply", &trigger.id]),
             channel: trigger.channel.clone(),
             text,
             kind: crate::kernel::contracts::ResponseKind::Acknowledgement,
             work_item_id: None,
         });
-        Ok(())
+    }
+
+    fn propose_issue(
+        &self,
+        trigger: &InboundEvent,
+        verdict: &IntentVerdict,
+        strength: AuthorityLevel,
+    ) -> Result<String> {
+        if trigger.source != Source::Feishu || strength != AuthorityLevel::Explicit {
+            return Ok("请由配置的飞书用户直接向 PC Mate 提交建单请求。".into());
+        }
+        if !matches!(
+            verdict.category,
+            IntentCategory::BugReport | IntentCategory::FeatureRequest
+        ) || !self.settings.triage.handles(verdict.category)
+            || verdict.title.trim().is_empty()
+            || verdict.issue_body.trim().is_empty()
+        {
+            return Ok("缺少可提交的 Issue 标题或正文。请补充要跟踪的问题和期望行为。".into());
+        }
+        if !self.settings.github.enabled
+            || self.settings.github.write_mode != GithubWriteMode::Approved
+            || self.settings.github.repository.trim().is_empty()
+            || self.settings.approval_chat().is_none()
+            || self.settings.feishu.maintainers.is_empty()
+        {
+            return Ok("未提交建单审批。请管理员检查 GitHub 审批写入和飞书维护者配置。".into());
+        }
+        let id = format!(
+            "act-feishu-issue-{}",
+            crate::kernel::keys::key(&[&trigger.id])
+        );
+        if self.store.load_action(&id)?.is_none() {
+            let now = Utc::now();
+            let key = case_key(&trigger.channel);
+            let case = self
+                .store
+                .load_case(&key)?
+                .unwrap_or_else(|| Case::new(&key, now));
+            if case.is_terminal() {
+                return Ok("这个问题已标记为解决。若问题重现，请重新报告。".into());
+            }
+            let action = PendingAction::new(
+                &id,
+                &case.id,
+                case.version,
+                ActionTarget::GithubIssue {
+                    repository: self.settings.github.repository.clone(),
+                    title: truncate_chars(verdict.title.trim(), 120),
+                    origin: Some(trigger.channel.clone()),
+                },
+                bounded_action_text(verdict.issue_body.trim()),
+                now,
+            );
+            self.store.commit_case_and_action(&case, Some(&action))?;
+        }
+        Ok(format!("GitHub Issue 草稿已保存，待审批（`{id}`）。"))
     }
 
     /// Open the case a work_item belongs to.
@@ -938,17 +1007,18 @@ impl Supervisor {
                 case_id: case_key(&trigger.channel),
             },
             // Everything else is answered in the conversation and opens no work_item.
-            IntentDecision::Decline | IntentDecision::Duplicate | IntentDecision::Ignore => {
-                ReviewOutcome::Ignore {
-                    reason: format!(
-                        "Triage ({} -> {}): {}",
-                        verdict.category.as_str(),
-                        verdict.decision.as_str(),
-                        reason
-                    ),
-                    audit,
-                }
-            }
+            IntentDecision::FileIssue
+            | IntentDecision::Decline
+            | IntentDecision::Duplicate
+            | IntentDecision::Ignore => ReviewOutcome::Ignore {
+                reason: format!(
+                    "Triage ({} -> {}): {}",
+                    verdict.category.as_str(),
+                    verdict.decision.as_str(),
+                    reason
+                ),
+                audit,
+            },
             IntentDecision::NeedsInfo => ReviewOutcome::Ignore {
                 reason: format!("Triage needs more information: {}", reason),
                 audit,
@@ -2478,6 +2548,7 @@ post anywhere.
 - If the request cannot be answered from the repository, say exactly what is missing and what
   you checked. Do not guess.
 - Do not ask a list of questions back. If one fact is missing, name that one fact.
+- Do not claim or promise to create a GitHub issue. This run can only answer in prose.
 
 ## Operational memory
 

@@ -92,6 +92,8 @@ pub enum ActionTarget {
     GithubIssue {
         repository: String,
         title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<crate::domain::Channel>,
     },
     GithubComment {
         repository: String,
@@ -111,7 +113,9 @@ impl ActionTarget {
     /// Operator-readable form written to the audit record.
     pub fn describe(&self) -> String {
         match self {
-            Self::GithubIssue { repository, title } => {
+            Self::GithubIssue {
+                repository, title, ..
+            } => {
                 format!("github issue {repository}: {title}")
             }
             Self::GithubComment { repository, number } => {
@@ -429,6 +433,7 @@ mod tests {
             ActionTarget::GithubIssue {
                 repository: "oceanbase/powercontext".to_string(),
                 title: "startup fails after upgrade".to_string(),
+                origin: None,
             },
             "body",
             Utc::now(),
