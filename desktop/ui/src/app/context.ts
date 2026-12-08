@@ -239,6 +239,16 @@ export function matchesSavedIdentity(
   );
 }
 
+function discoveryDenialAllowsIdentityCheck(
+  discovery: CheckReport["discovery"],
+) {
+  return (
+    discovery?.status === "denied" &&
+    discovery.error?.code === "forbidden" &&
+    discovery.operations.get_connection_identity?.status === "qualified"
+  );
+}
+
 export function classifyStartupCheck(
   saved: SavedStartupContext,
   profile: ProfileView,
@@ -277,17 +287,18 @@ export function classifyStartupCheck(
   }
 
   const discoveryStatus = report.discovery?.status;
+  const qualifiedDenial = discoveryDenialAllowsIdentityCheck(report.discovery);
   if (
     discoveryStatus === "incompatible" ||
     discoveryStatus === "invalid" ||
     discoveryStatus === "missing" ||
-    discoveryStatus === "denied"
+    (discoveryStatus === "denied" && !qualifiedDenial)
   ) {
     return "unverifiable";
   }
   const primaryCodes = [
     report.liveness.error?.code,
-    report.discovery?.error?.code,
+    qualifiedDenial ? undefined : report.discovery?.error?.code,
   ].filter((code): code is NonNullable<typeof code> => Boolean(code));
   if (primaryCodes.some((code) => NON_RETRYABLE_STARTUP_ERRORS.has(code))) {
     return "unverifiable";
@@ -395,11 +406,9 @@ export function checkReportFailure(
   if (isActiveReportVerified(report)) return null;
   if (!report) return { code: "compatibility_unverified" };
   const discovery = report.discovery;
-  const discoveryError =
-    discovery?.error?.code === "forbidden" &&
-    discovery.operations.get_connection_identity?.status === "qualified"
-      ? null
-      : discovery?.error;
+  const discoveryError = discoveryDenialAllowsIdentityCheck(discovery)
+    ? null
+    : discovery?.error;
   const error =
     report.liveness.error ??
     discoveryError ??

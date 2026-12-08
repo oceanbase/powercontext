@@ -443,9 +443,7 @@ export function App() {
   const activeWithoutSpace =
     !!active && !active.scope && isActiveReportVerified(active.report);
   const canChooseSpace =
-    !!activeProfile &&
-    (operationSupported(active?.report, "list_scopes") ||
-      operationSupported(active?.report, "get_scope"));
+    !!activeProfile && operationSupported(active?.report, "get_scope");
   const shouldChooseSavedConnection =
     !stateLoading &&
     !!displayedDesktop?.profiles.length &&
@@ -488,6 +486,7 @@ export function App() {
     }));
   }
   function startQuickConnect() {
+    supersedeStartupLoad();
     quickConnectInFlight.current = true;
     setNativeError(null);
     setQuickConnect((current) =>
@@ -976,6 +975,7 @@ export function App() {
           }
         );
       }
+      if (!checked.active.scope) clearSavedStartupContext(profileId);
       setStartupNotice(null);
       return true;
     } catch (error) {
