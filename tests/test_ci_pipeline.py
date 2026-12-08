@@ -375,19 +375,20 @@ def test_preflight_uses_one_runner_and_keeps_all_admission_checks_mandatory():
     assert checkouts[0]["with"]["fetch-depth"] == 0
     selection = next(step for step in steps if step.get("id") == "select")
     license_check = next(step for step in steps if step.get("uses") == "./.github/actions/check-license")
-    quality = next(step for step in steps if step.get("run") == "make check")
+    upgrade_policy = next(step for step in steps if step.get("run") == "make upgrade-policy-check")
+    quality = next(step for step in steps if step.get("run") == "make check-quality")
     contract = next(step for step in steps if step.get("run") == "make contract-test")
     assert selection["env"]["CI_BASELINE_WORKFLOW"] == "master.yml"
     assert license_check["with"] == {"config": ".licenserc.yaml", "mode": "check"}
     assert license_check["env"]["INSTALL_DIR"] == "${{ runner.temp }}"
     assert license_check["env"]["PATH"].startswith("${{ runner.temp }}:")
-    for step in (selection, license_check, quality, contract):
+    for step in (selection, license_check, upgrade_policy, quality, contract):
         assert not step.get("continue-on-error")
         assert "if" not in step  # A preceding failure prevents further admission work.
     for output in ("suites", "test-matrix", "required-jobs"):
         assert preflight["outputs"][output] == "${{ steps.select.outputs." + output + " }}"
     for name, job in jobs.items():
-        if name not in {"quality", "upgrade-release-gate", "ci-result"}:
+        if name not in {"quality", "ci-result"}:
             assert "quality" in job["needs"]
             assert "needs.quality.result == 'success'" in job["if"]
 
@@ -688,6 +689,72 @@ def test_linux_desktop_only_is_an_optional_platform_gate():
     assert "continue-on-error" not in native["linux-systemd-user"]
     assert "continue-on-error" not in native["macos-launchagent"]
     assert "continue-on-error" not in native["windows-task-scheduler"]
+
+
+def test_linux_desktop_build_uses_the_debian_product_contract_and_writes_evidence():
+    linux = workflow("desktop.yml")["jobs"]["linux"]
+    steps = linux["steps"]
+    build = next(step for step in steps if step.get("name") == "Build unsigned Debian package")
+    verify = next(step for step in steps if step.get("name") == "Verify Debian package contract")
+    assert "--bundles deb" in build["run"]
+    assert "src-tauri/tauri.linux.conf.json" in build["run"]
+    assert "desktop_linux_package.py" in verify["run"]
+    assert 'Path("src-tauri/tauri.conf.json")' in verify["run"]
+    assert '--version "$desktop_version"' in verify["run"]
+    upload = next(step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@"))
+    assert "desktop/.artifacts/linux-package-evidence.json" in upload["with"]["path"]
+    assert upload["with"]["include-hidden-files"] is True
+
+
+def test_desktop_candidate_keeps_linux_optional_and_builds_a_deb_leg():
+    candidate = workflow("desktop-candidate.yml")["jobs"]["native"]
+    rows = candidate["strategy"]["matrix"]["include"]
+    linux = next(row for row in rows if row["target"] == "linux-x86_64")
+    assert linux == {
+        "target": "linux-x86_64",
+        "runner": "powercontext-ci-standard",
+        "triple": "x86_64-unknown-linux-gnu",
+        "optional": True,
+    }
+    assert candidate["continue-on-error"] == "${{ matrix.optional }}"
+    build = next(step for step in candidate["steps"] if step.get("name") == "Build the unsigned product configuration")
+    verify = next(
+        step for step in candidate["steps"] if step.get("name") == "Verify optional Linux Debian package contract"
+    )
+    assert "tauri.linux.conf.json" in build["run"]
+    assert "--bundles deb" in build["run"]
+    assert "desktop_linux_package.py" in verify["run"]
+
+
+def test_desktop_candidate_linux_reuses_internal_dependency_setup_without_restoring_build_output():
+    steps = workflow("desktop-candidate.yml")["jobs"]["native"]["steps"]
+    linux = {
+        step.get("name", step.get("uses")): step
+        for step in steps
+        if step.get("if") == "matrix.target == 'linux-x86_64'"
+    }
+
+    assert linux["Install Linux Desktop dependencies"]["uses"] == "./.github/actions/install-ubuntu-packages"
+    assert linux["./.github/actions/setup-uv"]["with"]["version"] == "0.13.5"
+    assert linux["./.github/actions/setup-mise"]["with"]["working_directory"] == "desktop"
+    assert linux["Install pinned Linux Rust toolchain"]["uses"] == "./.github/actions/setup-rust-toolchain"
+    assert linux["Cache Linux Cargo downloads"]["uses"] == "./.github/actions/setup-rust-cache"
+    assert linux["Cache Linux Cargo downloads"]["with"]["workspaces"] == ""
+    assert linux["Cache Linux Cargo downloads"]["with"]["key"] == (
+        "desktop-candidate-linux-downloads-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}"
+    )
+    assert linux["Fetch locked Linux Rust dependencies through the mirror"]["uses"] == (
+        "./.github/actions/setup-cargo-mirror"
+    )
+    assert linux["Cache Linux pnpm dependencies"]["uses"] == "./.github/actions/cache-pnpm"
+    assert (
+        "ci_python_mirror.py sync --locked"
+        in next(step for step in steps if step.get("name") == "Verify exact source and version before building")["run"]
+    )
+    assert (
+        'node "$PC_CI_NODE_INSTALLER" pnpm install --frozen-lockfile'
+        in next(step for step in steps if step.get("name") == "Build the unsigned product configuration")["run"]
+    )
 
 
 def test_cancelled_or_draft_runs_cannot_start_terminal_runner_jobs():

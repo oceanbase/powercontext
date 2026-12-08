@@ -112,7 +112,7 @@ result = await agent.ainvoke(
 
 agent 的模型请求经过 PowerContext gateway 时，gateway 为每次模型调用准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on`
 后，gateway 也会采集这一轮。Core 检查 gateway 转发的每个请求，拒绝不是 gateway 注入的 prepared-context 块，
-在每种隐私模式下都是如此：Core 返回 HTTP 422，gateway 返回 HTTP 503 `gate_paused`。
+在每种隐私模式下都是如此：Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`。
 `create_powercontext_deep_agent` 会给主 agent、内置的 `general-purpose` subagent 和每个声明式 subagent 加入
 `PowerContextMiddleware`，而 middleware 会向每次模型调用添加这样的块。适配层没有关闭召回的选项，因此模型经过
 gateway 的 agent 请改用 Deep Agents 自带的 `create_deep_agent` 创建，并从 `middleware=` 和各 subagent 定义中移除

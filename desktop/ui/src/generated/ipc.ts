@@ -92,7 +92,7 @@ export type MemoryContext = { connectionId: string, endpoint: string, serverId: 
 export type WriteStatus = "pending" | "succeeded" | "failed" | "unknown";
 export type WriteRecord = { operationId: string, context: MemoryContext, status: WriteStatus, references: Array<ArtifactReference>, error: ApiFailure | null, };
 export type WriteOutcome = { record: WriteRecord, result: MemorySaveResponse | null, };
-export type DesktopState = { generation: number, profiles: Array<ProfileView>, reports: Array<CheckReport>, active: ActiveView | null, compatibilityProfiles: Array<CompatibilityProfile>, pendingCredentialCleanup: number, lastWrite: WriteRecord | null, };
+export type DesktopState = { generation: number, profiles: Array<ProfileView>, reports: Array<CheckReport>, active: ActiveView | null, retryGeneration?: number, compatibilityProfiles: Array<CompatibilityProfile>, pendingCredentialCleanup: number, lastWrite: WriteRecord | null, };
 export type ApiFailure = { code: SafeError, requestId: string | null,
 /**
  * Conservatively true once handed to the HTTP client, even if delivery is uncertain.
@@ -223,6 +223,8 @@ capture_batch_sources?: number, };
 export type ContractVersion = { major: number, minor: number, };
 export type DreamOperation = "refine_experience" | "derive_skill" | "revise_skill" | "revise_profile" | "revise_memory" | "revise_topic_memory" | "refresh_handoff" | "revise_prompt" | "revise_tags";
 export type Effect = "review_then_publish" | "review_then_publish_configuration" | "review_then_replace_tags";
+export type ErrorDetail = { code: string, message: string, details: Record<string, unknown> | null, };
+export type ErrorResponse = { error: ErrorDetail, };
 export type ExactScopeSelection = { mode: ExactScopeSelectionMode, scope_ids: Array<string>, };
 export type ExactScopeSelectionMode = "exact";
 export type ExtractionBackground = {

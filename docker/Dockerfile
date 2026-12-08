@@ -16,6 +16,7 @@ ENV UV_COMPILE_BYTECODE=1 \
 WORKDIR /app
 
 COPY pyproject.toml uv.lock README.md LICENSE ./
+COPY LICENSES/ ./LICENSES/
 COPY src/ ./src/
 
 ARG POWERCONTEXT_VERSION
@@ -31,6 +32,7 @@ RUN --mount=type=cache,id=powercontext-uv,target=/root/.cache/uv \
     --no-editable \
     --extra cli \
     --extra server \
+    --extra seekdb \
     --extra tracing-otlp \
     --refresh-package powercontext \
     && test "$(.venv/bin/python -c 'from importlib.metadata import version; print(version("powercontext"))')" \
@@ -46,10 +48,12 @@ RUN groupadd --gid 10001 powercontext \
 
 WORKDIR /app
 
+# A whole-object default lets both JSON and nested database settings select another backend.
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     POWERCONTEXT_HOME=/data \
+    POWERCONTEXT_SERVER_DATABASE='{"kind":"seekdb"}' \
     POWERCONTEXT_SERVER_HTTP_HOST=0.0.0.0 \
     POWERCONTEXT_SERVER_HTTP_PORT=8000
 
@@ -66,8 +70,9 @@ USER powercontext
 VOLUME ["/data"]
 EXPOSE 8000
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+# Empty seekdb volumes initialize the native engine and managed schema before HTTP becomes ready.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
+    CMD ["python", "-c", "import os, urllib.request; port = int(os.environ.get('POWERCONTEXT_SERVER_HTTP_PORT', '8000')); urllib.request.urlopen(f'http://127.0.0.1:{port}/health/ready', timeout=3)"]
 
 ENTRYPOINT ["powercontext"]
 CMD ["server", "run"]

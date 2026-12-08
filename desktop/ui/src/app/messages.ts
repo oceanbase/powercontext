@@ -38,6 +38,11 @@ export const messages = {
       "确认实际 Server 地址、认证方式及受支持的兼容配置；已有独立运行的 Server 可直接连接，无需重复安装。",
     prepareServerConnect:
       "准备完成后，连接已有 Server，保存配置并显式激活，再选择精确 Scope。Desktop 不会自动连接或恢复 Scope。",
+    quickConnectFailed: "连接失败",
+    retryQuickConnect: "重试连接",
+    dismissQuickConnectError: "关闭错误提示",
+    quickConnectSucceeded: (name: string) => `已连接到 ${name}`,
+    closeNotification: "关闭通知",
     connectionUpdating: "正在更新连接状态…",
     connectionUpdatingHint:
       "可以浏览其他页面。连接操作完成前，记忆编辑、保存、搜索、精确读取及范围切换暂不可用；完成后请核对当前连接与精确 Scope。",
@@ -47,6 +52,9 @@ export const messages = {
     stateFailed: "无法加载 Desktop 状态",
     retryState: "重新加载本机状态",
     retryRead: "重试读取",
+    interruptedConnection: "连接已中断。请重试以返回原空间。",
+    chooseSpace: "选择记忆空间",
+    chooseSpaceHint: "请使用顶部的空间选择器继续。",
     restartScopeSearch: "从第一页重新查找",
     operationPending: "操作正在进行，请稍候…",
     connectionsEmptyHint:
@@ -244,6 +252,11 @@ export const messages = {
       "Confirm the actual Server address, authentication method and supported compatibility profile. An independently running Server can be connected without reinstalling it.",
     prepareServerConnect:
       "When ready, connect the existing Server, save and explicitly activate its profile, then select an exact Scope. Desktop does not automatically connect or restore a Scope.",
+    quickConnectFailed: "Connection failed",
+    retryQuickConnect: "Retry connection",
+    dismissQuickConnectError: "Dismiss error",
+    quickConnectSucceeded: (name: string) => `Connected to ${name}`,
+    closeNotification: "Close notification",
     connectionUpdating: "Updating connection state…",
     connectionUpdatingHint:
       "You can browse other pages. Memory editing, saving, searching, exact reads and Scope switching are unavailable until the connection operation finishes. Then verify the current connection and exact Scope.",
@@ -253,6 +266,10 @@ export const messages = {
     stateFailed: "Could not load Desktop state",
     retryState: "Reload local state",
     retryRead: "Retry read",
+    interruptedConnection:
+      "The connection was interrupted. Retry to return to your space.",
+    chooseSpace: "Choose a memory space",
+    chooseSpaceHint: "Use the space picker above to continue.",
     restartScopeSearch: "Search again from the first page",
     operationPending: "An operation is in progress. Please wait…",
     connectionsEmptyHint:
