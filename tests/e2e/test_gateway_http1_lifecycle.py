@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Spawned Rust Gateway + actual Python Core UDS + controlled local provider.
+"""Spawned Rust Gateway + actual Python Core (UDS or loopback HTTP) + controlled provider.
 
 Core startup/build failures fail acceptance; this suite never substitutes a mock Core.
 """
@@ -26,6 +26,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,7 +36,14 @@ from threading import Event, Lock, Thread
 import httpx
 import pytest
 
-from tests.e2e.test_server_uds import _HEADERS, _TOKEN, _environment, _running_server
+from tests.e2e.test_server_uds import (
+    _HEADERS,
+    _TOKEN,
+    _environment,
+    _free_tcp_port,
+    _gateway_core_environment,
+    _running_server,
+)
 
 _ROOT = Path(__file__).resolve().parents[2]
 _KEY = "disposable-gateway-lifecycle-key"
@@ -61,7 +69,8 @@ def gateway_binary():
         text=True,
         timeout=120,
     )
-    return _ROOT / "gateway/target/debug/pc-gateway"
+    executable = "pc-gateway.exe" if os.name == "nt" else "pc-gateway"
+    return _ROOT / "gateway/target/debug" / executable
 
 
 class _Provider(ThreadingHTTPServer):
@@ -145,7 +154,7 @@ class _ProviderHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
             pass  # Local cancellation does not claim provider rollback.
         finally:
             if hold:
@@ -153,14 +162,14 @@ class _ProviderHandler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def _gateway(binary, directory, uds, upstream, scope, *, disambiguation=False):
+def _gateway(binary, directory, core_socket, http_port, upstream, scope, *, disambiguation=False):
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
         address = reserved.getsockname()
     environment = {key: value for key, value in os.environ.items() if not key.startswith("PC_GATEWAY_")}
+    environment.update(_gateway_core_environment(core_socket, http_port))
     environment.update({
         "PC_GATEWAY_LISTEN": f"{address[0]}:{address[1]}",
-        "PC_GATEWAY_CORE_UDS": str(uds),
         "PC_GATEWAY_CORE_TOKEN": _TOKEN,
         "PC_GATEWAY_UPSTREAM_URL": upstream,
         "PC_GATEWAY_UPSTREAM_URL_RESPONSES": upstream,
@@ -255,9 +264,10 @@ def test_disambiguation_respects_enforcing_core_output_limit(
                 },
             }
         })
-        uds = short_tmp_path / "core.sock"
+        core_socket = short_tmp_path / "core.sock"
+        http_port = _free_tcp_port() if os.name == "nt" else None
         try:
-            with _running_server(tmp_path, uds, environment) as (_, core):
+            with _running_server(tmp_path, core_socket, environment, http_port=http_port) as (_, core):
                 created = core.post(
                     "/v1/scopes",
                     json={
@@ -278,7 +288,9 @@ def test_disambiguation_respects_enforcing_core_output_limit(
                     },
                 )
                 assert granted.status_code == 201, granted.text
-                with _gateway(gateway_binary, tmp_path, uds, endpoint, scope, disambiguation=True) as (_, client, _):
+                with _gateway(
+                    gateway_binary, tmp_path, core_socket, http_port, endpoint, scope, disambiguation=True
+                ) as (_, client, _):
                     body = {"model": "test", limit: 256, items: [{"role": "user", "content": "Continue."}]}
                     if protocol == "openai-responses":
                         body["store"] = False
@@ -296,7 +308,7 @@ def test_disambiguation_respects_enforcing_core_output_limit(
 
 
 @pytest.mark.parametrize("protocol", ["openai-chat", "openai-responses"])
-def test_real_core_uds_model_disconnect_delivery_and_fallback(tmp_path, short_tmp_path, gateway_binary, protocol):
+def test_real_core_model_disconnect_delivery_and_fallback(tmp_path, short_tmp_path, gateway_binary, protocol):
     provider = _Provider(protocol)
     success_status = 201 if protocol == "openai-chat" else 200
     thread = Thread(target=provider.serve_forever)
@@ -330,9 +342,10 @@ def test_real_core_uds_model_disconnect_delivery_and_fallback(tmp_path, short_tm
             },
         }
     })
-    uds = short_tmp_path / "core.sock"
+    core_socket = short_tmp_path / "core.sock"
+    http_port = _free_tcp_port() if os.name == "nt" else None
     try:
-        with _running_server(tmp_path, uds, environment) as (_, core):
+        with _running_server(tmp_path, core_socket, environment, http_port=http_port) as (_, core):
             created = core.post(
                 "/v1/scopes",
                 json={
@@ -352,7 +365,7 @@ def test_real_core_uds_model_disconnect_delivery_and_fallback(tmp_path, short_tm
                 },
             )
             assert granted.status_code == 201, granted.text
-            with _gateway(gateway_binary, tmp_path, uds, endpoint, created.json()["scope_id"]) as (
+            with _gateway(gateway_binary, tmp_path, core_socket, http_port, endpoint, created.json()["scope_id"]) as (
                 address,
                 client,
                 _process,
@@ -465,11 +478,23 @@ def _pending_shutdown_request(address, mode, process, provider, body, path):
     return connection
 
 
-def _signal_and_verify_closed_admission(process, address, bypass, body, path):
+def _request_stop(binary, process) -> None:
+    if os.name == "nt":
+        result = subprocess.run(
+            [str(binary), "stop", str(process.pid)], capture_output=True, text=True, timeout=5, check=False
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+    else:
+        process.send_signal(signal.SIGTERM)
+
+
+def _signal_and_verify_closed_admission(binary, process, address, bypass, body, path):
     # A TCP connection established before shutdown cannot start new
     # model work after the listener and admission have closed.
+    _request_stop(binary, process)
+    # Windows process creation makes the stop CLI itself take measurable time.
+    # Charge Gateway drain from completion of the stop request, not CLI startup.
     started = time.monotonic()
-    process.send_signal(signal.SIGTERM)
     while True:
         try:
             probe = socket.create_connection(address, timeout=0.1)
@@ -479,7 +504,9 @@ def _signal_and_verify_closed_admission(process, address, bypass, body, path):
             probe.close()
         assert time.monotonic() - started < 2, "listener remained open"
         time.sleep(0.01)
-    if process.poll() is None:
+    if process.poll() is None and os.name != "nt":
+        # A repeated Unix signal exercises the same first-signal deadline; the
+        # Windows manual-reset stop event already remains signaled.
         process.send_signal(signal.SIGINT)
     try:
         payload = json.dumps(body).encode()
@@ -489,7 +516,7 @@ def _signal_and_verify_closed_admission(process, address, bypass, body, path):
             + payload
         )
         response_started = bypass.recv(1, socket.MSG_PEEK)
-    except (BrokenPipeError, ConnectionResetError):
+    except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
         return started
     if response_started:
         # An accepted connection can still report the shutdown decision after
@@ -503,7 +530,7 @@ def _signal_and_verify_closed_admission(process, address, bypass, body, path):
 
 
 @pytest.mark.parametrize("mode", ["normal", "unsent", "expiry", "fallback", "earlier_request"])
-def test_real_core_uds_staged_shutdown(tmp_path, short_tmp_path, gateway_binary, mode):
+def test_real_core_staged_shutdown(tmp_path, short_tmp_path, gateway_binary, mode):
     provider = _Provider("openai-chat")
     provider.hold = True
     provider.hold_timeout = 40
@@ -531,8 +558,10 @@ def test_real_core_uds_staged_shutdown(tmp_path, short_tmp_path, gateway_binary,
     path = "/gateway/v1/chat/completions"
     connection = None
     bypass = None
+    core_socket = short_tmp_path / "core.sock"
+    http_port = _free_tcp_port() if os.name == "nt" else None
     try:
-        with _running_server(tmp_path, short_tmp_path / "core.sock", environment) as (_, core):
+        with _running_server(tmp_path, core_socket, environment, http_port=http_port) as (_, core):
             created = core.post(
                 "/v1/scopes",
                 json={
@@ -553,7 +582,7 @@ def test_real_core_uds_staged_shutdown(tmp_path, short_tmp_path, gateway_binary,
                 },
             )
             assert granted.status_code == 201, granted.text
-            with _gateway(gateway_binary, tmp_path, short_tmp_path / "core.sock", endpoint, scope) as (
+            with _gateway(gateway_binary, tmp_path, core_socket, http_port, endpoint, scope) as (
                 address,
                 client,
                 process,
@@ -565,7 +594,7 @@ def test_real_core_uds_staged_shutdown(tmp_path, short_tmp_path, gateway_binary,
                 connection = _pending_shutdown_request(address, mode, process, provider, body, path)
                 bypass = socket.create_connection(address, timeout=2)
                 sends_before_shutdown = provider.sends
-                started = _signal_and_verify_closed_admission(process, address, bypass, body, path)
+                started = _signal_and_verify_closed_admission(gateway_binary, process, address, bypass, body, path)
                 assert provider.sends == sends_before_shutdown, "shutdown admitted a new model request"
                 if mode == "normal":
                     assert process.poll() is None, "handed-off model call must keep draining"
@@ -595,7 +624,8 @@ def test_real_core_uds_staged_shutdown(tmp_path, short_tmp_path, gateway_binary,
                 assert provider.sends == int(mode in {"normal", "expiry", "earlier_request"})
                 # Rust shutdown does not own the Python Core/database lifecycle.
                 assert core.get("/health/ready").status_code == 200
-                print(f"linux HTTP/1 Core-UDS mode={mode} budget=25/30s exit=0 elapsed={elapsed:.3f}s")
+                transport = "HTTP" if http_port is not None else "UDS"
+                print(f"{sys.platform} HTTP/1 Core-{transport} mode={mode} budget=25/30s exit=0 elapsed={elapsed:.3f}s")
     finally:
         if connection is not None:
             connection.close()

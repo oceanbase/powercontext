@@ -135,3 +135,50 @@ jobs:
             tests/e2e/test_gateway_authentication.py \
             tests/e2e/test_gateway_process_fixture.py \
             tests/e2e/test_gateway_http1_lifecycle.py -q
+
+  windows:
+    needs: changes
+    if: >-
+      ${{ !cancelled() &&
+          ((inputs.suites == '' && needs.changes.result != 'success') || fromJSON(inputs.suites || needs.changes.outputs.suites || '{}').gateway) }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust MSVC toolchain
+        uses: ./.github/actions/setup-rust-toolchain
+        with:
+          toolchain: '1.95.0-x86_64-pc-windows-msvc'
+          components: rustfmt clippy
+      - name: Cache Rust dependencies and compilation
+        uses: ./.github/actions/setup-rust-cache
+        with:
+          workspaces: gateway -> target
+          shared-key: gateway-windows
+          cache-bin: false
+          cache-on-failure: true
+      - name: Format check
+        run: cargo fmt --manifest-path gateway/Cargo.toml --all --check
+      - name: Clippy Windows-specific code
+        run: cargo clippy --locked --manifest-path gateway/Cargo.toml --all-targets -- -D warnings
+      - name: Install Python Core for real loopback HTTP acceptance
+        uses: ./.github/actions/setup-python-env
+        with:
+          python-version: '3.12'
+          shared-cache: 'true'
+      - name: Run Gateway workspace tests
+        run: cargo test --locked --manifest-path gateway/Cargo.toml --workspace
+      - name: Check Gateway authentication and HTTP lifecycle over real Windows processes
+        run: |
+          cargo build --locked --manifest-path gateway/Cargo.toml --bin pc-gateway
+          test -f gateway/target/debug/pc-gateway.exe
+          export PC_GATEWAY_BINARY="$PWD/gateway/target/debug/pc-gateway.exe"
+          uv run --locked --no-sync pytest \
+            tests/e2e/test_gateway_authentication.py \
+            tests/e2e/test_gateway_process_fixture.py \
+            tests/e2e/test_gateway_http1_lifecycle.py -q

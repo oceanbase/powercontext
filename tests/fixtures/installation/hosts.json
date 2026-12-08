@@ -40,6 +40,21 @@
       }
     },
     {
+      "id": "gateway-requires-local-profile",
+      "args": [
+        "--profile",
+        "client",
+        "--gateway"
+      ],
+      "git": false,
+      "expected": {
+        "exit_code": 1,
+        "runtime_installed": false,
+        "selected_hosts": [],
+        "error_contains": "--gateway requires --profile local"
+      }
+    },
+    {
       "id": "explicit-hosts",
       "args": [
         "--host",

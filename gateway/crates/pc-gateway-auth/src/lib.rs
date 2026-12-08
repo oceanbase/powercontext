@@ -28,6 +28,8 @@ mod managed;
 mod oauth;
 mod qwen;
 mod store;
+#[cfg(windows)]
+mod windows_security;
 
 pub use grok::{GROK_CLIENT_ID, GROK_ISSUER, GROK_SCOPE};
 

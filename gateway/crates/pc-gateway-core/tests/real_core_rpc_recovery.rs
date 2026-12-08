@@ -16,6 +16,8 @@
 //! 覆盖三个场景：content-length 精确、chunked（含 trailer）、content-length 超读截断。
 
 //! Required real Python Core acceptance: startup failures fail, never skip.
+#![cfg(unix)]
+
 use pc_gateway_core::{GateClient, GateError, UdsGateClient};
 use pc_gateway_types::{CaptureContentSource, CaptureContentSourcesRequest, PrepareContextRequest};
 use serde_json::{json, Value};

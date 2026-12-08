@@ -349,10 +349,20 @@ async fn refused_model_connect_requires_fresh_admission_and_obeys_stops() {
             ReqwestTransport::default(),
             NonZeroU32::new(2).unwrap(),
         );
-        let control = RequestControl::new(
-            tokio::time::Instant::now() + Duration::from_millis(250),
-            None,
-        );
+        // Some Windows network filters delay the loopback connection-refused
+        // result for several seconds. Keep the same re-admission assertions, but
+        // do not expire the whole request before the first NotSent outcome.
+        let request_budget = if cfg!(windows) {
+            Duration::from_secs(10)
+        } else {
+            Duration::from_millis(250)
+        };
+        let recheck_budget = if cfg!(windows) {
+            Duration::from_secs(10)
+        } else {
+            Duration::from_secs(2)
+        };
+        let control = RequestControl::new(tokio::time::Instant::now() + request_budget, None);
         let cancellation = control.cancellation();
         let observation = control.observation();
         let mut managed = call();
@@ -360,7 +370,7 @@ async fn refused_model_connect_requires_fresh_admission_and_obeys_stops() {
         managed.sediment = false;
         let execute = executor.run(control, managed, &OpenAiChatRenderer, &NoopEvidenceSink);
         let supervise = async {
-            tokio::time::timeout(Duration::from_secs(2), recheck_entered.notified())
+            tokio::time::timeout(recheck_budget, recheck_entered.notified())
                 .await
                 .unwrap();
             let provider = match mode {

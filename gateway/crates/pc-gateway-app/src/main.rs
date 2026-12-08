@@ -15,12 +15,15 @@
 //! 薄二进制：端口接管 + 模型入口。所有执行逻辑在 `pc-gateway-core`。
 //!
 //! PR #2199 部署形态：
-//! - 同机组合：`PC_GATEWAY_CORE_UDS` 指向 Python 的 UDS；网关独占公网端口，
-//!   非 `/gateway/*` 流量反向代理到 UDS（原 Core/MCP 路由透传）。
-//! - 独立运行：`PC_GATEWAY_CORE_BASE` 直连远端 PowerContext（无代理）。
+//! - 同机组合：Unix 上 `PC_GATEWAY_CORE_UDS` 指向 Python 的 UDS；Windows 上
+//!   使用 loopback `PC_GATEWAY_CORE_BASE` 并显式设置 `PC_GATEWAY_CORE_PROXY=on`。
+//!   网关独占公网端口，非 `/gateway/*` 流量反向代理到 Core（原 Core/MCP 路由透传）。
+//! - 独立运行：`PC_GATEWAY_CORE_BASE` 直连 PowerContext（默认无代理）。
 //!
 //! 环境变量：PC_GATEWAY_LISTEN、PC_GATEWAY_CORE_UDS、PC_GATEWAY_CORE_BASE、
+//! PC_GATEWAY_CORE_PROXY、
 //! PC_GATEWAY_API_KEY（网关密钥，替代服务商 key）、PC_GATEWAY_CORE_TOKEN、
+//! PC_GATEWAY_UPSTREAM_URL、
 //! PC_GATEWAY_UPSTREAM_API_KEY、PC_GATEWAY_UPSTREAM_PROFILE、
 //! PC_GATEWAY_MAX_ATTEMPTS、PC_GATEWAY_TARGET_BINDING（=required 时非 bound
 //! 姿态启动失败）、PC_GATEWAY_UPSTREAM_PROXY（=direct 或显式代理地址）。
@@ -100,11 +103,29 @@ async fn main() {
     }
     if arguments.len() == 1 && (arguments[0] == "--help" || arguments[0] == "-h") {
         println!(
-            "Usage: pc-gateway [--version | --help | login <copilot|qwen|kimi> <new-credential-file>]\n\
+            "Usage: pc-gateway [--version | --help | stop <pid> | login <copilot|qwen|kimi> <new-credential-file>]\n\
              With no arguments, run the Gateway using PC_GATEWAY_* environment variables.\n\
+             Stop sends SIGTERM on Unix or signals the process-local Windows stop event.\n\
              Configuration: https://powercontext.oceanbase.io/en/docs/operate/deploy-server/"
         );
         return;
+    }
+    if let [command, pid] = arguments.as_slice() {
+        if command == "stop" {
+            let parsed = pid
+                .to_str()
+                .and_then(|value| value.parse::<u32>().ok())
+                .filter(|pid| shutdown::valid_stop_pid(*pid));
+            let Some(pid) = parsed else {
+                eprintln!("Usage: pc-gateway stop <pid>");
+                std::process::exit(2);
+            };
+            if let Err(error) = shutdown::request_stop(pid) {
+                eprintln!("could not stop Gateway process {pid}: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
     }
     if !arguments.is_empty() {
         let result = match arguments.as_slice() {
@@ -210,14 +231,21 @@ async fn main() {
     {
         tracing::warn!("model HTTP requests inherit environment proxy configuration subject to bypass rules; trust configured proxies; set PC_GATEWAY_UPSTREAM_PROXY=direct to disable inheritance");
     }
-    let core_link = CoreLink::from_env();
+    let core_link = CoreLink::from_env().unwrap_or_else(|reason| {
+        eprintln!("{reason}");
+        std::process::exit(2);
+    });
     if target_binding_required {
         core_link.validate_target_resolution_transport().unwrap_or_else(|_| {
             eprintln!("PC_GATEWAY_TARGET_BINDING=required requires Core over UDS, HTTPS or literal loopback HTTP");
             std::process::exit(2);
         });
     }
-    let proxy_state = proxy::ProxyState::from_env();
+    let proxy_state = proxy::ProxyState::from_env().unwrap_or_else(|reason| {
+        eprintln!("{reason}");
+        std::process::exit(2);
+    });
+    let combined_deployment = proxy_state.is_combined();
     let subscription = subscription_from_env().unwrap_or_else(|reason| {
         eprintln!("{reason}");
         std::process::exit(2);
@@ -463,7 +491,7 @@ async fn main() {
         api_key,
         injection: injection_mode(
             std::env::var("PC_GATEWAY_INJECTION").ok().as_deref(),
-            std::env::var("PC_GATEWAY_CORE_UDS").is_ok(),
+            combined_deployment,
         ),
         inject_code: matches!(
             std::env::var("PC_GATEWAY_INJECTION_CODE").as_deref(),
@@ -517,6 +545,7 @@ async fn main() {
         skipped_prepare = totals.skipped_prepare,
         "gateway turn classification totals"
     );
+    shutdown.mark_complete();
     serving.expect("serve");
 }
 
@@ -718,7 +747,7 @@ pub enum Injection {
     All,
 }
 
-/// `PC_GATEWAY_INJECTION`：`on` 不要求会话 ID 即注入，`off` 关闭。未设置时，同机组合部署（经 UDS 连接已配置的 Core）
+/// `PC_GATEWAY_INJECTION`：`on` 不要求会话 ID 即注入，`off` 关闭。未设置时，同机组合部署（UDS 或显式 HTTP 代理）
 /// 默认只注入有显式或推导会话 ID 的请求，不会让工具循环的每一步都重新准备；独立部署默认关闭。
 /// 其他取值按关闭处理并告警，拼写错误不会意外开启注入。
 fn injection_mode(setting: Option<&str>, combined: bool) -> Injection {

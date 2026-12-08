@@ -54,15 +54,17 @@ cargo run --locked --manifest-path gateway/Cargo.toml -p pc-gateway-core --examp
 
 ## Run
 
-Download the matching native archive from the [PowerContext Release](https://github.com/oceanbase/powercontext/releases) and verify its SHA256 before installation. Linux (glibc 2.28+) and macOS 15+ archives cover x86_64 and arm64; macOS archives are unsigned and not notarized. Core and provider CLI requirements apply separately from the Gateway's platform baseline. See [Install the Gateway](../docs/en/docs/operate/install-gateway.md) / [安装 Gateway](../docs/zh/docs/operate/install-gateway.md) for commands, Core configuration, compatibility checks and upgrade steps. `pc-gateway --version` reports release version, source commit and target without connecting to Core. Python packages do not include this executable.
+Download the matching native archive from the [PowerContext Release](https://github.com/oceanbase/powercontext/releases) and verify its SHA256 before installation. Linux (glibc 2.28+) and macOS 15+ archives cover x86_64 and arm64; macOS archives are unsigned and not notarized. The Windows archive targets `x86_64-pc-windows-msvc` on Windows 11 x64 build 22000 or later. Windows ZIP availability depends on the selected Release; older Releases may not include it. Core remains experimental on native Windows, and not every subscription provider has been live-tested there. Core and provider CLI requirements apply separately from the Gateway's platform baseline. See [Install the Gateway](../docs/en/docs/operate/install-gateway.md) / [安装 Gateway](../docs/zh/docs/operate/install-gateway.md) for commands, Core configuration, compatibility checks and upgrade steps. `pc-gateway --version` reports release version, source commit and target without connecting to Core. Python packages do not include this executable.
 
-If the selected Release has no Gateway archive, build from its source tag. From the repository root:
+If the selected Release lacks the Gateway archive for your platform, build from its source tag. From the repository root:
 
 ```bash
-cargo build --locked --manifest-path gateway/Cargo.toml --release
+cargo build --locked --manifest-path gateway/Cargo.toml --release -p pc-gateway-app
 ```
 
-For a combined deployment, start Core on a private Unix socket and configure an approved upstream profile and an accessible Scope:
+The executable is `gateway/target/release/pc-gateway` on Unix and `gateway\target\release\pc-gateway.exe` on Windows. Windows source builds require the Rust MSVC toolchain and Visual Studio C++ build tools.
+
+For a combined deployment on Linux or macOS, start Core on a private Unix socket and configure an approved upstream profile and an accessible Scope:
 
 ```bash
 PC_GATEWAY_CORE_UDS=/path/to/core.sock \
@@ -74,9 +76,9 @@ PC_GATEWAY_UPSTREAM_API_KEY_CHAT="$PROVIDER_API_KEY" \
 ./gateway/target/release/pc-gateway
 ```
 
-The Rust process owns the public listener and forwards other routes to Core over UDS. For a standalone Gateway, set `PC_GATEWAY_CORE_BASE` to the Core HTTP URL instead; standalone mode does not reverse-proxy Core routes.
+The Rust process owns the public listener and forwards other routes to Core over UDS. Windows rejects `PC_GATEWAY_CORE_UDS`; for same-host Core API, MCP and Dashboard forwarding, keep `PC_GATEWAY_CORE_BASE` at a loopback HTTP URL and explicitly set `PC_GATEWAY_CORE_PROXY=on`. HTTP proxy mode accepts plain HTTP Core bases on loopback hosts such as `127.0.0.1`, `::1`, or `localhost`, with an optional port and path prefix, and rejects remote hosts, HTTPS, URL credentials, query strings and fragments. For a standalone Gateway, leave HTTP proxy forwarding off and set `PC_GATEWAY_CORE_BASE` to the Core HTTP URL; standalone mode does not reverse-proxy Core routes and requires `PC_GATEWAY_INJECTION=on` for context injection.
 
-`PC_GATEWAY_API_KEY` authenticates the two model routes and is required on a non-loopback listener. Forwarded Core API, MCP and Dashboard requests retain the client's credentials. `PC_GATEWAY_CORE_TOKEN` authenticates Gateway-initiated Core calls. See [deployment authentication](../docs/en/docs/operate/deploy-server.md#gateway-authentication-boundaries) before exposing the service.
+`PC_GATEWAY_API_KEY` authenticates the two model routes and is required on a non-loopback listener. Loopback placement is not an authentication boundary. Forwarded Core API, MCP and Dashboard requests retain the client's credentials. `PC_GATEWAY_CORE_TOKEN` authenticates Gateway-initiated Core calls and is not substituted for those client credentials. Gateway-created credential stores and their lock files receive a current-user-only Windows DACL; on Unix they use mode `0600`. See [deployment authentication](../docs/en/docs/operate/deploy-server.md#gateway-authentication-boundaries) before exposing the service.
 
 Request size, response buffering and concurrency have separate limits. The effective input limit includes Core's advertised capacity and the parser ceiling; increasing a deployment setting cannot bypass either. See [byte capacity](../docs/en/docs/operate/deploy-server.md#gateway-byte-capacity) for limits and failure statuses. Operational JSONL omits request and response bodies; its configuration is in [Gateway evidence](../docs/en/docs/operate/gateway-evidence.md).
 
@@ -148,14 +150,16 @@ Both Core clients allow at most one eligible transport retry. Check and capabili
 
 HTTP Core operations have one 10-second local budget and UDS operations one 30-second local budget, including connection acquisition, writes, both attempts, response bodies and trailers. Managed calls may stop earlier under their shared deadline/cancellation; startup capabilities keeps its independent 10-second bound. The UDS pool bounds idle connections, not active concurrency, and has no capacity-wait queue. Reqwest automatic retries and redirects are disabled. HTTP Core/provider clients use fresh HTTP/1 connections, also preventing hyper's implicit stale-pool replay; this increases connection and TLS setup cost. UDS retains operation-aware keep-alive reuse.
 
-`cargo test --locked --manifest-path gateway/Cargo.toml --workspace` requires an installed project Python at `.venv/bin/python` (override with `PC_TEST_PYTHON`) for mandatory real-Core UDS recovery acceptance. Core startup failure fails that test. The older optional TCP binding tests still use their separate port-8000 availability check.
+On Unix, `cargo test --locked --manifest-path gateway/Cargo.toml --workspace` requires an installed project Python at `.venv/bin/python` (override with `PC_TEST_PYTHON`) for mandatory real-Core UDS recovery acceptance. Core startup failure fails that test. The real-Core UDS recovery and UDS pool tests are Unix-only and do not run on Windows. The older optional TCP binding tests still use their separate port-8000 availability check.
 
 ## Staged process shutdown
 
 On Unix, SIGTERM or Ctrl-C closes model-attempt admission directly in the signal handler. The first handler invocation records a monotonic timestamp; repeated signals never restart the budget. Before listening, the app installs the handlers and starts a native watchdog thread independent of Tokio. The listener then closes and existing HTTP/1 connections enter graceful shutdown. Established or buffered requests cannot bypass closed model admission. Calls still in intake, prepare, admission, or retry admission stop with `gateway_shutdown` when no model request is outstanding.
 
+On Windows, Ctrl-C and console control events use the console handler, while `pc-gateway stop <pid>` signals the per-process `Local\PowerContextGatewayStop-<pid>` event. These paths request the same admission closure and drain as Unix signals. `stop` only signals; confirm that the process has exited before replacing its EXE. The 25-second drain and 30-second total exit deadlines below apply on both platforms.
+
 Already handed-off calls may finish response checks, capture, and local delivery under their original 180-second request deadline and a common drain deadline 25 seconds after the first signal. Normally drained calls retain their business result without a shutdown stop reason. Explicit cancellation and observable disconnect still stop work. A transport attempt subsequently proved unsent cannot retry. Fallback keeps its Core authentication, independent quota, and long connections during normal service; its connections share shutdown deadlines, including long MCP SSE streams.
 
-At drain expiry, the service ends remaining connections, cancels managed tasks, and joins their actual owners. Hyper, inline request/body work, and pending output are destroyed before connection-held permits and controls are released. Owner joins and Tokio runtime destruction must finish before the same signal's 30-second total exit deadline. The watchdog remains armed after the owner set empties. If cleanup cannot finish, it invokes Unix `_exit(1)` without further logging, destructors, atexit hooks, or joins. This covers non-yielding request work and already-running `spawn_blocking` tasks; Tokio cannot preempt them. As with any process deadline, OS scheduling has a finite measurement tolerance.
+At drain expiry, the service ends remaining connections, cancels managed tasks, and joins their actual owners. Hyper, inline request/body work, and pending output are destroyed before connection-held permits and controls are released. Owner joins and Tokio runtime destruction must finish before the same signal's 30-second total exit deadline. The watchdog remains armed after the owner set empties. If cleanup cannot finish, it invokes Unix `_exit(1)` or Windows `TerminateProcess` with exit code 1, without further logging, destructors, atexit hooks, or joins. This covers non-yielding request work and already-running `spawn_blocking` tasks; Tokio cannot preempt them. As with any process deadline, OS scheduling has a finite measurement tolerance.
 
 Abnormal process exit is not proof of per-request cleanup, provider rollback, or client receipt. Known or uncertain remote operations retain their meaning. This executable does not start a Python supervisor, close the Python Core database, or implement restart generations. The RFC 2199 parent must own those responsibilities and confirm the old Rust PID has exited before restart. The Rust embedding API still leaves service signals and process lifetime to its host.

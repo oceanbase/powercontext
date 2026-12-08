@@ -149,15 +149,15 @@ Personal `service` commands, local `ops` management, and Desktop local managemen
 
 When the Server uses UDS, `powercontext source-agent` on a device connects to it through the proxy's HTTP(S) URL given with `--server`; it does not infer a TCP endpoint from `HTTP_PORT`. The Server's own collection runner runs inside the Server and needs no address.
 
-This listener provides the Core transport for the [Rust Gateway design (RFC #2199)](https://github.com/oceanbase/powercontext/pull/2199). The Rust executable, joint launcher, gateway settings, private channel authentication, private routes, and gateway state tables remain separate work. The design assigns the original public TCP port to the gateway, which calls the Core over UDS with channel and user authentication.
+This listener is one Core transport for a combined Gateway deployment. On Linux and macOS, the Gateway can own the public listener and forward Core API, MCP and Dashboard routes over the private socket while retaining client credentials. The [Rust Gateway design (RFC #2199)](https://github.com/oceanbase/powercontext/pull/2199) provides the design background; current platform and configuration limits are in [Install the Gateway](install-gateway.md). Windows rejects UDS and instead uses an explicit loopback HTTP proxy.
 
 Install a [prebuilt Gateway](install-gateway.md) to use the Rust executable without a local Rust toolchain. Core remains a separately installed and configured service.
 
 ### Gateway authentication boundaries
 
-`PC_GATEWAY_API_KEY` applies only to `/gateway/v1/chat/completions` and `/gateway/v1/responses`. A non-loopback Gateway listener requires a valid, nonempty key; that startup check does not authenticate other routes. In a combined deployment (`PC_GATEWAY_CORE_UDS`), requests forwarded to Core retain the client's credentials. Core API, MCP and Dashboard requests follow Core's existing authentication and access-control rules. The Gateway key does not grant Core API access, and UDS does not replace Core authentication.
+`PC_GATEWAY_API_KEY` applies only to `/gateway/v1/chat/completions` and `/gateway/v1/responses`. A non-loopback Gateway listener requires a valid, nonempty key; that startup check does not authenticate other routes. In a combined deployment (`PC_GATEWAY_CORE_UDS`, or `PC_GATEWAY_CORE_PROXY=on` with a loopback HTTP `PC_GATEWAY_CORE_BASE`), requests forwarded to Core retain the client's credentials. Core API, MCP and Dashboard requests follow Core's existing authentication and access-control rules. The Gateway key does not grant Core API access, and UDS or loopback HTTP does not replace Core authentication.
 
-Before exposing a combined deployment, set `POWERCONTEXT_SERVER_ACCESS_MODE=enforced` and configure valid Core authentication credentials, as in the UDS example above. Clients of protected Core routes must use Core credentials. `PC_GATEWAY_CORE_TOKEN` authenticates Gateway-initiated Core calls; the reverse proxy does not substitute it for client credentials.
+Before exposing a combined deployment, set `POWERCONTEXT_SERVER_ACCESS_MODE=enforced` and configure valid Core authentication credentials. The UDS example above shows these settings on Linux and macOS. On Windows, keep Core on its loopback TCP listener and use `PC_GATEWAY_CORE_PROXY=on`; do not expose that Core port to the network. Clients of protected Core routes must use Core credentials. `PC_GATEWAY_CORE_TOKEN` authenticates Gateway-initiated Core calls; the reverse proxy does not substitute it for client credentials.
 
 ### Gateway OAuth subscriptions
 
@@ -177,7 +177,9 @@ PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
 ./target/release/pc-gateway
 ```
 
-Device login also supports `copilot` and `kimi`. It creates a new `0600` file and refuses to overwrite one. For reauthorization, use a new path and update the service configuration. HTTP channels accept only their supported HTTPS endpoints and do not automatically replay model requests after errors or uncertain delivery.
+The example uses UDS on Linux or macOS. On Windows, use PowerShell and Windows credential paths, and replace `PC_GATEWAY_CORE_UDS` with a loopback `PC_GATEWAY_CORE_BASE` plus `PC_GATEWAY_CORE_PROXY=on`, keeping the same token and upstream settings. The same distinction applies to HTTP API-key/upstream channels, OAuth device grants, CLI-login reuse and the Claude CLI adapter: Windows configuration support depends on the selected provider and its own Windows client support. These configuration paths are not a claim that every provider, account, model or CLI version passed live Windows verification. Controlled local-protocol and real Claude CLI process tests do not replace a live-provider check for the selected route.
+
+Device login also supports `copilot` and `kimi`. It creates a new private credential file—mode `0600` on Unix and a current-user-only DACL on Windows—and refuses to overwrite one. For reauthorization, use a new path and update the service configuration. HTTP channels accept only their supported HTTPS endpoints and do not automatically replay model requests after errors or uncertain delivery.
 
 Gemini disables Gateway context injection. Claude CLI accepts fresh text-only turns and requires a confirmed non-enforcing Core deployment. Codex can be withheld when Core requires an output token cap its endpoint cannot enforce. See [Gateway OAuth subscriptions](https://github.com/oceanbase/powercontext/blob/master/gateway/SUBSCRIPTIONS.md) for credentials, routes and Core profile settings.
 
@@ -191,7 +193,7 @@ Use a Gateway with clients trusted to select the Scopes available to its Core cr
 
 ### Gateway context injection
 
-When the gateway connects to the Core over UDS (`PC_GATEWAY_CORE_UDS`, the combined deployment), it injects prepared context by default into Chat and Responses requests that belong to a conversation. Within a conversation it prepares once per new user message and replays the exact result for the rest of that turn, such as an agent's tool loop.
+In a combined deployment, the Gateway injects prepared context by default into Chat and Responses requests that belong to a conversation. Combined mode uses `PC_GATEWAY_CORE_UDS` on Linux or macOS, or `PC_GATEWAY_CORE_PROXY=on` with a loopback HTTP `PC_GATEWAY_CORE_BASE` on Windows. Within a conversation it prepares once per new user message and replays the exact result for the rest of that turn, such as an agent's tool loop.
 
 The gateway identifies the conversation from the first of these request headers with a valid value:
 
@@ -208,7 +210,7 @@ When none of these headers supplies an ID, the gateway can identify a full-histo
 
 A request that carries `X-PowerContext-Turn: internal` is not a conversation turn: the gateway does not infer an ID, prepare, inject or replay context, does not add steering guidance, and does not capture the response as a turn. The before-send check still runs, and the gateway does not forward the header upstream. Only a single, case-insensitive `internal` is accepted; an empty, repeated or other value is rejected with `400 invalid_turn_header` instead of silently treating the request as a turn.
 
-The combined deployment default skips injection if no explicit or inferred ID is available and logs `context injection skipped: no conversation identity`. With `PC_GATEWAY_INJECTION=on`, requests with no ID prepare individually when they have a usable user message. `PC_GATEWAY_INJECTION=off` disables injection and `PC_GATEWAY_INJECTION_RESPONSES=off` disables it for Responses only. Standalone gateways (`PC_GATEWAY_CORE_BASE`) require `PC_GATEWAY_INJECTION=on`. An empty or failed preparation sends the request without injection. Only a user turn queries Core for context; later requests in the same turn reuse the prepared block instead of querying again, and a non-user tail with no replay identity is sent without recall. The gateway classifies every request tail for evidence and logs; see [Gateway call evidence](gateway-evidence.md#turn-classification).
+The combined deployment default skips injection if no explicit or inferred ID is available and logs `context injection skipped: no conversation identity`. With `PC_GATEWAY_INJECTION=on`, requests with no ID prepare individually when they have a usable user message. `PC_GATEWAY_INJECTION=off` disables injection and `PC_GATEWAY_INJECTION_RESPONSES=off` disables it for Responses only. Standalone HTTP gateways (`PC_GATEWAY_CORE_BASE` without `PC_GATEWAY_CORE_PROXY=on`) require `PC_GATEWAY_INJECTION=on`. An empty or failed preparation sends the request without injection. Only a user turn queries Core for context; later requests in the same turn reuse the prepared block instead of querying again, and a non-user tail with no replay identity is sent without recall. The gateway classifies every request tail for evidence and logs; see [Gateway call evidence](gateway-evidence.md#turn-classification).
 
 Set `PC_GATEWAY_INJECTION_CODE=on` to include code evidence from the Scope's code index in the prepared context; it is off by default and requires a configured repository for the Scope. When a replayed value no longer passes the check because a cited source changed (for example, the agent edited a cited file), the gateway discards that conversation's replay and prepares once more for the request instead of returning the withhold.
 

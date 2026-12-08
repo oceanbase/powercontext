@@ -25,8 +25,108 @@ use std::{
 
 const DRAIN: Duration = Duration::from_secs(25);
 const EXIT: Duration = Duration::from_secs(30);
+// Windows terminates the process shortly after a console-close handler returns
+// (~5s control-event timeout). Keep the handler alive within a conservative 4s
+// budget and shorten the drain deadline so in-flight work flushes before return.
+#[cfg(windows)]
+const CONSOLE_CLOSE_DRAIN: Duration = Duration::from_millis(3500);
+#[cfg(windows)]
+const CONSOLE_CLOSE_EXIT: Duration = Duration::from_secs(4);
+#[cfg(windows)]
+const CONSOLE_CLOSE_WAIT: Duration = Duration::from_secs(4);
 // Bound observation of earlier signal timestamps without millisecond wakeups.
 const SIGNAL_POLL: Duration = Duration::from_millis(50);
+
+pub(crate) fn valid_stop_pid(pid: u32) -> bool {
+    // On Unix a negative pid denotes a process group. Never let the u32-to-i32
+    // conversion turn an invalid CLI value into a signal directed at a group.
+    pid > 0 && pid <= i32::MAX as u32
+}
+
+/// Request graceful shutdown of a running Gateway. `stop <pid>` uses SIGTERM
+/// on Unix and a per-process local event on Windows.
+pub(crate) fn request_stop(pid: u32) -> std::io::Result<()> {
+    if !valid_stop_pid(pid) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid Gateway process id",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: kill is called with a positive process id and SIGTERM; no memory access.
+        let result = unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
+        let name = stop_event_name(pid);
+        // SAFETY: name is a NUL-terminated UTF-16 string and the handle is closed
+        // after SetEvent. No inherited handle or foreign pointer is used.
+        unsafe {
+            let handle = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
+            if handle.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            let result = SetEvent(handle);
+            let error = std::io::Error::last_os_error();
+            CloseHandle(handle);
+            if result == 0 {
+                Err(error)
+            } else {
+                Ok(())
+            }
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "stop is unsupported on this platform",
+        ))
+    }
+}
+
+#[cfg(windows)]
+fn stop_event_name(pid: u32) -> Vec<u16> {
+    format!(r"Local\PowerContextGatewayStop-{pid}")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+#[cfg(windows)]
+static CONSOLE_SHUTDOWN: std::sync::OnceLock<Shutdown> = std::sync::OnceLock::new();
+
+#[cfg(windows)]
+unsafe extern "system" fn console_handler(control: u32) -> i32 {
+    use windows_sys::Win32::System::Console::{
+        CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT, CTRL_C_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT,
+    };
+    match control {
+        CTRL_C_EVENT | CTRL_BREAK_EVENT => {
+            if let Some(shutdown) = CONSOLE_SHUTDOWN.get() {
+                shutdown.record_signal();
+            }
+            1
+        }
+        CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT | CTRL_SHUTDOWN_EVENT => {
+            if let Some(shutdown) = CONSOLE_SHUTDOWN.get() {
+                shutdown.record_console_close();
+                let _ = shutdown.wait_for_completion(CONSOLE_CLOSE_WAIT);
+            }
+            1
+        }
+        _ => 0,
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct Deadlines {
@@ -36,6 +136,7 @@ pub(crate) struct Deadlines {
 }
 
 impl Deadlines {
+    #[cfg(test)]
     pub(crate) fn from_signal(started: tokio::time::Instant) -> Self {
         Self {
             drain: started + DRAIN,
@@ -49,18 +150,18 @@ impl Deadlines {
     pub(crate) fn drain(&self) -> tokio::time::Instant {
         self.source
             .as_ref()
-            .and_then(Shutdown::started)
-            .map_or(self.drain, |start| {
-                tokio::time::Instant::from_std(start) + DRAIN
+            .and_then(|source| source.started().map(|start| (start, source.drain_budget())))
+            .map_or(self.drain, |(start, budget)| {
+                tokio::time::Instant::from_std(start) + budget
             })
     }
 
     pub(crate) fn exit(&self) -> tokio::time::Instant {
         self.source
             .as_ref()
-            .and_then(Shutdown::started)
-            .map_or(self.exit, |start| {
-                tokio::time::Instant::from_std(start) + EXIT
+            .and_then(|source| source.started().map(|start| (start, source.exit_budget())))
+            .map_or(self.exit, |(start, budget)| {
+                tokio::time::Instant::from_std(start) + budget
             })
     }
 
@@ -96,6 +197,10 @@ struct Shared {
     // handler, before any runtime scheduling or potentially blocking operation.
     first_signal: AtomicU64,
     admission: ModelAdmission,
+    #[cfg(windows)]
+    console_close: std::sync::atomic::AtomicBool,
+    #[cfg(windows)]
+    completed: (std::sync::Mutex<bool>, std::sync::Condvar),
 }
 
 #[derive(Clone)]
@@ -107,13 +212,74 @@ impl Shutdown {
             origin: Instant::now(),
             first_signal: AtomicU64::new(u64::MAX),
             admission,
+            #[cfg(windows)]
+            console_close: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(windows)]
+            completed: (std::sync::Mutex::new(false), std::sync::Condvar::new()),
         }))
     }
 
+    fn drain_budget(&self) -> Duration {
+        #[cfg(windows)]
+        if self.0.console_close.load(Ordering::SeqCst) {
+            return CONSOLE_CLOSE_DRAIN;
+        }
+        DRAIN
+    }
+
+    fn exit_budget(&self) -> Duration {
+        #[cfg(windows)]
+        if self.0.console_close.load(Ordering::SeqCst) {
+            return CONSOLE_CLOSE_EXIT;
+        }
+        EXIT
+    }
+
     fn record_signal(&self) {
-        // On our supported Unix platforms Instant uses monotonic clock_gettime
-        // (async-signal-safe). No allocator, locks, logging, or Tokio in this path.
+        // Signal/console handlers only read a monotonic clock and use lock-free
+        // atomics. No allocator, locks, logging, or Tokio in this path.
         self.record_signal_at(Instant::now());
+    }
+
+    #[cfg(windows)]
+    fn record_console_close(&self) {
+        self.0.console_close.store(true, Ordering::SeqCst);
+        self.record_signal();
+    }
+
+    #[cfg(windows)]
+    fn wait_for_completion(&self, timeout: Duration) -> bool {
+        let (lock, cvar) = &self.0.completed;
+        let deadline = Instant::now() + timeout;
+        let mut done = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        while !*done {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (guard, result) = cvar
+                .wait_timeout(done, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            done = guard;
+            if result.timed_out() {
+                break;
+            }
+        }
+        *done
+    }
+
+    pub(crate) fn mark_complete(&self) {
+        #[cfg(windows)]
+        {
+            let (lock, cvar) = &self.0.completed;
+            let mut done = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            *done = true;
+            cvar.notify_all();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = self;
+        }
     }
 
     fn record_signal_at(&self, timestamp: Instant) {
@@ -131,14 +297,19 @@ impl Shutdown {
     }
 
     pub(crate) fn deadlines(&self) -> Option<Deadlines> {
-        self.started().map(|start| Deadlines {
-            source: Some(self.clone()),
-            ..Deadlines::from_signal(start.into())
+        self.started().map(|start| {
+            let started = tokio::time::Instant::from_std(start);
+            Deadlines {
+                drain: started + self.drain_budget(),
+                exit: started + self.exit_budget(),
+                source: Some(self.clone()),
+            }
         })
     }
 
     pub(crate) fn install(admission: ModelAdmission) -> std::io::Result<Self> {
         let shutdown = Self::unarmed(admission);
+        #[cfg(unix)]
         for signal in [libc::SIGINT, libc::SIGTERM] {
             let handler = shutdown.clone();
             // SAFETY: record_signal only reads a monotonic clock and uses
@@ -147,6 +318,36 @@ impl Shutdown {
                 signal_hook_registry::register(signal, move || handler.record_signal())?;
             }
         }
+        #[cfg(windows)]
+        let stop_event = {
+            use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+            use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentProcessId};
+
+            CONSOLE_SHUTDOWN
+                .set(shutdown.clone())
+                .map_err(|_| std::io::Error::other("console shutdown already installed"))?;
+            // SAFETY: console_handler is a fixed callback with no captured state,
+            // and the process-lifetime OnceLock keeps its Shutdown value alive.
+            if unsafe { SetConsoleCtrlHandler(Some(console_handler), 1) } == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let name = stop_event_name(unsafe { GetCurrentProcessId() });
+            // SAFETY: the name is NUL-terminated and all pointer arguments are
+            // either null or valid for this call. The handle is intentionally
+            // retained until process exit so `stop <pid>` can open the event.
+            unsafe {
+                let handle = CreateEventW(std::ptr::null(), 1, 0, name.as_ptr());
+                if handle.is_null() {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // A newly created event starts unsignaled. Never reset it after
+                // creation: a concurrent `stop` may have just set the event, and
+                // clearing it would silently lose that request. If PID reuse
+                // exposes a stale signaled object whose old handles remain open,
+                // honor it as a fail-safe stop rather than dropping a real one.
+                handle as isize
+            }
+        };
         let watchdog = shutdown.clone();
         let (ready, started) = std::sync::mpsc::sync_channel(0);
         std::thread::Builder::new()
@@ -154,15 +355,34 @@ impl Shutdown {
             .spawn(move || {
                 let _ = ready.send(());
                 loop {
+                    #[cfg(windows)]
+                    {
+                        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+                        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+                        // SAFETY: stop_event is the process-lifetime event handle
+                        // created before this thread started.
+                        if unsafe { WaitForSingleObject(stop_event as *mut _, 0) } == WAIT_OBJECT_0
+                        {
+                            watchdog.record_signal();
+                        }
+                    }
                     let delay = match watchdog.started() {
                         Some(start) => {
-                            let remaining =
-                                (start + EXIT).saturating_duration_since(Instant::now());
+                            let remaining = (start + watchdog.exit_budget())
+                                .saturating_duration_since(Instant::now());
                             if remaining.is_zero() {
                                 // No Rust drops, atexit hooks, task joins, runtime shutdown,
                                 // or logging may delay this final abnormal exit.
+                                #[cfg(unix)]
                                 unsafe {
                                     libc::_exit(1);
+                                }
+                                #[cfg(windows)]
+                                unsafe {
+                                    use windows_sys::Win32::System::Threading::{
+                                        GetCurrentProcess, TerminateProcess,
+                                    };
+                                    TerminateProcess(GetCurrentProcess(), 1);
                                 }
                             }
                             remaining.min(SIGNAL_POLL)
@@ -210,6 +430,19 @@ mod tests {
             first.exit - tokio::time::Instant::from_std(signal.started().unwrap()),
             Duration::from_secs(30)
         );
+    }
+
+    #[test]
+    fn invalid_stop_pids_are_rejected_before_a_signal_or_event_open() {
+        for pid in [0, i32::MAX as u32 + 1, u32::MAX] {
+            assert!(!valid_stop_pid(pid));
+            assert_eq!(
+                request_stop(pid).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidInput
+            );
+        }
+        assert!(valid_stop_pid(1));
+        assert!(valid_stop_pid(i32::MAX as u32));
     }
 
     #[tokio::test(start_paused = true)]
@@ -356,9 +589,9 @@ mod tests {
                 break;
             }
         }
-        // Measurement starts BEFORE the first signal and ends at actual exit.
+        // Measurement starts BEFORE the first stop request and ends at actual exit.
         let started = Instant::now();
-        assert_eq!(unsafe { libc::kill(child.0.id() as i32, libc::SIGINT) }, 0);
+        request_stop(child.0.id()).unwrap();
         if kind == "runtime_shutdown" {
             loop {
                 if output.recv_timeout(Duration::from_secs(3)).unwrap() == "OWNERS_JOINED" {
@@ -367,7 +600,7 @@ mod tests {
             }
         }
         std::thread::sleep(Duration::from_secs(1));
-        assert_eq!(unsafe { libc::kill(child.0.id() as i32, libc::SIGTERM) }, 0);
+        request_stop(child.0.id()).unwrap();
         let status = loop {
             if let Some(status) = child.0.try_wait().unwrap() {
                 break status;
@@ -397,6 +630,26 @@ mod tests {
     #[test]
     fn default_watchdog_exits_when_request_runtime_cannot_yield() {
         assert_default_process_exit("request_runtime");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn console_close_shortens_budgets_and_waits_for_completion() {
+        let signal = Shutdown::unarmed(pc_gateway_core::ModelAdmission::default());
+        signal.record_console_close();
+        let deadlines = signal.deadlines().unwrap();
+        let started = tokio::time::Instant::from_std(signal.started().unwrap());
+        assert_eq!(deadlines.drain() - started, CONSOLE_CLOSE_DRAIN);
+        assert_eq!(deadlines.exit() - started, CONSOLE_CLOSE_EXIT);
+        assert!(!signal.wait_for_completion(Duration::from_millis(20)));
+
+        let completer = signal.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(25));
+            completer.mark_complete();
+        });
+        assert!(signal.wait_for_completion(Duration::from_secs(1)));
+        handle.join().unwrap();
     }
 
     #[test]

@@ -39,3 +39,15 @@ fn version_and_help_do_not_start_the_gateway() {
         }
     }
 }
+
+#[test]
+fn stop_rejects_pids_that_could_target_a_process_group() {
+    for pid in ["0", "2147483648", "4294967295"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
+            .args(["stop", pid])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "pid {pid}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Usage: pc-gateway stop <pid>"));
+    }
+}

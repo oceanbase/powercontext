@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import faulthandler
 import json
 import os
 import shutil
@@ -40,12 +41,15 @@ pytestmark = pytest.mark.skipif(sys.platform not in {"linux", "darwin"}, reason=
 
 _TOKEN = "disposable-uds-test-token"  # noqa: S105
 _HEADERS = {"Authorization": f"Bearer {_TOKEN}"}
+_FAULT_HANDLER_SETUP = (
+    "import faulthandler, signal; faulthandler.register(signal.SIGUSR1, all_threads=True); "
+    if hasattr(faulthandler, "register")
+    else ""
+)
 _CLI = [
     sys.executable,
     "-c",
-    "import faulthandler, signal; "
-    "faulthandler.register(signal.SIGUSR1, all_threads=True); "
-    "from powercontext.cli.app import main; main()",
+    f"{_FAULT_HANDLER_SETUP}from powercontext.cli.app import main; main()",
     "server",
     "run",
     "--no-env-file",
@@ -54,12 +58,15 @@ _CLI = [
 
 def _environment(directory: Path) -> dict[str, str]:
     environment = {
-        key: value for key, value in os.environ.items() if not key.startswith(("POWERCONTEXT_", "OTEL_", "OPENAI_"))
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"PYTHONPATH", "PYTHONHOME"} and not key.startswith(("POWERCONTEXT_", "OTEL_", "OPENAI_"))
     }
     environment.update({
         "POWERCONTEXT_HOME": str(directory / "home"),
         "POWERCONTEXT_SERVER_DATABASE_KIND": "sqlite",
-        "POWERCONTEXT_SERVER_DATABASE_URL": f"sqlite+aiosqlite:///{directory / 'runtime.db'}",
+        # SQLAlchemy accepts forward slashes on Windows; backslashes in a SQLite URL are not portable.
+        "POWERCONTEXT_SERVER_DATABASE_URL": f"sqlite+aiosqlite:///{(directory / 'runtime.db').as_posix()}",
         "POWERCONTEXT_SERVER_ACCESS_MODE": "enforced",
         "POWERCONTEXT_SERVER_AUTH_TOKEN": _TOKEN,
         "POWERCONTEXT_SERVER_MCP_ENABLED": "false",
@@ -71,6 +78,21 @@ def _environment(directory: Path) -> dict[str, str]:
     return environment
 
 
+def _free_tcp_port() -> int:
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        return int(reserved.getsockname()[1])
+
+
+def _gateway_core_environment(socket_path: Path, http_port: int | None = None) -> dict[str, str]:
+    if http_port is None:
+        return {"PC_GATEWAY_CORE_UDS": str(socket_path)}
+    return {
+        "PC_GATEWAY_CORE_BASE": f"http://127.0.0.1:{http_port}",
+        "PC_GATEWAY_CORE_PROXY": "on",
+    }
+
+
 @contextmanager
 def _running_server(
     directory: Path,
@@ -78,8 +100,12 @@ def _running_server(
     environment: dict[str, str],
     *,
     from_environment: bool = False,
+    http_port: int | None = None,
 ) -> Iterator[tuple[subprocess.Popen[bytes], httpx.Client]]:
-    command = _CLI if from_environment else [*_CLI, "--uds", str(socket_path)]
+    if http_port is not None:
+        command = [*_CLI, "--host", "127.0.0.1", "--port", str(http_port)]
+    else:
+        command = _CLI if from_environment else [*_CLI, "--uds", str(socket_path)]
     log_path = directory / "server.log"
     with log_path.open("a", encoding="utf-8") as output:
         process = subprocess.Popen(
@@ -91,9 +117,14 @@ def _running_server(
             stderr=subprocess.STDOUT,
         )
         try:
+            transport = (
+                httpx.HTTPTransport(uds=str(socket_path), retries=0)
+                if http_port is None
+                else httpx.HTTPTransport(retries=0)
+            )
             with httpx.Client(
-                transport=httpx.HTTPTransport(uds=str(socket_path), retries=0),
-                base_url="http://localhost",
+                transport=transport,
+                base_url="http://localhost" if http_port is None else f"http://127.0.0.1:{http_port}",
                 headers=_HEADERS,
                 trust_env=False,
                 timeout=httpx.Timeout(3, read=10),
@@ -101,7 +132,7 @@ def _running_server(
                 deadline = time.monotonic() + 45
                 while True:
                     if process.poll() is not None or time.monotonic() >= deadline:
-                        pytest.fail(f"UDS CLI did not become ready: {log_path.read_text()}")
+                        pytest.fail(f"Core CLI did not become ready: {log_path.read_text()}")
                     try:
                         ready = client.get("/health/ready", timeout=3)
                         if ready.status_code == 200:
@@ -111,7 +142,7 @@ def _running_server(
                     time.sleep(0.05)
                 yield process, client
         except httpx.ReadTimeout:
-            if process.poll() is None:
+            if process.poll() is None and hasattr(signal, "SIGUSR1"):
                 with suppress(OSError, subprocess.TimeoutExpired):
                     process.send_signal(signal.SIGUSR1)
                     # Let the signal handler write its traceback before cleanup kills the CLI.

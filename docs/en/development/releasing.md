@@ -343,16 +343,25 @@ evaluation guidance. Do not create or move a release tag just to make an availab
 
 ## Gateway binary distribution
 
-The Release workflow builds `pc-gateway` from the resolved release commit for Linux x86_64/arm64 and
-macOS Intel/Apple Silicon. Every platform embeds the release version, commit and target, verifies the archive checksum,
-and runs the unpacked binary against a real SQLite Core before its artifact can be uploaded. No provider calls are made.
-`release-assets` requires all four build jobs and validates a complete catalog before attaching archives, per-archive
-SHA256 files, `powercontext-gateway-SHA256SUMS`, and `powercontext-gateway-manifest.json` to the same Release.
-`gateway-release-verify` then downloads the published archives on all four native runners and repeats identity,
-startup, Core proxy and authentication checks. A green Python publication job does not waive this verification.
+The Release workflow builds `pc-gateway` from the resolved release commit for every target enabled in that tag's
+Gateway distribution matrix. The current distribution matrix and tooling define Linux x86_64/arm64, macOS
+Intel/Apple Silicon and Windows x64 targets. Every enabled platform embeds the release version, commit and target,
+verifies the archive checksum, and runs the unpacked binary against a real SQLite Core before its artifact can be
+uploaded. The model checks use a controlled local provider, not an external subscription or model service.
+`release-assets` waits for the Gateway build workflow and validates the generated catalog before attaching archives,
+per-archive SHA256 files, `powercontext-gateway-SHA256SUMS`, and `powercontext-gateway-manifest.json` to the same
+Release. The `catalog` command requires all five archives, so a complete five-target catalog requires matrix and
+published-download coverage for all five targets. `gateway-release-verify` then downloads the published
+archives on each enabled native runner and repeats identity, startup, Core proxy and authentication checks. A green
+Python publication job does not waive this verification.
+
+Do not infer Windows availability from the five-target list. A Release contains only archives built by its workflow,
+and older Releases can lack the Windows ZIP. Publication claims must match the native build and published-asset
+verification jobs that actually passed; packaging, local tests, or a source target definition do not establish a
+published five-target Release.
 
 Ordinary pull requests and branch pushes do not build Gateway distribution archives. Use **Gateway distribution →
-Run workflow** to build and verify all four platforms manually from a selected ref, with candidate version
+Run workflow** to build and verify all platforms enabled in the selected ref's matrix manually, with candidate version
 `0.0.0-dev.<commit>`. Candidate archives are Actions artifacts only; manual dispatch never publishes Release assets.
 The release workflow calls the same build and published-download verification jobs for the resolved release commit.
 Keep the distribution workflow in the release tag's source. Existing published tags without it cannot gain these
@@ -365,6 +374,11 @@ newer than 2.28. Both architectures must pass the native real-Core smoke checks 
 smoke check with Core running on the runner and connected over UDS. These containers verify userspace compatibility
 while sharing the runner's kernel; they do not validate historical kernels or entire older distributions.
 Core's Python and SQLite requirements and provider CLI requirements are separate from the Gateway's glibc baseline.
-macOS builds target macOS 15+; macOS binaries are unsigned and not notarized.
+macOS builds target macOS 15+; macOS binaries are unsigned and not notarized. Windows builds target
+`x86_64-pc-windows-msvc` and produce a ZIP containing `pc-gateway.exe`; packaging and published-download logic use that
+archive name and extension rather than assuming `.tar.gz`. The Windows baseline is Windows 11 x64 build 22000+, and
+same-host Core forwarding uses loopback HTTP with `PC_GATEWAY_CORE_PROXY=on` because UDS is unavailable.
+These checks do not establish a clean standard-user Windows installation or live compatibility with every subscription
+provider.
 These packages do not include Core or provider CLIs, and do not establish real-provider acceptance. See
 [Gateway installation](../docs/operate/install-gateway.md). Docker distribution is separate future work.

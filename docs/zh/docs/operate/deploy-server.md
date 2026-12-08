@@ -151,15 +151,15 @@ asyncio.run(main())
 
 Server 使用 UDS 时，设备上的 `powercontext source-agent` 通过 `--server` 传入代理的 HTTP(S) URL 连接中心； 它不会根据 `HTTP_PORT` 推断 TCP 地址。Server 自带的采集 runner 在 Server 内部运行，不需要额外的地址。
 
-这一监听入口提供 [Rust 网关设计（RFC #2199）](https://github.com/oceanbase/powercontext/pull/2199)所需的 Core 传输能力。 Rust 可执行程序、联合 launcher、网关配置、私有通道认证、私有路由和网关状态表仍需单独实现。设计中的网关负责原有公开 TCP 端口，并携带通道认证与用户认证通过 UDS 调用 Core。
+该监听入口是 Gateway 组合部署的一种 Core 传输方式。在 Linux 和 macOS 上，Gateway 可以负责公开监听，并通过私有 socket 转发 Core API、MCP 和 Dashboard 路由，同时保留客户端凭据。[Rust 网关设计（RFC #2199）](https://github.com/oceanbase/powercontext/pull/2199)提供设计背景；当前平台和配置限制见[安装 Gateway](install-gateway.md)。Windows 拒绝 UDS，改用显式的回环 HTTP 代理。
 
 可以[安装预编译 Gateway](install-gateway.md)，无需本地 Rust 工具链。Core 仍需单独安装和配置。
 
 ### 网关认证边界
 
-`PC_GATEWAY_API_KEY` 仅适用于 `/gateway/v1/chat/completions` 和 `/gateway/v1/responses`。非 loopback 网关监听要求配置有效的非空 key，但该启动校验不负责其他路由的认证。组合部署（`PC_GATEWAY_CORE_UDS`）转发到 Core 的请求会保留客户端凭据，Core API、MCP 和 Dashboard 请求继续遵循 Core 自身的认证与访问控制规则。Gateway key 不授予 Core API 权限，UDS 也不能替代 Core 认证。
+`PC_GATEWAY_API_KEY` 仅适用于 `/gateway/v1/chat/completions` 和 `/gateway/v1/responses`。非 loopback 网关监听要求配置有效的非空 key，但该启动校验不负责其他路由的认证。组合部署（`PC_GATEWAY_CORE_UDS`，或设置 `PC_GATEWAY_CORE_PROXY=on` 并使用回环 HTTP `PC_GATEWAY_CORE_BASE`）转发到 Core 的请求会保留客户端凭据，Core API、MCP 和 Dashboard 请求继续遵循 Core 自身的认证与访问控制规则。Gateway key 不授予 Core API 权限，UDS 或回环 HTTP 也不能替代 Core 认证。
 
-组合部署对外开放前，须设置 `POWERCONTEXT_SERVER_ACCESS_MODE=enforced` 并配置有效的 Core 认证凭据，如上文的 UDS 示例所示。访问受保护 Core 路由的客户端必须使用 Core 凭据。 `PC_GATEWAY_CORE_TOKEN` 用于网关主动发起的 Core 调用；反向代理不会用它替换客户端凭据。
+组合部署对外开放前，须设置 `POWERCONTEXT_SERVER_ACCESS_MODE=enforced` 并配置有效的 Core 认证凭据。上文 UDS 示例展示了 Linux 和 macOS 上的这些设置。Windows 上应让 Core 继续使用回环 TCP 监听并设置 `PC_GATEWAY_CORE_PROXY=on`，不要把该 Core 端口暴露到网络。访问受保护 Core 路由的客户端必须使用 Core 凭据。`PC_GATEWAY_CORE_TOKEN` 用于网关主动发起的 Core 调用；反向代理不会用它替换客户端凭据。
 
 ### 网关 OAuth 订阅
 
@@ -179,7 +179,9 @@ PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
 ./target/release/pc-gateway
 ```
 
-设备登录也支持 `copilot` 和 `kimi`，创建权限为 `0600` 的新文件，拒绝覆盖已有文件。重新授权应使用新路径并更新服务配置。HTTP 渠道只接受对应服务支持的 HTTPS endpoint，发生错误或送达不确定时不会自动重放模型请求。
+该示例使用 Linux 或 macOS 的 UDS。Windows 上应使用 PowerShell 和 Windows 凭据路径，将 `PC_GATEWAY_CORE_UDS` 替换为回环 `PC_GATEWAY_CORE_BASE` 并设置 `PC_GATEWAY_CORE_PROXY=on`，保留相同的 token 和上游配置。HTTP API key/上游渠道、OAuth 设备授权、复用 CLI 登录和 Claude CLI 适配器也遵循这一区分：Windows 配置支持取决于所选供应商及其自身 Windows 客户端支持。这些配置路径并不表示每个供应商、账户、模型或 CLI 版本都已通过 Windows 在线验证。受控本地协议测试和真实 Claude CLI 进程测试不能替代所选路径的在线供应商检查。
+
+设备登录也支持 `copilot` 和 `kimi`，会创建新的私有凭据文件（Unix 权限为 `0600`，Windows 仅授予当前用户 DACL），并拒绝覆盖已有文件。重新授权应使用新路径并更新服务配置。HTTP 渠道只接受对应服务支持的 HTTPS endpoint，发生错误或送达不确定时不会自动重放模型请求。
 
 Gemini 关闭 Gateway 上下文注入。Claude CLI 只接受新的单轮文本请求，要求已确认的非 enforcing Core 部署。Codex 的端点无法执行输出 token 上限，因此要求该上限的 Core 策略可能暂缓请求。凭据、路由和 Core profile 配置见 [Gateway OAuth 订阅](https://github.com/oceanbase/powercontext/blob/master/gateway/SUBSCRIPTIONS.md)。
 
@@ -193,7 +195,7 @@ Gemini 关闭 Gateway 上下文注入。Claude CLI 只接受新的单轮文本�
 
 ### 网关上下文注入
 
-网关通过 UDS 连接 Core（`PC_GATEWAY_CORE_UDS`，即同机组合部署）时，默认向属于某个会话的 Chat 和 Responses 请求注入准备好的上下文。在同一会话内，每条新的用户消息只准备一次，该回合的后续请求（例如 Agent 的工具循环）精确重放同一结果。
+组合部署中，Gateway 默认向属于某个会话的 Chat 和 Responses 请求注入准备好的上下文。组合模式在 Linux 或 macOS 上使用 `PC_GATEWAY_CORE_UDS`，在 Windows 上使用 `PC_GATEWAY_CORE_PROXY=on` 和回环 HTTP `PC_GATEWAY_CORE_BASE`。在同一会话内，每条新的用户消息只准备一次，该回合的后续请求（例如 Agent 的工具循环）精确重放同一结果。
 
 网关按以下顺序，取第一个值有效的请求头确定会话：
 
@@ -210,7 +212,7 @@ Gemini 关闭 Gateway 上下文注入。Claude CLI 只接受新的单轮文本�
 
 带 `X-PowerContext-Turn: internal` 的请求不是会话回合：网关不推导 ID，不准备、不注入、不重放上下文，也不加入固定指令，也不把响应捕获为回合。before-send 检查仍会执行，网关也不会向上游转发该请求头。该头只接受单个大小写不敏感的 `internal`；空值、重复或其他取值会返回 `400 invalid_turn_header`，而不是静默当作普通回合处理。
 
-如果既没有显式 ID 也无法推导 ID，组合部署默认跳过注入，并记录 `context injection skipped: no conversation identity`。设置 `PC_GATEWAY_INJECTION=on` 后，没有 ID 的请求如果带有可用的用户消息，就会各自准备。设置 `PC_GATEWAY_INJECTION=off` 关闭注入，设置 `PC_GATEWAY_INJECTION_RESPONSES=off` 仅关闭 Responses 入口的注入。独立部署（`PC_GATEWAY_CORE_BASE`）必须设置 `PC_GATEWAY_INJECTION=on` 才会注入。准备结果为空或准备失败时，请求照常发送，不注入内容。只有用户回合会向 Core 查询上下文；同一回合的后续请求复用已准备的块，不再查询，没有可重放身份的非用户尾部直接发送、不召回。网关为证据与日志判定每个请求尾部的类型，见[Gateway 调用证据](gateway-evidence.md#回合类型)。
+如果既没有显式 ID 也无法推导 ID，组合部署默认跳过注入，并记录 `context injection skipped: no conversation identity`。设置 `PC_GATEWAY_INJECTION=on` 后，没有 ID 的请求如果带有可用的用户消息，就会各自准备。设置 `PC_GATEWAY_INJECTION=off` 关闭注入，设置 `PC_GATEWAY_INJECTION_RESPONSES=off` 仅关闭 Responses 入口的注入。独立 HTTP 部署（设置 `PC_GATEWAY_CORE_BASE` 但未设置 `PC_GATEWAY_CORE_PROXY=on`）必须设置 `PC_GATEWAY_INJECTION=on` 才会注入。准备结果为空或准备失败时，请求照常发送，不注入内容。只有用户回合会向 Core 查询上下文；同一回合的后续请求复用已准备的块，不再查询，没有可重放身份的非用户尾部直接发送、不召回。网关为证据与日志判定每个请求尾部的类型，见[Gateway 调用证据](gateway-evidence.md#回合类型)。
 
 设置 `PC_GATEWAY_INJECTION_CODE=on` 后，准备的上下文同时包含 Scope 代码索引中的代码证据；该选项默认关闭，并要求 Scope 已配置代码仓库。重放的内容因被引用的来源变化（例如 Agent 修改了被引用的文件）而不再通过检查时，网关丢弃该会话的重放，为该请求重新准备一次，而不是把 withhold 返回给客户端。
 

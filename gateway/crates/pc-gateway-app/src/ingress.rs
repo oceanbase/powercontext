@@ -1963,7 +1963,10 @@ pub(crate) mod tests {
             degradation_allowed: false,
         });
         let router = crate::middleware::apply_chain(
-            crate::router(state, crate::proxy::ProxyState::from_env()),
+            crate::router(
+                state,
+                crate::proxy::ProxyState::from_env().expect("proxy test configuration"),
+            ),
             vec![
                 crate::middleware::ResourceLimits::new(1024 * 1024, 1024 * 1024, 1),
                 Arc::new(crate::middleware::RequestId),
@@ -2703,7 +2706,10 @@ pub(crate) mod tests {
         use tower::ServiceExt;
         let (state, path) = codex_subscription_state("limit");
         std::fs::remove_file(&path).unwrap();
-        let router = crate::router(state, crate::proxy::ProxyState::from_env());
+        let router = crate::router(
+            state,
+            crate::proxy::ProxyState::from_env().expect("proxy test configuration"),
+        );
         let response = router
             .oneshot(
                 Request::builder()

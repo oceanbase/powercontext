@@ -14,7 +14,7 @@ description: 安装最新稳定版 PowerContext，并运行本地 Server。
 | macOS、Linux | 支持 |
 | Windows | `experimental` |
 
-Windows 的 CLI、Server 和个人服务支持为试验性；各 Agent 宿主仍需满足自身要求。嵌入式 seekDB 不支持 Windows。下文 Bash 示例需要在 Bash 中执行。
+Windows 的 CLI、Server 和个人服务支持为试验性，Core 在原生 Windows 上仍为试验性支持。原生 Windows Gateway 仅支持 Windows 11 x64 build 22000 或更新版本。各 Agent 宿主和供应商 CLI 仍需满足自身要求。嵌入式 seekDB 不支持 Windows。下文 Bash 示例需要在 Bash 中执行。
 
 ## 使用推荐安装脚本
 
@@ -38,11 +38,16 @@ powershell -ExecutionPolicy Bypass -c "& ([scriptblock]::Create((irm https://pow
 
 传入 `--gateway` 可同时安装与 CLI 版本相同的 [Gateway](../operate/install-gateway.md)：
 
-```bash
+```bash tab="macOS / Linux"
 curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --gateway
 ```
 
-脚本在安装前检查平台，再从对应的 GitHub Release 下载压缩包，校验 SHA256 和 `pc-gateway --version` 报告的版本后，把 `pc-gateway` 放在 `powercontext` 所在的目录。该选项只适用于本地 Server 安装（`--profile local`），需要 Linux glibc 2.28+ 或 macOS 15+，Windows 安装脚本不提供该选项。安装 Gateway 不会配置或启动它。
+```powershell tab="Windows"
+irm https://powercontext.oceanbase.io/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy Bypass -File .\install.ps1 --profile local --gateway
+```
+
+脚本在安装前检查平台，再从对应的 GitHub Release 下载压缩包，校验 SHA256、manifest 发布身份和二进制哈希，检查 `pc-gateway --version` 的精确输出及 `--help`，然后把 `pc-gateway`（Windows 上为 `pc-gateway.exe`）放在 `powercontext` 所在的目录。该选项只适用于本地 Server 安装（`--profile local`），需要 Linux glibc 2.28+、macOS 15+ 或 Windows 11 x64 build 22000+。请选择包含 Windows ZIP 的 Release；旧版本可能没有该压缩包。Windows 安装器不会停止或重启正在运行的 Gateway；Gateway 校验失败时保留现有 EXE，但不会撤销已完成的 CLI 安装。安装 Gateway 不会配置或启动它。Windows HTTP 转发和手动校验见[安装 Gateway](../operate/install-gateway.md)。
 
 ## 配置并安装个人服务
 

@@ -15,6 +15,8 @@
 //! UDS 连接池正确性回归：keep-alive 连接上的连续响应必须逐次正确解析。
 //! 覆盖三个场景：content-length 精确、chunked（含 trailer）、content-length 超读截断。
 
+#![cfg(unix)]
+
 use pc_gateway_core::{GateClient, GateError, UdsGateClient};
 use pc_gateway_types::{CheckDecision, CheckPhase, ContextCheckRequest, ModelJsonPayload};
 use std::collections::BTreeMap;

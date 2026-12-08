@@ -29,7 +29,7 @@ gateway = [
   "gateway/**", ".github/workflows/gateway.yml", "tests/e2e/gateway_tck.py",
   "tests/e2e/test_gateway_authentication.py", "tests/e2e/test_gateway_http1_lifecycle.py",
   "tests/e2e/gateway_core_process.py", "tests/e2e/gateway_process_fixture.py",
-  "tests/e2e/test_gateway_process_fixture.py",
+  "tests/e2e/test_gateway_process_fixture.py", "tests/e2e/test_server_uds.py",
 ]
 
 # PC-Mate is an independent Rust workspace inside this repository; it is not built by the Python
@@ -176,6 +176,7 @@ packaging = [
   "integrations/langchain/**", "tests/langchain_middleware/test_packaging.py",
   "website/public/install.sh", "website/public/install.ps1", ".github/workflows/installation.yml",
   "tests/test_installation_contract.py", "tests/native/test_installation.py", "tests/native/test_install_sources.py",
+  "tests/native/test_windows_gateway_install.py", "tests/fixtures/installation/hosts.json",
   "scripts/build_ops_bundle.py",
   "tests/test_installation.py", "tests/test_upgrade_publication.py", "scripts/ci_role_smoke.py",
   "scripts/ci_installation_roles.py", "tests/test_ci_installation_roles.py", "release/**",

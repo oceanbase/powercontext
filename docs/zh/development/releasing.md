@@ -311,15 +311,21 @@ Server、MCP 和 SQLite 行为。
 
 ## Gateway 二进制分发
 
-Release 工作流从解析后的发布提交构建 Linux x86_64/arm64 和 macOS Intel/Apple Silicon 四个平台的
-`pc-gateway`。每个平台嵌入发布版本、提交和目标平台，验证压缩包校验和，并使用解包后的二进制连接真实 SQLite Core，
-通过后才能上传构建产物；该过程不调用供应商。`release-assets` 依赖全部四个平台构建成功，并在确认完整清单后，
-将压缩包、逐包 SHA256 文件、`powercontext-gateway-SHA256SUMS` 和 `powercontext-gateway-manifest.json` 上传到同一 Release。
-随后 `gateway-release-verify` 在四个平台的原生 runner 上下载已发布附件，重复检查身份、启动、Core 代理与认证。
+Release 工作流从解析后的发布提交构建该标签的 Gateway 分发矩阵中启用的每个 `pc-gateway` 目标。
+当前分发矩阵和工具定义 Linux x86_64/arm64、macOS Intel/Apple Silicon 和 Windows x64 目标。每个已启用平台都嵌入发布版本、
+提交和目标平台，验证压缩包校验和，并使用解包后的二进制连接真实 SQLite Core，通过后才能上传构建产物；模型检查使用本地受控供应商，
+不调用外部订阅或模型服务。`release-assets` 等待 Gateway 构建工作流完成，并在校验生成的清单后，将压缩包、逐包 SHA256 文件、
+`powercontext-gateway-SHA256SUMS` 和 `powercontext-gateway-manifest.json` 上传到同一 Release。
+`catalog` 命令要求全部五个压缩包，因此完整的五目标清单要求矩阵和已发布附件下载逻辑覆盖五个目标。
+随后 `gateway-release-verify` 在每个已启用平台的原生 runner 上下载已发布附件，重复检查身份、启动、Core 代理与认证。
 Python 发布任务通过不能替代这些验证。
 
+不能仅凭五目标列表推断 Windows 制品可用。Release 只包含其工作流实际构建的压缩包，旧版 Release 可能没有 Windows ZIP。
+发布声明必须与实际通过的原生构建及已发布附件验证任务一致；打包、本地测试或源码中的目标定义都不能证明
+已经发布五目标 Release。
+
 普通 PR 和分支推送不构建 Gateway 分发压缩包。通过 **Gateway distribution → Run workflow**
-手动选择 ref，即可构建并验证四个平台，候选版本为 `0.0.0-dev.<commit>`。
+手动选择 ref，即可构建并验证所选 ref 矩阵中启用的全部平台，候选版本为 `0.0.0-dev.<commit>`。
 候选压缩包仅保存为 Actions 构建产物；手动 dispatch 不发布 Release 附件。
 发布工作流针对解析后的发布提交调用相同的构建和已发布附件下载验证任务。
 发布标签的源码必须包含分发工作流；已经发布且不包含此工作流的旧标签不能通过重跑旧工作流获得这些二进制。
@@ -331,6 +337,9 @@ Linux 构建在各架构的原生 Ubuntu 22.04 runner 上运行，固定使用 c
 以及 Rocky Linux 8 容器冒烟检查；Core 运行在 runner 上，通过 UDS 与容器中的 Gateway 连接。
 这些容器共享 runner 的内核，验证范围限于用户空间兼容性，不覆盖历史内核或整个旧发行版。
 Core 对 Python、SQLite 的要求，以及供应商 CLI 的运行要求，独立于 Gateway 的 glibc 基线。
-macOS 构建以 macOS 15+ 为基线；macOS 二进制未签名、未公证。
+macOS 构建以 macOS 15+ 为基线；macOS 二进制未签名、未公证。Windows 构建目标为
+`x86_64-pc-windows-msvc`，生成包含 `pc-gateway.exe` 的 ZIP；打包和已发布附件下载逻辑使用该压缩包名称与扩展名，
+不会假定为 `.tar.gz`。Windows 基线为 Windows 11 x64 build 22000+；由于不支持 UDS，同机 Core 转发使用
+设置 `PC_GATEWAY_CORE_PROXY=on` 的回环 HTTP。这些检查不能证明干净标准用户 Windows 安装，也不能证明与每个订阅供应商在线兼容。
 压缩包不包含 Core 和供应商 CLI，这些检查也不代表真实供应商验收。详见[Gateway 安装](../docs/operate/install-gateway.md)。
 Docker 分发留待后续实现。

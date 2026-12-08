@@ -41,7 +41,7 @@ if (Get-Command powercontext -ErrorAction SilentlyContinue) { powercontext --ver
 
 据此判断：
 
-- **网关运行位置**：原生包覆盖 Linux x86_64 或 arm64 且 glibc 2.28 以上，以及 macOS 15 以上的 Intel 或 Apple Silicon。原生 Windows 和 Alpine 等 musl 系统不能运行这些包。Windows 本机部署网关时，按 [WSL2 说明](../operate/install-gateway.md#windows)操作，Core 和提供方 CLI 也在该 Linux 环境中运行；分发 CI 尚未覆盖 WSL2 宿主集成。兼容的 Windows 客户端也可以连接远程网关，按宿主指南配置地址、Key 和协议。不使用网关时走[插件路径](#3b-插件路径)。
+- **网关运行位置**：原生包覆盖 Linux x86_64 或 arm64 且 glibc 2.28 以上、macOS 15 以上的 Intel 或 Apple Silicon，以及 Windows 11 x64 build 22000 以上。原生 Windows Core 支持仍为试验性，且并非每个订阅供应商都已在 Windows 上完成在线验证。Alpine 等 musl 系统不能运行 Linux 包。Windows 拒绝 UDS；同机转发 Core API、MCP 和 Dashboard 时，按 [Windows HTTP 代理说明](../operate/install-gateway.md#windows)操作并设置 `PC_GATEWAY_CORE_PROXY=on`。WSL2 仍是独立的 Linux 替代方案，Core 和提供方 CLI 需运行在该 Linux 环境中；分发 CI 尚未覆盖 WSL2 宿主集成。兼容的 Windows 客户端也可以连接远程网关，按宿主指南配置地址、Key 和协议。不使用网关时走[插件路径](#3b-插件路径)。
 - **已安装的 Agent**：把检测到的命令作为第 2 步的建议。用户已指定宿主时，即使它的 CLI 不在 `PATH` 中，也应按该宿主继续核对：它可能是桌面应用、使用自定义启动器，或运行在另一台机器上。缺少命令不表示宿主不受支持。只询问无法从环境确定的目标或启动器信息。
 - **Codex 凭据**：优先使用 `CODEX_HOME`，未设置时使用当前环境的用户主目录加 `.codex`。`auth.json` 存在只说明发现了凭据文件，不能证明订阅可用；Codex 也可以使用系统凭据库，因此缺少文件不代表未登录。下方的订阅路径要求 Core 和 Gateway 能访问文件凭据。请用户在该环境自己的终端用 `codex login status` 确认 ChatGPT 登录，只回报认证方式与是否成功，不粘贴原始输出。不要读取或复制凭据文件，也不要自动改变凭据存储方式。Windows 客户端的文件不能代表 WSL2 或远程网关的凭据。详见 [Codex 凭据存储](https://learn.chatgpt.com/docs/auth#credential-storage)。
 - **默认存储**：新建本机部署默认使用嵌入式 seekdb。当前 `pylibseekdb` wheel 支持 Linux x86_64 或 arm64 且 glibc 2.28 以上，以及 macOS 15 以上的 Intel 或 Apple Silicon；还需与 Server 使用的 Python 兼容。原生 Windows、musl 系统、较旧的系统或其他没有兼容 wheel 的环境使用 SQLite，并向用户说明原因。WSL2 按其中的 Linux 环境判断，不按 Windows 宿主判断。网络、索引或下载失败不能视为平台不支持，也不能因此自动改用 SQLite。
@@ -91,7 +91,7 @@ Kimi Code 和 MiniMax Code 为实验性接入，版本与连接限制见各自�
 
 ## 3a. 网关路径
 
-以下 Bash 步骤用于在 Linux 或 macOS 本机部署网关，包括 WSL2 内的 Linux。`<HOME>` 指该环境中用户主目录的绝对路径；`<CODEX_HOME>` 是第 1 步确定的 Codex 状态目录绝对路径。`<model>` 是 Codex 订阅可用的模型名。读取 `<CODEX_HOME>/config.toml` 顶层的 `model`；文件或该项不存在时询问用户。使用已有远程网关时，按宿主指南操作，不要在客户端安装本机网关或选用客户端机器上的凭据。
+以下 Bash 步骤用于在 Linux 或 macOS 本机部署网关，包括 WSL2 内的 Linux，不用于配置原生 Windows。原生 Windows 部署应使用 PowerShell 安装器及 [Windows 连接和升级步骤](../operate/install-gateway.md#windows)，不要执行下文的 Bash 启动脚本和 systemd/launchd 示例。`<HOME>` 指该环境中用户主目录的绝对路径；`<CODEX_HOME>` 是第 1 步确定的 Codex 状态目录绝对路径。`<model>` 是 Codex 订阅可用的模型名。读取 `<CODEX_HOME>/config.toml` 顶层的 `model`；文件或该项不存在时询问用户。使用已有远程网关时，按宿主指南操作，不要在客户端安装本机网关或选用客户端机器上的凭据。
 
 ### 安装
 

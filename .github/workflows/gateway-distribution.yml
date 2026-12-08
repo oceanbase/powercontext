@@ -33,8 +33,13 @@ jobs:
             target: x86_64-apple-darwin
           - runner: macos-15
             target: aarch64-apple-darwin
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
     env:
       MACOSX_DEPLOYMENT_TARGET: '15.0'
       PC_GATEWAY_BUILD_TARGET: ${{ matrix.target }}
@@ -129,18 +134,26 @@ jobs:
           fi
       - name: Package executable
         if: ${{ !inputs.published }}
-        run: >-
-          python3 scripts/gateway_distribution.py package
-          --binary "gateway/target/$PC_GATEWAY_BUILD_TARGET/release/pc-gateway"
-          --directory dist/gateway --version "$PC_GATEWAY_BUILD_VERSION"
-          --commit "$PC_GATEWAY_BUILD_COMMIT" --target "$PC_GATEWAY_BUILD_TARGET"
+        run: |
+          binary="gateway/target/$PC_GATEWAY_BUILD_TARGET/release/pc-gateway"
+          if [ "$RUNNER_OS" = Windows ]; then
+            binary="$binary.exe"
+          fi
+          python3 scripts/gateway_distribution.py package \
+            --binary "$binary" \
+            --directory dist/gateway --version "$PC_GATEWAY_BUILD_VERSION" \
+            --commit "$PC_GATEWAY_BUILD_COMMIT" --target "$PC_GATEWAY_BUILD_TARGET"
       - name: Download published archive and checksum
         if: ${{ inputs.published }}
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          archive="powercontext-gateway-$PC_GATEWAY_BUILD_VERSION-$PC_GATEWAY_BUILD_TARGET.tar.gz"
+          extension="tar.gz"
+          if [ "$RUNNER_OS" = Windows ]; then
+            extension="zip"
+          fi
+          archive="powercontext-gateway-$PC_GATEWAY_BUILD_VERSION-$PC_GATEWAY_BUILD_TARGET.$extension"
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir dist/gateway --pattern "$archive" --pattern "$archive.sha256"
       - name: Verify and unpack the distribution
         run: >-
@@ -162,7 +175,12 @@ jobs:
           print(f'Maximum referenced glibc version: {max(versions)}; supported baseline: {baseline}')
           PYTHON
       - name: Run unpacked binary against real Core
-        run: uv run --frozen python tests/e2e/gateway_distribution_smoke.py --binary "$RUNNER_TEMP/gateway-unpacked/pc-gateway"
+        run: |
+          binary="$RUNNER_TEMP/gateway-unpacked/pc-gateway"
+          if [ "$RUNNER_OS" = Windows ]; then
+            binary="$binary.exe"
+          fi
+          uv run --frozen python tests/e2e/gateway_distribution_smoke.py --binary "$binary"
       - name: Run Gateway in glibc 2.28 userspace against real Core
         if: runner.os == 'Linux'
         run: |
@@ -176,7 +194,12 @@ jobs:
             --volume "$RUNNER_TEMP:$RUNNER_TEMP" \
             --env PC_GATEWAY_CORE_UDS --env PC_GATEWAY_CORE_TOKEN \
             --env PC_GATEWAY_API_KEY --env PC_GATEWAY_LISTEN \
-            --env PC_GATEWAY_INJECTION --env PC_GATEWAY_SEDIMENT --env RUST_LOG \
+            --env PC_GATEWAY_DEFAULT_SCOPE --env PC_GATEWAY_UPSTREAM_PROFILE \
+            --env PC_GATEWAY_UPSTREAM_URL_CHAT --env PC_GATEWAY_UPSTREAM_URL_RESPONSES \
+            --env PC_GATEWAY_UPSTREAM_API_KEY \
+            --env PC_GATEWAY_INJECTION --env PC_GATEWAY_SEDIMENT \
+            --env PC_GATEWAY_PREFIX_EXTRACTION --env PC_GATEWAY_STEERING \
+            --env RUST_LOG \
             "$GATEWAY_GLIBC_IMAGE" "$RUNNER_TEMP/gateway-unpacked/pc-gateway" "$@"
           SH
           chmod +x "$RUNNER_TEMP/gateway-glibc-baseline"

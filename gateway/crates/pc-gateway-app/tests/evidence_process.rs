@@ -236,9 +236,14 @@ fn rejected_startup_does_not_expose_uds_or_steering_paths() {
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     let errors = String::from_utf8(output.stderr).unwrap();
-    assert!(errors.contains("core link: UDS"));
-    assert!(errors.contains("proxy: forwarding"));
-    assert!(errors.contains("file cannot be read"));
+    #[cfg(unix)]
+    {
+        assert!(errors.contains("core link: UDS"));
+        assert!(errors.contains("proxy: forwarding"));
+        assert!(errors.contains("file cannot be read"));
+    }
+    #[cfg(windows)]
+    assert!(errors.contains("PC_GATEWAY_CORE_UDS is unsupported on Windows"));
     assert!(!errors.contains("SYNTHETIC_"));
 }
 
