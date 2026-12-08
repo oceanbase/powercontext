@@ -516,18 +516,21 @@ async function submitQuickConnect(
 ) {
   await user.type(within(dialog).getByLabelText("Connection name"), name);
   await user.type(within(dialog).getByLabelText("Credential"), "fixture-token");
-  await user.selectOptions(
-    within(dialog).getByRole("combobox", {
-      name: "Verified compatibility profile",
-    }),
-    "qualified",
-  );
+  const profile = within(dialog).queryByRole("combobox", {
+    name: "Verified compatibility profile",
+  });
+  if (profile) await user.selectOptions(profile, "qualified");
   await user.click(
     within(dialog).getByRole("button", { name: "Confirm and connect" }),
   );
 }
 
-test.each(["success", "failure"] as const)(
+test.each([
+  "success",
+  "failure",
+  "identity network failure after discovery denial",
+  "identity denial after discovery denial",
+] as const)(
   "keeps the first connection dialog open during submission and presents its %s",
   async (outcome) => {
     globalThis.localStorage.setItem("desktop-language", "en");
@@ -563,7 +566,51 @@ test.each(["success", "failure"] as const)(
       );
       vi.mocked(desktopApi.selectScope).mockResolvedValueOnce(selected);
     } else {
-      vi.mocked(desktopApi.check).mockRejectedValueOnce({ code: "network" });
+      const failedReport = {
+        ...checked.active.report,
+        compatibilityVerified: false,
+        liveness: {
+          value: null,
+          error: {
+            code: "network" as const,
+            requestId: null,
+            dispatched: false,
+          },
+        },
+      };
+      if (outcome !== "failure") {
+        const apiError = { requestId: null, dispatched: true };
+        Object.assign(failedReport, {
+          liveness: checked.active.report.liveness,
+          discovery: {
+            status: "denied",
+            server: null,
+            error: { ...apiError, code: "forbidden" },
+            reason: "discovery_denied",
+            operations: {
+              get_connection_identity: {
+                status: "qualified",
+                reason: "qualified_profile",
+                qualificationId: "qualified",
+              },
+            },
+          },
+          connectionIdentity: {
+            value: null,
+            error: {
+              ...apiError,
+              code: outcome.startsWith("identity network")
+                ? "network"
+                : "forbidden",
+            },
+          },
+        } satisfies Partial<typeof checked.active.report>);
+      }
+      vi.mocked(desktopApi.check).mockResolvedValueOnce({
+        ...checked,
+        active: { ...checked.active, report: failedReport },
+        reports: [failedReport],
+      });
       vi.mocked(desktopApi.state).mockResolvedValueOnce({
         ...saved,
         generation: 2,
@@ -577,9 +624,14 @@ test.each(["success", "failure"] as const)(
       }),
     );
     const dialog = screen.getByRole("dialog", { name: "Connect service" });
+    expect(
+      within(dialog).queryByRole("combobox", {
+        name: "Verified compatibility profile",
+      }),
+    ).toBeNull();
     await submitQuickConnect(user, dialog, "Memory service");
     expect(desktopApi.save).toHaveBeenCalledWith(
-      expect.objectContaining({ caPem: null }),
+      expect.objectContaining({ caPem: null, compatibility: "qualified" }),
     );
     expect(
       within(dialog).getByRole<HTMLButtonElement>("button", {
@@ -597,7 +649,14 @@ test.each(["success", "failure"] as const)(
       expect(screen.queryByRole("dialog")).toBeNull();
     } else {
       expect(
-        await within(dialog).findByText("Unable to reach the Server."),
+        await within(dialog).findByText(
+          outcome === "identity denial after discovery denial"
+            ? "This identity cannot perform this operation."
+            : "Unable to reach the Server.",
+        ),
+      ).toBeTruthy();
+      expect(
+        within(dialog).getByText("Leave blank to use the saved credential."),
       ).toBeTruthy();
       expect(
         (within(dialog).getByLabelText("Connection name") as HTMLInputElement)
@@ -1052,10 +1111,6 @@ test.each([
     await user.type(dialog.getByLabelText("Connection name"), "Memory service");
     fireEvent.change(address, { target: { value: httpsEndpoint } });
     await user.type(dialog.getByLabelText("Credential"), "fixture-token");
-    await user.selectOptions(
-      dialog.getByRole("combobox", { name: "Verified compatibility profile" }),
-      "qualified",
-    );
     const advanced = dialog.getByRole("button", { name: "Advanced settings" });
     expect(advanced.getAttribute("aria-expanded")).toBe("false");
     expect(
@@ -1644,10 +1699,6 @@ test("clears an invalidation error after reconnecting through Quick Connect", as
   );
   await user.type(dialog.getByLabelText("Connection name"), replacement.name);
   await user.type(dialog.getByLabelText("Credential"), "fixture-token");
-  await user.selectOptions(
-    dialog.getByRole("combobox", { name: "Verified compatibility profile" }),
-    "qualified",
-  );
   await user.click(dialog.getByRole("button", { name: "Confirm and connect" }));
 
   expect(

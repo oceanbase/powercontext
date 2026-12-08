@@ -1150,6 +1150,47 @@ impl std::fmt::Display for DreamOperation {
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
+pub struct ErrorDetail {
+    #[serde(rename = "code")]
+    pub code: String,
+    #[serde(rename = "message")]
+    pub message: String,
+    #[ts(type = "Record<string, unknown> | null")]
+    #[serde(rename = "details", deserialize_with = "Option::deserialize")]
+    pub details: Option<std::collections::HashMap<String, serde_json::Value>>,
+}
+
+impl ErrorDetail {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        code: String,
+        message: String,
+        details: Option<std::collections::HashMap<String, serde_json::Value>>,
+    ) -> ErrorDetail {
+        ErrorDetail {
+            code,
+            message,
+            details,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ErrorResponse {
+    #[serde(rename = "error")]
+    pub error: ErrorDetail,
+}
+
+impl ErrorResponse {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(error: ErrorDetail) -> ErrorResponse {
+        ErrorResponse { error }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct ExactScopeSelection {
     #[serde(rename = "mode")]
     pub mode: ExactScopeSelectionMode,
@@ -3021,6 +3062,8 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <ContractVersion as ts_rs::TS>::decl(config),
         <DreamOperation as ts_rs::TS>::decl(config),
         <Effect as ts_rs::TS>::decl(config),
+        <ErrorDetail as ts_rs::TS>::decl(config),
+        <ErrorResponse as ts_rs::TS>::decl(config),
         <ExactScopeSelection as ts_rs::TS>::decl(config),
         <ExactScopeSelectionMode as ts_rs::TS>::decl(config),
         <ExtractionBackground as ts_rs::TS>::decl(config),

@@ -135,9 +135,20 @@ powercontext --server-url http://127.0.0.1:9000 ready
 ```
 
 The bundled Codex and Claude Code plugins and Pi package use port 8000 by default. A liveness failure means the process
-cannot answer health requests, so readiness is not checked. `not_ready` with HTTP 503 means the Runtime or database cannot accept work.
-`degraded` with HTTP 200 means a configured inference capability failed while database-backed operations remain
-available. Human and JSON output retain the Server's individual check statuses.
+could not answer the probe successfully, so the diagnostic skips readiness. A request that reaches the
+`/health/live` handler returns HTTP 200 with `status: ok`. At the HTTP concurrency limit the API can return 503
+with `error.code: server_overloaded` before either health handler runs.
+
+For a readiness response with `503 / not_ready`, inspect `checks.runtime`,
+`checks.database`, `checks.authentication_provider`, and `checks.access_provider` for the failing required check.
+
+For `200 / degraded`, inspect the configured `inference.*` checks and `checks.artifact_processing_supervisor`.
+A degraded local Supervisor can delay new artifacts while the API continues to serve published ones. Look at
+`checks["artifact_processing.<family>"]` to locate the affected families. These entries provide diagnostic detail.
+After losing leadership, a standby can retain a family's `degraded` status while the top-level status is `ready`.
+On both 200 and 503 responses, scripts can identify a degraded Supervisor by reading
+`checks.artifact_processing_supervisor` when present. Overload, an unbound Runtime, or a failed Runtime probe can
+leave this check absent. Record the Supervisor as unobserved in that case and keep the API's 503 alert active.
 
 Automation should not check only the exit code of `powercontext ready`: when the Server returns HTTP 200 with
 `degraded`, the `ready` command can still exit 0. Check the top-level JSON `status` instead:
@@ -317,8 +328,8 @@ credentials and endpoints that can be validated only by sending a request, inclu
 provider's API prefix. Stable statuses are `ready`, `unavailable`, `timeout`, and `misconfigured`; responses never
 include credentials, provider response bodies, or configured URLs.
 
-An inference failure makes overall readiness `degraded` with HTTP 200 instead of removing the whole Server from
-traffic. `ready` and `misconfigured` results are cached for 300 seconds; temporary `timeout` and `unavailable` results
+When the required checks pass, an inference failure yields HTTP 200 with `status: degraded`.
+`ready` and `misconfigured` results are cached for 300 seconds; temporary `timeout` and `unavailable` results
 are retried after 30 seconds. Concurrent health requests share one refresh. Restart the Server to apply corrected
 static configuration immediately, or wait for the cached result to expire.
 
