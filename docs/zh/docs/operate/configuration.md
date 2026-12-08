@@ -17,6 +17,14 @@ PowerContext 进程启动时从环境变量读取配置。当前工作目录存�
 `service install` 还要求该文件是当前用户拥有的普通非符号链接文件，且 group 和 other 均无访问权限。服务会记录文件
 身份；文件被替换或其 owner、权限、内容发生变化后会拒绝启动。确认修改是预期行为后，请重新执行 `service install`。
 
+## 部署方系统提示词
+
+| 变量 | 默认值 | 含义 |
+| --- | --- | --- |
+| `POWERCONTEXT_SERVER_SYSTEM_PROMPTS` | `{}` | JSON 对象，键为绑定标识符，每个条目包含正整数 `version` 和 `keys`。后者按已注册的 Prompt key 提供完整文本 |
+
+JSON 示例与 Scope 绑定步骤见[部署方系统提示词](../workflows/manage-prompts.md#部署方系统提示词)。
+
 ## Atomic Memory
 
 创建、搜索、四态和恢复示例见[使用 Atomic Memory](../workflows/atomic-memory.md)；已有数据库的升级步骤见

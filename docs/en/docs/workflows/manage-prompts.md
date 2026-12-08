@@ -58,6 +58,13 @@ for supported keys, request shapes, and demonstration generation.
 
 ## Deployment system prompts
 
+Set this variable in the Server environment before startup. The two entries below can be bound to different Scopes
+for the same operation:
+
+```bash
+export POWERCONTEXT_SERVER_SYSTEM_PROMPTS='{"personal":{"version":1,"keys":{"profile.generate":"Summarize durable preferences evidenced by these sources."}},"group":{"version":1,"keys":{"profile.generate":"Summarize shared working agreements evidenced by these sources."}}}'
+```
+
 A deployment may define complete system prompts through the server `system_prompts` setting. Each entry has a
 `version` and text per Prompt key. A Scope can only reference a configured identifier; Prompt writes cannot submit or
 override the prompt body. Bindings use `system_prompt_id` in `powercontext.prompt.v2` content. Without a binding the
@@ -73,7 +80,8 @@ and reconcile policy remain unchanged. Saving instructions or demonstrations in 
 binding instead of changing or clearing it. In enforced mode, first binding, changing, and clearing `system_prompt_id`
 require `SERVER_ADMIN`; ordinary guidance edits that keep the binding unchanged retain the existing `scope.admin`
 authority. `disabled` mode keeps the single-machine trust model. Deployment configuration is applied at startup and is
-not hot-reloaded. The Prompt configuration response includes the saved binding ID. When Auto uses a deployment
+not hot-reloaded. Dashboard saves without a binding use `powercontext.prompt.v1` so older readers can still read those
+revisions. A revision saved with a binding uses v2 and requires a v2-aware reader. The Prompt configuration response includes the saved binding ID. When Auto uses a deployment
 prompt, `effective` is null and the Dashboard shows the deployment source. The deployment text stays on the server.
 
 ## Topic Memory content requirements

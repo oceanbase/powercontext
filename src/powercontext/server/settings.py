@@ -253,7 +253,7 @@ class ServerSettings(BaseSettings):
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
     # Deployment-owned complete system prompts that Scopes may bind by stable identifier; fixed at startup.
     system_prompts: dict[Annotated[str, Field(pattern=SYSTEM_PROMPT_ID_PATTERN)], SystemPromptEntry] = Field(
-        default_factory=dict
+        default_factory=dict, repr=False
     )
     plugins_dir: Path | None = None
     # How often each Server process rescans plugins_dir for added, changed, and removed plugins; 0 turns it off.

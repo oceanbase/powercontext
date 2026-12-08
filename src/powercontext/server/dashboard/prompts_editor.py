@@ -33,7 +33,6 @@ from powercontext.server.dashboard.revisions import _can_replace
 PROMPT_KEY = "profile.generate"
 MAX_BODY_BYTES = 512_000
 MAX_INSTRUCTIONS = 32_768
-SCHEMA_VERSION = "powercontext.prompt.v2"
 MODES = {"auto", "custom"}
 
 
@@ -116,14 +115,17 @@ def _content(submission: Submission, current: dict[str, Any]) -> dict[str, Any]:
     effective = current.get("effective") or {}
     # Existing demonstrations belong to the Custom head. The editor edits text only, so keep them.
     keep = effective.get("demonstrations") or [] if custom and current.get("mode") == "custom" else []
-    return {
-        "schema_version": SCHEMA_VERSION,
+    binding = current.get("system_prompt_id")
+    # A guidance-only save can use the legacy format. Only bound content needs the v2 field.
+    content = {
+        "schema_version": "powercontext.prompt.v1" if binding is None else "powercontext.prompt.v2",
         "mode": submission.mode,
         "instructions": submission.instructions if custom else "",
         "demonstrations": keep,
-        # The editor edits text only; a deployment system prompt binding stays with the Scope.
-        "system_prompt_id": current.get("system_prompt_id"),
     }
+    if binding is not None:
+        content["system_prompt_id"] = binding
+    return content
 
 
 def read_error_write_code(error: Any) -> str:
@@ -167,7 +169,7 @@ async def precheck(request: Request, api: DashboardAPI, submission: Submission) 
     return current
 
 
-async def submit(api: DashboardAPI, submission: Submission, current: dict[str, Any]) -> int | None | Rejection:
+async def submit(api: DashboardAPI, submission: Submission, current: dict[str, Any]) -> int | Rejection | None:
     """Write the Prompt. Return the saved revision, or why nothing was written."""
 
     base = f"/v1/scopes/{segment(submission.scope)}"

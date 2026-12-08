@@ -717,11 +717,10 @@ def test_dashboard_preserves_existing_demonstrations_across_edits_and_clears_on_
     rev2_artifact = dashboard.get(f"/v1/scopes/{scope}/artifacts/prompt/profile.generate").json()
     assert rev2_artifact["revision"] == 2
     assert rev2_artifact["content"] == {
-        "schema_version": "powercontext.prompt.v2",
+        "schema_version": "powercontext.prompt.v1",
         "mode": "custom",
         "instructions": "Updated guidance keeping demonstrations.",
         "demonstrations": [demo],
-        "system_prompt_id": None,
     }
 
     returned_auto = _post_profile_prompt(
@@ -736,11 +735,10 @@ def test_dashboard_preserves_existing_demonstrations_across_edits_and_clears_on_
     rev3_artifact = dashboard.get(f"/v1/scopes/{scope}/artifacts/prompt/profile.generate").json()
     assert rev3_artifact["revision"] == 3
     assert rev3_artifact["content"] == {
-        "schema_version": "powercontext.prompt.v2",
+        "schema_version": "powercontext.prompt.v1",
         "mode": "auto",
         "instructions": "",
         "demonstrations": [],
-        "system_prompt_id": None,
     }
 
 
@@ -775,11 +773,10 @@ def test_return_to_auto_and_immutable_history_rollback_create_new_revision(dashb
     assert to_auto.status_code == 303, to_auto.text
     rev2 = dashboard.get(f"/v1/scopes/{scope}/artifacts/prompt/profile.generate/revisions/2").json()
     assert rev2["content"] == {
-        "schema_version": "powercontext.prompt.v2",
+        "schema_version": "powercontext.prompt.v1",
         "mode": "auto",
         "instructions": "",
         "demonstrations": [],
-        "system_prompt_id": None,
     }
     config_auto = dashboard.get(f"/v1/scopes/{scope}/prompts/profile.generate").json()
     assert config_auto["mode"] == "auto"
@@ -2183,6 +2180,23 @@ def test_system_prompt_binding_changes_require_server_admin(
     assert bound.status_code == 200, bound.text
     assert bound.json()["content"]["system_prompt_id"] == "deployment-baseline"
 
+    # Simulate a head change after the permission read by returning the old immutable revision.
+    records = cast(FastAPI, dashboard.app).state.application._records()
+
+    async def stale_head(scope_id: str, family: str, artifact_id: str, *, execution_context=None):
+        return await records.get_artifact_revision(scope_id, family, artifact_id, 2, execution_context=execution_context)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(records, "get_artifact", stale_head)
+        patch.setattr(authentication, "_principal", scope_admin)
+        result = dashboard.put(
+            path,
+            headers={"If-Match": '"revision:3"'},
+            json={"content": _binding_content(mode="custom", instructions="Stale guidance.")},
+        )
+        assert result.status_code == 412, result.text
+    assert dashboard.get(path).json()["content"]["system_prompt_id"] == "deployment-baseline"
+
     with monkeypatch.context() as patch:
         patch.setattr(authentication, "_principal", scope_admin)
         same_binding = dashboard.put(
@@ -2233,18 +2247,21 @@ def test_unconfigured_system_prompt_identifier_is_rejected(dashboard: TestClient
     assert dashboard.get(f"/v1/scopes/{scope}/artifacts/prompt").json()["items"] == []
 
 
-def test_server_settings_system_prompts_reach_the_runtime(tmp_path: Path) -> None:
+def test_server_settings_system_prompts_reach_the_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from powercontext.builtin.runtime import InferenceConfig
 
-    app = create_server_app(
-        settings=ServerSettings(
-            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path}/configured-prompts.db"),
-            dashboard=DashboardConfig(enabled=True),
-            inference=InferenceConfig(generation_model="test"),
-            mcp=McpConfig(enabled=False),
-            system_prompts=_baseline_system_prompts(),
-        ),
+    monkeypatch.setenv(
+        "POWERCONTEXT_SERVER_SYSTEM_PROMPTS",
+        json.dumps({name: entry.model_dump(mode="json") for name, entry in _baseline_system_prompts().items()}),
     )
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path}/configured-prompts.db"),
+        dashboard=DashboardConfig(enabled=True),
+        inference=InferenceConfig(generation_model="test"),
+        mcp=McpConfig(enabled=False),
+    )
+    assert "Deployment baseline profile system prompt." not in repr(settings)
+    app = create_server_app(settings=settings)
     with TestClient(app) as client:
         scope = create_scope(client, "Configured system prompts")["scope_id"]
         created = client.post(

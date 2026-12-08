@@ -90,7 +90,7 @@ class SystemPromptEntry(_PromptValue):
     """Deployment-owned complete system prompt text, addressable by a stable identifier."""
 
     version: Annotated[int, Field(ge=1)]
-    keys: dict[PromptKey, str]
+    keys: dict[PromptKey, str] = Field(repr=False)
 
     @field_validator("keys")
     @classmethod

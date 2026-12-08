@@ -82,6 +82,12 @@ Scope 角色被撤销后，拥有 Prompt Artifact 也不能继续修改它。
 
 ## 部署方系统提示词
 
+在 Server 启动前设置以下环境变量。示例中的两个条目可分别绑定到不同 Scope，用于同一个操作：
+
+```bash
+export POWERCONTEXT_SERVER_SYSTEM_PROMPTS='{"personal":{"version":1,"keys":{"profile.generate":"总结资料中有证据支持的长期偏好。"}},"group":{"version":1,"keys":{"profile.generate":"总结资料中有证据支持的团队协作约定。"}}}'
+```
+
 部署方可以在服务端设置的 `system_prompts` 中提供完整的系统提示词，每个条目包含 `version` 和按 Prompt key
 提供的文本。Scope 只能引用已配置的标识符，不能通过 Prompt 写入提交或覆盖提示词正文。绑定使用
 `powercontext.prompt.v2` 内容的 `system_prompt_id`；未绑定时保持原有内置行为，`powercontext.prompt.v1`
@@ -93,7 +99,7 @@ Scope 角色被撤销后，拥有 Prompt Artifact 也不能继续修改它。
 或绕过系统提示词。输出结构、工具、权限、内容准入和 reconcile 策略保持不变。Dashboard 保存指令和演示时会
 原样保留当前绑定，不会修改或清空它。enforced 模式下，首次绑定、修改和清空 `system_prompt_id` 需要
 `SERVER_ADMIN`；不改变绑定的普通指令编辑仍使用现有的 `scope.admin` 权限。`disabled` 模式沿用单机信任模型。
-部署方配置在启动时生效，不热加载。提示词配置接口返回已保存的绑定 ID。Auto 使用部署提示词时，
+部署方配置在启动时生效，不热加载。Dashboard 保存未绑定的内容时使用 `powercontext.prompt.v1`，旧版本仍能读取。带绑定的修订使用 v2，需要支持 v2 的版本读取。提示词配置接口返回已保存的绑定 ID。Auto 使用部署提示词时，
 `effective` 为 null，Dashboard 显示部署来源，提示词正文保留在服务端。
 
 ## Topic Memory 内容要求
