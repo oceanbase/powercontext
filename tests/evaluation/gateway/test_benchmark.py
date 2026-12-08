@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import copy
 import hashlib
@@ -29,6 +30,7 @@ import httpx
 import psutil
 import pytest
 
+from tests.e2e.gateway_process_fixture import PROVIDER_KEY
 from tests.evaluation.gateway import benchmark
 from tests.evaluation.gateway.benchmark import BenchmarkError, check
 from tests.evaluation.gateway.compare import load_result
@@ -250,6 +252,49 @@ def test_local_gateway_benchmark_exercises_both_strict_arms(tmp_path: Path) -> N
     assert result["sample_file"]["sha256"] in report
 
 
+def test_preflight_rejects_shortened_gateway_delivery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    binary = os.environ.get("PC_GATEWAY_BINARY")
+    if not binary:
+        pytest.skip("Set PC_GATEWAY_BINARY to exercise the real provider preflight")
+
+    actual_call = benchmark.call
+
+    async def shorten_gateway(
+        arm: str,
+        core: httpx.AsyncClient,
+        gateway: httpx.AsyncClient,
+        upstream: httpx.AsyncClient,
+        scope: str,
+        request: bytes,
+        rendered: bytes | None,
+        response: bytes,
+    ) -> tuple[int, float | None, float | None, float | None, float | None]:
+        if arm == "gateway":
+            shortened = json.loads(request)
+            shortened["messages"][0]["content"] = shortened["messages"][0]["content"][:4000]
+            result = await upstream.post(
+                "/v1/chat/completions", json=shortened, headers={"authorization": f"Bearer {PROVIDER_KEY}"}
+            )
+            assert result.status_code == 200
+            return 200, 1.0, 1.0, 1.0, None
+        return await actual_call(arm, core, gateway, upstream, scope, request, rendered, response)
+
+    monkeypatch.setattr(benchmark, "call", shorten_gateway)
+    args = argparse.Namespace(
+        gateway_binary=Path(binary),
+        gateway_source=benchmark.ROOT,
+        core_source=benchmark.ROOT,
+        core_python=Path(sys.executable),
+        warmup=1,
+        samples=2,
+        rounds=1,
+        timeout=30.0,
+        sizes=["S"],
+    )
+    with pytest.raises(BenchmarkError, match="Gateway preflight did not deliver the registered request"):
+        asyncio.run(benchmark.evaluate(args, tmp_path))
+
+
 def test_measured_arm_keeps_failures_and_seeks_completed_samples(monkeypatch: pytest.MonkeyPatch) -> None:
     attempts = 0
 
@@ -315,6 +360,44 @@ def test_measured_arm_stops_after_bounded_failures(monkeypatch: pytest.MonkeyPat
     samples = asyncio.run(exercise())
     assert len(samples) == 4
     assert all(sample.status == "before_send_block" for sample in samples)
+
+
+def test_batch_throughput_window_excludes_monitor_shutdown(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_sleep = asyncio.sleep
+
+    async def delay_monitor(seconds: float) -> None:
+        await real_sleep(0.05 if seconds == 0.01 else seconds)
+
+    async def fast_call(*_args: object) -> tuple[int, float, float, float, None]:
+        await asyncio.sleep(0.001)
+        return 200, 1.0, 1.0, 1.0, None
+
+    monkeypatch.setattr(benchmark.asyncio, "sleep", delay_monitor)
+    monkeypatch.setattr(benchmark, "call", fast_call)
+
+    async def exercise() -> tuple[float, float]:
+        async with httpx.AsyncClient() as client:
+            started = asyncio.get_running_loop().time()
+            _, seconds, _ = await benchmark.batch(
+                "direct",
+                "S",
+                1,
+                0,
+                1,
+                False,
+                client,
+                client,
+                client,
+                "scope",
+                b"{}",
+                b"{}",
+                b"{}",
+                (psutil.Process(os.getpid()),),
+            )
+            return seconds, asyncio.get_running_loop().time() - started
+
+    seconds, total = asyncio.run(exercise())
+    assert total - seconds >= 0.025
 
 
 def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_path: Path) -> None:

@@ -405,10 +405,10 @@ async def batch(
     started = time.perf_counter()
     try:
         await asyncio.gather(*(one() for _ in range(min(concurrency, count))))
+        seconds = time.perf_counter() - started
     finally:
         stopped.set()
         await monitor_task
-    seconds = time.perf_counter() - started
     cpu_end, rss_end = process_usage(processes)
     return (
         samples,
@@ -594,19 +594,30 @@ async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
             try:
                 # The workload is already in the Gateway renderer's canonical byte form.
                 rendered = request
+                registered_request = json.loads(rendered)
+                provider_probe.expect_request_json(registered_request, len(rendered))
                 provider_probe.expect_request_sha256(None)
                 await call("gateway", core, gateway, upstream, fixture.scope_id, request, None, response)
                 gateway_request_sha256 = provider_probe.last_request_sha256
-                if gateway_request_sha256 is None:
-                    raise BenchmarkError("Gateway preflight did not reach the provider")
+                if (
+                    gateway_request_sha256 is None
+                    or provider_probe.last_request_bytes != len(rendered)
+                    or provider_probe.request_mismatches
+                ):
+                    raise BenchmarkError("Gateway preflight did not deliver the registered request")
                 # The Gateway's renderer canonicalizes JSON before forwarding it. Keep the
                 # provider observer body-free and record the digest, but do not require the
                 # direct arm's wire serialization to match Gateway's canonical byte order.
                 provider_probe.expect_request_sha256(None)
                 await call("direct", core, gateway, upstream, fixture.scope_id, request, rendered, response)
                 direct_request_sha256 = provider_probe.last_request_sha256
-                if direct_request_sha256 is None:
-                    raise BenchmarkError("direct preflight did not reach the provider")
+                if (
+                    direct_request_sha256 is None
+                    or provider_probe.last_request_bytes != len(rendered)
+                    or provider_probe.request_mismatches
+                ):
+                    raise BenchmarkError("direct preflight did not deliver the registered request")
+                provider_probe.expect_request_json(None, None)
                 negatives = await verify_strict_rejections(
                     core, gateway, upstream, provider_probe, fixture.scope_id, request, rendered
                 )
@@ -620,6 +631,7 @@ async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
                         order = ("direct", "gateway") if round_ % 2 == 0 else ("gateway", "direct")
                         entries: dict[str, Any] = {}
                         for arm in order:
+                            provider_probe.expect_request_json(None, len(rendered))
                             provider_probe.expect_request_sha256(
                                 direct_request_sha256 if arm == "direct" else gateway_request_sha256
                             )
@@ -662,6 +674,7 @@ async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
                             entries[arm]["resources"] = resources
                             entries[arm]["warmup_attempted"] = len(warm)
                             entries[arm]["warmup_outcomes"] = dict(Counter(s.status for s in warm))
+                        provider_probe.expect_request_json(None, None)
                         direct, gw = entries["direct"], entries["gateway"]
                         dp, gp = direct["release_ms"]["p99"], gw["release_ms"]["p99"]
                         delta = gp - dp if dp is not None and gp is not None else None

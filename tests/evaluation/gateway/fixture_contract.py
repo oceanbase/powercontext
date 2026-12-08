@@ -26,11 +26,14 @@ class ProviderProbe(Protocol):
 
     received_count: int
     last_request_sha256: str | None
+    last_request_bytes: int | None
     request_mismatches: int
 
     def configure_response(self, body: bytes, *, status: int = 200) -> None: ...
 
     def expect_request_sha256(self, digest: str | None) -> None: ...
+
+    def expect_request_json(self, value: Any | None, size: int | None) -> None: ...
 
 
 class GatewayProcessFixture(Protocol):

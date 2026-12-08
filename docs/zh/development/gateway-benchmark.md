@@ -59,7 +59,7 @@ uv run python /absolute/path/to/benchmark-checkout/tests/evaluation/gateway/comp
 
 ## 方法与结果
 
-每组在相同 Core、相同固定响应 provider 上交错运行直连、Gateway（3 轮，轮次顺序 AB/BA/AB）。S 的输入/输出各 8 KiB、并发 1/8；L 各 256 KiB、并发 1/4。每个 arm/轮先预热 ≥200 次，再以 ≥2,000 个**完成样本**为目标，最多尝试目标数的两倍；达到上限仍不足则标覆盖不完整。失败、拒绝和超时留在原始样本和计时窗口中，不计入成功分位值，也使预算判定失败。正式预算判定还要求被测检出目录干净、Gateway 使用 release 二进制。更短的 `--samples`、`--warmup` 或 `--rounds` 只能用于烟测，报告明确标为未评估。直连组对同一 JSON 负载逐次向真实 Core 执行 `before_send`，发往相同 provider，缓冲完整响应并执行 `before_release`。Gateway renderer 会规范化 JSON，两个 arm 的线上摘要可能不同；各自用预检摘要核对 provider 的实际接收。由 fixture 观察上游请求 SHA-256 和实际响应，并要求两组对合成禁止输入零发送、对合成禁止输出零内容释放；Gateway renderer 可能规范化 JSON 字段顺序，因此评估器比较相同语义负载并记录摘要，不把序列化差异误判为 benchmark 失败；不复写隐私规则，不使用裸连当“纯 Gateway 开销”。
+每组在相同 Core、相同固定响应 provider 上交错运行直连、Gateway（3 轮，轮次顺序 AB/BA/AB）。S 的输入/输出各 8 KiB、并发 1/8；L 各 256 KiB、并发 1/4。每个 arm/轮先预热 ≥200 次，再以 ≥2,000 个**完成样本**为目标，最多尝试目标数的两倍；达到上限仍不足则标覆盖不完整。失败、拒绝和超时留在原始样本和计时窗口中，不计入成功分位值，也使预算判定失败。正式预算判定还要求被测检出目录干净、Gateway 使用 release 二进制。更短的 `--samples`、`--warmup` 或 `--rounds` 只能用于烟测，报告明确标为未评估。直连组对同一 JSON 负载逐次向真实 Core 执行 `before_send`，发往相同 provider，缓冲完整响应并执行 `before_release`。预检时 provider 将两个 arm 实际接收的字节数和 JSON 语义内容分别与注册负载核对，允许 JSON 键顺序不同；预热和计时时按各自经过验证的预检摘要及字节数校验，不对每条计时请求解析 JSON。fixture 还要求两组对合成禁止输入零发送、对合成禁止输出零内容释放；不复写隐私规则，不使用裸连当“纯 Gateway 开销”。
 
 `ΔP99 = P99(Gateway 首次内容释放) − P99(同等检查直连首次内容释放)`；完成吞吐比为两个 arm **完成数/各自测量时长**之比。这里是非流式 Chat，首个客户端响应正文、strict 释放与完整客户端响应分开记录；本地 provider 不存在真实模型 TTFT。资源采样覆盖 Core 和 Gateway 两个进程，报告是采样峰值 RSS 和 CPU 时间，不是持有字节预算，也不代表每个阶段的精确成本。采样可能漏掉更短的瞬态峰值。路径中的样本是合成内容，但日志仍应作为本地实验文件处理。
 
