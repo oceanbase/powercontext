@@ -1,6 +1,6 @@
 # PowerContext Desktop 预览版
 
-这是 #1654 的 Windows 和 macOS 内部工程预览。已建立 Tauri 2、React、TypeScript 和 Vite 独立工程，提供首页、连接、我的记忆、双语设置及浅色／深色／系统主题。无连接时保存和搜索不可用，不展示示例业务数据。
+这是 #1654 的 Windows、macOS 和可选 Ubuntu 24.04 Linux 内部工程预览。已建立 Tauri 2、React、TypeScript 和 Vite 独立工程，提供首页、连接、我的记忆、双语设置及浅色／深色／系统主题。无连接时保存和搜索不可用，不展示示例业务数据。
 
 已实现连接配置、显式激活、身份与就绪检查和精确范围选择。已实现共享笔记表单、FTS 搜索和精确版本阅读；原生交互闭环仍待完整验收。当前不是已签名的正式发行版。
 
@@ -28,6 +28,22 @@
 
 同一通道重复启动会唤醒已有窗口。应用运行期间独占连接配置存储，防止多个实例互相覆盖已保存的连接。旧保存任务完成后，不会清除新页面或新 Scope 中草稿的未保存提醒。
 
+## 运行已安装的 Linux 预览版
+
+Linux 包是可选的 Ubuntu 24.04 验收目标，需要在真实 GNOME Wayland 或 X11 登录会话中运行，不能用 Xvfb 或只测试浏览器页面代替。安装包使用当前用户的桌面会话，不安装系统级 systemd 单元。验收脚本只通过 `sudo -n` 临时安装和移除 Debian 包，不应替换已有的 Desktop 安装。
+
+在仓库根目录准备好 Debian 包后，运行已安装 UI 的部分验收：
+
+```sh
+uv run --locked python desktop/tests/installed_linux_ui.py \
+  --package "desktop/src-tauri/target/release/bundle/deb/PowerContext Desktop_0.1.0_amd64.deb" \
+  --session-type wayland \
+  --version 0.1.0 \
+  --output build/linux-installed-ui-wayland.json
+```
+
+在 X11 GNOME 会话中把 `--session-type` 改为 `x11`。要验证升级，请通过 `--previous-package` 传入较早构建的 Beta 包；没有提供旧包时，报告会明确记录升级未测试。脚本会写入真实的保存连接配置和独立 SQLite Server 记录，在升级前后检查它们的可读性，通过 `tauri-driver` 和选定的 `WebKitWebDriver` 启动已安装的 Tauri 应用；日志和截图保存到临时目录之外，最后移除安装包并再次检查数据是否保留。要在普通正式安装包中测试连接、精确 Scope 选择、记忆保存/搜索/精确读取，需通过 `--product-server-wheel` 提供哈希及当前 API 契约均与安装包内正式兼容配置匹配的 Server wheel；不匹配时脚本会在安装前拒绝。若专门构建了与已验证 Server wheel 匹配的 `ci-fixtures` 测试包，`--exercise-fixture-workflow` 可测试同一流程，但只能算测试夹具证据；普通发布包不包含这个临时兼容配置。脚本运行期间不要手动点击窗口。这不是 #2111 的完整验收：安装包里的剪贴板粘贴回读、观察视图、个人服务设置、无障碍与布局检查仍未覆盖。部分验收报告不能用于关闭 #2111。
+
 ## 开发与构建
 
 Windows 11 x64 上需要 Node 24.14.1、pnpm 11.13.1、Rust 1.95.0 MSVC、JDK 11 或更高版本（确保 `java` 位于 `PATH` 中）、Visual Studio C++ Build Tools、Windows SDK 和 Evergreen WebView2。前端在 Windows 上的构建目标是 Edge 111，对应 Tailwind CSS v4 的 Chromium 111 基线。安装后的用户程序不依赖 Node、Rust、Python 或本地 Server。
@@ -50,6 +66,8 @@ pnpm --dir desktop desktop:dev
 ## 连接已有 Server
 
 从首页选择「已有服务」，或在「服务与 Agent」打开连接对话框。填写服务地址并选择认证方式。远程服务使用 HTTPS，本机 HTTP 使用字面回环地址。选择与部署匹配的[已验证兼容配置](src-tauri/src/connections/compatibility.json)。Bearer 凭据可保存在系统凭据库，也可仅用于本次会话。
+
+如果要新建 HTTPS 连接，且服务使用私有 CA，请打开「高级设置」并粘贴管理员提供的 PEM 格式 CA 证书。Desktop 仅在此连接中额外信任该证书，并继续校验主机名。留空时仅使用系统信任库。
 
 确认连接后，在顶部空间菜单选择可访问的空间。桌面端核对目标和凭据，通过对应资格校验的操作才可使用。
 

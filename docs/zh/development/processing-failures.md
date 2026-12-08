@@ -134,8 +134,9 @@ Provider 的 `InferenceTimeoutError` 保留操作对应的 stage 和 `timeout` �
 受支持的上下文限制错误码，或明确指向输入上下文的提供方消息。输出 token 配置被拒绝时不会推断输入溢出。
 
 内置 Worker 和 Supervisor 对同一次执行保留相同的安全证据。Supervisor 对相同的受控错误码和原因，
-每个进程在任意一秒内最多记录 16 条 `artifact_processing.failed`。Dream attempt 日志使用相同的限额，
-并按 Family、操作、错误码和原因计算。限流不影响取消、处理状态、尝试次数或重试行为。
+每个进程在任意一秒内最多记录 16 条 `artifact_processing.failed`，
+但 Scope 发现（`scope_discovery`）失败除外：每次发现失败都会记录，记录频率由调度器的重试间隔决定。
+Dream attempt 日志使用相同的限额，并按 Family、操作、错误码和原因计算。限流不影响取消、处理状态、尝试次数或重试行为。
 
 ## 模型用量记账
 
