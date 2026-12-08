@@ -594,7 +594,7 @@ impl Supervisor {
         {
             trigger.message = Some(latest.command_text().to_string());
         }
-        let (outcome, verdict) = match self.triage(&trigger).await {
+        let (outcome, verdict) = match self.triage(&trigger, &candidate.triggers).await {
             Ok(verdict) => {
                 let outcome = self.outcome_of(&verdict, &trigger, candidate.strength);
                 (outcome, Some(verdict))
@@ -746,20 +746,28 @@ impl Supervisor {
     }
 
     /// The four-way intent analysis of one batch.
-    async fn triage(&self, trigger: &InboundEvent) -> Result<IntentVerdict> {
+    async fn triage(
+        &self,
+        trigger: &InboundEvent,
+        image_triggers: &[InboundEvent],
+    ) -> Result<IntentVerdict> {
         let memory = self.memory_summary(&trigger.text).await;
         let site = self.site.context(false).await;
         let prepared = self.prepared_context(&trigger.text).await?;
-        let prompt = compose_triage_prompt(TriageContext {
+        let mut prompt = compose_triage_prompt(TriageContext {
             trigger,
             settings: &self.settings,
             memory: &memory,
             site_context: (!site.text.is_empty()).then_some(site.text.as_str()),
             powercontext: prepared.as_deref(),
         });
+        let images =
+            crate::feishu_images::prepare(&self.settings, &self.image_refs(image_triggers)).await;
+        prompt.push_str(&images.prompt_note());
         let run = AgentRun {
             prompt,
             cwd: self.settings.checkout.clone(),
+            images: images.paths.clone(),
             env: self.settings.agent.environment(),
             model: self.settings.agent.model.clone(),
             read_only: true,
@@ -821,6 +829,7 @@ impl Supervisor {
         let run = AgentRun {
             prompt: crate::reply_language::review_prompt(request, draft),
             cwd: self.settings.checkout.clone(),
+            images: Vec::new(),
             env: self.settings.agent.environment(),
             model: self.settings.agent.model.clone(),
             read_only: true,
@@ -883,7 +892,7 @@ impl Supervisor {
     /// A dry run answers one question about one message, so it takes the message as it is and
     /// returns the verdict; it neither files a work_item nor answers anybody.
     pub async fn triage_once(&self, trigger: &InboundEvent) -> Result<IntentVerdict> {
-        self.triage(trigger).await
+        self.triage(trigger, std::slice::from_ref(trigger)).await
     }
 
     /// The operational memory that applies to a message.
@@ -1191,10 +1200,14 @@ impl Supervisor {
                 None
             }
         };
-        let prompt = self.assessment_prompt(work_item, &memory, prepared.as_deref());
+        let mut prompt = self.assessment_prompt(work_item, &memory, prepared.as_deref());
+        let images =
+            crate::feishu_images::prepare(&self.settings, &self.work_item_images(work_item)).await;
+        prompt.push_str(&images.prompt_note());
         let run = AgentRun {
             prompt,
             cwd: self.settings.checkout.clone(),
+            images: images.paths.clone(),
             env: self.settings.agent.environment(),
             model: self.settings.agent.model.clone(),
             read_only: true,
@@ -1368,10 +1381,15 @@ impl Supervisor {
                 None
             }
         };
-        let prompt = self.implementation_prompt(work_item, &record, &memory, prepared.as_deref());
+        let mut prompt =
+            self.implementation_prompt(work_item, &record, &memory, prepared.as_deref());
+        let images =
+            crate::feishu_images::prepare(&self.settings, &self.work_item_images(work_item)).await;
+        prompt.push_str(&images.prompt_note());
         let run = AgentRun {
             prompt,
             cwd: record.directory.clone(),
+            images: images.paths.clone(),
             env: self.settings.agent.environment(),
             model: self.settings.agent.model.clone(),
             // The worktree is the sandbox boundary: the agent may write there and nowhere else.
@@ -2272,6 +2290,7 @@ impl Supervisor {
                 let run = AgentRun {
                     prompt,
                     cwd,
+                    images: Vec::new(),
                     env: settings.agent.environment(),
                     model: settings.agent.model.clone(),
                     read_only: true,
@@ -2480,6 +2499,78 @@ impl Supervisor {
                 Some((trigger_id, trigger))
             })
             .collect()
+    }
+
+    /// Resolve image markers to the actual message that carried each one. Earlier topic entries
+    /// are only used after looking up their stored event and checking its conversation identity.
+    fn image_refs(&self, triggers: &[InboundEvent]) -> Vec<crate::feishu_images::ImageRef> {
+        let mut images = Vec::new();
+        for trigger in triggers {
+            if let (Some(chat), Some(root), Some(context)) = (
+                trigger.channel.chat_id.as_deref(),
+                trigger
+                    .channel
+                    .thread_id
+                    .as_deref()
+                    .or(trigger.channel.message_id.as_deref()),
+                trigger
+                    .meta
+                    .get("topic_context")
+                    .and_then(serde_json::Value::as_str),
+            ) {
+                if trigger.channel.topic_id.is_some() {
+                    if let Ok(entries) = serde_json::from_str::<Vec<serde_json::Value>>(context) {
+                        for entry in entries {
+                            let Some(id) = entry.get("id").and_then(serde_json::Value::as_str)
+                            else {
+                                continue;
+                            };
+                            let Some(previous) = self.repo.trigger_get(id).ok().flatten() else {
+                                continue;
+                            };
+                            let previous_root = previous
+                                .channel
+                                .thread_id
+                                .as_deref()
+                                .or(previous.channel.message_id.as_deref());
+                            if previous.id == id
+                                && previous.channel.chat_id.as_deref() == Some(chat)
+                                && previous_root == Some(root)
+                            {
+                                for image in crate::feishu_images::event_images(&previous) {
+                                    if !images.contains(&image) {
+                                        images.push(image);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for image in crate::feishu_images::event_images(trigger) {
+                if !images.contains(&image) {
+                    images.push(image);
+                }
+            }
+        }
+        images
+    }
+
+    fn work_item_images(&self, work_item: &WorkItem) -> Vec<crate::feishu_images::ImageRef> {
+        let mut triggers = vec![work_item.trigger.clone()];
+        triggers.extend(
+            work_item
+                .origin
+                .trigger_ids
+                .iter()
+                .filter_map(|id| self.repo.trigger_get(id).ok().flatten()),
+        );
+        triggers.extend(
+            self.later_messages(work_item)
+                .into_iter()
+                .map(|(_, event)| event),
+        );
+        self.image_refs(&triggers)
     }
 
     /// A work item can start from a batch and receive more messages while it runs.

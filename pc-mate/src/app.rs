@@ -660,6 +660,7 @@ impl App {
                 AgentRun {
                     prompt: prompt.to_string(),
                     cwd: self.settings.checkout.clone(),
+                    images: Vec::new(),
                     env: self.settings.agent.environment(),
                     model: self.settings.agent.model.clone(),
                     read_only: true,
@@ -705,6 +706,7 @@ impl App {
                 AgentRun {
                     prompt: prompt.to_string(),
                     cwd: record.directory.clone(),
+                    images: Vec::new(),
                     env: self.settings.agent.environment(),
                     model: self.settings.agent.model.clone(),
                     read_only: false,
@@ -1516,6 +1518,42 @@ mod tests {
 
     struct ReplyRoutingRunner;
 
+    #[derive(Default)]
+    struct ImageRunner {
+        observed: std::sync::Mutex<Vec<(String, Vec<std::path::PathBuf>)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl AgentRunner for ImageRunner {
+        fn name(&self) -> &'static str {
+            "image-test"
+        }
+        async fn available(&self) -> bool {
+            true
+        }
+        async fn run(
+            &self,
+            run: crate::agent_cli::AgentRun,
+            _: &crate::config::AgentConfig,
+        ) -> Result<AgentResult> {
+            for path in &run.images {
+                assert!(std::fs::read(path).unwrap().starts_with(b"\xff\xd8\xff"));
+            }
+            let answer = if run.prompt.contains("# Incoming feedback triage") {
+                r#"{"category":"question","decision":"answer","confidence":0.9,"title":"Image","reply":"Checking"}"#
+            } else {
+                "The screenshot shows a dashboard."
+            };
+            self.observed.lock().unwrap().push((run.prompt, run.images));
+            Ok(AgentResult {
+                ok: true,
+                exit_code: Some(0),
+                final_text: answer.into(),
+                ..AgentResult::default()
+            })
+        }
+    }
+
     #[async_trait::async_trait]
     impl AgentRunner for ReplyRoutingRunner {
         fn name(&self) -> &'static str {
@@ -1627,6 +1665,123 @@ mod tests {
             checkout: temp.path().to_path_buf(),
             ..Settings::default()
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn topic_images_reach_both_assessment_stages_and_stay_in_their_topic() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let cli = temp.path().join("fake-lark");
+        std::fs::write(
+            &cli,
+            r##"#!/bin/sh
+if [ "$1" = im ]; then
+  id= key= out=
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --message-id) shift; id=$1 ;;
+      --file-key) shift; key=$1 ;;
+      --output) shift; out=$1 ;;
+    esac
+    shift
+  done
+  [ "$id" = om_root ] && [ "$key" = img_root ] || exit 1
+  printf '\377\330\377\340fake' > "$out"
+fi
+printf '%s' '{"code":0,"data":{"message_id":"om_bot"}}'
+"##,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut settings = settings_in(&temp);
+        settings.feishu.enabled = true;
+        settings.feishu.cli = cli.to_string_lossy().into_owned();
+        settings.feishu.all_group_members = true;
+        settings.feishu.topic_followups = true;
+        settings.feishu.bot_id = "ou_bot".into();
+        settings.feishu.allowed = vec!["ou_alice".into()];
+        settings.triage.enabled = true;
+        settings.triage.mode = IntentMode::Response;
+        settings.triage.website_urls.clear();
+        settings.supervisor.batch_window_seconds = 0;
+        settings.keynotes.enabled = false;
+        let config = settings.feishu.clone();
+        let runner = Arc::new(ImageRunner::default());
+        let mut app = App::with_runner(settings, runner.clone()).unwrap();
+        let mut event = serde_json::json!({
+            "chat_id": "oc_group", "chat_type": "group", "thread_id": "omt_topic",
+            "message_id": "om_root", "sender_id": "ou_alice", "sender_type": "user",
+            "message_type": "post", "content": "@pc-mate Review ![Image](img_root)",
+            "mentions": [{"id": "ou_bot", "name": "pc-mate"}]
+        });
+        assert!(app
+            .process_trigger_result(crate::channels::feishu::parse_event(&event, &config).unwrap())
+            .await
+            .unwrap());
+        event["message_id"] = serde_json::json!("om_followup");
+        event["sender_id"] = serde_json::json!("ou_bob");
+        event["root_id"] = serde_json::json!("om_root");
+        event["content"] = serde_json::json!("What does the screenshot show?");
+        event["mentions"] = serde_json::json!([]);
+        assert!(app
+            .process_trigger_result(crate::channels::feishu::parse_event(&event, &config).unwrap())
+            .await
+            .unwrap());
+
+        event["message_id"] = serde_json::json!("om_other");
+        event["root_id"] = serde_json::Value::Null;
+        event["thread_id"] = serde_json::json!("omt_other");
+        event["content"] = serde_json::json!("@pc-mate Unrelated question");
+        event["mentions"] = serde_json::json!([{"id": "ou_bot", "name": "pc-mate"}]);
+        assert!(app
+            .process_trigger_result(crate::channels::feishu::parse_event(&event, &config).unwrap())
+            .await
+            .unwrap());
+
+        for _ in 0..250 {
+            app.supervisor.tick().await.unwrap();
+            if app.supervisor.pending_replies().len() == 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            app.supervisor.pending_replies().len(),
+            3,
+            "observed agent calls: {:?}",
+            runner
+                .observed
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(prompt, paths)| (prompt.lines().next(), paths.len()))
+                .collect::<Vec<_>>()
+        );
+        let observed = runner.observed.lock().unwrap();
+        for needle in [
+            "Review ![Image](img_root)",
+            "What does the screenshot show?",
+        ] {
+            assert!(observed
+                .iter()
+                .any(|(prompt, paths)| prompt.contains(needle)
+                    && prompt.contains("# Incoming feedback triage")
+                    && paths.len() == 1));
+            assert!(observed
+                .iter()
+                .any(|(prompt, paths)| prompt.contains(needle)
+                    && prompt.contains("# Answer a maintenance request")
+                    && paths.len() == 1));
+        }
+        assert!(observed
+            .iter()
+            .any(|(prompt, paths)| prompt.contains("Unrelated question") && paths.is_empty()));
+        assert!(observed
+            .iter()
+            .flat_map(|(_, paths)| paths)
+            .all(|path| !path.exists()));
     }
 
     #[tokio::test]

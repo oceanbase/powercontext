@@ -207,6 +207,70 @@ impl FeishuSource {
         Ok(())
     }
 
+    /// Download an image belonging to a particular Feishu message into a private scratch directory.
+    pub(crate) async fn download_message_image(
+        &self,
+        message_id: &str,
+        image_key: &str,
+        directory: &std::path::Path,
+        index: usize,
+    ) -> Result<std::path::PathBuf> {
+        const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+        let name = format!("incoming-{index}.png");
+        let args = vec![
+            "im".into(),
+            "+messages-resources-download".into(),
+            "--message-id".into(),
+            message_id.into(),
+            "--file-key".into(),
+            image_key.into(),
+            "--type".into(),
+            "image".into(),
+            "--as".into(),
+            "bot".into(),
+            "--output".into(),
+            name.clone(),
+        ];
+        let output = run_command(
+            &self.config.cli,
+            &args,
+            directory,
+            Some(&self.env),
+            None,
+            Duration::from_secs(30),
+        )
+        .await
+        .context("download Feishu image")?;
+        if !output.success() {
+            anyhow::bail!("Feishu image download failed");
+        }
+        let path = directory.join(name);
+        let metadata = tokio::fs::metadata(&path).await?;
+        if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_IMAGE_BYTES {
+            anyhow::bail!("Feishu image has an unsupported size");
+        }
+        use tokio::io::AsyncReadExt;
+        let mut file = tokio::fs::File::open(&path).await?;
+        let mut header = [0; 12];
+        let count = file.read(&mut header).await?;
+        let bytes = &header[..count];
+        let extension = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "png"
+        } else if bytes.starts_with(b"\xff\xd8\xff") {
+            "jpg"
+        } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+            "gif"
+        } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+            "webp"
+        } else {
+            anyhow::bail!("Feishu image has an unsupported format");
+        };
+        drop(file);
+        let final_path = directory.join(format!("image-{index}.{extension}"));
+        tokio::fs::rename(path, &final_path).await?;
+        Ok(final_path)
+    }
+
     /// Send an approval request to the configured maintainer chat. This is not a GitHub write and
     /// does not require the GitHub approval it is asking for.
     pub async fn send_to_chat(&self, chat_id: &str, text: &str) -> Result<Option<String>> {
@@ -482,7 +546,7 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<InboundEvent>
         .get("message_type")
         .and_then(Value::as_str)
         // lark-cli renders rich-text posts to plain text, including messages in topic groups.
-        .map(|kind| !matches!(kind, "text" | "post"))
+        .map(|kind| !matches!(kind, "text" | "post" | "image"))
         .unwrap_or(false)
     {
         return None;
@@ -493,6 +557,11 @@ pub fn parse_event(value: &Value, config: &FeishuConfig) -> Option<InboundEvent>
         .or_else(|| event.get("message_id"))
         .and_then(Value::as_str)?;
     let raw = extract_text(message.get("content").or_else(|| event.get("content")));
+    if message.get("message_type").and_then(Value::as_str) == Some("image")
+        && !crate::feishu_images::has_image_marker(&raw)
+    {
+        return None;
+    }
     let mentions = message
         .get("mentions")
         .or_else(|| event.get("mentions"))
@@ -762,11 +831,29 @@ fn extract_text(content: Option<&Value>) -> String {
             }
             text.clone()
         }
-        Value::Object(map) => map
-            .get("text")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
+        Value::Object(map) => {
+            if let Some(text) = map.get("text").and_then(Value::as_str) {
+                return text.to_string();
+            }
+            if let Some(key) = map.get("image_key").and_then(Value::as_str) {
+                return format!("![Image]({key})");
+            }
+            if let Some(content) = map.get("content") {
+                return extract_text(Some(content));
+            }
+            for locale in ["zh_cn", "en_us", "ja_jp"] {
+                if let Some(content) = map.get(locale) {
+                    return extract_text(Some(content));
+                }
+            }
+            String::new()
+        }
+        Value::Array(values) => values
+            .iter()
+            .map(|value| extract_text(Some(value)))
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "),
         _ => String::new(),
     }
 }
@@ -836,6 +923,38 @@ mod tests {
 
         event["message_type"] = serde_json::json!("image");
         event["content"] = serde_json::json!("@PC-Mate image");
+        assert!(parse_event(&event, &config).is_none());
+    }
+
+    #[test]
+    fn rich_posts_and_topic_image_followups_keep_their_message_images() {
+        let mut config = config();
+        config.all_group_members = true;
+        config.topic_followups = true;
+        let mut event = serde_json::json!({
+            "message_id": "om_root", "sender_id": "ou_alice", "sender_type": "user",
+            "chat_id": "oc_topic", "chat_type": "group", "message_type": "post",
+            "thread_id": "omt_topic", "mentions": [{"id": "ou_bot", "name": "PC-Mate"}],
+            "content": {"content": [[{"tag": "text", "text": "Please review"},
+                {"tag": "img", "image_key": "img_root"}]]}
+        });
+        let root = parse_event(&event, &config).expect("post is admitted");
+        assert!(root.text.contains("Please review"));
+        assert!(root.text.contains("![Image](img_root)"));
+        assert_eq!(crate::feishu_images::event_images(&root).len(), 1);
+
+        event["message_id"] = serde_json::json!("om_reply");
+        event["root_id"] = serde_json::json!("om_root");
+        event["message_type"] = serde_json::json!("image");
+        event["mentions"] = serde_json::json!([]);
+        event["content"] = serde_json::json!("{\"image_key\":\"img_followup\"}");
+        let followup = parse_event(&event, &config).expect("topic image is a followup candidate");
+        assert_eq!(followup.text, "![Image](img_followup)");
+        assert_eq!(followup.meta["topic_followup"], true);
+        assert_eq!(crate::feishu_images::event_images(&followup).len(), 1);
+
+        event["thread_id"] = serde_json::Value::Null;
+        event["root_id"] = serde_json::Value::Null;
         assert!(parse_event(&event, &config).is_none());
     }
 

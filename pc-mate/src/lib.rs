@@ -21,6 +21,7 @@ pub mod channels;
 pub mod config;
 pub mod domain;
 pub mod entrypoint;
+mod feishu_images;
 pub mod feishu_topics;
 pub mod intent;
 pub mod kernel;

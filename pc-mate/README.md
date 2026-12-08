@@ -83,7 +83,7 @@ fresh installation responds to nothing and writes nothing.
 
 1. Poll open GitHub issues or consume Feishu `im.message.receive_v1` events.
 2. Skip self/bot messages, disallowed chats, ignored labels, and seen events.
-   Feishu accepts text and the plain-text rendering of rich-text (`post`)
+   Feishu accepts text, images, and the plain-text rendering of rich-text (`post`)
    messages from `lark-cli`, including topic-group posts.
 3. Take the message in. The supervisor stores it once and queues it for its
    thread. A message is never answered twice.
@@ -564,6 +564,13 @@ See `settings.example.yaml`. The important switches are:
   to the model by this feature. After the context expires, a new mention starts it again.
   When Feishu supplies only a root message ID, an existing addressed reply chain can also
   continue under the same answer-only rules.
+- With the Codex agent, images in an addressed Feishu message or an active topic
+  are downloaded using the app's `im:resource` permission and attached to the model
+  request. A later question in the same topic can use earlier images from the topic
+  context. Up to four recent images are used, with a limit of 10 MiB each; PNG, JPEG,
+  GIF and WebP are accepted. Temporary copies are removed after the agent run. If an
+  image cannot be supplied, the model is told it is unavailable. In a regular group,
+  include the question and image in the same rich-text message.
 - Feishu answers follow the latest person's message language, or an explicitly requested
   response language. A clearly different writing system triggers one bounded read-only review
   before sending; code spans, code blocks, and URLs must be preserved. Ambiguous or same-script
