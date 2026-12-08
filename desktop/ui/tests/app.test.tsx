@@ -1447,6 +1447,58 @@ test("lets the user pick another space after retry restores only the verified se
   expect(desktopApi.check).not.toHaveBeenCalled();
 });
 
+test.each([false, true])(
+  "reconciles a Memories retry on Home (newer Home recovery: %s)",
+  async (homeRecovered) => {
+    globalThis.localStorage.setItem("desktop-language", "en");
+    const connected = connectedMemoryState();
+    const active = connected.active!;
+    active.report.supportedOperations.push("get_stats", "list_scopes");
+    vi.mocked(desktopApi.state).mockResolvedValue({
+      ...connected,
+      generation: 2,
+      active: null,
+      reports: [],
+      retryGeneration: active.generation,
+    });
+    const memoriesRetry = deferredState();
+    vi.mocked(desktopApi.retryConnection)
+      .mockReturnValueOnce(memoriesRetry.promise)
+      .mockResolvedValueOnce({
+        ...connected,
+        generation: 4,
+        active: { ...active, generation: 4, scope: null },
+      });
+    vi.mocked(desktopApi.stats).mockResolvedValue(
+      homeStatistics(active.scope!.scope_id),
+    );
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "Memories" }));
+    await user.click(await screen.findByRole("button", { name: "Retry read" }));
+    await user.click(screen.getByRole("button", { name: "Home" }));
+    if (homeRecovered) {
+      await user.click(screen.getByRole("button", { name: "Retry read" }));
+      await screen.findByRole("heading", { name: "Choose a memory space" });
+    }
+    await act(async () => {
+      memoriesRetry.resolve({
+        ...connected,
+        generation: 3,
+        active: { ...active, generation: 3 },
+      });
+    });
+    if (homeRecovered) {
+      expect(
+        screen.getByRole("heading", { name: "Choose a memory space" }),
+      ).toBeTruthy();
+    } else {
+      expect(await screen.findByText("12")).toBeTruthy();
+    }
+    expect(screen.queryByRole("button", { name: "Retry read" })).toBeNull();
+  },
+);
+
 test("recovers an interrupted connection from Memories and surfaces permanent invalidation", async () => {
   globalThis.localStorage.setItem("desktop-language", "en");
   const connected = connectedMemoryState();

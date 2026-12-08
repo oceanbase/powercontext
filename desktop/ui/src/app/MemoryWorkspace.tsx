@@ -73,7 +73,7 @@ function InterruptedMemoryWorkspace({
     setBusy(true);
     try {
       const next = await desktopApi.retryConnection(retryGeneration);
-      if (ticket !== request.current) return;
+      // App reconciles native generations even after navigation unmounts this page.
       onState?.(next);
     } catch (failure) {
       if (ticket !== request.current) return;
