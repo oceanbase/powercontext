@@ -325,7 +325,7 @@ mod tests {
             .path()
             .join("Library/LaunchAgents/PowerContext Desktop.plist");
         let original = fs::metadata(&path).unwrap().permissions();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
         // A privileged test process may bypass Unix mode bits.
         if fs::read(&path).is_err_and(|e| e.kind() == ErrorKind::PermissionDenied) {
             assert_eq!(configure(None), Err(SafeError::Storage));
