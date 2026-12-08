@@ -1,6 +1,6 @@
 ---
 title: "RFC 3102: Structured labels in Profile"
-description: "Combine model assessments and directly supplied external attributes in one Profile, with field-level provenance and guarded updates, review, and restoration."
+description: "Combine analysis and external attributes in one versioned Profile, with field-level evidence and indexed retrieval of authorized subjects by current label values."
 ---
 
 - Proposal Name: `structured_profile_labels`
@@ -23,12 +23,18 @@ conditional writes, and review infrastructure. Existing discovery Tags remain un
 This RFC specifies proposed behavior, not released functionality. The implementation baseline inspected is
 `c5c4707169de1e911f73c02439352013e5195242`. The initial delivery is a complete per-subject loop, including Schema
 configuration, joint generation, deterministic external-field updates, label evidence inspection, reviewed repair,
-history, and restoration. Enterprise-wide attribute search and bulk historical rebuilding are separate extensions.
+history, restoration, and indexed retrieval of authorized subjects by current label values. Bulk historical
+regeneration remains a separate extension; rebuilding a query projection from saved snapshots requires no model.
 
 A Schema declares whether each field is written by analysis or supplied directly by an external system. An authorized
 external update atomically captures its input and publishes a complete Profile revision without a model call. The
 field remains distinguishable from model inference, and later generation cannot overwrite it. This uses the same
 Profile history; it does not introduce another label Artifact or approval queue.
+
+Add a derived current-Profile query projection and a typed search API. The immutable Profile remains authoritative.
+Each subject has one current query row, not one authoritative row or Artifact per label. Search returns the exact
+Profile revision and subject identity that matched; the application can resolve that identity to a business number.
+Installed indexes, authorization, freshness, and expiry constrain which queries are supported.
 
 # Motivation
 
@@ -51,6 +57,11 @@ Re-inferring these values from a transcript wastes model work and can change the
 need a deterministic assignment path, evidence showing the exact external record, and an explicit correction or
 withdrawal path. They may inform analysis when configured, but “externally supplied” does not mean verified truth or
 a confidence of 1.0.
+
+Applications also need to find subjects such as customers with high purchase intent, a gasoline preference, and a
+budget of at least 200,000. Reading JSON for one known subject does not provide an indexed search across subjects.
+The design must make that search explicit, avoid matching a key from one label with a value from another, and exclude
+obsolete analysis. An index in OceanBase alone does not add these service contracts to PowerContext.
 
 # Guide-level explanation
 
@@ -157,6 +168,86 @@ revision appends a new revision containing that complete historical business sna
 state still matches the current state. It never combines an old paragraph with current labels or rolls back an
 external event watermark. Restoring obsolete external values requires a new authorized external event.
 
+## 6. Find subjects by current label values
+
+After a deployment installs the matching index definition and the Schema declares its `query_indexes` binding,
+the application can use the proposed `POST /v1/profile/search`. For example, an administrator searches an explicitly selected company subtree with a pinned
+customer Schema. That Schema also defines an integer `budget_yuan` field. An ordinary application without subtree
+enumeration authority uses an explicit, authorized list of subject Scope IDs instead.
+
+```json
+{
+  "selection": {"mode": "subtree", "root_scope_id": "scp_company"},
+  "label_schema": {
+    "address": {
+      "scope_id": "scp_config",
+      "artifact": {"family": "profile-schema", "artifact_id": "customer", "revision": 2}
+    },
+    "digest": "sha256:<schema-digest>"
+  },
+  "subject_role": "customer",
+  "where": {"all": [
+    {"key": "purchase_intent", "op": "eq", "value": "high"},
+    {"key": "energy_preference", "op": "eq", "value": "gasoline"},
+    {"key": "budget_yuan", "op": "gte", "value": 200000}
+  ]},
+  "limit": 50
+}
+```
+
+An example response contains one item per subject Scope:
+
+```json
+{
+  "items": [{
+    "scope_id": "scp_customer_001",
+    "subject": {"key": "customer-001", "role": "customer"},
+    "profile": {
+      "address": {
+        "scope_id": "scp_customer_001",
+        "artifact": {"family": "profile", "artifact_id": "profile", "revision": 8}
+      },
+      "digest": "sha256:<profile-digest>"
+    },
+    "label_schema": {
+      "address": {
+        "scope_id": "scp_config",
+        "artifact": {"family": "profile-schema", "artifact_id": "customer", "revision": 2}
+      },
+      "digest": "sha256:<schema-digest>"
+    },
+    "matched_labels": [
+      {"key": "purchase_intent", "value": "high"},
+      {"key": "energy_preference", "value": "gasoline"},
+      {"key": "budget_yuan", "value": 220000}
+    ]
+  }],
+  "evaluated_at": "2026-12-08T00:00:00Z",
+  "next_cursor": null
+}
+```
+
+`subject.key` comes from the explicit policy binding. If it is a customer ID, the application resolves the phone
+number through its existing business mapping. If the application deliberately uses a phone number as that key, it is
+returned under the same authorization. Search never guesses a number from generated prose or speaker direction.
+Clicking a matched label reads the returned exact Profile revision and follows that label's evidence. A later head
+change must not silently substitute different evidence for the displayed result.
+
+```mermaid
+flowchart LR
+    P["One immutable Profile revision: prose + labels + evidence"] --> T["Head and current query projection commit together"]
+    T --> J["One JSON query row per subject; stable label keys"]
+    Q["Authorized Scope selection + typed filters"] --> I["Installed indexes + current-state checks"]
+    J --> I
+    I --> R["Subject key + exact Profile revision + matched labels"]
+    R --> B["Application resolves the business number"]
+    R --> E["Read that revision and inspect label evidence"]
+```
+
+This query, its database projection, and projection rebuilds make no model calls. The extra costs are database storage,
+index maintenance, and reads. Not every dynamic field automatically has a physical index: unsupported query shapes
+fail explicitly. A partial or unavailable index is not reported as an empty customer list.
+
 # Reference-level explanation
 
 ## 1. Scope and invariants
@@ -172,6 +263,8 @@ The initial implementation MUST provide:
 7. Explicitly bounded evidence and model input, with no model call for ordinary reads.
 8. Deterministic external-field assignment, correction, withdrawal, and provenance in the same Profile.
 9. Explicit analysis freshness after external changes, and no model overwrite of externally owned fields.
+10. Indexed, authorized retrieval of current structured Profiles, with exact revision identity and bounded query work.
+11. Transactional current-query projection maintenance and deterministic, model-free rebuilds.
 
 It MUST NOT add per-label Artifact identities, per-label cursors, a separate label approval system, implicit
 cross-Scope Source reads, automatic Schema inheritance, or changes to `Dream.revise_tags`.
@@ -184,7 +277,12 @@ It uses existing Artifact create, exact-revision read, conditional replacement, 
 Creation and replacement require administrator authority in the owning Scope. Reading requires explicit access to
 that configuration Artifact. A Schema has no model generator, Source cursor, or Dream operation in this delivery.
 
-A Schema contains a name, description, and ordered `fields`. Each field defines:
+A Schema contains a name, description, and ordered `fields`. It also accepts optional `query_indexes`, defaulting to
+an empty list, with at most eight installed index references such as `{"id":"purchase-filter","version":1}`. These
+opt the Schema into declared query shapes and their type/length/range constraints. Schema creation and subject binding
+validate compatibility with those installed definitions; they never create physical indexes. An empty list permits
+structured Profile storage and reads but not the new indexed search. Compatible new Schemas reuse installed physical
+indexes without DDL, a whole-deployment rebuild, or automatic changes to other subjects' bindings. Each field defines:
 
 | Field | Contract |
 | --- | --- |
@@ -815,7 +913,231 @@ is rejected; authorized whole-Scope data deletion is a separate retention operat
 stream with its watermark erased. Authorized evidence reads may report unavailable data, but a missing
 required receipt is not a reason to synthesize a replacement Source or reset the sequence.
 
-## 9. API and UI changes
+## 9. Indexed retrieval by structured Profile values
+
+### Authoritative snapshot and derived current view
+
+The complete immutable Profile remains in `pc_artifacts`. Add `pc_profile_query_current`, with at most one row per
+subject Scope, and a small `pc_profile_query_state` readiness record per deployment. Neither resource creates a label
+lifecycle or a second source of truth. The current row contains:
+
+| Column or logical field | Meaning |
+| --- | --- |
+| `scope_id` | Primary key; joins the actual Scope and its current Profile head |
+| `profile_revision`, `profile_digest` | Exact published snapshot represented by this row |
+| `schema_scope_id`, `schema_artifact_id`, `schema_revision`, `schema_digest` | Exact definition identity; equal field names in different Schemas are not equivalent |
+| `policy_version`, `subject_key`, `subject_role` | Explicit subject binding used to interpret the snapshot |
+| `query_index_refs` | Server-resolved installed index IDs/versions from the pinned Schema; permits row-local generated expressions to guard index eligibility without reading another table |
+| `analysis_status`, `analysis_valid_until` | Analysis freshness and the earliest external-context expiry that bounds analysis |
+| `labels_by_key` | Database-queryable JSON object keyed by stable Schema field keys |
+| `projection_version`, `build_generation` | Projection format and rebuild identity |
+
+Each `labels_by_key` member contains `value_type`, typed `value`, `state`, writer class, observation time, and validity.
+For example, `labels_by_key.purchase_intent.value` belongs only to `purchase_intent`. Values are copied from the
+validated snapshot, not extracted again from prose. Time comparisons use normalized UTC integer microseconds;
+nullable expiry means no declared expiry, not an unknown parsing result. Evidence bodies, prose, and transcript text
+are not duplicated into this row. Profile revision plus label key resolves evidence from authoritative storage.
+
+Only an eligible current v2 head with a matching active subject/Schema binding is searchable. A v1 head, deleted or
+ineligible head, or head whose binding has changed has no eligible query row. Pending Candidates are not current
+results. Historical revisions remain readable through exact-revision APIs but are never mixed into current search.
+
+### Scope selection and authorization
+
+The initial API accepts existing `ScopeSelection` forms `exact` and `subtree`; deployment-wide `all` is not supported.
+`exact` requires `scope.read` for every requested Scope. `subtree` retains the existing `server.observe` requirement
+for enumeration; reading the parent alone does not satisfy it. Under both selection modes, each returned subject
+requires current `scope.read` as well as Profile Artifact read and governance checks. Sharing one Artifact alone does
+not grant Scope-wide query authority. Reading the pinned Schema requires its own permission. Permission to search or read a
+Profile does not grant access to its underlying evidence; evidence navigation rechecks Source access.
+
+The service expands the actual hierarchy using indexed parent relationships and a bounded number of Scope IDs. A
+business `account_id`, a matching title, or a shared Schema is not an authorization boundary. A subject Scope outside
+the subtree is excluded even if the application considers it part of that company. The application must explicitly
+establish the hierarchy or supply its business-mapped Scope IDs. A parent relationship grants no inherited reads.
+
+Resolve the selection once per page under the current authorization context. Unauthorized explicit Scopes cause an
+authorization failure; inaccessible subtree candidates are excluded before results are released. Do not expose their
+IDs, values, counts, or ordering positions in response metadata. Authorization changes and hierarchy changes are
+rechecked on subsequent pages. The implementation must exercise the actual access-provider path, not merely filter
+on a caller-supplied company ID.
+
+### Predicates, validity, and return identity
+
+The request pins one exact Schema address and digest and one subject role. Predicates use stable field keys, never
+translated names. `where.all` is a nonempty conjunction. Initial indexed operators are `eq` for enum, boolean,
+integer, and bounded string fields, plus `gte`/`lte` for an integer range. Integers in this query contract are signed
+64-bit values; a Schema field used by an installed index must satisfy that range at binding and publication. No
+string-to-number coercion, boolean-as-integer coercion, silent truncation, or overflow-to-zero is allowed. Bounded
+strings use declared UTF-8 byte-length bounds and byte-exact comparison, including case and trailing spaces, without
+implicit Unicode normalization. Comparison must agree across supported backends; a collation named `_bin` alone is
+not proof of these semantics. The physical definition must preserve bytes, for example with a validated binary scalar
+projection, and reject oversized values rather than truncate them.
+General `number` fields remain valid Profile content but are not indexed by this first query contract. Decimal
+precision, multi-valued fields, OR/NOT, substring matching, synonyms, semantic similarity, and arbitrary sorting are
+not included. Ordinary Artifact Tag retrieval retains its separate existing semantics.
+
+All predicates refer to the same subject, same current Profile revision, and exact Schema. Each predicate also requires
+that field to be `asserted`, non-null, and unexpired at the server's page evaluation time. Unknown, conflicted,
+withdrawn, or expired fields do not match; absence is not a negative assessment. If a predicate addresses an
+analysis-owned field, the Profile must have current analysis and unexpired external context. A predicate on an
+external field uses that field's own validity and can still match while analysis is `needs_refresh`. Mixed queries
+apply both rules. Never apply a blanket analysis-current filter to external-only queries.
+
+A physical index can retain an expired scalar. Expiry is checked at read time, without depending on a background job
+to clear that index value. Restoring an old value does not renew its observation time or validity. For carried-forward
+labels, the original supporting-evidence time still determines expiry. Schema permission, current head identity,
+binding, and governance eligibility are checked before releasing a row. Each page reads projection, head, binding,
+and governance state in one consistent database snapshot; if a backend cannot provide this, it uses bounded identity
+rechecks/retries. A normal concurrent publication is not corruption. Only a mismatch within a consistent view is an
+integrity failure; it is never permission to substitute a different revision. Current authorization is also checked
+before release through the owning access provider.
+
+Responses identify the exact Profile and Schema revisions/digests, subject key/role, and matched key/value pairs.
+They do not include raw evidence or an unbounded whole Profile. No exact total count is computed in this delivery.
+`evaluated_at` is the server time used for that page's validity checks, not a promise of a cross-page snapshot.
+
+### Installed index definitions and bounded work
+
+A versioned deployment index manifest defines supported query shapes: stable index ID/version, field keys, scalar
+types and bounds, generated JSON paths, comparison rules, equality-prefix fields, optional final range field, and
+execution order. It also records the supported backend/version and physical index identity. Creating a Schema or
+binding a subject does not execute DDL or automatically make every field searchable. A new field can be stored without
+an index; indexed retrieval becomes available only after the operator installs a matching definition through managed
+migrations. A Schema's `query_indexes` binds installed definition IDs/versions; the physical manifest contains no tenant
+Schema allowlist. Binding/publication validates the constraints of the declared definitions; unsupported existing
+values cannot be silently dropped to claim complete coverage. Each search still selects one exact Schema identity,
+so reusing physical paths does not merge business semantics. Generated expressions must return null safely for
+unrelated types or Schemas not bound to that definition, rather than cast them into matching values. Adding a compatible
+Schema binding does not change the physical manifest or force deployment-wide maintenance.
+
+On the tested OceanBase CE 4.3.5.4 instance, JSON scalar generated columns plus a composite B-tree worked. The manifest maps
+supported predicates to those generated-column names and equality/range prefixes. Merely adding JSON predicates does
+not guarantee the optimizer uses that index. A query on a non-leading field of a composite index is not automatically
+supported. Each admitted query shape needs real plan and result acceptance for the configured backend. Runtime query
+values are bound parameters; Schema text and caller-provided paths never become SQL identifiers or expressions.
+
+A manifest may cover, for example, exact Schema identity and role followed by purchase intent, energy preference, an
+integer budget range, and a Scope-ID tie-breaker. The Scope selection remains a mandatory access filter even when
+several companies share that Schema. The executor traverses only declared index ranges and applies residual checks
+under a work budget. It must not implement unsupported combinations by scanning all Profile BLOBs or asking a model.
+Generated columns must guard JSON types and avoid lossy casts; a Profile's physical label-array position is never an
+index key. Each supported backend must prove its own layout and plans; OceanBase results do not establish SQLite or
+seekDB acceptance.
+
+Proposed server limits are `POWERCONTEXT_SERVER_RUNTIME_PROFILE_QUERY_MAX_SCOPES` (default 1,000 selected Scopes),
+`POWERCONTEXT_SERVER_RUNTIME_PROFILE_QUERY_MAX_CANDIDATES` (default 5,000 index candidates examined per page), and
+`POWERCONTEXT_SERVER_RUNTIME_PROFILE_QUERY_MAX_PAGE_SIZE` (default 100, with request default 50). At most eight
+predicates are accepted. Scope expansion stops at the limit plus one and fails explicitly; it does not traverse and
+then truncate an unbounded hierarchy. These defaults are starting acceptance budgets, not measured scale promises.
+They must be validated with representative authorization and expiry selectivity before release. Larger company
+selections require deliberately validated limits or explicit application-managed batches.
+
+Pagination follows the selected manifest's deterministic index order, with Scope ID as a unique tie-breaker; the
+opaque cursor records the complete last-emitted ordering tuple. For equality-only filters this can be Scope ID;
+for an integer range it includes the integer value. No unbounded sort or total-count scan is allowed to produce a
+page. The scan stops after finding the page plus bounded lookahead, reaching the end, or exhausting its work budget.
+If the budget expires before a complete page/end decision, return `query_budget_exceeded` without a successful
+partial result or cursor. Broad queries may therefore need narrower predicates; a limit of 50 returned rows does not
+mean only 50 candidates were read. Count candidates before residual Scope, state/expiry, or authorization filtering:
+fetch bounded index-range batches first, then evaluate those residual conditions. A SQL LIMIT after residual filtering
+is not a candidate-work limit. Validate that the physical plan does not move unbounded residual work or sorting ahead
+of this boundary. This is a logical candidate budget, not a guarantee about MVCC versions or physical disk reads;
+measure those costs separately and enforce backend timeouts as explicit errors, not empty results.
+
+The signed cursor binds the principal/authorization context, normalized filters and selection, resolved selection
+digest, exact Schema, subject role, chosen index/order, projection generation, and expiry. Subsequent requests must
+supply the same query and pass fresh authorization. An altered query, changed hierarchy/selection, index rebuild,
+configuration mismatch, or expired cursor fails rather than silently starting again. Normal Profile publication does
+not invalidate every cursor. This is live keyset pagination: concurrent value/head changes can move subjects across
+page boundaries, causing omissions or repeats across pages. Clients can deduplicate by Scope or restart; this API
+does not promise snapshot exports. Every page evaluates expiry at its own current time.
+
+### Publication, deletion, rebuild, and recovery
+
+Every operation changing the current head or its query eligibility updates/removes the query row in the same database
+transaction: normal generation, Candidate approval, Dream approval, manual full-snapshot writes, allowed historical
+restoration, external-input commands, policy/subject/Schema rebinding, and permitted deletion/governance changes.
+A failed projection write rolls back the head change. An external receipt, its complete Profile revision, and its
+projection commit together; an idempotent replay advances none of them. The current accepted revision stays usable
+while an unapproved Candidate waits. Restoring v1 removes the structured query row; restoring v2 projects the newly
+published revision with its preserved historical values/times, subject to the existing external-state guard. A
+historical v2 snapshot with a different Schema from the active binding remains exactly readable after an allowed
+restore but stays outside current search until an explicit compatible rebinding or regeneration. A Schema with no
+`query_indexes` remains available through ordinary reads, without claiming indexed retrieval.
+
+Permission or hierarchy changes do not require rewriting every Profile: the query checks current scope membership and
+authorization. Revoked access cannot remain effective because a query row still exists. Removing a subject or its
+Profile cannot leave a retrievable orphan. Query rows do not add foreign-key rules that prevent authorized retention
+cleanup; deletion and purge paths must remove their derived state transactionally.
+
+`pc_profile_query_state` stores the projection format, index-manifest digest, rebuild generation, status
+(`building`, `ready`, or `failed`), and restart checkpoint. Initial build/rebuild uses an explicit maintenance window:
+pause affected writers and queries, mark the generation building, install/verify indexes, and walk current eligible
+heads in bounded Scope-ID batches. Deterministically rebuild rows from saved snapshots, verify complete coverage and
+matching identities, and mark ready before resuming. An exclusive persisted migration/maintenance fence must cover
+all service processes and writers; an in-memory flag in one process is insufficient. Interrupted work remains
+unavailable until an idempotent rebuild resumes or completes. Query requests do not initiate rebuilds.
+
+The readiness record plus same-transaction publication prevents a partial backfill from looking like a complete
+company result. Startup validates the manifest/format and completed coverage; detected corruption or a mismatched
+row fails closed and requires repair. No request-time full collection scan is used to prove coverage. Index upgrades,
+restores, and manifest changes repeat this readiness procedure and invalidate old cursors. Whole-database native
+recovery either restores a matching complete projection/state or marks it unavailable for rebuild. Portable imports
+retain authoritative identities and rebuild the derived current view; they do not trust imported index rows.
+Rebuilding indexes performs no model generation, creates no Profile revision, and moves no Source cursor.
+
+### OceanBase feasibility evidence and its limits
+
+A disposable MySQL-mode OceanBase CE **4.3.5.4** database was exercised on 2026-12-08 with **10,010 synthetic rows**.
+The experiment used a key-addressed JSON object and generated scalar columns. Its illustrative business table was
+not a PowerContext migration, and `account_id` in that SQL was a fixture filter, not an authorization implementation.
+Representative tested definitions were:
+
+```sql
+intent_level VARCHAR(16) GENERATED ALWAYS AS (
+  JSON_UNQUOTE(JSON_EXTRACT(tags, '$.intent_level.value'))
+) VIRTUAL,
+budget_yuan BIGINT GENERATED ALWAYS AS (
+  CAST(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(tags, '$.budget_yuan.value')), 'null') AS SIGNED)
+) VIRTUAL,
+energy_preference VARCHAR(16) GENERATED ALWAYS AS (
+  JSON_UNQUOTE(JSON_EXTRACT(tags, '$.energy_preference.value'))
+) VIRTUAL,
+KEY idx_profile_filter (
+  account_id, analysis_status, intent_level, energy_preference, budget_yuan
+)
+```
+
+These are tested table-definition fragments, not production-ready validation or a migration to copy verbatim.
+The fixture's `intent_level` field plays the same role as the guide's `purchase_intent` example. Production generated
+columns still require the strict type/range checks and Schema-qualified coverage defined above.
+
+| Experiment | Observed result |
+| --- | --- |
+| Company A + current analysis + high intent + gasoline + budget at least 200,000, with asserted/unexpired intent | Exactly subjects S001 and S002; unhinted EXPLAIN used `TABLE RANGE SCAN profile_lookup(idx_profile_filter)` |
+| Change S001 intent from high to low | Only S002 remained |
+| Mark S002 analysis `needs_refresh` | No match for that analysis-dependent query |
+| Restore S002 current, then delete its projection row | No match after deletion |
+| Use equivalent JSON expressions instead of generated-column predicates | Same result, but this execution used a company primary-key range plus JSON filtering instead of the composite index |
+| Run both screenshot-style `CREATE SEARCH INDEX ... WITH PARSER standard` forms and an `INCLUDE_PATHS` form | SQL error 1064 on this 4.3.5.4 server; native Search Index was not validated |
+| Search an array's keys and values separately | Incorrectly matched `intent_level=low` plus another label's `value=high`; an object-correlated `JSON_CONTAINS` predicate correctly excluded it |
+| Read a UTF-8 JSON Profile BLOB using a character cast and JSON extraction | Succeeded; a fixed-array-position generated-column index DDL also succeeded, but is not a stable-key query design or an accepted plan |
+
+Only the intent field varied in the fixture's state/expiry cases, using a fixed evaluation time. Update/delete tests
+were manual SQL, not automatic PowerContext propagation. This establishes database feasibility, not latency at
+production scale, concurrency, all-field expiry correctness, live API behavior, or released feature availability.
+The disposable database was removed after testing. Full publication-to-search acceptance remains required below.
+
+OceanBase documents native Search Index in [the v4.6.0 release notes](https://github.com/oceanbase/oceanbase/releases/tag/v4.6.0_CE).
+The [CREATE INDEX reference](https://docs.oceanbase.com/oceanbase-database/V4.6.0-create-index-mysql-compatible-mode)
+distinguishes Search Index path options from full-text parser options. Newer native Search Index is a possible future
+execution backend, not a prerequisite or an automatically enabled fallback. Its actual version, heap-table/layout
+constraints, path/type matching, same-object semantics, migration, and execution plans must be separately validated.
+The current Profile BLOB is UTF-8 JSON rather than inherently unparseable data; the reasons for a derived current
+projection are stable label identity, current-head selection, efficient indexes, authorization, and lifecycle correctness.
+
+## 10. API and UI changes
 
 All entries below describe proposed extensions. Implementation changes start in `openapi/powercontext.yaml` and
 regenerate HTTP/SDK contracts; JSON examples are not proof that current endpoints already accept them.
@@ -827,16 +1149,19 @@ regenerate HTTP/SDK contracts; JSON examples are not proof that current endpoint
 | `GET /v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}/revisions/{revision}` | Preserve exact historical format, labels, and evidence |
 | `GET/PUT /v1/scopes/{scope_id}/profile-policy` | Add explicit `structured` and external-record bindings under existing policy version checks |
 | `POST /v1/scopes/{scope_id}/profile/external-inputs` | New proposed batch command: capture an external event and assign or withdraw external fields without inference |
+| `POST /v1/profile/search` | New proposed typed search over authorized current structured Profiles; exact/subtree selection, indexed AND predicates, live cursor pagination |
 | `POST /v1/profile/flush` | Generate the configured snapshot; retry configuration-invalidated windows without new Sources |
 | Existing Prompt definition and edit APIs | Add `profile.generate_structured` with an independent typed demonstration contract |
 | Existing Dream run submission with `operation=revise_profile` | Propose a complete v2 body when structured processing is configured |
 | `/v1/candidates/get,history,revise,approve,reject` | Carry and review a whole structured snapshot and frozen configuration |
 | Existing Source read API | Resolve exact captured text or external-event JSON with current access checks; preserve original fields and receipt metadata |
 | Dashboard Profile and Review | Show label origins, evidence, unknown/conflict/withdrawal/expiry states, pending analysis, diffs, and guarded restoration |
+| Runtime query limits and deployment index manifest | Register scope/candidate/page budgets, supported typed query shapes, physical index identity, and readiness; no request-triggered DDL |
 
 There is no new per-label CRUD route. A client can read a Profile's `labels` and select a stable key without a model.
-This enables structured reads of a known subject, not an indexed enterprise-wide customer search.
-Do not implement enterprise filtering by scanning all Scope/Profile BLOBs on every request.
+The separate search command finds subjects using installed indexes and the rules in section 9. It does not reuse
+ordinary Tag search or scan all Scope/Profile BLOBs. The initial delivery provides search through APIs; a visual
+enterprise segment builder is outside this RFC.
 
 Proposed error distinctions are:
 
@@ -848,6 +1173,10 @@ Proposed error distinctions are:
 | Required authority revoked | HTTP 403; inaccessible evidence is not echoed in the error |
 | Schema/field/evidence size budget exceeded | HTTP 422 identifying the violated limit |
 | Historical evidence unavailable on read | Explicit unavailable/changed evidence state; no replacement quote |
+| Invalid predicate/type/operator or no installed query shape | HTTP 422 `unsupported_filter` or `query_not_indexed`; no scan/model fallback |
+| Scope or candidate work budget exceeded | HTTP 422 `query_budget_exceeded`; no successful partial result |
+| Projection building, incomplete, inconsistent, or backend index unavailable | HTTP 503 `profile_query_not_ready`; never an empty match list |
+| Changed query/selection/configuration, expired or invalid cursor | HTTP 409 `profile_query_cursor_invalid`; revoked access remains HTTP 403 |
 
 A v2 write is explicit through its content-format discriminator. The server distinguishes application business fields
 from server-owned `generation`, resolved Schema digest, label origins, external ordering state, analysis freshness,
@@ -858,11 +1187,13 @@ A historical restore reads those fields from the selected stored revision instea
 The first delivery offers Schema administration and binding through APIs. A Profile page can show the resolved
 Schema/version and link to authorized details; a full visual Schema editor and batch binding console are follow-ups.
 
-## 10. Persistence, migration, and compatibility
+## 11. Persistence, migration, and compatibility
 
 Use existing immutable `pc_artifacts.content` for Profile v2 and Schema bodies, `pc_artifact_heads` for current heads,
 existing lineage tables for direct evidence, and Candidate payloads for review.
-No independent label fact table or per-label lifecycle table is required for the initial loop.
+No independent label fact table or per-label lifecycle table is required. Two derived resources support search:
+`pc_profile_query_current` (one current JSON row per subject) and `pc_profile_query_state` (one deployment readiness
+record). They can be rebuilt without changing authoritative history.
 
 Extend `pc_profile_policies` with a nullable canonical `structured_config` payload containing the exact binding,
 subject, external-record bindings, and resolved Schema digest. Existing rows have null and retain their current behavior.
@@ -875,10 +1206,15 @@ Schema address in a scope-local lineage row.
 | Candidate payloads/registry | Dual-format readers, full v2 proposal, frozen configuration and evidence catalog |
 | `pc_profile_policies` | New nullable `structured_config` column; preserve existing enablement/review choices |
 | Existing Source and lineage storage | Atomic external-event receipt and Profile commit; exact internal target binding and indexed event replay lookup; no raw-transcript duplication |
-| Search projections | No typed enterprise index; current-profile projection excludes stale analysis and refreshes on the same head change; exact historical snapshots remain readable |
+| `pc_profile_query_current` | New current-head JSON projection table; managed generated columns/indexes cover declared typed query shapes |
+| `pc_profile_query_state` | New small readiness/rebuild table; format, manifest digest, generation, status, and checkpoint |
+| `pc_scopes` parent lookup index | Register a managed `(parent_scope_id, scope_id)` index for bounded subtree expansion; reconcile equivalent backend indexes in migration |
+| Existing text/search projections | Exclude stale analysis as current text and refresh on the same head change; typed label search is a distinct projection |
 | Portable archives and native recovery | Register and validate v2 and Schema formats and configuration dependencies |
 
-Apply the table change through the cumulative unpublished `000` migration in both Server and MySQL chains.
+Apply the column, two tables, parent lookup index, and installed generated-column/index definitions through the
+cumulative unpublished `000` migration in both Server and MySQL chains. Index definitions are reviewed deployment
+resources, not arbitrary application SQL or DDL on Schema creation.
 Update SQLite/OceanBase/seekDB layouts, snapshots, fingerprints, domain and recovery registrations together.
 Do not modify frozen revisions. Released-version upgrade acceptance must exercise the actual registered source
 release and target artifact, not a database merely stamped with the new marker.
@@ -904,10 +1240,10 @@ is introduced; database resource, recovery, and payload registrations must still
 
 Original v1 histories remain available after opt-in. Filling historical structured values is a model-backed operation
 with a bounded evidence selection and recorded cost, not a schema migration.
-Enterprise-wide typed indexes and bulk reconstruction would require a separate projection, authorization, migration,
-and resumable-job design.
+Typed query projection backfill follows section 9 and is deterministic. Recomputing historical business conclusions
+is separate model work; installing an index does not regenerate labels or synthesize missing v1 attributes.
 
-## 11. Implementation slices and acceptance
+## 12. Implementation slices and acceptance
 
 Deliver the opt-in feature only after all initial slices pass:
 
@@ -919,6 +1255,7 @@ Deliver the opt-in feature only after all initial slices pass:
 | Review and Dream | Profile review, Dream bindings/generation, evidence renderer | One Candidate/decision; stale configuration or revoked evidence cannot publish |
 | External input | Profile management/policy, Source direct-write transaction, OpenAPI, freshness rendering | Zero-model assignment, atomic receipt, idempotent ordered corrections/withdrawals, protected external fields |
 | Editing and restoration | Profile management, generic persistence rollback, Dashboard revision helpers | Entire snapshot compared/restored; external values and watermarks cannot be rolled back |
+| Indexed subject retrieval | Profile persistence/query service, Scope selection/authorization, OpenAPI, managed index resources | Same-transaction current projection; typed predicates, freshness/expiry, exact evidence identity, bounded pagination, and complete rebuild |
 | Delivery | Migration resources, archives/recovery, API generation, Dashboard/Profile and review components | Released-data upgrade, restart/readback, UI evidence inspection and complete restore |
 
 Minimum scenarios include:
@@ -977,6 +1314,37 @@ Minimum scenarios include:
     text projections and downstream prepared context. A field excluded from external model context cannot re-enter
     through the previous complete Profile, raw receipt, Dream target rendering, or Prompt demonstrations.
 
+34. Search a selected company for high intent, gasoline preference, and an integer budget range: return only matching
+    authorized subjects and exact revisions. The application resolves each returned subject key to its business number.
+35. A label array contains `purchase_intent=low` and `satisfaction=high`: searching high purchase intent does not match.
+    Reordering the array or translating display names does not change stable-key results.
+36. Unknown, conflicted, withdrawn, expired, and missing values do not match. Apply state/expiry checks to every filter;
+    mixed external/analysis filters and external-only filters behave correctly while analysis is stale.
+37. Schema names/keys coincide across companies but exact Schema identity, subject role, Scope selection, or access
+    differs: no cross-company result. Parent read alone cannot enumerate a subtree; explicit selection and current
+    per-Artifact/Source authorization are exercised through the configured access provider.
+38. All publication paths update the query projection atomically. Inject a projection failure during normal approval
+    and external input: neither new head nor receipt becomes visible, and the previously published query result remains.
+39. Change binding, restore v1/v2, delete, withdraw, expire, or revoke access: queries cannot return an ineligible current
+    value. A previously returned item still resolves its own exact authorized revision, never a replacement head.
+40. Unsupported fields/combinations and an unavailable native Search Index fail explicitly, without a BLOB scan, model
+    call, or successful empty list. Reject type coercion, numeric overflow, and string truncation; verify case, trailing
+    spaces, and Unicode byte differences. A compatible new Schema reuses declared installed index definitions without
+    DDL or global maintenance; unrelated Schema types cannot fail writes or match through lossy generated casts.
+41. On each supported real backend, installed generated indexes and representative selective queries use the declared
+    plan. Measure candidate reads, writes, projection/index size, and latency with ordinary and low-selectivity filters;
+    test authorization and expiry as residual conditions, not only DDL creation on a small fixture.
+42. Scope expansion and candidate budgets fail explicitly at their boundaries. Page limits do not hide unbounded
+    sorting/counting or uncounted residual filtering. Concurrent head changes do not produce false corruption errors.
+    An interrupted rebuild or failed coverage validation keeps the query unavailable, never partially
+    complete; every writer process respects the maintenance fence.
+43. Restart/recover/rebuild from exact current heads without a model, new Profile revisions, or Source cursor changes.
+    Projection/index generation changes invalidate old cursors. A missing or mismatched current row is detected by
+    coverage/integrity validation and cannot be represented as successful complete results.
+44. Alter a cursor's filters, Schema, role, selection, or principal; change the hierarchy or revoke authority between
+    pages: fail or reauthorize as specified. Ordinary Profile updates do not invalidate all cursors; live page movement
+    is documented and every page reevaluates expiry. No snapshot-export guarantee is implied.
+
 Run focused behavior tests and HTTP/Dashboard acceptance, then real SQLite and OceanBase persistence/upgrade paths;
 include seekDB for its supported deployment contract. Mock model outputs establish validation behavior, not extraction
 quality. A real configured model and labeled call samples must evaluate schema adherence, subject attribution,
@@ -991,6 +1359,11 @@ transcripts are shared. One snapshot means a field correction produces a Profile
 revision. One model call does not guarantee semantic agreement between every sentence and label. External ownership
 adds event ordering and freshness state; zero-model imports deliberately defer narrative refresh. A record adapter
 must serialize its events, and exact historical restore is restricted after external facts change.
+
+Indexed retrieval adds two derived tables, index storage, synchronous publication work, maintenance-window rebuilds,
+and operator-managed index coverage. It does not reduce generation tokens; it avoids model calls during filtering.
+Arbitrary dynamic fields and arbitrary company sizes are not automatically efficient. Cross-page results are live,
+and budgets can reject broad queries. These costs must be measured independently of model cost.
 
 # Rationale and alternatives
 
@@ -1011,6 +1384,13 @@ must serialize its events, and exact historical restore is restricted after exte
 - **Automatic parent inheritance or follow-latest Schema:** improves centralized rollout convenience but requires
   separate activation, invalidation, and authorization semantics. Exact explicit bindings keep this first loop bounded.
 
+- **Decode every Profile BLOB on each search:** can evaluate JSON but has unbounded collection work and mixes historical
+  revisions unless carefully filtered. Use a maintained current projection and admitted index shapes.
+- **Treat all JSON indexes as interchangeable:** generated-column B-trees and native Search Index have different
+  version, layout, and query constraints. Admit only separately validated execution backends.
+- **Make one authoritative table row per label:** supports attribute indexing but duplicates lifecycle ownership.
+  This design stores one complete Profile snapshot and one derived current JSON row per subject instead.
+
 # Prior art
 
 - [Profile Artifact](1485_profile_artifact.md) establishes one Profile per Scope and its generation/review lifecycle.
@@ -1029,15 +1409,17 @@ These are design references; current availability is determined by the implement
 The core snapshot, review, evidence, and compatibility choices above are part of this proposal rather than deferred
 implementation choices. Before release, measurements must confirm the proposed label/evidence limits and bounded
 read costs on representative multi-call Profiles. These measurements may justify different defaults without changing
-the required explicit-limit and no-silent-truncation semantics.
+the required explicit-limit and no-silent-truncation semantics. Indexed retrieval additionally needs backend-specific
+coverage, access-provider, failure/recovery, and low-selectivity cost validation; the SQL probe is not that acceptance.
 
 A standardized ASR line-to-audio-time metadata contract requires a separate decision. Until then the supported
 interaction is exact text inspection, with adapter-provided timestamps treated as optional display metadata.
 
 # Future possibilities
 
-Enterprise-wide typed filtering with an authorization-aware current-head projection; a visual Schema administration
-console; controlled bulk binding upgrades; resumable historical rebuilding; multi-valued fields; trusted business
+A visual Schema administration/segment console; native Search Index execution after separate acceptance; broader
+indexed query shapes and decimal comparison rules; snapshot exports and online projection rebuilds; controlled bulk
+binding upgrades; resumable historical regeneration; multi-valued fields; trusted business
 event-time windows; delegated external connectors, reviewed external imports, explicit external-ownership migrations;
 and audio navigation can extend this loop. Shared single-copy Sources across subject Scopes and
 generic parent configuration inheritance remain independent designs. None is required to preserve the correctness of
