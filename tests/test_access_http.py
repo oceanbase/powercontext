@@ -15,10 +15,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Self, cast
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -46,6 +48,7 @@ from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.publication import ArtifactPublication, ArtifactPublicationRequest
 from powercontext.builtin.runtime.composition import BuiltinConfigurationError
 from powercontext.builtin.runtime.config import InferenceConfig, RuntimeConfig
+from powercontext.http import ReadinessResponse, ReadinessStatus
 from powercontext.server.app import create_app
 from powercontext.server.authentication import (
     AuthenticationResult,
@@ -54,7 +57,7 @@ from powercontext.server.authentication import (
 )
 from powercontext.server.factory import create_server_app
 from powercontext.server.middleware import AuthenticationMiddleware
-from powercontext.server.settings import AccessControlConfig, BearerAuthConfig, ServerSettings
+from powercontext.server.settings import AccessControlConfig, BearerAuthConfig, MetricsConfig, ServerSettings
 
 ADMIN = PrincipalRef(type="service", id="admin", description="deployment administrator")
 BOB = PrincipalRef(type="user", id="bob")
@@ -265,6 +268,74 @@ def test_low_level_enforced_app_fails_closed_without_an_authorization_provider()
         assert capabilities.json()["error"]["code"] == "access_unavailable"
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failed_check", ["authentication_provider", "access_provider"])
+def test_custom_ready_probe_still_requires_healthy_security_providers(failed_check) -> None:
+    async def ready_probe() -> ReadinessResponse:
+        return ReadinessResponse(status=ReadinessStatus.READY, checks={"database": "ready"})
+
+    access = AsyncMock(spec=AccessControlService)
+    access.readiness.return_value = failed_check != "access_provider"
+    auth = (
+        _FailingAuthenticationProvider()
+        if failed_check == "authentication_provider"
+        else _ActingAuthenticationProvider()
+    )
+    app = create_app(
+        readiness_probe=ready_probe,
+        access_mode="enforced",
+        authentication_provider=auth,
+        access_control=access,
+    )
+    with TestClient(app) as client:
+        response = client.get("/health/ready")
+
+    assert response.status_code == 503
+    assert response.json()["status"] == "not_ready"
+    assert response.json()["checks"]["database"] == "ready"
+    assert response.json()["checks"][failed_check] == "not_ready"
+
+
+@pytest.mark.parametrize("stalled_check", ["authentication_provider", "access_provider"])
+def test_security_timeout_at_startup_is_reported_and_recovers_without_metrics(
+    tmp_path, monkeypatch, caplog, stalled_check
+):
+    stalled = True
+
+    async def access_readiness(self) -> bool:
+        if stalled and stalled_check == "access_provider":
+            await asyncio.sleep(1)
+        return True
+
+    class Authentication(_ActingAuthenticationProvider):
+        async def readiness(self) -> ProviderReadiness:
+            if stalled and stalled_check == "authentication_provider":
+                await asyncio.sleep(1)
+            return ProviderReadiness(ready=True)
+
+    monkeypatch.setattr(AccessControlService, "readiness", access_readiness)
+    monkeypatch.setattr("powercontext.server.app._SECURITY_PROVIDER_READINESS_TIMEOUT_SECONDS", 0.02)
+    app = create_server_app(
+        settings=ServerSettings(
+            access=AccessControlConfig(mode="enforced"),
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'auth-timeout.db'}"),
+            metrics=MetricsConfig(enabled=False),
+        ),
+        authentication_provider=Authentication(),
+    )
+    with caplog.at_level(logging.INFO, logger="powercontext.server.factory"), TestClient(app) as client:
+        transitions = {"server.ready", "server.degraded", "server.not_ready"}
+        events = [getattr(record, "event", None) for record in caplog.records]
+        assert [event for event in events if event in transitions] == ["server.not_ready"]
+        assert client.get("/health/live").status_code == 200
+        unavailable = client.get("/health/ready")
+        assert unavailable.status_code == 503
+        assert unavailable.json()["checks"][stalled_check] == "not_ready"
+        stalled = False
+        recovered = client.get("/health/ready")
+        assert recovered.status_code == 200
+        assert recovered.json()["status"] == "ready"
 
 
 def test_authentication_provider_failures_use_a_stable_secret_safe_response() -> None:
