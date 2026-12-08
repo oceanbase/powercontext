@@ -37,6 +37,8 @@ pub struct AuthorityGate {
     allow_community: bool,
     /// Whether a triaged request may be implemented rather than only answered.
     triage_auto: bool,
+    /// How long a judgement may take. It must cover the slowest triage the agent timeout allows.
+    judgement_timeout: Duration,
     /// A version that changes when the rules change.
     version: String,
 }
@@ -56,6 +58,7 @@ impl AuthorityGate {
             listed,
             allow_community: settings.triage.allow_community,
             triage_auto: settings.triage.mode == crate::domain::IntentMode::Auto,
+            judgement_timeout: settings.agent_timeout_read_only() + Duration::from_secs(300),
             version: format!(
                 "pc-mate:{}:{}",
                 settings.triage.mode.as_str(),
@@ -166,12 +169,14 @@ impl Gatekeeper for AuthorityGate {
         true
     }
 
-    fn admits_inferred(&self, rules: &[String]) -> bool {
-        self.triage_auto && rules.iter().any(|rule| rule == TRIAGE_RULE)
+    fn admits_inferred(&self, rules: &[String], scope: &str) -> bool {
+        // An inferred question is answered by a read-only run in both response and auto mode.
+        // Only auto mode may reach the write scope.
+        rules.iter().any(|rule| rule == TRIAGE_RULE) && (self.triage_auto || scope == SCOPE_ANSWER)
     }
 
     fn judgement_timeout(&self) -> Duration {
-        Duration::from_secs(120)
+        self.judgement_timeout
     }
 }
 
@@ -292,16 +297,18 @@ mod tests {
     }
 
     #[test]
-    fn only_the_auto_mode_accepts_an_inferred_candidate() {
+    fn response_mode_accepts_an_inferred_answer_but_not_an_implementation() {
         let mut settings = settings();
         settings.triage.mode = crate::domain::IntentMode::Response;
         let policy = AuthorityGate::new(&settings);
-        assert!(!policy.admits_inferred(&[TRIAGE_RULE.to_string()]));
+        assert!(!policy.admits_inferred(&[TRIAGE_RULE.to_string()], SCOPE_IMPLEMENT));
+        assert!(policy.admits_inferred(&[TRIAGE_RULE.to_string()], SCOPE_ANSWER));
 
         settings.triage.mode = crate::domain::IntentMode::Auto;
         let policy = AuthorityGate::new(&settings);
-        assert!(policy.admits_inferred(&[TRIAGE_RULE.to_string()]));
-        assert!(!policy.admits_inferred(&["other".to_string()]));
+        assert!(policy.admits_inferred(&[TRIAGE_RULE.to_string()], SCOPE_IMPLEMENT));
+        assert!(policy.admits_inferred(&[TRIAGE_RULE.to_string()], SCOPE_ANSWER));
+        assert!(!policy.admits_inferred(&["other".to_string()], SCOPE_ANSWER));
     }
 
     fn thread() -> crate::kernel::entities::Conversation {

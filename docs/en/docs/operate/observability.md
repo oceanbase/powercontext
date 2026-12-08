@@ -528,6 +528,10 @@ starting more model work. Common `error_code` values are:
 
 - `window_attempt_limit`: the same frontier has used three attempts and has not completed. Attempts that lost a
   Topic head conflict to a concurrent replace or Dream are not counted. Request and token budgets may still be available.
+- `invalid_topic_placeholder` or `invalid_topic_coordination_content`: the frontier used its three attempts and the
+  final one was rejected with this [recoverable code](#topic-generation-rejection-codes). When the final attempt failed
+  for another reason, the block reports `window_attempt_limit` even if an earlier attempt was rejected with one of
+  these codes.
 - `window_provider_budget_exceeded`: the same frontier reached its request or token budget.
 - `source_complexity_limit`: the Source window exceeds the processing limit.
 
@@ -609,6 +613,8 @@ trace storage, log shipping and alert delivery are separate deployment capabilit
 
 ### Direct Artifact read observations
 
+`inference.budget.rejected` records one inference request rejected before dispatch: `operation` is the protected generation operation, `stage` is a Topic Memory stage (empty elsewhere), `budget_dimension` and `budget_phase` name the failing dimension and dispatch phase, `estimated_value`, `limit_value`, and `budget_unit` carry the bounded comparison, `estimator_id` and `estimator_version` name the estimator, and `outcome` is always `rejected`. The record carries no Prompt, message, evidence text, or Scope content, and one exception produces at most one record.
+
 `artifact.read.completed` observes dispatched `get_artifact` and `get_artifact_revision` operations after the conditional-read decision and response assembly. The `family` field is a supported Artifact read family or `other`. The string field `read_outcome` is `success` when content is returned, `not_modified` for HTTP 304, `failure`, or `cancelled`. A 304 keeps the ordinary `outcome` as `success`. Failures retain the mapped `error_code`, `status_code`, and bounded `error_category`. JSON and console output share the allowlist; the reference Collector retains `read_outcome` as a structured field, not an indexed label.
 
 `powercontext_server_artifact_read_duration_seconds` is a histogram in seconds with bounded `operation`, `family`, and `outcome` labels; its `_count` series provides completion counts for each read outcome. Log `duration_ms` uses milliseconds. Timing covers application dispatch and excludes host network time. HTTP/MCP observes each application dispatch once, including conditional reads. Entry authentication/validation rejections remain transport observations. The bound request, Trace and Scope identities are reused only in logs and traces. No content, Artifact ID, ETag, query, or credentials are recorded.
@@ -620,7 +626,10 @@ Exact reads do not enter the retrieval denominator or establish semantic relevan
 Topic processing may report `invalid_topic_placeholder` for recognizable numbered placeholder bodies or
 `invalid_topic_coordination_content` for identity-coordination-only bodies. These content-free diagnostic codes
 identify recoverable generation rejection, not successful NOOP. Retries use the existing durable Window budget;
-exhaustion retains the pending frontier. Existing worker events and correlation fields carry the diagnostic code.
+exhaustion retains the pending frontier. A recorded code applies to the attempt that produced it: the next attempt
+clears it, so a block names it only when the final attempt was rejected with it. Each attempt's
+`artifact_processing.worker.failed` and `artifact_processing.failed` events carry its code with the correlation
+fields, so codes from earlier attempts remain in the processing logs.
 Source text, generated bodies and provider responses must not be added to operational logs.
 
 

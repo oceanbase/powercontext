@@ -465,6 +465,9 @@ Scope 的后台处理结果尚未确认写入成功；长时间大于零可能�
 
 - `window_attempt_limit`：同一 Cursor 后的这批 Source 已尝试 3 次，仍未完成。因并发 replace 或 Dream 导致
   Topic head 冲突的尝试不计入。请求数和 Token 预算不一定用完。
+- `invalid_topic_placeholder` 或 `invalid_topic_coordination_content`：这批 Source 已尝试 3 次，
+  最后一次以该[可恢复拒绝码](#topic-生成拒绝码)被拒绝。最后一次尝试因其他原因失败时，
+  即使更早的尝试曾以这些码被拒绝，阻塞也报告 `window_attempt_limit`。
 - `window_provider_budget_exceeded`：同一批 Source 已达到请求数或 Token 预算。
 - `source_complexity_limit`：该窗口的 Source 结构超过处理上限。
 
@@ -531,6 +534,8 @@ Phoenix/Langfuse 或所选 backend 的部署文档执行。Metrics dashboard、t
 
 ### Artifact 直接读取观测
 
+`inference.budget.rejected` 记录一次在发出前被拒绝的推理请求：`operation` 是受保护的生成操作，`stage` 是 Topic Memory 阶段（其余为空），`budget_dimension` 与 `budget_phase` 说明触发的维度与派发阶段，`estimated_value`、`limit_value` 与 `budget_unit` 给出有界的比较事实，`estimator_id`、`estimator_version` 说明估算身份，`outcome` 固定为 `rejected`。该记录不含 Prompt、消息、证据正文或 Scope 内容；同一个异常只记录一次。
+
 `artifact.read.completed` 记录已派发的 `get_artifact` 和 `get_artifact_revision` 操作，计时包含条件读取判断与响应组装。`family` 是受支持的 Artifact 读取类型或 `other`。字符串字段 `read_outcome` 的值为：`success`（返回内容）、`not_modified`（HTTP 304）、`failure`、`cancelled`。304 的普通 `outcome` 仍为 `success`。失败保留映射后的 `error_code`、`status_code` 和有界 `error_category`。JSON 与控制台使用相同白名单；参考 Collector 保留 `read_outcome` 结构化字段，不将其提升为索引标签。
 
 `powercontext_server_artifact_read_duration_seconds` 是以秒为单位的直方图，仅使用有界 `operation`、`family`、`outcome` 标签；其 `_count` 序列提供各读取结果的完成计数。日志 `duration_ms` 的单位是毫秒。计时覆盖应用派发，不含宿主网络时间。HTTP/MCP 对每次应用派发只统计一次，条件读取也遵循该规则。入口认证和校验拒绝仍由 transport 记录。请求、Trace 与 Scope 复用已绑定标识，仅保留在日志和 Trace 中。不记录内容、Artifact ID、ETag、查询或凭据。
@@ -542,7 +547,10 @@ Phoenix/Langfuse 或所选 backend 的部署文档执行。Metrics dashboard、t
 Topic 处理可通过 `invalid_topic_placeholder` 标识可识别的编号占位正文，
 或通过 `invalid_topic_coordination_content` 标识纯身份协调正文。
 这些不含内容的诊断码表示可恢复的生成拒绝，不表示成功 NOOP。
-重试消耗现有 Window 持久化预算；耗尽后保留待处理前沿。诊断码由现有 Worker 事件及关联字段承载。
+重试消耗现有 Window 持久化预算；耗尽后保留待处理前沿。记录的拒绝码只属于产生它的那次尝试：下一次尝试会清除它，
+因此只有最后一次尝试以该码被拒绝时，阻塞才会报告它。
+每次尝试的 `artifact_processing.worker.failed` 和 `artifact_processing.failed` 事件都带有该次尝试的拒绝码及关联字段，
+因此更早尝试的拒绝码仍保留在处理日志中。
 不得将 Source 文本、生成正文或服务商响应写入运维日志。
 
 
