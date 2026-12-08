@@ -102,3 +102,17 @@ def test_llm_reranker_abstains_without_fallback_when_none_relevant() -> None:
         assert decision.fallback_reason is None
 
     asyncio.run(scenario())
+
+
+def test_llm_reranker_falls_back_on_contradictory_none_relevant_with_ranks() -> None:
+    async def scenario() -> None:
+        reranker = LLMMemoryReranker(_RecordingGenerator((99,), none_relevant=True))
+
+        decision = await reranker.rerank("query", tuple(_hit(rank) for rank in range(1, 4)), 2)
+
+        assert decision.selected_ranks == (1, 2)
+        assert decision.discarded_rank_count == 1
+        assert decision.used_fallback is True
+        assert decision.fallback_reason == "contradictory_selection"
+
+    asyncio.run(scenario())

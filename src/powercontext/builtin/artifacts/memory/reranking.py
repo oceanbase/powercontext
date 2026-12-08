@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from powercontext.builtin.inference import InferenceUsage, StructuredGenerator
 
-MEMORY_RERANK_INSTRUCTIONS_VERSION = "powercontext.memory.rerank.listwise.v1"
+MEMORY_RERANK_INSTRUCTIONS_VERSION = "powercontext.memory.rerank.listwise.v2"
 MEMORY_RERANK_INSTRUCTIONS = f"""
 You select the retrieved Memory entries most likely to contain the exact evidence needed to answer a query.
 
@@ -151,17 +151,25 @@ class LLMMemoryReranker:
                 ),
             )
         )
+        if result.output.none_relevant:
+            if not result.output.selected_ranks:
+                return MemoryRerankDecision(
+                    selected_ranks=(),
+                    usage=result.usage,
+                    discarded_rank_count=0,
+                )
+            return MemoryRerankDecision(
+                selected_ranks=tuple(range(1, limit + 1)),
+                usage=result.usage,
+                discarded_rank_count=len(result.output.selected_ranks),
+                used_fallback=True,
+                fallback_reason="contradictory_selection",
+            )
         selected_ranks, discarded_rank_count = _normalize_ranks(
             result.output.selected_ranks,
             candidate_count=len(candidates),
             limit=limit,
         )
-        if result.output.none_relevant and not selected_ranks:
-            return MemoryRerankDecision(
-                selected_ranks=(),
-                usage=result.usage,
-                discarded_rank_count=discarded_rank_count,
-            )
         if selected_ranks:
             return MemoryRerankDecision(
                 selected_ranks=selected_ranks,

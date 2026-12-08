@@ -526,7 +526,7 @@ def test_generated_demonstrations_retry_invalid_references_within_request_budget
             GeneratePromptDemonstrations(instructions="Select relevant supplied memories.", demonstration_count=1),
         )
         assert len(result.demonstrations) == 1
-        assert result.demonstrations[0].expected_output == {"selected_ranks": [1]}
+        assert result.demonstrations[0].expected_output == {"selected_ranks": [1], "none_relevant": False}
         assert len(observed) == 2
 
     asyncio.run(scenario())
@@ -557,3 +557,20 @@ def test_generated_profile_demonstrations_retry_blank_markdown() -> None:
         assert len(observed) == 2
 
     asyncio.run(scenario())
+
+
+def test_memory_rerank_demonstration_validation_handles_none_relevant() -> None:
+    definition = PromptRegistry(builtin_prompt_definitions()).get("memory.rerank")
+    valid = _case("memory.rerank")
+    valid["expected_output"] = {"selected_ranks": [], "none_relevant": True}
+    definition.validate(_content(valid))
+
+    contradictory = _case("memory.rerank")
+    contradictory["expected_output"] = {"selected_ranks": [1], "none_relevant": True}
+    with pytest.raises(PromptError):
+        definition.validate(_content(contradictory))
+
+    empty_without_flag = _case("memory.rerank")
+    empty_without_flag["expected_output"] = {"selected_ranks": [], "none_relevant": False}
+    with pytest.raises(PromptError):
+        definition.validate(_content(empty_without_flag))
