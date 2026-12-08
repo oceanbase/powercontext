@@ -379,13 +379,32 @@ impl App {
 
     /// The message a queued reply answers.
     ///
-    /// The mailbox carries the conversation, not the message that was answered. A reply needs the
-    /// actor as well as the message id, so the work_item's own trigger is used when there is one.
+    /// Find the sender of the message named by the queued reply's channel.
     fn trigger_of(&self, message: &DeliveryMessage) -> InboundEvent {
+        // The queued channel identifies the actual message being answered. It can belong to a
+        // later participant rather than the work item's original requester.
+        if let Some(trigger) = message
+            .channel
+            .message_id
+            .as_deref()
+            .and_then(|id| {
+                self.supervisor
+                    .inbound(&format!("feishu:{id}"))
+                    .ok()
+                    .flatten()
+            })
+            .filter(|trigger| trigger.human && trigger.channel.chat_id == message.channel.chat_id)
+        {
+            return trigger;
+        }
         if let Some(work_item) = message
             .work_item_id
             .as_deref()
             .and_then(|id| self.supervisor.work_item(id))
+            .filter(|work_item| {
+                work_item.trigger.channel.message_id == message.channel.message_id
+                    && work_item.trigger.channel.chat_id == message.channel.chat_id
+            })
         {
             return work_item.trigger;
         }
@@ -874,6 +893,19 @@ impl App {
         let key = trigger.id.clone();
         if self.claim(&trigger)?.is_none() {
             return Ok(false);
+        }
+        if trigger.source == Source::Feishu && !trigger.channel.direct && trigger.addressed {
+            if let (Some(source), Some(message_id)) = (
+                self.feishu_source.clone(),
+                trigger.channel.message_id.clone(),
+            ) {
+                let state = self.state.clone();
+                tokio::spawn(async move {
+                    if source.acknowledge_mention(&message_id).await.is_err() {
+                        let _ = state.append_main_log("Feishu mention reaction failed");
+                    }
+                });
+            }
         }
         // A confirmation or an approval is a deterministic command and is applied without a model.
         // A model deciding whether a problem is resolved is exactly what RFC 2919 excludes.
@@ -1482,6 +1514,39 @@ mod tests {
         prompts: Arc<std::sync::Mutex<Vec<String>>>,
     }
 
+    struct ReplyRoutingRunner;
+
+    #[async_trait::async_trait]
+    impl AgentRunner for ReplyRoutingRunner {
+        fn name(&self) -> &'static str {
+            "reply-routing-test"
+        }
+        async fn available(&self) -> bool {
+            true
+        }
+        async fn run(
+            &self,
+            run: crate::agent_cli::AgentRun,
+            _: &crate::config::AgentConfig,
+        ) -> Result<AgentResult> {
+            let answer = if run.prompt.starts_with("# Incoming feedback triage") {
+                if run.prompt.contains("What about TLS?") {
+                    r#"{"category":"bug_report","decision":"needs_info","confidence":0.5,"reply":"Please provide the version."}"#
+                } else {
+                    r#"{"category":"question","decision":"answer","confidence":0.9,"title":"Deploy","reply":"Checking"}"#
+                }
+            } else {
+                "Read the deployment guide."
+            };
+            Ok(AgentResult {
+                ok: true,
+                exit_code: Some(0),
+                final_text: answer.to_string(),
+                ..AgentResult::default()
+            })
+        }
+    }
+
     #[async_trait::async_trait]
     impl AgentRunner for TopicRunner {
         fn name(&self) -> &'static str {
@@ -1743,6 +1808,186 @@ mod tests {
             .all(|prompt| prompt.contains("How do I deploy?")
                 && prompt.contains("Use the guide.")
                 && prompt.contains("What about TLS?")));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mentions_get_a_nonblocking_reaction_and_topic_replies_mention_the_right_person() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let cli = temp.path().join("fake-lark-cli");
+        std::fs::write(
+            &cli,
+            r##"#!/bin/sh
+dir=$(/usr/bin/dirname "$0")
+message=$(/usr/bin/basename "$(/usr/bin/dirname "$3")")
+case "$3" in
+  */reactions)
+    printf '%s\n' "$message" >> "$dir/reactions.log"
+    /bin/cat > "$dir/reaction-$message.json"
+    /bin/sleep 2
+    /usr/bin/touch "$dir/reaction-finished"
+    ;;
+  */reply) /bin/cat > "$dir/reply-$message.json" ;;
+esac
+printf '%s' '{"code":0}'
+"##,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let mut settings = settings_in(&temp);
+        settings.feishu.enabled = true;
+        settings.feishu.cli = cli.to_string_lossy().into_owned();
+        settings.feishu.all_group_members = true;
+        settings.feishu.topic_followups = true;
+        settings.feishu.bot_id = "ou_bot".into();
+        settings.feishu.allowed = vec!["ou_alice".into()];
+        settings.triage.enabled = true;
+        settings.triage.mode = IntentMode::Response;
+        settings.triage.website_urls.clear();
+        settings.supervisor.batch_window_seconds = 0;
+        settings.keynotes.enabled = false;
+        let config = settings.feishu.clone();
+        let mut app = App::with_runner(settings, Arc::new(ReplyRoutingRunner)).unwrap();
+
+        let mut event = serde_json::json!({
+            "chat_id": "oc_group", "chat_type": "group", "thread_id": "omt_topic",
+            "message_id": "om_alice", "sender_id": "ou_alice", "sender_type": "user",
+            "message_type": "post", "content": "@pc-mate How do I deploy?",
+            "mentions": [{"id": "ou_bot", "name": "pc-mate"}]
+        });
+        let root = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(root.clone()).await.unwrap());
+        assert!(!temp.path().join("reaction-finished").exists());
+        assert!(!app.process_trigger_result(root).await.unwrap());
+
+        event["message_id"] = serde_json::json!("om_bob");
+        event["root_id"] = serde_json::json!("om_alice");
+        event["sender_id"] = serde_json::json!("ou_bob");
+        event["message_type"] = serde_json::json!("text");
+        event["content"] = serde_json::json!("What about TLS?");
+        event["mentions"] = serde_json::json!([]);
+        let followup = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(followup.clone()).await.unwrap());
+        app.supervisor.tick().await.unwrap();
+        for _ in 0..200 {
+            if app.supervisor.pending_replies().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let pending = app.supervisor.pending_replies();
+        assert_eq!(pending.len(), 2);
+        let alice_work_item = pending
+            .iter()
+            .find(|message| message.channel.message_id.as_deref() == Some("om_alice"))
+            .and_then(|message| message.work_item_id.clone())
+            .unwrap();
+
+        // A reply addressed to Bob must not inherit Alice from an associated work item.
+        let reply_to_bob = DeliveryMessage {
+            id: "routing-test".into(),
+            channel: followup.channel,
+            text: "Please provide the version.".into(),
+            kind: crate::kernel::contracts::ResponseKind::Response,
+            work_item_id: Some(alice_work_item),
+        };
+        assert_eq!(
+            app.deliver(&reply_to_bob).await.unwrap(),
+            ReplyOutcome::Delivered
+        );
+        assert_eq!(app.deliver_pending().await.unwrap(), 2);
+
+        for (message, user) in [("om_alice", "ou_alice"), ("om_bob", "ou_bob")] {
+            let body: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(temp.path().join(format!("reply-{message}.json")))
+                    .unwrap(),
+            )
+            .unwrap();
+            let content: serde_json::Value =
+                serde_json::from_str(body["content"].as_str().unwrap()).unwrap();
+            assert_eq!(content["zh_cn"]["content"][0][0]["user_id"], user);
+        }
+        for _ in 0..200 {
+            if temp.path().join("reaction-finished").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let reaction: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(temp.path().join("reaction-om_alice.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(reaction["reaction_type"]["emoji_type"], "THUMBSUP");
+        assert!(temp.path().join("reaction-finished").exists());
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("reactions.log"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        assert!(!temp.path().join("reaction-om_bob.json").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_mention_reaction_does_not_stop_the_answer() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let cli = temp.path().join("fake-lark-cli");
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\ncase \"$3\" in */reactions) exit 1;; esac\n/bin/cat > /dev/null\nprintf '%s' '{\"code\":0}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut settings = settings_in(&temp);
+        settings.feishu.enabled = true;
+        settings.feishu.cli = cli.to_string_lossy().into_owned();
+        settings.feishu.allowed = vec!["ou_alice".into()];
+        settings.triage.enabled = true;
+        settings.triage.mode = IntentMode::Response;
+        settings.triage.website_urls.clear();
+        settings.supervisor.batch_window_seconds = 0;
+        settings.keynotes.enabled = false;
+        let mut app = App::with_runner(settings, Arc::new(ReplyRoutingRunner)).unwrap();
+        let trigger = InboundEvent::feishu(
+            "oc_group",
+            "om_alice",
+            "ou_alice",
+            "How do I deploy?",
+            Utc::now(),
+            false,
+            true,
+            None,
+            None,
+            None,
+        );
+        assert!(app.process_trigger_result(trigger).await.unwrap());
+        app.supervisor.tick().await.unwrap();
+        for _ in 0..200 {
+            if !app.supervisor.pending_replies().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(app.deliver_pending().await.unwrap(), 1);
+        assert!(app.supervisor.pending_replies().is_empty());
+        let log = app.state.root().join("logs").join("main.log");
+        for _ in 0..100 {
+            if std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .contains("Feishu mention reaction failed")
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("failed reaction was not recorded");
     }
 
     #[cfg(unix)]

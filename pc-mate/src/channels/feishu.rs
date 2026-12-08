@@ -179,6 +179,34 @@ impl FeishuSource {
         Ok(id)
     }
 
+    /// Acknowledge a group mention without waiting for the model or sending a new message.
+    pub async fn acknowledge_mention(&self, message_id: &str) -> Result<()> {
+        let args = vec![
+            "api".into(),
+            "POST".into(),
+            format!("/open-apis/im/v1/messages/{message_id}/reactions"),
+            "--as".into(),
+            "bot".into(),
+            "--data".into(),
+            "-".into(),
+        ];
+        let body = serde_json::json!({"reaction_type": {"emoji_type": "THUMBSUP"}}).to_string();
+        let output = run_command(
+            &self.config.cli,
+            &args,
+            &self.checkout,
+            Some(&self.env),
+            Some(&body),
+            Duration::from_secs(10),
+        )
+        .await
+        .context("send Feishu mention reaction")?;
+        if !output.success() {
+            anyhow::bail!("Feishu mention reaction failed");
+        }
+        Ok(())
+    }
+
     /// Send an approval request to the configured maintainer chat. This is not a GitHub write and
     /// does not require the GitHub approval it is asking for.
     pub async fn send_to_chat(&self, chat_id: &str, text: &str) -> Result<Option<String>> {
@@ -252,11 +280,16 @@ fn reply_args(_direct: bool, _actor: &str, message_id: &str, _key: &str) -> Vec<
     ]
 }
 
-fn reply_body(_direct: bool, _actor: &str, text: &str, key: &str) -> String {
-    let content = serde_json::json!({
-        "zh_cn": {"content": [[{"tag": "md", "text": protect_identifiers(text)}]]}
-    })
-    .to_string();
+fn reply_body(direct: bool, actor: &str, text: &str, key: &str) -> String {
+    let markdown = serde_json::json!({"tag": "md", "text": protect_identifiers(text)});
+    let actor = actor.trim();
+    let paragraphs = if !direct && !actor.is_empty() && !actor.eq_ignore_ascii_case("all") {
+        // Feishu requires a Markdown node to occupy its own paragraph.
+        serde_json::json!([[{"tag": "at", "user_id": actor}], [markdown]])
+    } else {
+        serde_json::json!([[markdown]])
+    };
+    let content = serde_json::json!({"zh_cn": {"content": paragraphs}}).to_string();
     let body = serde_json::json!({
         "msg_type": "post",
         "content": content,
@@ -1172,6 +1205,25 @@ mod tests {
         let direct_body = reply_body(true, "", "hello", "key");
         let parsed: serde_json::Value = serde_json::from_str(&direct_body).unwrap();
         assert!(parsed.get("receive_id").is_none());
+    }
+
+    #[test]
+    fn group_replies_mention_the_recipient_without_combining_nodes_with_markdown() {
+        let body: Value =
+            serde_json::from_str(&reply_body(false, "ou_alice", "hello **world**", "key")).unwrap();
+        let content: Value = serde_json::from_str(body["content"].as_str().unwrap()).unwrap();
+        assert_eq!(content["zh_cn"]["content"][0][0]["tag"], "at");
+        assert_eq!(content["zh_cn"]["content"][0][0]["user_id"], "ou_alice");
+        assert_eq!(content["zh_cn"]["content"][1][0]["tag"], "md");
+        assert_eq!(content["zh_cn"]["content"][1][0]["text"], "hello **world**");
+
+        for (direct, actor) in [(true, "ou_alice"), (false, ""), (false, "all")] {
+            let body: Value =
+                serde_json::from_str(&reply_body(direct, actor, "hello", "key")).unwrap();
+            let content: Value = serde_json::from_str(body["content"].as_str().unwrap()).unwrap();
+            assert_eq!(content["zh_cn"]["content"][0][0]["tag"], "md");
+            assert_eq!(content["zh_cn"]["content"].as_array().unwrap().len(), 1);
+        }
     }
 
     #[test]
