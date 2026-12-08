@@ -1,5 +1,5 @@
 {
-  "api_version": "1.6.1",
+  "api_version": "1.6.2",
   "operations": {
     "list_atomic_memories": {
       "method": "POST",
