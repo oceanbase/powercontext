@@ -263,15 +263,28 @@ HTTP 响应计数排除健康检查、`/metrics`、MCP 挂载路径和内部 bri
 与 HTTP 5xx 比例不同。只有有效且大于零的执行总速率存在时，缺少失败序列才可解释为失败为零。
 仅后台进程没有可分类的 REST 流量。
 
-`powercontext_server_runtime_ready=1` 只表示 Runtime 可以接收操作。即使 Server 处于 `degraded` 状态，该指标也可能为
-`1`，不能据此判断模型能力完整可用。请结合 `/health/ready` 返回的 `status` 和 `powercontext capabilities` 一起判断。
-
-`runtime_ready=1` 可以与 `degraded` 并存，只表示可以接收操作。结合 `runtime_readiness_state`、依赖状态及
-新鲜度判断，也可通过 `powercontext ready` 和 `powercontext capabilities` 区分数据库不可用与可选模型故障。
-后台进程在启用指标时于启动阶段及每 30 秒评估就绪状态；`/metrics` 本身不触发探测。
-首次评估完成前，或不执行就绪评估的嵌入式应用中，`unobserved` 是有效状态。
+`powercontext_server_runtime_ready=1` 表示 Runtime 可以接收操作。仅认证或访问控制提供方故障时，即使 Server 返回
+HTTP 503，这个指标也可以保持为 `1`。查看完整 Server 状态请使用 `powercontext_server_readiness_state`。
+查看 Runtime 最近观测到的依赖状态，请结合 `powercontext_server_runtime_readiness_state` 和对应的新鲜度指标。
+首次评估前，Runtime 状态为 `unobserved`。
 
 ### 后台处理指标
+
+要为本地 Artifact Processing Supervisor 降级设置告警，请在各 `all` 或 `background` 实例上使用以下表达式。
+
+```text
+powercontext_server_dependency_state{dependency="artifact_processing_supervisor",state="degraded"} == 1
+```
+
+对于每个已启用的加工 family，还应为 `powercontext_server_artifact_processing_supervisor_alive == 0` 设置告警。
+调度任务意外退出时，Supervisor 仍可能显示 standby。在独立的 `background` 实例上，
+Supervisor 降级会使 `readiness_state{state="not_ready"}` 变为 1，`runtime_ready` 变为 0。
+
+依赖检查覆盖 family 发现失败、Supervisor 主循环捕获的异常和无法确认 worker 已退出三种情况。其他依赖同时故障时，
+它仍能单独反映 Supervisor 的状态。按 family 上报的 `powercontext_server_artifact_processing_degraded` 衡量发现失败。
+仅推理服务故障也可能使 Server 整体状态变为 `degraded`。启用指标时，
+独立的 `background` 进程在开放监听端口前执行就绪评估，之后每 30 秒评估一次。抓取该进程自己的 `/metrics`（默认端口 `8001`）即可看到其 Supervisor
+最近一次评估的状态。
 
 下表后缀均以 `powercontext_server_artifact_processing_` 开头。逐 Family 指标使用 `family` 标签，额外标签
 在表中注明。只导出已注册且名称合法的 Family。Scope、Worker、请求、Trace、内容、Provider 错误文本或
@@ -533,6 +546,8 @@ Phoenix/Langfuse 或所选 backend 的部署文档执行。Metrics dashboard、t
 `powercontext_server_retrieval_requests_total` 与 `powercontext_server_retrieval_duration_seconds` 仅使用有界 operation/family/outcome 标签。直方图单位为秒，日志耗时单位为毫秒。MCP 内部 HTTP bridge 不重复统计应用派发。入口认证及校验拒绝仍由 transport 指标表示。非空不代表相关或被采用；取消单列且继续向上传播。指标随进程重启归零，日志为尽力记录。
 
 ### Artifact 直接读取观测
+
+`inference.budget.rejected` 记录一次在发出前被拒绝的推理请求：`operation` 是受保护的生成操作，`stage` 是 Topic Memory 阶段（其余为空），`budget_dimension` 与 `budget_phase` 说明触发的维度与派发阶段，`estimated_value`、`limit_value` 与 `budget_unit` 给出有界的比较事实，`estimator_id`、`estimator_version` 说明估算身份，`outcome` 固定为 `rejected`。该记录不含 Prompt、消息、证据正文或 Scope 内容；同一个异常只记录一次。
 
 `artifact.read.completed` 记录已派发的 `get_artifact` 和 `get_artifact_revision` 操作，计时包含条件读取判断与响应组装。`family` 是受支持的 Artifact 读取类型或 `other`。字符串字段 `read_outcome` 的值为：`success`（返回内容）、`not_modified`（HTTP 304）、`failure`、`cancelled`。304 的普通 `outcome` 仍为 `success`。失败保留映射后的 `error_code`、`status_code` 和有界 `error_category`。JSON 与控制台使用相同白名单；参考 Collector 保留 `read_outcome` 结构化字段，不将其提升为索引标签。
 

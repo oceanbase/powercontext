@@ -298,13 +298,15 @@ async def _scenario(*, repeated=False, input_limit=100_000, characters=2_100_000
         await manager.__aexit__(None, None, None)
 
 
-def test_reduction_input_budget_diagnostics_include_the_fixed_prompt() -> None:
+@pytest.mark.parametrize("narrow_reduce", [False, True], ids=["fixed-prompt", "stage-allowance"])
+def test_reduction_input_budget_diagnostics_include_the_fixed_prompt(narrow_reduce) -> None:
     async def scenario():
         manager, profile, _, topics = await _repositories()
         sources = SourceRepository((*SOURCE_ADAPTERS, CONTENT_SOURCE_ADAPTER))
         try:
             estimator = character_token_estimator()
-            fixed = "R" * 10_000
+            fixed = "reduce" if narrow_reduce else "R" * 10_000
+            reducer = _QueueGenerator()
             stages = TopicMemoryStageSet(
                 probe=_QueueGenerator(),
                 global_evolver=_QueueGenerator(),
@@ -312,10 +314,11 @@ def test_reduction_input_budget_diagnostics_include_the_fixed_prompt() -> None:
                 evolver=_QueueGenerator(),
                 temporary=_QueueGenerator(),
                 reconciler=_QueueGenerator(),
-                reducer=_QueueGenerator(),
+                reducer=reducer,
                 estimator=estimator,
                 input_tokens_limit=250,
                 fixed_prompts={"reduce": fixed},
+                stage_input_tokens_limits={"reduce": 1} if narrow_reduce else {},
             )
             processor = TopicMemoryProcessor(
                 database=profile.database,
@@ -324,7 +327,10 @@ def test_reduction_input_budget_diagnostics_include_the_fixed_prompt() -> None:
                 stages=stages,
                 publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
             )
-            values = (TopicMemoryProbe(query="observation", evidence_ids=("evidence-0001",)),)
+            values = tuple(
+                TopicMemoryProbe(query=f"observation-{index}", evidence_ids=("evidence-0001",))
+                for index in range(MAX_TOPIC_MEMORY_STAGE_ITEMS + 1 if narrow_reduce else 1)
+            )
 
             with pytest.raises(TopicMemoryGenerationError, match="reduction_input_budget_exceeded") as raised:
                 await processor._compact_intermediates(values)
@@ -335,13 +341,14 @@ def test_reduction_input_budget_diagnostics_include_the_fixed_prompt() -> None:
             assert diagnostics.reason is ProcessingFailureReason.CONTEXT_OVERFLOW
             assert diagnostics.input_item_count == 1
             assert diagnostics.token_estimator_id == estimator.profile.estimator_id
-            assert diagnostics.effective_budget == 250
+            assert diagnostics.effective_budget == (1 if narrow_reduce else 250)
             assert diagnostics.failure_location == "reduce"
             expected = estimator.estimate(
-                f"{fixed}\n{processor._reduction_input(values, temporary=False).model_dump_json(exclude_none=False)}"
+                f"{fixed}\n{processor._reduction_input(values[:1], temporary=False).model_dump_json(exclude_none=False)}"
             )
             assert diagnostics.estimated_input_tokens == expected
             assert expected > diagnostics.effective_budget
+            assert reducer.inputs == []
         finally:
             await manager.__aexit__(None, None, None)
 

@@ -133,6 +133,15 @@ pub struct CallEvidence {
     /// release timestamps then describe the release record made after delivery, not a gate before it.
     #[serde(default)]
     pub early_release: bool,
+    /// HTTP status Core returned when it rejected the context check.
+    #[serde(default)]
+    pub core_status: Option<u16>,
+    /// Core's stable error code for the rejected check.
+    #[serde(default)]
+    pub core_error_code: Option<String>,
+    /// Core's bounded reason code for the rejected check.
+    #[serde(default)]
+    pub core_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

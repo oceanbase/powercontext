@@ -637,7 +637,8 @@ When DeepSeek Harness sends its model requests through the PowerContext gateway,
 context for each turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway
 forwards and rejects a prepared-context block that the gateway did not inject, even in a non-enforcing mode. The
 plugin's recall adds such a block to the session as a snapshot message, and DSH sends the session's history with
-every later request. Core rejects that request with HTTP 422, the gateway returns HTTP 503 `gate_paused`, and the turn
+every later request. Core rejects that request with HTTP 422, the Gateway returns a non-retryable HTTP 400
+`gate_rejected` with `reason_codes: ["context-binding-required"]`, and the turn
 fails before the model receives it.
 
 Keep the plugin defaults where DSH calls its model directly, because the gateway does not carry that traffic. To route
