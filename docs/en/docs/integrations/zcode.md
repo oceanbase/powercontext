@@ -23,7 +23,8 @@ Controlled inference, live models and desktop execution are recorded separately;
 
 ## Install matching Server and plugin versions
 
-Install the open-source ZCode CLI or the official Windows desktop app. Put Node.js 24 or newer on `PATH` for the Hook.
+Install the open-source ZCode CLI or the official macOS or Windows desktop app. Put Node.js 24 or newer on `PATH`
+for the Hook.
 Use one PowerContext checkout for both Server and plugin so their contracts match:
 
 ```bash
@@ -37,8 +38,10 @@ alone does not establish that the two components match.
 
 Setup copies the plugin to `~/.zcode/cli/plugins/powercontext` and adds that path to `plugins.dirs` in the shared
 `~/.zcode/cli/config.json`. It preserves unrelated model, provider, and plugin settings. Repeating setup refreshes the
-PowerContext-managed copy. On Windows, setup detects the official desktop app at
-`%LOCALAPPDATA%\Programs\ZCode\ZCode.exe`. For a source CLI build, point to its built entry first:
+PowerContext-managed copy. Setup checks `ZCODE_CLI_BIN` first, then the CLI on `PATH`, then standard desktop install locations.
+On macOS, it looks for `Contents/Resources/glm/zcode.cjs` in `/Applications/ZCode.app` and then in `~/Applications/ZCode.app`.
+On Windows, it looks for `%LOCALAPPDATA%\Programs\ZCode\ZCode.exe`.
+Set `ZCODE_CLI_BIN` to the CLI entry point for a source build or a desktop app installed elsewhere.
 
 ```powershell
 $env:ZCODE_CLI_BIN = 'C:\path\to\ZCode\apps\zcode-cli\packages\cli\dist\zcode.cjs'
@@ -128,7 +131,7 @@ Keep secrets out of the plugin directory.
 powercontext doctor zcode --json
 ```
 
-This checks CLI or Windows desktop discovery, plugin registration, Hook files and Node syntax, MCP declaration, and
+This checks CLI or desktop app discovery, plugin registration, Hook files and Node syntax, MCP declaration, and
 Server readiness, protected API access and Scope resolution independently. `ok: true` proves those static and read-only checks, not that an already running
 ZCode process loaded the latest plugin or performed Scope resolution, injection, or an MCP call. Fully restart ZCode
 and check for PowerContext tools in a new session.
@@ -211,10 +214,11 @@ prompt still performs task-related prepare. On `resume`/`compact`, the Hook can 
 query “Current project decisions, constraints, and outstanding work”. Returned history stays untrusted. This generic
 query does not guarantee full task recovery, and the next prompt still performs its own prepare.
 
-The tested open-source CLI emitted `startup` and `resume`, and resume context reached the model. Running `/compact`
-in that build did **not** emit `SessionStart compact`; its public event type alone does not establish execution.
-The handler accepts clear/compact payloads in local tests, while their real-host trigger remains unsupported or
-unverified. Official Windows desktop 3.14.3 also completed `/compact` without emitting `SessionStart(compact)`.
+ZCode 4.0.0's bundled macOS CLI (0.18.0) emitted `SessionStart(compact)` after `/compact` in an isolated test
+with a local Server fixture and a scripted model. The Hook prepared context for the resolved Scope and skipped
+Source capture. After reopening the session, both the compact and resume context reached the next
+model request. Open-source CLI 0.16.9 and official Windows desktop 3.14.3 completed `/compact` without emitting
+`SessionStart(compact)`. The `clear` payload is covered by the local handler tests.
 Desktop resume emitted the actual Hook with empty and ready results; the ready case emitted context and did not capture
 an additional Source. An opt-in desktop Stop timed out after 778 ms and preserved `unknown` tracking and its pause;
 this verifies bounded handling, not successful processing.
@@ -455,7 +459,7 @@ the Server URL. Rerun setup after enabling authentication to keep the Hook and M
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `ZCODE_CLI_BIN` | unset | Select a source CLI build; the official Windows desktop app is auto-detected. |
+| `ZCODE_CLI_BIN` | unset | Set the CLI entry point before PATH and standard macOS or Windows desktop discovery. |
 | `POWERCONTEXT_ZCODE_SCOPE_ID` | unset | Select an existing Scope before session/workspace binding and Server default. |
 | `POWERCONTEXT_ZCODE_REMOTE_WORKSPACE` | `false` | Disable local path binding for remote workspaces; requires a Scope ID. |
 | `POWERCONTEXT_ZCODE_CAPTURE_PROMPTS` | setup value, `true` by default | Override prompt capture at runtime. |

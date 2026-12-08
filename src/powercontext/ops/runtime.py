@@ -294,7 +294,13 @@ class Ops:
             pass
         return values
 
-    def _admit_candidate_database(self, snapshot: dict[str, Any], candidate_values: dict[str, str]):
+    def _admit_candidate_database(
+        self,
+        snapshot: dict[str, Any],
+        candidate_values: dict[str, str],
+        *,
+        verified_resource: Callable[[dict[str, int]], None] | None = None,
+    ):
         definition = snapshot["registration"].get("definition")
         data_dir = Path(definition["data_dir"]) if isinstance(definition, dict) and definition.get("data_dir") else None
         summary = _configuration_summary(candidate_values, data_dir=data_dir)
@@ -325,7 +331,9 @@ class Ops:
                 identity=read_protected_file(temp_env).identity,
             )
             if self.installer is not None:
-                return self.installer.admit_start(self, snapshot, configuration=temp_summary)
+                return self.installer.admit_start(
+                    self, snapshot, configuration=temp_summary, verified_resource=verified_resource
+                )
             database = admit_database(
                 temp_summary,
                 self.target.package_version,
@@ -365,25 +373,32 @@ class Ops:
         candidate_values: dict[str, str] | None,
         *,
         may_start: bool,
+        verified_resource: Callable[[dict[str, int]], None] | None = None,
     ):
         has_model_changes = operation == "config_apply" and self._has_model_options(selected)
         if candidate_values is not None and (may_start or has_model_changes):
             if has_model_changes:
                 # Candidate model settings must pass target DB admission before mutating,
                 # surfacing #2618 / vector mismatches accurately while keeping previous state.
-                return self._admit_candidate_database(snapshot, candidate_values)
+                return self._admit_candidate_database(snapshot, candidate_values, verified_resource=verified_resource)
             if self.installer is not None and may_start:
-                return self.installer.admit_start(self, snapshot)
+                return self.installer.admit_start(self, snapshot, verified_resource=verified_resource)
         elif self.installer is not None and may_start:
-            return self.installer.admit_start(self, snapshot)
+            return self.installer.admit_start(self, snapshot, verified_resource=verified_resource)
         return None
 
-    def preflight(self, operation: object, options: object) -> dict[str, Any]:
+    def preflight(
+        self,
+        operation: object,
+        options: object,
+        *,
+        verified_resource: Callable[[dict[str, int]], None] | None = None,
+    ) -> dict[str, Any]:
         selected = protocol.options(operation, options)
         if operation in {"install", "repair"}:
             if self.installer is None:
                 raise OpsError("managed_installation_unavailable")
-            return self.installer.preflight(self, str(operation), selected)
+            return self.installer.preflight(self, str(operation), selected, verified_resource=verified_resource)
         snapshot = self.controller.operation_snapshot()
         self._assert_target(snapshot, str(operation))
         identity, candidate_values = self._check_preflight_configuration(snapshot, str(operation), selected)
@@ -398,7 +413,12 @@ class Ops:
                 selected.get("restart", False) and snapshot["manager"] == "active" and not stopped and not switching
             )
         database = self._admit_preflight_database(
-            snapshot, str(operation), selected, candidate_values, may_start=may_start
+            snapshot,
+            str(operation),
+            selected,
+            candidate_values,
+            may_start=may_start,
+            verified_resource=verified_resource,
         )
         result = {
             "protocol_version": 1,
@@ -527,6 +547,25 @@ class Ops:
             }
         return None
 
+    def _revalidate(self, plan: dict[str, Any]) -> None:
+        verified_identity: dict[str, int] | None = None
+
+        def remember_verified_identity(identity: dict[str, int]) -> None:
+            nonlocal verified_identity
+            verified_identity = identity
+
+        if (
+            self.preflight(
+                plan["operation"],
+                plan["options"],
+                verified_resource=remember_verified_identity,
+            )
+            != plan
+        ):
+            raise OpsError("plan_stale")
+        if self.installer is not None and verified_identity is not None:
+            self.installer.record_verified_identity(self, verified_identity)
+
     def _apply(self, request: dict[str, Any], emit: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
         plan = protocol.plan(request["plan"])
         protocol.authorize(request["authorization"], plan)
@@ -545,8 +584,7 @@ class Ops:
                 return duplicate
             record = self._new_attempt(request, plan)
             current = record["attempts"][-1]
-            if self.preflight(plan["operation"], plan["options"]) != plan:
-                raise OpsError("plan_stale")
+            self._revalidate(plan)
             checkpoint_error = self._checkpoint_attempt(record, current)
             if checkpoint_error is not None:
                 return checkpoint_error

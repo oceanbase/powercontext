@@ -237,6 +237,8 @@ capture_batch_sources?: number, };
 export type ContractVersion = { major: number, minor: number, };
 export type DreamOperation = "refine_experience" | "derive_skill" | "revise_skill" | "revise_profile" | "revise_memory" | "revise_topic_memory" | "refresh_handoff" | "revise_prompt" | "revise_tags";
 export type Effect = "review_then_publish" | "review_then_publish_configuration" | "review_then_replace_tags";
+export type ErrorDetail = { code: string, message: string, details: Record<string, unknown> | null, };
+export type ErrorResponse = { error: ErrorDetail, };
 export type ExactScopeSelection = { mode: ExactScopeSelectionMode, scope_ids: Array<string>, };
 export type ExactScopeSelectionMode = "exact";
 export type ExtractionBackground = {
