@@ -65,7 +65,7 @@ impl Default for AgentConfig {
             binary: None,
             model: None,
             extra_args: Vec::new(),
-            read_only_timeout_seconds: 300,
+            read_only_timeout_seconds: 600,
             implement_timeout_minutes: 60,
             dangerous_permissions: false,
             env_allowlist: vec![
@@ -166,7 +166,7 @@ impl Default for GithubConfig {
             ignore_labels: vec!["wontfix".into(), "duplicate".into(), "invalid".into()],
             baseline_on_first_run: true,
             max_open_issues: 50,
-            triage_open_issues: true,
+            triage_open_issues: false,
             app_id: 0,
             installation_id: 0,
             private_key_path: PathBuf::new(),
@@ -526,6 +526,9 @@ pub struct OperatorConfig {
     /// The work only exists in the worktree until it is pushed, so a cleanup that drops it loses
     /// it. The push is what makes the removal safe.
     pub push: bool,
+    /// The most implementation runs that may execute at the same time. Further queued work waits
+    /// in FIFO order. `0` is rejected by `Settings::validate`.
+    pub max_concurrent_runs: usize,
 }
 
 impl Default for OperatorConfig {
@@ -534,6 +537,7 @@ impl Default for OperatorConfig {
             enabled: true,
             branch_prefix: "pc-mate/".into(),
             push: true,
+            max_concurrent_runs: 1,
         }
     }
 }
@@ -550,6 +554,9 @@ pub struct SupervisorConfig {
     pub enabled: bool,
     /// The quiet period, in seconds, before a thread's queued messages are assessed together.
     pub batch_window_seconds: u64,
+    /// The most assessments that may run at the same time. `0` is rejected by
+    /// `Settings::validate`.
+    pub max_concurrent_assessments: usize,
 }
 
 impl Default for SupervisorConfig {
@@ -557,6 +564,7 @@ impl Default for SupervisorConfig {
         Self {
             enabled: true,
             batch_window_seconds: 45,
+            max_concurrent_assessments: 1,
         }
     }
 }
@@ -638,6 +646,12 @@ impl Settings {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if self.operator.max_concurrent_runs == 0 {
+            bail!("operator.maxConcurrentRuns must be at least 1");
+        }
+        if self.supervisor.max_concurrent_assessments == 0 {
+            bail!("supervisor.maxConcurrentAssessments must be at least 1");
+        }
         if !self.checkout.is_dir() {
             bail!(
                 "checkout directory does not exist: {}",
@@ -807,6 +821,15 @@ impl Settings {
             }
             return Ok(());
         }
+        if !self.github.enabled {
+            bail!("github.pullRequest.enabled requires github.enabled");
+        }
+        if !self.operator.enabled {
+            bail!("github.pullRequest.enabled requires operator.enabled");
+        }
+        if !self.operator.push {
+            bail!("github.pullRequest.enabled requires operator.push: a pull request needs the branch on the remote");
+        }
         let submitter = pull_request.submitter.trim();
         if submitter.is_empty() {
             bail!(
@@ -907,7 +930,9 @@ pub fn template(checkout: &Path, state_dir: &Path) -> String {
     let state_dir = display_path(state_dir);
     format!(
         r#"# pc-mate settings
-# SQLite under stateDir is the recovery source; JSON/Markdown files are readable mirrors.
+# SQLite owns the event ledger, cases, approvals and audit. The supervisor keeps one JSON file
+# per work_item, delegation and judgement under stateDir/supervisor; those files are the
+# authority for that part of the domain, not a mirror of SQLite.
 stateDir: "{state_dir}"
 checkout: "{checkout}"
 
@@ -918,7 +943,7 @@ agent:
   binary: ""                  # empty uses the agent's own name on PATH
   model: ""                   # empty uses the agent's own default
   extraArgs: []
-  readOnlyTimeoutSeconds: 300
+  readOnlyTimeoutSeconds: 600
   implementTimeoutMinutes: 60
   dangerousPermissions: false
   envAllowlist:
@@ -957,7 +982,7 @@ github:
   ignoreLabels: [wontfix, duplicate, invalid]
   baselineOnFirstRun: true
   maxOpenIssues: 50
-  triageOpenIssues: true
+  triageOpenIssues: false
   appId: 0
   installationId: 0
   privateKeyPath: ""
@@ -984,6 +1009,7 @@ feishu:
   directMessages: true
   botId: ""
   appId: ""
+  botName: ""                # exact @name used when the event source drops structured mentions
   allowed: []
   maintainers: []
   approvalChat: ""
@@ -993,6 +1019,8 @@ powercontext:
   baseUrl: http://127.0.0.1:8000
   scopeId: ""
   tokenEnv: POWERCONTEXT_TOKEN
+  memoryScopeId: ""          # empty reuses scopeId
+  memoryTokenEnv: ""         # empty reuses tokenEnv
   maxBytes: 8000
   includeCode: false
   includeDocuments: true  # set false for a Server without the knowledge-base plugin
@@ -1022,15 +1050,20 @@ triage:
   websiteMaxChars: 20000
   keynotesSummaryEntries: 20
 
-proposal:
-  enabled: true
-
 operator:
   # An accepted bug/feature runs the agent with write access inside its own Git worktree under
-  # `stateDir/work/<case>`, never in the shared checkout. The controller commits the result and
-  # keeps it local: push, pull request and merge stay manual. Only `triage.mode: auto` reaches it.
+  # `stateDir/work/<case>`, never in the shared checkout. The controller commits the result,
+  # pushes it when `push` is on, and then removes the worktree and local branch.
   enabled: true
   branchPrefix: pc-mate/
+  push: true
+  maxConcurrentRuns: 1
+
+supervisor:
+  enabled: true
+  # Quiet period before one thread's queued messages are assessed together.
+  batchWindowSeconds: 45
+  maxConcurrentAssessments: 1
 
 keynotes:
   enabled: true
@@ -1080,6 +1113,88 @@ mod tests {
         assert_eq!(parsed.checkout, checkout);
         assert_eq!(parsed.agent.kind, AgentKind::Codex);
         assert_eq!(parsed.feishu.chats.len(), 0);
+    }
+
+    #[test]
+    fn a_concurrency_cap_of_zero_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings {
+            checkout: dir.path().to_path_buf(),
+            state_dir: dir.path().join(".pc-mate"),
+            ..Settings::default()
+        };
+        settings.supervisor.max_concurrent_assessments = 0;
+        let error = settings.validate().unwrap_err().to_string();
+        assert!(
+            error.contains("maxConcurrentAssessments"),
+            "unexpected error: {error}"
+        );
+
+        settings.supervisor.max_concurrent_assessments = 1;
+        settings.operator.max_concurrent_runs = 0;
+        let error = settings.validate().unwrap_err().to_string();
+        assert!(
+            error.contains("maxConcurrentRuns"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn the_generated_template_names_the_current_sections() {
+        let dir = tempfile::tempdir().unwrap();
+        let checkout = dir.path().join("checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let text = template(&checkout, &dir.path().join("state"));
+        for expected in [
+            "supervisor:",
+            "maxConcurrentAssessments: 1",
+            "maxConcurrentRuns: 1",
+            "push: true",
+            "botName:",
+            "memoryScopeId:",
+            "memoryTokenEnv:",
+        ] {
+            assert!(text.contains(expected), "template is missing {expected:?}");
+        }
+        assert!(
+            !text.contains("\nproposal:"),
+            "the retired proposal section must not be generated"
+        );
+        let parsed: Settings =
+            serde_yaml::from_str(&text).expect("the generated template must parse");
+        assert!(!parsed.github.triage_open_issues);
+        assert_eq!(parsed.operator.max_concurrent_runs, 1);
+        assert_eq!(parsed.supervisor.max_concurrent_assessments, 1);
+    }
+
+    #[test]
+    fn pull_request_switches_need_the_stages_that_feed_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings {
+            checkout: dir.path().to_path_buf(),
+            state_dir: dir.path().join(".pc-mate"),
+            ..Settings::default()
+        };
+        settings.github.enabled = true;
+        settings.github.repository = "owner/name".into();
+        settings.github.bot_login = "bot".into();
+        settings.github.maintainers = vec!["alice".into()];
+        settings.github.pull_request.enabled = true;
+        settings.github.pull_request.submitter = "alice".into();
+
+        settings.github.enabled = false;
+        let error = settings.validate().unwrap_err().to_string();
+        assert!(error.contains("requires github.enabled"), "{error}");
+
+        settings.github.enabled = true;
+        settings.operator.enabled = false;
+        let error = settings.validate().unwrap_err().to_string();
+        assert!(error.contains("requires operator.enabled"), "{error}");
+
+        settings.operator.enabled = true;
+        settings.operator.push = false;
+        let error = settings.validate().unwrap_err().to_string();
+        assert!(error.contains("requires operator.push"), "{error}");
     }
 
     #[test]
@@ -1305,6 +1420,19 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("duplicate login"));
+    }
+
+    #[test]
+    fn a_pull_request_needs_the_branch_on_the_remote() {
+        let mut settings = Settings::default();
+        settings.github.enabled = true;
+        settings.operator.enabled = true;
+        settings.operator.push = false;
+        settings.github.pull_request.enabled = true;
+        let error = settings
+            .validate_pull_request()
+            .expect_err("a pull request without a push would point at no branch");
+        assert!(error.to_string().contains("operator.push"), "{error}");
     }
 
     #[test]

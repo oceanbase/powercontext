@@ -20,7 +20,14 @@ import {
   FieldError,
   FieldLabel,
 } from "@/components/ui/field";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import type {
   Authentication,
@@ -37,7 +44,11 @@ import type {
 import { contractSha256 } from "../generated/operations";
 import { desktopApi } from "../shared/ipc";
 import { messages, type Language } from "./messages";
-import { activeCheckReport, refreshConnectionState } from "./context";
+import {
+  activeCheckReport,
+  operationSupported,
+  refreshConnectionState,
+} from "./context";
 import {
   connectionError,
   connectionErrorCode,
@@ -88,7 +99,7 @@ import localAgentIllustration from "../assets/local-agent-gradient-c.png";
 type Props = {
   state: DesktopState | null;
   language: Language;
-  onState?: (state: DesktopState) => boolean | void;
+  onState?: (state: DesktopState, readError?: unknown) => boolean | void;
   onOpenLocalServer: () => void;
   onOpenExistingServer: () => void;
   contextPending: boolean;
@@ -638,6 +649,7 @@ const copy = {
     active: "使用中",
     inactive: "已停用",
     loading: "正在读取当前空间的统计…",
+    interrupted: "连接已中断。请重试以返回原空间。",
     initial: "读取统计后，可查看当前空间的使用价值和活跃情况。",
     unavailable:
       "当前服务暂不支持空间统计。Agent 接入和记忆功能仍可按实际能力使用。",
@@ -712,6 +724,8 @@ const copy = {
     active: "Active",
     inactive: "Inactive",
     loading: "Loading statistics for this Scope…",
+    interrupted:
+      "The connection was interrupted. Retry to return to your space.",
     initial: "Load statistics to see value and activity for this Scope.",
     unavailable:
       "This service does not currently support Space statistics. Agent connection and memory features remain available according to actual capabilities.",
@@ -731,7 +745,24 @@ const copy = {
 
 export function Overview(props: Props) {
   if (!props.state) return null;
-  if (!props.state.active?.scope) return <FirstRunHome {...props} />;
+  const { active, retryGeneration } = props.state;
+  if (!active?.scope && operationSupported(active?.report, "list_scopes")) {
+    const zh = props.language === "zh";
+    return (
+      <PageFeedback
+        kind="empty"
+        title={zh ? "选择记忆空间" : "Choose a memory space"}
+      >
+        <p>
+          {zh
+            ? "请使用顶部的空间选择器继续。"
+            : "Use the space picker above to continue."}
+        </p>
+      </PageFeedback>
+    );
+  }
+  if (!active?.scope && retryGeneration === undefined)
+    return <FirstRunHome {...props} />;
   return <UsageDashboard {...props} />;
 }
 
@@ -1370,6 +1401,8 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
   const active = state?.active;
   const report = activeCheckReport(state);
   const generation = active?.generation;
+  const interrupted = state?.retryGeneration !== undefined;
+  const retryGeneration = state?.retryGeneration ?? generation;
   const preview =
     import.meta.env.DEV && active?.connectionId.startsWith("preview-");
   const enabled =
@@ -1388,6 +1421,20 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
     "authorized" | "bindingChanged" | "captureSaved" | "deleted" | null
   >(null);
   const request = useRef(0);
+  const handleReadFailure = useCallback(
+    async (ticket: number, failure: unknown) => {
+      if (ticket !== request.current) return;
+      setData(null);
+      setError(failure);
+      if (!onState) return;
+      await refreshConnectionState((next) => {
+        if (ticket !== request.current) return;
+        setBusy(false);
+        onState(next, failure);
+      });
+    },
+    [onState],
+  );
   const currentBinding = preview
     ? active?.scope?.scope_id === previewDataScopeId
       ? {
@@ -1412,29 +1459,35 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
       .then((next) => {
         if (ticket === request.current) setData(next);
       })
-      .catch((failure) => {
-        if (ticket === request.current) setError(failure);
-      })
+      .catch((failure: unknown) => handleReadFailure(ticket, failure))
       .finally(() => {
         if (ticket === request.current) setBusy(false);
       });
     return () => {
       request.current++;
+      // The canceled read no longer owns the busy flag.
+      setBusy(false);
       void desktopApi.cancelStats(generation).catch(() => {});
     };
-  }, [enabled, generation, period, preview, reload]);
+  }, [enabled, generation, handleReadFailure, period, preview, reload]);
 
   async function retryRead() {
-    if (!enabled || generation === undefined || busy) return;
+    if (
+      contextPending ||
+      (!enabled && !interrupted) ||
+      retryGeneration === undefined ||
+      busy
+    )
+      return;
     const ticket = ++request.current;
     setBusy(true);
     try {
-      const next = await desktopApi.retryConnection(generation);
-      if (onState?.(next) === false || ticket !== request.current) return;
-      if (next.active?.generation === generation)
+      const next = await desktopApi.retryConnection(retryGeneration);
+      if (ticket !== request.current || onState?.(next) === false) return;
+      if (next.active?.generation === retryGeneration)
         setReload((value) => value + 1);
     } catch (failure) {
-      if (ticket === request.current) setError(failure);
+      await handleReadFailure(ticket, failure);
     } finally {
       if (ticket === request.current) setBusy(false);
     }
@@ -1453,6 +1506,26 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
       summary.activeMemory === 0 &&
       summary.inactiveMemory === 0,
   );
+
+  const retryAction = (
+    <Button
+      size="sm"
+      variant="outline"
+      disabled={busy || contextPending}
+      onClick={() => void retryRead()}
+    >
+      {messages[language].retryRead}
+    </Button>
+  );
+
+  if (interrupted)
+    return (
+      <PageFeedback
+        kind="error"
+        title={error == null ? t.interrupted : connectionError(error, language)}
+        action={retryAction}
+      />
+    );
 
   return (
     <div className="usage-dashboard">
@@ -1520,16 +1593,7 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
           className="rounded-none border-x-0 py-12"
           kind="error"
           title={connectionError(error, language)}
-          action={
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() => void retryRead()}
-            >
-              {messages[language].retryRead}
-            </Button>
-          }
+          action={retryAction}
         />
       ) : summary ? (
         <>

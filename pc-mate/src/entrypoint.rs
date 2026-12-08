@@ -33,7 +33,7 @@ use crate::runtime_state::StateStore;
 #[command(
     name = "pc-mate",
     version,
-    about = "Always-on maintainer agent: triage, follow-ups and proposals"
+    about = "Always-on maintainer agent: triage, follow-ups and pull requests"
 )]
 struct Cli {
     #[arg(long, global = true, default_value = "settings.yaml")]
@@ -185,12 +185,29 @@ struct DoctorReport {
 }
 
 pub fn run() -> Result<()> {
+    init_tracing();
     let cli = Cli::parse();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("build Tokio runtime")?;
     runtime.block_on(dispatch(cli))
+}
+
+/// Send `tracing` events to stderr.
+///
+/// `lark-cli` writes its diagnostics to stderr, and those lines are logged with the
+/// `pc_mate::feishu` target. Without a subscriber they were dropped. `RUST_LOG` selects the
+/// level, for example `RUST_LOG=pc_mate::feishu=debug`.
+fn init_tracing() {
+    use tracing_subscriber::EnvFilter;
+
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("pc_mate=info"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .try_init();
 }
 
 async fn dispatch(cli: Cli) -> Result<()> {
@@ -362,14 +379,24 @@ async fn doctor(settings_path: &Path, json: bool) -> Result<()> {
     }
     if settings.powercontext.enabled {
         match crate::powercontext::PowerContextClient::from_settings(&settings) {
-            Ok(_) => checks.push(Check {
-                name: "powercontext".into(),
-                ok: true,
-                detail: format!(
-                    "{} -> {}",
-                    settings.powercontext.base_url, settings.powercontext.scope_id
-                ),
-            }),
+            Ok(client) => match client.probe().await {
+                Ok(()) => checks.push(Check {
+                    name: "powercontext".into(),
+                    ok: true,
+                    detail: format!(
+                        "{} -> {} (ready)",
+                        settings.powercontext.base_url, settings.powercontext.scope_id
+                    ),
+                }),
+                Err(error) => checks.push(Check {
+                    name: "powercontext".into(),
+                    ok: false,
+                    detail: format!(
+                        "{} -> {}: {error:#}",
+                        settings.powercontext.base_url, settings.powercontext.scope_id
+                    ),
+                }),
+            },
             Err(error) => checks.push(Check {
                 name: "powercontext".into(),
                 ok: false,
@@ -383,10 +410,15 @@ async fn doctor(settings_path: &Path, json: bool) -> Result<()> {
             detail: "disabled".into(),
         });
     }
+    let site_detail = if settings.triage.website_urls.is_empty() {
+        "disabled (no websiteUrls)".to_string()
+    } else {
+        settings.triage.website_urls.join(", ")
+    };
     checks.push(Check {
         name: "site".into(),
-        ok: !settings.triage.website_urls.is_empty(),
-        detail: settings.triage.website_urls.join(", "),
+        ok: true,
+        detail: site_detail,
     });
     checks.push(Check {
         name: "keynotes".into(),
@@ -436,7 +468,7 @@ fn status(settings_path: &Path, json: bool) -> Result<()> {
     // longer written.
     let work_items = crate::supervisor::storage::FileStorage::new(&settings.state_path())
         .work_item_list()
-        .unwrap_or_default();
+        .context("read the supervisor's work items")?;
     let keynotes = KeynotesManager::from_settings(&settings).stats(Utc::now())?;
     let last_github = state.read_meta::<serde_json::Value>("github")?;
     let store = crate::store::Store::open(&settings.state_path().join("state.db"))?;
@@ -446,7 +478,7 @@ fn status(settings_path: &Path, json: bool) -> Result<()> {
     for work_item in &work_items {
         *work_item_states
             .entry(
-                serde_json::to_value(work_item.state)?
+                serde_json::to_value(work_item.lifecycle_state())?
                     .as_str()
                     .unwrap_or("unknown")
                     .to_string(),

@@ -99,7 +99,7 @@ impl Gatekeeper for TestPolicy {
         true
     }
 
-    fn admits_inferred(&self, _rules: &[String]) -> bool {
+    fn admits_inferred(&self, _rules: &[String], _scope: &str) -> bool {
         self.admits_inferred
     }
 
@@ -522,6 +522,77 @@ fn an_inferred_candidate_needs_a_rule_the_policy_admits() {
             .unwrap_err()
     };
     assert_eq!(error.code, "not_explicit");
+
+    // A refusal is still a decision: the judgement must not keep holding the conversation.
+    let thread = harness
+        .repo
+        .thread_get(&candidate.thread.key)
+        .unwrap()
+        .expect("the thread");
+    assert!(
+        thread.judging.is_none(),
+        "the refused judgement is finished"
+    );
+    {
+        let mut pipeline = harness.pipeline();
+        pipeline
+            .receive(message("om_2", "any update?", false))
+            .unwrap();
+        pipeline.judge_due(ChronoDuration::zero()).unwrap();
+    }
+    assert_eq!(
+        harness.reviewer.count(),
+        2,
+        "a later message is assessed after the refusal"
+    );
+}
+
+#[test]
+fn a_judgement_that_was_never_delivered_expires_after_its_deadline() {
+    let mut harness = Harness::new();
+    {
+        let mut pipeline = harness.pipeline();
+        pipeline
+            .receive(message("om_1", "the server crashes", false))
+            .unwrap();
+        pipeline.judge_due(ChronoDuration::zero()).unwrap();
+    }
+    let candidate = harness.reviewer.last().unwrap();
+    let timeout = harness.policy.judgement_timeout().as_secs() as i64;
+
+    harness.advance(timeout - 1);
+    {
+        let mut pipeline = harness.pipeline();
+        pipeline.judge_due(ChronoDuration::seconds(10_000)).unwrap();
+    }
+    let thread = harness
+        .repo
+        .thread_get(&candidate.thread.key)
+        .unwrap()
+        .expect("the thread");
+    assert!(
+        thread.judging.is_some(),
+        "the judgement is not expired before its deadline"
+    );
+
+    harness.advance(2);
+    {
+        let mut pipeline = harness.pipeline();
+        // A long batch window keeps the re-queued triggers queued, so the thread itself is
+        // observable after the expiry.
+        pipeline.judge_due(ChronoDuration::seconds(10_000)).unwrap();
+    }
+    let thread = harness
+        .repo
+        .thread_get(&candidate.thread.key)
+        .unwrap()
+        .expect("the thread");
+    assert!(thread.judging.is_none(), "the expired judgement is gone");
+    assert_eq!(thread.expired, Some(1));
+    assert!(
+        !thread.pending.is_empty(),
+        "the triggers are queued for another judgement"
+    );
 }
 
 #[test]
