@@ -2253,5 +2253,26 @@
       "remember_memory",
       "search_memory"
     ]
+  },
+  {
+    "id": "sqlite-dsh-receipt-377c2061-v1",
+    "serverCommit": "377c206196a0f5ca85071a7ef60803334264946a",
+    "contractSha256": "ba4712aabd7e70f72c7b114f65d98559183faf571c50a5cf25e7794298557338",
+    "artifactSha256": "417d1f73004d5cfb32bd925d58bc662cbd158ea9a8d7f0e0d4c921c37989b7fb",
+    "operations": [
+      "get_access_principal",
+      "get_artifact_revision",
+      "get_capabilities",
+      "get_connection_identity",
+      "get_default_scope",
+      "get_liveness",
+      "get_readiness",
+      "get_scope",
+      "get_server_info",
+      "get_stats",
+      "list_scopes",
+      "remember_memory",
+      "search_memory"
+    ]
   }
 ]
