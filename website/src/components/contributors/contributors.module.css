@@ -392,6 +392,27 @@
   gap: 10px;
   margin: 18px 0 8px;
 }
+.deck .controls {
+  padding: 0 16px;
+}
+.controlPair {
+  display: contents;
+}
+.controls button.flipButton {
+  display: inline-grid;
+  place-items: center;
+}
+.flipFace {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.flipFace[data-hidden='true'] {
+  visibility: hidden;
+}
 .group {
   display: flex;
   border: 1px solid var(--line);
@@ -413,6 +434,7 @@
   height: 40px;
   padding: 0 16px;
   font-size: 0.875rem;
+  white-space: nowrap;
   color: var(--ink);
   cursor: pointer;
   transition:
@@ -422,6 +444,8 @@
 }
 .controls > button,
 .controls > a,
+.controlPair > button,
+.controlPair > a,
 .empty button {
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -434,7 +458,9 @@
   background: var(--surface-raised);
 }
 .controls > button:hover:not(:disabled),
-.controls > a:hover {
+.controls > a:hover,
+.controlPair > button:hover:not(:disabled),
+.controlPair > a:hover {
   border-color: var(--line-strong);
 }
 .controls button:disabled {
@@ -925,6 +951,33 @@
   }
   .pager {
     justify-content: center;
+  }
+}
+@media (max-width: 580px) {
+  .controls button,
+  .controls a {
+    padding: 0 12px;
+  }
+  .controlPair {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 10px;
+    width: 100%;
+  }
+  .profile .controls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    max-width: 340px;
+    margin-inline: auto;
+  }
+  .profile .controls > .group {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .profile .controls > .group button {
+    flex: 1;
+    min-width: 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {

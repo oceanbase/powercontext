@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{GateClient, GateError};
+use crate::{gate_rejection, GateClient, GateError};
 use pc_gateway_types::{
     CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, PrepareContextRequest,
     PrepareContextResult,
@@ -20,6 +20,25 @@ use pc_gateway_types::{
 use serde::de::DeserializeOwned;
 use std::time::Duration;
 use url::Host;
+
+/// Cap how much of a rejected response body is retained for diagnostics.
+const MAX_GATE_ERROR_BODY: usize = 8 * 1024;
+const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(2);
+
+async fn bounded_error_body(mut response: reqwest::Response) -> Option<Vec<u8>> {
+    let mut body = Vec::new();
+    loop {
+        let chunk = match response.chunk().await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => return Some(body),
+            Err(_) => return None,
+        };
+        if body.len() + chunk.len() > MAX_GATE_ERROR_BODY {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+}
 
 /// 独立部署形态：HTTPS/TCP 直连 PowerContext Server 的公开契约。
 /// 同机组合部署用 `UdsGateClient`（HTTP over Unix Domain Socket）。
@@ -133,7 +152,17 @@ impl HttpGateClient {
                     }
                 };
                 if !response.status().is_success() {
-                    return Err(GateError::GateRejected(response.status().as_u16()));
+                    let status = response.status().as_u16();
+                    let body =
+                        tokio::time::timeout(ERROR_BODY_TIMEOUT, bounded_error_body(response))
+                            .await
+                            .ok()
+                            .flatten();
+                    let rejection = match body {
+                        Some(body) => gate_rejection(status, &body),
+                        None => crate::GateRejection::from_status(status),
+                    };
+                    return Err(GateError::GateRejected(rejection));
                 }
                 let bytes = match response.bytes().await {
                     Ok(bytes) => bytes,

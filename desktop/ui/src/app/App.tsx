@@ -328,6 +328,16 @@ export function App() {
         return false;
       currentState.current = next;
       setDesktop(next);
+      setQuickConnect((current) => {
+        if (!current.retryProfile) return current;
+        const latest =
+          next.profiles.find(
+            (profile) => profile.id === current.retryProfile?.id,
+          ) ?? null;
+        return latest === current.retryProfile
+          ? current
+          : { ...current, retryProfile: latest };
+      });
       if (next.active && !previous?.active) setNativeError(null);
       if (!previewMode) {
         if (next.active?.scope) {
@@ -957,7 +967,11 @@ export function App() {
         !isActiveReportVerified(checked.active.report)
       ) {
         throw (
-          checkReportFailure(checked.active?.report) ?? {
+          checkReportFailure(
+            checked.active?.connectionId === profileId
+              ? checked.active.report
+              : connectionCheckReport(checked, profileId),
+          ) ?? {
             code: "compatibility_unverified",
           }
         );
@@ -1116,7 +1130,10 @@ export function App() {
             void activateConnection(profileId);
           }}
           onSelectScope={selectScope}
-          onScopeError={setNativeError}
+          onScopeError={(error) => {
+            if (currentState.current?.retryGeneration === undefined)
+              setNativeError(error);
+          }}
           fallbackFocus={() => heading.current}
           onCreateScope={async (trigger) => {
             if (contextSwitchPending || !(await confirmSwitch())) return;
@@ -1350,7 +1367,7 @@ export function App() {
               language={language}
               onState={receiveUserState}
               onOpenExistingServer={openQuickConnect}
-              activationPending={quickConnectPending}
+              activationPending={contextSwitchPending}
               onActivateConnection={(id) => {
                 void activateConnection(id).then((activated) => {
                   if (activated) void navigate("home");

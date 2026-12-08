@@ -318,9 +318,10 @@ export function classifyStartupCheck(
 
 export async function refreshConnectionState(
   onState: (state: DesktopState) => void,
-) {
+): Promise<DesktopState | null> {
   const next = await desktopApi.state().catch(() => null);
   if (next) onState(next);
+  return next;
 }
 
 // Compare the common canonical address spellings without rewriting what native receives.
@@ -393,9 +394,15 @@ export function checkReportFailure(
 ): ApiFailure | { code: string } | null {
   if (isActiveReportVerified(report)) return null;
   if (!report) return { code: "compatibility_unverified" };
+  const discovery = report.discovery;
+  const discoveryError =
+    discovery?.error?.code === "forbidden" &&
+    discovery.operations.get_connection_identity?.status === "qualified"
+      ? null
+      : discovery?.error;
   const error =
     report.liveness.error ??
-    report.discovery?.error ??
+    discoveryError ??
     report.connectionIdentity?.error ??
     report.identity.error;
   if (error) return error;
