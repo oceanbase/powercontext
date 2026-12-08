@@ -66,7 +66,8 @@ import {
 import { ActionNotification } from "@/components/ui/action-notification";
 import { PageFeedback } from "@/components/ui/feedback";
 import { ErrorFeedback } from "./ErrorFeedback";
-import { connectionErrorCode } from "./connection-messages";
+import { connectionErrorCode, connectionMessages } from "./connection-messages";
+import { useConfirmation } from "./useConfirmation";
 import { connectionPrincipal } from "./context";
 import type { MemorySubmissions } from "./memory-submissions";
 import { desktopApi } from "../shared/ipc";
@@ -746,6 +747,7 @@ export function MemoryWorkspaceContent({
   nativeContext,
   onState,
   submissions,
+  onDraftChange,
 }: {
   language: Language;
   scopeTitle: string;
@@ -756,8 +758,10 @@ export function MemoryWorkspaceContent({
   nativeContext?: ActiveView;
   onState?: (state: DesktopState) => void;
   submissions?: MemorySubmissions;
+  onDraftChange?: (dirty: boolean) => void;
 }) {
   const t = copy[language];
+  const { confirm, confirmation } = useConfirmation(language);
   const [memoriesByScope, setMemoriesByScope] = useState<
     Record<string, MemoryItem[]>
   >(() => ({ [scopeId]: buildPreviewMemories(language, initialCount) }));
@@ -770,7 +774,11 @@ export function MemoryWorkspaceContent({
   const [detailsExpanded, setDetailsExpanded] = useState(false);
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
-  const draftInRecovery = useRef(false);
+  const hasDraft = draft.length > 0;
+  useLayoutEffect(() => {
+    onDraftChange?.(hasDraft);
+    return () => onDraftChange?.(false);
+  }, [hasDraft, onDraftChange]);
   const [addSubmitted, setAddSubmitted] = useState(false);
   const [showBackToTop, setShowBackToTop] = useState(false);
   const [stateNotification, setStateNotification] =
@@ -953,7 +961,6 @@ export function MemoryWorkspaceContent({
     setDetailsExpanded(false);
     setAdding(false);
     setDraft("");
-    draftInRecovery.current = false;
     setAddSubmitted(false);
     setStateNotification(null);
   }, [scopeId]);
@@ -1176,17 +1183,10 @@ export function MemoryWorkspaceContent({
   }
 
   function closeEntry() {
-    // Keep unsent edits for reopening. A submitted draft has its own recovery copy.
-    if (draftInRecovery.current) setDraft("");
-    draftInRecovery.current = false;
+    setDraft("");
     setAdding(false);
     setAddSubmitted(false);
     setSaveError(null);
-  }
-
-  function finishEntry() {
-    setDraft("");
-    closeEntry();
   }
 
   function updateQuery(value: string) {
@@ -1195,6 +1195,15 @@ export function MemoryWorkspaceContent({
       setReadAccessError(null);
     }
     setQuery(value);
+  }
+
+  async function requestCloseEntry() {
+    if (
+      saving ||
+      (hasDraft && !(await confirm(connectionMessages[language].discard)))
+    )
+      return;
+    closeEntry();
   }
 
   async function addMemory() {
@@ -1226,7 +1235,6 @@ export function MemoryWorkspaceContent({
           outcome.record.status === "unknown" ||
           outcome.record.status === "pending"
         ) {
-          draftInRecovery.current = finish !== undefined;
           refreshAfterFailure(outcome.record.error);
           return;
         }
@@ -1238,7 +1246,7 @@ export function MemoryWorkspaceContent({
         }
         if (!outcome.result) {
           refreshAfterFailure({ code: "stale_context" });
-          finishEntry();
+          closeEntry();
           return;
         }
         const { changed, records } = outcome.result;
@@ -1262,7 +1270,7 @@ export function MemoryWorkspaceContent({
           setSelectedId(canRead ? recorded[0].id : null);
         }
         setSavedCount(createdCount);
-        finishEntry();
+        closeEntry();
       } catch (error) {
         const dispatched =
           typeof error === "object" && error !== null && "dispatched" in error
@@ -1272,7 +1280,6 @@ export function MemoryWorkspaceContent({
           null,
           typeof dispatched === "boolean" ? dispatched : undefined,
         );
-        draftInRecovery.current = finish !== undefined && dispatched !== false;
         setSaveError(error);
         refreshAfterFailure(error);
       } finally {
@@ -1292,7 +1299,7 @@ export function MemoryWorkspaceContent({
       excerpts: [draft.trim()],
     };
     updateMemories((current) => [item, ...current]);
-    finishEntry();
+    closeEntry();
     setStatus("active");
     setSelectedId(item.id);
   }
@@ -1684,7 +1691,7 @@ export function MemoryWorkspaceContent({
         <Dialog
           open
           onOpenChange={(open) => {
-            if (!open && !saving) closeEntry();
+            if (!open) void requestCloseEntry();
           }}
         >
           <DialogContent>
@@ -1741,10 +1748,7 @@ export function MemoryWorkspaceContent({
                     }
                     rows={5}
                     value={draft}
-                    onChange={(event) => {
-                      draftInRecovery.current = false;
-                      setDraft(event.target.value);
-                    }}
+                    onChange={(event) => setDraft(event.target.value)}
                   />
                   {addSubmitted && !draft.trim() && (
                     <FieldError asChild>
@@ -1758,7 +1762,7 @@ export function MemoryWorkspaceContent({
                   variant="outline"
                   type="button"
                   disabled={saving}
-                  onClick={closeEntry}
+                  onClick={() => void requestCloseEntry()}
                 >
                   {t.cancel}
                 </Button>
@@ -1773,6 +1777,8 @@ export function MemoryWorkspaceContent({
           </DialogContent>
         </Dialog>
       )}
+
+      {confirmation}
 
       {showBackToTop && (
         <Tooltip>

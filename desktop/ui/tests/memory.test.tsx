@@ -20,9 +20,11 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   within,
 } from "@testing-library/react";
+import { answerConfirmation } from "./confirmation";
 import userEvent from "@testing-library/user-event";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -528,42 +530,6 @@ test.each([
   },
 );
 
-test.each(["Escape", "Close memory entry", "Cancel"] as const)(
-  "preserves an unsent memory draft when dismissed via %s",
-  async (dismissal) => {
-    const remember = vi.spyOn(desktopApi, "remember");
-    const user = userEvent.setup();
-    render(
-      <TooltipProvider>
-        <MemoryWorkspace state={connectedState} language="en" />
-      </TooltipProvider>,
-    );
-    const trigger = screen.getByRole("button", { name: "Record memory" });
-    const dismiss =
-      dismissal === "Escape"
-        ? () => user.keyboard("{Escape}")
-        : () => user.click(screen.getByRole("button", { name: dismissal }));
-
-    await user.click(trigger);
-    await dismiss();
-    expect(screen.queryByRole("dialog")).toBeNull();
-
-    await user.click(trigger);
-    await user.type(
-      screen.getByLabelText("Memory content"),
-      "  An unsent draft  ",
-    );
-    await dismiss();
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(remember).not.toHaveBeenCalled();
-
-    await user.click(trigger);
-    expect(
-      screen.getByLabelText<HTMLTextAreaElement>("Memory content").value,
-    ).toBe("  An unsent draft  ");
-  },
-);
-
 test("waits for fresh results when a cleared keyword is entered again", async () => {
   vi.useFakeTimers();
   let respond!: (result: MemorySearchResponse) => void;
@@ -785,6 +751,7 @@ test.each([
     await submitMemory();
     await screen.findByText(/review the original submission/);
     await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await answerConfirmation(user, true);
     rerender(
       <Workspace state={{ ...connectedState, generation: 2, active: null }} />,
     );
@@ -821,6 +788,33 @@ test.each([
     expect(
       screen.getAllByRole("region", { name: "Recover a memory submission" }),
     ).toHaveLength(1);
+  },
+);
+
+test.each([
+  ["old-server", null],
+  [null, "new-server"],
+] as const)(
+  "allows retry after reconnecting when server identity changes from %s to %s",
+  (before, after) => {
+    const { result } = renderHook(useMemorySubmissions);
+    const target = {
+      connectionId: "profile",
+      endpoint: "http://localhost",
+      scopeId: "space",
+      generation: 1,
+      serverId: before,
+      principal: null,
+    };
+    act(() => result.current.begin("memory", target, "service", "space")(null));
+    const reconnected = { ...target, generation: 2, serverId: after };
+    function checkGuard() {
+      expect(result.current.blocksRetry(target, "memory")).toBe(true);
+      expect(result.current.blocksRetry(reconnected, "memory")).toBe(false);
+    }
+    checkGuard();
+    act(() => result.current.discard(result.current.drafts[0].id));
+    checkGuard();
   },
 );
 
@@ -926,6 +920,7 @@ test.each([false, true])(
     );
     await screen.findByText(/review the original submission/);
     await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await answerConfirmation(user, true);
 
     if (discardBeforeCheck) {
       const discardButton = screen.getByRole("button", {
