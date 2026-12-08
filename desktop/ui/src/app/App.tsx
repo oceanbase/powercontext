@@ -405,7 +405,8 @@ export function App() {
     const generation = active.generation;
     return async () => {
       try {
-        receiveState(await desktopApi.retryConnection(generation));
+        if (!receiveState(await desktopApi.retryConnection(generation)))
+          throw { code: "stale_context" };
       } catch (error) {
         await refreshConnectionState(receiveState);
         throw error;

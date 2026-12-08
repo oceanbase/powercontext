@@ -1297,7 +1297,7 @@ function useManagedLocalService(enabled: boolean, revision: number) {
         if (service && loginStartChoice === undefined) {
           loginStartChoice = await opsApi.references().then(
             (refs) => refs.loginStartChoice,
-            () => false,
+            () => undefined,
           );
         }
         if (!disposed)

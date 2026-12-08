@@ -161,6 +161,7 @@ test.each([
     recovery: "succeeded",
   },
   { operation: "restart", selected: true, mayStart: true, recovery: "failed" },
+  { operation: "restart", selected: true, mayStart: true, recovery: "stale" },
   { operation: "restart", selected: false, mayStart: true, recovery: "unused" },
   { operation: "stop", selected: true, mayStart: false, recovery: "unused" },
   {
@@ -198,6 +199,12 @@ test.each([
     if (recovery === "failed")
       vi.mocked(desktopApi.retryConnection).mockRejectedValue({
         code: "runtime_not_ready",
+      });
+    if (recovery === "stale")
+      vi.mocked(desktopApi.retryConnection).mockResolvedValue({
+        ...connected,
+        generation: 0,
+        active: null,
       });
 
     const inspect = vi.spyOn(opsApi, "inspect").mockResolvedValue({
@@ -296,7 +303,10 @@ test.each([
     }
     expect(
       !!screen.queryByText(/Could not reopen the previous memory space/),
-    ).toBe(recovery === "failed");
+    ).toBe(recovery === "failed" || recovery === "stale");
+    if (recovery === "failed" || recovery === "stale") {
+      expect(desktopApi.state).toHaveBeenCalledTimes(2);
+    }
     await user.click(screen.getByRole("button", { name: "Close dialog" }));
     if (recovery === "succeeded") {
       await user.click(screen.getByRole("button", { name: "Home" }));

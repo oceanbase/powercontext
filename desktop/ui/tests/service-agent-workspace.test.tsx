@@ -17,6 +17,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -323,6 +324,81 @@ test("offers repair for a managed service and surfaces an interrupted repair on 
   expect(screen.queryByRole("menuitem", { name: "Start service" })).toBeNull();
   inspect.mockRestore();
   references.mockRestore();
+});
+
+test("retries managed service references after a transient failure on focus refresh", async () => {
+  const user = userEvent.setup();
+  const inspect = vi.spyOn(opsApi, "inspect").mockResolvedValue({
+    outcome: "succeeded",
+    components: {
+      resourceId: "managed-runtime",
+      installationId: "managed-installation",
+      support: "supported",
+      registration: "installed",
+      definition: "current",
+      managerOwnership: "owned",
+      manager: "active",
+      liveness: "live",
+      configuration: "valid",
+      resources: "present",
+      endpoint: "http://127.0.0.1:8000",
+    },
+  });
+  const references = vi
+    .spyOn(opsApi, "references")
+    .mockRejectedValueOnce(new Error("Busy"))
+    .mockResolvedValueOnce({
+      bindingAvailable: true,
+      loginStartChoice: true,
+      operations: [],
+    });
+  try {
+    render(
+      <ServiceAgentWorkspace
+        state={state}
+        language="en"
+        onState={vi.fn()}
+        onDeployLocal={vi.fn()}
+        onOpenExistingServer={vi.fn()}
+        onServiceOperation={vi.fn()}
+      />,
+    );
+    const localCard = screen.getByRole("region", { name: "Local service" });
+    expect(await within(localCard).findByText("Running")).toBeTruthy();
+    expect(references).toHaveBeenCalledTimes(1);
+
+    const moreActions = within(localCard).getByRole("button", {
+      name: "More actions",
+    });
+    await user.click(moreActions);
+    expect(
+      screen.getByRole("menuitem", { name: "Restart service" }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("menuitem", { name: "Enable start at login" }),
+    ).toBeNull();
+    await user.click(moreActions);
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    fireEvent(window, new Event("focus"));
+    await waitFor(() => expect(references).toHaveBeenCalledTimes(2));
+
+    await user.click(moreActions);
+    expect(
+      await screen.findByRole("menuitem", { name: "Enable start at login" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("menuitem", { name: "Disable start at login" }),
+    ).toBeTruthy();
+    await user.click(moreActions);
+
+    fireEvent(window, new Event("focus"));
+    await waitFor(() => expect(inspect).toHaveBeenCalledTimes(3));
+    expect(references).toHaveBeenCalledTimes(2);
+  } finally {
+    inspect.mockRestore();
+    references.mockRestore();
+  }
 });
 
 test("keeps all service content visible without collapse controls", async () => {
