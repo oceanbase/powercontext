@@ -118,7 +118,7 @@ class _RaisingInitializerContext:
             time.sleep(0.01)
         assert self._ready.exists()
         if self._start_task is not None:
-            self._start_task.cancel()
+            self._start_task.cancel("stop artifact worker launch")
         raise _InitializerCleanupError
 
 
@@ -971,12 +971,16 @@ def test_spawn_launcher_reaps_child_when_initializer_cleanup_fails_before_handof
         start_task = asyncio.create_task(
             SpawnArtifactProcessingWorkerLauncher(_ignore_sigterm, initializer=initializer).start(assignment)
         )
-        # With a live child, cancellation is requested while cleanup terminates and reaps it.
+        # The initializer requests cancellation just before termination cleanup starts.
         initializer.start_task = start_task if cancel_during_cleanup else None
         try:
-            with pytest.raises(_InitializerCleanupError):
+            expected_error = asyncio.CancelledError if cancel_during_cleanup else _InitializerCleanupError
+            with pytest.raises(expected_error) as error:
                 await asyncio.wait_for(start_task, timeout=SPAWN_STARTUP_TIMEOUT_SECONDS + SPAWN_TEST_TIMEOUT_SECONDS)
 
+            assert start_task.cancelled() is cancel_during_cleanup
+            if cancel_during_cleanup:
+                assert error.value.args == ("stop artifact worker launch",)
             assert child_pid is not None
             _assert_child_reaped(child_pid)
             assert len(tracked_sockets) == 2 and all(channel.fileno() == -1 for channel in tracked_sockets)
