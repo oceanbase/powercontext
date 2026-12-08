@@ -34,13 +34,7 @@ pub async fn desktop_login<R: tauri::Runtime>(
             let executable = tauri::utils::platform::current_exe()
                 .and_then(std::fs::canonicalize)
                 .map_err(|_| SafeError::Storage)?;
-            launch_agent::configure(&home, &executable, enabled).map_err(|error| {
-                if error.kind() == std::io::ErrorKind::PermissionDenied {
-                    SafeError::Forbidden
-                } else {
-                    SafeError::Storage
-                }
-            })
+            launch_agent::configure(&home, &executable, enabled)
         })
         .await
         .map_err(|_| SafeError::ProcessFailure)?

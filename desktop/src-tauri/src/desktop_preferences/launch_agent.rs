@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+use crate::error::SafeError;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -47,7 +48,11 @@ struct LaunchAgent {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn configure(home: &Path, executable: &Path, enabled: Option<bool>) -> io::Result<bool> {
+pub(super) fn configure(
+    home: &Path,
+    executable: &Path,
+    enabled: Option<bool>,
+) -> Result<bool, SafeError> {
     configure_with(
         home,
         executable,
@@ -86,14 +91,12 @@ fn configure_with<F, S>(
     enabled: Option<bool>,
     mut btm_status: F,
     mut sleep: S,
-) -> io::Result<bool>
+) -> Result<bool, SafeError>
 where
     F: FnMut(&Path) -> BtmStatus,
     S: FnMut(Duration),
 {
-    let executable = executable
-        .to_str()
-        .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "invalid executable path"))?;
+    let executable = executable.to_str().ok_or(SafeError::Storage)?;
     let agent = LaunchAgent {
         label: LABEL.into(),
         program_arguments: [executable.into()],
@@ -104,19 +107,19 @@ where
     let path = directory.join(format!("{LABEL}.plist"));
     let mut wrote_plist = false;
     match enabled {
-        Some(true) if !plist_matches(&path, &agent)? => {
-            write_plist(&directory, &path, &agent)?;
+        Some(true) if !plist_matches(&path, &agent).map_err(|_| SafeError::Storage)? => {
+            write_plist(&directory, &path, &agent).map_err(|_| SafeError::Storage)?;
             wrote_plist = true;
         }
         Some(false) => match fs::remove_file(&path) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(_) => return Err(SafeError::Storage),
         },
         _ => {}
     }
 
-    if !plist_matches(&path, &agent)? {
+    if !plist_matches(&path, &agent).map_err(|_| SafeError::Storage)? {
         return Ok(false);
     }
 
@@ -131,10 +134,7 @@ where
         }
     }
     if enabled == Some(true) && status == BtmStatus::RequiresApproval {
-        return Err(io::Error::new(
-            ErrorKind::PermissionDenied,
-            "login item requires approval in System Settings",
-        ));
+        return Err(SafeError::Forbidden);
     }
     Ok(status == BtmStatus::Enabled)
 }
@@ -292,7 +292,7 @@ mod tests {
             no_sleep,
         )
         .unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+        assert_eq!(error, SafeError::Forbidden);
         assert_eq!(
             fs::metadata(&path).unwrap().modified().unwrap(),
             mtime_before
@@ -309,6 +309,29 @@ mod tests {
             .unwrap()
         );
         assert!(!path.exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unreadable_plist_can_be_retried_after_permissions_are_restored() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let executable = Path::new("/Applications/PowerContext Desktop");
+        let configure =
+            |enabled| configure_with(home.path(), executable, enabled, always_enabled, no_sleep);
+        assert_eq!(configure(Some(true)), Ok(true));
+        let path = home
+            .path()
+            .join("Library/LaunchAgents/PowerContext Desktop.plist");
+        let original = fs::metadata(&path).unwrap().permissions();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+        // A privileged test process may bypass Unix mode bits.
+        if fs::read(&path).is_err_and(|e| e.kind() == ErrorKind::PermissionDenied) {
+            assert_eq!(configure(None), Err(SafeError::Storage));
+        }
+        fs::set_permissions(&path, original).unwrap();
+        assert_eq!(configure(None), Ok(true));
     }
 
     #[test]
