@@ -571,6 +571,9 @@ See `settings.example.yaml`. The important switches are:
   GIF and WebP are accepted. Temporary copies are removed after the agent run. If an
   image cannot be supplied, the model is told it is unavailable. In a regular group,
   include the question and image in the same rich-text message.
+- A Feishu message containing only links receives a request for clarification; it
+  cannot start implementation based on earlier topic messages or images. Include
+  the question or intended action with the link to continue normally.
 - Feishu answers follow the latest person's message language, or an explicitly requested
   response language. A clearly different writing system triggers one bounded read-only review
   before sending; code spans, code blocks, and URLs must be preserved. Ambiguous or same-script

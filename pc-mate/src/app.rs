@@ -1850,6 +1850,64 @@ printf '%s' '{"code":0,"data":{"message_id":"om_bot"}}'
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sharing_a_link_after_an_old_image_asks_for_intent_without_starting_work() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_in(&temp);
+        settings.feishu.enabled = true;
+        settings.feishu.cli = "/bin/true".into();
+        settings.feishu.all_group_members = true;
+        settings.feishu.topic_followups = true;
+        settings.feishu.bot_id = "ou_bot".into();
+        settings.feishu.allowed = vec!["ou_alice".into()];
+        settings.triage.enabled = true;
+        settings.triage.mode = IntentMode::Response;
+        settings.triage.website_urls.clear();
+        settings.supervisor.batch_window_seconds = 0;
+        settings.keynotes.enabled = false;
+        let config = settings.feishu.clone();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut app = App::with_runner(
+            settings,
+            Arc::new(StubRunner {
+                calls: calls.clone(),
+                answer: r#"{"category":"feature_request","decision":"implement","plan":"wrong","reply":"Implementing the screenshot"}"#.into(),
+            }),
+        )
+        .unwrap();
+        let mut earlier = InboundEvent::feishu(
+            "oc_group",
+            "om_root",
+            "ou_alice",
+            "看看旧截图 ![Image](img_old)",
+            Utc::now(),
+            false,
+            true,
+            None,
+            None,
+            None,
+        );
+        earlier.channel.topic_id = Some("omt_topic".into());
+        app.topics.record_inbound(&earlier).unwrap();
+        let event = serde_json::json!({
+            "chat_id":"oc_group", "chat_type":"group", "thread_id":"omt_topic",
+            "root_id":"om_root", "message_id":"om_link", "sender_id":"ou_alice",
+            "sender_type":"user", "message_type":"post",
+            "content":"@pc-mate https://github.com/example/project/issues/42",
+            "mentions":[{"id":"ou_bot", "name":"pc-mate"}]
+        });
+        let trigger = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(trigger).await.unwrap());
+        app.supervisor.tick().await.unwrap();
+
+        let pending = app.supervisor.pending_replies();
+        assert_eq!(pending.len(), 1);
+        assert!(pending[0].text.contains("你希望我如何处理这个链接"));
+        assert!(pending[0].work_item_id.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
     #[tokio::test]
     async fn previously_addressed_topic_can_continue_after_enabling_followups() {
         let temp = tempfile::tempdir().unwrap();

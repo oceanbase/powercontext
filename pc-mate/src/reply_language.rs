@@ -36,6 +36,15 @@ pub fn needs_review(request: &str, reply: &str) -> bool {
     matches!((script(request), script(reply)), (Some(left), Some(right)) if left != right)
 }
 
+/// A link contains no language signal; use only an earlier message by the same participant.
+pub(crate) fn link_clarification_from_context(text: &str) -> Option<&'static str> {
+    match script(text) {
+        Some(Script::Han) => Some("你希望我如何处理这个链接？请说明想了解的问题或需要执行的操作。"),
+        Some(Script::Latin) => Some("How would you like me to handle this link? Please describe your question or the action you want."),
+        _ => None,
+    }
+}
+
 fn script(text: &str) -> Option<Script> {
     let mut counts = [0_usize; 7];
     let mut fence: Option<&str> = None;

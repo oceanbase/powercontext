@@ -751,6 +751,9 @@ impl Supervisor {
         trigger: &InboundEvent,
         image_triggers: &[InboundEvent],
     ) -> Result<IntentVerdict> {
+        if let Some(verdict) = crate::intent::unaccompanied_link_verdict(image_triggers) {
+            return Ok(verdict);
+        }
         let memory = self.memory_summary(&trigger.text).await;
         let site = self.site.context(false).await;
         let prepared = self.prepared_context(&trigger.text).await?;
