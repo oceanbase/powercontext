@@ -41,6 +41,11 @@ def test_knowledge_base_import_edit_forget_and_space_selection(tmp_path, real_mo
         pytest.importorskip("fastembed")
     directory = tmp_path / "plugins"
     shutil.copytree(PLUGIN, directory / "knowledge-base")
+    installed = directory / "knowledge-base"
+    assert (installed / "plugin.py").is_file()
+    assert (installed / ".pluginignore").is_file()
+    assert not (installed / "runtime").exists()
+    assert not (installed / "node_modules").exists()
     if not real_model:
         entry = directory / "knowledge-base" / "plugin.py"
         entry.write_text(entry.read_text() + FIXTURE_MODEL)
