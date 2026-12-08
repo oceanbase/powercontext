@@ -50,6 +50,7 @@ vi.mock("../src/shared/ipc", () => ({
     })),
     check: vi.fn(),
     save: vi.fn(),
+    remove: vi.fn(),
     retryConnection: vi.fn(),
     defaultScope: vi.fn(),
     selectScope: vi.fn(),
@@ -1945,3 +1946,199 @@ test("restores the complete desktop preference model on a new app mount", async 
       .getAttribute("aria-checked"),
   ).toBe("false");
 });
+
+test("disables ServiceAgentWorkspace actions while activateConnection is pending", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  const active = connected.active!;
+  const disconnected = { ...connected, generation: 2, active: null };
+  vi.mocked(desktopApi.state).mockResolvedValueOnce(disconnected);
+  const check = deferredState();
+  vi.mocked(desktopApi.check).mockReturnValueOnce(check.promise);
+  vi.mocked(desktopApi.defaultScope).mockResolvedValueOnce(active.scope!);
+  vi.mocked(desktopApi.selectScope).mockResolvedValueOnce({
+    ...connected,
+    generation: 4,
+    active: { ...active, generation: 4 },
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: "Services & Agents" }));
+  await user.click(await screen.findByRole("button", { name: "More actions" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Use this connection" }),
+  );
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "More actions" })
+      .disabled,
+  ).toBe(true);
+
+  await act(async () =>
+    check.resolve({
+      ...connected,
+      generation: 3,
+      active: { ...active, generation: 3, scope: null },
+    }),
+  );
+  expect(
+    await screen.findByRole("heading", { name: "Space overview" }),
+  ).toBeTruthy();
+});
+
+test.each(["deleted", "edited"] as const)(
+  "reconciles Quick Connect retryProfile when the saved profile is %s before retry",
+  async (mutation) => {
+    globalThis.localStorage.setItem("desktop-language", "en");
+    const connected = qualifiedMemoryState();
+    const profile = connected.profiles[0];
+    const disconnected = {
+      ...connected,
+      generation: 0,
+      profiles: [],
+      reports: [],
+      active: null,
+    };
+    const saved = { ...connected, generation: 1, active: null };
+    const editedProfile = {
+      ...profile,
+      revision: 2,
+      name: "Renamed service",
+    };
+    const editedState = {
+      ...saved,
+      generation: 3,
+      profiles: [editedProfile],
+    };
+    const deletedState = {
+      ...disconnected,
+      generation: 3,
+    };
+    vi.mocked(desktopApi.state)
+      .mockResolvedValueOnce(disconnected)
+      .mockResolvedValueOnce({ ...saved, generation: 2 });
+    const saveAttempt = deferredState();
+    vi.mocked(desktopApi.save).mockReturnValueOnce(saveAttempt.promise);
+    vi.mocked(desktopApi.check).mockRejectedValueOnce({ code: "network" });
+    if (mutation === "deleted") {
+      vi.mocked(desktopApi.remove).mockResolvedValueOnce(deletedState);
+    } else {
+      vi.mocked(desktopApi.save)
+        .mockResolvedValueOnce(editedState)
+        .mockResolvedValueOnce({ ...editedState, generation: 4 });
+      vi.mocked(desktopApi.check).mockResolvedValueOnce({
+        ...connected,
+        generation: 5,
+        profiles: [editedProfile],
+        active: { ...connected.active!, generation: 5, scope: null },
+      });
+      vi.mocked(desktopApi.defaultScope).mockResolvedValueOnce(
+        connected.active!.scope!,
+      );
+      vi.mocked(desktopApi.selectScope).mockResolvedValueOnce({
+        ...connected,
+        generation: 6,
+        profiles: [editedProfile],
+        active: { ...connected.active!, generation: 6 },
+      });
+    }
+
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(
+      await screen.findByRole("button", {
+        name: /Connect an existing service/,
+      }),
+    );
+    const quickDialog = screen.getByRole("dialog", {
+      name: "Connect service",
+    });
+    await submitQuickConnect(user, quickDialog, profile.name);
+    await user.keyboard("{Escape}");
+    await act(async () => saveAttempt.resolve(saved));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Services & Agents" }));
+    await user.click(
+      await screen.findByRole("button", { name: "More actions" }),
+    );
+    if (mutation === "deleted") {
+      await user.click(
+        await screen.findByRole("menuitem", { name: "Delete connection" }),
+      );
+      await user.click(
+        within(screen.getByRole("alertdialog")).getByRole("button", {
+          name: "Delete",
+        }),
+      );
+      expect(desktopApi.remove).toHaveBeenCalledWith(profile.id, 1);
+    } else {
+      await user.click(
+        await screen.findByRole("menuitem", { name: "Edit connection" }),
+      );
+      const editDialog = screen.getByRole("dialog", {
+        name: "Edit connection",
+      });
+      const nameInput = within(editDialog).getByRole("textbox", {
+        name: "Connection name",
+      });
+      await user.clear(nameInput);
+      await user.type(nameInput, "Renamed service");
+      await user.click(
+        within(editDialog).getByRole("button", { name: "Save" }),
+      );
+      expect(desktopApi.save).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          id: profile.id,
+          revision: 1,
+          name: "Renamed service",
+        }),
+      );
+    }
+
+    await user.click(
+      within(screen.getByRole("alert")).getByRole("button", {
+        name: "Retry connection",
+      }),
+    );
+    const retryDialog = screen.getByRole("dialog", {
+      name: "Connect an existing PowerContext service",
+    });
+    const retryName = within(retryDialog).getByLabelText(
+      "Connection name",
+    ) as HTMLInputElement;
+    if (mutation === "deleted") {
+      expect(retryName.value).toBe("");
+      await user.click(
+        within(retryDialog).getByRole("button", {
+          name: "Confirm and connect",
+        }),
+      );
+      expect(
+        within(retryDialog).getByText("Enter a connection name"),
+      ).toBeTruthy();
+      expect(within(retryDialog).getByText("Enter a credential")).toBeTruthy();
+      expect(desktopApi.save).toHaveBeenCalledTimes(1);
+    } else {
+      expect(retryName.value).toBe("Renamed service");
+      await user.click(
+        within(retryDialog).getByRole("button", {
+          name: "Confirm and connect",
+        }),
+      );
+      expect(desktopApi.save).toHaveBeenNthCalledWith(
+        3,
+        expect.objectContaining({
+          id: profile.id,
+          revision: 2,
+          name: "Renamed service",
+          keepCredential: true,
+          credential: null,
+        }),
+      );
+      expect(
+        await screen.findByText("Connected to Renamed service"),
+      ).toBeTruthy();
+    }
+  },
+);
