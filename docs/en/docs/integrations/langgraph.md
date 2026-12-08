@@ -158,7 +158,7 @@ that called a tool can retry or choose another strategy instead of concluding th
 When the graph sends its model requests through the PowerContext gateway, the gateway prepares and injects context for
 each model call and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards
 and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP 422 and
-the gateway returns HTTP 503 `gate_paused`. Two parts of this package produce such a block:
+the Gateway returns a non-retryable HTTP 400 `gate_rejected` with `reason_codes: ["context-binding-required"]`. Two parts of this package produce such a block:
 
 - `PowerContextRecall` adds one to each model input. Leave the hook out.
 - `powercontext_context` returns one as its tool result, which stays in the `messages` history and makes Core reject

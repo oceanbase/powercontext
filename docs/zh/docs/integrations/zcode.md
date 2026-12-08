@@ -15,7 +15,7 @@ PowerContext 为 [开源 ZCode CLI](https://github.com/zai-org/ZCode) 与 ZCode 
 
 ## 安装匹配的 Server 和插件
 
-先安装开源 ZCode CLI 或官方 Windows 桌面版，并确保 `PATH` 中包含 `node`（版本不低于 24）。使用同一个 PowerContext 源码目录提供 Server 与插件以保持契约一致：
+先安装开源 ZCode CLI 或官方 macOS/Windows 桌面版，并确保 Hook 可通过 `PATH` 找到 Node.js 24 或更高版本。使用同一个 PowerContext 源码目录提供 Server 与插件以保持契约一致：
 
 ```bash
 powercontext setup zcode --source /path/to/powercontext
@@ -23,9 +23,7 @@ powercontext setup zcode --source /path/to/powercontext
 
 若通过 GitHub 源安装，请用 `--source owner/repository --ref <git-ref>` 指定与已安装 Server 相同的 commit 或发布 tag（避免使用动态移动分支造成两端版本不一致；省略 `--source` 时使用默认 PowerContext 仓库）。
 
-安装器会将插件复制到 `~/.zcode/cli/plugins/powercontext`，并将路径添加到 `~/.zcode/cli/config.json` 的 `plugins.dirs`（保留既有模型、Provider 与其他插件配置）。
-
-官方 Windows 桌面版可从 `%LOCALAPPDATA%\Programs\ZCode\ZCode.exe` 自动检测；使用源码构建的 CLI 时，先设置 `ZCODE_CLI_BIN`：
+安装器会将插件复制到 `~/.zcode/cli/plugins/powercontext`，并将路径添加到 `~/.zcode/cli/config.json` 的 `plugins.dirs`（保留既有模型、Provider 与其他插件配置；重复运行会更新插件副本）。安装器依次检查 `ZCODE_CLI_BIN`、`PATH` 中的 CLI 与桌面版默认路径（macOS 检查 `/Applications/ZCode.app` 及 `~/Applications/ZCode.app` 内的 `Contents/Resources/glm/zcode.cjs`；Windows 检查 `%LOCALAPPDATA%\Programs\ZCode\ZCode.exe`）。使用源码构建的 CLI 或自定义安装路径时，先设置 `ZCODE_CLI_BIN`：
 
 ```powershell
 $env:ZCODE_CLI_BIN = 'C:\path\to\ZCode\apps\zcode-cli\packages\cli\dist\zcode.cjs'
@@ -81,7 +79,7 @@ powercontext server run --env-file powercontext.env
 powercontext doctor zcode --json
 ```
 
-该命令检查 ZCode CLI/Windows 桌面版入口、插件注册、Hook 语法、MCP 声明、Server 就绪状态、受保护 API 与 Scope 解析。修改配置后请完全退出并重启 ZCode，再在新会话中确认工具已加载。
+该命令分别检查 ZCode CLI/桌面版入口、插件注册、Hook 语法、MCP 声明、Server 就绪状态、受保护 API 与 Scope 解析（`ok: true` 仅代表静态与只读检查通过）。修改配置后请完全退出并重启 ZCode，再在新会话中确认 PowerContext 工具已出现。
 
 | 失败项 | 检查方向 |
 | --- | --- |
@@ -131,6 +129,9 @@ Hook 会按 Scope、session、turn 与文本计算幂等 Source ID（若宿主�
   powercontext setup zcode --source 'C:\path\to\powercontext'
   # 完全退出宿主并从同一终端重新启动
   ```
+
+  > [!NOTE]
+  > 实测边界：ZCode 4.0.0 macOS 桌面版内置 CLI（0.18.0）执行 `/compact` 与 `resume` 会触发 `SessionStart` 并注入准备好的上下文（不额外采集 Source）；开源 CLI 0.16.9 与 Windows 桌面版 3.14.3 执行 `/compact` 暂不触发 `SessionStart(compact)`。开启 `boundary_flush` 后若在桌面版 `Stop` 超时（如 778 ms），仅代表有界处理已停止等待并保留 `unknown`/`pause` 跟踪，不代表后端处理已完成。
 
   已接受的 Source receipt 按 Scope/session/profile/endpoint 隔离保存（上限 256 条 receipt/tracking、512 个目录项，单条 16 KiB）。若发送 flush 期间超时、断连或响应无效，状态保留 `pause`（记为 `unknown`）以防重复执行；向 Server 核对状态后，运行 `pending_script` 解除暂停：
 
@@ -228,7 +229,7 @@ Server 鉴权与访问控制配置见[部署认证](../operate/deploy-server.md)
 
 | 变量 | 默认值 | 用途 |
 | --- | --- | --- |
-| `ZCODE_CLI_BIN` | 未设置 | 使用源码构建 CLI 时指定入口；官方 Windows 桌面版可自动检测。 |
+| `ZCODE_CLI_BIN` | 未设置 | 显式指定 CLI 入口，优先于 PATH 和 macOS 或 Windows 桌面版的标准安装位置。 |
 | `POWERCONTEXT_ZCODE_SCOPE_ID` | 未设置 | 在 session/workspace binding 与默认 Scope 前显式选择已有 Scope。 |
 | `POWERCONTEXT_ZCODE_REMOTE_WORKSPACE` | `false` | 远程工作区禁用本地路径 binding；需同时设置 Scope ID。 |
 | `POWERCONTEXT_ZCODE_CAPTURE_PROMPTS` | 安装时设置，默认 `true` | 在运行时覆盖提示词采集开关。 |

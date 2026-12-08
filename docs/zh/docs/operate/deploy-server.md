@@ -283,6 +283,29 @@ docker run --rm \
 
 镜像默认设置 `POWERCONTEXT_HOME=/data`，嵌入式 seekdb 的数据存放在 `/data/seekdb`。容器停止或替换后，命名卷会继续保留数据库与 scheduler 状态。
 
+### 使用绑定挂载或固定挂载点
+
+镜像以 UID/GID `10001:10001` 运行。Docker 会用镜像中的 `/data` 初始化新的命名卷。
+绑定挂载沿用宿主目录自身的权限。在 Linux 宿主机上，为容器用户准备专用目录。平台启用用户命名空间重映射时，
+应向对应的映射 ID 授权。
+
+```bash
+sudo install -d -m 0750 -o 10001 -g 10001 /srv/powercontext-state
+docker run --rm \
+  --name powercontext-server \
+  --publish 127.0.0.1:8000:8000 \
+  --mount type=bind,source=/srv/powercontext-state,target=/state \
+  --env POWERCONTEXT_HOME=/state \
+  powercontext-server:local
+```
+
+如果平台将持久卷挂载到固定路径，把 `POWERCONTEXT_HOME` 设为该可写路径。
+seekdb 默认位于 `$POWERCONTEXT_HOME/seekdb`。如果已设置 `POWERCONTEXT_SERVER_DATABASE_PATH`，
+请通过挂载后的路径继续指向原数据库。移动挂载点或修改数据库路径时，存量数据不会自动迁移。
+
+`seekdb.pc-migration.lock` 权限错误指向所配置的 seekdb 路径的父目录。
+`cursor-signing.key.lock` 权限错误指向 PowerContext 状态目录。容器用户需要对这两个目录有写权限。
+
 ### 继续使用已有 SQLite 数据库
 
 升级使用 SQLite 的部署时，应显式设置 `POWERCONTEXT_SERVER_DATABASE_KIND=sqlite`，复用原数据卷，并保留已有的 `POWERCONTEXT_SERVER_DATABASE_URL` 自定义配置：
@@ -360,7 +383,8 @@ curl --fail http://127.0.0.1:8000/health/live
 curl --fail http://127.0.0.1:8000/health/ready
 ```
 
-注意：可选推理服务异常时 `/health/ready` 返回 HTTP `200` 与 `degraded`（数据库仍可用），`curl --fail` 不会将其判为失败。若服务强依赖推理能力，需校验 `status == "ready"`：
+- **探测行为**：Kubernetes 就绪探针或负载均衡器可指向各 `api` / `all` 实例的 `GET /health/ready`。必选检查通过但可选推理检查失败或本地 Artifact Processing Supervisor 降级时，接口返回 `200 / degraded`（允许继续接收流量，`curl --fail` 不会判为失败）；Runtime、数据库或已启用的认证/访问控制提供方不可用时返回 HTTP `503`（`not_ready`），供负载均衡器摘除实例。
+- **后台监控与严格校验**：在 `all` 或 `background` 实例上通过 [Supervisor 指标](observability.md#后台处理指标) 单独监控后台加工；若部署要求所有已配置能力均健康，请显式校验 `status == "ready"`：
 
 ```bash
 curl --fail --silent --show-error http://127.0.0.1:8000/health/ready \

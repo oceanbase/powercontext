@@ -40,7 +40,7 @@ Gateway 证据沿用[可观测性契约](observability.md)与[参考监控栈](r
 | 调用 `release_authorized` 或 `degraded`，已观察上游状态码 < 400 | `success` |
 | 同上，已观察上游状态码 >= 400 | `failure` |
 | 同上，上游状态码缺失 | null |
-| 调用 `blocked`、`withheld`、`admission_expired` | `blocked` |
+| 调用 `blocked`、`withheld`、`admission_expired`、`gate_rejected` | `blocked` |
 | 调用 `send_indeterminate`、`not_sent`、`gate_paused` 或已确认原因的 `stopped` | `failure` |
 | 调用 `abandoned`，不论销毁时的取消意图/期限事实 | null |
 | 尝试 `delivered` | `success` |
@@ -74,7 +74,7 @@ Gateway 证据沿用[可观测性契约](observability.md)与[参考监控栈](r
 
 ## 终态与发送事实
 
-`call` 记录包含 `terminal`、`sending`、`attempts`、`upstream_status`、归一化 `usage`、`internal`、可选 `interruption` 与计时字段（`internal=true` 表示宿主用 `X-PowerContext-Turn: internal` 标记了请求，或网关发起了追问消歧调用；两类调用都经过模型检查，并跳过准备、注入、重放与回合捕获。消歧调用有独立的 `call_id`，若父请求有请求 ID 则共享相同请求指纹，其 `turn_kind` 为 `null`）：
+`call` 记录包含 `terminal`、`sending`、`attempts`、`upstream_status`、归一化 `usage`、`internal`、`core_status`、`core_error_code`、`core_reason`、可选 `interruption` 与计时字段（`internal=true` 表示宿主用 `X-PowerContext-Turn: internal` 标记了请求，或网关发起了追问消歧调用；两类调用都经过模型检查，并跳过准备、注入、重放与回合捕获。消歧调用有独立的 `call_id`，若父请求有请求 ID 则共享相同请求指纹，其 `turn_kind` 为 `null`；`core_status`/`core_error_code`/`core_reason` 仅在 Core 以 HTTP 400/422 拒绝上下文检查时携带对应状态、错误码和有界原因码，不含请求内容，其余情况为 `null`；`gate_rejected` 表示 Core 带请求级原因码的不可重试 400/422 拒绝并归入 `blocked`，仅 access 层错误码的 400/422 保持 `gate_paused`）：
 
 - **`terminal` 取值**：`release_authorized`、`blocked`、`withheld`、`send_indeterminate`、`not_sent`、`gate_paused`、`degraded`、`admission_expired`、`abandoned`，以及生命周期停止编码 `{"stopped":"deadline_exceeded"}`、`{"stopped":"gateway_shutdown"}`、`{"stopped":"request_cancelled"}`。生命周期快照与证据共享 `pc-gateway-types` 中的 `ExecutionTerminal`、`ModelSendState`（`ManagedOutcome` 仅保留单一终态映射，现有 Rust 重导出名称保持兼容）。
 - **`sending` 与销毁观测**：`sending` 独立记录 `no_send`、`definitely_not_sent`、`possibly_sent` 或 `response_received`（获取响应后即便释放被拒或过期，仍保留 `response_received` 及已知 usage）。pending future 被销毁时保留所有者已确认的终态和发送状态；无已知停止原因的销毁记为 `abandoned`，`interruption` 依据当时信号记为 `cancellation_requested`、`deadline_elapsed` 或 `future_dropped`。传输中途取消维持 `possibly_sent` 与未知 usage。
@@ -130,6 +130,6 @@ Gateway 证据沿用[可观测性契约](observability.md)与[参考监控栈](r
 
 ## 部署与兼容说明
 
-- **日志脱敏**：运维诊断仅输出 TCP/UDS 连接模式，不打印 Core URL、socket 路径、非法 injection 输入值或 steering 文件路径（请直接查看受保护配置文件）。Gateway 返回给客户端的 HTTP 503 `gate_paused` 响应中，`detail` 已统一归一化为 `gate_unavailable`（Core 不可用）或 `malformed_gate_response`（响应畸形），不再输出原始诊断文本，客户端应依据状态码和 `decision` 字段处理。
-- **消费方兼容**：消费方应兼容顶层 `outcome`、`duration_ms` 的 `null` 值及枚举 `delivery.boundary=first_model_content`，不可假定单次调用产生固定数量记录。原本从 stdout 采集运行日志的部署需改为从 stderr 采集日志、从 stdout 单独解析证据流。本特性无需数据库迁移、新增 HTTP 端点、修改 Python operational 字段或重新生成 OpenAPI。
+- **日志脱敏**：运维诊断仅输出 TCP/UDS 连接模式，不打印 Core URL、socket 路径、非法 injection 输入值或 steering 文件路径（请直接查看受保护配置文件）。Gateway 返回给客户端的 HTTP 503 `gate_paused` 响应中，`detail` 已统一归一化为 `gate_unavailable`（Core 不可用）或 `malformed_gate_response`（响应畸形），不再输出原始诊断文本，客户端应依据状态码和 `decision` 字段处理；Core 以 400/422 拒绝检查时返回不可重试 HTTP 400（含 `decision=gate_rejected`、Core `code` 与 `reason_codes`，无可用 code 时回退为 `core_http_<status>`；若拒绝响应体超时 2 秒或超过 8 KiB 则回退为可重试 `gate_paused`，401/403/408/409/413/429 亦同）。
+- **消费方兼容**：消费方应兼容顶层 `outcome`、`duration_ms` 的 `null` 值、枚举 `delivery.boundary=first_model_content` 及调用 `terminal` 的 `gate_rejected`，不可假定单次调用产生固定数量记录。原本从 stdout 采集运行日志的部署需改为从 stderr 采集日志、从 stdout 单独解析证据流。本特性无需数据库迁移、新增 HTTP 端点、修改 Python operational 字段或重新生成 OpenAPI。
 - **嵌入与 Rust SDK 升级**：自定义同步 sink 回调须保持有界且非阻塞（阻塞 writer 请接入 `JsonEvidenceSink`，每个宿主保留一个实例并在出错时返回 I/O 错误而非 panic）。Rust 集成方需读取 `CallEvidence.usage` 中逐字段的数量与完整性，将 `RawResponse.ttft_ms` 替换为首字节/完整响应字段，并将 `SendOutcome::IncompleteResponse` 视为不确定结果保留进度且禁止重试。

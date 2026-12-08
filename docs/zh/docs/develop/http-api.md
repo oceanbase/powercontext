@@ -214,6 +214,8 @@ curl --fail \
 }
 ```
 
+`invalid_request` 的 `details` 在路由拒绝已知的请求级条件时可能包含 `{"reason": "<stable-code>"}`（固定小写标识，如 `context-binding-required`，不回显请求内容）；Gateway 使用该错误码报告不可重试的拒绝。完整错误及替代操作见[原子记忆](../workflows/atomic-memory.md)。
+
 常见 HTTP 状态码：
 
 | 状态码 | 含义 |

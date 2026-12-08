@@ -108,7 +108,7 @@ hermes powercontext search "Python package manager"
 
 当 Hermes 的模型请求经过 PowerContext gateway 时，由 gateway 为每次模型调用准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 会自动采集完成轮次。
 
-Core 会校验经过 gateway 的每个请求，拒绝非 gateway 注入的 `prepared-context` 块（在所有隐私模式下均返回 HTTP 422，gateway 返回 HTTP 503 `gate_paused`）。直连模型时请保留默认值。
+Core 在所有隐私模式下都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块（Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`）。由于 provider 召回会向每次提示词追加该块且 gateway 已接管轮次采集，经 gateway 时请关闭召回与 turn 采集；直连模型时保留默认值即可。
 
 ### 关闭 provider 的提示词时召回和 turn 采集
 

@@ -73,6 +73,8 @@ pi
 
 当 Pi 的模型请求经过 PowerContext gateway 时，由 gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 会自动采集完成轮次。
 
+Core 在所有隐私模式下（含非 enforcing 模式）都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块：若开启扩展召回，system prompt 中的该块会导致 Core 返回 HTTP 422、gateway 返回不可重试的 HTTP 400 `gate_rejected`（`reason_codes` 为 `["context-binding-required"]`），该轮在请求发往模型前即失败。
+
 Core 会校验经过 gateway 的所有请求，拒绝非 gateway 注入的 `prepared-context` 块（在所有隐私模式下均返回 HTTP 422，gateway 返回 HTTP 503 `gate_paused`）。经过 gateway 时请关闭扩展自身的提示词召回并配置 gateway 路由；直连模型时保持默认设置。
 
 ### 1. 选择 Core 目标
@@ -129,11 +131,12 @@ export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
 
 ### 3. 关闭 package 的提示词召回和采集
 
-启动 Pi 前关闭扩展侧的提示词召回与采集：
+启动 Pi 前关闭扩展侧的提示词召回与采集，并指定 gateway provider：
 
 ```bash
 export POWERCONTEXT_PI_PROMPT_RECALL=false
 export POWERCONTEXT_PI_CAPTURE_PROMPTS=false
+export POWERCONTEXT_PI_GATEWAY_PROVIDER=powercontext-gateway
 pi
 ```
 
@@ -141,6 +144,8 @@ pi
 
 - **自动附带会话与内部轮次头**：扩展会在每个模型请求中附带 `X-PowerContext-Conversation-ID`（Pi 会话 ID），并为压缩及分支摘要请求添加 `X-PowerContext-Turn: internal`（使 gateway 跳过准备、注入与采集，仅过 Core 检查）。即使未附带会话头，组合部署也可从完整历史前缀推导会话；显式会话头可区分同前缀会话并在重启后保持连续。Pi 会将这些头发送给所选的任意 provider，见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)。
 - **旧会话迁移**：修改配置后请重启 Pi。只要旧会话尚未把历史 `pc_prepare_context` 工具结果复制进压缩或分支摘要，gateway 都会自动将其替换为占位文本；若已进入摘要文本导致 Core 拒绝，请开启新会话。
+
+- **Gateway Provider Scope 透传**：`POWERCONTEXT_PI_GATEWAY_PROVIDER` 指定 `models.json` 中指向 gateway 的 provider。关闭召回后，扩展会为该 provider 的每个请求（含摘要请求）自动附带工作区 Scope 请求头 `X-PowerContext-Scope-ID`（即 `/pc` 打印的 Scope，按每条提示词重新解析并沿用于整轮工具循环及排队的 steer/follow-up 消息，binding 变更自下一条提示词生效），其他 provider 不带该头。扩展通过内部请求头识别对应 provider 并在发出前移除，因此运行中切换模型时 Scope 随之跟随；注意后注册同一 provider 请求头的扩展会覆盖先注册者。若未设置该变量、无法解析 Scope 或 ID 不符合[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)语法（诊断 `gateway_scope` 报告 `scope_id_unsupported` 且不回显 ID），gateway 将回退到 `PC_GATEWAY_DEFAULT_SCOPE`。
 
 ### 4. 配置 gateway
 
@@ -152,7 +157,7 @@ pi
 - `PC_GATEWAY_SEDIMENT=on`：由 gateway 将完成的轮次采集为 Source。
 - `PC_GATEWAY_DEFAULT_SCOPE`：设为扩展为当前工作区解析出的 Scope（可通过 `/pc` 查看），gateway 会将所有请求置于该 Scope 下准备和采集。
 
-gateway 鉴权与请求大小上限详见[部署 Server](../operate/deploy-server.md#网关认证边界)。
+Core 启用鉴权时，请在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）上为 `PC_GATEWAY_CORE_TOKEN` 授予 `server.observer`，并在 `PC_GATEWAY_DEFAULT_SCOPE` 及所有工作区 Scope 上授予 `scope.contributor`（含 `scope.read`；开启采集时须使用 `scope.contributor` 而非 `scope.viewer`）。注意 gateway 密钥本身不限制客户端选择 Scope，任何可访问 gateway 的客户端均可使用凭据有权访问的任意 Scope。详见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)与[网关认证边界](../operate/deploy-server.md#网关认证边界)。
 
 ## 使用显式工具和命令
 
@@ -219,6 +224,7 @@ powercontext setup pi --remove
 | `POWERCONTEXT_PI_AUTHORIZATION` | 未设置 | package HTTP 请求使用的完整 `Bearer <token>` header；覆盖 setup 保存的凭据 |
 | `POWERCONTEXT_PI_CAPTURE_PROMPTS` | `true` | 把符合条件的用户提示词采集为 Source 证据 |
 | `POWERCONTEXT_PI_PROMPT_RECALL` | `true` | 为每条提示词准备并添加上下文，并提供 `pc_prepare_context`；`false` 时把提示词时上下文交给 gateway，并发送 gateway 会话请求头和轮次请求头 |
+| `POWERCONTEXT_PI_GATEWAY_PROVIDER` | 未设置 | 经由 gateway 的 Pi provider；关闭提示词召回时，只有它的请求以 `X-PowerContext-Scope-ID` 携带 workspace Scope |
 | `POWERCONTEXT_PI_REQUEST_TIMEOUT_MS` | `3000` | 单请求超时，单位毫秒 |
 | `POWERCONTEXT_PI_HTTP_BUDGET_MS` | `6000` | 召回/采集共享 HTTP 时间预算，单位毫秒 |
 | `POWERCONTEXT_PI_MAX_BYTES` | `8000` | 请求并校验的 PreparedContext byte 上限（`512`–`32768`） |

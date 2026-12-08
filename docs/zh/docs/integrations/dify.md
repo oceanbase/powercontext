@@ -49,6 +49,8 @@ icon: dify
 
 当 Dify 的模型请求经过 PowerContext gateway 时，由 gateway 负责每轮模型调用的上下文准备与注入。
 
+Core 在所有隐私模式下都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块（Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`）。插件本身无须关闭提示词召回，但处于 `ready` 状态的 `pc_prepare_context` 结果会在 `result.content` 与工具文本输出中携带该块：经过 gateway 时请勿将 `result.content` 连入 LLM 节点输入，也不要向 Agent 暴露 `pc_prepare_context`（工具结果留在消息历史中会导致后续请求持续被拒绝），直接由 gateway 替代该准备步骤；其余工具不受影响。
+
 Core 会校验经过 gateway 的每个请求，拒绝非 gateway 注入的 `prepared-context` 块（所有隐私模式下均返回 HTTP 422，gateway 对客户端返回 HTTP 503 `gate_paused`）。
 
 > [!WARNING]

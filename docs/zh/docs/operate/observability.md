@@ -135,11 +135,17 @@ Server 默认通过 `/metrics` 输出 Prometheus 指标（带 `Accept: applicati
 
 - **依赖探测与缓存**：详细探测覆盖 `database`、`inference.generation`、`inference.rerank`、`inference.decision` 与 `inference.embedding`；`dependency_state` 还合并 `runtime`、`artifact_processing_supervisor`、`artifact_processing.<family>`、`access_provider` 与 `authentication_provider`。内置缓存默认保留正常结果 300 秒、`timeout`/`unavailable` 30 秒，仅缓存到期不会触发探测。后台进程在启动及每 30 秒评估就绪状态。
 - **REST 状态码观测**：`http_responses_total` 排除健康检查、`/metrics`、MCP 路径与内部 bridge；未声明路由归入 `unmatched`。仅在 ASGI send 成功后计数，响应头发送前断连不编造 `499`/`500`；流式发送 `200` 后失败仍保留 `200`，执行失败由 transport 指标单独记录。`http_response_observation_enabled` 用于区分“新进程无流量”与“旧进程缺指标”。
-- **就绪判断**：结合 `runtime_readiness_state`、依赖状态、`powercontext ready` 与 `powercontext capabilities` 区分数据库故障与可选模型降级。
+- **就绪判断**：结合 `runtime_readiness_state`、依赖状态、`powercontext ready` 与 `powercontext capabilities` 区分数据库故障与可选模型降级（仅认证或访问控制提供方故障时 `runtime_ready` 仍可为 `1`，需以 `powercontext_server_readiness_state` 为准）。
 
 ### 后台处理指标
 
-下表指标均以 `powercontext_server_artifact_processing_` 开头。逐 Family 指标使用有界 `family` 标签，从不将 Scope、Worker、请求、Trace、内容或数据库 URL 作为标签。
+针对本地 Artifact Processing Supervisor 降级（涵盖 family 发现失败、主循环异常或无法确认 worker 已退出），可在 `all` 或 `background` 实例上配置告警（独立 `background` 进程在 `/metrics` 默认端口 `8001` 暴露状态，降级时使 `readiness_state{state="not_ready"}` 变为 `1`、`runtime_ready` 变为 `0`）：
+
+```text
+powercontext_server_dependency_state{dependency="artifact_processing_supervisor",state="degraded"} == 1
+```
+
+同时为已启用的加工 family 配置 `powercontext_server_artifact_processing_supervisor_alive == 0` 告警（调度任务意外退出时 Supervisor 仍可能显示 standby）。下表指标均以 `powercontext_server_artifact_processing_` 开头。逐 Family 指标使用有界 `family` 标签，从不将 Scope、Worker、请求、Trace、内容、Provider 错误文本或数据库 URL 作为标签。
 
 | 指标后缀 | 含义 |
 | --- | --- |

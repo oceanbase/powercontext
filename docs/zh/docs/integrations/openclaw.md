@@ -77,6 +77,11 @@ Source 写入与后台提取解耦：关闭 generation 仅暂停自动提取，�
 - `search` 调用 `/v1/memory/search`（查询上限 8192 字符，返回数量 1–50，默认 10）。
 - `get` 直接读取精确的 Atomic Memory Artifact 版本（单次最多返回 120 行、12,000 字符），不经过 `/v1/context/prepare`。
 
+`powercontext_memory_get` 返回正文片段，有剩余内容时还会返回续读位置。
+如果一行超过输出预算，沿用原来的 `path` 和 `from`，并把 `nextOffset` 作为 `offset` 传入。
+该偏移量按起始行内的 UTF-16 代码单元计数。同一行的片段直接拼接。
+工具返回 `nextFrom` 时，把它作为 `from` 传入，省略 `offset`，并用换行符拼接两段正文。
+
 ### 压缩前 checkpoint
 
 插件通过 `before_compaction` 事件执行 **best-effort** 压缩前 checkpoint：
@@ -124,13 +129,27 @@ openclaw gateway restart
 
 切勿将凭据写入端点 URL。环回地址默认允许明文 HTTP；连接非环回端点请使用 HTTPS，或显式设置 `POWERCONTEXT_OPENCLAW_ALLOW_INSECURE_HTTP=true`（或插件配置 `allowInsecureHttp`），HTTPS 证书校验始终开启。详情见[连接远程 Server](../operate/connect-remote-server.md)。
 
+### 为插件信任私有 CA
+
+当私有 CA 签发 Server 证书，而该 CA 不在 Gateway 的默认信任库中时，让插件使用 PEM CA 包：
+
+```bash
+openclaw config set plugins.entries.memory-powercontext.config.caFile /etc/powercontext/private-ca.pem
+openclaw gateway restart
+```
+
+`caFile` 只在该插件的 HTTPS PowerContext 请求中，将 CA 包追加到 Node.js 默认根证书。它不会改变 Gateway
+进程的信任库、其他插件或明文 HTTP 请求。保持未配置时继续使用 Node.js 默认证书校验。该文件必须包含 PEM 证书，
+并且 Gateway 进程可读；文件不可读、证书并非由该 CA 签发以及主机名不匹配仍会使请求失败，并作为 PowerContext
+请求错误报告。仅当 Gateway 进程中的每个请求都应信任该 CA 时才改用 `NODE_EXTRA_CA_CERTS`。
+
 ## 把提示词时上下文交给 gateway
 
 这里的 PowerContext gateway（`pc-gateway`）部署在 OpenClaw 与上游模型之间（注意与 OpenClaw 自身的 Gateway 服务区分）。
 
 当模型请求经过 PowerContext gateway 时，由 gateway 为每次模型调用准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 会自动采集完成轮次。
 
-Core 会校验经过 gateway 的请求并拒绝非 gateway 注入的 `prepared-context` 块（返回 HTTP 422，gateway 返回 HTTP 503 `gate_paused`）。经过 gateway 时需关闭插件自身的 `autoRecall` 和 `autoCapture`，并重启 OpenClaw Gateway：
+Core 在所有隐私模式下都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块（Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`）。经过 gateway 时需关闭插件自身的 `autoRecall` 和 `autoCapture`，并重启 OpenClaw Gateway：
 
 ```bash
 openclaw config set plugins.entries.memory-powercontext.config.autoRecall false --strict-json
