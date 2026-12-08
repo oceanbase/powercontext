@@ -269,7 +269,7 @@ jobs:
           path: dist/
 
       - name: Upload GitHub Release assets
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           tag_name: ${{ needs.resolve-release.outputs.tag }}
           files: dist/*
@@ -292,7 +292,7 @@ jobs:
           python3 scripts/gateway_distribution.py catalog --directory dist/gateway --version "$version" --commit "$SOURCE_COMMIT"
 
       - name: Upload Gateway distributions to the same Release
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           tag_name: ${{ needs.resolve-release.outputs.tag }}
           files: dist/gateway/*
@@ -305,7 +305,7 @@ jobs:
           path: dist/dsh/
 
       - name: Upload npm archive to GitHub Release
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           tag_name: ${{ needs.resolve-release.outputs.tag }}
           files: dist/dsh/*.tgz
