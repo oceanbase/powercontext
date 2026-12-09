@@ -2213,6 +2213,119 @@ test("offers a connection action when a saved service is unavailable at startup"
   ).toBeNull();
 });
 
+test.each(["available", "temporarily unavailable"] as const)(
+  "can replace an expired session-only credential at startup when refreshed state is %s",
+  async (refresh) => {
+    globalThis.localStorage.setItem("desktop-language", "en");
+    const connected = connectedMemoryState();
+    const active = connected.active!;
+    const scope = active.scope!;
+    const original = {
+      ...connected.profiles[0],
+      compatibility: "qualified",
+      credentialState: "missing" as const,
+    };
+    const saved: DesktopState = {
+      ...connected,
+      generation: 0,
+      active: null,
+      profiles: [original],
+      reports: [],
+      compatibilityProfiles: [
+        {
+          id: "qualified",
+          serverCommit: "fixture",
+          contractSha256,
+          artifactSha256: "fixture",
+          operations: [],
+        },
+      ],
+    };
+    const profile =
+      refresh === "available"
+        ? { ...original, revision: 2, name: "Updated memory service" }
+        : original;
+    const edited = {
+      ...saved,
+      generation: 2,
+      profiles: [
+        {
+          ...profile,
+          revision: profile.revision + 1,
+          credentialState: "session_only" as const,
+        },
+      ],
+    };
+    globalThis.localStorage.setItem("active-connection-id", original.id);
+    globalThis.localStorage.setItem("active-scope-id", scope.scope_id);
+    vi.mocked(desktopApi.state).mockResolvedValueOnce(saved);
+    if (refresh === "available")
+      vi.mocked(desktopApi.state).mockResolvedValueOnce({
+        ...saved,
+        generation: 1,
+        profiles: [profile],
+      });
+    else vi.mocked(desktopApi.state).mockRejectedValueOnce({ code: "storage" });
+    vi.mocked(desktopApi.save).mockResolvedValueOnce(edited);
+    vi.mocked(desktopApi.check)
+      .mockRejectedValueOnce({ code: "credential_missing" })
+      .mockResolvedValueOnce({
+        ...edited,
+        generation: 3,
+        reports: [active.report],
+        active: { ...active, generation: 3, scope: null },
+      });
+    vi.mocked(desktopApi.defaultScope).mockResolvedValueOnce(scope);
+    vi.mocked(desktopApi.selectScope).mockResolvedValueOnce({
+      ...edited,
+      generation: 4,
+      reports: [active.report],
+      active: { ...active, generation: 4 },
+    });
+
+    const user = userEvent.setup();
+    render(<App />);
+    expect(
+      await screen.findByText(
+        "Provide a credential again. Session-only credentials expire when Desktop exits.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Reload local state" }),
+    ).toBeNull();
+    await user.click(
+      screen.getByRole("button", { name: "Manage connections" }),
+    );
+    expect(await screen.findByText(profile.name)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    await user.click(screen.getByRole("menuitem", { name: "Edit connection" }));
+    const dialog = within(
+      screen.getByRole("dialog", { name: "Edit connection" }),
+    );
+    await user.type(dialog.getByLabelText("Credential"), "replacement-fixture");
+    await user.click(dialog.getByRole("button", { name: "Save" }));
+    expect(desktopApi.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: profile.id,
+        revision: profile.revision,
+        compatibility: profile.compatibility,
+        keepCredential: false,
+        credential: { secret: "replacement-fixture", storage: "session_only" },
+      }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    await user.click(
+      screen.getByRole("menuitem", { name: "Use this connection" }),
+    );
+    expect(
+      await screen.findByRole("button", {
+        name: "Current memory space: Original space",
+      }),
+    ).toBeTruthy();
+  },
+);
+
 test("clears an invalidation error after reconnecting through Quick Connect", async () => {
   globalThis.localStorage.setItem("desktop-language", "en");
   const connected = connectedMemoryState();

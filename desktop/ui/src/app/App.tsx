@@ -427,28 +427,43 @@ export function App() {
   function openLocalServer() {
     if (!contextSwitchPending) setDeploymentOpen(true);
   }
-  async function restoreSavedContext(next: DesktopState) {
+  async function restoreSavedContext(
+    next: DesktopState,
+  ): Promise<{ state: DesktopState; activationError?: unknown }> {
     if (
       next.active?.scope ||
       next.retryGeneration !== undefined ||
       next.profiles.length === 0
     )
-      return next;
+      return { state: next };
     const storedConnectionId = globalThis.localStorage?.getItem(
       "active-connection-id",
     );
     const profile = next.profiles.find(
       (candidate) => candidate.id === storedConnectionId,
     );
-    if (!next.active && !profile) return next;
-    const checked =
-      !next.active && profile ? await desktopApi.check(profile.id, true) : next;
+    if (!next.active && !profile) return { state: next };
+    let checked = next;
+    if (!next.active && profile) {
+      try {
+        checked = await desktopApi.check(profile.id, true);
+      } catch (activationError) {
+        // A failed activation is not a failed config load. Prefer native
+        // state after the attempt; the original snapshot has no active context
+        // and still lets the user repair the saved connection if refresh fails.
+        const state = await desktopApi.state().catch(() => next);
+        return { state, activationError };
+      }
+    }
     const active = checked.active;
-    if (!active?.report.compatibilityVerified || active.scope) return checked;
+    if (!active?.report.compatibilityVerified || active.scope)
+      return { state: checked };
     const storedScopeId = globalThis.localStorage?.getItem("active-scope-id");
     if (storedScopeId) {
       try {
-        return await desktopApi.selectScope(active.generation, storedScopeId);
+        return {
+          state: await desktopApi.selectScope(active.generation, storedScopeId),
+        };
       } catch {
         // A missing or inaccessible Space can fall back to the default, but
         // the failed operation may have invalidated or replaced the session.
@@ -459,19 +474,21 @@ export function App() {
           !current.active.report.compatibilityVerified ||
           current.active.scope
         )
-          return current;
+          return { state: current };
       }
     }
     try {
       const defaultScope = await desktopApi.defaultScope(active.generation);
-      return await desktopApi.selectScope(
-        active.generation,
-        defaultScope.scope_id,
-      );
+      return {
+        state: await desktopApi.selectScope(
+          active.generation,
+          defaultScope.scope_id,
+        ),
+      };
     } catch {
       // Keep a verified service with no Space, but never show the old check
       // result after native invalidation. A failed state read must reach loadState.
-      return desktopApi.state();
+      return { state: await desktopApi.state() };
     }
   }
   async function loadState() {
@@ -479,7 +496,10 @@ export function App() {
     setStateLoading(true);
     setStateError(null);
     try {
-      receiveState(await restoreSavedContext(await desktopApi.state()));
+      const { state, activationError } = await restoreSavedContext(
+        await desktopApi.state(),
+      );
+      receiveState(state, activationError);
     } catch (error) {
       if (request === stateRequest.current) setStateError(error);
     } finally {
