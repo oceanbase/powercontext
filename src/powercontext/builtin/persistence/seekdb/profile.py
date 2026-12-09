@@ -24,13 +24,14 @@ from importlib.metadata import version
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Literal, Protocol, TypeVar, cast
+from weakref import WeakKeyDictionary
 
 from packaging.version import Version
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pyobvector import AsyncOceanBaseDialect
 from sqlalchemy import Table
 from sqlalchemy.dialects import registry as dialect_registry
-from sqlalchemy.engine import URL
+from sqlalchemy.engine import URL, Engine
 from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
@@ -53,6 +54,12 @@ from powercontext.builtin.persistence.topic_memory_recovery_schema import BUDGET
 _DIALECT_DRIVER = "mysql+aseekdb"
 _DIALECT_REGISTRY_NAME = "mysql.aseekdb"
 _T = TypeVar("_T")
+_ENGINE_PATHS: WeakKeyDictionary[Engine, Path] = WeakKeyDictionary()
+
+
+def engine_storage_path(engine: Engine) -> Path | None:
+    """Return the resolved local seekdb directory owned by an engine created here."""
+    return _ENGINE_PATHS.get(engine)
 
 
 class AsyncSeekDBDialect(AsyncOceanBaseDialect):
@@ -352,13 +359,15 @@ def _create_engine(
         query={"charset": "utf8mb4"},
     )
     _register_seekdb_dialect()
-    return create_async_engine(
+    engine = create_async_engine(
         url,
         connect_args=options,
         echo=config.echo,
         hide_parameters=True,
         pool_pre_ping=config.pool_pre_ping,
     )
+    _ENGINE_PATHS[engine.sync_engine] = config.path.expanduser().resolve()
+    return engine
 
 
 def _register_seekdb_dialect() -> None:

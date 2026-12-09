@@ -226,116 +226,117 @@ def create_server_app(  # noqa: C901
             _log_insecure_remote_http_warning()
         if isinstance(config.database, SQLiteConfig) and config.database.is_in_memory:
             _log_in_memory_database_warning()
-        from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+        from powercontext.builtin.persistence.migrations.server_readiness import server_startup_storage
 
-        await asyncio.to_thread(
-            prepare_server_storage,
-            resolved,
-            embedding_profile=None if embedding_model is None else embedding_model.profile,
-        )
-        configured_cursor_secret = (
-            None if resolved.cursor_signing_secret is None else resolved.cursor_signing_secret.get_secret_value()
-        )
-        cursor_secret = resolve_cursor_secret(config.database, configured_cursor_secret)
-        configured_target = resolved_tracing.provider.resource.attributes.get("powercontext.service.target")
-        worker_target = configured_target if isinstance(configured_target, str) else None
         async with AsyncExitStack() as resources:
-            logging_bootstrap = resources.enter_context(
-                worker_logging(
-                    resolved.logging,
-                    role=resolved.runtime.artifact_processing_role,
-                    target=worker_target,
-                    owner_role=resolved.runtime.artifact_processing_role,
-                )
-            )
-            active_access_control = configured_access_control
-            if active_access_control is None and resolved.access.mode == "enforced":
-                active_access_control = await resources.enter_async_context(
-                    open_builtin_access_control(
-                        resolved.database,
-                        bootstrap_administrators=(static_principal,) if legacy_static_admin else (),
-                        server_administrators=(
-                            tuple(
-                                principal
-                                for principal in configured_authentication.principals()
-                                if f"{principal.type}:{principal.id}" in resolved.auth.administrators
-                            )
-                            if isinstance(configured_authentication, MultiBearerAuthenticationProvider)
-                            else ()
-                        ),
-                        deployment_id=resolved.access.deployment_id,
-                    )
-                )
-            dream_access = (
-                DreamAccess(active_access_control)
-                if resolved.access.mode == "enforced" and isinstance(active_access_control, AccessControlService)
-                else None
-            )
-            worker_security = build_worker_security(
+            async with server_startup_storage(
                 resolved,
-                active_access_control,
-                legacy_static_principal=static_principal if legacy_static_admin else None,
-                enabled=config.runtime.artifact_processing_role != "api" and bool(processing_capabilities(config)),
-                injected=configured_access_control is not None,
-            )
-            runtime = await resources.enter_async_context(
-                open_builtin_runtime(
-                    config,
-                    candidate_pipeline=candidate_pipeline,
-                    experience_pipeline=experience_pipeline,
-                    experience_generator=experience_generator,
-                    profile_generator=profile_generator,
-                    skill_generator=skill_generator,
-                    dream_generator=dream_generator,
-                    dream_authorizer=None if dream_access is None else dream_access.authorize,
-                    dream_authorization_context=nullcontext
-                    if dream_access is None
-                    else dream_access.access.defer_decision_audit,
-                    dream_candidate_attester=None if dream_access is None else dream_access.attest_candidate,
-                    dream_candidate_authorizer=None if dream_access is None else dream_access.authorize_candidate,
-                    external_skill_provider=external_skill_provider,
-                    handoff_pipeline=handoff_pipeline,
-                    embedding_model=embedding_model,
-                    instrumentation=resolved_tracing.instrumentation,
-                    scope_cache_observer=None if metrics is None else metrics.set_runtime_scopes,
-                    topic_memory_search_observer=None if metrics is None else metrics.observe_topic_memory_search,
-                    tracing=resolved_tracing,
-                    model_usage_observer=None if metrics is None else metrics.observe_model_usage,
-                    worker_model_usage_observer=None if metrics is None else metrics.observe_worker_model_usage,
-                    provider_observer=None if metrics is None else metrics.observe_provider,
-                    worker_provider_observer=None if metrics is None else metrics.observe_worker_provider,
-                    processing_observer=None if metrics is None else metrics.observe_processing,
-                    auto_approval_security=WorkerSecurity(
-                        active_access_control,
-                        _scheduled_principal(
-                            resolved, legacy_static_principal=static_principal if legacy_static_admin else None
-                        ),
-                    )
-                    if active_access_control is not None
-                    and resolved.access.mode == "enforced"
-                    and (config.runtime.experience_auto_approve_scopes or config.runtime.skill_auto_approve_scopes)
-                    else None,
-                    worker_security=worker_security,
-                    worker_initializer=logging_bootstrap,
-                    worker_entrypoint_wrapper=WorkerTracing(
-                        resolved.tracing,
+                embedding_profile=None if embedding_model is None else embedding_model.profile,
+            ):
+                configured_cursor_secret = (
+                    None
+                    if resolved.cursor_signing_secret is None
+                    else resolved.cursor_signing_secret.get_secret_value()
+                )
+                cursor_secret = resolve_cursor_secret(config.database, configured_cursor_secret)
+                configured_target = resolved_tracing.provider.resource.attributes.get("powercontext.service.target")
+                worker_target = configured_target if isinstance(configured_target, str) else None
+                logging_bootstrap = resources.enter_context(
+                    worker_logging(
+                        resolved.logging,
+                        role=resolved.runtime.artifact_processing_role,
                         target=worker_target,
                         owner_role=resolved.runtime.artifact_processing_role,
-                    ).wrap,
-                    scheduled_profile_runner=_scheduled_profile_runner(
-                        resolved,
-                        active_access_control,
-                        enabled=config.runtime.profile_schedule_enabled
-                        and (profile_generator is not None or config.inference.generation_model is not None),
-                        legacy_static_principal=static_principal if legacy_static_admin else None,
-                    ),
-                    cursor_secret=cursor_secret,
-                    handoff_verification_keys=tuple(
-                        secret.get_secret_value().encode()
-                        for secret in resolved.handoff_generation_verification_secrets
-                    ),
+                    )
                 )
-            )
+                active_access_control = configured_access_control
+                if active_access_control is None and resolved.access.mode == "enforced":
+                    active_access_control = await resources.enter_async_context(
+                        open_builtin_access_control(
+                            resolved.database,
+                            bootstrap_administrators=(static_principal,) if legacy_static_admin else (),
+                            server_administrators=(
+                                tuple(
+                                    principal
+                                    for principal in configured_authentication.principals()
+                                    if f"{principal.type}:{principal.id}" in resolved.auth.administrators
+                                )
+                                if isinstance(configured_authentication, MultiBearerAuthenticationProvider)
+                                else ()
+                            ),
+                            deployment_id=resolved.access.deployment_id,
+                        )
+                    )
+                dream_access = (
+                    DreamAccess(active_access_control)
+                    if resolved.access.mode == "enforced" and isinstance(active_access_control, AccessControlService)
+                    else None
+                )
+                worker_security = build_worker_security(
+                    resolved,
+                    active_access_control,
+                    legacy_static_principal=static_principal if legacy_static_admin else None,
+                    enabled=config.runtime.artifact_processing_role != "api" and bool(processing_capabilities(config)),
+                    injected=configured_access_control is not None,
+                )
+                runtime = await resources.enter_async_context(
+                    open_builtin_runtime(
+                        config,
+                        candidate_pipeline=candidate_pipeline,
+                        experience_pipeline=experience_pipeline,
+                        experience_generator=experience_generator,
+                        profile_generator=profile_generator,
+                        skill_generator=skill_generator,
+                        dream_generator=dream_generator,
+                        dream_authorizer=None if dream_access is None else dream_access.authorize,
+                        dream_authorization_context=nullcontext
+                        if dream_access is None
+                        else dream_access.access.defer_decision_audit,
+                        dream_candidate_attester=None if dream_access is None else dream_access.attest_candidate,
+                        dream_candidate_authorizer=None if dream_access is None else dream_access.authorize_candidate,
+                        external_skill_provider=external_skill_provider,
+                        handoff_pipeline=handoff_pipeline,
+                        embedding_model=embedding_model,
+                        instrumentation=resolved_tracing.instrumentation,
+                        scope_cache_observer=None if metrics is None else metrics.set_runtime_scopes,
+                        topic_memory_search_observer=None if metrics is None else metrics.observe_topic_memory_search,
+                        tracing=resolved_tracing,
+                        model_usage_observer=None if metrics is None else metrics.observe_model_usage,
+                        worker_model_usage_observer=None if metrics is None else metrics.observe_worker_model_usage,
+                        provider_observer=None if metrics is None else metrics.observe_provider,
+                        worker_provider_observer=None if metrics is None else metrics.observe_worker_provider,
+                        processing_observer=None if metrics is None else metrics.observe_processing,
+                        auto_approval_security=WorkerSecurity(
+                            active_access_control,
+                            _scheduled_principal(
+                                resolved, legacy_static_principal=static_principal if legacy_static_admin else None
+                            ),
+                        )
+                        if active_access_control is not None
+                        and resolved.access.mode == "enforced"
+                        and (config.runtime.experience_auto_approve_scopes or config.runtime.skill_auto_approve_scopes)
+                        else None,
+                        worker_security=worker_security,
+                        worker_initializer=logging_bootstrap,
+                        worker_entrypoint_wrapper=WorkerTracing(
+                            resolved.tracing,
+                            target=worker_target,
+                            owner_role=resolved.runtime.artifact_processing_role,
+                        ).wrap,
+                        scheduled_profile_runner=_scheduled_profile_runner(
+                            resolved,
+                            active_access_control,
+                            enabled=config.runtime.profile_schedule_enabled
+                            and (profile_generator is not None or config.inference.generation_model is not None),
+                            legacy_static_principal=static_principal if legacy_static_admin else None,
+                        ),
+                        cursor_secret=cursor_secret,
+                        handoff_verification_keys=tuple(
+                            secret.get_secret_value().encode()
+                            for secret in resolved.handoff_generation_verification_secrets
+                        ),
+                    )
+                )
             if (
                 active_access_control is not None
                 and runtime.owner_write_database is not None

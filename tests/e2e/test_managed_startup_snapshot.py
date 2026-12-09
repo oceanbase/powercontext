@@ -16,7 +16,6 @@
 
 import asyncio
 
-import aiosqlite
 import pytest
 from fastapi.testclient import TestClient
 
@@ -64,10 +63,8 @@ def test_healthy_concurrent_update_does_not_block_managed_startup(tmp_path, monk
             nonlocal updated
             record = await original(*args, **kwargs)
             # Schedule a real HTTP update between authoritative and projection
-            # reads in async startup. The synchronous migration runner already
-            # owns a snapshot and is not the boundary under test.
-            driver = args[0].connection.connection.driver_connection
-            if not updated and isinstance(driver, aiosqlite.Connection):
+            # reads in the startup audit, whether owned by preflight or the SDK.
+            if not updated:
                 updated = True
                 replacement = client.put(
                     path,
