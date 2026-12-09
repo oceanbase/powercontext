@@ -450,7 +450,9 @@ class AtomicMemoryService:
         head: Mapping[Any, Any],
         hit: AtomicMemoryIndexHit,
         context: Any,
-    ) -> AtomicMemoryRead:
+        *,
+        reuse_authority: bool = False,
+    ) -> tuple[AtomicMemoryRead, AtomicMemoryContent]:
         """Validate a recalled body against its authoritative head, without expanding lineage."""
         state = decode_artifact_governance(head)
         if head["content"] is None:
@@ -459,7 +461,8 @@ class AtomicMemoryService:
         if not isinstance(content, AtomicMemoryContent):
             raise AtomicMemoryRelationError("the stored artifact is not an Atomic Memory")  # noqa: TRY003
         read = AtomicMemoryRead(ref=state.artifact, **_atomic_state(state).model_dump())
-        await self.security.authorize(connection, scope_id, context, "write", read.ref)
+        if not reuse_authority:
+            await self.security.authorize(connection, scope_id, context, "write", read.ref)
         if (
             read.ref != hit.artifact_ref
             or read.state_version != hit.state_version
@@ -468,7 +471,7 @@ class AtomicMemoryService:
             or content.text != hit.text
         ):
             raise AtomicMemoryConflictError("Related memory changed before comparison")  # noqa: TRY003
-        return read
+        return read, content.without_creation()
 
     async def authorize_comparison_reads(
         self, connection: AsyncConnection, scope_id: str, reads: Sequence[AtomicMemoryRead], context: Any
