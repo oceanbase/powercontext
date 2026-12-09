@@ -161,6 +161,31 @@ pub struct WriteOutcome {
     pub record: WriteRecord,
     pub result: Option<crate::transport::MemorySaveResponse>,
 }
+#[derive(Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AtomicMemoryEditOutcome {
+    pub record: WriteRecord,
+    pub result: Option<crate::transport::AtomicMemoryDetail>,
+}
+fn write_failure_status(error: &ApiFailure) -> WriteStatus {
+    if error.dispatched
+        && !matches!(
+            error.code,
+            SafeError::Unauthorized
+                | SafeError::Forbidden
+                | SafeError::InvalidInput
+                | SafeError::NotFound
+                | SafeError::Conflict
+                | SafeError::AuthenticationUnavailable
+                | SafeError::RuntimeNotReady
+                | SafeError::Redirect
+        )
+    {
+        WriteStatus::Unknown
+    } else {
+        WriteStatus::Failed
+    }
+}
 struct WriteGuard<'a> {
     manager: &'a ConnectionManager,
     armed: bool,
@@ -242,6 +267,7 @@ pub struct ConnectionManager {
     readiness_probes: tokio::sync::Semaphore,
     writes: tokio::sync::Semaphore,
     memory_reads: watch::Sender<u32>,
+    memory_state_reads: watch::Sender<u32>,
     stats_reads: watch::Sender<u32>,
     runtime_reads: watch::Sender<u32>,
     runtime_slot: tokio::sync::Semaphore,
@@ -291,6 +317,7 @@ impl ConnectionManager {
             readiness_probes: tokio::sync::Semaphore::new(1),
             writes: tokio::sync::Semaphore::new(1),
             memory_reads: watch::channel(0).0,
+            memory_state_reads: watch::channel(0).0,
             stats_reads: watch::channel(0).0,
             runtime_reads: watch::channel(0).0,
             runtime_slot: tokio::sync::Semaphore::new(1),
@@ -1170,8 +1197,22 @@ impl ConnectionManager {
         self.memory_reads.send_replace(next);
         Ok(self.memory_reads.subscribe())
     }
+    fn begin_memory_state_read(&self, generation: u32) -> Result<watch::Receiver<u32>, SafeError> {
+        let inner = self.lock()?;
+        if inner.generation != generation {
+            return Err(SafeError::StaleContext);
+        }
+        let next = self
+            .memory_state_reads
+            .borrow()
+            .checked_add(1)
+            .ok_or(SafeError::Storage)?;
+        self.memory_state_reads.send_replace(next);
+        Ok(self.memory_state_reads.subscribe())
+    }
     pub fn cancel_memory_reads(&self, generation: u32) -> Result<(), SafeError> {
-        self.begin_memory_read(generation).map(|_| ())
+        self.begin_memory_read(generation)?;
+        self.begin_memory_state_read(generation).map(|_| ())
     }
     fn begin_stats_read(&self, generation: u32) -> Result<watch::Receiver<u32>, SafeError> {
         let inner = self.lock()?;
@@ -1285,14 +1326,58 @@ impl ConnectionManager {
             })
             .await
     }
-    pub async fn remember(&self, generation: u32, text: &str) -> Result<WriteOutcome, ApiFailure> {
-        let mut observation = self.observations.begin(
-            ObservationUnit::UserOperation,
-            ObservedOperation::RememberMemory,
-        );
+    pub async fn atomic_memory_state(
+        &self,
+        generation: u32,
+        artifact_id: &str,
+    ) -> Result<AtomicMemoryStateResponse, ApiFailure> {
+        self.observations
+            .user_operation(ObservedOperation::GetAtomicMemoryState, async {
+                crate::transport::validate_artifact_id(artifact_id)?;
+                let (
+                    ReadSnapshot {
+                        api,
+                        server_id,
+                        identity,
+                        mut cancelled,
+                    },
+                    context,
+                ) = self.memory_snapshot(generation, "get_atomic_memory_state")?;
+                let mut query_cancelled = self.begin_memory_state_read(generation)?;
+                Self::cancellable(
+                    &mut cancelled,
+                    Self::cancellable(&mut query_cancelled, async {
+                        self.identity_unchanged(&api, &identity, server_id.as_deref(), generation)
+                            .await?;
+                        let result = api
+                            .atomic_memory_state(&context.scope_id, artifact_id)
+                            .await;
+                        self.identity_unchanged(&api, &identity, server_id.as_deref(), generation)
+                            .await?;
+                        result
+                    }),
+                )
+                .await
+            })
+            .await
+    }
+    async fn execute_memory_write<T, F, Fut, R>(
+        &self,
+        generation: u32,
+        operation: ObservedOperation,
+        dispatch: F,
+        references_of: R,
+    ) -> Result<(WriteRecord, Option<T>), ApiFailure>
+    where
+        F: FnOnce(Arc<ServerApi>, String) -> Fut,
+        Fut: Future<Output = Result<T, ApiFailure>>,
+        R: FnOnce(&T) -> Vec<ArtifactReference>,
+    {
+        let mut observation = self
+            .observations
+            .begin(ObservationUnit::UserOperation, operation);
         let result = async {
             let _permit = self.writes.try_acquire().map_err(|_| SafeError::Busy)?;
-            crate::transport::validate_text(text)?;
             let (
                 ReadSnapshot {
                     api,
@@ -1301,7 +1386,7 @@ impl ConnectionManager {
                     mut cancelled,
                 },
                 context,
-            ) = self.memory_snapshot(generation, "remember_memory")?;
+            ) = self.memory_snapshot(generation, operation.id())?;
             Self::cancellable(
                 &mut cancelled,
                 self.identity_unchanged(&api, &identity, server_id.as_deref(), generation),
@@ -1327,7 +1412,7 @@ impl ConnectionManager {
                 armed: true,
             };
             observation.write_dispatched();
-            let response = api.remember(&record.context.scope_id, text).await;
+            let response = dispatch(api.clone(), record.context.scope_id.clone()).await;
             let identity_result = self
                 .identity_unchanged(&api, &identity, server_id.as_deref(), generation)
                 .await;
@@ -1340,31 +1425,12 @@ impl ConnectionManager {
                         None
                     } else {
                         record.status = WriteStatus::Succeeded;
-                        record.references = value
-                            .records
-                            .iter()
-                            .map(|record| record.artifact.clone())
-                            .collect();
+                        record.references = references_of(&value);
                         Some(value)
                     }
                 }
                 Err(error) => {
-                    record.status = if error.dispatched
-                        && !matches!(
-                            error.code,
-                            SafeError::Unauthorized
-                                | SafeError::Forbidden
-                                | SafeError::InvalidInput
-                                | SafeError::NotFound
-                                | SafeError::Conflict
-                                | SafeError::AuthenticationUnavailable
-                                | SafeError::RuntimeNotReady
-                                | SafeError::Redirect
-                        ) {
-                        WriteStatus::Unknown
-                    } else {
-                        WriteStatus::Failed
-                    };
+                    record.status = write_failure_status(&error);
                     record.error = Some(error);
                     None
                 }
@@ -1378,21 +1444,120 @@ impl ConnectionManager {
             } else {
                 None
             };
-            Ok(WriteOutcome { record, result })
+            Ok((record, result))
         }
         .await;
         match &result {
-            Ok(outcome) => observation.write_finished(
-                match outcome.record.status {
+            Ok((record, _)) => observation.write_finished(
+                match record.status {
                     WriteStatus::Succeeded => ObservationOutcome::Success,
                     WriteStatus::Failed => ObservationOutcome::Failure,
                     WriteStatus::Unknown | WriteStatus::Pending => ObservationOutcome::Unknown,
                 },
-                outcome.record.error.as_ref().map(|error| error.code),
+                record.error.as_ref().map(|error| error.code),
             ),
             Err(_) => observation.finish(&result),
         }
         result
+    }
+    pub async fn replace_atomic_memory(
+        &self,
+        generation: u32,
+        artifact: &ArtifactReference,
+        kind: &str,
+        text: &str,
+    ) -> Result<AtomicMemoryEditOutcome, ApiFailure> {
+        let artifact = artifact.clone();
+        let kind = kind.to_owned();
+        let text = text.to_owned();
+        if let Err(code) = crate::transport::validate_atomic_reference(&artifact)
+            .and_then(|()| crate::transport::validate_kind(&kind))
+            .and_then(|()| crate::transport::validate_text(&text))
+        {
+            let mut observation = self.observations.begin(
+                ObservationUnit::UserOperation,
+                ObservedOperation::ReplaceArtifact,
+            );
+            let result: Result<AtomicMemoryEditOutcome, ApiFailure> = Err(code.into());
+            observation.finish(&result);
+            return result;
+        }
+        let (record, result) = self
+            .execute_memory_write(
+                generation,
+                ObservedOperation::ReplaceArtifact,
+                move |api, scope_id| async move {
+                    api.replace_atomic_memory(&scope_id, &artifact, &kind, &text)
+                        .await
+                },
+                |detail| vec![detail.artifact.clone()],
+            )
+            .await?;
+        Ok(AtomicMemoryEditOutcome { record, result })
+    }
+    pub async fn forget_atomic_memory(
+        &self,
+        generation: u32,
+        artifact: &ArtifactReference,
+        state_version: i64,
+    ) -> Result<WriteOutcome, ApiFailure> {
+        let artifact = artifact.clone();
+        if let Err(code) = crate::transport::validate_atomic_reference(&artifact)
+            .and_then(|()| crate::transport::validate_state_version(state_version))
+        {
+            let mut observation = self.observations.begin(
+                ObservationUnit::UserOperation,
+                ObservedOperation::ChangeAtomicMemoryLifecycle,
+            );
+            let result: Result<WriteOutcome, ApiFailure> = Err(code.into());
+            observation.finish(&result);
+            return result;
+        }
+        let (record, result) = self
+            .execute_memory_write(
+                generation,
+                ObservedOperation::ChangeAtomicMemoryLifecycle,
+                move |api, scope_id| async move {
+                    api.forget_atomic_memory(&scope_id, &artifact, state_version)
+                        .await
+                },
+                |value| {
+                    value
+                        .records
+                        .iter()
+                        .map(|record| record.artifact.clone())
+                        .collect()
+                },
+            )
+            .await?;
+        Ok(WriteOutcome { record, result })
+    }
+    pub async fn remember(&self, generation: u32, text: &str) -> Result<WriteOutcome, ApiFailure> {
+        let text = text.to_owned();
+        if let Err(code) = crate::transport::validate_text(&text) {
+            let mut observation = self.observations.begin(
+                ObservationUnit::UserOperation,
+                ObservedOperation::RememberMemory,
+            );
+            let result: Result<WriteOutcome, ApiFailure> = Err(code.into());
+            observation.finish(&result);
+            return result;
+        }
+        let (record, result) = self
+            .execute_memory_write(
+                generation,
+                ObservedOperation::RememberMemory,
+                move |api, scope_id| async move { api.remember(&scope_id, &text).await },
+                |value| {
+                    value
+                        .records
+                        .iter()
+                        .map(|record| record.artifact.clone())
+                        .collect()
+                },
+            )
+            .await?;
+        Ok(WriteOutcome { record, result })
     }
     async fn cancellable<T>(
         cancelled: &mut watch::Receiver<u32>,

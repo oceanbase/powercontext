@@ -23,7 +23,7 @@ use crate::{
 };
 use reqwest::{
     Method,
-    header::{AUTHORIZATION, HeaderValue},
+    header::{AUTHORIZATION, HeaderValue, IF_MATCH},
 };
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use ts_rs::TS;
@@ -172,6 +172,12 @@ impl<'de> Deserialize<'de> for DiscoveryDocument {
         Ok(Self::Server(server))
     }
 }
+enum PathBinding<'a> {
+    ArtifactRevision(&'a ArtifactReference),
+    ArtifactHead(&'a str),
+    AtomicMemoryState(&'a str),
+}
+
 impl ServerApi {
     pub fn new(
         endpoint: Endpoint,
@@ -197,9 +203,10 @@ impl ServerApi {
         body: Option<serde_json::Value>,
         allow_not_ready: bool,
     ) -> Result<T, ApiFailure> {
-        self.execute_path(operation, scope, query, body, allow_not_ready, None)
+        self.execute_path(operation, scope, query, body, allow_not_ready, None, None)
             .await
     }
+    #[allow(clippy::too_many_arguments)]
     async fn execute_path<T: DeserializeOwned>(
         &self,
         operation: ObservedOperation,
@@ -207,7 +214,8 @@ impl ServerApi {
         query: &[(String, String)],
         body: Option<serde_json::Value>,
         allow_not_ready: bool,
-        artifact: Option<&ArtifactReference>,
+        binding: Option<PathBinding<'_>>,
+        if_match: Option<&str>,
     ) -> Result<T, ApiFailure> {
         let _permit = self
             .transport
@@ -223,32 +231,79 @@ impl ServerApi {
         let method =
             Method::from_bytes(method.as_bytes()).map_err(|_| SafeError::InvalidResponse)?;
         let mut url = self.endpoint.operation_url(operation.id())?;
-        if let Some(artifact) = artifact {
-            if operation != ObservedOperation::GetArtifactRevision
-                || !descriptor["path"].as_str().is_some_and(|p| {
-                    p.ends_with(
-                        "/scopes/{scope_id}/artifacts/{family}/{artifact_id}/revisions/{revision}",
-                    )
-                })
-            {
-                return Err(SafeError::InvalidResponse.into());
+        if let Some(binding) = binding {
+            let scope = scope.ok_or(SafeError::ScopeRequired)?;
+            validate_scope(scope)?;
+            match binding {
+                PathBinding::ArtifactRevision(artifact) => {
+                    if operation != ObservedOperation::GetArtifactRevision
+                        || !descriptor["path"].as_str().is_some_and(|p| {
+                            p.ends_with(
+                                "/scopes/{scope_id}/artifacts/{family}/{artifact_id}/revisions/{revision}",
+                            )
+                        })
+                    {
+                        return Err(SafeError::InvalidResponse.into());
+                    }
+                    let revision = artifact.revision.to_string();
+                    let mut segments = url
+                        .path_segments_mut()
+                        .map_err(|_| SafeError::InvalidEndpoint)?;
+                    for _ in 0..7 {
+                        segments.pop();
+                    }
+                    segments.extend([
+                        "scopes",
+                        scope,
+                        "artifacts",
+                        "atomic-memory",
+                        &artifact.artifact_id,
+                        "revisions",
+                        &revision,
+                    ]);
+                }
+                PathBinding::ArtifactHead(artifact_id) => {
+                    if operation != ObservedOperation::ReplaceArtifact
+                        || !descriptor["path"].as_str().is_some_and(|p| {
+                            p.ends_with("/scopes/{scope_id}/artifacts/{family}/{artifact_id}")
+                        })
+                    {
+                        return Err(SafeError::InvalidResponse.into());
+                    }
+                    let mut segments = url
+                        .path_segments_mut()
+                        .map_err(|_| SafeError::InvalidEndpoint)?;
+                    for _ in 0..5 {
+                        segments.pop();
+                    }
+                    segments.extend(["scopes", scope, "artifacts", "atomic-memory", artifact_id]);
+                }
+                PathBinding::AtomicMemoryState(artifact_id) => {
+                    if operation != ObservedOperation::GetAtomicMemoryState
+                        || !descriptor["path"].as_str().is_some_and(|p| {
+                            p.ends_with(
+                                "/scopes/{scope_id}/artifacts/atomic-memory/{artifact_id}/state",
+                            )
+                        })
+                    {
+                        return Err(SafeError::InvalidResponse.into());
+                    }
+                    let mut segments = url
+                        .path_segments_mut()
+                        .map_err(|_| SafeError::InvalidEndpoint)?;
+                    for _ in 0..6 {
+                        segments.pop();
+                    }
+                    segments.extend([
+                        "scopes",
+                        scope,
+                        "artifacts",
+                        "atomic-memory",
+                        artifact_id,
+                        "state",
+                    ]);
+                }
             }
-            let revision = artifact.revision.to_string();
-            let mut segments = url
-                .path_segments_mut()
-                .map_err(|_| SafeError::InvalidEndpoint)?;
-            for _ in 0..7 {
-                segments.pop();
-            }
-            segments.extend([
-                "scopes",
-                scope.ok_or(SafeError::ScopeRequired)?,
-                "artifacts",
-                "atomic-memory",
-                &artifact.artifact_id,
-                "revisions",
-                &revision,
-            ]);
         } else if let Some(id) = scope {
             validate_scope(id)?;
             // Replace the generated placeholder using URL path-segment encoding, never string interpolation.
@@ -273,6 +328,10 @@ impl ServerApi {
                 .map_err(|_| SafeError::InvalidCredential)?;
             value.set_sensitive(true);
             request = request.header(AUTHORIZATION, value);
+        }
+        if let Some(etag) = if_match {
+            let value = HeaderValue::from_str(etag).map_err(|_| SafeError::InvalidInput)?;
+            request = request.header(IF_MATCH, value);
         }
         if let Some(body) = body {
             request = request.json(&body);
@@ -312,9 +371,9 @@ impl ServerApi {
                     401 => SafeError::Unauthorized,
                     403 => SafeError::Forbidden,
                     404 => SafeError::NotFound,
-                    409 => SafeError::Conflict,
+                    409 | 412 => SafeError::Conflict,
                     410 => SafeError::CursorExpired,
-                    400 | 422 => SafeError::InvalidInput,
+                    400 | 422 | 428 => SafeError::InvalidInput,
                     503 => server_error_code(&mut response).await,
                     500..=599 => SafeError::Server,
                     _ => SafeError::InvalidResponse,
@@ -608,38 +667,164 @@ impl ServerApi {
                 &[],
                 None,
                 false,
-                Some(artifact),
+                Some(PathBinding::ArtifactRevision(artifact)),
+                None,
             )
             .await?;
-        if result.scope_id != scope
-            || result.family != "atomic-memory"
-            || result.artifact_id != artifact.artifact_id
-            || result.revision != artifact.revision
-            || result.content.get("schema").and_then(|v| v.as_str())
-                != Some("powercontext.atomic-memory.v1")
-            || !result.artifacts.iter().all(valid_reference)
+        parse_atomic_detail(scope, artifact, result, Some(artifact.revision))
+            .map_err(ApiFailure::before)
+    }
+    pub async fn replace_atomic_memory(
+        &self,
+        scope: &str,
+        artifact: &ArtifactReference,
+        kind: &str,
+        text: &str,
+    ) -> Result<AtomicMemoryDetail, ApiFailure> {
+        validate_scope(scope)?;
+        validate_atomic_reference(artifact)?;
+        validate_kind(kind)?;
+        validate_text(text)?;
+        let request = ReplaceAtomicMemoryArtifactRequest {
+            content: AtomicMemoryWriteContent {
+                schema: Some(AtomicMemoryContentSchema::PowercontextAtomicMemoryV1),
+                kind: kind.to_owned(),
+                text: text.to_owned(),
+                description: None,
+            },
+        };
+        let body = serde_json::to_value(request)
+            .map_err(|_| ApiFailure::before(SafeError::InvalidInput))?;
+        let if_match = format!("\"revision:{}\"", artifact.revision);
+        let result: ArtifactRevision = self
+            .execute_path(
+                ObservedOperation::ReplaceArtifact,
+                Some(scope),
+                &[],
+                Some(body),
+                false,
+                Some(PathBinding::ArtifactHead(&artifact.artifact_id)),
+                Some(&if_match),
+            )
+            .await?;
+        parse_atomic_detail(scope, artifact, result, None).map_err(|_| invalid_received())
+    }
+    pub async fn atomic_memory_state(
+        &self,
+        scope: &str,
+        artifact_id: &str,
+    ) -> Result<AtomicMemoryStateResponse, ApiFailure> {
+        validate_scope(scope)?;
+        validate_artifact_id(artifact_id)?;
+        let result: AtomicMemoryStateResponse = self
+            .execute_path(
+                ObservedOperation::GetAtomicMemoryState,
+                Some(scope),
+                &[],
+                None,
+                false,
+                Some(PathBinding::AtomicMemoryState(artifact_id)),
+                None,
+            )
+            .await?;
+        if result.artifact.family != "atomic-memory"
+            || result.artifact.artifact_id != artifact_id
+            || !valid_reference(&result.artifact)
+            || !(0..=9_007_199_254_740_991).contains(&result.state_version)
+            || (result.state == AtomicMemoryState::Merged) != result.merged_into_id.is_some()
         {
             return Err(SafeError::InvalidResponse.into());
         }
-        let kind = result
-            .content
-            .get("kind")
-            .and_then(|v| v.as_str())
-            .filter(|v| !v.trim().is_empty() && v.chars().count() <= 128)
-            .ok_or(SafeError::InvalidResponse)?;
-        let text = result
-            .content
-            .get("text")
-            .and_then(|v| v.as_str())
-            .filter(|v| !v.is_empty())
-            .ok_or(SafeError::InvalidResponse)?;
-        Ok(AtomicMemoryDetail {
-            artifact: artifact.clone(),
-            kind: kind.into(),
-            text: text.into(),
-            source_refs: result.sources,
+        Ok(result)
+    }
+    pub async fn forget_atomic_memory(
+        &self,
+        scope: &str,
+        artifact: &ArtifactReference,
+        state_version: i64,
+    ) -> Result<MemorySaveResponse, ApiFailure> {
+        validate_scope(scope)?;
+        validate_atomic_reference(artifact)?;
+        validate_state_version(state_version)?;
+        let request = AtomicMemoryLifecycleRequest {
+            scope_id: scope.to_owned(),
+            target: AtomicMemoryInput {
+                artifact: artifact.clone(),
+                state_version,
+            },
+            state: AtomicMemoryLifecycleState::Forgotten,
+        };
+        let body = serde_json::to_value(request)
+            .map_err(|_| ApiFailure::before(SafeError::InvalidInput))?;
+        let result: AtomicMemoryMutationResponse = self
+            .execute(
+                ObservedOperation::ChangeAtomicMemoryLifecycle,
+                None,
+                &[],
+                Some(body),
+                false,
+            )
+            .await?;
+        if (result.changed && result.records.is_empty())
+            || result.records.iter().any(|record| {
+                !valid_atomic_record(record)
+                    || record.artifact.artifact_id != artifact.artifact_id
+                    || record.state != AtomicMemoryState::Forgotten
+            })
+        {
+            return Err(invalid_received());
+        }
+        Ok(MemorySaveResponse {
+            changed: result.changed,
+            records: result.records,
         })
     }
+}
+fn parse_atomic_detail(
+    scope: &str,
+    expected: &ArtifactReference,
+    result: ArtifactRevision,
+    exact_revision: Option<i64>,
+) -> Result<AtomicMemoryDetail, SafeError> {
+    let revision_ok = match exact_revision {
+        Some(revision) => result.revision == revision,
+        None => {
+            result.revision > expected.revision
+                && (1..=9_007_199_254_740_991).contains(&result.revision)
+        }
+    };
+    if result.scope_id != scope
+        || result.family != "atomic-memory"
+        || result.artifact_id != expected.artifact_id
+        || !revision_ok
+        || result.content.get("schema").and_then(|v| v.as_str())
+            != Some("powercontext.atomic-memory.v1")
+        || !result.artifacts.iter().all(valid_reference)
+    {
+        return Err(SafeError::InvalidResponse);
+    }
+    let kind = result
+        .content
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.trim().is_empty() && v.chars().count() <= 128)
+        .ok_or(SafeError::InvalidResponse)?;
+    let text = result
+        .content
+        .get("text")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .ok_or(SafeError::InvalidResponse)?;
+    Ok(AtomicMemoryDetail {
+        artifact: ArtifactReference {
+            family: result.family,
+            artifact_id: result.artifact_id,
+            revision: result.revision,
+        },
+        kind: kind.into(),
+        text: text.into(),
+        source_refs: result.sources,
+    })
 }
 pub fn validate_scope(id: &str) -> Result<(), SafeError> {
     if id.trim().is_empty() || id.chars().count() > 256 || matches!(id, "." | "..") {
@@ -654,12 +839,41 @@ pub fn validate_text(text: &str) -> Result<(), SafeError> {
     }
     Ok(())
 }
+pub fn validate_kind(kind: &str) -> Result<(), SafeError> {
+    if kind.trim().is_empty() || kind.chars().count() > 128 {
+        return Err(SafeError::InvalidInput);
+    }
+    Ok(())
+}
+pub fn validate_artifact_id(artifact_id: &str) -> Result<(), SafeError> {
+    if artifact_id.is_empty()
+        || artifact_id.len() > 128
+        || matches!(artifact_id, "." | "..")
+        || !artifact_id.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err(SafeError::InvalidInput);
+    }
+    Ok(())
+}
+pub fn validate_atomic_reference(reference: &ArtifactReference) -> Result<(), SafeError> {
+    if reference.family != "atomic-memory" || !valid_reference(reference) {
+        return Err(SafeError::InvalidInput);
+    }
+    Ok(())
+}
+pub fn validate_state_version(state_version: i64) -> Result<(), SafeError> {
+    if !(0..=9_007_199_254_740_991).contains(&state_version) {
+        return Err(SafeError::InvalidInput);
+    }
+    Ok(())
+}
 fn valid_reference(reference: &ArtifactReference) -> bool {
     (1..=9_007_199_254_740_991).contains(&reference.revision)
         && !reference.family.is_empty()
         && reference.family.len() <= 128
         && !reference.artifact_id.is_empty()
         && reference.artifact_id.len() <= 128
+        && !matches!(reference.artifact_id.as_str(), "." | "..")
         && reference.artifact_id.bytes().all(|b| b.is_ascii_graphic())
 }
 fn valid_atomic_record(record: &AtomicMemoryRecord) -> bool {

@@ -66,7 +66,11 @@ import {
 import { ActionNotification } from "@/components/ui/action-notification";
 import { PageFeedback } from "@/components/ui/feedback";
 import { ErrorFeedback } from "./ErrorFeedback";
-import { connectionErrorCode, connectionMessages } from "./connection-messages";
+import {
+  connectionErrorCode,
+  connectionMessages,
+  operationRestriction,
+} from "./connection-messages";
 import { useConfirmation } from "./useConfirmation";
 import { connectionPrincipal } from "./context";
 import type { MemorySubmissions } from "./memory-submissions";
@@ -111,6 +115,18 @@ type NativeMemoryItem = {
   text: string;
   reference: ArtifactReference;
 };
+
+type EditingTarget =
+  | {
+      kind: "native";
+      entry: AtomicMemoryDetail;
+      originalText: string;
+    }
+  | {
+      kind: "preview";
+      item: MemoryItem;
+      originalText: string;
+    };
 
 function nativeMemoryItem(
   reference: ArtifactReference,
@@ -164,6 +180,31 @@ const copy = {
     contentCopied: "已复制内容",
     citationCopied: "已复制引用",
     copyFailed: "复制失败。请选择文本并手动复制。",
+    edit: "编辑",
+    editTitle: "编辑记忆",
+    closeEdit: "关闭记忆编辑",
+    saveEdit: "保存修改",
+    updated: "已更新记忆内容",
+    editUnknown: "修改结果未知。请关闭对话框，并在恢复区域核对原提交。",
+    conflictTitle: "这条记忆已在服务端发生变化",
+    conflictEditDetail:
+      "当前编辑的版本已过期，或该记忆已不可编辑。请先重新加载最新版本，再决定是否重新提交。",
+    conflictForgetDetail:
+      "这条记忆在服务端已更新或状态已变化。请先重新加载最新版本，再确认是否遗忘。",
+    reloadLatest: "重新加载最新版本",
+    reloadingLatest: "正在加载最新版本…",
+    notActiveNotice: "这条记忆已不在主动召回中，已从当前列表移除。",
+    forget: "遗忘",
+    forgetting: "正在遗忘…",
+    forgetConfirmTitle: "遗忘这条记忆？",
+    forgetConfirmMessage:
+      "遗忘后，这条记忆会从当前空间的主动召回中移除，不再参与检索；历史版本记录仍会保留，不会永久销毁。",
+    forgetConfirmAction: "确认遗忘",
+    forgotten: "已遗忘这条记忆，并已移出主动召回",
+    alreadyForgotten: "这条记忆已经处于遗忘状态，已从当前列表移除",
+    forgetUnknown: "遗忘结果未知。请重新搜索当前空间确认状态，不要盲目重试。",
+    currentRevision: "当前版本",
+    noChangesHint: "修改内容后即可保存新版本。",
     createdAt: "产生时间",
     previous: "上一条记忆",
     next: "下一条记忆",
@@ -236,6 +277,35 @@ const copy = {
     contentCopied: "Content copied",
     citationCopied: "Citation copied",
     copyFailed: "Could not copy. Select and copy the text manually.",
+    edit: "Edit",
+    editTitle: "Edit memory",
+    closeEdit: "Close memory editor",
+    saveEdit: "Save changes",
+    updated: "Memory updated",
+    editUnknown:
+      "The update outcome is unknown. Close this dialog and review the original submission in the recovery section.",
+    conflictTitle: "This memory changed on the server",
+    conflictEditDetail:
+      "The revision you are editing is no longer current, or this memory can no longer be edited. Reload the latest version before saving.",
+    conflictForgetDetail:
+      "This memory was updated or changed state on the server. Reload the latest version before forgetting it.",
+    reloadLatest: "Reload latest",
+    reloadingLatest: "Reloading latest…",
+    notActiveNotice:
+      "This memory is no longer in active recall and has been removed from the current list.",
+    forget: "Forget",
+    forgetting: "Forgetting…",
+    forgetConfirmTitle: "Forget this memory?",
+    forgetConfirmMessage:
+      "Forgetting removes this memory from active recall in this space so it will no longer appear in searches. Historical revisions are preserved and not permanently destroyed.",
+    forgetConfirmAction: "Forget memory",
+    forgotten: "Memory forgotten and removed from active recall",
+    alreadyForgotten:
+      "This memory was already forgotten and has been removed from the current list",
+    forgetUnknown:
+      "The forget outcome is unknown. Search this space to confirm its status before trying again.",
+    currentRevision: "Current revision",
+    noChangesHint: "Edit the text to save a new revision.",
     createdAt: "Created",
     previous: "Previous memory",
     next: "Next memory",
@@ -353,26 +423,159 @@ function MemoryCopyAction({
 function NativeMemoryDetail({
   entry,
   language,
+  canEdit,
+  canForget,
+  editRestriction,
+  forgetRestriction,
+  actionBusy,
+  forgetting,
+  forgetError,
+  forgetUnknownOutcome,
+  canReloadLatest,
+  reloadingLatest,
+  onEdit,
+  onForget,
+  onReloadLatest,
 }: {
   entry: AtomicMemoryDetail;
   language: Language;
+  canEdit: boolean;
+  canForget: boolean;
+  editRestriction: string | null;
+  forgetRestriction: string | null;
+  actionBusy: boolean;
+  forgetting: boolean;
+  forgetError: unknown;
+  forgetUnknownOutcome: boolean;
+  canReloadLatest: boolean;
+  reloadingLatest: boolean;
+  onEdit: () => void;
+  onForget: () => void;
+  onReloadLatest: () => void;
 }) {
   const t = copy[language];
   const [revisionOpen, setRevisionOpen] = useState(false);
   const revisionId = useId();
+  const editRestrictionId = useId();
+  const forgetRestrictionId = useId();
   const { artifact, source_refs, text } = entry;
+  const forgetIsConflict = connectionErrorCode(forgetError) === "conflict";
+  const reloadLatestButton = canReloadLatest ? (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      disabled={reloadingLatest}
+      onClick={onReloadLatest}
+    >
+      {reloadingLatest ? t.reloadingLatest : t.reloadLatest}
+    </Button>
+  ) : undefined;
 
   return (
     <>
       <section className="memory-detail-section">
         <h4>{t.memoryContent}</h4>
         <p className="memory-detail-text">{text}</p>
-        <MemoryCopyAction
-          text={text}
-          label={t.copyContent}
-          success={t.contentCopied}
-          failure={t.copyFailed}
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          <MemoryCopyAction
+            text={text}
+            label={t.copyContent}
+            success={t.contentCopied}
+            failure={t.copyFailed}
+          />
+          {canEdit ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={actionBusy}
+              onClick={onEdit}
+            >
+              {t.edit}
+            </Button>
+          ) : (
+            editRestriction && (
+              <>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span className="inline-flex">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled
+                        aria-describedby={editRestrictionId}
+                      >
+                        {t.edit}
+                      </Button>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>{editRestriction}</TooltipContent>
+                </Tooltip>
+                <span id={editRestrictionId} className="sr-only">
+                  {editRestriction}
+                </span>
+              </>
+            )
+          )}
+          {canForget ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={actionBusy || forgetUnknownOutcome}
+              onClick={onForget}
+            >
+              {forgetting ? t.forgetting : t.forget}
+            </Button>
+          ) : (
+            forgetRestriction && (
+              <>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span className="inline-flex">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled
+                        aria-describedby={forgetRestrictionId}
+                      >
+                        {t.forget}
+                      </Button>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>{forgetRestriction}</TooltipContent>
+                </Tooltip>
+                <span id={forgetRestrictionId} className="sr-only">
+                  {forgetRestriction}
+                </span>
+              </>
+            )
+          )}
+        </div>
+        {forgetUnknownOutcome && (
+          <PageFeedback
+            compact
+            kind="warning"
+            title={t.forgetUnknown}
+            action={reloadLatestButton}
+          />
+        )}
+        {forgetError != null &&
+          (forgetIsConflict ? (
+            <ErrorFeedback
+              error={forgetError}
+              language={language}
+              title={t.conflictTitle}
+              action={reloadLatestButton}
+            >
+              <p>{t.conflictForgetDetail}</p>
+            </ErrorFeedback>
+          ) : (
+            <ErrorFeedback error={forgetError} language={language} />
+          ))}
       </section>
       <section className="memory-detail-section">
         <h4>{t.original}</h4>
@@ -774,7 +977,23 @@ export function MemoryWorkspaceContent({
   const [detailsExpanded, setDetailsExpanded] = useState(false);
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
-  const hasDraft = draft.length > 0;
+  const [editing, setEditing] = useState<EditingTarget | null>(null);
+  const [editDraft, setEditDraft] = useState("");
+  const [editSubmitted, setEditSubmitted] = useState(false);
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState<unknown>(null);
+  const [editUnknownOutcome, setEditUnknownOutcome] = useState(false);
+  const [reloadingLatest, setReloadingLatest] = useState(false);
+  const [forgetting, setForgetting] = useState(false);
+  const [forgetError, setForgetError] = useState<unknown>(null);
+  const [forgetUnknownOutcome, setForgetUnknownOutcome] = useState(false);
+  const [memoryNotice, setMemoryNotice] = useState<{
+    tone: "success" | "default";
+    title: string;
+  } | null>(null);
+  const hasAddDraft = draft.length > 0;
+  const hasEditDraft = editing !== null && editDraft !== editing.originalText;
+  const hasDraft = hasAddDraft || hasEditDraft;
   useLayoutEffect(() => {
     onDraftChange?.(hasDraft);
     return () => onDraftChange?.(false);
@@ -793,6 +1012,17 @@ export function MemoryWorkspaceContent({
   const [searchRetry, setSearchRetry] = useState(0);
   // Responses started before access was denied cannot restore private results.
   const readAccessVersion = useRef(0);
+  const preloadedDetailRef = useRef<{
+    itemId: string;
+    entry: AtomicMemoryDetail;
+  } | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(
+    () => () => {
+      mountedRef.current = false;
+    },
+    [],
+  );
   const canSearch =
     !native || (!contextBlocked && operations?.includes("search_memory"));
   const canRead =
@@ -800,6 +1030,31 @@ export function MemoryWorkspaceContent({
     (!contextBlocked && operations?.includes("get_artifact_revision"));
   const canSave =
     !native || (!contextBlocked && operations?.includes("remember_memory"));
+  const canEdit =
+    !native || (!contextBlocked && !!operations?.includes("replace_artifact"));
+  const canReadState =
+    !native ||
+    (!contextBlocked && !!operations?.includes("get_atomic_memory_state"));
+  const canForget =
+    !native ||
+    (!contextBlocked &&
+      !!operations?.includes("get_atomic_memory_state") &&
+      !!operations?.includes("change_atomic_memory_lifecycle"));
+  const editRestriction = nativeContext
+    ? operationRestriction(nativeContext.report, "replace_artifact", language)
+    : null;
+  const forgetRestriction = nativeContext
+    ? (operationRestriction(
+        nativeContext.report,
+        "change_atomic_memory_lifecycle",
+        language,
+      ) ??
+      operationRestriction(
+        nativeContext.report,
+        "get_atomic_memory_state",
+        language,
+      ))
+    : null;
   const searchTerm = query.trim();
   const searchTermRef = useRef(searchTerm);
   searchTermRef.current = searchTerm;
@@ -835,6 +1090,10 @@ export function MemoryWorkspaceContent({
   const retryBlocked = activeTarget
     ? submissions?.blocksRetry(activeTarget, draft)
     : false;
+  const editRetryBlocked =
+    activeTarget && editing?.kind === "native"
+      ? (submissions?.blocksRetry(activeTarget, editDraft) ?? false)
+      : false;
   const workspaceRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const selectedTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -854,12 +1113,20 @@ export function MemoryWorkspaceContent({
 
   const clearPrivateResults = useCallback(() => {
     readAccessVersion.current++;
+    preloadedDetailRef.current = null;
     setSavedItems([]);
     setSearch(undefined);
     setReadAccessError(null);
     setDetail(undefined);
     setSelectedId(null);
     setDetailsExpanded(false);
+    setEditing(null);
+    setEditDraft("");
+    setEditSubmitted(false);
+    setEditError(null);
+    setEditUnknownOutcome(false);
+    setForgetError(null);
+    setForgetUnknownOutcome(false);
   }, []);
 
   const refreshAfterFailure = useCallback(
@@ -962,6 +1229,16 @@ export function MemoryWorkspaceContent({
     setAdding(false);
     setDraft("");
     setAddSubmitted(false);
+    setEditing(null);
+    setEditDraft("");
+    setEditSubmitted(false);
+    setEditError(null);
+    setEditUnknownOutcome(false);
+    setReloadingLatest(false);
+    setForgetting(false);
+    setForgetError(null);
+    setForgetUnknownOutcome(false);
+    setMemoryNotice(null);
     setStateNotification(null);
   }, [scopeId]);
 
@@ -1041,12 +1318,12 @@ export function MemoryWorkspaceContent({
   const splitScroll = detailsExpanded && !compactLayout;
 
   useLayoutEffect(() => {
-    if (!standaloneDetails || adding) return;
+    if (!standaloneDetails || adding || editing !== null) return;
     detailPanelRef.current?.scrollIntoView({ block: "nearest" });
     const focused = document.activeElement;
     if (focused === document.body || listRef.current?.contains(focused))
       detailHeadingRef.current?.focus({ preventScroll: true });
-  }, [adding, standaloneDetails]);
+  }, [adding, editing, standaloneDetails]);
 
   useLayoutEffect(() => {
     const focused = document.activeElement;
@@ -1081,14 +1358,24 @@ export function MemoryWorkspaceContent({
   }, [selectedId]);
 
   useEffect(() => {
-    setDetail(undefined);
+    setForgetError(null);
+    setForgetUnknownOutcome(false);
     if (
       generation === undefined ||
       !canRead ||
       !selected ||
       !("reference" in selected)
-    )
+    ) {
+      setDetail(undefined);
       return;
+    }
+    if (preloadedDetailRef.current?.itemId === selected.id) {
+      const preloaded = preloadedDetailRef.current.entry;
+      preloadedDetailRef.current = null;
+      setDetail({ item: selected, entry: preloaded });
+      return;
+    }
+    setDetail(undefined);
     let current = true;
     const access = readAccessVersion.current;
     void desktopApi.atomicEntry(generation, selected.reference).then(
@@ -1136,7 +1423,8 @@ export function MemoryWorkspaceContent({
   }, []);
 
   useEffect(() => {
-    if (!detailOpen || adding) return;
+    if (!detailOpen || adding || editing !== null || confirmation !== null)
+      return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
@@ -1153,8 +1441,10 @@ export function MemoryWorkspaceContent({
     adding,
     closeDetails,
     compactLayout,
+    confirmation,
     detailOpen,
     detailsExpanded,
+    editing,
     focusDetailToggle,
   ]);
 
@@ -1187,6 +1477,306 @@ export function MemoryWorkspaceContent({
     setAdding(false);
     setAddSubmitted(false);
     setSaveError(null);
+  }
+
+  function closeEdit() {
+    setEditing(null);
+    setEditDraft("");
+    setEditSubmitted(false);
+    setEditError(null);
+    setEditUnknownOutcome(false);
+  }
+
+  function startNativeEdit(entry: AtomicMemoryDetail) {
+    setEditing({
+      kind: "native",
+      entry,
+      originalText: entry.text,
+    });
+    setEditDraft(entry.text);
+    setEditSubmitted(false);
+    setEditError(null);
+    setEditUnknownOutcome(false);
+  }
+
+  function startPreviewEdit(item: MemoryItem) {
+    setEditing({
+      kind: "preview",
+      item,
+      originalText: item.text,
+    });
+    setEditDraft(item.text);
+    setEditSubmitted(false);
+    setEditError(null);
+    setEditUnknownOutcome(false);
+  }
+
+  function applyUpdatedNativeItem(updated: AtomicMemoryDetail) {
+    const nextItem = nativeMemoryItem(updated.artifact, updated.text);
+    preloadedDetailRef.current = { itemId: nextItem.id, entry: updated };
+    setSavedItems((current) =>
+      current.map((item) =>
+        item.reference.artifact_id === updated.artifact.artifact_id
+          ? nextItem
+          : item,
+      ),
+    );
+    setSearch((current) =>
+      current
+        ? {
+            ...current,
+            items: current.items.map((item) =>
+              item.reference.artifact_id === updated.artifact.artifact_id
+                ? nextItem
+                : item,
+            ),
+          }
+        : current,
+    );
+    setSelectedId(nextItem.id);
+    return nextItem;
+  }
+
+  function removeNativeItem(artifactId: string) {
+    preloadedDetailRef.current = null;
+    restoreDetailFocus.current = true;
+    setSavedItems((current) =>
+      current.filter((item) => item.reference.artifact_id !== artifactId),
+    );
+    setSearch((current) =>
+      current
+        ? {
+            ...current,
+            items: current.items.filter(
+              (item) => item.reference.artifact_id !== artifactId,
+            ),
+          }
+        : current,
+    );
+    setDetail(undefined);
+    setSelectedId(null);
+    setDetailsExpanded(false);
+  }
+
+  async function requestCloseEdit() {
+    if (
+      editSaving ||
+      reloadingLatest ||
+      (hasEditDraft && !(await confirm(connectionMessages[language].discard)))
+    )
+      return;
+    closeEdit();
+  }
+
+  async function reloadLatestEntry(artifactId: string, openInEditor: boolean) {
+    if (!activeTarget || reloadingLatest || !canRead) return;
+    if (!canReadState) {
+      setSearchRetry((attempt) => attempt + 1);
+      return;
+    }
+    setReloadingLatest(true);
+    const access = readAccessVersion.current;
+    try {
+      const latestState = await desktopApi.atomicMemoryState(
+        activeTarget.generation,
+        artifactId,
+      );
+      if (!mountedRef.current || access !== readAccessVersion.current) return;
+      if (latestState.state !== "active") {
+        removeNativeItem(artifactId);
+        closeEdit();
+        setForgetError(null);
+        setForgetUnknownOutcome(false);
+        setMemoryNotice({
+          tone: "default",
+          title:
+            latestState.state === "forgotten"
+              ? t.alreadyForgotten
+              : t.notActiveNotice,
+        });
+        return;
+      }
+      const latestEntry = await desktopApi.atomicEntry(
+        activeTarget.generation,
+        latestState.artifact,
+      );
+      if (!mountedRef.current || access !== readAccessVersion.current) return;
+      applyUpdatedNativeItem(latestEntry);
+      setForgetError(null);
+      setForgetUnknownOutcome(false);
+      if (openInEditor) {
+        setEditing({
+          kind: "native",
+          entry: latestEntry,
+          originalText: latestEntry.text,
+        });
+        setEditDraft(latestEntry.text);
+        setEditSubmitted(false);
+        setEditError(null);
+        setEditUnknownOutcome(false);
+      }
+    } catch (error) {
+      if (!mountedRef.current || access !== readAccessVersion.current) return;
+      if (openInEditor) {
+        setEditError(error);
+      } else {
+        setForgetError(error);
+      }
+      refreshAfterReadFailure(error, true);
+    } finally {
+      if (mountedRef.current) setReloadingLatest(false);
+    }
+  }
+
+  async function saveEdit() {
+    setEditSubmitted(true);
+    if (!editing || editSaving || reloadingLatest) return;
+    const text = editDraft.trim();
+    if (!text) return;
+    if (editDraft === editing.originalText) return;
+    if (editing.kind === "preview") {
+      updateMemories((current) =>
+        current.map((memory) =>
+          memory.id === editing.item.id ? { ...memory, text } : memory,
+        ),
+      );
+      setMemoryNotice({ tone: "success", title: t.updated });
+      closeEdit();
+      return;
+    }
+    if (!activeTarget || !canEdit || writePending || editRetryBlocked) return;
+    if (new TextEncoder().encode(editDraft).length > 8192) {
+      setEditError({ code: "invalid_input" });
+      return;
+    }
+    const finish = submissions?.begin(
+      editDraft,
+      activeTarget,
+      serviceName,
+      scopeTitle,
+    );
+    setEditSaving(true);
+    setEditError(null);
+    setEditUnknownOutcome(false);
+    setMemoryNotice(null);
+    const access = readAccessVersion.current;
+    try {
+      const outcome = await desktopApi.replaceAtomicMemory(
+        activeTarget.generation,
+        editing.entry.artifact,
+        editing.entry.kind,
+        editDraft,
+      );
+      finish?.(outcome.record);
+      if (!mountedRef.current) return;
+      if (
+        outcome.record.status === "unknown" ||
+        outcome.record.status === "pending"
+      ) {
+        setEditUnknownOutcome(true);
+        refreshAfterFailure(outcome.record.error);
+        return;
+      }
+      if (outcome.record.status === "failed") {
+        const failure = outcome.record.error ?? { code: "server" };
+        setEditError(failure);
+        refreshAfterFailure(failure);
+        return;
+      }
+      if (!outcome.result) {
+        refreshAfterFailure({ code: "stale_context" });
+        closeEdit();
+        return;
+      }
+      if (access === readAccessVersion.current && !readAccessDenied) {
+        applyUpdatedNativeItem(outcome.result);
+      }
+      setMemoryNotice({ tone: "success", title: t.updated });
+      closeEdit();
+    } catch (error) {
+      const dispatched =
+        typeof error === "object" && error !== null && "dispatched" in error
+          ? error.dispatched
+          : undefined;
+      finish?.(null, typeof dispatched === "boolean" ? dispatched : undefined);
+      if (!mountedRef.current) return;
+      setEditError(error);
+      refreshAfterFailure(error);
+    } finally {
+      if (mountedRef.current) setEditSaving(false);
+    }
+  }
+
+  async function forgetNativeMemory(entry: AtomicMemoryDetail) {
+    if (!activeTarget || !canForget || forgetting || writePending) return;
+    const confirmed = await confirm({
+      title: t.forgetConfirmTitle,
+      message: t.forgetConfirmMessage,
+      confirmLabel: t.forgetConfirmAction,
+      destructive: true,
+    });
+    if (!confirmed || !mountedRef.current) return;
+    setForgetting(true);
+    setForgetError(null);
+    setForgetUnknownOutcome(false);
+    setMemoryNotice(null);
+    const access = readAccessVersion.current;
+    try {
+      const state = await desktopApi.atomicMemoryState(
+        activeTarget.generation,
+        entry.artifact.artifact_id,
+      );
+      if (!mountedRef.current || access !== readAccessVersion.current) return;
+      if (state.state !== "active") {
+        removeNativeItem(entry.artifact.artifact_id);
+        setMemoryNotice({
+          tone: "default",
+          title:
+            state.state === "forgotten"
+              ? t.alreadyForgotten
+              : t.notActiveNotice,
+        });
+        return;
+      }
+      if (state.artifact.revision !== entry.artifact.revision) {
+        setForgetError({ code: "conflict" });
+        return;
+      }
+      const outcome = await desktopApi.forgetAtomicMemory(
+        activeTarget.generation,
+        entry.artifact,
+        state.state_version,
+      );
+      if (!mountedRef.current) return;
+      if (
+        outcome.record.status === "unknown" ||
+        outcome.record.status === "pending"
+      ) {
+        setForgetUnknownOutcome(true);
+        refreshAfterFailure(outcome.record.error);
+        return;
+      }
+      if (outcome.record.status === "failed") {
+        const failure = outcome.record.error ?? { code: "server" };
+        setForgetError(failure);
+        refreshAfterFailure(failure);
+        return;
+      }
+      if (!outcome.result) {
+        refreshAfterFailure({ code: "stale_context" });
+        return;
+      }
+      if (access === readAccessVersion.current && !readAccessDenied) {
+        removeNativeItem(entry.artifact.artifact_id);
+      }
+      setMemoryNotice({ tone: "success", title: t.forgotten });
+    } catch (error) {
+      if (!mountedRef.current) return;
+      setForgetError(error);
+      refreshAfterFailure(error);
+    } finally {
+      if (mountedRef.current) setForgetting(false);
+    }
   }
 
   function updateQuery(value: string) {
@@ -1303,6 +1893,29 @@ export function MemoryWorkspaceContent({
     setStatus("active");
     setSelectedId(item.id);
   }
+
+  const editFieldMissing = editSubmitted && !editDraft.trim();
+  const editUnchanged = editing !== null && editDraft === editing.originalText;
+  let editFieldDescribedBy: string | undefined;
+  if (editFieldMissing) {
+    editFieldDescribedBy = "memory-edit-content-error";
+  } else if (editUnchanged) {
+    editFieldDescribedBy = "memory-edit-unchanged-hint";
+  }
+  const editReloadAction =
+    editing?.kind === "native" && canRead && canReadState ? (
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={reloadingLatest || editSaving}
+        onClick={() =>
+          void reloadLatestEntry(editing.entry.artifact.artifact_id, true)
+        }
+      >
+        {reloadingLatest ? t.reloadingLatest : t.reloadLatest}
+      </Button>
+    ) : undefined;
 
   return (
     <div ref={workspaceRef} className="memory-workspace">
@@ -1575,6 +2188,31 @@ export function MemoryWorkspaceContent({
                   <NativeMemoryDetail
                     entry={currentDetail.entry}
                     language={language}
+                    canEdit={canEdit}
+                    canForget={canForget}
+                    editRestriction={editRestriction}
+                    forgetRestriction={forgetRestriction}
+                    actionBusy={
+                      forgetting ||
+                      editSaving ||
+                      reloadingLatest ||
+                      !!writePending
+                    }
+                    forgetting={forgetting}
+                    forgetError={forgetError}
+                    forgetUnknownOutcome={forgetUnknownOutcome}
+                    canReloadLatest={!!canRead && canReadState}
+                    reloadingLatest={reloadingLatest}
+                    onEdit={() => startNativeEdit(currentDetail.entry)}
+                    onForget={() =>
+                      void forgetNativeMemory(currentDetail.entry)
+                    }
+                    onReloadLatest={() =>
+                      void reloadLatestEntry(
+                        currentDetail.entry.artifact.artifact_id,
+                        false,
+                      )
+                    }
                   />
                 ) : (
                   <section className="memory-detail-section">
@@ -1587,7 +2225,21 @@ export function MemoryWorkspaceContent({
                     ) : native ? (
                       <PageFeedback compact kind="loading" title={t.reading} />
                     ) : (
-                      <p className="memory-detail-text">{selected.text}</p>
+                      <>
+                        <p className="memory-detail-text">{selected.text}</p>
+                        {previewSelection && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => startPreviewEdit(previewSelection)}
+                            >
+                              {t.edit}
+                            </Button>
+                          </div>
+                        )}
+                      </>
                     )}
                   </section>
                 )}
@@ -1686,6 +2338,15 @@ export function MemoryWorkspaceContent({
           tone={savedCount > 0 ? "success" : "default"}
         />
       )}
+      {memoryNotice && (
+        <ActionNotification
+          icon={memoryNotice.tone === "success" ? <CircleCheck /> : <Info />}
+          title={memoryNotice.title}
+          closeLabel={t.closeNotification}
+          onClose={() => setMemoryNotice(null)}
+          tone={memoryNotice.tone}
+        />
+      )}
 
       {adding && (
         <Dialog
@@ -1771,6 +2432,138 @@ export function MemoryWorkspaceContent({
                   disabled={!canSave || saving || writePending || retryBlocked}
                 >
                   {saving ? t.saving : t.save}
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {editing && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) void requestCloseEdit();
+          }}
+        >
+          <DialogContent>
+            <form
+              className="memory-entry-form contents"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void saveEdit();
+              }}
+            >
+              <DialogHeader>
+                <DialogTitle>{t.editTitle}</DialogTitle>
+                {!editSaving && !reloadingLatest && (
+                  <DialogCloseButton label={t.closeEdit} />
+                )}
+              </DialogHeader>
+              <DialogBody>
+                {(editUnknownOutcome || editRetryBlocked) && (
+                  <PageFeedback
+                    compact
+                    kind="warning"
+                    title={t.editUnknown}
+                    action={editReloadAction}
+                  />
+                )}
+                {editError != null &&
+                  (connectionErrorCode(editError) === "conflict" &&
+                  editing.kind === "native" ? (
+                    <ErrorFeedback
+                      error={editError}
+                      language={language}
+                      title={t.conflictTitle}
+                      action={editReloadAction}
+                    >
+                      <p>{t.conflictEditDetail}</p>
+                    </ErrorFeedback>
+                  ) : (
+                    <ErrorFeedback error={editError} language={language} />
+                  ))}
+                <dl className="memory-entry-context">
+                  <div>
+                    <dt>{t.serviceName}</dt>
+                    <dd>{serviceName}</dd>
+                  </div>
+                  <div>
+                    <dt>{t.serviceEndpoint}</dt>
+                    <dd title={serviceEndpoint}>{serviceEndpoint}</dd>
+                  </div>
+                  <div>
+                    <dt>{t.currentSpace}</dt>
+                    <dd>
+                      {scopeTitle}
+                      {native && (
+                        <small className="block whitespace-normal break-all">
+                          {scopeId}
+                        </small>
+                      )}
+                    </dd>
+                  </div>
+                  {editing.kind === "native" && (
+                    <div>
+                      <dt>{t.currentRevision}</dt>
+                      <dd>{editing.entry.artifact.revision}</dd>
+                    </div>
+                  )}
+                </dl>
+                <Field>
+                  <FieldLabel htmlFor="memory-edit-content">
+                    {t.content}
+                  </FieldLabel>
+                  <Textarea
+                    id="memory-edit-content"
+                    autoFocus
+                    readOnly={editSaving || reloadingLatest}
+                    aria-invalid={editFieldMissing}
+                    aria-describedby={editFieldDescribedBy}
+                    rows={5}
+                    value={editDraft}
+                    onChange={(event) => {
+                      setEditDraft(event.target.value);
+                      setEditUnknownOutcome(false);
+                    }}
+                  />
+                  {editFieldMissing && (
+                    <FieldError asChild>
+                      <span id="memory-edit-content-error">
+                        {t.contentRequired}
+                      </span>
+                    </FieldError>
+                  )}
+                  {!editFieldMissing && editUnchanged && (
+                    <span
+                      id="memory-edit-unchanged-hint"
+                      className="text-muted-foreground text-xs"
+                    >
+                      {t.noChangesHint}
+                    </span>
+                  )}
+                </Field>
+              </DialogBody>
+              <DialogFooter>
+                <Button
+                  variant="outline"
+                  type="button"
+                  disabled={editSaving || reloadingLatest}
+                  onClick={() => void requestCloseEdit()}
+                >
+                  {t.cancel}
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={
+                    (editing.kind === "native" &&
+                      (!canEdit || !!writePending || editRetryBlocked)) ||
+                    editSaving ||
+                    reloadingLatest ||
+                    editDraft === editing.originalText
+                  }
+                >
+                  {editSaving ? t.saving : t.saveEdit}
                 </Button>
               </DialogFooter>
             </form>

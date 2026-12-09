@@ -41,6 +41,9 @@ const wanted = [
   "remember_memory",
   "search_memory",
   "get_artifact_revision",
+  "replace_artifact",
+  "get_atomic_memory_state",
+  "change_atomic_memory_lifecycle",
   "get_stats",
 ];
 const operations = {};

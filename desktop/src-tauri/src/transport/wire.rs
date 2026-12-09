@@ -526,6 +526,101 @@ impl ArtifactRevision {
     }
 }
 
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS, Default,
+)]
+pub enum AtomicMemoryContentSchema {
+    #[serde(rename = "powercontext.atomic-memory.v1")]
+    #[default]
+    PowercontextAtomicMemoryV1,
+}
+
+impl std::fmt::Display for AtomicMemoryContentSchema {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::PowercontextAtomicMemoryV1 => write!(f, "powercontext.atomic-memory.v1"),
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AtomicMemoryInput {
+    #[serde(rename = "artifact")]
+    pub artifact: ArtifactReference,
+    #[serde(rename = "state_version")]
+    pub state_version: i64,
+}
+
+impl AtomicMemoryInput {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(artifact: ArtifactReference, state_version: i64) -> AtomicMemoryInput {
+        AtomicMemoryInput {
+            artifact,
+            state_version,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AtomicMemoryLifecycleRequest {
+    #[serde(rename = "scope_id")]
+    pub scope_id: String,
+    #[serde(rename = "target")]
+    pub target: AtomicMemoryInput,
+    #[serde(rename = "state")]
+    pub state: AtomicMemoryLifecycleState,
+}
+
+impl AtomicMemoryLifecycleRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        scope_id: String,
+        target: AtomicMemoryInput,
+        state: AtomicMemoryLifecycleState,
+    ) -> AtomicMemoryLifecycleRequest {
+        AtomicMemoryLifecycleRequest {
+            scope_id,
+            target,
+            state,
+        }
+    }
+}
+
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS, Default,
+)]
+pub enum AtomicMemoryLifecycleState {
+    #[serde(rename = "forgotten")]
+    #[default]
+    Forgotten,
+}
+
+impl std::fmt::Display for AtomicMemoryLifecycleState {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::Forgotten => write!(f, "forgotten"),
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AtomicMemoryMutationResponse {
+    #[serde(rename = "changed")]
+    pub changed: bool,
+    #[serde(rename = "records")]
+    pub records: Vec<AtomicMemoryRecord>,
+}
+
+impl AtomicMemoryMutationResponse {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(changed: bool, records: Vec<AtomicMemoryRecord>) -> AtomicMemoryMutationResponse {
+        AtomicMemoryMutationResponse { changed, records }
+    }
+}
+
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct AtomicMemoryRecord {
@@ -647,6 +742,72 @@ impl std::fmt::Display for AtomicMemoryState {
             Self::Forgotten => write!(f, "forgotten"),
             Self::Merged => write!(f, "merged"),
             Self::Retired => write!(f, "retired"),
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AtomicMemoryStateResponse {
+    #[serde(rename = "artifact")]
+    pub artifact: ArtifactReference,
+    #[serde(rename = "state")]
+    pub state: AtomicMemoryState,
+    #[serde(rename = "state_version")]
+    pub state_version: i64,
+    #[ts(type = "string | null")]
+    #[serde(rename = "merged_into_id", deserialize_with = "Option::deserialize")]
+    pub merged_into_id: Option<String>,
+}
+
+impl AtomicMemoryStateResponse {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        artifact: ArtifactReference,
+        state: AtomicMemoryState,
+        state_version: i64,
+        merged_into_id: Option<String>,
+    ) -> AtomicMemoryStateResponse {
+        AtomicMemoryStateResponse {
+            artifact,
+            state,
+            state_version,
+            merged_into_id,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AtomicMemoryWriteContent {
+    #[ts(optional)]
+    #[serde(rename = "schema", skip_serializing_if = "Option::is_none")]
+    pub schema: Option<AtomicMemoryContentSchema>,
+    #[serde(rename = "kind")]
+    pub kind: String,
+    /// Memory text is NFC-normalized and trimmed before enforcing an 8192 UTF-8 byte limit.
+    #[serde(rename = "text")]
+    pub text: String,
+    /// Optional supplied single-line summary. When omitted, the Server stores a whitespace-collapsed text prefix of at most 200 Unicode characters, including a trailing ellipsis when truncated. Explicit writes do not invoke a generation model.
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "description",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub description: Option<Option<String>>,
+}
+
+impl AtomicMemoryWriteContent {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(kind: String, text: String) -> AtomicMemoryWriteContent {
+        AtomicMemoryWriteContent {
+            schema: None,
+            kind,
+            text,
+            description: None,
         }
     }
 }
@@ -1215,6 +1376,40 @@ pub enum ExactScopeSelectionMode {
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
+pub struct ExperienceProposal {
+    #[serde(rename = "situation")]
+    pub situation: String,
+    #[serde(rename = "action")]
+    pub action: String,
+    #[serde(rename = "outcome")]
+    pub outcome: String,
+    #[serde(rename = "lesson")]
+    pub lesson: String,
+    #[ts(optional)]
+    #[serde(rename = "failure", skip_serializing_if = "Option::is_none")]
+    pub failure: Option<FailureRecord>,
+}
+
+impl ExperienceProposal {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        situation: String,
+        action: String,
+        outcome: String,
+        lesson: String,
+    ) -> ExperienceProposal {
+        ExperienceProposal {
+            situation,
+            action,
+            outcome,
+            lesson,
+            failure: None,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct ExtractionBackground {
     /// Placement of the Memory Supervisor. None means no background executor; synchronous flush may still work.
     #[serde(rename = "location")]
@@ -1424,6 +1619,77 @@ pub enum Configuration {
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
+pub struct FailureRecord {
+    #[serde(rename = "signature")]
+    pub signature: FailureSignature,
+    #[serde(rename = "repair_surface")]
+    pub repair_surface: RepairSurface,
+    #[serde(rename = "verification")]
+    pub verification: FailureVerification,
+}
+
+impl FailureRecord {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        signature: FailureSignature,
+        repair_surface: RepairSurface,
+        verification: FailureVerification,
+    ) -> FailureRecord {
+        FailureRecord {
+            signature,
+            repair_surface,
+            verification,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct FailureSignature {
+    #[serde(rename = "recall_cue")]
+    pub recall_cue: String,
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "symptom",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub symptom: Option<Option<String>>,
+}
+
+impl FailureSignature {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(recall_cue: String) -> FailureSignature {
+        FailureSignature {
+            recall_cue,
+            symptom: None,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct FailureVerification {
+    #[serde(rename = "condition")]
+    pub condition: String,
+    #[serde(rename = "check_subject")]
+    pub check_subject: String,
+}
+
+impl FailureVerification {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(condition: String, check_subject: String) -> FailureVerification {
+        FailureVerification {
+            condition,
+            check_subject,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct FamilyCount {
     #[serde(rename = "family")]
     pub family: String,
@@ -1480,6 +1746,279 @@ impl GetStatsRequest {
             period: None,
             include_processing: None,
         }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffArtifactCitation {
+    #[serde(rename = "kind")]
+    pub kind: HandoffArtifactCitationKind,
+    #[serde(rename = "artifact_ref")]
+    pub artifact_ref: ArtifactReference,
+}
+
+impl HandoffArtifactCitation {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        kind: HandoffArtifactCitationKind,
+        artifact_ref: ArtifactReference,
+    ) -> HandoffArtifactCitation {
+        HandoffArtifactCitation { kind, artifact_ref }
+    }
+}
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS, Default,
+)]
+pub enum HandoffArtifactCitationKind {
+    #[serde(rename = "artifact")]
+    #[default]
+    Artifact,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(untagged)]
+pub enum HandoffCitation {
+    #[serde(rename = "source")]
+    Source(HandoffSourceCitation),
+    #[serde(rename = "artifact")]
+    Artifact(HandoffArtifactCitation),
+}
+
+impl Default for HandoffCitation {
+    fn default() -> Self {
+        Self::Source(Default::default())
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffContent {
+    #[ts(optional)]
+    #[serde(rename = "generation", skip_serializing_if = "Option::is_none")]
+    pub generation: Option<HandoffGenerationMetadata>,
+    #[serde(rename = "schema")]
+    pub schema: HandoffSchema,
+    #[serde(rename = "objective")]
+    pub objective: String,
+    #[serde(rename = "state")]
+    pub state: Vec<HandoffStatement>,
+    #[serde(rename = "disposition")]
+    pub disposition: HandoffDisposition,
+    #[serde(rename = "next_action")]
+    pub next_action: HandoffStatement,
+    #[serde(rename = "omissions")]
+    pub omissions: Vec<HandoffOmission>,
+}
+
+impl HandoffContent {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        schema: HandoffSchema,
+        objective: String,
+        state: Vec<HandoffStatement>,
+        disposition: HandoffDisposition,
+        next_action: HandoffStatement,
+        omissions: Vec<HandoffOmission>,
+    ) -> HandoffContent {
+        HandoffContent {
+            generation: None,
+            schema,
+            objective,
+            state,
+            disposition,
+            next_action,
+            omissions,
+        }
+    }
+}
+
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS, Default,
+)]
+pub enum HandoffDisposition {
+    #[serde(rename = "continuable")]
+    #[default]
+    Continuable,
+    #[serde(rename = "blocked")]
+    Blocked,
+    #[serde(rename = "complete")]
+    Complete,
+}
+
+impl std::fmt::Display for HandoffDisposition {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::Continuable => write!(f, "continuable"),
+            Self::Blocked => write!(f, "blocked"),
+            Self::Complete => write!(f, "complete"),
+        }
+    }
+}
+
+/// HandoffGenerationMetadata : Server-derived, persisted generation origin. Raw copied metadata is not accepted as verified input without a valid receipt. Prompt references are configuration lineage, not factual citations.
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffGenerationMetadata {
+    #[serde(rename = "scope_id")]
+    pub scope_id: String,
+    #[serde(rename = "prompt_key")]
+    pub prompt_key: HandoffPromptKey,
+    #[serde(rename = "selection")]
+    pub selection: Selection,
+    #[serde(rename = "artifact")]
+    pub artifact: ArtifactReference,
+    #[serde(rename = "definition_version")]
+    pub definition_version: String,
+    #[serde(rename = "builtin_version")]
+    pub builtin_version: String,
+    #[serde(rename = "compiled_digest")]
+    pub compiled_digest: String,
+    #[serde(rename = "original_draft_digest")]
+    pub original_draft_digest: String,
+    #[serde(rename = "edit_status")]
+    pub edit_status: EditStatus,
+}
+
+impl HandoffGenerationMetadata {
+    /// Server-derived, persisted generation origin. Raw copied metadata is not accepted as verified input without a valid receipt. Prompt references are configuration lineage, not factual citations.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        scope_id: String,
+        prompt_key: HandoffPromptKey,
+        selection: Selection,
+        artifact: ArtifactReference,
+        definition_version: String,
+        builtin_version: String,
+        compiled_digest: String,
+        original_draft_digest: String,
+        edit_status: EditStatus,
+    ) -> HandoffGenerationMetadata {
+        HandoffGenerationMetadata {
+            scope_id,
+            prompt_key,
+            selection,
+            artifact,
+            definition_version,
+            builtin_version,
+            compiled_digest,
+            original_draft_digest,
+            edit_status,
+        }
+    }
+}
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS, Default,
+)]
+pub enum Selection {
+    #[serde(rename = "built_in")]
+    #[default]
+    BuiltIn,
+    #[serde(rename = "artifact")]
+    Artifact,
+}
+
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS, Default,
+)]
+pub enum EditStatus {
+    #[serde(rename = "unchanged")]
+    #[default]
+    Unchanged,
+    #[serde(rename = "edited")]
+    Edited,
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffOmission {
+    #[serde(rename = "text")]
+    pub text: String,
+    #[serde(rename = "citation")]
+    pub citation: HandoffCitation,
+}
+
+impl HandoffOmission {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(text: String, citation: HandoffCitation) -> HandoffOmission {
+        HandoffOmission { text, citation }
+    }
+}
+
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS, Default,
+)]
+pub enum HandoffPromptKey {
+    #[serde(rename = "handoff.generate")]
+    #[default]
+    HandoffGenerate,
+}
+
+impl std::fmt::Display for HandoffPromptKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::HandoffGenerate => write!(f, "handoff.generate"),
+        }
+    }
+}
+
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS, Default,
+)]
+pub enum HandoffSchema {
+    #[serde(rename = "powercontext.handoff.v1")]
+    #[default]
+    PowercontextHandoffV1,
+}
+
+impl std::fmt::Display for HandoffSchema {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::PowercontextHandoffV1 => write!(f, "powercontext.handoff.v1"),
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffSourceCitation {
+    #[serde(rename = "kind")]
+    pub kind: HandoffSourceCitationKind,
+    #[serde(rename = "source_ref")]
+    pub source_ref: SourceReference,
+}
+
+impl HandoffSourceCitation {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        kind: HandoffSourceCitationKind,
+        source_ref: SourceReference,
+    ) -> HandoffSourceCitation {
+        HandoffSourceCitation { kind, source_ref }
+    }
+}
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS, Default,
+)]
+pub enum HandoffSourceCitationKind {
+    #[serde(rename = "source")]
+    #[default]
+    Source,
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct HandoffStatement {
+    #[serde(rename = "text")]
+    pub text: String,
+    #[serde(rename = "citations")]
+    pub citations: Vec<HandoffCitation>,
+}
+
+impl HandoffStatement {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(text: String, citations: Vec<HandoffCitation>) -> HandoffStatement {
+        HandoffStatement { text, citations }
     }
 }
 
@@ -2028,6 +2567,32 @@ impl std::fmt::Display for ProcessingState {
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
+pub struct ProfileWriteContent {
+    #[serde(rename = "content")]
+    pub content: String,
+    #[ts(optional)]
+    #[ts(type = "number | null")]
+    #[serde(
+        rename = "restored_from_revision",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub restored_from_revision: Option<Option<i64>>,
+}
+
+impl ProfileWriteContent {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(content: String) -> ProfileWriteContent {
+        ProfileWriteContent {
+            content,
+            restored_from_revision: None,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct PromptCapability {
     #[serde(rename = "status")]
     pub status: PromptCapabilityStatus,
@@ -2096,6 +2661,85 @@ pub enum BuiltinProfile {
     Coding,
     #[serde(rename = "conversation")]
     Conversation,
+}
+
+/// PromptContent : Canonical content is limited to 256 KiB. Auto requires empty instructions and demonstrations; Custom requires non-blank trimmed NFC instructions. Demonstrations must match the registered operation types.
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct PromptContent {
+    #[serde(rename = "schema_version")]
+    pub schema_version: SchemaVersion,
+    #[serde(rename = "mode")]
+    pub mode: PromptContentMode,
+    #[serde(rename = "instructions")]
+    pub instructions: String,
+    #[serde(rename = "demonstrations")]
+    pub demonstrations: Vec<PromptDemonstration>,
+}
+
+impl PromptContent {
+    /// Canonical content is limited to 256 KiB. Auto requires empty instructions and demonstrations; Custom requires non-blank trimmed NFC instructions. Demonstrations must match the registered operation types.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        schema_version: SchemaVersion,
+        mode: PromptContentMode,
+        instructions: String,
+        demonstrations: Vec<PromptDemonstration>,
+    ) -> PromptContent {
+        PromptContent {
+            schema_version,
+            mode,
+            instructions,
+            demonstrations,
+        }
+    }
+}
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS, Default,
+)]
+pub enum SchemaVersion {
+    #[serde(rename = "powercontext.prompt.v1")]
+    #[default]
+    PowercontextPromptV1,
+}
+
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS, Default,
+)]
+pub enum PromptContentMode {
+    #[serde(rename = "auto")]
+    #[default]
+    Auto,
+    #[serde(rename = "custom")]
+    Custom,
+}
+
+/// PromptDemonstration : A typed input/output pair limited to 64 KiB of canonical JSON.
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct PromptDemonstration {
+    /// Complete JSON input matching the registered Prompt Definition.
+    #[ts(type = "unknown | null")]
+    #[serde(rename = "input", deserialize_with = "Option::deserialize")]
+    pub input: Option<serde_json::Value>,
+    /// Desired JSON output matching the registered Prompt Definition.
+    #[ts(type = "unknown | null")]
+    #[serde(rename = "expected_output", deserialize_with = "Option::deserialize")]
+    pub expected_output: Option<serde_json::Value>,
+}
+
+impl PromptDemonstration {
+    /// A typed input/output pair limited to 64 KiB of canonical JSON.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        input: Option<serde_json::Value>,
+        expected_output: Option<serde_json::Value>,
+    ) -> PromptDemonstration {
+        PromptDemonstration {
+            input,
+            expected_output,
+        }
+    }
 }
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -2368,6 +3012,385 @@ impl RememberMemoryRequest {
             reason: None,
             expected_revision: None,
             description: None,
+        }
+    }
+}
+
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS, Default,
+)]
+pub enum RepairSurface {
+    #[serde(rename = "experience_content")]
+    #[default]
+    ExperienceContent,
+    #[serde(rename = "working_state")]
+    WorkingState,
+    #[serde(rename = "recall_policy")]
+    RecallPolicy,
+    #[serde(rename = "acceptance_check")]
+    AcceptanceCheck,
+}
+
+impl std::fmt::Display for RepairSurface {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::ExperienceContent => write!(f, "experience_content"),
+            Self::WorkingState => write!(f, "working_state"),
+            Self::RecallPolicy => write!(f, "recall_policy"),
+            Self::AcceptanceCheck => write!(f, "acceptance_check"),
+        }
+    }
+}
+
+/// ReplaceArtifactRequest : The complete content for the family in the path. A plugin family's content is any object, so a built-in family's request also matches the plugin branch; the path family selects the branch the Server applies.
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceArtifactRequest {
+    #[ts(type = "Record<string, unknown>")]
+    #[serde(rename = "content")]
+    pub content: std::collections::HashMap<String, serde_json::Value>,
+    /// Historical Profile revision restored by this replacement. Must match content.restored_from_revision when both are set.
+    #[ts(optional)]
+    #[ts(type = "number | null")]
+    #[serde(
+        rename = "restored_from_revision",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub restored_from_revision: Option<Option<i64>>,
+    /// Required when restored_from_revision or content.restored_from_revision is set.
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "reason",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reason: Option<Option<String>>,
+}
+
+impl ReplaceArtifactRequest {
+    /// The complete content for the family in the path. A plugin family's content is any object, so a built-in family's request also matches the plugin branch; the path family selects the branch the Server applies.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        content: std::collections::HashMap<String, serde_json::Value>,
+    ) -> ReplaceArtifactRequest {
+        ReplaceArtifactRequest {
+            content,
+            restored_from_revision: None,
+            reason: None,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceAtomicMemoryArtifactRequest {
+    #[serde(rename = "content")]
+    pub content: AtomicMemoryWriteContent,
+}
+
+impl ReplaceAtomicMemoryArtifactRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(content: AtomicMemoryWriteContent) -> ReplaceAtomicMemoryArtifactRequest {
+        ReplaceAtomicMemoryArtifactRequest { content }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceExperienceArtifactRequest {
+    #[serde(rename = "content")]
+    pub content: ExperienceProposal,
+    #[ts(optional)]
+    #[ts(type = "number | null")]
+    #[serde(
+        rename = "restored_from_revision",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub restored_from_revision: Option<Option<i64>>,
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "reason",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reason: Option<Option<String>>,
+}
+
+impl ReplaceExperienceArtifactRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(content: ExperienceProposal) -> ReplaceExperienceArtifactRequest {
+        ReplaceExperienceArtifactRequest {
+            content,
+            restored_from_revision: None,
+            reason: None,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceHandoffArtifactRequest {
+    #[serde(rename = "content")]
+    pub content: HandoffContent,
+    #[ts(optional)]
+    #[ts(type = "number | null")]
+    #[serde(
+        rename = "restored_from_revision",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub restored_from_revision: Option<Option<i64>>,
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "reason",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reason: Option<Option<String>>,
+}
+
+impl ReplaceHandoffArtifactRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(content: HandoffContent) -> ReplaceHandoffArtifactRequest {
+        ReplaceHandoffArtifactRequest {
+            content,
+            restored_from_revision: None,
+            reason: None,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceMemoryArtifactContent {
+    #[serde(rename = "entries")]
+    pub entries: Vec<ReplaceMemoryArtifactEntry>,
+}
+
+impl ReplaceMemoryArtifactContent {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(entries: Vec<ReplaceMemoryArtifactEntry>) -> ReplaceMemoryArtifactContent {
+        ReplaceMemoryArtifactContent { entries }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceMemoryArtifactEntry {
+    /// Existing logical entry to revise. Omit to append a new entry.
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "entry_id",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub entry_id: Option<Option<String>>,
+    /// Open application-defined kind; the Server preserves the supplied value.
+    #[serde(rename = "kind")]
+    pub kind: String,
+    #[serde(rename = "text")]
+    pub text: String,
+}
+
+impl ReplaceMemoryArtifactEntry {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(kind: String, text: String) -> ReplaceMemoryArtifactEntry {
+        ReplaceMemoryArtifactEntry {
+            entry_id: None,
+            kind,
+            text,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceMemoryArtifactRequest {
+    #[serde(rename = "content")]
+    pub content: ReplaceMemoryArtifactContent,
+}
+
+impl ReplaceMemoryArtifactRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(content: ReplaceMemoryArtifactContent) -> ReplaceMemoryArtifactRequest {
+        ReplaceMemoryArtifactRequest { content }
+    }
+}
+
+/// ReplacePluginArtifactRequest : Complete content of a plugin Artifact; core stores it unchanged and indexes the declared fields.
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReplacePluginArtifactRequest {
+    #[ts(type = "Record<string, unknown>")]
+    #[serde(rename = "content")]
+    pub content: std::collections::HashMap<String, serde_json::Value>,
+}
+
+impl ReplacePluginArtifactRequest {
+    /// Complete content of a plugin Artifact; core stores it unchanged and indexes the declared fields.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        content: std::collections::HashMap<String, serde_json::Value>,
+    ) -> ReplacePluginArtifactRequest {
+        ReplacePluginArtifactRequest { content }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceProfileArtifactRequest {
+    #[serde(rename = "content")]
+    pub content: ProfileWriteContent,
+    /// Historical Profile revision restored by this replacement. Must match content.restored_from_revision when both are set.
+    #[ts(optional)]
+    #[ts(type = "number | null")]
+    #[serde(
+        rename = "restored_from_revision",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub restored_from_revision: Option<Option<i64>>,
+    /// Required when restored_from_revision or content.restored_from_revision is set.
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "reason",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reason: Option<Option<String>>,
+}
+
+impl ReplaceProfileArtifactRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(content: ProfileWriteContent) -> ReplaceProfileArtifactRequest {
+        ReplaceProfileArtifactRequest {
+            content,
+            restored_from_revision: None,
+            reason: None,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReplacePromptArtifactRequest {
+    #[serde(rename = "content")]
+    pub content: PromptContent,
+    #[ts(optional)]
+    #[ts(type = "number | null")]
+    #[serde(
+        rename = "restored_from_revision",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub restored_from_revision: Option<Option<i64>>,
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "reason",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reason: Option<Option<String>>,
+}
+
+impl ReplacePromptArtifactRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(content: PromptContent) -> ReplacePromptArtifactRequest {
+        ReplacePromptArtifactRequest {
+            content,
+            restored_from_revision: None,
+            reason: None,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceSkillArtifactRequest {
+    #[serde(rename = "content")]
+    pub content: SkillProposal,
+    #[ts(optional)]
+    #[ts(type = "number | null")]
+    #[serde(
+        rename = "restored_from_revision",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub restored_from_revision: Option<Option<i64>>,
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "reason",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reason: Option<Option<String>>,
+}
+
+impl ReplaceSkillArtifactRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(content: SkillProposal) -> ReplaceSkillArtifactRequest {
+        ReplaceSkillArtifactRequest {
+            content,
+            restored_from_revision: None,
+            reason: None,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceTopicMemoryArtifactRequest {
+    #[serde(rename = "content")]
+    pub content: TopicMemoryWriteContent,
+    #[ts(optional)]
+    #[ts(type = "number | null")]
+    #[serde(
+        rename = "restored_from_revision",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub restored_from_revision: Option<Option<i64>>,
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "reason",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reason: Option<Option<String>>,
+}
+
+impl ReplaceTopicMemoryArtifactRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(content: TopicMemoryWriteContent) -> ReplaceTopicMemoryArtifactRequest {
+        ReplaceTopicMemoryArtifactRequest {
+            content,
+            restored_from_revision: None,
+            reason: None,
         }
     }
 }
@@ -2734,6 +3757,108 @@ pub enum Product {
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
+pub struct SkillPackageReference {
+    #[serde(rename = "tree_digest")]
+    pub tree_digest: String,
+    #[serde(rename = "archive_digest")]
+    pub archive_digest: String,
+    #[serde(rename = "file_count")]
+    pub file_count: i64,
+    #[serde(rename = "uncompressed_size")]
+    pub uncompressed_size: i64,
+    #[serde(rename = "archive_size")]
+    pub archive_size: i64,
+}
+
+impl SkillPackageReference {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        tree_digest: String,
+        archive_digest: String,
+        file_count: i64,
+        uncompressed_size: i64,
+        archive_size: i64,
+    ) -> SkillPackageReference {
+        SkillPackageReference {
+            tree_digest,
+            archive_digest,
+            file_count,
+            uncompressed_size,
+            archive_size,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct SkillProposal {
+    #[serde(rename = "name")]
+    pub name: String,
+    #[serde(rename = "description")]
+    pub description: String,
+    #[serde(rename = "instructions")]
+    pub instructions: String,
+    #[serde(rename = "validation")]
+    pub validation: Vec<String>,
+    #[ts(optional)]
+    #[serde(rename = "package", skip_serializing_if = "Option::is_none")]
+    pub package: Option<SkillPackageReference>,
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "license",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub license: Option<Option<String>>,
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "compatibility",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub compatibility: Option<Option<String>>,
+    #[ts(optional)]
+    #[serde(rename = "metadata", skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<std::collections::HashMap<String, String>>,
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "allowed_tools",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub allowed_tools: Option<Option<String>>,
+}
+
+impl SkillProposal {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        name: String,
+        description: String,
+        instructions: String,
+        validation: Vec<String>,
+    ) -> SkillProposal {
+        SkillProposal {
+            name,
+            description,
+            instructions,
+            validation,
+            package: None,
+            license: None,
+            compatibility: None,
+            metadata: None,
+            allowed_tools: None,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct SourceInventoryStatistics {
     #[serde(rename = "total")]
     pub total: i64,
@@ -2817,6 +3942,30 @@ pub enum SourceLocator {
 impl Default for SourceLocator {
     fn default() -> Self {
         Self::Sequence(Default::default())
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct SourceReference {
+    /// Stable Source type.
+    #[serde(rename = "name")]
+    pub name: String,
+    #[serde(rename = "source_id")]
+    pub source_id: String,
+    #[ts(optional)]
+    #[serde(rename = "locator", skip_serializing_if = "Option::is_none")]
+    pub locator: Option<SourceLocator>,
+}
+
+impl SourceReference {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(name: String, source_id: String) -> SourceReference {
+        SourceReference {
+            name,
+            source_id,
+            locator: None,
+        }
     }
 }
 
@@ -2984,6 +4133,28 @@ impl TokenEstimatorProfile {
 
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
+pub struct TopicMemoryWriteContent {
+    #[serde(rename = "title")]
+    pub title: String,
+    #[serde(rename = "summary")]
+    pub summary: String,
+    #[serde(rename = "detail")]
+    pub detail: String,
+}
+
+impl TopicMemoryWriteContent {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(title: String, summary: String, detail: String) -> TopicMemoryWriteContent {
+        TopicMemoryWriteContent {
+            title,
+            summary,
+            detail,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct UsageStatistics {
     #[serde(rename = "period")]
     pub period: ResolvedUsagePeriod,
@@ -3031,10 +4202,17 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         format!("type ArtifactReadFamily = {};", <String as ts_rs::TS>::name(config)),
         <ArtifactReference as ts_rs::TS>::decl(config),
         <ArtifactRevision as ts_rs::TS>::decl(config),
+        <AtomicMemoryContentSchema as ts_rs::TS>::decl(config),
+        <AtomicMemoryInput as ts_rs::TS>::decl(config),
+        <AtomicMemoryLifecycleRequest as ts_rs::TS>::decl(config),
+        <AtomicMemoryLifecycleState as ts_rs::TS>::decl(config),
+        <AtomicMemoryMutationResponse as ts_rs::TS>::decl(config),
         <AtomicMemoryRecord as ts_rs::TS>::decl(config),
         <AtomicMemorySearchHit as ts_rs::TS>::decl(config),
         <AtomicMemorySearchMode as ts_rs::TS>::decl(config),
         <AtomicMemoryState as ts_rs::TS>::decl(config),
+        <AtomicMemoryStateResponse as ts_rs::TS>::decl(config),
+        <AtomicMemoryWriteContent as ts_rs::TS>::decl(config),
         <BootstrapDeliveryReading as ts_rs::TS>::decl(config),
         <BootstrapDeliveryStatistics as ts_rs::TS>::decl(config),
         <BootstrapReceiptState as ts_rs::TS>::decl(config),
@@ -3050,19 +4228,36 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <ContextProtectionCapabilitiesLimits as ts_rs::TS>::decl(config),
         <ContractVersion as ts_rs::TS>::decl(config),
         <DreamOperation as ts_rs::TS>::decl(config),
+        <EditStatus as ts_rs::TS>::decl(config),
         <Effect as ts_rs::TS>::decl(config),
         <ErrorDetail as ts_rs::TS>::decl(config),
         <ErrorResponse as ts_rs::TS>::decl(config),
         <ExactScopeSelection as ts_rs::TS>::decl(config),
         <ExactScopeSelectionMode as ts_rs::TS>::decl(config),
+        <ExperienceProposal as ts_rs::TS>::decl(config),
         <ExtractionBackground as ts_rs::TS>::decl(config),
         <ExtractionFailure as ts_rs::TS>::decl(config),
         <ExtractionObservation as ts_rs::TS>::decl(config),
         <ExtractionObservationStatus as ts_rs::TS>::decl(config),
         <ExtractionStatus as ts_rs::TS>::decl(config),
+        <FailureRecord as ts_rs::TS>::decl(config),
+        <FailureSignature as ts_rs::TS>::decl(config),
+        <FailureVerification as ts_rs::TS>::decl(config),
         <FamilyCount as ts_rs::TS>::decl(config),
         <FeatureContract as ts_rs::TS>::decl(config),
         <GetStatsRequest as ts_rs::TS>::decl(config),
+        <HandoffArtifactCitation as ts_rs::TS>::decl(config),
+        <HandoffArtifactCitationKind as ts_rs::TS>::decl(config),
+        <HandoffCitation as ts_rs::TS>::decl(config),
+        <HandoffContent as ts_rs::TS>::decl(config),
+        <HandoffDisposition as ts_rs::TS>::decl(config),
+        <HandoffGenerationMetadata as ts_rs::TS>::decl(config),
+        <HandoffOmission as ts_rs::TS>::decl(config),
+        <HandoffPromptKey as ts_rs::TS>::decl(config),
+        <HandoffSchema as ts_rs::TS>::decl(config),
+        <HandoffSourceCitation as ts_rs::TS>::decl(config),
+        <HandoffSourceCitationKind as ts_rs::TS>::decl(config),
+        <HandoffStatement as ts_rs::TS>::decl(config),
         <HealthResponse as ts_rs::TS>::decl(config),
         <InventoryStatistics as ts_rs::TS>::decl(config),
         <Location as ts_rs::TS>::decl(config),
@@ -3082,8 +4277,12 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <ProcessingReason as ts_rs::TS>::decl(config),
         <ProcessingState as ts_rs::TS>::decl(config),
         <Product as ts_rs::TS>::decl(config),
+        <ProfileWriteContent as ts_rs::TS>::decl(config),
         <PromptCapability as ts_rs::TS>::decl(config),
         <PromptCapabilityStatus as ts_rs::TS>::decl(config),
+        <PromptContent as ts_rs::TS>::decl(config),
+        <PromptContentMode as ts_rs::TS>::decl(config),
+        <PromptDemonstration as ts_rs::TS>::decl(config),
         <ReadinessResponse as ts_rs::TS>::decl(config),
         <ReadinessStatus as ts_rs::TS>::decl(config),
         <Reason as ts_rs::TS>::decl(config),
@@ -3093,8 +4292,22 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <RecurrenceStatistics as ts_rs::TS>::decl(config),
         <RecurrenceStreak as ts_rs::TS>::decl(config),
         <RememberMemoryRequest as ts_rs::TS>::decl(config),
+        <RepairSurface as ts_rs::TS>::decl(config),
+        <ReplaceArtifactRequest as ts_rs::TS>::decl(config),
+        <ReplaceAtomicMemoryArtifactRequest as ts_rs::TS>::decl(config),
+        <ReplaceExperienceArtifactRequest as ts_rs::TS>::decl(config),
+        <ReplaceHandoffArtifactRequest as ts_rs::TS>::decl(config),
+        <ReplaceMemoryArtifactContent as ts_rs::TS>::decl(config),
+        <ReplaceMemoryArtifactEntry as ts_rs::TS>::decl(config),
+        <ReplaceMemoryArtifactRequest as ts_rs::TS>::decl(config),
+        <ReplacePluginArtifactRequest as ts_rs::TS>::decl(config),
+        <ReplaceProfileArtifactRequest as ts_rs::TS>::decl(config),
+        <ReplacePromptArtifactRequest as ts_rs::TS>::decl(config),
+        <ReplaceSkillArtifactRequest as ts_rs::TS>::decl(config),
+        <ReplaceTopicMemoryArtifactRequest as ts_rs::TS>::decl(config),
         <ResolvedUsagePeriod as ts_rs::TS>::decl(config),
         <Role as ts_rs::TS>::decl(config),
+        <SchemaVersion as ts_rs::TS>::decl(config),
         <ScopeDescriptor as ts_rs::TS>::decl(config),
         <ScopeExternalReference as ts_rs::TS>::decl(config),
         <ScopePage as ts_rs::TS>::decl(config),
@@ -3104,12 +4317,17 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <ScopedStats as ts_rs::TS>::decl(config),
         <SearchMemoryRequest as ts_rs::TS>::decl(config),
         <SearchMemoryResponse as ts_rs::TS>::decl(config),
+        <Selection as ts_rs::TS>::decl(config),
         <ServerInfo as ts_rs::TS>::decl(config),
         <ShareUnit as ts_rs::TS>::decl(config),
+        <SkillPackageReference as ts_rs::TS>::decl(config),
+        <SkillProposal as ts_rs::TS>::decl(config),
+        format!("type SkillValidationItem = {};", <String as ts_rs::TS>::name(config)),
         <SourceInventoryStatistics as ts_rs::TS>::decl(config),
         <SourceLineRangeLocator as ts_rs::TS>::decl(config),
         <SourceLineRangeLocatorKind as ts_rs::TS>::decl(config),
         <SourceLocator as ts_rs::TS>::decl(config),
+        <SourceReference as ts_rs::TS>::decl(config),
         <SourceSequenceLocator as ts_rs::TS>::decl(config),
         <SourceSequenceLocatorKind as ts_rs::TS>::decl(config),
         <SourceTypeReference as ts_rs::TS>::decl(config),
@@ -3122,6 +4340,7 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <TagMatch as ts_rs::TS>::decl(config),
         <Timezone as ts_rs::TS>::decl(config),
         <TokenEstimatorProfile as ts_rs::TS>::decl(config),
+        <TopicMemoryWriteContent as ts_rs::TS>::decl(config),
         <Type as ts_rs::TS>::decl(config),
         <UsageStatistics as ts_rs::TS>::decl(config),
     ]

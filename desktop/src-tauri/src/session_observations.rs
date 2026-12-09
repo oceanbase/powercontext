@@ -57,6 +57,9 @@ pub enum ObservedOperation {
     RememberMemory,
     SearchMemory,
     GetArtifactRevision,
+    ReplaceArtifact,
+    GetAtomicMemoryState,
+    ChangeAtomicMemoryLifecycle,
 }
 impl ObservedOperation {
     pub(crate) fn id(self) -> &'static str {
@@ -74,6 +77,9 @@ impl ObservedOperation {
             Self::RememberMemory => "remember_memory",
             Self::SearchMemory => "search_memory",
             Self::GetArtifactRevision => "get_artifact_revision",
+            Self::ReplaceArtifact => "replace_artifact",
+            Self::GetAtomicMemoryState => "get_atomic_memory_state",
+            Self::ChangeAtomicMemoryLifecycle => "change_atomic_memory_lifecycle",
         }
     }
 }
@@ -317,6 +323,9 @@ impl SessionObservations {
                     ObservedOperation::RememberMemory,
                     ObservedOperation::SearchMemory,
                     ObservedOperation::GetArtifactRevision,
+                    ObservedOperation::ReplaceArtifact,
+                    ObservedOperation::GetAtomicMemoryState,
+                    ObservedOperation::ChangeAtomicMemoryLifecycle,
                 ],
                 user_operations: vec![
                     ObservedOperation::ListScopes,
@@ -326,6 +335,9 @@ impl SessionObservations {
                     ObservedOperation::RememberMemory,
                     ObservedOperation::SearchMemory,
                     ObservedOperation::GetArtifactRevision,
+                    ObservedOperation::ReplaceArtifact,
+                    ObservedOperation::GetAtomicMemoryState,
+                    ObservedOperation::ChangeAtomicMemoryLifecycle,
                 ],
                 identity_checks_included: true,
                 installer_ops: self.0.ops_enabled.load(Ordering::Acquire),

@@ -337,6 +337,97 @@ async fn run() {
         .unwrap();
     assert_eq!(exact.text, expected);
     assert_eq!(matches.hits.len(), 1);
+    if [
+        "replace_artifact",
+        "get_atomic_memory_state",
+        "change_atomic_memory_lifecycle",
+    ]
+    .iter()
+    .all(|op| {
+        fixture
+            .compatibility_profile
+            .operations
+            .iter()
+            .any(|s| s == op)
+    }) {
+        let mutation_keyword = format!("mutate{}", uuid::Uuid::new_v4().simple());
+        let created = manager
+            .remember(generation, &format!("{mutation_keyword} initial body"))
+            .await
+            .unwrap();
+        assert_eq!(created.record.status, WriteStatus::Succeeded);
+        let original = &created.result.unwrap().records[0];
+        let edited_text = format!("{mutation_keyword} revised body");
+        let replaced = manager
+            .replace_atomic_memory(generation, &original.artifact, &original.kind, &edited_text)
+            .await
+            .unwrap();
+        assert_eq!(replaced.record.status, WriteStatus::Succeeded);
+        let revised = replaced.result.unwrap();
+        assert!(revised.artifact.revision > original.artifact.revision);
+        assert_eq!(revised.text, edited_text);
+        let readback = manager
+            .atomic_memory_entry(generation, &revised.artifact)
+            .await
+            .unwrap();
+        assert_eq!(readback.text, edited_text);
+        // Stale If-Match against the superseded revision must fail with Conflict.
+        let stale_replace = manager
+            .replace_atomic_memory(
+                generation,
+                &original.artifact,
+                &original.kind,
+                "stale write",
+            )
+            .await
+            .unwrap();
+        assert_eq!(stale_replace.record.status, WriteStatus::Failed);
+        assert_eq!(
+            stale_replace.record.error.unwrap().code,
+            SafeError::Conflict
+        );
+        let state = manager
+            .atomic_memory_state(generation, &revised.artifact.artifact_id)
+            .await
+            .unwrap();
+        assert_eq!(state.artifact, revised.artifact);
+        assert_eq!(
+            state.state,
+            powercontext_desktop::transport::wire::AtomicMemoryState::Active
+        );
+        let forgotten = manager
+            .forget_atomic_memory(generation, &revised.artifact, state.state_version)
+            .await
+            .unwrap();
+        assert_eq!(forgotten.record.status, WriteStatus::Succeeded);
+        assert_eq!(
+            forgotten.result.unwrap().records[0].state,
+            powercontext_desktop::transport::wire::AtomicMemoryState::Forgotten
+        );
+        let after_forget = manager
+            .atomic_memory_state(generation, &revised.artifact.artifact_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            after_forget.state,
+            powercontext_desktop::transport::wire::AtomicMemoryState::Forgotten
+        );
+        // Stale state_version must fail with Conflict.
+        let stale_forget = manager
+            .forget_atomic_memory(generation, &revised.artifact, state.state_version)
+            .await
+            .unwrap();
+        assert_eq!(stale_forget.record.status, WriteStatus::Failed);
+        assert_eq!(stale_forget.record.error.unwrap().code, SafeError::Conflict);
+        assert!(
+            manager
+                .search_memory(generation, &mutation_keyword)
+                .await
+                .unwrap()
+                .hits
+                .is_empty()
+        );
+    }
     assert!(
         manager
             .search_memory(generation, "absentuniquefixtureword")

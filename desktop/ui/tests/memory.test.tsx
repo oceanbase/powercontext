@@ -23,6 +23,7 @@ import {
   render,
   renderHook,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { answerConfirmation } from "./confirmation";
@@ -1138,4 +1139,605 @@ test("retries an interrupted connection and falls back to space selection when t
   expect(
     screen.getByText("Use the space picker above to continue."),
   ).toBeTruthy();
+});
+
+const fullMutationState: DesktopState = {
+  ...connectedState,
+  active: {
+    ...connectedState.active!,
+    report: {
+      ...connectedState.active!.report,
+      supportedOperations: [
+        "search_memory",
+        "get_artifact_revision",
+        "remember_memory",
+        "replace_artifact",
+        "get_atomic_memory_state",
+        "change_atomic_memory_lifecycle",
+      ],
+    },
+  },
+};
+
+test("edits a loaded Atomic Memory, protects unsaved drafts, and syncs list and detail cache", async () => {
+  const active = fullMutationState.active!;
+  const original = {
+    family: "atomic-memory",
+    artifact_id: "mem-edit",
+    revision: 2,
+  };
+  const updated = {
+    family: "atomic-memory",
+    artifact_id: "mem-edit",
+    revision: 3,
+  };
+  vi.spyOn(desktopApi, "search").mockResolvedValue({
+    hits: [
+      {
+        artifact: original,
+        text: "Original memory wording",
+        score: 1,
+        matched_by: ["fts"],
+      },
+    ],
+  });
+  const atomicEntry = vi
+    .spyOn(desktopApi, "atomicEntry")
+    .mockResolvedValueOnce({
+      artifact: original,
+      kind: "preference",
+      text: "Original memory wording",
+      source_refs: [],
+    });
+  const replace = vi
+    .spyOn(desktopApi, "replaceAtomicMemory")
+    .mockResolvedValueOnce({
+      record: {
+        operationId: "edit-1",
+        context: {
+          connectionId: active.connectionId,
+          endpoint: "http://127.0.0.1:8000",
+          serverId: null,
+          principal: null,
+          generation: active.generation,
+          scopeId: active.scope!.scope_id,
+        },
+        status: "succeeded",
+        references: [updated],
+        error: null,
+      },
+      result: {
+        artifact: updated,
+        kind: "preference",
+        text: "Corrected memory wording",
+        source_refs: [],
+      },
+    });
+  const onDraftChange = vi.fn();
+  const user = userEvent.setup();
+  render(
+    <TooltipProvider>
+      <MemoryWorkspace
+        state={fullMutationState}
+        language="en"
+        onDraftChange={onDraftChange}
+      />
+    </TooltipProvider>,
+  );
+
+  await user.type(
+    screen.getByRole("textbox", { name: "Search memories" }),
+    "Original",
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "Original memory wording" }),
+  );
+  const panel = within(
+    await screen.findByRole("complementary", { name: "Memory details" }),
+  );
+  expect(await panel.findByText("Original memory wording")).toBeTruthy();
+
+  await user.click(panel.getByRole("button", { name: "Edit" }));
+  const dialog = within(screen.getByRole("dialog"));
+  const textarea = dialog.getByLabelText<HTMLTextAreaElement>("Memory content");
+  expect(textarea.value).toBe("Original memory wording");
+  expect(
+    dialog.getByRole<HTMLButtonElement>("button", { name: "Save changes" })
+      .disabled,
+  ).toBe(true);
+  expect(onDraftChange).not.toHaveBeenCalledWith(true);
+
+  await user.clear(textarea);
+  await user.type(textarea, "Corrected memory wording");
+  expect(onDraftChange).toHaveBeenLastCalledWith(true);
+
+  // Attempting to close a dirty edit dialog prompts discard confirmation.
+  await user.click(dialog.getByRole("button", { name: "Cancel" }));
+  await answerConfirmation(user, false);
+  expect(screen.getByRole("dialog")).toBeTruthy();
+
+  await user.click(dialog.getByRole("button", { name: "Save changes" }));
+  expect(replace).toHaveBeenCalledWith(
+    active.generation,
+    original,
+    "preference",
+    "Corrected memory wording",
+  );
+  expect(await screen.findByText("Memory updated")).toBeTruthy();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(onDraftChange).toHaveBeenLastCalledWith(false);
+  expect(
+    screen.getByRole("button", { name: "Corrected memory wording" }),
+  ).toBeTruthy();
+  expect(panel.getByText("Corrected memory wording")).toBeTruthy();
+  // Detail cache is updated directly without a redundant atomicEntry fetch.
+  expect(atomicEntry).toHaveBeenCalledTimes(1);
+  await user.click(panel.getByRole("button", { name: "Revision details" }));
+  expect(panel.getByText("3")).toBeTruthy();
+});
+
+test("offers reload latest on 409/412 edit conflict and surfaces 403 permission denials", async () => {
+  const active = fullMutationState.active!;
+  const staleRef = {
+    family: "atomic-memory",
+    artifact_id: "mem-conflict",
+    revision: 2,
+  };
+  const freshRef = {
+    family: "atomic-memory",
+    artifact_id: "mem-conflict",
+    revision: 4,
+  };
+  vi.spyOn(desktopApi, "search").mockResolvedValue({
+    hits: [
+      {
+        artifact: staleRef,
+        text: "Stale body",
+        score: 1,
+        matched_by: ["fts"],
+      },
+    ],
+  });
+  vi.spyOn(desktopApi, "atomicEntry")
+    .mockResolvedValueOnce({
+      artifact: staleRef,
+      kind: "note",
+      text: "Stale body",
+      source_refs: [],
+    })
+    .mockResolvedValueOnce({
+      artifact: freshRef,
+      kind: "note",
+      text: "Latest server body",
+      source_refs: [],
+    });
+  vi.spyOn(desktopApi, "atomicMemoryState").mockResolvedValueOnce({
+    artifact: freshRef,
+    state: "active",
+    state_version: 2,
+    merged_into_id: null,
+  });
+  const baseContext = {
+    connectionId: active.connectionId,
+    endpoint: "http://127.0.0.1:8000",
+    serverId: null,
+    principal: null,
+    generation: active.generation,
+    scopeId: active.scope!.scope_id,
+  };
+  vi.spyOn(desktopApi, "replaceAtomicMemory")
+    .mockResolvedValueOnce({
+      record: {
+        operationId: "edit-conflict",
+        context: baseContext,
+        status: "failed",
+        references: [],
+        error: { code: "conflict", requestId: null, dispatched: true },
+      },
+      result: null,
+    })
+    .mockResolvedValueOnce({
+      record: {
+        operationId: "edit-forbidden",
+        context: baseContext,
+        status: "failed",
+        references: [],
+        error: { code: "forbidden", requestId: null, dispatched: true },
+      },
+      result: null,
+    });
+
+  const user = userEvent.setup();
+  render(
+    <TooltipProvider>
+      <MemoryWorkspace state={fullMutationState} language="en" />
+    </TooltipProvider>,
+  );
+
+  await user.type(
+    screen.getByRole("textbox", { name: "Search memories" }),
+    "Stale",
+  );
+  await user.click(await screen.findByRole("button", { name: "Stale body" }));
+  await user.click(await screen.findByRole("button", { name: "Edit" }));
+  const dialog = within(screen.getByRole("dialog"));
+  await user.type(dialog.getByLabelText("Memory content"), " local edit");
+  await user.click(dialog.getByRole("button", { name: "Save changes" }));
+
+  expect(
+    await dialog.findByText("This memory changed on the server"),
+  ).toBeTruthy();
+  await user.click(dialog.getByRole("button", { name: "Reload latest" }));
+  expect(
+    dialog.getByLabelText<HTMLTextAreaElement>("Memory content").value,
+  ).toBe("Latest server body");
+  expect(dialog.getByText("4")).toBeTruthy();
+
+  await user.type(dialog.getByLabelText("Memory content"), " v5");
+  await user.click(dialog.getByRole("button", { name: "Save changes" }));
+  expect(
+    await dialog.findByText("This identity cannot perform this operation."),
+  ).toBeTruthy();
+});
+
+test("forgets an Atomic Memory after explicit confirmation and handles stale conflicts", async () => {
+  const active = fullMutationState.active!;
+  const ref = {
+    family: "atomic-memory",
+    artifact_id: "mem-forget",
+    revision: 5,
+  };
+  vi.spyOn(desktopApi, "search").mockResolvedValue({
+    hits: [
+      {
+        artifact: ref,
+        text: "Outdated preference",
+        score: 1,
+        matched_by: ["fts"],
+      },
+    ],
+  });
+  vi.spyOn(desktopApi, "atomicEntry").mockResolvedValueOnce({
+    artifact: ref,
+    kind: "note",
+    text: "Outdated preference",
+    source_refs: [],
+  });
+  const stateSpy = vi
+    .spyOn(desktopApi, "atomicMemoryState")
+    // First confirm hits a newer revision on the server (conflict protection).
+    .mockResolvedValueOnce({
+      artifact: { ...ref, revision: 6 },
+      state: "active",
+      state_version: 2,
+      merged_into_id: null,
+    })
+    // Second confirm matches revision 5 with state_version 3.
+    .mockResolvedValueOnce({
+      artifact: ref,
+      state: "active",
+      state_version: 3,
+      merged_into_id: null,
+    });
+  const forgetSpy = vi
+    .spyOn(desktopApi, "forgetAtomicMemory")
+    .mockResolvedValueOnce({
+      record: {
+        operationId: "forget-1",
+        context: {
+          connectionId: active.connectionId,
+          endpoint: "http://127.0.0.1:8000",
+          serverId: null,
+          principal: null,
+          generation: active.generation,
+          scopeId: active.scope!.scope_id,
+        },
+        status: "succeeded",
+        references: [ref],
+        error: null,
+      },
+      result: {
+        changed: true,
+        records: [
+          {
+            artifact: ref,
+            kind: "note",
+            text: "Outdated preference",
+            state: "forgotten",
+            state_version: 4,
+            merged_into_id: null,
+          },
+        ],
+      },
+    });
+
+  const user = userEvent.setup();
+  render(
+    <TooltipProvider>
+      <MemoryWorkspace state={fullMutationState} language="en" />
+    </TooltipProvider>,
+  );
+
+  await user.type(
+    screen.getByRole("textbox", { name: "Search memories" }),
+    "Outdated",
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "Outdated preference" }),
+  );
+  const panel = within(
+    await screen.findByRole("complementary", { name: "Memory details" }),
+  );
+
+  // Cancelling confirmation performs no state read or mutation.
+  await user.click(panel.getByRole("button", { name: "Forget" }));
+  const confirmDialog = within(screen.getByRole("alertdialog"));
+  expect(
+    confirmDialog.getByText(/Historical revisions are preserved/),
+  ).toBeTruthy();
+  await user.click(confirmDialog.getByRole("button", { name: "Cancel" }));
+  expect(stateSpy).not.toHaveBeenCalled();
+  expect(forgetSpy).not.toHaveBeenCalled();
+
+  // Confirming when server revision moved ahead blocks forgetting unseen text.
+  await user.click(panel.getByRole("button", { name: "Forget" }));
+  await user.click(
+    within(screen.getByRole("alertdialog")).getByRole("button", {
+      name: "Forget memory",
+    }),
+  );
+  expect(
+    await panel.findByText("This memory changed on the server"),
+  ).toBeTruthy();
+  expect(panel.getByRole("button", { name: "Reload latest" })).toBeTruthy();
+  expect(forgetSpy).not.toHaveBeenCalled();
+
+  // Confirming when revision matches calls change_atomic_memory_lifecycle with exact state_version.
+  await user.click(panel.getByRole("button", { name: "Forget" }));
+  await user.click(
+    within(screen.getByRole("alertdialog")).getByRole("button", {
+      name: "Forget memory",
+    }),
+  );
+  expect(forgetSpy).toHaveBeenCalledWith(active.generation, ref, 3);
+  expect(
+    await screen.findByText("Memory forgotten and removed from active recall"),
+  ).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: "Outdated preference" }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole("complementary", { name: "Memory details" }),
+  ).toBeNull();
+});
+
+test("renders Chinese edit and forget labels and disables unsupported mutation actions", async () => {
+  const active = fullMutationState.active!;
+  const ref = {
+    family: "atomic-memory",
+    artifact_id: "mem-zh",
+    revision: 1,
+  };
+  vi.spyOn(desktopApi, "search").mockResolvedValue({
+    hits: [
+      {
+        artifact: ref,
+        text: "中文记忆内容",
+        score: 1,
+        matched_by: ["fts"],
+      },
+    ],
+  });
+  vi.spyOn(desktopApi, "atomicEntry").mockResolvedValue({
+    artifact: ref,
+    kind: "note",
+    text: "中文记忆内容",
+    source_refs: [],
+  });
+
+  const user = userEvent.setup();
+  const { rerender } = render(
+    <TooltipProvider>
+      <MemoryWorkspace state={fullMutationState} language="zh" />
+    </TooltipProvider>,
+  );
+
+  await user.type(screen.getByRole("textbox", { name: "搜索记忆" }), "中文");
+  await user.click(
+    await screen.findByRole("button", { name: /中文\s*记忆内容/ }),
+  );
+  const panel = within(
+    await screen.findByRole("complementary", { name: "记忆详情" }),
+  );
+  expect(panel.getByRole("button", { name: "编辑" })).toBeTruthy();
+  expect(panel.getByRole("button", { name: "遗忘" })).toBeTruthy();
+
+  await user.click(panel.getByRole("button", { name: "遗忘" }));
+  const alert = within(screen.getByRole("alertdialog"));
+  expect(alert.getByText("遗忘这条记忆？")).toBeTruthy();
+  expect(alert.getByText(/历史版本记录仍会保留/)).toBeTruthy();
+  await user.click(alert.getByRole("button", { name: "取消" }));
+
+  // Without replace_artifact / lifecycle capabilities, buttons are disabled with explanation.
+  const readOnlyState: DesktopState = {
+    ...fullMutationState,
+    generation: 2,
+    active: {
+      ...active,
+      generation: 2,
+      report: {
+        ...active.report,
+        supportedOperations: ["search_memory", "get_artifact_revision"],
+      },
+    },
+  };
+  rerender(
+    <TooltipProvider>
+      <MemoryWorkspace state={readOnlyState} language="zh" />
+    </TooltipProvider>,
+  );
+  await user.type(screen.getByRole("textbox", { name: "搜索记忆" }), "中文");
+  await user.click(
+    await screen.findByRole("button", { name: /中文\s*记忆内容/ }),
+  );
+  const readOnlyPanel = within(
+    await screen.findByRole("complementary", { name: "记忆详情" }),
+  );
+  expect(
+    readOnlyPanel.getByRole<HTMLButtonElement>("button", { name: "编辑" })
+      .disabled,
+  ).toBe(true);
+  expect(
+    readOnlyPanel.getByRole<HTMLButtonElement>("button", { name: "遗忘" })
+      .disabled,
+  ).toBe(true);
+});
+
+test("blocks duplicate forget on unknown outcome and avoids false success on stale context", async () => {
+  const active = fullMutationState.active!;
+  const ref = {
+    family: "atomic-memory",
+    artifact_id: "mem-uncertain",
+    revision: 2,
+  };
+  vi.spyOn(desktopApi, "search").mockResolvedValue({
+    hits: [
+      {
+        artifact: ref,
+        text: "Uncertain forget target",
+        score: 1,
+        matched_by: ["fts"],
+      },
+    ],
+  });
+  vi.spyOn(desktopApi, "atomicEntry").mockResolvedValue({
+    artifact: ref,
+    kind: "note",
+    text: "Uncertain forget target",
+    source_refs: [],
+  });
+  vi.spyOn(desktopApi, "atomicMemoryState")
+    // State check before first forget attempt.
+    .mockResolvedValueOnce({
+      artifact: ref,
+      state: "active",
+      state_version: 1,
+      merged_into_id: null,
+    })
+    // Reload latest confirms the memory is still active.
+    .mockResolvedValueOnce({
+      artifact: ref,
+      state: "active",
+      state_version: 1,
+      merged_into_id: null,
+    })
+    // State check before second forget attempt.
+    .mockResolvedValueOnce({
+      artifact: ref,
+      state: "active",
+      state_version: 1,
+      merged_into_id: null,
+    });
+  vi.spyOn(desktopApi, "forgetAtomicMemory")
+    // First attempt returns unknown outcome (network timeout after send).
+    .mockResolvedValueOnce({
+      record: {
+        operationId: "forget-unknown",
+        context: {
+          connectionId: active.connectionId,
+          endpoint: "http://127.0.0.1:8000",
+          serverId: null,
+          principal: null,
+          generation: active.generation,
+          scopeId: active.scope!.scope_id,
+        },
+        status: "unknown",
+        references: [],
+        error: { code: "network", requestId: null, dispatched: true },
+      },
+      result: null,
+    })
+    // Second attempt returns succeeded with null result (context changed mid-flight).
+    .mockResolvedValueOnce({
+      record: {
+        operationId: "forget-stale",
+        context: {
+          connectionId: active.connectionId,
+          endpoint: "http://127.0.0.1:8000",
+          serverId: null,
+          principal: null,
+          generation: active.generation,
+          scopeId: active.scope!.scope_id,
+        },
+        status: "succeeded",
+        references: [ref],
+        error: null,
+      },
+      result: null,
+    });
+  const onState = vi.fn();
+  const stateRefreshSpy = vi
+    .spyOn(desktopApi, "state")
+    .mockResolvedValue(fullMutationState);
+
+  const user = userEvent.setup();
+  render(
+    <TooltipProvider>
+      <MemoryWorkspace
+        state={fullMutationState}
+        language="en"
+        onState={onState}
+      />
+    </TooltipProvider>,
+  );
+
+  await user.type(
+    screen.getByRole("textbox", { name: "Search memories" }),
+    "Uncertain",
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "Uncertain forget target" }),
+  );
+  const panel = within(
+    await screen.findByRole("complementary", { name: "Memory details" }),
+  );
+
+  // Unknown outcome disables Forget and exposes Reload latest.
+  await user.click(panel.getByRole("button", { name: "Forget" }));
+  await user.click(
+    within(screen.getByRole("alertdialog")).getByRole("button", {
+      name: "Forget memory",
+    }),
+  );
+  expect(
+    await panel.findByText(
+      "The forget outcome is unknown. Search this space to confirm its status before trying again.",
+    ),
+  ).toBeTruthy();
+  expect(
+    panel.getByRole<HTMLButtonElement>("button", { name: "Forget" }).disabled,
+  ).toBe(true);
+
+  // Reloading latest confirms it is still active and re-enables Forget.
+  await user.click(panel.getByRole("button", { name: "Reload latest" }));
+  await waitFor(() => {
+    expect(
+      panel.getByRole<HTMLButtonElement>("button", { name: "Forget" }).disabled,
+    ).toBe(false);
+  });
+
+  // A succeeded record with null result (context changed mid-flight) must not
+  // claim the memory was forgotten in the old view.
+  await user.click(panel.getByRole("button", { name: "Forget" }));
+  await user.click(
+    within(screen.getByRole("alertdialog")).getByRole("button", {
+      name: "Forget memory",
+    }),
+  );
+  await waitFor(() => {
+    expect(stateRefreshSpy).toHaveBeenCalled();
+  });
+  expect(
+    screen.queryByText("Memory forgotten and removed from active recall"),
+  ).toBeNull();
 });
