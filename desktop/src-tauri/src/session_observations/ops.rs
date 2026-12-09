@@ -133,7 +133,7 @@ impl OpsCallObservation {
             });
             return;
         }
-        let _ = dropped.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        let _ = dropped.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
             Some(n.saturating_add(1))
         });
     }
