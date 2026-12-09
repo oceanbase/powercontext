@@ -493,3 +493,36 @@ def test_formatting_property_tabs_do_not_become_text():
     )
     output = parse_docx(package(body), DOCX_CAPABILITY.limits)
     assert [block.text for block in output.blocks] == ["Budget\tNext"]
+
+
+def test_alternate_content_preserves_selected_branch_inside_table_cell():
+    alternate = (
+        '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+        '<mc:Choice Requires="wps"><w:p><w:r><w:t>Choice</w:t></w:r></w:p></mc:Choice>'
+        "<mc:Fallback><w:p><w:r><w:t>Fallback</w:t></w:r></w:p></mc:Fallback></mc:AlternateContent>"
+    )
+    table = "<w:tbl><w:tr><w:tc>" + paragraph("Visible") + alternate + "</w:tc></w:tr></w:tbl>"
+    output = parse_docx(package(table), DOCX_CAPABILITY.limits)
+
+    assert [block.text for block in output.blocks] == ["Visible\nFallback"]
+    assert output.blocks[0].locator == TableLocator(table=0, rows=Span(start=0, end=1), columns=Span(start=0, end=1))
+    assert output.coverage.covered == output.coverage.total == 1
+    assert output.coverage.warnings == ()
+
+
+def test_office_math_reports_anchored_coverage_gap():
+    body = (
+        "<w:p><w:r><w:t>Ratio = </w:t></w:r>"
+        '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+        "<m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f>"
+        "</m:oMath></w:p>"
+    )
+    output = parse_docx(package(body), DOCX_CAPABILITY.limits)
+
+    assert [block.text for block in output.blocks] == ["Ratio = "]
+    assert output.coverage.total is None
+    assert len(output.coverage.warnings) == 1
+    warning = output.coverage.warnings[0]
+    assert warning.code == "unsupported_content"
+    assert warning.feature == "office_math"
+    assert warning.locator == ParagraphLocator(paragraph=0)

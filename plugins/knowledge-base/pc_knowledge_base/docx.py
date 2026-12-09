@@ -53,6 +53,7 @@ DOCX_MAX_MEMBERS = 2048
 DOCX_MAX_XML_BYTES = 64_000_000
 DOCX_MAX_XML_TAGS = 2_000_000
 DOCX_MAX_TEXT_DEPTH = 128
+DOCX_MATH_NAMESPACE = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 DOCX_PARSER_VERSION = "1"
 DOCX_MAIN_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
 DOCX_CAPABILITY = FormatCapability(
@@ -399,6 +400,9 @@ def _text_token(element: Element, state: _ParseState, locator) -> str | None:
         return ""
     if name == "t":
         return element.text or ""
+    if name in {"oMath", "oMathPara"} and element.tag.startswith(f"{{{DOCX_MATH_NAMESPACE}}}"):
+        state.warn("office_math", locator)
+        return ""
     if name in {"instrText", "delText", "del", "moveFrom"}:
         if name in {"del", "moveFrom"}:
             state.warn("tracked_deletions", locator, complete=True)
@@ -457,7 +461,7 @@ def _content_items(element: Element, state: _ParseState, locator=None):
         if name == "AlternateContent":
             selected = _select_alternate_content(child, state, locator)
             if selected is not None:
-                stack.append(selected)
+                stack.extend(reversed(list(selected)))
             continue
         if name == "sdt":
             content = _child(child, "sdtContent")
@@ -628,6 +632,7 @@ def docx_profile(renderer: PageRenderer | None) -> ParserProfile:
                 "xml_bytes": DOCX_MAX_XML_BYTES,
                 "xml_tags": DOCX_MAX_XML_TAGS,
                 "text_depth": DOCX_MAX_TEXT_DEPTH,
+                "math_namespace": DOCX_MATH_NAMESPACE,
             },
             _DOCX_ADAPTER_SOURCE,
             renderer_identity,
