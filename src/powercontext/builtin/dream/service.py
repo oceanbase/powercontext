@@ -48,7 +48,7 @@ from powercontext.builtin.dream.bindings import (
     operation_spec,
     operations_for_binding,
 )
-from powercontext.builtin.dream.generation import DreamGenerationInput, DreamGenerator
+from powercontext.builtin.dream.generation import DreamGenerationInput, DreamGenerator, LLMDreamGenerator
 from powercontext.builtin.dream.models import (
     DREAM_PROMPT_VERSION,
     CreateDreamRunRequest,
@@ -386,11 +386,13 @@ class DreamService:
         run = record.run
         if record.request is None:
             raise DreamError("dream_request_unavailable")
-        if (
-            self.generator is None
-            or self.generator.config_id != run.model_config_id
-            or run.prompt_version != DREAM_PROMPT_VERSION
-        ):
+        if self.generator is None or self.generator.config_id != run.model_config_id:
+            raise DreamError("capability_unavailable")
+        if isinstance(self.generator, LLMDreamGenerator):
+            supports_prompt_version = self.generator.supports_prompt_version(run.prompt_version)
+        else:
+            supports_prompt_version = run.prompt_version == DREAM_PROMPT_VERSION
+        if not supports_prompt_version:
             raise DreamError("capability_unavailable")
         await self._authorize(run.scope_id, record.principal_id, "contribute")
         prompt_definition = None
@@ -424,6 +426,7 @@ class DreamService:
         generated = await self.generator.generate(
             DreamGenerationInput(
                 operation=run.operation,
+                prompt_version=run.prompt_version,
                 target_evidence_id=_target_evidence_id(record.request),
                 evidence=resolved.projection,
                 profile_policy=record.profile_policy,
@@ -454,9 +457,7 @@ class DreamService:
                     effective_budget=run.budget.max_output_tokens,
                     failure_location="requests" if generated.usage.requests > 1 else "output-tokens",
                     validation_rule=(
-                        "max_requests_per_attempt"
-                        if generated.usage.requests > 1
-                        else "max_output_tokens_per_attempt"
+                        "max_requests_per_attempt" if generated.usage.requests > 1 else "max_output_tokens_per_attempt"
                     ),
                 ),
             )
@@ -634,7 +635,7 @@ class DreamService:
                 policy_snapshot=policy,
                 policy_digest=policy.digest,
                 generator_id=self.generator.config_id,
-                generator_version=DREAM_PROMPT_VERSION,
+                generator_version=record.run.prompt_version,
                 created_at=await database_now(connection),
             )
             candidate = await review.propose_profile_dream(

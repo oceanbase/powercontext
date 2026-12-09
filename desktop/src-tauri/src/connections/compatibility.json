@@ -2194,7 +2194,7 @@
   {
     "id": "sqlite-api-readiness-bd535843-v1",
     "serverCommit": "bd5358436675d8149dce50716ab38114b965ff42",
-    "contractSha256": "64e5955498059a937dab3be446c2a4f2672a50e5d9374323aeedef59012142fa",
+    "contractSha256": "95b9d3245f0b10db97df57fde8400533b8f3f637bf6970b3d27832c3c02be0d7",
     "artifactSha256": "a28da1e7cb83f98148135ed9d60a649ab7220ce31626b6dc7f6025cf5dce6e90",
     "operations": [
       "get_access_principal",

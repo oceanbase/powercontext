@@ -26,7 +26,7 @@ Every processing failure keeps the existing identity and outcome fields (`family
 | `finish_reason` | Provider finish reason, when reported | Bounded string |
 | `failure_location` | Stable internal location or operation identifier | Bounded string |
 | `validation_rule` | First rejected schema rule or business rule code | Bounded identifier |
-| `invalid_fields` | Comma-separated sanitized schema paths, never values or arbitrary model keys | Bounded string |
+| `invalid_fields` | Comma-separated declared top-level output fields. Unknown locations appear as `<unknown>`. | Bounded string |
 | `cause_exception_type` | Original provider or library exception type before mapping | Bounded string |
 
 `processing_stage` is distinct from the existing `stage` field. `stage` names the emitting boundary or

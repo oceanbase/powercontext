@@ -85,6 +85,8 @@ _PROCESSING_FIELDS = (
     "finish_reason",
     "failure_location",
     "cause_exception_type",
+    "validation_rule",
+    "invalid_fields",
     "last_error_code",
     "last_error_stage",
     "last_error_at",

@@ -86,12 +86,13 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
 from powercontext.builtin.code.configuration import open_code_service
 from powercontext.builtin.dream.bindings import DREAM_OPERATIONS, operation_spec
 from powercontext.builtin.dream.generation import (
+    LEGACY_DREAM_INSTRUCTIONS,
     DreamGenerationInput,
     DreamGenerator,
     LLMDreamGenerator,
     dream_instructions,
 )
-from powercontext.builtin.dream.models import DREAM_PLAN_TYPES, DreamBudget
+from powercontext.builtin.dream.models import DREAM_PLAN_TYPES, DreamBudget, DreamPlan
 from powercontext.builtin.dream.service import CandidateAttester, DreamAuthorizer
 from powercontext.builtin.evidence.models import content_digest
 from powercontext.builtin.evidence.resolver import AuthorizationContext
@@ -1570,6 +1571,7 @@ async def _dream_generator(
     )
     timeout_seconds = min(settings.generation_timeout_seconds, budget.timeout_seconds)
     model = BudgetedModel.wrap(model)
+    limits = InferenceLimits(timeout_seconds=timeout_seconds, max_requests=1)
     generators = {
         spec.operation: UsageReportingStructuredGenerator(
             PydanticAIStructuredGenerator(
@@ -1577,7 +1579,7 @@ async def _dream_generator(
                 instructions=dream_instructions(spec.operation),
                 input_type=DreamGenerationInput,
                 output_type=DREAM_PLAN_TYPES[spec.operation],
-                limits=InferenceLimits(timeout_seconds=timeout_seconds, max_requests=1),
+                limits=limits,
                 model_settings=model_settings,
                 name=f"artifact_dreaming_{spec.operation}",
                 prefer_native_output=True,
@@ -1589,6 +1591,17 @@ async def _dream_generator(
         generators,
         config_id=content_digest(identity.encode()),
         budget=request_budget,
+        legacy_generator=UsageReportingStructuredGenerator(
+            PydanticAIStructuredGenerator(
+                model=model,
+                instructions=LEGACY_DREAM_INSTRUCTIONS,
+                input_type=DreamGenerationInput,
+                output_type=DreamPlan,
+                limits=limits,
+                model_settings=model_settings,
+                name="artifact_dreaming",
+            )
+        ),
     )
 
 

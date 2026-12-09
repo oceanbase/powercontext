@@ -25,7 +25,7 @@ telemetry 系统。
 | `finish_reason` | provider 返回的结束原因 | 有界字符串 |
 | `failure_location` | 稳定的内部位置或操作标识 | 有界字符串 |
 | `validation_rule` | 首个被拒绝的 schema 规则或业务规则码 | 有界标识符 |
-| `invalid_fields` | 逗号分隔的脱敏 schema 字段路径，不包含值或任意模型键 | 有界字符串 |
+| `invalid_fields` | 逗号分隔的已声明顶层输出字段，未知位置记为 `<unknown>` | 有界字符串 |
 | `cause_exception_type` | 映射前的原始 provider/库异常类型 | 有界字符串 |
 
 `processing_stage` 与既有的 `stage` 字段不同：`stage` 表示发出失败的位置或领域位置，包括

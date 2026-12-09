@@ -29,7 +29,7 @@ from openai import AsyncOpenAI
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 from pydantic_ai import Embedder
 from pydantic_ai.embeddings import (
     EmbeddingModel as PydanticAIEmbeddingModelBase,
@@ -87,7 +87,9 @@ from powercontext.builtin.processing_diagnostics import (
     ProcessingFailureReason,
     ProcessingStage,
     classify_processing_error,
+    safe_log_fields,
 )
+from powercontext.server.logging import JsonFormatter
 
 
 @dataclass(frozen=True, slots=True)
@@ -947,6 +949,32 @@ def test_invalid_structured_output_maps_to_stable_error() -> None:
     asyncio.run(scenario())
 
 
+def test_invalid_output_logging_uses_only_declared_field_names() -> None:
+    class Output(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        answer: dict[str, int]
+
+    async def scenario() -> None:
+        generator = PydanticAIStructuredGenerator(
+            model=TestModel(custom_output_text='{"answer":{"PRIVATE_NESTED_KEY":"PRIVATE_VALUE"},"PRIVATE_EXTRA":0}'),
+            instructions="Return a value.",
+            input_type=Question,
+            output_type=Output,
+            limits=InferenceLimits(max_requests=1),
+        )
+        with pytest.raises(InvalidInferenceOutputError) as failure:
+            await generator.generate(Question("bounded evidence"))
+        diagnostics = classify_processing_error(failure.value)
+        record = logging.makeLogRecord({"msg": "Invalid model output", **safe_log_fields(diagnostics)})
+        formatted = JsonFormatter().format(record)
+        assert "PRIVATE_" not in formatted
+        payload = json.loads(formatted)
+        assert payload["validation_rule"] in {"int_parsing", "extra_forbidden"}
+        assert set(payload["invalid_fields"].split(",")) == {"answer", "<unknown>"}
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("budget_binding", ["none", "generator", "exchange"])
 @pytest.mark.parametrize("allow_continuations", [False, True])
 def test_instrumented_generation_spans_exclude_schema_retry_content(
@@ -1376,9 +1404,7 @@ def test_concurrent_generation_keeps_response_evidence_separate() -> None:
             assert diagnostics.provider_request_id == f"req-{finish}"
             assert diagnostics.finish_reason == finish
             assert diagnostics.reason is (
-                ProcessingFailureReason.OUTPUT_TRUNCATED
-                if finish == "length"
-                else ProcessingFailureReason.JSON_INVALID
+                ProcessingFailureReason.OUTPUT_TRUNCATED if finish == "length" else ProcessingFailureReason.JSON_INVALID
             )
 
         await asyncio.wait_for(asyncio.gather(generate("length"), generate("stop")), timeout=5)

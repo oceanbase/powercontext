@@ -56,6 +56,7 @@ DreamStatus = Literal["queued", "running", "succeeded", "failed"]
 DreamOutcome = Literal["proposed", "no_change", "needs_evidence"]
 DreamIntent = Literal["create", "corroborate", "refine", "correct", "derive"]
 DREAM_PROMPT_VERSION = "powercontext.dream.v1.5"
+LEGACY_DREAM_PROMPT_VERSION = "powercontext.dream.v1.4"
 
 
 class DreamError(PowerContextError, ValueError):

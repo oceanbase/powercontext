@@ -9438,6 +9438,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            422: components["responses"]["InvalidRequest"];
             426: components["responses"]["ClientUpgradeRequired"];
             500: components["responses"]["InternalError"];
             503: components["responses"]["Unavailable"];

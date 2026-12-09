@@ -448,6 +448,11 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
         self._limits = InferenceLimits() if limits is None else limits
         self._receipt_model = model
         self._input_type = input_type
+        self._output_fields = (
+            frozenset(output_type.model_fields)
+            if isinstance(output_type, type) and issubclass(output_type, BaseModel)
+            else frozenset()
+        )
         self._prompt_key = prompt_key
         self._input_renderer = input_renderer
         self._provider_observations = ProviderObservationSource(
@@ -580,7 +585,10 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
                 # An exhausted retry budget reports the rule the last response broke, not a generic failure.
                 rejected = _checked_rule(error) if isinstance(error, UnexpectedModelBehavior) else None
                 mapped = rejected or _map_error(
-                    error, operation="generate", timeout_seconds=self._limits.timeout_seconds
+                    error,
+                    operation="generate",
+                    timeout_seconds=self._limits.timeout_seconds,
+                    output_fields=self._output_fields,
                 )
                 if mapped is not None and raw_usage:
                     prior = approved_usage(raw_usage)
@@ -974,7 +982,6 @@ def _checked_rule(error: BaseException) -> InvalidInferenceOutputError | None:
     return None
 
 
-_FIELD_SEGMENT = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]{0,39}|[0-9]{1,3})$")
 _SAFE_RULE = re.compile(r"^[A-Za-z0-9_.:-]{1,96}$")
 
 
@@ -997,7 +1004,7 @@ def _safe_rule(value: object) -> str | None:
 
 def _business_rule(error: ValidationError) -> str | None:
     """Return the server rule code carried by a model-level business rejection."""
-    for item in error.errors():
+    for item in error.errors(include_input=False):
         context = item.get("ctx")
         if not isinstance(context, dict):
             continue
@@ -1007,20 +1014,15 @@ def _business_rule(error: ValidationError) -> str | None:
     return None
 
 
-def _invalid_fields(error: ValidationError) -> str:
-    """Join sanitized schema paths; never include values or arbitrary model keys."""
-    paths: list[str] = []
-    for item in error.errors()[:8]:
-        location = item.get("loc")
-        if not isinstance(location, tuple) or not location:
-            continue
-        segments = [str(segment) for segment in location]
-        if any(_FIELD_SEGMENT.fullmatch(segment) is None for segment in segments):
-            continue
-        path = ".".join(segments)
-        if path not in paths:
-            paths.append(path)
-    return ",".join(paths)[:512]
+def _invalid_fields(error: ValidationError, output_fields: frozenset[str]) -> str | None:
+    """Report only declared top-level fields and redact all other locations."""
+    fields: dict[str, None] = {}
+    for item in error.errors(include_input=False)[:8]:
+        location = item["loc"]
+        if location:
+            field = location[0]
+            fields[field if isinstance(field, str) and field in output_fields else "<unknown>"] = None
+    return ",".join(fields)[:512] or None
 
 
 def _map_error(  # noqa: C901 - bounded mapping across status codes and provider exception classes
@@ -1028,6 +1030,7 @@ def _map_error(  # noqa: C901 - bounded mapping across status codes and provider
     *,
     operation: str,
     timeout_seconds: float,
+    output_fields: frozenset[str] = frozenset(),
 ) -> InferenceError | None:
     budget_error = find_admission_error(error)
     if budget_error is not None:
@@ -1138,24 +1141,22 @@ def _map_error(  # noqa: C901 - bounded mapping across status codes and provider
                         reason=ProcessingFailureReason.INVALID_OUTPUT,
                         failure_location="operation-contract",
                         validation_rule=rule,
-                        invalid_fields=_invalid_fields(validation),
+                        invalid_fields=_invalid_fields(validation, output_fields),
                         cause_exception_type=cause_type,
                     ),
                 )
-            errors = validation.errors()
+            errors = validation.errors(include_input=False)
             json_invalid = any(item.get("type") == "json_invalid" for item in errors)
             return attach_diagnostics(
                 InvalidInferenceOutputError(operation, "provider did not return a valid result"),
                 ProcessingDiagnostics(
                     stage=ProcessingStage.OUTPUT_PARSING,
                     reason=(
-                        ProcessingFailureReason.JSON_INVALID
-                        if json_invalid
-                        else ProcessingFailureReason.SCHEMA_INVALID
+                        ProcessingFailureReason.JSON_INVALID if json_invalid else ProcessingFailureReason.SCHEMA_INVALID
                     ),
                     failure_location="json" if json_invalid else "provider-output",
                     validation_rule=_safe_rule(errors[0].get("type")) if errors else None,
-                    invalid_fields=_invalid_fields(validation),
+                    invalid_fields=_invalid_fields(validation, output_fields),
                     cause_exception_type=cause_type,
                 ),
             )
