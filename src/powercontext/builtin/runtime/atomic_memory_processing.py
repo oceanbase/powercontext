@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import math
 from base64 import urlsafe_b64encode
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
@@ -192,6 +193,7 @@ class AtomicMemorySourceWindowProcessor:
         self.sources = sources
         self.cursors = cursors
         self.pipeline = None if pipeline is None else require_atomic_memory_pipeline(pipeline)
+        self.pipeline_factory: Callable[[], Awaitable[AtomicMemoryGenerationPipeline | None]] | None = None
         self.prompts = prompts
         self.config = config or AtomicMemoryProcessingConfig()
         self.memory_write_gate = memory_write_gate
@@ -266,6 +268,8 @@ class AtomicMemorySourceWindowProcessor:
             await application.security.authorize_sources(
                 connection, scope_id, context, tuple(item.ref for item in eligible)
             )
+        if eligible and self.pipeline is None and self.pipeline_factory is not None:
+            self.pipeline = await self.pipeline_factory()
         if eligible and self.pipeline is None:
             raise InferenceUnavailableError(
                 "atomic-memory-generation", "Source extraction and reconciliation are not configured"

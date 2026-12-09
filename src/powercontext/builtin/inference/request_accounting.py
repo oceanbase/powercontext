@@ -21,15 +21,15 @@ assembly. Model-parameter snapshots are used only for selection and local tests.
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import cache
 from typing import Any
 
 import httpx2
-from anthropic import AnthropicError
-from openai import OpenAIError
 from pydantic_ai import RunContext
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelResponse
 from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
@@ -274,8 +274,20 @@ def _require_admission(exchange: _RequestExchange, estimate: RequestEstimate) ->
         raise
 
 
-class _AdmissionRejected(OpenAIError, AnthropicError):
-    """Carry a local rejection through SDKs without connection-error retries."""
+@cache
+def _admission_error_type(sdk_bases: tuple[type[Exception], ...]) -> type[Exception]:
+    return type("_AdmissionRejectedError", (*sdk_bases, Exception), {"__module__": __name__})
+
+
+def _admission_rejected_error(message: str) -> Exception:
+    """Carry a local rejection through the SDKs on the stack without loading either SDK."""
+
+    sdk_bases: list[type[Exception]] = []
+    for module, name in (("openai", "OpenAIError"), ("anthropic", "AnthropicError")):
+        base = getattr(sys.modules.get(module), name, None)
+        if isinstance(base, type) and issubclass(base, Exception):
+            sdk_bases.append(base)
+    return _admission_error_type(tuple(sdk_bases))(message)
 
 
 async def admit_http_request(request: httpx2.Request) -> None:
@@ -286,7 +298,7 @@ async def admit_http_request(request: httpx2.Request) -> None:
     except (InferenceBudgetExceededError, InferenceConfigurationError) as error:
         # Both SDKs propagate their own base errors without treating them as a
         # connection failure. The inference adapter restores the original cause.
-        raise _AdmissionRejected("budget-admission-rejected") from error
+        raise _admission_rejected_error("budget-admission-rejected") from error
 
 
 async def _admit_http_request(request: httpx2.Request) -> None:

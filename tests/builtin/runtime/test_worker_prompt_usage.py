@@ -27,6 +27,7 @@ import pytest
 from pydantic import AnyHttpUrl
 from sqlalchemy import func, select
 
+from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.artifacts.atomic_memory.extraction import AtomicMemoryExtractionOutput
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
 from powercontext.builtin.artifacts.memory.prompts import MemoryExtractionProfile
@@ -34,6 +35,7 @@ from powercontext.builtin.artifacts.prompt import PromptError
 from powercontext.builtin.authz import PrincipalRef
 from powercontext.builtin.authz.repository import ACCESS_OWNERS_TABLE, ACCESS_TABLES
 from powercontext.builtin.authz.worker import WorkerSecuritySpec
+from powercontext.builtin.dream.models import CreateDreamRunRequest, GetDreamRunRequest
 from powercontext.builtin.inference import EmbeddingResult, GenerationResult
 from powercontext.builtin.inference.models import InferenceUsage
 from powercontext.builtin.inference.usage import UsageReportingEmbeddingModel, bind_usage_reporter
@@ -114,6 +116,8 @@ class _InferenceHandler(BaseHTTPRequestHandler):
                     }
             elif server.family == "profile":
                 output = {"content": "# Profile\n\n- Spawned Worker used custom guidance."}
+            elif server.family == "prompt":
+                output = {"outcome": "no_change", "reason": "The current guidance covers the supplied evidence."}
             else:
                 candidate = {
                     "proposal": {
@@ -320,6 +324,73 @@ def test_spawned_worker_restores_custom_prompt_and_counts_actual_requests_once(
             ServerLoggingConfig(file=True, directory=tmp_path / "logs", format="json"), role="background"
         ) as initializer:
             asyncio.run(scenario(initializer))
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+
+def test_spawned_prompt_dream_resolves_target_schema(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "hermetic-dream-worker-key")
+    server = _InferenceServer(("127.0.0.1", 0), _InferenceHandler)
+    server.requests = []
+    server.family = "prompt"
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+
+    async def scenario():
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'dream.db'}"),
+            inference=InferenceConfig(
+                generation_model="openai-chat:gpt-4o-mini",
+                generation_base_url=AnyHttpUrl(f"http://127.0.0.1:{server.server_port}/v1"),
+            ),
+            runtime=RuntimeConfig(artifact_processing_families=("prompt",)),
+        )
+        async with open_builtin_runtime(config) as runtime:
+            assert runtime.scopes is not None
+            scope = (
+                await runtime.scopes.create(ScopeDraft(title="Dream", summary="Prompt", idempotency_key="prompt-dream"))
+            ).scope_id
+            artifact = await runtime.records.for_scope(scope).create_artifact(
+                "prompt",
+                ArtifactWrite(
+                    prompt_key="profile.generate",
+                    content={
+                        "schema_version": "powercontext.prompt.v1",
+                        "mode": "custom",
+                        "instructions": "Summarize only the user's established preferences.",
+                        "demonstrations": [],
+                    },
+                ),
+            )
+            target = ArtifactRef(family="prompt", artifact_id=artifact.artifact_id, revision=artifact.revision)
+            source = await runtime.sources.for_scope(scope).capture(
+                CaptureSource(source_id="feedback", content="Keep temporary details out of the profile.", metadata={})
+            )
+            dream = runtime.dream.for_scope(scope)
+            run = await dream.create(
+                CreateDreamRunRequest(
+                    operation="revise_prompt",
+                    target=target,
+                    artifacts=(target,),
+                    sources=(source.source_ref,),
+                    idempotency_key="profile-guidance",
+                )
+            )
+            async with asyncio.timeout(45):
+                while not run.terminal:
+                    await asyncio.sleep(0.05)
+                    run = await dream.get(GetDreamRunRequest(run_id=run.run_id))
+            assert run.status == "succeeded" and run.outcome == "no_change", run
+        [(path, payload)] = server.requests
+        assert path == "/v1/chat/completions"
+        value = json.loads(next(message["content"] for message in payload["messages"] if message["role"] == "user"))
+        assert value["prompt_definition"]["key"] == "profile.generate"
+
+    try:
+        asyncio.run(scenario())
     finally:
         server.shutdown()
         server.server_close()
