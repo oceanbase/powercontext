@@ -91,6 +91,8 @@ pub fn run() {
             commands::disconnect,
             commands::invalidate_profile,
             commands::list_scopes,
+            commands::create_scope,
+            commands::update_scope,
             commands::cancel_scope_reads,
             commands::default_scope,
             commands::select_scope,

@@ -2211,5 +2211,28 @@
       "remember_memory",
       "search_memory"
     ]
+  },
+  {
+    "id": "sqlite-scope-mutations-03b98981-v1",
+    "serverCommit": "03b98981837aaf5e5261d043149309b67de5919f",
+    "contractSha256": "95b9d3245f0b10db97df57fde8400533b8f3f637bf6970b3d27832c3c02be0d7",
+    "artifactSha256": "7dcf6b8826f351f1ccfbea825f9e2f6b1fa910ec27f6247ac6328feaa3289423",
+    "operations": [
+      "create_scope",
+      "get_access_principal",
+      "get_artifact_revision",
+      "get_capabilities",
+      "get_connection_identity",
+      "get_default_scope",
+      "get_liveness",
+      "get_readiness",
+      "get_scope",
+      "get_server_info",
+      "get_stats",
+      "list_scopes",
+      "remember_memory",
+      "search_memory",
+      "update_scope"
+    ]
   }
 ]

@@ -49,6 +49,8 @@
     "allow-disconnect",
     "allow-invalidate-profile",
     "allow-list-scopes",
+    "allow-create-scope",
+    "allow-update-scope",
     "allow-cancel-scope-reads",
     "allow-default-scope",
     "allow-select-scope",

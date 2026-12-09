@@ -1,0 +1,489 @@
+/*
+ * Copyright (c) 2026 OceanBase.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, expect, test, vi } from "vitest";
+import { App, CreateSpaceDialog, RenameSpaceDialog } from "../src/app/App";
+import { TooltipProvider } from "../src/components/ui/tooltip";
+import type { DesktopState, ScopeDescriptor } from "../src/generated/ipc";
+import { desktopApi } from "../src/shared/ipc";
+
+vi.mock("../src/shared/ipc", () => ({
+  getFoundationInfo: vi.fn(async () => null),
+  desktopApi: {
+    state: vi.fn(),
+    check: vi.fn(),
+    save: vi.fn(),
+    remove: vi.fn(),
+    retryConnection: vi.fn(),
+    defaultScope: vi.fn(),
+    selectScope: vi.fn(),
+    createScope: vi.fn(),
+    updateScope: vi.fn(),
+    scopes: vi.fn(async () => ({ items: [], next_cursor: null })),
+    stats: vi.fn(),
+    cancelStats: vi.fn(async () => undefined),
+    remember: vi.fn(),
+    search: vi.fn(),
+    atomicEntry: vi.fn(),
+    setMenuLanguage: vi.fn(async () => undefined),
+  },
+}));
+
+afterEach(() => {
+  cleanup();
+  globalThis.localStorage?.clear();
+  vi.resetAllMocks();
+});
+
+function connectedState(
+  supportedOperations: string[] = [
+    "list_scopes",
+    "get_scope",
+    "get_default_scope",
+    "create_scope",
+    "update_scope",
+    "remember_memory",
+    "search_memory",
+    "get_artifact_revision",
+  ],
+  scope: ScopeDescriptor = {
+    scope_id: "scope-default",
+    title: "Default Space",
+    summary: "Initial space summary",
+    parent_scope_id: "scope-root",
+    context_references: ["ctx-1"],
+    external_references: [{ kind: "repo", value: "oceanbase/powercontext" }],
+    version: 3,
+  },
+  generation = 2,
+): DesktopState {
+  const profile = {
+    id: "conn-1",
+    revision: 1,
+    name: "Team Server",
+    endpoint: "https://memory.example.com",
+    authentication: "bearer" as const,
+    caPem: null,
+    compatibility: "sqlite-scope-mutations-v1",
+    credentialState: "stored" as const,
+  };
+  const noFact = { value: null, error: null };
+  const report = {
+    connectionId: profile.id,
+    revision: profile.revision,
+    checkedAt: 100,
+    liveness: { value: { status: "ok" }, error: null },
+    readiness: { value: { status: "ready" as const, checks: {} }, error: null },
+    identity: noFact,
+    capabilities: noFact,
+    compatibilityVerified: true,
+    anonymousAccess: false,
+    supportedOperations,
+  };
+  return {
+    generation,
+    profiles: [profile],
+    reports: [report],
+    active: {
+      connectionId: profile.id,
+      generation,
+      report,
+      scope,
+    },
+    compatibilityProfiles: [],
+    pendingCredentialCleanup: 0,
+    lastWrite: null,
+  };
+}
+
+test("CreateSpaceDialog preserves idempotency key across retries and resets on input edits", async () => {
+  const user = userEvent.setup();
+  const state = connectedState();
+  const createdScope: ScopeDescriptor = {
+    scope_id: "scope-created",
+    title: "Release Notes",
+    summary: "Release coordination memories",
+    parent_scope_id: null,
+    context_references: [],
+    external_references: [],
+    version: 1,
+  };
+  const nextState = connectedState(undefined, createdScope, 3);
+  vi.mocked(desktopApi.scopes).mockResolvedValue({
+    items: [state.active!.scope!],
+    next_cursor: null,
+  });
+  vi.mocked(desktopApi.createScope)
+    .mockRejectedValueOnce({
+      code: "timeout",
+      requestId: null,
+      dispatched: true,
+    })
+    .mockRejectedValueOnce({
+      code: "forbidden",
+      requestId: "req-403",
+      dispatched: true,
+    })
+    .mockResolvedValueOnce({ scope: createdScope, state: nextState });
+
+  const onCreated = vi.fn();
+  render(
+    <CreateSpaceDialog
+      language="en"
+      state={state}
+      preview={false}
+      onClose={() => {}}
+      onCreated={onCreated}
+      returnFocus={() => null}
+    />,
+  );
+
+  await user.type(screen.getByLabelText("Space name"), "Release Notes");
+  await user.type(
+    screen.getByLabelText("Space description"),
+    "Release coordination memories",
+  );
+  await user.click(screen.getByRole("button", { name: "Create space" }));
+
+  // First attempt fails with uncertain timeout -> shows idempotency hint in alert.
+  expect((await screen.findByRole("alert")).textContent).toMatch(
+    /reuses the same idempotency key/i,
+  );
+  expect(desktopApi.createScope).toHaveBeenCalledTimes(1);
+  const firstKey = vi.mocked(desktopApi.createScope).mock.calls[0][3];
+  expect(firstKey).toMatch(/^desktop-scope-/);
+
+  // Retrying without editing preserves the exact same idempotency key.
+  await user.click(screen.getByRole("button", { name: "Create space" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(
+    /server\.admin/i,
+  );
+  expect(desktopApi.createScope).toHaveBeenCalledTimes(2);
+  const retryKey = vi.mocked(desktopApi.createScope).mock.calls[1][3];
+  expect(retryKey).toBe(firstKey);
+
+  // Editing an input resets the idempotency key for the new submission.
+  await user.type(screen.getByLabelText("Space description"), " v2");
+  await user.click(screen.getByRole("button", { name: "Create space" }));
+
+  await waitFor(() =>
+    expect(onCreated).toHaveBeenCalledWith(createdScope, nextState),
+  );
+  const editedKey = vi.mocked(desktopApi.createScope).mock.calls[2][3];
+  expect(editedKey).not.toBe(firstKey);
+});
+
+test("CreateSpaceDialog gates honestly when Server does not support create_scope", async () => {
+  const state = connectedState(["list_scopes", "get_scope"]);
+  render(
+    <CreateSpaceDialog
+      language="zh"
+      state={state}
+      preview={false}
+      onClose={() => {}}
+      onCreated={vi.fn()}
+      returnFocus={() => null}
+    />,
+  );
+
+  expect(screen.getByRole("alert")).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "创建空间" }).hasAttribute("disabled"),
+  ).toBe(true);
+  expect(desktopApi.createScope).not.toHaveBeenCalled();
+});
+
+test("RenameSpaceDialog handles 409 conflict by refreshing latest version before saving", async () => {
+  const user = userEvent.setup();
+  const initialState = connectedState();
+  const initialScope = initialState.active!.scope!;
+  const refreshedScope: ScopeDescriptor = {
+    ...initialScope,
+    title: "Server Updated Title",
+    summary: "Updated elsewhere",
+    version: 4,
+  };
+  const refreshedState = connectedState(undefined, refreshedScope, 3);
+  const finalScope: ScopeDescriptor = {
+    ...refreshedScope,
+    title: "My Final Title",
+    summary: "My Final Summary",
+    version: 5,
+  };
+  const finalState = connectedState(undefined, finalScope, 4);
+
+  vi.mocked(desktopApi.updateScope)
+    .mockRejectedValueOnce({
+      code: "conflict",
+      requestId: "req-409",
+      dispatched: true,
+    })
+    .mockResolvedValueOnce({ scope: finalScope, state: finalState });
+  vi.mocked(desktopApi.selectScope).mockResolvedValueOnce(refreshedState);
+
+  const onState = vi.fn();
+  const onUpdated = vi.fn();
+  const { rerender } = render(
+    <RenameSpaceDialog
+      language="en"
+      state={initialState}
+      scope={initialScope}
+      preview={false}
+      onClose={() => {}}
+      onState={onState}
+      onUpdated={onUpdated}
+      returnFocus={() => null}
+    />,
+  );
+
+  const titleInput = screen.getByLabelText("Space name");
+  const summaryInput = screen.getByLabelText("Space description");
+  await user.clear(titleInput);
+  await user.type(titleInput, "My Final Title");
+  await user.clear(summaryInput);
+  await user.type(summaryInput, "My Final Summary");
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+  // 409 conflict surfaces alert with refresh button and blocks blind overwrite.
+  expect((await screen.findByRole("alert")).textContent).toMatch(
+    /updated on the Server/i,
+  );
+  expect(
+    screen
+      .getByRole("button", { name: "Save changes" })
+      .hasAttribute("disabled"),
+  ).toBe(true);
+  expect(desktopApi.updateScope).toHaveBeenCalledWith(
+    2,
+    "scope-default",
+    3,
+    "My Final Title",
+    "My Final Summary",
+    "scope-root",
+    ["ctx-1"],
+    [{ kind: "repo", value: "oceanbase/powercontext" }],
+  );
+
+  // Refreshing fetches the latest version and keeps the user's draft intact.
+  await user.click(
+    screen.getByRole("button", { name: "Refresh latest space" }),
+  );
+  await waitFor(() =>
+    expect(desktopApi.selectScope).toHaveBeenCalledWith(2, "scope-default"),
+  );
+  expect(onState).toHaveBeenCalledWith(refreshedState);
+
+  rerender(
+    <RenameSpaceDialog
+      language="en"
+      state={refreshedState}
+      scope={initialScope}
+      preview={false}
+      onClose={() => {}}
+      onState={onState}
+      onUpdated={onUpdated}
+      returnFocus={() => null}
+    />,
+  );
+
+  expect((await screen.findByRole("status")).textContent).toMatch(
+    /v4.*Server Updated Title/,
+  );
+  expect((screen.getByLabelText("Space name") as HTMLInputElement).value).toBe(
+    "My Final Title",
+  );
+
+  // Retrying save now submits expectedVersion: 4 with the new generation 3.
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() =>
+    expect(onUpdated).toHaveBeenCalledWith(finalScope, finalState),
+  );
+  expect(desktopApi.updateScope).toHaveBeenLastCalledWith(
+    3,
+    "scope-default",
+    4,
+    "My Final Title",
+    "My Final Summary",
+    "scope-root",
+    ["ctx-1"],
+    [{ kind: "repo", value: "oceanbase/powercontext" }],
+  );
+});
+
+test("RenameSpaceDialog surfaces 403 permission errors in Chinese", async () => {
+  const user = userEvent.setup();
+  const state = connectedState();
+  vi.mocked(desktopApi.updateScope).mockRejectedValueOnce({
+    code: "forbidden",
+    requestId: "req-403",
+    dispatched: true,
+  });
+
+  render(
+    <RenameSpaceDialog
+      language="zh"
+      state={state}
+      scope={state.active!.scope!}
+      preview={false}
+      onClose={() => {}}
+      onUpdated={vi.fn()}
+      returnFocus={() => null}
+    />,
+  );
+
+  await user.type(screen.getByLabelText("空间名称"), " 新名称");
+  await user.click(screen.getByRole("button", { name: "保存更改" }));
+
+  expect((await screen.findByRole("alert")).textContent).toMatch(
+    /scope\.admin/,
+  );
+});
+
+test("App wires TopBar create and rename actions on native connections and hides them when unsupported", async () => {
+  const user = userEvent.setup();
+  globalThis.localStorage.setItem("desktop-language", "zh");
+  const initial = connectedState();
+  const renamed: ScopeDescriptor = {
+    ...initial.active!.scope!,
+    title: "产品研发空间",
+    summary: "团队协作记忆",
+    version: 4,
+  };
+  const afterRename = connectedState(undefined, renamed, 3);
+
+  vi.mocked(desktopApi.state).mockResolvedValue(initial);
+  vi.mocked(desktopApi.scopes).mockResolvedValue({
+    items: [initial.active!.scope!],
+    next_cursor: null,
+  });
+  vi.mocked(desktopApi.updateScope).mockResolvedValue({
+    scope: renamed,
+    state: afterRename,
+  });
+
+  render(
+    <TooltipProvider>
+      <App />
+    </TooltipProvider>,
+  );
+
+  const scopeButton = await screen.findByRole("button", {
+    name: /当前记忆空间: Default Space/,
+  });
+  await user.click(scopeButton);
+  expect(screen.getByRole("menuitem", { name: "创建记忆空间" })).toBeTruthy();
+  await user.click(screen.getByRole("menuitem", { name: "重命名当前空间" }));
+
+  const dialog = screen.getByRole("dialog", { name: "重命名记忆空间" });
+  expect(dialog).toBeTruthy();
+  const titleField = screen.getByLabelText("空间名称");
+  await user.clear(titleField);
+  await user.type(titleField, "产品研发空间");
+  await user.click(screen.getByRole("button", { name: "保存更改" }));
+
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: /当前记忆空间: 产品研发空间/ }),
+    ).toBeTruthy(),
+  );
+
+  cleanup();
+  // When create_scope and update_scope are unsupported, neither action is shown.
+  const limited = connectedState(["list_scopes", "get_scope"]);
+  vi.mocked(desktopApi.state).mockResolvedValue(limited);
+  render(
+    <TooltipProvider>
+      <App />
+    </TooltipProvider>,
+  );
+  await user.click(
+    await screen.findByRole("button", { name: /当前记忆空间: Default Space/ }),
+  );
+  expect(screen.queryByRole("menuitem", { name: "创建记忆空间" })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "重命名当前空间" })).toBeNull();
+});
+
+test("RenameSpaceDialog uses refreshed generation without parent rerender and offers refresh on uncertain timeout", async () => {
+  const user = userEvent.setup();
+  const initialState = connectedState();
+  const initialScope = initialState.active!.scope!;
+  const refreshedScope: ScopeDescriptor = {
+    ...initialScope,
+    title: "Updated on Server",
+    version: 4,
+  };
+  const refreshedState = connectedState(undefined, refreshedScope, 3);
+  const finalScope: ScopeDescriptor = {
+    ...refreshedScope,
+    title: "Confirmed Title",
+    version: 5,
+  };
+  const finalState = connectedState(undefined, finalScope, 4);
+
+  vi.mocked(desktopApi.updateScope)
+    .mockRejectedValueOnce({
+      code: "timeout",
+      requestId: null,
+      dispatched: true,
+    })
+    .mockResolvedValueOnce({ scope: finalScope, state: finalState });
+  vi.mocked(desktopApi.selectScope).mockResolvedValueOnce(refreshedState);
+
+  const onUpdated = vi.fn();
+  render(
+    <RenameSpaceDialog
+      language="en"
+      state={initialState}
+      scope={initialScope}
+      preview={false}
+      onClose={() => {}}
+      onUpdated={onUpdated}
+      returnFocus={() => null}
+    />,
+  );
+
+  const titleInput = screen.getByLabelText("Space name");
+  await user.clear(titleInput);
+  await user.type(titleInput, "Confirmed Title");
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+  // Uncertain dispatched timeout shows the Refresh button so the user can verify Server state.
+  expect((await screen.findByRole("alert")).textContent).toMatch(/uncertain/i);
+  await user.click(
+    screen.getByRole("button", { name: "Refresh latest space" }),
+  );
+  await waitFor(() =>
+    expect(desktopApi.selectScope).toHaveBeenCalledWith(2, "scope-default"),
+  );
+
+  // Even without parent rerendering `state`, Save sends the refreshed generation 3 and version 4.
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() =>
+    expect(onUpdated).toHaveBeenCalledWith(finalScope, finalState),
+  );
+  expect(desktopApi.updateScope).toHaveBeenLastCalledWith(
+    3,
+    "scope-default",
+    4,
+    "Confirmed Title",
+    "Initial space summary",
+    "scope-root",
+    ["ctx-1"],
+    [{ kind: "repo", value: "oceanbase/powercontext" }],
+  );
+});

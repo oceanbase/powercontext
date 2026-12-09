@@ -17,14 +17,14 @@
 use crate::{
     connections::{
         profiles::ProfileInput,
-        session::{ConnectionManager, DesktopState},
+        session::{ConnectionManager, DesktopState, ScopeMutationResult},
     },
     error::SafeError,
     ipc::authorize_window,
     session_observations::{SessionObservations, SessionSummary},
     transport::{
         ApiFailure,
-        wire::{ScopeDescriptor, ScopePage},
+        wire::{ScopeDescriptor, ScopeExternalReference, ScopePage},
     },
 };
 pub struct HostState {
@@ -177,6 +177,58 @@ pub async fn select_scope<R: tauri::Runtime>(
 ) -> Result<DesktopState, ApiFailure> {
     manager(&window, &state)?
         .select_scope(generation, &id)
+        .await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn create_scope<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+    title: String,
+    summary: String,
+    idempotency_key: String,
+    parent_scope_id: Option<String>,
+    context_references: Option<Vec<String>>,
+) -> Result<ScopeMutationResult, ApiFailure> {
+    manager(&window, &state)?
+        .create_scope(
+            generation,
+            &title,
+            &summary,
+            &idempotency_key,
+            parent_scope_id.as_deref(),
+            context_references.as_deref(),
+        )
+        .await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn update_scope<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+    scope_id: String,
+    expected_version: i64,
+    title: String,
+    summary: String,
+    parent_scope_id: Option<String>,
+    context_references: Option<Vec<String>>,
+    external_references: Option<Vec<ScopeExternalReference>>,
+) -> Result<ScopeMutationResult, ApiFailure> {
+    manager(&window, &state)?
+        .update_scope(
+            generation,
+            &scope_id,
+            expected_version,
+            &title,
+            &summary,
+            parent_scope_id.as_deref(),
+            context_references.as_deref(),
+            external_references.as_deref(),
+        )
         .await
 }
 

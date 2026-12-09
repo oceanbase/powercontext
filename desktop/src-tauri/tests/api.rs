@@ -488,3 +488,154 @@ fn source_locators_reject_unknown_or_mismatched_tags() {
         );
     }
 }
+
+#[tokio::test]
+async fn create_scope_sends_post_with_idempotency_key_and_accepts_201() {
+    let (api, request) = fixture(
+        201,
+        r#"{"scope_id":"space-new","title":"产品研发","summary":"核心记忆空间","parent_scope_id":"space-root","context_references":["ref-a"],"external_references":[],"version":1}"#,
+    )
+    .await;
+    let refs = vec!["ref-a".to_owned()];
+    let created = api
+        .create_scope(
+            "产品研发",
+            "核心记忆空间",
+            "idem-key-123",
+            Some("space-root"),
+            Some(&refs),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.scope_id, "space-new");
+    assert_eq!(created.title, "产品研发");
+    assert_eq!(created.version, 1);
+    let raw = request.await.unwrap();
+    assert!(raw.starts_with("POST /proxy/%E4%B8%AD%E6%96%87/v1/scopes "));
+    let body: serde_json::Value =
+        serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "title": "产品研发",
+            "summary": "核心记忆空间",
+            "parent_scope_id": "space-root",
+            "context_references": ["ref-a"],
+            "idempotency_key": "idem-key-123"
+        })
+    );
+}
+
+#[tokio::test]
+async fn create_scope_validates_inputs_before_dispatch_and_maps_403_and_409() {
+    let endpoint = Endpoint::parse("http://127.0.0.1:1").unwrap();
+    let offline = ServerApi::new(endpoint, None, None).unwrap();
+    for bad in [
+        offline
+            .create_scope("   ", "valid", "idem-1", None, None)
+            .await,
+        offline
+            .create_scope("valid", "   ", "idem-1", None, None)
+            .await,
+        offline
+            .create_scope("valid", "valid", "   ", None, None)
+            .await,
+    ] {
+        let error = bad.err().unwrap();
+        assert_eq!(error.code, SafeError::InvalidInput);
+        assert!(!error.dispatched);
+    }
+
+    let (api, request) = fixture(403, r#"{"error":{"code":"forbidden"}}"#).await;
+    let error = api
+        .create_scope("Space", "Summary", "idem-403", None, None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, SafeError::Forbidden);
+    assert!(error.dispatched);
+    request.await.unwrap();
+
+    let (api, request) = fixture(409, r#"{"error":{"code":"conflict"}}"#).await;
+    let error = api
+        .create_scope("Space", "Summary", "idem-409", None, None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, SafeError::Conflict);
+    assert!(error.dispatched);
+    request.await.unwrap();
+}
+
+#[tokio::test]
+async fn update_scope_sends_put_with_expected_version_and_maps_409_and_403() {
+    use powercontext_desktop::transport::wire::ScopeExternalReference;
+    let (api, request) = fixture(
+        200,
+        r#"{"scope_id":"scope/中文","title":"Renamed","summary":"Updated summary","parent_scope_id":"parent-1","context_references":["ctx-1"],"external_references":[{"kind":"repo","value":"oceanbase/powercontext"}],"version":2}"#,
+    )
+    .await;
+    let refs = vec!["ctx-1".to_owned()];
+    let external = vec![ScopeExternalReference {
+        kind: "repo".into(),
+        value: "oceanbase/powercontext".into(),
+    }];
+    let updated = api
+        .update_scope(
+            "scope/中文",
+            1,
+            "Renamed",
+            "Updated summary",
+            Some("parent-1"),
+            Some(&refs),
+            Some(&external),
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.scope_id, "scope/中文");
+    assert_eq!(updated.title, "Renamed");
+    assert_eq!(updated.version, 2);
+    let raw = request.await.unwrap();
+    assert!(raw.starts_with("PUT /proxy/%E4%B8%AD%E6%96%87/v1/scopes/scope%2F%E4%B8%AD%E6%96%87 "));
+    let body: serde_json::Value =
+        serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "expected_version": 1,
+            "title": "Renamed",
+            "summary": "Updated summary",
+            "parent_scope_id": "parent-1",
+            "context_references": ["ctx-1"],
+            "external_references": [{"kind": "repo", "value": "oceanbase/powercontext"}]
+        })
+    );
+
+    let (api, request) = fixture(409, r#"{"error":{"code":"scope_version_conflict"}}"#).await;
+    let error = api
+        .update_scope("scope-1", 1, "Renamed", "Updated", None, None, None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, SafeError::Conflict);
+    assert!(error.dispatched);
+    request.await.unwrap();
+
+    let (api, request) = fixture(403, r#"{"error":{"code":"forbidden"}}"#).await;
+    let error = api
+        .update_scope("scope-1", 1, "Renamed", "Updated", None, None, None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, SafeError::Forbidden);
+    assert!(error.dispatched);
+    request.await.unwrap();
+
+    let bad = api
+        .update_scope("scope-1", 0, "Renamed", "Updated", None, None, None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(bad.code, SafeError::InvalidInput);
+    assert!(!bad.dispatched);
+}

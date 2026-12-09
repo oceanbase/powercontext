@@ -54,6 +54,8 @@ vi.mock("../src/shared/ipc", () => ({
     retryConnection: vi.fn(),
     defaultScope: vi.fn(),
     selectScope: vi.fn(),
+    createScope: vi.fn(),
+    updateScope: vi.fn(),
     scopes: vi.fn(),
     stats: vi.fn(),
     cancelStats: vi.fn(async () => undefined),
