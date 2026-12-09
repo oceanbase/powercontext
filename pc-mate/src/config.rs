@@ -152,6 +152,8 @@ pub struct GithubConfig {
     pub write_mode: GithubWriteMode,
     /// Allow explicitly requested issues from task chats without per-issue approval.
     pub issue_auto_create: bool,
+    /// Also track accepted implementation requests from those chats as issues.
+    pub issue_auto_track: bool,
     /// Actors allowed to resolve a case or approve a public write.
     pub maintainers: Vec<String>,
     /// The pull request a finished implementation opens, and the review loop around it.
@@ -176,6 +178,7 @@ impl Default for GithubConfig {
             bot_login: String::new(),
             write_mode: GithubWriteMode::Off,
             issue_auto_create: false,
+            issue_auto_track: false,
             maintainers: Vec::new(),
             pull_request: PullRequestConfig::default(),
         }
@@ -749,6 +752,14 @@ impl Settings {
                 "github.issueAutoCreate requires github and feishu, with github.writeMode approved"
             );
         }
+        if self.github.issue_auto_track
+            && (!self.github.issue_auto_create
+                || !self.operator.enabled
+                || !self.operator.push
+                || !self.github.pull_request.enabled)
+        {
+            bail!("github.issueAutoTrack requires issueAutoCreate, operator.enabled, operator.push, and github.pullRequest.enabled");
+        }
         if self.feishu.enabled
             && self.feishu.chats.is_empty()
             && !self.feishu.all_group_members
@@ -1040,6 +1051,7 @@ github:
   botLogin: ""
   writeMode: off               # off | approved
   issueAutoCreate: false       # opt in to direct issue requests from feishu.taskChats
+  issueAutoTrack: false        # also file an issue for accepted implementation requests
   maintainers: []
   # The pull request a finished implementation opens, and the review loop around it. The
   # switch and the submitter account are the authorization.
@@ -1213,6 +1225,22 @@ mod tests {
         let error = settings.validate().unwrap_err().to_string();
         assert!(
             error.contains("maxConcurrentRuns"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn automatic_issue_tracking_requires_the_complete_issue_and_pr_pipeline() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings {
+            checkout: dir.path().to_path_buf(),
+            state_dir: dir.path().join("state"),
+            ..Settings::default()
+        };
+        settings.github.issue_auto_track = true;
+        let error = settings.validate().unwrap_err().to_string();
+        assert!(
+            error.contains("issueAutoTrack"),
             "unexpected error: {error}"
         );
     }

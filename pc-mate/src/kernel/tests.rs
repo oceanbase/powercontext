@@ -287,6 +287,8 @@ fn verdict(category: IntentCategory, decision: IntentDecision) -> IntentVerdict 
         },
         analysis: "The server panics on startup.".to_string(),
         plan: "Guard the nil config.".to_string(),
+        issue_body: String::new(),
+        auto_track_issue: false,
         reply: "Looking into it.".to_string(),
         labels: vec!["bug".to_string()],
         reason: "A crash is a defect.".to_string(),

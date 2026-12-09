@@ -277,6 +277,18 @@ impl Store {
         Ok(())
     }
 
+    /// Read the settled result when a later PR needs to link its tracking issue.
+    pub fn issue_result(&self, hash: &str) -> Result<Option<(String, Option<String>)>> {
+        Ok(self
+            .lock()?
+            .query_row(
+                "SELECT status, remote_id FROM automatic_issues WHERE request_hash=?1",
+                params![hash],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path
             .parent()

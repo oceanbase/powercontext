@@ -443,6 +443,12 @@ pub struct IntentVerdict {
     pub analysis: String,
     #[serde(default)]
     pub plan: String,
+    /// A public-facing description prepared during triage, without private chat details.
+    #[serde(default)]
+    pub issue_body: String,
+    /// Set by the controller when it accepts an eligible request, never by the model.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_track_issue: bool,
     #[serde(default)]
     pub reply: String,
     #[serde(default)]
@@ -649,6 +655,8 @@ mod tests {
             evidence,
             analysis: String::new(),
             plan: String::new(),
+            issue_body: String::new(),
+            auto_track_issue: false,
             reply: String::new(),
             labels: Vec::new(),
             reason: String::new(),
