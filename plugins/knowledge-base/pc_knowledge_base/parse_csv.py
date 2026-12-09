@@ -64,6 +64,7 @@ def parse_csv(data: bytes, limits: ResourceLimits) -> ParserOutput:
 
     reader = csv.reader(io.StringIO(text, newline=""), delimiter=",", quotechar='"', doublequote=True, strict=True)
     blocks = []
+    column_spans: list[Span] = []
     record_count = cell_count = char_count = 0
     try:
         for row_index, row in enumerate(reader):
@@ -72,6 +73,9 @@ def parse_csv(data: bytes, limits: ResourceLimits) -> ParserOutput:
             _check_limit(record_count, limits.rows, "records")
             _check_limit(len(row), limits.columns, "columns per record")
             _check_limit(cell_count, limits.cells, "cells")
+            row_span = Span(start=row_index, end=record_count)
+            if len(row) > len(column_spans):
+                column_spans.extend(Span(start=index, end=index + 1) for index in range(len(column_spans), len(row)))
             for column_index, value in enumerate(row):
                 if not value.strip():
                     continue
@@ -81,8 +85,8 @@ def parse_csv(data: bytes, limits: ResourceLimits) -> ParserOutput:
                     ParsedBlock(
                         text=value,
                         locator=RecordLocator(
-                            rows=Span(start=row_index, end=record_count),
-                            columns=Span(start=column_index, end=column_index + 1),
+                            rows=row_span,
+                            columns=column_spans[column_index],
                         ),
                     )
                 )
