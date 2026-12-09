@@ -348,7 +348,7 @@ async fn discovery_identity_binding_is_enforced_over_http_and_uds() {
 
         let result = identity_discovery_scenario(uds, "403 Forbidden", None, "").await;
         assert!(
-            matches!(result, Err(GateError::GateRejected(403))),
+            matches!(result, Err(GateError::GateRejected(ref rejection)) if rejection.status == 403),
             "{result:?}"
         );
     }
@@ -403,7 +403,7 @@ async fn scope_resolution_distinguishes_a_complete_close_delimited_rejection() {
             let result = scenario_with_response(uds, "resolve-scope", fragments, false).await;
             if missing {
                 assert!(
-                    matches!(result, Err(GateError::GateRejected(404))),
+                    matches!(result, Err(GateError::GateRejected(ref rejection)) if rejection.status == 404),
                     "{result:?}"
                 );
             } else {

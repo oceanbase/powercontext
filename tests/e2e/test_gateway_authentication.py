@@ -25,6 +25,7 @@ import socket
 import subprocess
 import sys
 import time
+from base64 import b64encode
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -32,6 +33,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from tests.e2e.gateway_recall.evaluate import observe_core
 from tests.e2e.gateway_tck import core_and_recordings
 from tests.e2e.test_rfc2086_transport_acceptance import completion, upstream
 from tests.e2e.test_server_uds import _TOKEN, _check_mcp, _environment, _running_server
@@ -418,6 +420,77 @@ def test_disabled_model_listener_is_live_but_not_ready(gateway_binary, tmp_path,
             "restart_required": True,
             "default_scope": {"status": "not_checked"},
         }
+
+
+@pytest.mark.parametrize("path", ["/v1/server-info", "/v1/capabilities"])
+@pytest.mark.parametrize("matching", [False, True])
+def test_recall_evaluator_preserves_discovery_identity(tmp_path, short_tmp_path, path, matching):
+    with _running_server(tmp_path, short_tmp_path / "core.sock", _environment(tmp_path)) as (_, core):
+        identity = {
+            "server_id": core.get("/v1/server-info").json()["server_id"] if matching else "another-deployment",
+            "principal": {"type": "service", "id": "server-token"},
+        }
+        headers = {"X-PowerContext-Expected-Gateway-Identity": b64encode(json.dumps(identity).encode()).decode()}
+        with observe_core("http://localhost", core) as (proxy, _, _):
+            response = httpx.get(proxy + path, headers=headers, trust_env=False)
+        assert response.status_code == (200 if matching else 403), response.text
+        assert response.headers["X-PowerContext-Gateway-Identity-Bound"] == ("true" if matching else "mismatch")
+        assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_recall_evaluator_supports_bound_gateway_calls(gateway_binary, tmp_path, short_tmp_path):
+    environment = _environment(tmp_path) | {
+        "POWERCONTEXT_SERVER_INFERENCE": json.dumps({
+            "protection": {
+                "mode": "disabled",
+                "targets": {
+                    "test": {
+                        "endpoint": "http://127.0.0.1:1/v1/chat/completions",
+                        "model": "test",
+                        "protocol": "openai-chat",
+                    }
+                },
+            }
+        })
+    }
+    with (
+        upstream(completion("approved evaluator")) as provider,
+        _running_server(tmp_path, short_tmp_path / "core.sock", environment) as (_, core),
+    ):
+        created = core.post(
+            "/v1/scopes",
+            json={"title": "Recall evaluator", "summary": "Synthetic acceptance", "idempotency_key": "evaluator"},
+        )
+        assert created.status_code == 201, created.text
+        scope_id = created.json()["scope_id"]
+        granted = core.post(
+            "/v1/access/bindings/create",
+            json={
+                "subject": {"type": "service", "id": "server-token"},
+                "resource": {"type": "scope", "scope_id": scope_id},
+                "role": "gateway.user",
+                "idempotency_key": "evaluator-gateway-user",
+            },
+        )
+        assert granted.status_code == 201, granted.text
+        with observe_core("http://localhost", core) as (proxy, checks, _):
+            environment = gateway_environment() | {
+                "PC_GATEWAY_CORE_BASE": proxy,
+                "PC_GATEWAY_API_KEY": _KEY,
+                "PC_GATEWAY_DEFAULT_SCOPE": scope_id,
+                "PC_GATEWAY_UPSTREAM_PROFILE": "test",
+                "PC_GATEWAY_UPSTREAM_URL_CHAT": f"http://127.0.0.1:{provider.server_address[1]}/v1/chat/completions",
+            }
+            with running_gateway(gateway_binary, environment, tmp_path) as gateway:
+                assert gateway.get("/readyz").status_code == 200
+                response = gateway.post(
+                    "/gateway/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {_KEY}"},
+                    json={"model": "test", "messages": [{"role": "user", "content": "synthetic evaluator"}]},
+                )
+                assert response.status_code == 200, response.text
+            assert [check[0] for check in checks] == ["before_send", "before_release"]
+            assert len(provider.received) == 1
 
 
 @pytest.mark.parametrize("target_binding", ["compatible", "required"])

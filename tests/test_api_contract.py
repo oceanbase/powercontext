@@ -995,6 +995,17 @@ def test_tag_and_state_scope_contract_rejects_blank_ids(method: str, path: str) 
         assert not validator.is_valid(scope_id), repr(scope_id)
 
 
+def test_readiness_503_contract_declares_dependency_failure_and_http_overload() -> None:
+    contract = yaml.safe_load(CONTRACT_PATH.read_text())
+    response = contract["paths"]["/health/ready"]["get"]["responses"]["503"]
+    schema = response["content"]["application/json"]["schema"]
+    assert {variant["$ref"] for variant in schema["oneOf"]} == {
+        "#/components/schemas/ReadinessResponse",
+        "#/components/schemas/ErrorResponse",
+    }
+    assert "Retry-After" in response["headers"]
+
+
 def test_scope_pagination_declares_cursor_failures() -> None:
     contract = yaml.safe_load(CONTRACT_PATH.read_text())
     responses = contract["paths"]["/v1/scopes"]["get"]["responses"]

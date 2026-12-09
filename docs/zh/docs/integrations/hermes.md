@@ -132,7 +132,7 @@ required-capable 生命周期。checkpoint 时 Source 已持久化与提取成�
 Hermes 的模型请求经过 PowerContext gateway 时，gateway 为每次模型调用准备并注入上下文；
 设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 也会采集这一轮。Core 检查 gateway 转发的每个请求，
 拒绝不是 gateway 注入的 prepared-context 块，在每种隐私模式下都是如此：
-Core 返回 HTTP 422，gateway 返回 HTTP 503 `gate_paused`。
+Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`。
 provider 的召回会向每个提示词追加这样的块，因此请关闭召回；gateway 会采集各轮，因此也请关闭 turn 采集。
 Hermes 直接调用模型时，gateway 不承载这些流量，请保留默认值。
 

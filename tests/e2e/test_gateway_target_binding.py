@@ -20,11 +20,13 @@ from base64 import b64encode
 import httpx
 import pytest
 
+from powercontext.builtin.authz import PrincipalRef
 from powercontext.builtin.authz.composition import open_builtin_access_control
 from powercontext.builtin.inference.privacy import UpstreamProfile
 from powercontext.client import PowerContextClient
 from powercontext.http import CheckContextRequest
 from powercontext.server.factory import create_server_app
+from tests.e2e.oauth_subscription_acceptance import create_scope as create_oauth_acceptance_scope
 from tests.e2e.server_storage import prepare_server_database
 from tests.e2e.test_context_protection_transports import _ADMIN, _OTHER, _app, _Authentication, _create_scope, _settings
 
@@ -63,6 +65,53 @@ async def test_discovery_enforces_the_expected_gateway_identity(tmp_path, path):
                 "true" if expected_status == 200 else "mismatch"
             )
             assert response.headers["Cache-Control"] == "no-store"
+
+
+@pytest.mark.anyio
+async def test_oauth_acceptance_scope_allows_identity_bound_invocation(tmp_path):
+    settings = _settings(tmp_path)
+    prepare_server_database(settings)
+    principal = PrincipalRef(type="service", id="server-token")
+    async with open_builtin_access_control(
+        settings.database, bootstrap_administrators=(principal,), deployment_id="context-transports"
+    ):
+        pass
+    authentication = _Authentication()
+    authentication.principals["Bearer transport-admin"] = principal
+    app = create_server_app(settings=settings, authentication_provider=authentication)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://localhost",
+            headers={"Authorization": "Bearer transport-admin"},
+        ) as client,
+    ):
+        scope_id = await create_oauth_acceptance_scope(client)
+        server_info = await client.get("/v1/server-info")
+        request = {
+            "scope_id": scope_id,
+            "phase": "before_send",
+            "target_profile": "model",
+            "expected_gateway_identity": {
+                "server_id": server_info.json()["server_id"],
+                "principal": {"type": principal.type, "id": principal.id},
+            },
+            "payload": {
+                "schema": "powercontext.model-json-payload.v1",
+                "headers": {"content-type": "application/json"},
+                "body": json.dumps({
+                    "model": "test",
+                    "max_tokens": 16,
+                    "messages": [{"role": "user", "content": "safe"}],
+                }),
+            },
+            "prepared_contexts": [],
+        }
+        admitted = await client.post("/v1/context/check", json=request)
+        assert admitted.status_code == 200, admitted.text
+        assert admitted.json()["decision"] == "allow"
+        assert admitted.json()["binding"]
 
 
 @pytest.mark.anyio

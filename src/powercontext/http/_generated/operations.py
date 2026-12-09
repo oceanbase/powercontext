@@ -657,12 +657,19 @@ GET_READINESS = Operation[None, ReadinessResponse](
     scope_mode="none",
     responses={
         200: {
-            "description": "Required Server bindings are ready; optional capabilities may be degraded.",
+            "description": "The Server can accept traffic. The status is ready or degraded.",
             "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
         },
         503: {
-            "description": "Required Server bindings are not ready.",
-            "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+            "description": "A required check failed (status not_ready), or HTTP admission rejected the "
+            "request before evaluating readiness (error code server_overloaded).",
+            "headers": {
+                "X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"},
+                "Retry-After": {
+                    "description": "Seconds to wait before retrying when HTTP admission rejects a request at capacity.",
+                    "schema": {"type": "integer", "minimum": 0.0},
+                },
+            },
         },
     },
     access=None,

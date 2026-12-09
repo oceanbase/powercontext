@@ -25,7 +25,7 @@ use crate::gate_client::{
     encode_gateway_rpc, read_rejection_body, require_bound_discovery, scope_resolution_rejection,
     EXPECTED_GATEWAY_IDENTITY_HEADER, GATEWAY_IDENTITY_BOUND_HEADER, MAX_SCOPE_REJECTION_BYTES,
 };
-use crate::{CoreDiscovery, GateClient, GateError};
+use crate::{gate_rejection, CoreDiscovery, GateClient, GateError};
 use pc_gateway_types::{
     CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, ExpectedGatewayIdentity,
     PrepareContextRequest, PrepareContextResult,
@@ -38,6 +38,8 @@ use tokio::net::UnixStream;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
+const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_GATE_ERROR_BODY: usize = 8 * 1024;
 const MAX_IDLE_CONNECTIONS: usize = 8;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
@@ -110,7 +112,11 @@ impl UdsGateClient {
             )
             .await?;
         if !(200..300).contains(&status) {
-            return Err(scope_resolution_rejection(&body));
+            return Err(if read_rejection_body(path, status) {
+                scope_resolution_rejection(&body)
+            } else {
+                GateError::GateRejected(gate_rejection(status, &body))
+            });
         }
         serde_json::from_slice(&body).map_err(|_| GateError::Malformed(format!("decode {path}")))
     }
@@ -342,7 +348,25 @@ async fn read_response(
         require_bound_discovery(status, confirmation, !rejected || reads_rejection)?;
     }
     if rejected && !reads_rejection {
-        return Err(GateError::GateRejected(status));
+        let body = tokio::time::timeout(
+            ERROR_BODY_TIMEOUT,
+            read_response_body(
+                rd,
+                buf.split_off(header_end + 4),
+                lines,
+                MAX_GATE_ERROR_BODY,
+                false,
+            ),
+        )
+        .await;
+        return Ok((
+            status,
+            match body {
+                Ok(Ok((body, _))) => body,
+                _ => Vec::new(),
+            },
+            false,
+        ));
     }
     let body_limit = if reads_rejection {
         MAX_SCOPE_REJECTION_BYTES
@@ -561,7 +585,7 @@ impl GateClient for UdsGateClient {
                 )
                 .await?;
             if !(200..300).contains(&status) {
-                return Err(GateError::GateRejected(status));
+                return Err(GateError::GateRejected(gate_rejection(status, &body)));
             }
             serde_json::from_slice(&body)
                 .map_err(|e| GateError::Malformed(format!("decode check: {e}")))
@@ -594,7 +618,7 @@ impl GateClient for UdsGateClient {
                 )
                 .await?;
             if !(200..300).contains(&status) {
-                return Err(GateError::GateRejected(status));
+                return Err(GateError::GateRejected(gate_rejection(status, &body)));
             }
             serde_json::from_slice(&body)
                 .map_err(|e| GateError::Malformed(format!("decode prepare: {e}")))
@@ -619,7 +643,7 @@ impl GateClient for UdsGateClient {
                 )
                 .await?;
             if !(200..300).contains(&status) {
-                return Err(GateError::GateRejected(status));
+                return Err(GateError::GateRejected(gate_rejection(status, &body)));
             }
             serde_json::from_slice(&body)
                 .map_err(|e| GateError::Malformed(format!("decode capture: {e}")))

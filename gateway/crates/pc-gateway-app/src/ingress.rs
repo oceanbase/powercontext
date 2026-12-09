@@ -1729,6 +1729,16 @@ fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
             Json(serde_json::json!({ "decision": "gate_paused", "detail": msg })),
         )
             .into_response(),
+        ManagedOutcome::GateRejected {
+            code, reason_codes, ..
+        } => {
+            let mut payload =
+                serde_json::json!({ "decision": "gate_rejected", "reason_codes": reason_codes });
+            if let Some(code) = code {
+                payload["code"] = serde_json::Value::String(code);
+            }
+            (StatusCode::BAD_REQUEST, Json(payload)).into_response()
+        }
     };
     response
         .extensions_mut()

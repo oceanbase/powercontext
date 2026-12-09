@@ -40,12 +40,15 @@ impl ProbeFailure {
 impl From<GateError> for ProbeFailure {
     fn from(error: GateError) -> Self {
         match error {
-            GateError::GateRejected(401) | GateError::GatewayIdentityMismatch => {
-                Self::IdentityRejected
-            }
-            GateError::GateRejected(403) => Self::PermissionDenied,
-            GateError::GateUnavailable(_) | GateError::GateRejected(500..=599) => Self::Unavailable,
-            GateError::Malformed(_) | GateError::GateRejected(_) => Self::ContractIncompatible,
+            GateError::GatewayIdentityMismatch => Self::IdentityRejected,
+            GateError::GateRejected(rejection) => match rejection.status {
+                401 => Self::IdentityRejected,
+                403 => Self::PermissionDenied,
+                500..=599 => Self::Unavailable,
+                _ => Self::ContractIncompatible,
+            },
+            GateError::GateUnavailable(_) => Self::Unavailable,
+            GateError::Malformed(_) => Self::ContractIncompatible,
         }
     }
 }
@@ -182,7 +185,9 @@ impl From<GateError> for ScopeFailure {
 
 pub async fn check_default_scope(link: &CoreLink, scope: &str) -> Result<(), ScopeFailure> {
     let resolved = match link.discover(CoreDiscovery::ResolveScope(scope)).await {
-        Err(GateError::GateRejected(404)) => return Err(ScopeFailure::NotFound),
+        Err(GateError::GateRejected(rejection)) if rejection.status == 404 => {
+            return Err(ScopeFailure::NotFound)
+        }
         result => result?,
     };
     if resolved.get("scope_id").and_then(serde_json::Value::as_str) != Some(scope) {

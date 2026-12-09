@@ -193,16 +193,20 @@ async def create_scope(bootstrap: httpx.AsyncClient) -> str:
     )
     require(created.status_code == 201, "scope-creation-failed")
     scope = created.json()["scope_id"]
-    granted = await bootstrap.post(
-        "/v1/access/bindings/create",
-        json={
-            "subject": {"type": "service", "id": "server-token"},
-            "resource": {"type": "scope", "scope_id": scope},
-            "role": "scope.contributor",
-            "idempotency_key": "oauth-live-grant",
-        },
-    )
-    require(granted.status_code == 201, "scope-grant-failed")
+    for role, idempotency_key in (
+        ("scope.contributor", "oauth-live-grant"),
+        ("gateway.user", "oauth-live-gateway-user-grant"),
+    ):
+        granted = await bootstrap.post(
+            "/v1/access/bindings/create",
+            json={
+                "subject": {"type": "service", "id": "server-token"},
+                "resource": {"type": "scope", "scope_id": scope},
+                "role": role,
+                "idempotency_key": idempotency_key,
+            },
+        )
+        require(granted.status_code == 201, "scope-grant-failed")
     return scope
 
 
