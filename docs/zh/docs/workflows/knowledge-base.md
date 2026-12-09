@@ -11,6 +11,8 @@ description: 导入 Markdown 和图片，维护文档版本，并跨知识库 Sc
 
 ## 安装与启动
 
+仅安装插件不会升级 Server：目标 Server 须已包含框架契约 [RFC #2659](https://github.com/oceanbase/powercontext/pull/2659) 与实现 [#2660](https://github.com/oceanbase/powercontext/pull/2660)，本插件不携带 core／框架补丁。
+
 以下命令在仓库检出目录中创建独立本地实例、安装可选模型/OCR 依赖并仅监听本机（首次向量调用会下载固定版本的公开模型，离线部署前请先准备模型缓存）。Server 与 Worker 必须共享相同的 Python 环境、插件代码和本地数据目录。
 
 插件通过 `.pluginignore` 将 `frontend/` 排除在发现、指纹与运行时快照之外：开发时可将 `POWERCONTEXT_SERVER_PLUGINS_DIR` 指向检出目录的 `plugins/`，部署时请从干净检出复制（或排除 `node_modules`）。

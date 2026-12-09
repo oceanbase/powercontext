@@ -130,7 +130,7 @@ dsh: PI_AI_ERROR: An error occurred while processing your request.
 如果只有部分模型需要，也可以把同样的 `compat` 写在模型条目上。
 DSH 从自带模型目录提供的模型（例如内置 `openai` provider 的模型）本来就发送 `strict: false`；
 使用 `api: openai-completions` 的 provider 不受影响。
-[PowerContext gateway](#让-dsh-指向-gateway) 的 provider 属于自定义的 Responses provider，需要打开这个开关。
+[PowerContext gateway](#2-让-dsh-指向-gateway) 的 provider 属于自定义的 Responses provider，需要打开这个开关。
 
 ## 可选：为 dsh-pet 开启长期记忆
 
@@ -453,7 +453,7 @@ dsh web
 | [只读桌宠记忆服务](#只读桌宠记忆服务) | 对该会话返回 `unavailable` | 不变 |
 | gateway 请求头 | 发送 | 不发送 |
 
-这条路由遵循与 `POWERCONTEXT_DSH_GATEWAY_PROVIDER` 相同的 Scope 规则（见[关闭插件的提示词召回和采集](#关闭插件的提示词召回和采集)）：插件在每条提示词前置步骤中解析 Scope（关闭自身召回与采集），并在每个请求（含压缩、会话标题与 auto review）上以 `X-PowerContext-Scope-ID` 发送 `/pc` 对应的 Scope，使 gateway 在同一 Scope 中准备与采集；若解析失败、超时、无结果或 Scope ID 无法由请求头携带，请求改为附带 `X-PowerContext-Turn: internal`（不带 Scope/会话请求头），gateway 仅转发请求且不落入默认 Scope，由 Core 在 `PC_GATEWAY_DEFAULT_SCOPE` 中检查。
+这条路由遵循与 `POWERCONTEXT_DSH_GATEWAY_PROVIDER` 相同的 Scope 规则（见[关闭插件的提示词召回和采集](#3-关闭插件的提示词召回和采集)）：插件在每条提示词前置步骤中解析 Scope（关闭自身召回与采集），并在每个请求（含压缩、会话标题与 auto review）上以 `X-PowerContext-Scope-ID` 发送 `/pc` 对应的 Scope，使 gateway 在同一 Scope 中准备与采集；若解析失败、超时、无结果或 Scope ID 无法由请求头携带，请求改为附带 `X-PowerContext-Turn: internal`（不带 Scope/会话请求头），gateway 仅转发请求且不落入默认 Scope，由 Core 在 `PC_GATEWAY_DEFAULT_SCOPE` 中检查。
 
 已知限制：
 

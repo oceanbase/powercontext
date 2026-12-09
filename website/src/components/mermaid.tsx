@@ -23,8 +23,8 @@ export function Mermaid({ chart }: { chart: string }) {
   const id = useId().replaceAll(':', '');
   const { resolvedTheme } = useTheme();
   const [svg, setSvg] = useState<string>('');
-  const [failed, setFailed] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const bindRef = useRef<((element: Element) => void) | undefined>(undefined);
 
   useEffect(() => {
     let cancelled = false;
@@ -35,6 +35,8 @@ export function Mermaid({ chart }: { chart: string }) {
         const { default: mermaid } = await import('mermaid');
         mermaid.initialize({
           startOnLoad: false,
+          // RFC and design diagrams label nodes with HTML (`<br/>`, `<b>`).
+          // No diagram registers a click handler.
           securityLevel: 'loose',
           fontFamily: 'inherit',
           theme: isDark ? 'dark' : 'default',
@@ -44,16 +46,11 @@ export function Mermaid({ chart }: { chart: string }) {
           chart.replaceAll('\\n', '\n'),
         );
         if (cancelled) return;
-        setFailed(false);
+        bindRef.current = bindFunctions;
         setSvg(rendered);
-        if (bindFunctions && containerRef.current) {
-          requestAnimationFrame(() => {
-            if (!cancelled && containerRef.current) bindFunctions(containerRef.current);
-          });
-        }
       } catch {
         if (!cancelled) {
-          setFailed(true);
+          bindRef.current = undefined;
           setSvg('');
         }
       }
@@ -65,7 +62,11 @@ export function Mermaid({ chart }: { chart: string }) {
     };
   }, [chart, id, resolvedTheme]);
 
-  if (failed) {
+  useEffect(() => {
+    if (svg && bindRef.current && containerRef.current) bindRef.current(containerRef.current);
+  }, [svg]);
+
+  if (!svg) {
     return (
       <pre className="my-4 overflow-x-auto rounded-xl border border-fd-border bg-fd-card p-4 text-sm">
         <code>{chart}</code>
@@ -77,7 +78,7 @@ export function Mermaid({ chart }: { chart: string }) {
     <div
       ref={containerRef}
       className="my-4 flex justify-center overflow-x-auto rounded-xl border border-fd-border bg-fd-card p-4 [&_svg]:h-auto [&_svg]:max-w-full"
-      dangerouslySetInnerHTML={svg ? { __html: svg } : undefined}
+      dangerouslySetInnerHTML={{ __html: svg }}
     />
   );
 }
