@@ -735,3 +735,73 @@ def test_deferred_doc_index_and_alias_path_cache(tmp_path, monkeypatch):
             assert by_path_calls == 1
 
     asyncio.run(scenario())
+
+
+def test_path_prefix_case_sensitivity_consistent_across_surfaces(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, _, ingest):
+            await ingest("lower", "c", "guide/a.md", "# needle\n\n[upper](../Guide/b.md)")
+            await ingest("upper", "c", "Guide/b.md", "# needle\n\n[lower](../guide/a.md)")
+
+            hits, signals = await kb.search_with_signals(
+                ["s1"],
+                "needle",
+                "fts",
+                10,
+                path_prefix="guide/",
+                expand_links=1,
+                include_identifier_signals=True,
+                expand_document=False,
+            )
+            assert [h["relative_path"] for h in hits] == ["guide/a.md"]
+            assert hits[0]["related_links"] == []
+            assert signals == []
+
+            tree = await kb.kb_list_tree(SimpleNamespace(scope_id="s1", query={"prefix": ["guide/"]}))
+            assert [item["relative_path"] for item in tree["items"]] == ["guide/a.md"]
+
+    asyncio.run(scenario())
+
+
+def test_long_filename_identifier_is_resolved_not_missing(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, _, ingest):
+            long_path = "very_long_directory_prefix_for_truncation_test/db.orders_daily_metric_v2.md"
+            await ingest("long_id_doc", "c", long_path, "# Overview\n\nPlain body without the filename identifier.\n")
+            _, signals = await kb.search_with_signals(
+                ["s1"],
+                "db.orders_daily_metric_v2",
+                "fts",
+                5,
+                include_identifier_signals=True,
+                expand_document=False,
+            )
+            assert len(signals) == 1
+            assert signals[0]["status"] == "resolved_object"
+            assert [c["document_id"] for c in signals[0]["candidates"]] == ["long_id_doc"]
+
+    asyncio.run(scenario())
+
+
+def test_store_prepare_offloads_row_building_to_worker_thread(tmp_path, monkeypatch):
+    import threading
+
+    import pc_knowledge_base.store as store_mod
+
+    observed_threads: list[int] = []
+    orig_build = store_mod._build_prepare_rows
+
+    def spy_build(*args, **kwargs):
+        observed_threads.append(threading.get_ident())
+        return orig_build(*args, **kwargs)
+
+    monkeypatch.setattr(store_mod, "_build_prepare_rows", spy_build)
+
+    async def scenario():
+        main_tid = threading.get_ident()
+        async with indexed_library(tmp_path) as (_, _, ingest):
+            await ingest("doc1", "c", "a.md", "# Title\n\nBody text.\n")
+        assert observed_threads
+        assert all(tid != main_tid for tid in observed_threads)
+
+    asyncio.run(scenario())

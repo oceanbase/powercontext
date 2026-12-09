@@ -1085,6 +1085,7 @@ class KnowledgeBase:
                     head is None
                     or head.content["result_id"] != row["result_id"]
                     or head.content["embedding_profile"] != self.embedding.profile
+                    or (path_prefix and not (head.content.get("relative_path") or "").startswith(path_prefix))
                 ):
                     continue
                 hp = row["details"].get("heading_path") or []
@@ -1286,6 +1287,8 @@ class KnowledgeBase:
             if not rows:
                 break
             for row in rows:
+                if prefix and not row["relative_path"].startswith(prefix):
+                    continue
                 doc_id = row["document_id"]
                 head = await self._active_head(heads, scope, doc_id)
                 if head is None or head.content.get("result_id") != row["result_id"]:

@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import struct
 import time
 from typing import Any
@@ -135,6 +136,69 @@ links = Table(
 
 def _escape_like(value: str) -> str:
     return value.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+
+
+def _build_prepare_rows(
+    backend,
+    scope,
+    document,
+    result,
+    blocks,
+    vectors,
+    index_texts,
+    doc_index_entry,
+    link_entries,
+):
+    extra_doc_id_tokens = (
+        [identifier_token(ident) for ident in doc_index_entry.get("identifiers_json") or ()]
+        if doc_index_entry is not None
+        else []
+    )
+    chunk_rows = []
+    search_rows = []
+    for ordinal, (block, vector) in enumerate(zip(blocks, vectors, strict=True)):
+        row_id = identity(scope, document, result, block["chunk_id"])
+        source_for_tokens = index_texts[ordinal] if index_texts is not None else block["text"]
+        lexical = tokens(source_for_tokens)
+        if ordinal == 0 and extra_doc_id_tokens:
+            existing_toks = set(lexical.split())
+            missing_id_toks = [tok for tok in extra_doc_id_tokens if tok not in existing_toks]
+            if missing_id_toks:
+                lexical = f"{lexical} {' '.join(missing_id_toks)}".strip()
+        chunk_rows.append({
+            "row_id": row_id,
+            "scope_id": scope,
+            "document_id": document,
+            "result_id": result,
+            "chunk_id": block["chunk_id"],
+            "ordinal": ordinal,
+            "text": block["text"],
+            "tokens": lexical,
+            "details": {k: v for k, v in block.items() if k != "text"},
+            "embedding": struct.pack(f"<{len(vector)}f", *vector),
+        })
+        if backend == "sqlite":
+            search_rows.append({"id": row_id, "tokens": lexical})
+        else:
+            search_rows.append({"id": row_id, "scope": scope, "tokens": lexical, "vector": canonical(vector)})
+    link_rows = [
+        {
+            "link_id": identity(scope, document, result, link_ord),
+            "scope_id": scope,
+            "collection_id": entry["collection_id"],
+            "source_document_id": document,
+            "result_id": result,
+            "source_section_key": entry["source_section_key"],
+            "source_chunk_id": entry["source_chunk_id"],
+            "anchor_text": entry["anchor_text"],
+            "anchor_identifier": entry["anchor_identifier"],
+            "target_path": entry["target_path"],
+            "target_path_hash": entry["target_path_hash"],
+            "target_fragment": entry["target_fragment"],
+        }
+        for link_ord, entry in enumerate(link_entries or ())
+    ]
+    return chunk_rows, search_rows, link_rows
 
 
 def tokens(value):
@@ -292,7 +356,7 @@ class Store:
                 cache[h] = list(struct.unpack(f"<{self.dimension}f", blob))
         return cache
 
-    async def prepare(  # noqa: C901
+    async def prepare(
         self,
         scope,
         document,
@@ -312,45 +376,18 @@ class Store:
             return
         try:
             batch_size = 500
-            chunk_rows = []
-            search_rows = []
-            for ordinal, (block, vector) in enumerate(zip(blocks, vectors, strict=True)):
-                row_id = identity(scope, document, result, block["chunk_id"])
-                source_for_tokens = index_texts[ordinal] if index_texts is not None else block["text"]
-                lexical = tokens(source_for_tokens)
-                chunk_rows.append({
-                    "row_id": row_id,
-                    "scope_id": scope,
-                    "document_id": document,
-                    "result_id": result,
-                    "chunk_id": block["chunk_id"],
-                    "ordinal": ordinal,
-                    "text": block["text"],
-                    "tokens": lexical,
-                    "details": {k: v for k, v in block.items() if k != "text"},
-                    "embedding": struct.pack(f"<{len(vector)}f", *vector),
-                })
-                if self.backend == "sqlite":
-                    search_rows.append({"id": row_id, "tokens": lexical})
-                else:
-                    search_rows.append({"id": row_id, "scope": scope, "tokens": lexical, "vector": canonical(vector)})
-            link_rows = [
-                {
-                    "link_id": identity(scope, document, result, link_ord),
-                    "scope_id": scope,
-                    "collection_id": entry["collection_id"],
-                    "source_document_id": document,
-                    "result_id": result,
-                    "source_section_key": entry["source_section_key"],
-                    "source_chunk_id": entry["source_chunk_id"],
-                    "anchor_text": entry["anchor_text"],
-                    "anchor_identifier": entry["anchor_identifier"],
-                    "target_path": entry["target_path"],
-                    "target_path_hash": entry["target_path_hash"],
-                    "target_fragment": entry["target_fragment"],
-                }
-                for link_ord, entry in enumerate(link_entries or ())
-            ]
+            chunk_rows, search_rows, link_rows = await asyncio.to_thread(
+                _build_prepare_rows,
+                self.backend,
+                scope,
+                document,
+                result,
+                blocks,
+                vectors,
+                index_texts,
+                doc_index_entry,
+                link_entries,
+            )
             async with self.engine.begin() as c:
                 for start in range(0, len(chunk_rows), batch_size):
                     await c.execute(insert(chunks), chunk_rows[start : start + batch_size])
@@ -500,6 +537,8 @@ class Store:
         stmt = select(doc_index).where(doc_index.c.scope_id == scope)
         if prefix:
             stmt = stmt.where(doc_index.c.relative_path.like(f"{_escape_like(prefix)}%", escape="!"))
+            if self.backend == "sqlite":
+                stmt = stmt.where(func.substr(doc_index.c.relative_path, 1, len(prefix)) == prefix)
         if collection_id:
             stmt = stmt.where(doc_index.c.collection_id == collection_id)
         if after_path is not None:
@@ -628,6 +667,10 @@ class Store:
             if path_prefix:
                 params["path_prefix"] = f"{_escape_like(path_prefix)}%"
                 filter_where += " AND di.relative_path LIKE :path_prefix ESCAPE '!'"
+                if self.backend == "sqlite":
+                    params["path_prefix_raw"] = path_prefix
+                    params["path_prefix_len"] = len(path_prefix)
+                    filter_where += " AND substr(di.relative_path, 1, :path_prefix_len) = :path_prefix_raw"
             if collection_id:
                 params["collection_id"] = collection_id
                 filter_where += " AND di.collection_id = :collection_id"
