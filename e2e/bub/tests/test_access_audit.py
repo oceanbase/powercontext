@@ -275,15 +275,33 @@ _SERVER_WIDE_WITHOUT_CONTENT = frozenset({
 })
 
 
-# Authorized for any authenticated caller like the Access API, but returning no Scope content: a plugin's route
-# descriptions, the collection runners and their plugin versions, a runner's own targets and checkpoints, and
-# registering or deleting the caller's own runner record.
+# Authenticated operations that return no Scope content. Organization handlers separately enforce membership
+# and administrative permissions for organization metadata and credentials.
 _AUTHENTICATED_WITHOUT_CONTENT = frozenset({
     "get_plugin_openapi",
     "pc_source_runners",
     "sync_source_runner",
     "register_source_runner",
     "delete_source_runner",
+    "bootstrap_organization",
+    "get_organization",
+    "edit_organization",
+    "list_organization_members",
+    "list_organization_member_kinds",
+    "invite_organization_member",
+    "edit_organization_member",
+    "remove_organization_member",
+    "list_my_organizations",
+    "get_my_organization_session",
+    "rotate_organization_account_token",
+    "list_my_organization_requests",
+    "accept_organization_request",
+    "reject_organization_request",
+    "list_organization_teams",
+    "create_organization_team",
+    "assign_organization_team",
+    "list_organization_projects",
+    "create_organization_project",
 })
 
 

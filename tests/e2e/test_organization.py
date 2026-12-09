@@ -40,7 +40,7 @@ from powercontext.builtin.persistence.processing_intents import ArtifactProcessi
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
 from powercontext.builtin.portability import BundleCompatibilityError
-from powercontext.builtin.runtime import BuiltinConfig, CaptureSource, open_builtin_runtime
+from powercontext.builtin.runtime import BuiltinConfig, CaptureSource, RuntimeConfig, open_builtin_runtime
 from powercontext.builtin.runtime.family_processing import FAMILY_BINDINGS
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
 from powercontext.builtin.runtime.processing_execution import ScopeInvocation
@@ -83,8 +83,13 @@ def _headers(account: str) -> dict[str, str]:
 
 
 @asynccontextmanager
-async def _replica(settings, accounts):
-    app = create_server_app(settings=settings, authentication_provider=accounts)
+async def _replica(settings, accounts, *, experience_generator=None, skill_generator=None):
+    app = create_server_app(
+        settings=settings,
+        authentication_provider=accounts,
+        experience_generator=experience_generator,
+        skill_generator=skill_generator,
+    )
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
@@ -741,6 +746,128 @@ async def test_managed_scope_background_processing_requires_current_service_gran
             )
             assert regranted.status_code == 201, regranted.text
             await worker.authorize_scope(project_scope)
+
+
+@pytest.mark.anyio
+async def test_managed_scope_auto_approval_tracks_service_grant_across_replicas(tmp_path: Path):
+    from tests.e2e.test_reviewed_generation import _ExperienceGenerator, _SkillGenerator
+
+    reviewer_id = "automatic-reviewer"
+    accounts = Accounts()
+    member = _headers("mei")
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'approval.sqlite'}"),
+        access=AccessControlConfig(mode="enforced", background_principal_id=reviewer_id),
+        runtime=RuntimeConfig(artifact_processing_families=()),
+    )
+    await _seed_organization_admin(settings)
+
+    async def grant(client, subject: PrincipalRef, role: str):
+        response = await client.post(
+            "/v1/access/bindings/create",
+            headers=admin,
+            json={
+                "subject": {"type": subject.type, "id": subject.id},
+                "resource": {"type": "scope", "scope_id": scope_id},
+                "role": role,
+                "idempotency_key": f"{subject.id}:{role}",
+            },
+        )
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    async def generate_experience(client, source_id: str):
+        capture = await client.post(
+            "/v1/sources/content",
+            headers=member,
+            json={"scope_id": scope_id, "source_id": source_id, "content": f"Evidence for {source_id}"},
+        )
+        assert capture.status_code == 202, capture.text
+        generated = await client.post(
+            "/v1/experience/generate",
+            headers=member,
+            json={"scope_id": scope_id, "source_refs": [capture.json()["source"]], "artifact_refs": []},
+        )
+        assert generated.status_code == 200, generated.text
+        return generated.json()["candidate"]
+
+    async with _replica(settings, accounts, experience_generator=_ExperienceGenerator()) as first:
+        admin, _ = await _bootstrap_admin(first, _headers("admin"))
+        invited = await first.post(
+            "/v1/orgs/example/members/invite",
+            headers=admin,
+            json={"email": "mei@example.test", "org_member_kind": "collaborator"},
+        )
+        assert invited.status_code == 200, invited.text
+        accepted = await first.post("/v1/my/org-membership-requests/example/accept", headers=member)
+        assert accepted.status_code == 204, accepted.text
+        project = await first.post("/v1/orgs/example/projects", headers=admin, json={"name": "Review"})
+        assert project.status_code == 201, project.text
+        scope_id = project.json()["scope_id"]
+        member_principal = PrincipalRef(type="user", id="mei")
+        await grant(first, member_principal, "scope.contributor")
+        await grant(first, member_principal, "scope.reviewer")
+        seed = await generate_experience(first, "seed")
+        approved = await first.post(
+            "/v1/candidates/approve",
+            headers=member,
+            json={"scope_id": scope_id, "candidate_id": seed["candidate_id"], "expected_version": seed["version"]},
+        )
+        assert approved.status_code == 200, approved.text
+        published_experience = approved.json()["result_artifact"]
+
+    async def check_generation(client, phase: str, *, auto_approved: bool):
+        experience = await generate_experience(client, phase)
+        skill = await client.post(
+            "/v1/skill/generate",
+            headers=member,
+            json={
+                "scope_id": scope_id,
+                "origin": "experience",
+                "source_refs": experience["source_refs"],
+                "artifact_refs": [published_experience],
+            },
+        )
+        assert skill.status_code == 200, skill.text
+        for candidate in (experience, skill.json()["candidate"]):
+            if auto_approved:
+                assert candidate["status"] == "approved"
+                assert candidate["auto_approved_by"] == f"service:{reviewer_id}"
+                assert candidate["result_artifact"]["revision"] == 1
+            else:
+                assert candidate["status"] == "pending"
+                assert candidate.get("auto_approved_by") is None
+                assert candidate.get("result_artifact") is None
+
+    settings = settings.model_copy(
+        update={
+            "runtime": RuntimeConfig(
+                artifact_processing_families=(),
+                experience_auto_approve_scopes=(scope_id,),
+                skill_auto_approve_scopes=(scope_id,),
+            )
+        }
+    )
+    async with (
+        _replica(settings, accounts) as first,
+        _replica(
+            settings, accounts, experience_generator=_ExperienceGenerator(), skill_generator=_SkillGenerator()
+        ) as second,
+    ):
+        await check_generation(second, "before-grant", auto_approved=False)
+        binding = await grant(first, PrincipalRef(type="service", id=reviewer_id), "scope.reviewer")
+        await check_generation(second, "after-grant", auto_approved=True)
+        revoked = await first.post(
+            "/v1/access/bindings/revoke",
+            headers=admin,
+            json={
+                "binding_id": binding["binding_id"],
+                "expected_version": binding["version"],
+                "idempotency_key": "revoke-reviewer",
+            },
+        )
+        assert revoked.status_code == 200, revoked.text
+        await check_generation(second, "after-revoke", auto_approved=False)
 
 
 @pytest.mark.anyio

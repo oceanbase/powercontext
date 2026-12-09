@@ -326,16 +326,11 @@ def create_server_app(  # noqa: C901
                     provider_observer=None if metrics is None else metrics.observe_provider,
                     worker_provider_observer=None if metrics is None else metrics.observe_worker_provider,
                     processing_observer=None if metrics is None else metrics.observe_processing,
-                    auto_approval_security=WorkerSecurity(
+                    auto_approval_security=_automatic_reviewer_security(
+                        resolved,
                         active_access_control,
-                        _scheduled_principal(
-                            resolved, legacy_static_principal=static_principal if legacy_static_admin else None
-                        ),
-                    )
-                    if active_access_control is not None
-                    and resolved.access.mode == "enforced"
-                    and (config.runtime.experience_auto_approve_scopes or config.runtime.skill_auto_approve_scopes)
-                    else None,
+                        legacy_static_principal=static_principal if legacy_static_admin else None,
+                    ),
                     worker_security=worker_security,
                     lease_admission=lease_admission,
                     worker_initializer=logging_bootstrap,
@@ -700,6 +695,23 @@ async def _remove_legacy_topic_owners(access: AccessControlService) -> None:
     removed = await relationships.delete_legacy_topic_memory_owners()
     if removed:
         _log_lifecycle("server.topic_owner_cleanup", f"Removed {removed} legacy topic-memory Artifact owner rows")
+
+
+def _automatic_reviewer_security(
+    settings: ServerSettings,
+    access: AccessControlService | None,
+    *,
+    legacy_static_principal: PrincipalRef | None,
+) -> WorkerSecurity | None:
+    runtime = settings.runtime
+    if (
+        access is None
+        or settings.access.mode != "enforced"
+        or not (runtime.experience_auto_approve_scopes or runtime.skill_auto_approve_scopes)
+    ):
+        return None
+    reviewer = _scheduled_principal(settings, legacy_static_principal=legacy_static_principal)
+    return WorkerSecurity(access.for_background(reviewer), reviewer)
 
 
 def _scheduled_profile_runner(settings, access, *, enabled, legacy_static_principal):
