@@ -20,7 +20,7 @@ use crate::{error::SafeError, ipc::authorize_window};
 mod launch_agent;
 
 #[tauri::command]
-pub fn desktop_login<R: tauri::Runtime>(
+pub async fn desktop_login<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     enabled: Option<bool>,
 ) -> Result<bool, SafeError> {
@@ -29,31 +29,69 @@ pub fn desktop_login<R: tauri::Runtime>(
     {
         use tauri::Manager;
 
-        let home = window.path().home_dir().map_err(|_| SafeError::Storage)?;
-        let executable = tauri::utils::platform::current_exe()
-            .and_then(std::fs::canonicalize)
-            .map_err(|_| SafeError::Storage)?;
-        launch_agent::configure(&home, &executable, enabled).map_err(|_| SafeError::Storage)
+        tauri::async_runtime::spawn_blocking(move || {
+            let home = window.path().home_dir().map_err(|_| SafeError::Storage)?;
+            let executable = tauri::utils::platform::current_exe()
+                .and_then(std::fs::canonicalize)
+                .map_err(|_| SafeError::Storage)?;
+            launch_agent::configure(&home, &executable, enabled)
+        })
+        .await
+        .map_err(|_| SafeError::ProcessFailure)?
     }
     #[cfg(target_os = "windows")]
     {
         use tauri_plugin_autostart::ManagerExt;
-        let login = window.autolaunch();
-        let current = login.is_enabled().map_err(|_| SafeError::Storage)?;
-        if let Some(enabled) = enabled.filter(|enabled| *enabled != current) {
-            if enabled {
-                login.enable()
-            } else {
-                login.disable()
+
+        tauri::async_runtime::spawn_blocking(move || {
+            let login = window.autolaunch();
+            let current = login.is_enabled().map_err(|_| SafeError::Storage)?;
+            if let Some(enabled) = enabled.filter(|enabled| *enabled != current) {
+                if enabled {
+                    login.enable()
+                } else {
+                    login.disable()
+                }
+                .map_err(|_| SafeError::Storage)?;
+                return login.is_enabled().map_err(|_| SafeError::Storage);
             }
-            .map_err(|_| SafeError::Storage)?;
-            return login.is_enabled().map_err(|_| SafeError::Storage);
-        }
-        Ok(current)
+            Ok(current)
+        })
+        .await
+        .map_err(|_| SafeError::ProcessFailure)?
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = enabled;
+        Err(SafeError::RuntimeNotReady)
+    }
+}
+
+#[tauri::command]
+pub fn notify_connection_lost<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    language: String,
+) -> Result<(), SafeError> {
+    authorize_window(window.label())?;
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        use tauri_plugin_notification::NotificationExt;
+        let body = match language.as_str() {
+            "zh" => "当前连接的服务暂时不可达。",
+            "en" => "The connected service is temporarily unreachable.",
+            _ => return Err(SafeError::InvalidInput),
+        };
+        window
+            .notification()
+            .builder()
+            .title("PowerContext Desktop")
+            .body(body)
+            .show()
+            .map_err(|_| SafeError::ProcessFailure)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = language;
         Err(SafeError::RuntimeNotReady)
     }
 }

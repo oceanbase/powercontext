@@ -7,7 +7,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
     "info": {
         "title": "PowerContext API",
         "description": "Remote PowerContext transport. Runtime behavior is reported by /v1/capabilities.",
-        "version": "1.6.1",
+        "version": "1.6.2",
     },
     "paths": {
         "/v1/recall/manifest": {
@@ -460,17 +460,64 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             "get": {
                 "tags": ["health"],
                 "summary": "Get deployment readiness",
+                "description": "The Runtime, database, and enabled "
+                "authentication and access providers must be "
+                "ready for API traffic. When these checks "
+                "pass, a failed configured inference check or "
+                "a degraded local Artifact Processing "
+                "Supervisor yields HTTP 200 with status "
+                "degraded. Each artifact_processing.<family> "
+                "check reports local processing details. Among "
+                "the processing checks, only "
+                "artifact_processing_supervisor affects "
+                "readiness. HTTP admission can reject a "
+                "request before readiness is evaluated, "
+                "returning a server_overloaded error without "
+                "readiness checks.",
                 "operationId": "get_readiness",
                 "responses": {
                     "200": {
-                        "description": "Required Server bindings are ready; optional capabilities may be degraded.",
+                        "description": "The Server can accept traffic. The status is ready or degraded.",
                         "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
                         "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReadinessResponse"}}},
                     },
                     "503": {
-                        "description": "Required Server bindings are not ready.",
-                        "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
-                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReadinessResponse"}}},
+                        "description": "A required check failed "
+                        "(status not_ready), or "
+                        "HTTP admission rejected "
+                        "the request before "
+                        "evaluating readiness "
+                        "(error code "
+                        "server_overloaded).",
+                        "headers": {
+                            "X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"},
+                            "Retry-After": {
+                                "description": "Seconds "
+                                "to "
+                                "wait "
+                                "before "
+                                "retrying "
+                                "when "
+                                "HTTP "
+                                "admission "
+                                "rejects "
+                                "a "
+                                "request "
+                                "at "
+                                "capacity.",
+                                "schema": {"type": "integer", "minimum": 0.0},
+                            },
+                        },
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "oneOf": [
+                                        {"$ref": "#/components/schemas/ReadinessResponse"},
+                                        {"$ref": "#/components/schemas/ErrorResponse"},
+                                    ]
+                                }
+                            }
+                        },
                     },
                 },
                 "security": [],
@@ -5715,6 +5762,23 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "current "
                 "head. "
                 "Replacing "
+                "merged "
+                "or "
+                "retired "
+                "Atomic "
+                "Memory "
+                "returns "
+                "409 "
+                "invalid_memory_state "
+                "even "
+                "when "
+                "If-Match "
+                "matches "
+                "the "
+                "current "
+                "content "
+                "revision. "
+                "Replacing "
                 "a "
                 "Prompt "
                 "requires "
@@ -5883,6 +5947,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "401": {"$ref": "#/components/responses/Unauthorized"},
                     "403": {"$ref": "#/components/responses/Forbidden"},
                     "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
                     "412": {"$ref": "#/components/responses/PreconditionFailed"},
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "428": {"$ref": "#/components/responses/PreconditionRequired"},

@@ -21,7 +21,7 @@ PowerContext Server 验证普通提示词采集、自动生成 Memory、新会�
 
 ## 安装匹配的 Server 和插件
 
-先安装开源 ZCode CLI，或安装官方 Windows 桌面版；确保 `node` 在 `PATH` 中且版本不低于 24。
+先安装开源 ZCode CLI，或安装官方 macOS 或 Windows 桌面版。确保 Hook 能通过 `PATH` 找到 Node.js 24 或更高版本。
 使用同一个 PowerContext checkout 提供 Server 和插件，避免两端契约不一致：
 
 ```bash
@@ -34,8 +34,10 @@ powercontext setup zcode --source /path/to/powercontext
 
 安装器将插件复制到 `~/.zcode/cli/plugins/powercontext`，并把路径加入共享用户配置
 `~/.zcode/cli/config.json` 的 `plugins.dirs`。它保留其他模型、Provider 和插件配置；重复运行会更新
-PowerContext 管理的插件副本。官方 Windows 桌面版通常可从
-`%LOCALAPPDATA%\Programs\ZCode\ZCode.exe` 自动识别。使用源码构建的 CLI 时，先指定构建产物：
+PowerContext 管理的插件副本。安装器依次检查 `ZCODE_CLI_BIN`、`PATH` 中的 CLI 和桌面版的标准安装位置。
+在 macOS 上，先检查 `/Applications/ZCode.app`，再检查 `~/Applications/ZCode.app` 中的
+`Contents/Resources/glm/zcode.cjs`。在 Windows 上，检查 `%LOCALAPPDATA%\Programs\ZCode\ZCode.exe`。
+使用源码构建的 CLI 或将桌面版安装到其他位置时，可用 `ZCODE_CLI_BIN` 指定 CLI 入口。
 
 ```powershell
 $env:ZCODE_CLI_BIN = 'C:\path\to\ZCode\apps\zcode-cli\packages\cli\dist\zcode.cjs'
@@ -117,7 +119,7 @@ PowerContext 授权变量必须在启动 ZCode 时可用。不要把密钥写进
 powercontext doctor zcode --json
 ```
 
-该命令分别检查 ZCode CLI 或 Windows 桌面版、插件注册、Hook 文件及 Node 语法、MCP 声明、Server readiness、受保护 API 与 Scope 解析。
+该命令分别检查 ZCode CLI 或桌面版的发现结果、插件注册、Hook 文件及 Node 语法、MCP 声明、Server readiness、受保护 API 与 Scope 解析。
 `ok: true` 只证明这些静态和只读检查通过，不证明已运行的 ZCode 进程加载了新配置，也不证明 Scope
 解析、上下文注入或 MCP 操作已经发生。完全退出并重启 ZCode，再在新会话里检查 PowerContext 工具是否出现。
 
@@ -190,9 +192,10 @@ Hook 为同一 Scope、session、turn 和提示词计算稳定 Source ID。若�
 `resume`/`compact` 可用固定查询“Current project decisions, constraints, and outstanding work”准备最多 8000 字节上下文。
 历史仍不可信；泛化查询不保证完整恢复任务，也不会取消下一条提示词的 prepare。
 
-已测试的开源 CLI 实际发出了 startup/resume，resume 上下文进入了模型输入；执行 `/compact` 后却**没有发出**
-SessionStart compact。公开类型包含事件不等于宿主会触发。clear/compact payload 已通过本地处理测试，
-真实宿主触发仍属未支持或未验证。官方 Windows 桌面版 3.14.3 执行 `/compact` 后也未发出 SessionStart(compact)。
+在使用本地 Server 测试替身和脚本化模型的隔离测试中，ZCode 4.0.0 macOS 桌面包内置的 CLI（0.18.0）
+执行 `/compact` 后触发了 `SessionStart(compact)`。Hook 为解析出的 Scope 准备上下文，未额外采集 Source。
+重新打开会话后，compact 和 resume 生成的上下文都进入了下一次模型请求。开源 CLI 0.16.9 和官方 Windows
+桌面版 3.14.3 执行 `/compact` 后未触发 `SessionStart(compact)`。`clear` payload 已由本地处理测试覆盖。
 桌面版 resume 实际发出事件，分别记录了 empty 和 ready；ready 分支输出上下文且不额外采集 Source。
 开启后的桌面 Stop 在 778ms 超时后保留 unknown 跟踪和 pause；这证明有界处理，不代表处理已完成。
 
@@ -580,7 +583,7 @@ Server 的鉴权与访问控制设置见[部署认证](../operate/deploy-server.
 
 | 变量 | 默认值 | 用途 |
 | --- | --- | --- |
-| `ZCODE_CLI_BIN` | 未设置 | 使用源码构建 CLI 时指定入口；官方 Windows 桌面版可自动检测。 |
+| `ZCODE_CLI_BIN` | 未设置 | 显式指定 CLI 入口，优先于 PATH 和 macOS 或 Windows 桌面版的标准安装位置。 |
 | `POWERCONTEXT_ZCODE_SCOPE_ID` | 未设置 | 在 session/workspace binding 与默认 Scope 前显式选择已有 Scope。 |
 | `POWERCONTEXT_ZCODE_REMOTE_WORKSPACE` | `false` | 远程工作区禁用本地路径 binding；需同时设置 Scope ID。 |
 | `POWERCONTEXT_ZCODE_CAPTURE_PROMPTS` | 安装时设置，默认 `true` | 在运行时覆盖提示词采集开关。 |

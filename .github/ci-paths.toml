@@ -23,7 +23,7 @@ ignore = [
 
 [suites]
 
-knowledge_base = ["evaluation/knowledge_base/**", "frontend/knowledge-base/**", "plugins/knowledge-base/**", "tests/knowledge_base/**", "tests/e2e/test_knowledge_base*.py"]
+knowledge_base = ["evaluation/knowledge_base/**", "plugins/knowledge-base/**", "tests/knowledge_base/**", "tests/e2e/test_knowledge_base*.py"]
 
 gateway = [
   "gateway/**", ".github/workflows/gateway.yml", "tests/e2e/gateway_tck.py",
@@ -53,6 +53,7 @@ tests = [
   ".github/workflows/desktop-candidate.yml", "scripts/desktop_candidate.py",
   ".github/workflows/desktop-release.yml", "scripts/desktop_publication_manifest.py",
   "scripts/publish_desktop_release.py", "scripts/prepare_desktop_product.py",
+  "scripts/desktop_linux_package.py",
   # These evaluator suites still live under the root tests/ directory.
   "evaluation/memory/locomo/**", "evaluation/memory/locomo_plus/**", "evaluation/memory/write_gate/**",
   "evaluation/performance/input_encoding/**",
@@ -150,7 +151,14 @@ zcode = [
   "tests/e2e/host_models/responses.py", "tests/e2e/host_models/script.py",
   "tests/e2e/test_gateway_authentication.py", "tests/e2e/test_server_uds.py",
 ]
-kimi = ["integrations/kimi-code/**", "tests/*kimi*", ".github/workflows/kimi-code-acceptance.yml"]
+# The Kimi gateway chain reuses the Responses host model, the gateway and UDS Server fixtures, and the ZCode acceptance
+# wire fixtures.
+kimi = [
+  "integrations/kimi-code/**", "tests/*kimi*", ".github/workflows/kimi-code-acceptance.yml",
+  "tests/e2e/zcode_acceptance/protocol.py", "tests/e2e/zcode_acceptance/runner.py",
+  "tests/e2e/host_models/responses.py", "tests/e2e/host_models/script.py",
+  "tests/e2e/test_gateway_authentication.py", "tests/e2e/test_server_uds.py",
+]
 upgrade = [
   "scripts/oceanbase_ci.py",
   "scripts/run_atomic_memory_clean_migration.py", "scripts/build_ops_bundle.py",
@@ -178,8 +186,9 @@ packaging = [
   ".github/workflows/build-docker.yml", "docker/**",
 ]
 desktop = [
-  "desktop/**", "tests/test_desktop_fixture_qualification.py", "website/assets/**",
-  ".github/workflows/desktop.yml", ".github/actions/setup-openapi-generator/**",
+  "desktop/**", "tests/test_desktop_fixture_qualification.py", "tests/test_desktop_linux_installed.py", "website/assets/**",
+  ".github/workflows/desktop.yml", ".github/actions/setup-openapi-generator/**", "scripts/desktop_linux_package.py",
+  "tests/test_desktop_linux_package.py",
 ]
 managed_resources = [
   "scripts/*managed_resource*", "scripts/build_ops_bundle.py", "scripts/ci_ops_bundle_smoke.py",
@@ -244,7 +253,7 @@ patterns = ["src/**", "openapi/**", "pyproject.toml", "uv.lock"]
 suites = [
   "tests", "evaluation", "database", "dify", "hermes", "dsh", "cindy", "pi", "opencode", "bub", "openclaw", "codex",
   "claude_code", "opendal", "website", "native", "harness", "oceanbase_acceptance", "zcode", "kimi", "upgrade",
-  "observability", "packaging", "desktop", "managed_resources",
+  "observability", "packaging", "desktop", "managed_resources", "pc-mate",
 ]
 
 [shared.openapi_guidance]
