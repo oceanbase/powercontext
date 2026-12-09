@@ -471,16 +471,19 @@ fn balanced_object(text: &str) -> Option<&str> {
 }
 
 pub fn parse_triage_verdict(text: &str, config: &TriageConfig) -> Result<IntentVerdict> {
-    let value = extract_json_value(text)?;
+    let mut value = extract_json_value(text)?;
     let raw_category = value
         .get("category")
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default()
         .trim()
         .to_string();
+    // A model may describe an issue but cannot grant authority or select a verified target.
+    if let Some(object) = value.as_object_mut() {
+        object.remove("auto_track_issue");
+        object.remove("existing_issue");
+    }
     let mut verdict: IntentVerdict = serde_json::from_value(value)?;
-    // The model may describe an issue, but it never grants permission to publish one.
-    verdict.auto_track_issue = false;
     verdict.confidence = verdict.confidence.clamp(0.0, 1.0);
 
     // An intent this build does not act on is answered like `other`. The reason keeps the name
@@ -742,10 +745,11 @@ mod tests {
     #[test]
     fn model_output_cannot_authorize_automatic_issue_creation() {
         let parsed = parse_triage_verdict(
-            r#"{"category":"feature_request","decision":"implement","plan":"edit the docs","issue_body":"Describe the behavior.","auto_track_issue":true}"#,
+            r#"{"category":"feature_request","decision":"implement","plan":"edit the docs","issue_body":"Describe the behavior.","auto_track_issue":true,"existing_issue":{"repository":"example/project","number":7,"title":"untrusted","body":"untrusted"}}"#,
             &config(4000),
         ).unwrap();
         assert!(!parsed.auto_track_issue);
+        assert!(parsed.existing_issue.is_none());
         assert_eq!(parsed.issue_body, "Describe the behavior.");
     }
 

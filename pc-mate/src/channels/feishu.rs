@@ -834,6 +834,16 @@ fn extract_text(content: Option<&Value>) -> String {
             text.clone()
         }
         Value::Object(map) => {
+            if map.get("tag").and_then(Value::as_str) == Some("a") {
+                if let Some(href) = map.get("href").and_then(Value::as_str) {
+                    let label = map.get("text").and_then(Value::as_str).unwrap_or_default();
+                    return if label.is_empty() || label == href {
+                        href.to_string()
+                    } else {
+                        format!("[{label}]({href})")
+                    };
+                }
+            }
             if let Some(text) = map.get("text").and_then(Value::as_str) {
                 return text.to_string();
             }
@@ -938,10 +948,14 @@ mod tests {
             "chat_id": "oc_topic", "chat_type": "group", "message_type": "post",
             "thread_id": "omt_topic", "mentions": [{"id": "ou_bot", "name": "PC-Mate"}],
             "content": {"content": [[{"tag": "text", "text": "Please review"},
+                {"tag": "a", "text": "the issue", "href": "https://github.com/example/project/issues/7"},
                 {"tag": "img", "image_key": "img_root"}]]}
         });
         let root = parse_event(&event, &config).expect("post is admitted");
         assert!(root.text.contains("Please review"));
+        assert!(root
+            .text
+            .contains("[the issue](https://github.com/example/project/issues/7)"));
         assert!(root.text.contains("![Image](img_root)"));
         assert_eq!(crate::feishu_images::event_images(&root).len(), 1);
 

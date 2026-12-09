@@ -422,6 +422,24 @@ impl ConfidenceGate {
     }
 }
 
+/// An existing GitHub issue verified for the current implementation request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExistingIssue {
+    pub repository: String,
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+}
+
+impl ExistingIssue {
+    pub fn url(&self) -> String {
+        format!(
+            "https://github.com/{}/issues/{}",
+            self.repository, self.number
+        )
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct IntentVerdict {
     pub category: IntentCategory,
@@ -449,6 +467,9 @@ pub struct IntentVerdict {
     /// Set by the controller when it accepts an eligible request, never by the model.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_track_issue: bool,
+    /// Set only by the controller after reading the issue from GitHub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_issue: Option<ExistingIssue>,
     #[serde(default)]
     pub reply: String,
     #[serde(default)]
@@ -657,6 +678,7 @@ mod tests {
             plan: String::new(),
             issue_body: String::new(),
             auto_track_issue: false,
+            existing_issue: None,
             reply: String::new(),
             labels: Vec::new(),
             reason: String::new(),

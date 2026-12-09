@@ -819,6 +819,46 @@ impl Supervisor {
         if let Some(verdict) = crate::intent::unaccompanied_link_verdict(image_triggers) {
             return Ok(verdict);
         }
+        // Only the latest addressed human message in an enabled task group may select an issue.
+        // A link in an older topic message must not turn into a new implementation target.
+        let requested_issue = if self.settings.github.issue_auto_track {
+            if let Some(message) = image_triggers
+                .iter()
+                .rev()
+                .find(|event| event.human)
+                .filter(|event| {
+                    self.policy.allows_feishu_request(event)
+                        && event
+                            .channel
+                            .chat_id
+                            .as_deref()
+                            .is_some_and(|chat| self.settings.feishu.is_task_chat(chat))
+                        && event
+                            .meta
+                            .get("topic_followup")
+                            .and_then(serde_json::Value::as_bool)
+                            != Some(true)
+                })
+            {
+                match tracking_issue::requested_issue(
+                    message.command_text(),
+                    &self.settings.github.repository,
+                ) {
+                    Ok(Some(number)) => Some(
+                        self.issues
+                            .existing(&self.settings.github.repository, number)
+                            .await
+                            .map_err(|_| tracking_issue::ReferenceError::Unavailable),
+                    ),
+                    Ok(None) => None,
+                    Err(error) => Some(Err(error)),
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let memory = self.memory_summary(&trigger.text).await;
         let site = self.site.context(false).await;
         let prepared = self.prepared_context(&trigger.text).await?;
@@ -829,6 +869,10 @@ impl Supervisor {
             site_context: (!site.text.is_empty()).then_some(site.text.as_str()),
             powercontext: prepared.as_deref(),
         });
+        if let Some(Ok(issue)) = requested_issue.as_ref() {
+            prompt.push('\n');
+            prompt.push_str(&tracking_issue::context(issue));
+        }
         let images =
             crate::feishu_images::prepare(&self.settings, &self.image_refs(image_triggers)).await;
         prompt.push_str(&images.prompt_note());
@@ -859,6 +903,21 @@ impl Supervisor {
         let text = result.text();
         match parse_triage_verdict(text, &self.settings.triage) {
             Ok(mut verdict) => {
+                if verdict.wants_implementation() {
+                    match requested_issue {
+                        Some(Ok(issue)) => verdict.existing_issue = Some(issue),
+                        Some(Err(error)) => {
+                            verdict.decision = IntentDecision::NeedsInfo;
+                            verdict.plan.clear();
+                            verdict.reply = match error {
+                                tracking_issue::ReferenceError::OutsideRepository => crate::reply_language::notice(trigger.command_text(), "请提供当前仓库中的 Issue；这次不会创建新 Issue 或开始修改。", "Please provide an issue in the configured repository; no new issue or implementation was started."),
+                                tracking_issue::ReferenceError::Ambiguous => crate::reply_language::notice(trigger.command_text(), "请指定一个需要处理的 Issue；这次不会创建新 Issue 或开始修改。", "Please specify one issue to implement; no new issue or implementation was started."),
+                                tracking_issue::ReferenceError::Invalid | tracking_issue::ReferenceError::Unavailable => crate::reply_language::notice(trigger.command_text(), "无法确认这个 Issue 是当前仓库中可访问、尚未关闭的 Issue；这次不会创建新 Issue 或开始修改。", "I could not verify that this is an accessible open issue in the configured repository; no new issue or implementation was started."),
+                            }.to_string();
+                        }
+                        None => {}
+                    }
+                }
                 if !matches!(verdict.decision, IntentDecision::Answer)
                     && !verdict.reply.trim().is_empty()
                 {
@@ -1304,6 +1363,49 @@ impl Supervisor {
         {
             return Err(disabled());
         }
+        if let Some(existing) = work_item.verdict.existing_issue.as_ref() {
+            let unavailable = || {
+                crate::reply_language::notice(
+                &request,
+                "无法确认已有 Issue 仍在当前仓库中且处于开放状态，本次未开始修改，也未创建新 Issue。",
+                "I could not confirm that the existing issue is still open in the configured repository; no implementation or new issue was started.",
+            ).to_string()
+            };
+            if !existing
+                .repository
+                .eq_ignore_ascii_case(&self.settings.github.repository)
+            {
+                return Err(unavailable());
+            }
+            let verified = self
+                .issues
+                .existing(&existing.repository, existing.number)
+                .await
+                .map_err(|_| unavailable())?;
+            if verified.number != existing.number
+                || !verified
+                    .repository
+                    .eq_ignore_ascii_case(&existing.repository)
+            {
+                return Err(unavailable());
+            }
+            let message = format!(
+                "{} {}",
+                crate::reply_language::notice(
+                    &request,
+                    "将复用已有 Issue，继续实现并尝试提交 PR：",
+                    "I will use the existing issue, implement the request, and attempt a PR:",
+                ),
+                existing.url()
+            );
+            self.notice(
+                &work_item.trigger,
+                "tracking-issue-reused",
+                &message,
+                Some(&work_item.id),
+            );
+            return Ok(());
+        }
         let invalid = || {
             crate::reply_language::notice(
             &request,
@@ -1378,6 +1480,9 @@ impl Supervisor {
     fn tracking_issue_url(&self, work_item: &WorkItem) -> Option<String> {
         if !work_item.verdict.auto_track_issue {
             return None;
+        }
+        if let Some(existing) = work_item.verdict.existing_issue.as_ref() {
+            return Some(existing.url());
         }
         self.store
             .issue_result(&tracking_issue::reservation_key(&work_item.id))
@@ -2972,6 +3077,8 @@ worktree; the shared checkout is not yours to write to.
 
 {text}
 
+{existing_issue}
+
 ## The analysis that led here
 
 {analysis}
@@ -3014,6 +3121,12 @@ The file is how your report reaches the requester, so it must be written before 
             category = work_item.verdict.category.as_str(),
             title = crate::util::quote_untrusted(&work_item.title, 200),
             text = crate::util::quote_untrusted(&trigger.text, 12_000),
+            existing_issue = work_item
+                .verdict
+                .existing_issue
+                .as_ref()
+                .map(tracking_issue::context)
+                .unwrap_or_default(),
             analysis = crate::util::quote_untrusted(&work_item.verdict.analysis, 8_000),
             conversation = self.conversation_of(work_item),
             review = review_section(work_item),
@@ -3179,6 +3292,29 @@ mod tests {
     /// A runner that answers the triage, then implements in the worktree it is given.
     struct ScriptedRunner {
         calls: AtomicUsize,
+    }
+
+    struct CapturingIssueRunner {
+        inner: ScriptedRunner,
+        prompts: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl AgentRunner for CapturingIssueRunner {
+        fn name(&self) -> &'static str {
+            "capturing-issue-test-runner"
+        }
+        async fn available(&self) -> bool {
+            true
+        }
+        async fn run(
+            &self,
+            run: AgentRun,
+            agent: &crate::config::AgentConfig,
+        ) -> Result<AgentResult> {
+            self.prompts.lock().unwrap().push(run.prompt.clone());
+            self.inner.run(run, agent).await
+        }
     }
 
     struct PanickingRunner;
@@ -5168,6 +5304,23 @@ mod tests {
 
     #[async_trait::async_trait]
     impl IssueChannel for ScriptedIssues {
+        async fn existing(
+            &self,
+            repository: &str,
+            number: u64,
+        ) -> anyhow::Result<crate::domain::ExistingIssue> {
+            anyhow::ensure!(
+                repository == "example/project" && number == 7,
+                "issue unavailable"
+            );
+            Ok(crate::domain::ExistingIssue {
+                repository: repository.into(),
+                number,
+                title: "Startup crashes".into(),
+                body: "Starting the service exits unexpectedly.".into(),
+            })
+        }
+
         async fn create(
             &self,
             repository: &str,
@@ -5201,7 +5354,7 @@ mod tests {
 
     fn tracked_supervisor(
         settings: Settings,
-        issues: Arc<ScriptedIssues>,
+        issues: Arc<dyn IssueChannel>,
         pulls: Arc<ScriptedPullRequests>,
         runner: Arc<dyn AgentRunner>,
     ) -> Arc<Supervisor> {
@@ -5272,6 +5425,172 @@ mod tests {
             1,
             "a resumed work item reuses the issue"
         );
+    }
+
+    #[tokio::test]
+    async fn a_selected_group_can_implement_an_existing_issue_without_creating_another() {
+        if !git_available() {
+            return;
+        }
+        let (temp, repo, _remote) = seed_repository();
+        let settings = tracked_settings(&repo, &temp.path().join("state"));
+        let event = serde_json::json!({
+            "message_id": "om_request", "sender_id": "ou_member", "sender_type": "user",
+            "chat_id": "oc_selected", "chat_type": "group", "message_type": "post",
+            "mentions": [{"id": "ou_bot"}],
+            "content": {"content": [[{"tag": "text", "text": "@pc-mate please implement"},
+                {"tag": "a", "text": "this issue", "href": "https://github.com/example/project/issues/7"}]]}
+        });
+        let trigger = crate::channels::feishu::parse_event(&event, &settings.feishu).unwrap();
+        let issues = Arc::new(ScriptedIssues {
+            result: crate::channels::github::WriteOutcome::Sent {
+                remote_id: Some("https://github.com/example/project/issues/99".into()),
+            },
+            created: std::sync::Mutex::new(Vec::new()),
+        });
+        let pulls = Arc::new(ScriptedPullRequests::new(PullRequestReview::Pending {
+            head: "current".into(),
+        }));
+        let runner = Arc::new(CapturingIssueRunner {
+            inner: ScriptedRunner {
+                calls: AtomicUsize::new(0),
+            },
+            prompts: std::sync::Mutex::new(Vec::new()),
+        });
+        let supervisor =
+            tracked_supervisor(settings, issues.clone(), pulls.clone(), runner.clone());
+        supervisor.receive(trigger).unwrap();
+        supervisor.tick().await.unwrap();
+        assert!(wait_for_text(&supervisor, "pull request is open").await);
+        assert!(issues.created.lock().unwrap().is_empty());
+        assert!(
+            pulls.bodies.lock().unwrap()[0].contains("https://github.com/example/project/issues/7")
+        );
+        assert!(supervisor
+            .pending_replies()
+            .iter()
+            .any(|message| message.text.contains("existing issue")
+                && message.text.contains("/issues/7")));
+        {
+            let prompts = runner.prompts.lock().unwrap();
+            assert!(
+                prompts
+                    .iter()
+                    .filter(|prompt| prompt.contains("Starting the service exits unexpectedly."))
+                    .count()
+                    >= 2,
+                "both triage and implementation receive the verified issue body"
+            );
+        }
+        let item = supervisor.repo.work_item_list().unwrap().pop().unwrap();
+        supervisor.ensure_tracking_issue(&item).await.unwrap();
+        assert!(
+            issues.created.lock().unwrap().is_empty(),
+            "recovery must keep using the existing issue"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_issue_closed_after_triage_does_not_start_work_or_create_a_replacement() {
+        struct ClosedAfterTriage {
+            reads: AtomicUsize,
+            creates: AtomicUsize,
+        }
+        #[async_trait::async_trait]
+        impl IssueChannel for ClosedAfterTriage {
+            async fn existing(
+                &self,
+                repository: &str,
+                number: u64,
+            ) -> anyhow::Result<crate::domain::ExistingIssue> {
+                anyhow::ensure!(
+                    self.reads.fetch_add(1, Ordering::SeqCst) == 0,
+                    "issue is closed"
+                );
+                Ok(crate::domain::ExistingIssue {
+                    repository: repository.into(),
+                    number,
+                    title: "Startup fails".into(),
+                    body: "A crash occurs.".into(),
+                })
+            }
+            async fn create(
+                &self,
+                _: &str,
+                _: &str,
+                _: &str,
+            ) -> crate::channels::github::WriteOutcome {
+                self.creates.fetch_add(1, Ordering::SeqCst);
+                crate::channels::github::WriteOutcome::Failed {
+                    error: "unexpected create".into(),
+                }
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let settings = tracked_settings(&temp.path().join("repo"), &temp.path().join("state"));
+        let trigger = group_event(&settings, "oc_selected", "@pc-mate please implement #7");
+        let issues = Arc::new(ClosedAfterTriage {
+            reads: AtomicUsize::new(0),
+            creates: AtomicUsize::new(0),
+        });
+        let pulls = Arc::new(ScriptedPullRequests::new(PullRequestReview::Pending {
+            head: "current".into(),
+        }));
+        let supervisor = tracked_supervisor(
+            settings,
+            issues.clone(),
+            pulls.clone(),
+            Arc::new(ScriptedRunner {
+                calls: AtomicUsize::new(0),
+            }),
+        );
+        supervisor.receive(trigger).unwrap();
+        supervisor.tick().await.unwrap();
+        assert!(wait_for_text(&supervisor, "could not confirm").await);
+        assert_eq!(issues.creates.load(Ordering::SeqCst), 0);
+        assert!(pulls.opened.lock().unwrap().is_empty());
+        assert!(crate::worktree::list(supervisor.state.root())
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unverifiable_or_ambiguous_target_never_creates_an_issue_or_starts_work() {
+        for (message, expected) in [
+            ("@pc-mate fix #8", "could not verify"),
+            ("@pc-mate fix #7 and #8", "specify one issue"),
+            (
+                "@pc-mate fix https://github.com/other/repo/issues/7",
+                "configured repository",
+            ),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let settings = tracked_settings(&temp.path().join("repo"), &temp.path().join("state"));
+            let trigger = group_event(&settings, "oc_selected", message);
+            let issues = Arc::new(ScriptedIssues {
+                result: crate::channels::github::WriteOutcome::Sent {
+                    remote_id: Some("https://github.com/example/project/issues/99".into()),
+                },
+                created: std::sync::Mutex::new(Vec::new()),
+            });
+            let pulls = Arc::new(ScriptedPullRequests::new(PullRequestReview::Pending {
+                head: "current".into(),
+            }));
+            let supervisor = tracked_supervisor(
+                settings,
+                issues.clone(),
+                pulls.clone(),
+                Arc::new(ScriptedRunner {
+                    calls: AtomicUsize::new(0),
+                }),
+            );
+            supervisor.receive(trigger).unwrap();
+            supervisor.tick().await.unwrap();
+            assert!(wait_for_text(&supervisor, expected).await, "{message}");
+            assert!(issues.created.lock().unwrap().is_empty());
+            assert!(pulls.opened.lock().unwrap().is_empty());
+            assert!(supervisor.repo.work_item_list().unwrap().is_empty());
+        }
     }
 
     #[tokio::test]

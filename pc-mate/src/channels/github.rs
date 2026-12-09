@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::config::{GithubConfig, GithubWriteMode, Settings};
-use crate::domain::{is_human_login, short_hash, InboundEvent};
+use crate::domain::{is_human_login, short_hash, ExistingIssue, InboundEvent};
 use crate::util::{parse_time, truncate_chars};
 
 /// How many times a read is tried when the connection itself failed.
@@ -207,6 +207,17 @@ struct Issue {
     user: User,
     #[serde(default)]
     labels: Vec<Label>,
+    #[serde(default)]
+    pull_request: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RequestedIssue {
+    number: u64,
+    title: String,
+    #[serde(default)]
+    body: Option<String>,
+    state: String,
     #[serde(default)]
     pull_request: Option<serde_json::Value>,
 }
@@ -392,6 +403,29 @@ impl GithubSource {
             read_after: Arc::default(),
             etag: Arc::default(),
         }
+    }
+
+    /// Read and verify the issue a requester wants this installation to implement.
+    pub async fn existing_issue(&self, repository: &str, number: u64) -> Result<ExistingIssue> {
+        if number == 0 || !repository.eq_ignore_ascii_case(self.config.repository.trim()) {
+            bail!("the requested issue is outside the configured repository");
+        }
+        let issue: RequestedIssue = self
+            .read_json(&format!("/repos/{repository}/issues/{number}"))
+            .await
+            .context("read the requested GitHub issue")?;
+        if issue.number != number || issue.pull_request.is_some() || issue.state != "open" {
+            bail!("the requested item is not an open issue");
+        }
+        if issue.title.trim().is_empty() {
+            bail!("the requested issue has no title");
+        }
+        Ok(ExistingIssue {
+            repository: self.config.repository.trim().to_string(),
+            number,
+            title: truncate_chars(issue.title.trim(), 300),
+            body: truncate_chars(issue.body.as_deref().unwrap_or_default(), 12_000),
+        })
     }
 
     /// Validate M2 credentials when writes are enabled. M1 only needs the configured bot login.
@@ -1542,6 +1576,44 @@ mod tests {
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].number, 1);
         assert!(issues[0].pull_request.is_none());
+    }
+
+    #[tokio::test]
+    async fn an_existing_target_must_be_an_open_issue_in_the_configured_repository() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for (number, state, pull_request) in
+                [(7, "open", false), (8, "closed", false), (9, "open", true)]
+            {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut request = String::new();
+                BufReader::new(&socket).read_line(&mut request).unwrap();
+                assert!(request.contains(&format!("/repos/example/project/issues/{number}")));
+                let body = serde_json::json!({"number":number,"title":"Fix startup","body":"Details","state":state,"pull_request":pull_request.then_some(serde_json::json!({}))}).to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            }
+        });
+        let source = GithubSource::new(GithubConfig {
+            api_base,
+            repository: "example/project".into(),
+            ..GithubConfig::default()
+        });
+        let issue = source.existing_issue("example/project", 7).await.unwrap();
+        assert_eq!(issue.url(), "https://github.com/example/project/issues/7");
+        assert_eq!(issue.body, "Details");
+        assert!(source.existing_issue("example/project", 8).await.is_err());
+        assert!(source.existing_issue("example/project", 9).await.is_err());
+        assert!(source.existing_issue("other/repo", 7).await.is_err());
+        server.join().unwrap();
     }
 
     #[tokio::test]

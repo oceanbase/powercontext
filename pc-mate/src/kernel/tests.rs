@@ -289,6 +289,7 @@ fn verdict(category: IntentCategory, decision: IntentDecision) -> IntentVerdict 
         plan: "Guard the nil config.".to_string(),
         issue_body: String::new(),
         auto_track_issue: false,
+        existing_issue: None,
         reply: "Looking into it.".to_string(),
         labels: vec!["bug".to_string()],
         reason: "A crash is a defect.".to_string(),

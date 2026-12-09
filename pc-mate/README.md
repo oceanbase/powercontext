@@ -562,6 +562,11 @@ See `settings.example.yaml`. The important switches are:
   request. A failed or indeterminate issue write also stops implementation;
   an indeterminate write is not automatically repeated. Existing work items
   accepted before this option was enabled do not acquire a tracking issue.
+  An implementation request that specifies one existing open issue in the
+  configured repository uses that issue instead of creating another; the bot
+  reads it before triage, checks it again before implementation, and links it
+  in the PR. An unavailable, closed, ambiguous, or out-of-repository target
+  does not fall back to filing a new issue.
 - `github.allowed` filters GitHub issue authors and comment authors by login.
 - `feishu.allowed` filters Feishu senders by `open_id`.
 - `github.maintainers`: GitHub logins allowed to resolve a case.
@@ -695,6 +700,12 @@ then implements and opens a linked PR. An off-topic Feishu message gets a
 polite reply. A topic follow-up without a mention remains read-only; mention
 the bot in a selected task group to start implementation. A duplicate, declined,
 or insufficiently specified request does not create an issue or PR.
+
+To implement an existing issue rather than create one, mention the bot and
+explicitly ask it to implement the issue, providing its full GitHub issue URL,
+`owner/repository#number`, or `#number` in that same message. The issue must be
+open in the configured repository. A link on its own still asks for clarification;
+multiple or unavailable issue targets require a new, unambiguous request.
 
 `pc-mate worktree list` shows every case worktree, and
 `pc-mate worktree remove <case-id>` removes one after saving whatever only it
