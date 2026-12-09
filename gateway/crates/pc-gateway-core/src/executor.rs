@@ -23,7 +23,7 @@ use crate::disambiguation::{
 };
 use crate::evidence::CallRecorder;
 use crate::lifecycle::Execution;
-use crate::prefix_store::{PrefixEntry, PrefixOutput, PrefixStore};
+use crate::prefix_store::{PrefixBudget, PrefixEntry, PrefixOutput, PrefixStore};
 use crate::replay_cache::{message_anchor, PreparedBlock, ReplayCache, MAX_REPLAY_MS};
 use crate::transcript::turn_transcript;
 use crate::turn::{TurnCounterSnapshot, TurnCounters};
@@ -291,6 +291,12 @@ where
             turn_counters: TurnCounters::default(),
             context_disambiguation: false,
         }
+    }
+
+    /// Share eviction limits while keeping prefix lookup scoped to this executor.
+    pub fn with_prefix_budget(mut self, budget: PrefixBudget) -> Self {
+        self.prefixes = PrefixStore::new(budget);
+        self
     }
 
     /// Enforce Core target resolution on initial and retry admission, independently

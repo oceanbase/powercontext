@@ -360,6 +360,16 @@ impl Gateway {
         request.send().await.unwrap()
     }
 
+    async fn extract(&self, handle: &str) -> reqwest::Response {
+        self.client
+            .post(format!("{}/extract", self.base))
+            .bearer_auth("gateway-test-key")
+            .json(&json!({"handle": handle, "instruction": "Extract fixture memory."}))
+            .send()
+            .await
+            .unwrap()
+    }
+
     fn clear(&self) {
         self.peers.sends.lock().unwrap().clear();
         self.peers.checks.lock().unwrap().clear();
@@ -615,14 +625,7 @@ async fn named_channels_keep_recall_capture_and_delayed_prefix_on_the_original_c
         ("alpha", alpha_handle, "fixture-reuse-1"),
     ] {
         gateway.clear();
-        let response = gateway
-            .client
-            .post(format!("{}/extract", gateway.base))
-            .bearer_auth("gateway-test-key")
-            .json(&json!({"handle": handle, "instruction": "Extract fixture memory."}))
-            .send()
-            .await
-            .unwrap();
+        let response = gateway.extract(&handle).await;
         assert_eq!(response.status(), 200);
         assert_eq!(response.json::<Value>().await.unwrap()["text"], "ok");
         assert_eq!(
@@ -635,6 +638,50 @@ async fn named_channels_keep_recall_capture_and_delayed_prefix_on_the_original_c
     }
     assert_eq!(gateway.peers.prepares.lock().unwrap().len(), 2);
     assert_eq!(gateway.peers.captures.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn named_channels_share_the_retained_prefix_budget() {
+    const RETAINED_TURNS: usize = 64;
+    let gateway = Gateway::start_with_memory(true).await;
+    let mut handles = Vec::new();
+    for turn in 0..=RETAINED_TURNS {
+        // The last turn on beta evicts the oldest turn on alpha.
+        let channel = if turn == 0 { "alpha" } else { "beta" };
+        let conversation = format!("fixture-turn-{turn}");
+        let response = gateway
+            .chat(
+                &[
+                    ("X-PowerContext-Channel", channel),
+                    ("X-PowerContext-Conversation-ID", &conversation),
+                ],
+                "shared",
+            )
+            .await;
+        assert_eq!(response.status(), 200);
+        let captures = gateway.peers.captures.lock().unwrap();
+        assert_eq!(captures.len(), turn + 1);
+        handles.push(
+            captures[turn]["sources"][0]["metadata"]["prefix_handle"]
+                .as_str()
+                .expect("capture should include a prefix")
+                .to_owned(),
+        );
+    }
+
+    gateway.clear();
+    let evicted = gateway.extract(&handles[0]).await;
+    assert_eq!(evicted.status(), 404);
+    assert_eq!(
+        evicted.json::<Value>().await.unwrap()["error"],
+        "prefix_unavailable"
+    );
+    assert!(gateway.peers.sends.lock().unwrap().is_empty());
+
+    for handle in [&handles[1], &handles[RETAINED_TURNS]] {
+        assert_eq!(gateway.extract(handle).await.status(), 200);
+        assert_eq!(gateway.last_send().0, "/beta/v1/chat/completions");
+    }
 }
 
 #[tokio::test]

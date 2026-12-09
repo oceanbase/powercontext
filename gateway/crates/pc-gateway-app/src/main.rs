@@ -47,7 +47,7 @@ use crate::channels::{ChannelConfig, ChannelRegistry};
 use crate::link::CoreLink;
 use axum::routing::{get, post};
 use axum::Router;
-use pc_gateway_core::Executor;
+use pc_gateway_core::{Executor, PrefixBudget};
 use pc_gateway_evidence::{EvidenceSink, JsonEvidenceSink, NoopEvidenceSink};
 use pc_gateway_transport::{GatewayTransport, ReqwestTransport};
 use std::net::SocketAddr;
@@ -489,6 +489,7 @@ async fn main() {
         }
     }
 
+    let prefix_budget = PrefixBudget::default();
     let mut channels = Vec::new();
     for (config, subscription) in pending {
         let kind = subscription.as_ref().map(|auth| auth.kind());
@@ -540,6 +541,7 @@ async fn main() {
                 channels::native_transport(channel_transport(kind, upstream_proxy.clone())),
                 NonZeroU32::new(max_attempts).expect("max_attempts > 0"),
             )
+            .with_prefix_budget(prefix_budget.clone())
             .with_input_limit(model_body_bytes)
             .with_source_token_limit(pc_gateway_core::source_token_limit(
                 capabilities
