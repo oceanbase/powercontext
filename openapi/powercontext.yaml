@@ -3188,10 +3188,7 @@ paths:
         in: query
         required: false
         schema:
-          type: string
-          enum:
-          - refine_experience
-          - derive_skill
+          $ref: '#/components/schemas/DreamOperation'
       - name: cursor
         in: query
         required: false
@@ -3208,6 +3205,8 @@ paths:
       responses:
         "426":
           $ref: "#/components/responses/ClientUpgradeRequired"
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '200':
           description: The requested Dream state.
           headers:
@@ -3225,8 +3224,6 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
-        '422':
-          $ref: '#/components/responses/InvalidRequest'
         '503':
           $ref: '#/components/responses/Unavailable'
         '500':
@@ -7913,7 +7910,7 @@ components:
         budget:
           $ref: '#/components/schemas/DreamBudget'
         prompt_version:
-          default: powercontext.dream.v1.4
+          default: powercontext.dream.v1.5
           type: string
         model_config_id:
           type: string

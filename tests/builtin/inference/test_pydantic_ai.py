@@ -1332,7 +1332,7 @@ def test_generation_does_not_reuse_truncation_evidence_across_retries(final_resp
                 assert diagnostics.reason is ProcessingFailureReason.TIMEOUT
                 assert diagnostics.provider_request_id is None
             else:
-                assert diagnostics.reason is ProcessingFailureReason.SCHEMA_INVALID
+                assert diagnostics.reason is ProcessingFailureReason.JSON_INVALID
                 assert diagnostics.provider_request_id == "second-stop"
                 assert diagnostics.finish_reason == "stop"
                 assert "private-invalid-json" not in repr(diagnostics)
@@ -1378,7 +1378,7 @@ def test_concurrent_generation_keeps_response_evidence_separate() -> None:
             assert diagnostics.reason is (
                 ProcessingFailureReason.OUTPUT_TRUNCATED
                 if finish == "length"
-                else ProcessingFailureReason.SCHEMA_INVALID
+                else ProcessingFailureReason.JSON_INVALID
             )
 
         await asyncio.wait_for(asyncio.gather(generate("length"), generate("stop")), timeout=5)
@@ -1428,7 +1428,7 @@ def test_generation_continuation_uses_terminal_response_evidence(final_response:
             assert diagnostics.reason is (
                 ProcessingFailureReason.OUTPUT_TRUNCATED
                 if final_response == "length"
-                else ProcessingFailureReason.SCHEMA_INVALID
+                else ProcessingFailureReason.JSON_INVALID
             )
         assert calls == 2
 

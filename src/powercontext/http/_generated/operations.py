@@ -2503,6 +2503,7 @@ LIST_DREAM_RUNS = Operation[ListDreamRunsRequest, DreamRunPage](
     scope_mode="none",
     responses={
         426: {"$ref": "#/components/responses/ClientUpgradeRequired"},
+        400: {"$ref": "#/components/responses/BadRequest"},
         200: {
             "description": "The requested Dream state.",
             "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
@@ -2511,7 +2512,6 @@ LIST_DREAM_RUNS = Operation[ListDreamRunsRequest, DreamRunPage](
         403: {"$ref": "#/components/responses/Forbidden"},
         404: {"$ref": "#/components/responses/NotFound"},
         409: {"$ref": "#/components/responses/Conflict"},
-        422: {"$ref": "#/components/responses/InvalidRequest"},
         503: {"$ref": "#/components/responses/Unavailable"},
         500: {"$ref": "#/components/responses/InternalError"},
     },

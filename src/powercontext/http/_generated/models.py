@@ -6329,7 +6329,7 @@ class DreamRun(BaseModel):
     input_manifest: DreamInputManifest | None = None
     usage: DreamUsage | None = None
     budget: DreamBudget | None = None
-    prompt_version: StrictStr = "powercontext.dream.v1.4"
+    prompt_version: StrictStr = "powercontext.dream.v1.5"
     model_config_id: Annotated[StrictStr | None, Field(...)]
     historical_data: Annotated[
         dict[str, Any] | None,

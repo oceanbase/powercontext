@@ -48,15 +48,17 @@ def _dream_input() -> DreamGenerationInput:
 
 def _generator(model: FunctionModel, budget: EffectiveRequestBudget | None) -> LLMDreamGenerator:
     return LLMDreamGenerator(
-        PydanticAIStructuredGenerator(
-            model=BudgetedModel(model),
-            instructions="Review the artifact evidence and propose one change.",
-            input_type=DreamGenerationInput,
-            output_type=DreamPlan,
-            limits=InferenceLimits(timeout_seconds=30.0, max_requests=1),
-            model_settings={},
-            name="artifact_dreaming",
-        ),
+        {
+            "revise_profile": PydanticAIStructuredGenerator(
+                model=BudgetedModel(model),
+                instructions="Review the artifact evidence and propose one change.",
+                input_type=DreamGenerationInput,
+                output_type=DreamPlan,
+                limits=InferenceLimits(timeout_seconds=30.0, max_requests=1),
+                model_settings={},
+                name="artifact_dreaming",
+            )
+        },
         config_id="test-config",
         budget=budget,
     )

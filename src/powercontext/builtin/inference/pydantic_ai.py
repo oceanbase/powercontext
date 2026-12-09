@@ -105,7 +105,7 @@ class PydanticAIConfigurationError(InferenceConfigurationError):
 
 try:
     from pydantic import PydanticSchemaGenerationError, PydanticUserError, TypeAdapter, ValidationError
-    from pydantic_ai import Agent, Embedder, ModelRetry, PromptedOutput, RunContext
+    from pydantic_ai import Agent, Embedder, ModelRetry, NativeOutput, PromptedOutput, RunContext
     from pydantic_ai.embeddings import EmbeddingModel as PydanticAIEmbeddingModelBase
     from pydantic_ai.embeddings import merge_embedding_settings
     from pydantic_ai.exceptions import (
@@ -434,6 +434,7 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
         budget: EffectiveRequestBudget | None = None,
         operation: str | None = None,
         stage: str | None = None,
+        prefer_native_output: bool = False,
     ) -> None:
         if isinstance(model, str) or not isinstance(model, Model):
             raise PydanticAIConfigurationError("model-instance")
@@ -479,10 +480,15 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
                 )
             else:
                 model = _ResponseDiagnosticsModel(model, allow_continuations=self._limits.allow_continuations)
+            profile = getattr(model, "profile", None)
+            supports_native = bool(profile) and bool(profile.get("supports_json_schema_output", False))
+            output_spec: Any = (
+                NativeOutput(output_type) if prefer_native_output and supports_native else PromptedOutput(output_type)
+            )
             self._agent = Agent(
                 model if budget is None else BudgetedModel.wrap(model),
                 deps_type=input_type,
-                output_type=PromptedOutput(output_type),
+                output_type=output_spec,
                 instructions=instructions,
                 model_settings=bounded_settings,
                 retries=self._limits.max_requests - 1,
@@ -943,7 +949,10 @@ def _enrich_output_failure(error: InferenceError, response: ProcessingDiagnostic
     """Use evidence from the final response only for mapped output failures."""
     with suppress(Exception):
         original = diagnostics_of(error)
-        if original is None or original.reason is not ProcessingFailureReason.SCHEMA_INVALID:
+        if original is None or original.reason not in {
+            ProcessingFailureReason.SCHEMA_INVALID,
+            ProcessingFailureReason.JSON_INVALID,
+        }:
             return
         if response.reason is ProcessingFailureReason.OUTPUT_TRUNCATED:
             attach_diagnostics(error, replace(response, cause_exception_type=original.cause_exception_type))
@@ -963,6 +972,55 @@ def _checked_rule(error: BaseException) -> InvalidInferenceOutputError | None:
             return cause
         cause = cause.__cause__
     return None
+
+
+_FIELD_SEGMENT = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]{0,39}|[0-9]{1,3})$")
+_SAFE_RULE = re.compile(r"^[A-Za-z0-9_.:-]{1,96}$")
+
+
+def _validation_cause(error: BaseException) -> ValidationError | None:
+    """Find the provider-output validation failure behind Pydantic AI's retry wrapper."""
+    cause: BaseException | None = error
+    while cause is not None:
+        if isinstance(cause, ValidationError):
+            return cause
+        cause = cause.__cause__
+    return None
+
+
+def _safe_rule(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned if _SAFE_RULE.fullmatch(cleaned) else "unknown"
+
+
+def _business_rule(error: ValidationError) -> str | None:
+    """Return the server rule code carried by a model-level business rejection."""
+    for item in error.errors():
+        context = item.get("ctx")
+        if not isinstance(context, dict):
+            continue
+        rule = getattr(context.get("error"), "code", None)
+        if rule is not None:
+            return _safe_rule(rule)
+    return None
+
+
+def _invalid_fields(error: ValidationError) -> str:
+    """Join sanitized schema paths; never include values or arbitrary model keys."""
+    paths: list[str] = []
+    for item in error.errors()[:8]:
+        location = item.get("loc")
+        if not isinstance(location, tuple) or not location:
+            continue
+        segments = [str(segment) for segment in location]
+        if any(_FIELD_SEGMENT.fullmatch(segment) is None for segment in segments):
+            continue
+        path = ".".join(segments)
+        if path not in paths:
+            paths.append(path)
+    return ",".join(paths)[:512]
 
 
 def _map_error(  # noqa: C901 - bounded mapping across status codes and provider exception classes
@@ -1059,13 +1117,53 @@ def _map_error(  # noqa: C901 - bounded mapping across status codes and provider
         )
     if isinstance(error, (UnexpectedModelBehavior, ValidationError)):
         embedding = stage is ProcessingStage.EMBEDDING
+        if embedding:
+            return attach_diagnostics(
+                InvalidInferenceOutputError(operation, "provider did not return a valid result"),
+                ProcessingDiagnostics(
+                    stage=ProcessingStage.EMBEDDING,
+                    reason=ProcessingFailureReason.INVALID_OUTPUT,
+                    failure_location="provider-output",
+                    cause_exception_type=cause_type,
+                ),
+            )
+        validation = _validation_cause(error)
+        if validation is not None:
+            rule = _business_rule(validation)
+            if rule is not None:
+                return attach_diagnostics(
+                    InvalidInferenceOutputError(operation, "provider did not return a valid result"),
+                    ProcessingDiagnostics(
+                        stage=ProcessingStage.BUSINESS_VALIDATION,
+                        reason=ProcessingFailureReason.INVALID_OUTPUT,
+                        failure_location="operation-contract",
+                        validation_rule=rule,
+                        invalid_fields=_invalid_fields(validation),
+                        cause_exception_type=cause_type,
+                    ),
+                )
+            errors = validation.errors()
+            json_invalid = any(item.get("type") == "json_invalid" for item in errors)
+            return attach_diagnostics(
+                InvalidInferenceOutputError(operation, "provider did not return a valid result"),
+                ProcessingDiagnostics(
+                    stage=ProcessingStage.OUTPUT_PARSING,
+                    reason=(
+                        ProcessingFailureReason.JSON_INVALID
+                        if json_invalid
+                        else ProcessingFailureReason.SCHEMA_INVALID
+                    ),
+                    failure_location="json" if json_invalid else "provider-output",
+                    validation_rule=_safe_rule(errors[0].get("type")) if errors else None,
+                    invalid_fields=_invalid_fields(validation),
+                    cause_exception_type=cause_type,
+                ),
+            )
         return attach_diagnostics(
             InvalidInferenceOutputError(operation, "provider did not return a valid result"),
             ProcessingDiagnostics(
-                stage=ProcessingStage.EMBEDDING if embedding else ProcessingStage.OUTPUT_PARSING,
-                reason=(
-                    ProcessingFailureReason.INVALID_OUTPUT if embedding else ProcessingFailureReason.SCHEMA_INVALID
-                ),
+                stage=ProcessingStage.OUTPUT_PARSING,
+                reason=ProcessingFailureReason.SCHEMA_INVALID,
                 failure_location="provider-output",
                 cause_exception_type=cause_type,
             ),
