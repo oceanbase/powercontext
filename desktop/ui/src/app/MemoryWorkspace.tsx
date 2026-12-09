@@ -14,9 +14,15 @@
  * limitations under the License.
  */
 
+import { useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { PageFeedback } from "@/components/ui/feedback";
 import type { DesktopState } from "../generated/ipc";
+import { desktopApi } from "../shared/ipc";
+import { connectionError } from "./connection-messages";
+import { operationSupported, refreshConnectionState } from "./context";
 import type { MemorySubmissions } from "./memory-submissions";
-import type { Language } from "./messages";
+import { messages, type Language } from "./messages";
 import { ConnectionRequiredGuide } from "./ConnectionRequiredGuide";
 import { MemoryWorkspaceContent } from "./MemoryWorkspaceContent";
 import {
@@ -27,7 +33,7 @@ import {
 type Props = {
   state: DesktopState | null;
   language: Language;
-  onState?: (state: DesktopState) => void;
+  onState?: (state: DesktopState, readError?: unknown) => boolean | void;
   submissions?: MemorySubmissions;
   onManageConnections?: () => void;
   onOpenExistingServer?: () => void;
@@ -36,6 +42,74 @@ type Props = {
   onDraftChange?: (dirty: boolean) => void;
   preview?: boolean;
 };
+
+function InterruptedMemoryWorkspace({
+  retryGeneration,
+  language,
+  contextPending,
+  onState,
+}: {
+  retryGeneration: number;
+  language: Language;
+  contextPending: boolean;
+  onState?: (state: DesktopState, readError?: unknown) => boolean | void;
+}) {
+  const t = messages[language];
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const request = useRef(0);
+
+  useEffect(() => {
+    setError(null);
+    return () => {
+      request.current++;
+      setBusy(false);
+    };
+  }, [retryGeneration]);
+
+  async function retryRead() {
+    if (contextPending || busy) return;
+    const ticket = ++request.current;
+    setBusy(true);
+    try {
+      const next = await desktopApi.retryConnection(retryGeneration);
+      // App reconciles native generations even after navigation unmounts this page.
+      onState?.(next);
+    } catch (failure) {
+      if (ticket !== request.current) return;
+      setError(failure);
+      if (!onState) return;
+      await refreshConnectionState((next) => {
+        if (ticket !== request.current) return;
+        setBusy(false);
+        onState(next, failure);
+      });
+    } finally {
+      if (ticket === request.current) setBusy(false);
+    }
+  }
+
+  return (
+    <PageFeedback
+      kind="error"
+      title={
+        error == null
+          ? t.interruptedConnection
+          : connectionError(error, language)
+      }
+      action={
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy || contextPending}
+          onClick={() => void retryRead()}
+        >
+          {t.retryRead}
+        </Button>
+      }
+    />
+  );
+}
 
 /**
  * The memory route has one UI. During frontend development the active scope
@@ -56,6 +130,24 @@ export function MemoryWorkspace({
   if (!state) return null;
 
   const active = state.active;
+  if (state.retryGeneration !== undefined) {
+    return (
+      <InterruptedMemoryWorkspace
+        retryGeneration={state.retryGeneration}
+        language={language}
+        contextPending={contextPending}
+        onState={onState}
+      />
+    );
+  }
+  if (!active?.scope && operationSupported(active?.report, "list_scopes")) {
+    const t = messages[language];
+    return (
+      <PageFeedback kind="empty" title={t.chooseSpace}>
+        <p>{t.chooseSpaceHint}</p>
+      </PageFeedback>
+    );
+  }
   if (!active?.scope) {
     return (
       <ConnectionRequiredGuide

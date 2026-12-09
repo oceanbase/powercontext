@@ -1,6 +1,6 @@
 {
   "format": 2,
-  "target_version": "1.6.1",
+  "target_version": "1.6.2",
   "mode": "upgrade-required",
   "schema_review": {
     "persistence_sha256": "6de17c3cb45e8835fe0b499e526f09180f0f973c065598c30b9c9448dbea70de",

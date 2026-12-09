@@ -52,6 +52,9 @@ export const messages = {
     stateFailed: "无法加载 Desktop 状态",
     retryState: "重新加载本机状态",
     retryRead: "重试读取",
+    interruptedConnection: "连接已中断。请重试以返回原空间。",
+    chooseSpace: "选择记忆空间",
+    chooseSpaceHint: "请使用顶部的空间选择器继续。",
     restartScopeSearch: "从第一页重新查找",
     operationPending: "操作正在进行，请稍候…",
     connectionsEmptyHint:
@@ -263,6 +266,10 @@ export const messages = {
     stateFailed: "Could not load Desktop state",
     retryState: "Reload local state",
     retryRead: "Retry read",
+    interruptedConnection:
+      "The connection was interrupted. Retry to return to your space.",
+    chooseSpace: "Choose a memory space",
+    chooseSpaceHint: "Use the space picker above to continue.",
     restartScopeSearch: "Search again from the first page",
     operationPending: "An operation is in progress. Please wait…",
     connectionsEmptyHint:

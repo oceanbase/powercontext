@@ -90,6 +90,8 @@ from powercontext.builtin.inference import (
     InvalidInferenceOutputError,
     embed_query,
 )
+from powercontext.builtin.inference.budget import AdmissionDecision
+from powercontext.builtin.inference.errors import InferenceBudgetExceededError
 from powercontext.builtin.inference.models import ConversationReply, ConversationTurn
 from powercontext.builtin.inference.protocols import StructuredGenerator
 from powercontext.builtin.persistence.atomic_memory_index import (
@@ -394,7 +396,7 @@ class AtomicMemorySourceWindowProcessor:
             async with policy_batch:
                 workset, consulted_artifacts = await self._prepare(scope_id, eligible, pipeline, context)
             prepared, decision, observation = await self._inspect_decisions(scope_id, workset, context)
-        except (InferenceTimeoutError, InvalidInferenceOutputError) as error:
+        except (InferenceTimeoutError, InvalidInferenceOutputError, InferenceBudgetExceededError) as error:
             await self._recover_input_failure(
                 scope_id, context, processing, cursor, state, action, high_watermark, error
             )
@@ -435,6 +437,12 @@ class AtomicMemorySourceWindowProcessor:
         reducible = (isinstance(error, InferenceTimeoutError) and error.operation == "generate") or (
             isinstance(error, InvalidInferenceOutputError) and error.operation == "atomic-memory-input-budget"
         )
+        if isinstance(error, InferenceBudgetExceededError):
+            reducible = (
+                error.requests_sent == 0
+                and error.decision.phase in {"selection", "initial_dispatch"}
+                and error.decision.dimension in {"input_tokens", "context_tokens"}
+            )
         if reducible and action.through - action.after > 1:
             await self._reduce_window(scope_id, context, processing, cursor, state, action, high_watermark)
         elif (
@@ -749,7 +757,11 @@ class AtomicMemorySourceWindowProcessor:
                     selected_count = len(batch)
                     value = workset.request(key, related)
                     estimated = self._estimate(pipeline, value, "atomic_memory.reconcile")
-                    while related and estimated > self.config.input_tokens_limit and selected_count > 1:
+                    while (
+                        related
+                        and estimated > self._input_limit(pipeline, "atomic_memory.reconcile")
+                        and selected_count > 1
+                    ):
                         selected_count = max(1, selected_count // 2)
                         related = workset.related(key, pending[:selected_count])
                         value = workset.request(key, related)
@@ -842,6 +854,7 @@ class AtomicMemorySourceWindowProcessor:
             one_pass_instructions(extraction_rules, guidance),
             metadata,
             self.config.input_tokens_limit,
+            reconciler=pipeline.reconciliation_conversation,
         )
         evidence = (
             extraction_input.model_dump_json()
@@ -1402,21 +1415,47 @@ class AtomicMemorySourceWindowProcessor:
     def _estimate(self, pipeline, value, key):
         return pipeline.estimator.estimate(self._budget_input(pipeline, value, key))
 
+    def _input_limit(self, pipeline, key):
+        budget = pipeline.request_budgets.get(key)
+        return (
+            min(self.config.input_tokens_limit, budget.allowed_input_tokens)
+            if budget
+            else self.config.input_tokens_limit
+        )
+
     def _require_budget(self, pipeline, value, key, *, estimated=None):
         rendered = None
         if estimated is None:
             rendered = self._budget_input(pipeline, value, key)
             estimated = pipeline.estimator.estimate(rendered)
-        if estimated <= self.config.input_tokens_limit:
+        limit = self._input_limit(pipeline, key)
+        if estimated <= limit:
             return
-        # Only extraction has a stable rejection snapshot in this recovery contract.
-        # Reconcile retains its existing reduction/retry behavior and no fingerprint.
-        fingerprint = None
         if key == "atomic_memory.extract":
+            # The local extraction preflight owns its durable rejection snapshot,
+            # including when the operation request budget is the tighter limit.
             if rendered is None:
                 rendered = self._budget_input(pipeline, value, key)
-            fingerprint = sha256(rendered.encode("utf-8")).hexdigest()
-        error = AtomicMemoryInputBudgetError(fingerprint)
+            error = AtomicMemoryInputBudgetError(sha256(rendered.encode("utf-8")).hexdigest())
+        elif key in pipeline.request_budgets:
+            budget = pipeline.request_budgets[key]
+            error = InferenceBudgetExceededError(
+                AdmissionDecision(
+                    allowed=False,
+                    operation=key,
+                    dimension="input_tokens",
+                    estimated_value=estimated,
+                    limit_value=limit,
+                    phase="selection",
+                    estimator_id=pipeline.estimator.profile.estimator_id,
+                    estimator_version=pipeline.estimator.profile.version,
+                    output_reserve_tokens=budget.output_reserve_tokens,
+                    safety_margin_tokens=budget.safety_margin_tokens,
+                )
+            )
+        else:
+            # Reconcile retains its existing recovery behavior and no fingerprint.
+            error = AtomicMemoryInputBudgetError()
         raise attach_diagnostics(
             error,
             ProcessingDiagnostics(
@@ -1424,7 +1463,7 @@ class AtomicMemorySourceWindowProcessor:
                 reason=ProcessingFailureReason.CONTEXT_OVERFLOW,
                 input_item_count=_input_item_count(value),
                 estimated_input_tokens=estimated,
-                effective_budget=self.config.input_tokens_limit,
+                effective_budget=limit,
                 token_estimator_id=pipeline.estimator.profile.estimator_id,
                 failure_location=key,
             ),
@@ -1534,16 +1573,21 @@ class _OnePassConversation:
     input_tokens_limit: int
     # The history the first turn continues; a prefixed conversation starts from the agent's prefix.
     start: tuple[object, ...] = ()
+    reconciler: StructuredGenerator[ConversationTurn[Any], ConversationReply[Any]] | None = None
 
     def estimate(self, message: str, previous: ConversationReply[Any] | None = None) -> int:
         transcript = () if previous is None else previous.transcript
         return self.pipeline.estimator.estimate("\n".join((self.instructions, *transcript, message)))
 
     def fits(self, message: str, previous: ConversationReply[Any] | None = None) -> bool:
-        return self.estimate(message, previous) <= self.input_tokens_limit
+        operation = "atomic_memory.extract" if previous is None else "atomic_memory.reconcile"
+        budget = None if self.start else self.pipeline.request_budgets.get(operation)
+        limit = self.input_tokens_limit if budget is None else min(self.input_tokens_limit, budget.allowed_input_tokens)
+        return self.estimate(message, previous) <= limit
 
     async def turn(self, message, check, previous: ConversationReply[Any] | None = None):
-        result = await self.generator.generate(
+        generator = self.generator if previous is None or self.reconciler is None else self.reconciler
+        result = await generator.generate(
             ConversationTurn(
                 instructions=self.instructions,
                 message=message,

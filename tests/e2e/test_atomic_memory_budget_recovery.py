@@ -47,6 +47,7 @@ from powercontext.builtin.persistence.tables import MEMORY_WORK_BLOCKS_TABLE
 from powercontext.builtin.processing_diagnostics import diagnostics_of
 from powercontext.builtin.processing_status import ProcessingStatusApplication
 from powercontext.builtin.runtime import BuiltinConfig, CaptureSource, RuntimeConfig, open_builtin_runtime
+from powercontext.builtin.runtime.config import GenerationRequestBudgetConfig, InferenceConfig
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingBlockedError
 from powercontext.builtin.scope import ScopeDraft
 from powercontext.builtin.triggers import SOURCE_WINDOW_TRIGGER_NAME
@@ -115,6 +116,51 @@ async def _oversized(runtime, scope):
             metadata={},
         )
     )
+
+
+@pytest.mark.parametrize("family_budget,request_budget", [(100000, 4000), (4000, 100000)])
+def test_block_and_retry_use_the_tighter_family_or_request_budget(recovery_config, family_budget, request_budget):
+    extractor = _Extractor()
+
+    def pipeline(limit):
+        budget = InferenceConfig(
+            generation_request_budget=GenerationRequestBudgetConfig(input_tokens_limit=limit)
+        ).generation_budget("atomic_memory.extract")
+        assert budget is not None
+        return replace(atomic_memory_pipeline(extractor), request_budgets={"atomic_memory.extract": budget})
+
+    async def scenario():
+        async with open_builtin_runtime(
+            recovery_config(budget=family_budget), candidate_pipeline=pipeline(request_budget)
+        ) as runtime:
+            assert runtime.atomic_memory is not None
+            scope = await _scope(runtime, "effective-request-budget")
+            memory = runtime.atomic_memory.for_scope(scope)
+            await _oversized(runtime, scope)
+            with pytest.raises(ArtifactProcessingBlockedError):
+                await memory.flush(limit=1)
+            block = (await memory.processing_status()).block
+            assert block is not None
+            assert block.effective_budget == min(family_budget, request_budget)
+            assert block.estimated_input_tokens > block.effective_budget
+            with pytest.raises(AtomicMemoryInputBudgetError):
+                await memory.retry(block.block_id)
+            assert (await memory.processing_status()).block == block
+            assert (await memory.cursor()).sequence == 0
+            assert not extractor.requests
+
+        async with open_builtin_runtime(recovery_config(budget=100000), candidate_pipeline=pipeline(100000)) as runtime:
+            assert runtime.atomic_memory is not None
+            memory = runtime.atomic_memory.for_scope(scope)
+            assert (await memory.processing_status()).block == block
+            receipt = await memory.retry(block.block_id)
+            assert await memory.retry(block.block_id) == receipt
+            assert not extractor.requests
+            assert (await memory.flush(limit=1)).current_cursor == 1
+            assert len(extractor.requests) == 1
+            assert await memory.get_block(block.block_id) == receipt.block
+
+    asyncio.run(scenario())
 
 
 def test_block_survives_flush_capture_restart_and_recovers_without_duplicate_publication(recovery_config):

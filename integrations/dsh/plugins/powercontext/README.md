@@ -46,8 +46,8 @@ and [npm release instructions](https://github.com/oceanbase/powercontext/blob/ma
 Install the released Server and plugin together:
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.6.1"
-powercontext setup dsh --source oceanbase/powercontext --ref powercontext-v1.6.1
+uv tool install --force "powercontext[cli,server]==1.6.2"
+powercontext setup dsh --source oceanbase/powercontext --ref powercontext-v1.6.2
 ```
 
 `setup dsh` calls `dsh plugin --profile web add`. The model-facing PowerContext surface is registered through DSH's native `@deepseek-ai/dsh-mcp-client`.
@@ -129,13 +129,19 @@ make js-api-generate-check
 ```
 
 The plugin resolves an explicit Scope, a durable workspace binding, or the Server default. Environment overrides use
-the `POWERCONTEXT_DSH_` prefix for `BASE_URL`, `AUTHORIZATION`, `SCOPE_ID`, `PROMPT_RECALL`, `CAPTURE_PROMPTS`, and
-`FLUSH_ON_CAPTURE`. Set `POWERCONTEXT_DSH_PROMPT_RECALL=false` when DeepSeek Harness reaches its model through the
-PowerContext gateway, which then prepares context for each turn. To choose the gateway per session instead, set
-`POWERCONTEXT_DSH_GATEWAY_URL` and `POWERCONTEXT_DSH_GATEWAY_MODELS`: the plugin registers a `powercontext-gateway`
-model route, and sessions on that route leave recall, capture and the MCP tools to the gateway while other sessions
-keep the plugin's behavior. Run `/pc route remove` before removing the plugin; see the
+the `POWERCONTEXT_DSH_` prefix for `BASE_URL`, `AUTHORIZATION`, `SCOPE_ID`, `PROMPT_RECALL`, `GATEWAY_PROVIDER`,
+`CAPTURE_PROMPTS`, and `FLUSH_ON_CAPTURE`. Set `POWERCONTEXT_DSH_PROMPT_RECALL=false` when DeepSeek Harness reaches its
+model through the PowerContext gateway, which then prepares context for each turn, and set
+`POWERCONTEXT_DSH_GATEWAY_PROVIDER` to the gateway's `llm-pi-ai` provider so that the gateway works in the workspace's
+Scope. To choose the gateway per session instead, set `POWERCONTEXT_DSH_GATEWAY_URL` and
+`POWERCONTEXT_DSH_GATEWAY_MODELS`: the plugin registers a `powercontext-gateway` model route, and sessions on that route
+leave recall, capture and the MCP tools to the gateway while other sessions keep the plugin's behavior. Run
+`/pc route remove` before removing the plugin; see the
 [integration guide](https://github.com/oceanbase/powercontext/blob/master/docs/en/docs/integrations/dsh.md#choose-the-gateway-per-session-the-model-route).
+Requests on the route and requests to the named gateway provider carry the Scope that their prompt resolved. When a
+prompt resolves no Scope, or one whose ID the gateway's Scope header cannot carry, which can happen with a Scope from an
+early release, those requests are marked `X-PowerContext-Turn: internal`, so the gateway neither prepares nor captures
+them in its default Scope, and the plugin logs a `gateway_scope` diagnostic.
 `timeoutMs`, `requestTimeoutMs`, `maxBytes`, `flushMaxCalls`, and `ownerLocal` are plugin patch settings. Context
 returned by recall is labelled as untrusted history. An unavailable Server never blocks normal Harness work.
 
