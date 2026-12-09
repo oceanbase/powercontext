@@ -16,13 +16,13 @@ from codecs import BOM_UTF8
 from dataclasses import replace
 
 import pytest
-
-from evaluation.knowledge_base.__main__ import score_parse
-from evaluation.knowledge_base.fixtures import generate
 from pc_knowledge_base.content import chunk_document
 from pc_knowledge_base.parse_csv import CSV_ADAPTER
 from pc_knowledge_base.parse_txt import TXT_ADAPTER
 from pc_knowledge_base.parser_contract import ContentError, ParsedDocument, ResourceLimits
+
+from evaluation.knowledge_base.__main__ import score_parse
+from evaluation.knowledge_base.fixtures import generate
 
 
 @pytest.mark.parametrize("prefix", [b"", BOM_UTF8])
