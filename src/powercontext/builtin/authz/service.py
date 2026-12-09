@@ -22,7 +22,7 @@ import hmac
 import json
 import secrets
 from base64 import b64decode, urlsafe_b64encode
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from copy import copy
@@ -169,9 +169,19 @@ class _PointDecisionBatch:
     provider_type: type
     task: asyncio.Task[Any] | None
     revision: str | None
-    evaluations: dict[str, Callable[[AccessRequest], AccessDecision]]
+    evaluations: dict[str, _PreparedPointDecisions]
     connection: AsyncConnection | None = None
     resource_keys: frozenset[str] = frozenset()
+    has_expiring_bindings: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedPointDecisions:
+    evaluate: Callable[[AccessRequest], AccessDecision]
+    has_expiring_bindings: bool
+
+    def __call__(self, request: AccessRequest) -> AccessDecision:
+        return self.evaluate(request)
 
 
 @dataclass(frozen=True, slots=True)
@@ -542,7 +552,7 @@ class BuiltinAuthorizationProvider:
         resources: Sequence[ResourceRef],
         *,
         at: datetime | None = None,
-    ) -> Callable[[AccessRequest], AccessDecision]:
+    ) -> _PreparedPointDecisions:
         """Read immutable policy inputs once; apply expiry at each actual point check."""
         observed_at = self._clock() if at is None else at
         state = await read_decision_state(
@@ -577,7 +587,7 @@ class BuiltinAuthorizationProvider:
                 return AccessDecision(True, "artifact-owner", revision, matched_subject=principal)
             return decision
 
-        return decide
+        return _PreparedPointDecisions(decide, any(binding.expires_at is not None for binding in state.bindings))
 
     async def check_batch(
         self,
@@ -745,12 +755,14 @@ class AccessControlService:
             if batch.revision != revision:
                 batch.revision = revision
                 batch.evaluations.clear()
+                batch.has_expiring_bindings = False
         missing = tuple(resource for resource in selected if resource.key not in batch.evaluations)
         if missing:
             evaluate = await cast(
                 "BuiltinAuthorizationProvider | CasbinAuthorizationProvider", provider
             ).prepare_point_decisions(actor, context.subject_groups, missing)
             batch.evaluations.update({resource.key: evaluate for resource in missing})
+            batch.has_expiring_bindings |= evaluate.has_expiring_bindings
         previous_connection, previous_keys = batch.connection, batch.resource_keys
         batch.connection = connection
         batch.resource_keys = frozenset(resource.key for resource in selected)
@@ -760,6 +772,22 @@ class AccessControlService:
         finally:
             batch.connection, batch.resource_keys = previous_connection, previous_keys
             self._point_batch.reset(token)
+
+    def point_decision_reuse_revision(self, connection: AsyncConnection) -> str | None:
+        """Identify a prefetched local policy whose decisions cannot expire mid-batch.
+
+        Requires an active ``point_decision_batch`` bound to the same connection and task;
+        returns ``None`` outside that batch or when any prefetched binding can expire.
+        """
+        batch = self._point_batch.get()
+        if (
+            batch is not None
+            and batch.connection is connection
+            and batch.task is asyncio.current_task()
+            and not batch.has_expiring_bindings
+        ):
+            return batch.revision
+        return None
 
     def with_connection(self, connection):
         """Bind relationships, builtin authorization reads, and audit to a transaction."""
@@ -1052,9 +1080,13 @@ class AccessControlService:
             raise AccessUnavailableError()
         for decision in decisions:
             _validate_provider_decision(decision)
-        for (action, resource), decision in zip(checks, decisions, strict=True):
-            if action is not AccessAction.ACCESS_SELF:
-                await _access_call(self._record_decision(actor, action, resource, decision, context=context))
+        await _access_call(
+            self._record_decisions(
+                self._decision_audit_event(actor, action, resource, decision, context=context)
+                for (action, resource), decision in zip(checks, decisions, strict=True)
+                if action is not AccessAction.ACCESS_SELF
+            )
+        )
         return decisions
 
     async def require_all(
@@ -1558,20 +1590,23 @@ class AccessControlService:
             yield
         finally:
             self._deferred_decisions.reset(token)
-            from powercontext.builtin.authz.repository import RelationalAccessRepository
+            await _access_call(self._flush_decision_audits(events))
 
-            if type(self.audit) is RelationalAccessRepository:
-                await _access_call(self.audit.append_audits(events))
-            else:
-                for event in events:
-                    await _access_call(self.audit.append_audit(event))
+    async def _flush_decision_audits(self, events: Iterable[AccessAuditEvent]) -> None:
+        from powercontext.builtin.authz.repository import RelationalAccessRepository
 
-    async def _append_decision_audit(self, event: AccessAuditEvent) -> None:
-        events = self._deferred_decisions.get()
-        if events is None:
-            await self.audit.append_audit(event)
+        if type(self.audit) is RelationalAccessRepository:
+            await self.audit.append_audits(tuple(events))
         else:
-            events.append(event)
+            for event in events:
+                await self.audit.append_audit(event)
+
+    async def _record_decisions(self, events: Iterable[AccessAuditEvent]) -> None:
+        pending = self._deferred_decisions.get()
+        if pending is None:
+            await self._flush_decision_audits(events)
+        else:
+            pending.extend(tuple(events))
 
     async def _record_decision(
         self,
@@ -1582,24 +1617,38 @@ class AccessControlService:
         *,
         context: AccessAuditContext,
     ) -> None:
-        await self._append_decision_audit(
-            AccessAuditEvent(
-                cursor=None,
-                event_id=str(uuid4()),
-                occurred_at=self._clock(),
-                request_id=context.request_id,
-                transport=context.transport,
-                operation=context.operation,
-                principal=principal,
-                actor=context.actor,
-                action=action,
-                resource=resource,
-                allowed=decision.allowed,
-                reason_code=decision.reason_code,
-                policy_revision=decision.policy_revision,
-                matched_subject=decision.matched_subject,
-                binding_id=decision.matched_binding_id,
-            )
+        event = self._decision_audit_event(principal, action, resource, decision, context=context)
+        pending = self._deferred_decisions.get()
+        if pending is None:
+            await self.audit.append_audit(event)
+        else:
+            pending.append(event)
+
+    def _decision_audit_event(
+        self,
+        principal: PrincipalRef,
+        action: AccessAction,
+        resource: ResourceRef,
+        decision: AccessDecision,
+        *,
+        context: AccessAuditContext,
+    ) -> AccessAuditEvent:
+        return AccessAuditEvent(
+            cursor=None,
+            event_id=str(uuid4()),
+            occurred_at=self._clock(),
+            request_id=context.request_id,
+            transport=context.transport,
+            operation=context.operation,
+            principal=principal,
+            actor=context.actor,
+            action=action,
+            resource=resource,
+            allowed=decision.allowed,
+            reason_code=decision.reason_code,
+            policy_revision=decision.policy_revision,
+            matched_subject=decision.matched_subject,
+            binding_id=decision.matched_binding_id,
         )
 
     async def _record_relationship(

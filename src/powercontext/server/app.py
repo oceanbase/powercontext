@@ -24,7 +24,7 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from copy import deepcopy
 from datetime import UTC, datetime
 from functools import partial, wraps
@@ -35,6 +35,7 @@ from urllib.parse import quote
 from uuid import uuid4
 
 import rfc8785
+from anyio import CancelScope
 from fastapi import Depends, FastAPI, Header, Path, Query, Request, Response, status
 from fastapi import Path as PathParameter
 from fastapi.exceptions import RequestValidationError
@@ -4736,6 +4737,24 @@ async def query_code(
     return CodeQueryResponse.model_validate_json(result.model_dump_json(by_alias=True))
 
 
+@asynccontextmanager
+async def _context_decision_audit(access: AccessControlService | None) -> AsyncIterator[None]:
+    if access is None:
+        yield
+        return
+    audit = AsyncExitStack()
+    await audit.enter_async_context(access.defer_decision_audit())
+    try:
+        yield
+    finally:
+        # ASGI cancellation can interrupt awaits in finally blocks. Drain the audit
+        # after the runtime closes its transactions, even on a cancelled request.
+        # Fail closed: if draining the audit fails, AccessUnavailableError intentionally
+        # supersedes any in-flight domain error or cancellation.
+        with CancelScope(shield=True):
+            await audit.aclose()
+
+
 async def prepare_context(
     request: PrepareContextRequest,
     application: Annotated[ServerApplication, Depends(_require_application)],
@@ -4766,12 +4785,13 @@ async def prepare_context(
                 context=_access_audit_context(PREPARE_CONTEXT.operation_id),
             )
 
-        result = await scoped.prepare(
-            prepared_request,
-            authorize_scopes=authorize_scopes,
-            atomic_context=_atomic_execution_context(http_request, PREPARE_CONTEXT.operation_id),
-            **reuse_arguments,
-        )
+        async with _context_decision_audit(access):
+            result = await scoped.prepare(
+                prepared_request,
+                authorize_scopes=authorize_scopes,
+                atomic_context=_atomic_execution_context(http_request, PREPARE_CONTEXT.operation_id),
+                **reuse_arguments,
+            )
     return mapping.prepare_context_result_response(result)
 
 
@@ -4854,13 +4874,14 @@ async def check_context(
                 context=_access_audit_context(CHECK_CONTEXT.operation_id),
             )
 
-    result = await scoped.check(
-        checked_request,
-        binding_identity=_context_binding_identity(),
-        resolve_target=x_powercontext_resolve_target,
-        atomic_context=_atomic_execution_context(http_request, CHECK_CONTEXT.operation_id),
-        authorize_scopes=authorize_scopes,
-    )
+    async with _context_decision_audit(access):
+        result = await scoped.check(
+            checked_request,
+            binding_identity=_context_binding_identity(),
+            resolve_target=x_powercontext_resolve_target,
+            atomic_context=_atomic_execution_context(http_request, CHECK_CONTEXT.operation_id),
+            authorize_scopes=authorize_scopes,
+        )
     return ContextCheckResult.model_validate_json(result.model_dump_json(by_alias=True, exclude_none=True))
 
 

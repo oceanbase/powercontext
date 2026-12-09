@@ -23,7 +23,7 @@ from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import sha256
-from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast
+from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
 from sqlalchemy import func, literal, select, true, tuple_, update
 from sqlalchemy.exc import OperationalError
@@ -465,10 +465,15 @@ class AtomicMemorySourceWindowProcessor:
                     await application.security.authorize_sources(
                         connection, scope_id, context, tuple(item.ref for item in eligible)
                     )
+                    held = decision is not None and decision.verdict is MemoryWriteVerdict.HOLD
                     for ref in consulted_artifacts:
+                        read = workset.reads.get(ref.artifact_id)
+                        # The commit validates this exact dependency under the same local policy.
+                        if local_policy and not held and read is not None and read.ref == ref:
+                            continue
                         await self._authorize_artifact(connection, scope_id, context, ref)
                     results = ()
-                    if decision is None or decision.verdict is not MemoryWriteVerdict.HOLD:
+                    if not held:
                         source_read_set = await self.sources.preload(
                             connection,
                             scope_id,
@@ -511,6 +516,7 @@ class AtomicMemorySourceWindowProcessor:
         workset = AtomicMemoryWindowWorkset()
         artifacts: dict[tuple[str, str, int], ArtifactRef] = {}
         compared_keys: set[str] = set()
+        admissions: dict[tuple[str, str, int, int], bool] = {}
         if pipeline is None:
             return workset, ()
         evidence = tuple([
@@ -660,7 +666,7 @@ class AtomicMemorySourceWindowProcessor:
                 return key  # noqa: B023 - the callback mutates the surrounding proposal key
 
             await self._recall_related_items(
-                scope_id, context, workset, compare_page, request=related_request, local_policy=local_policy
+                scope_id, context, workset, compare_page, admissions, request=related_request, local_policy=local_policy
             )
             if not compared:
                 await compare_pending([], required=True)
@@ -755,6 +761,7 @@ class AtomicMemorySourceWindowProcessor:
     ):
         """Run the steps of one conversation whose first message is ``first``; ``None`` when step 2 is over budget."""
         workset = AtomicMemoryWindowWorkset()
+        admissions: dict[tuple[str, str, int, int], bool] = {}
         await self._authorize_model_input(scope_id, context, eligible, prompt_refs)
         entries = await conversation.turn(first, parse_one_pass_entries)
         await self._authorize_model_input(scope_id, context, eligible, prompt_refs)
@@ -770,6 +777,7 @@ class AtomicMemorySourceWindowProcessor:
                 context,
                 workset,
                 keep_page,
+                admissions,
                 request=await self._related_request_for(scope_id, query, context, local_policy=local_policy),
                 local_policy=local_policy,
                 limit=ONE_PASS_MEMORIES_PER_QUERY,
@@ -878,40 +886,58 @@ class AtomicMemorySourceWindowProcessor:
                 del pending[label]
         return workset
 
-    async def _load_related_items(self, connection, scope_id, hits, context, workset, *, joined_heads):
+    async def _filter_related_reads(self, connection, scope_id, hits, context, admissions, policy_revision):
         from powercontext.builtin.authz import AccessDeniedError
 
         allowed = []
         for hit in hits:
-            try:
-                await self.application.security.authorize(
-                    connection,
-                    scope_id,
-                    context,
-                    "read",
-                    hit.artifact_ref,
-                )
-            except AccessDeniedError:
+            ref = hit.artifact_ref
+            key = (
+                None if policy_revision is None else (policy_revision, ref.artifact_id, ref.revision, hit.state_version)
+            )
+            admitted = None if key is None else admissions.get(key)
+            if admitted is False:
                 continue
-            allowed.append(hit)
-        if not allowed:
-            return []
-        by_id = joined_heads
-        for hit in allowed:
-            if hit.artifact_ref.artifact_id not in by_id:
+            try:
+                if admitted is None:
+                    await self.application.security.authorize(connection, scope_id, context, "read", ref)
+            except AccessDeniedError:
+                if key is not None:
+                    admissions[key] = False
+                continue
+            # Do not set admissions[key] = True here: a read success must not grant comparison write reuse.
+            allowed.append((hit, key, admitted))
+        return allowed
+
+    async def _load_related_items(
+        self, connection, scope_id, hits, context, workset, admissions, *, joined_heads, policy_revision
+    ):
+        from powercontext.builtin.authz import AccessDeniedError
+
+        allowed = await self._filter_related_reads(connection, scope_id, hits, context, admissions, policy_revision)
+        for hit, _, _ in allowed:
+            if hit.artifact_ref.artifact_id not in joined_heads:
                 raise RepositoryNotFoundError("artifact", (scope_id, "atomic-memory", hit.artifact_ref.artifact_id))
         recalled = []
-        for hit in allowed:
+        for hit, key, admitted in allowed:
             try:
-                read = await self.application.service.authorize_comparison_hit(
-                    connection, scope_id, by_id[hit.artifact_ref.artifact_id], hit, context
+                # Pages may have been released from the workset. Rehydrate and validate the current
+                # head even when the previous policy decision can be reused.
+                read, content = await self.application.service.authorize_comparison_hit(
+                    connection,
+                    scope_id,
+                    joined_heads[hit.artifact_ref.artifact_id],
+                    hit,
+                    context,
+                    reuse_authority=admitted is True,
                 )
             except AccessDeniedError:
+                if key is not None:
+                    admissions[key] = False
                 continue
-            content = cast(
-                AtomicMemoryContent,
-                self.application.artifacts.decode_content(by_id[hit.artifact_ref.artifact_id]),
-            ).without_creation()
+            if key is not None:
+                # Only full read+write comparison authorization may populate True for reuse.
+                admissions[key] = True
             supported = AtomicMemoryArtifactEvidence(
                 evidence_id=f"artifact:{read.ref.artifact_id}@{read.ref.revision}",
                 artifact_ref=read.ref,
@@ -942,7 +968,7 @@ class AtomicMemorySourceWindowProcessor:
         return await self._related_request(query, filters)
 
     async def _recall_related_items(
-        self, scope_id, context, workset, compare_page, *, request, local_policy=False, limit=None
+        self, scope_id, context, workset, compare_page, admissions, *, request, local_policy=False, limit=None
     ):
         """Page through the related memories in rank order.
 
@@ -956,7 +982,7 @@ class AtomicMemorySourceWindowProcessor:
         cursor = AtomicMemoryRelatedCursor(ranks)
         while True:
             page, loaded = await self._read_related_page(
-                scope_id, context, workset, request, cursor, local_policy=local_policy
+                scope_id, context, workset, request, cursor, admissions, local_policy=local_policy
             )
             if page is None:
                 break
@@ -967,7 +993,7 @@ class AtomicMemorySourceWindowProcessor:
             if cursor is None:
                 break
 
-    async def _read_related_page(self, scope_id, context, workset, request, cursor, *, local_policy):
+    async def _read_related_page(self, scope_id, context, workset, request, cursor, admissions, *, local_policy):
         application = self.application
         async with (
             deferred_decision_audit(context),
@@ -982,11 +1008,24 @@ class AtomicMemorySourceWindowProcessor:
             if page is None:
                 return None, []
             refs = tuple(hit.artifact_ref for hit in page.hits)
-            async with self._prefetch_artifact_policy(connection, scope_id, context, refs, include_scope=local_policy):
+            async with self._prefetch_artifact_policy(
+                connection, scope_id, context, refs, include_scope=local_policy
+            ) as prefetched:
                 if local_policy:
                     await application.security.authorize(connection, scope_id, context, "read")
+                access = None if context is None else context.access
+                policy_revision = None
+                if prefetched and access is not None and access.supports_write_transaction(connection.engine):
+                    policy_revision = access.point_decision_reuse_revision(connection)
                 loaded = await self._load_related_items(
-                    connection, scope_id, page.hits, context, workset, joined_heads=page.heads
+                    connection,
+                    scope_id,
+                    page.hits,
+                    context,
+                    workset,
+                    admissions,
+                    joined_heads=page.heads,
+                    policy_revision=policy_revision,
                 )
         return page, loaded
 

@@ -15,16 +15,20 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from uuid import UUID
 
 import pytest
+from sqlalchemy import event
 
 from powercontext.builtin.authz import (
     ROLE_CARDINALITIES,
     AccessAction,
     AccessAuditContext,
+    AccessAuditEvent,
     AccessBinding,
     AccessBindingState,
     AccessConflictError,
@@ -35,6 +39,7 @@ from powercontext.builtin.authz import (
     AccessResourceType,
     AccessRole,
     AccessRoleCardinality,
+    AccessUnavailableError,
     BuiltinAuthorizationProvider,
     CandidateOwnerAttestation,
     CreateBinding,
@@ -57,6 +62,125 @@ ALICE = PrincipalRef(type="user", id="alice", description="artifact owner")
 BOB = PrincipalRef(type="user", id="bob")
 TEAM = GroupRef(type="group", id="team-platform", description="Platform team")
 AUDIT = AccessAuditContext(transport="http", operation="test", request_id="req-1")
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_batch_decision_audit_commits_once_in_order(tmp_path: Path, deferred: bool) -> None:
+    async def scenario() -> None:
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'access.db'}")
+        checks = tuple(
+            check
+            for index in range(20)
+            for check in (
+                (AccessAction.SERVER_ADMIN, ResourceRef.server()),
+                (AccessAction.ACCESS_SELF, ResourceRef.server()),
+                (AccessAction.SCOPE_READ, ResourceRef.scope(f"restricted-{index}")),
+            )
+        )
+        audit = replace(AUDIT, actor=BOB)
+        before, after = (replace(audit, operation=operation) for operation in ("before", "after"))
+        start = datetime(2030, 1, 1, tzinfo=UTC)
+        audit_times = (start + timedelta(microseconds=index) for index in range(42))
+        audit_writes: list[int] = []
+        audit_commits: list[None] = []
+        async with SQLiteProfile.open(config, tables=ACCESS_TABLES) as profile:
+            repository = RelationalAccessRepository(profile.database)
+            await _seed_server_admin(repository)
+            service = AccessControlService(
+                BuiltinAuthorizationProvider(repository),
+                relationships=repository,
+                audit=repository,
+                clock=lambda: next(audit_times),
+            )
+            engine = profile.database.engine.sync_engine
+
+            @event.listens_for(engine, "after_cursor_execute")
+            def watch_audit_inserts(connection, _cursor, statement, parameters, _context, executemany):
+                if statement.startswith("INSERT INTO pc_access_audit "):
+                    connection.info["inserted_audit"] = True
+                    audit_writes.append(len(parameters) if executemany else 1)
+
+            @event.listens_for(engine, "commit")
+            def watch_audit_commits(connection):
+                if connection.info.pop("inserted_audit", False):
+                    audit_commits.append(None)
+
+            expected = []
+            server_admin_check = (AccessAction.SERVER_ADMIN, ResourceRef.server())
+            async with service.defer_decision_audit() if deferred else nullcontext():
+                if deferred:
+                    first = await service.check(ADMIN, *server_admin_check, context=before)
+                    expected.append((*server_admin_check, first, before))
+                async with service.defer_decision_audit() if deferred else nullcontext():
+                    decisions = await service.check_batch(ADMIN, checks, context=audit)
+                assert [decision.allowed for decision in decisions] == [True, True, False] * 20
+                expected.extend(
+                    (action, resource, decision, audit)
+                    for (action, resource), decision in zip(checks, decisions, strict=True)
+                    if action is not AccessAction.ACCESS_SELF
+                )
+                if deferred:
+                    last = await service.check(ADMIN, *server_admin_check, context=after)
+                    expected.append((*server_admin_check, last, after))
+                    assert audit_writes == audit_commits == []
+
+            assert audit_writes == [len(expected)]
+            assert len(audit_commits) == 1
+
+        async with SQLiteProfile.open(config, tables=ACCESS_TABLES) as profile:
+            events = await RelationalAccessRepository(profile.database).list_audit(resource=ResourceRef.server())
+
+        assert len({item.event_id for item in events}) == len(expected)
+        for cursor, (item, (action, resource, decision, context)) in enumerate(zip(events, expected, strict=True), 1):
+            assert UUID(item.event_id).version == 4
+            assert item == AccessAuditEvent(
+                cursor=cursor,
+                event_id=item.event_id,
+                occurred_at=start + timedelta(microseconds=cursor - 1),
+                request_id=context.request_id,
+                transport=context.transport,
+                operation=context.operation,
+                principal=ADMIN,
+                actor=BOB,
+                action=action,
+                resource=resource,
+                allowed=decision.allowed,
+                reason_code=decision.reason_code,
+                policy_revision=decision.policy_revision,
+                matched_subject=decision.matched_subject,
+                binding_id=decision.matched_binding_id,
+            )
+
+    asyncio.run(scenario())
+
+
+def test_batch_decision_audit_rolls_back_if_a_later_insert_fails(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'access.db'}")
+        async with SQLiteProfile.open(config, tables=ACCESS_TABLES) as profile:
+            repository = RelationalAccessRepository(profile.database)
+            await _seed_server_admin(repository)
+            async with profile.database.transaction() as connection:
+                await connection.exec_driver_sql("""
+                    CREATE TRIGGER reject_audit BEFORE INSERT ON pc_access_audit
+                    WHEN NEW.scope_id = 'reject-audit'
+                    BEGIN SELECT RAISE(ABORT, 'test audit write rejected'); END
+                    """)
+            service = AccessControlService(
+                BuiltinAuthorizationProvider(repository), relationships=repository, audit=repository
+            )
+            checks = (
+                (AccessAction.SERVER_ADMIN, ResourceRef.server()),
+                (AccessAction.SCOPE_READ, ResourceRef.scope("reject-audit")),
+            )
+            with pytest.raises(AccessUnavailableError) as failure:
+                await service.check_batch(ADMIN, checks, context=AUDIT)
+            assert "test audit write rejected" in str(failure.value.__cause__)
+
+        async with SQLiteProfile.open(config, tables=ACCESS_TABLES) as profile:
+            assert await RelationalAccessRepository(profile.database).list_audit(resource=ResourceRef.server()) == ()
+
+    asyncio.run(scenario())
 
 
 def test_receipt_commit_proof_is_separate_from_identity_reservation() -> None:

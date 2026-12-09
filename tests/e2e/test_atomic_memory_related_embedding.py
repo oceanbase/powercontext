@@ -20,6 +20,7 @@ import asyncio
 import json
 import math
 import re
+from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -34,6 +35,7 @@ from powercontext.builtin.artifacts.atomic_memory.extraction import (
     AtomicMemoryGenerationPipeline,
 )
 from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
+    AtomicMemoryArtifactEvidence,
     AtomicMemoryReconciliationContent,
     AtomicMemoryReconciliationInput,
     AtomicMemoryReconciliationOutput,
@@ -388,6 +390,81 @@ def test_reconciliation_uses_current_source_attestation(tmp_path):
                 if isinstance(evidence, AtomicMemoryEvidence)
             )
             assert (await context.triggers.cursor()).sequence == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("provider_type", [BuiltinAuthorizationProvider, CasbinAuthorizationProvider])
+def test_overlapping_candidates_reuse_recall_decisions_and_recheck_dependencies(tmp_path, provider_type):
+    async def scenario():
+        class CiteRecalledMemory(_RecordingCreateReconciler):
+            async def generate(self, request):
+                result = await super().generate(request)
+                if request.proposal.text != candidates[-1]:
+                    return result
+                cited = tuple(
+                    item.evidence_id for item in request.evidence if isinstance(item, AtomicMemoryArtifactEvidence)
+                )
+                output = result.output.model_copy(update={"evidence_ids": (*result.output.evidence_ids, *cited)})
+                return result.model_copy(update={"output": output})
+
+        candidates = tuple(f"{EQUIVALENT} Variant {index}." for index in range(3))
+        reconciler = CiteRecalledMemory()
+        pipeline = AtomicMemoryGenerationPipeline(
+            extractor=_Extractor(), reconciler=reconciler, estimator=character_token_estimator()
+        )
+        async with open_builtin_contexts(
+            _config(tmp_path), embedding_model=_SymmetricEmbedding(), candidate_pipeline=pipeline
+        ) as contexts:
+            context = await contexts.get("project")
+            execution, _ = await _configured_flush_context(contexts, PrincipalRef(type="user", id="owner"))
+            foreign, _ = await _configured_flush_context(
+                contexts, PrincipalRef(type="user", id="foreign-owner"), "related-foreign-contributor"
+            )
+            (allowed,) = await contexts.records.create_atomic_memories(
+                "project", ({"kind": "fact", "text": ORIGINAL},), execution_context=execution
+            )
+            (denied,) = await contexts.records.create_atomic_memories(
+                "project", ({"kind": "fact", "text": "FOREIGN_OWNER_MATCH_SENTINEL"},), execution_context=foreign
+            )
+            await context.triggers.flush(limit=100)
+            reconciler.inputs.clear()
+            cursor = (await context.triggers.cursor()).sequence
+            for candidate in candidates:
+                await contexts.records.create_source("project", "content", candidate)
+
+            repository = RelationalAccessRepository(contexts.database)
+            execution = replace(
+                execution,
+                access=AccessControlService(provider_type(repository), relationships=repository, audit=repository),
+                audit=AccessAuditContext(transport="background", operation="overlapping-candidate-flush"),
+            )
+            result = await context.triggers.flush(limit=len(candidates), atomic_context=execution)
+
+            assert result.current_cursor == cursor + len(candidates)
+            recalled_for = []
+            for request in reconciler.inputs:
+                origins = {read.ref.artifact_id for item in request.related for read in item.original_refs}
+                if origins:
+                    assert origins == {allowed.artifact_id}
+                    recalled_for.append(request.proposal.text)
+                assert "FOREIGN_OWNER_MATCH_SENTINEL" not in request.model_dump_json()
+            assert tuple(recalled_for) == candidates
+            for artifact, expected in (
+                # Recall, three model basis checks, a commit dependency check and two lineage reads.
+                (allowed, {(AccessAction.ARTIFACT_READ, True): 7, (AccessAction.ARTIFACT_WRITE, True): 5}),
+                (denied, {(AccessAction.ARTIFACT_READ, True): 1, (AccessAction.ARTIFACT_WRITE, False): 1}),
+            ):
+                resource = ResourceRef.artifact("project", family="atomic-memory", artifact_id=artifact.artifact_id)
+                events = await repository.list_audit(resource=resource)
+                assert (
+                    Counter(
+                        (event.action, event.allowed)
+                        for event in events
+                        if event.operation == execution.audit.operation
+                    )
+                    == expected
+                )
 
     asyncio.run(scenario())
 
