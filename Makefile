@@ -62,14 +62,16 @@ workflow-actions-check: ## Verify third-party GitHub Actions use immutable commi
 PYTEST_WORKERS ?= auto
 PYTEST_ARGS ?=
 
-# Fixed Hook deadlines must not compete with unrelated xdist CPU and disk work.
-SERIAL_E2E_TESTS := tests/e2e/test_zcode_service_chain.py
+# Fixed Hook and SQLite write deadlines must not compete with unrelated xdist work.
+SERIAL_E2E_TEST_FILES := tests/e2e/test_zcode_service_chain.py
+SERIAL_E2E_TEST_NODES := tests/e2e/test_recall_sufficiency_gate.py::test_default_recorder_write_contention_is_bounded_and_does_not_break_later_operations
+PARALLEL_TEST_EXCLUSIONS := $(addprefix --ignore=,$(SERIAL_E2E_TEST_FILES)) $(addprefix --deselect=,$(SERIAL_E2E_TEST_NODES))
 
 .PHONY: test
 test: ## Test the code with pytest
 	@echo "🚀 Testing code: Running pytest"
-	@uv run python -m pytest -n $(PYTEST_WORKERS) --doctest-modules $(addprefix --ignore=,$(SERIAL_E2E_TESTS))
-	@uv run python -m pytest -n 0 --doctest-modules $(SERIAL_E2E_TESTS)
+	@uv run python -m pytest -n $(PYTEST_WORKERS) --doctest-modules $(PARALLEL_TEST_EXCLUSIONS)
+	@uv run python -m pytest -n 0 --doctest-modules $(SERIAL_E2E_TEST_FILES) $(SERIAL_E2E_TEST_NODES)
 
 .PHONY: unit-test
 unit-test: ## Run tests that do not cross the Server boundary end to end.
@@ -82,11 +84,11 @@ e2e-test: ## Run CLI to Client SDK to Server end-to-end tests.
 
 .PHONY: e2e-test-parallel
 e2e-test-parallel: ## Run end-to-end tests that can share xdist workers.
-	@uv run python -m pytest -n $(PYTEST_WORKERS) tests/e2e $(addprefix --ignore=,$(SERIAL_E2E_TESTS)) $(PYTEST_ARGS)
+	@uv run python -m pytest -n $(PYTEST_WORKERS) tests/e2e $(PARALLEL_TEST_EXCLUSIONS) $(PYTEST_ARGS)
 
 .PHONY: e2e-test-serial
-e2e-test-serial: ## Run service-chain tests with native Hook deadlines without xdist contention.
-	@uv run python -m pytest -n 0 $(SERIAL_E2E_TESTS) $(PYTEST_ARGS)
+e2e-test-serial: ## Run deadline-sensitive end-to-end tests without xdist contention.
+	@uv run python -m pytest -n 0 $(SERIAL_E2E_TEST_FILES) $(SERIAL_E2E_TEST_NODES) $(PYTEST_ARGS)
 
 .PHONY: gateway-tck
 gateway-tck: ## Check gateway protocol behavior against pinned upstream compatibility suites.
