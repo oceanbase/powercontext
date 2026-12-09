@@ -188,11 +188,27 @@ describe('registered /pc automatic status', () => {
     await h.run({ signal: AbortSignal.abort() })
     expect(h.requests).toEqual([])
     expect((await h.status()).automatic.stages.capture).toMatchObject({ state: 'skipped', code: 'cancelled' })
-    const slow = await fixture((path, init) => path === PREPARE ? waitForAbort(init.signal!) : success(path),
-      { timeoutMs: 20, requestTimeoutMs: 100 })
-    await slow.run()
-    expect((await slow.status()).automatic.stages).toMatchObject({ prepare: { state: 'unavailable', code: 'request_timeout' },
-      capture: { state: 'skipped', code: 'deadline_exceeded' }, injection: { state: 'skipped', code: 'deadline_exceeded' } })
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let markPrepareStarted!: () => void
+      const prepareStarted = new Promise<void>(resolve => { markPrepareStarted = resolve })
+      const slow = await fixture((path, init) => {
+        if (path !== PREPARE) return success(path)
+        markPrepareStarted()
+        return waitForAbort(init.signal!)
+      }, { timeoutMs: 20, requestTimeoutMs: 100 })
+      const running = slow.run()
+      // Scope resolution runs Git. Start advancing the clock only after Prepare is in flight.
+      await Promise.race([prepareStarted, running])
+      expect(slow.requests).toContain(PREPARE)
+      await vi.advanceTimersByTimeAsync(20)
+      await running
+      expect((await slow.status()).automatic.stages).toMatchObject({ prepare: { state: 'unavailable', code: 'request_timeout' },
+        capture: { state: 'skipped', code: 'deadline_exceeded' }, injection: { state: 'skipped', code: 'deadline_exceeded' } })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('recognizes caller cancellation even when its private reason is not an AbortError', async () => {

@@ -33,6 +33,7 @@ from typing import Any, Literal
 import httpx
 import pytest
 from pydantic import SecretStr
+from starlette.middleware import Middleware
 from typer.testing import CliRunner
 
 from powercontext.builtin.authz import (
@@ -44,14 +45,17 @@ from powercontext.builtin.authz import (
     BindingSearchRequest,
     PrincipalRef,
     ResourceRef,
+    bounded_idempotency_key,
 )
 from powercontext.builtin.authz.composition import open_builtin_access_control
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import RuntimeConfig
 from powercontext.builtin.scope import ScopeApplication, ScopeDraft
 from powercontext.cli.app import create_cli
+from powercontext.server.app import create_app
 from powercontext.server.authentication import AuthenticationResult, ProviderReadiness
 from powercontext.server.factory import create_server_app
+from powercontext.server.middleware import AuthenticationMiddleware
 from powercontext.server.ownership import ArtifactOwnershipGap, apply_ownership_migration
 from powercontext.server.settings import AccessControlConfig, BearerAuthConfig, McpConfig, MetricsConfig, ServerSettings
 
@@ -1181,6 +1185,355 @@ def test_approval_retry_after_migration_accepts_only_the_attested_owner(
                 assert retry.json()["error"]["code"] == "artifact-owner"
             relation = await access.artifact_owner(resource)
             assert relation is not None and relation.owner == migration_owner
+
+    asyncio.run(scenario())
+
+
+class _PostCommitApplication:
+    """Delegate to BuiltinRuntime without joining its transaction for owner writes."""
+
+    def __init__(self, runtime: Any) -> None:
+        self._runtime = runtime
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._runtime, name)
+
+
+@pytest.mark.parametrize(("migration_owner", "retry_status"), [(AGENT, 201), (ADMIN, 409)])
+def test_publication_retry_after_migration_accepts_only_the_publisher(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, migration_owner: PrincipalRef, retry_status: int
+) -> None:
+    async def scenario() -> None:
+        database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'publication-retry.db'}")
+        bootstrap = create_server_app(settings=_settings(database, "disabled"))
+        async with bootstrap.router.lifespan_context(bootstrap):
+            pass
+        async with open_builtin_access_control(
+            database, bootstrap_administrators=(ADMIN,), deployment_id=DEPLOYMENT
+        ) as access:
+            auth = _Authentication()
+            backing = create_server_app(
+                settings=_settings(database, "enforced"),
+                authentication_provider=auth,
+                access_control=access,
+            )
+            async with backing.router.lifespan_context(backing):
+                app = create_app(
+                    application=_PostCommitApplication(backing.state.application),
+                    access_control=access,
+                    access_mode="enforced",
+                    authentication_provider=auth,
+                    middleware=(Middleware(AuthenticationMiddleware, provider=auth),),
+                )
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://test",
+                ) as client:
+                    source_scope = checked(
+                        await client.post(
+                            "/v1/scopes",
+                            json={"title": "Source", "summary": "Source", "idempotency_key": "pub-source"},
+                        ),
+                        201,
+                    )["scope_id"]
+                    target_scope = checked(
+                        await client.post(
+                            "/v1/scopes",
+                            json={"title": "Target", "summary": "Target", "idempotency_key": "pub-target"},
+                        ),
+                        201,
+                    )["scope_id"]
+                    for scope_id, role, key in (
+                        (source_scope, "scope.admin", "agent-source-admin"),
+                        (source_scope, "scope.contributor", "agent-source-contributor"),
+                        (target_scope, "scope.admin", "agent-target-admin"),
+                    ):
+                        checked(
+                            await client.post(
+                                "/v1/access/bindings/create",
+                                json={
+                                    "subject": {"type": AGENT.type, "id": AGENT.id},
+                                    "resource": {"type": "scope", "scope_id": scope_id},
+                                    "role": role,
+                                    "idempotency_key": key,
+                                },
+                            ),
+                            201,
+                        )
+                    agent = {"Authorization": f"Bearer {AGENT.id}"}
+                    checked(
+                        await client.post(
+                            "/v1/sources/content",
+                            headers=agent,
+                            json={"scope_id": source_scope, "source_id": "evidence", "content": "Verified."},
+                        ),
+                        202,
+                    )
+                    original = checked(
+                        await client.post(
+                            f"/v1/scopes/{source_scope}/artifacts",
+                            headers=agent,
+                            json={
+                                "family": "handoff",
+                                "content": {
+                                    "schema": "powercontext.handoff.v1",
+                                    "objective": "Completed task.",
+                                    "state": [
+                                        {
+                                            "text": "Verified task state.",
+                                            "citations": [
+                                                {
+                                                    "kind": "source",
+                                                    "source_ref": {"name": "content", "source_id": "evidence"},
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                    "disposition": "complete",
+                                    "next_action": None,
+                                    "omissions": [],
+                                },
+                            },
+                        ),
+                        201,
+                    )
+                    original_establish = access.establish_artifact_owner
+                    failed: list[ResourceRef] = []
+
+                    async def fail_first_publication_owner(resource, owner, *, idempotency_key, context):
+                        if resource.scope_id == target_scope and not failed:
+                            failed.append(resource)
+                            raise AccessUnavailableError("owner_store_unavailable")
+                        return await original_establish(
+                            resource, owner, idempotency_key=idempotency_key, context=context
+                        )
+
+                    monkeypatch.setattr(access, "establish_artifact_owner", fail_first_publication_owner)
+                    publish = {
+                        "source": {
+                            "scope_id": source_scope,
+                            "artifact": {
+                                "family": "handoff",
+                                "artifact_id": "handoff",
+                                "revision": original["revision"],
+                            },
+                        },
+                        "target_scope_id": target_scope,
+                        "idempotency_key": "publish-handoff-1",
+                    }
+                    checked(await client.post("/v1/artifact-publications", headers=agent, json=publish), 503)
+                    [resource] = failed
+                    assert resource.artifact_id is not None
+                    artifact_id = resource.artifact_id
+                    applied = checked(
+                        await client.post(
+                            "/v1/access/ownership/apply",
+                            json={
+                                "scope_ids": [target_scope],
+                                "owner": {"type": migration_owner.type, "id": migration_owner.id},
+                            },
+                        ),
+                        200,
+                    )
+                    assert [item["artifact_id"] for item in applied["applied"]] == [artifact_id]
+
+                    retry = await client.post("/v1/artifact-publications", headers=agent, json=publish)
+                    assert retry.status_code == retry_status, retry.json()
+                    if retry_status == 201:
+                        assert retry.json()["target"]["artifact"]["artifact_id"] == artifact_id
+                    else:
+                        assert retry.json()["error"]["code"] == "artifact-owner"
+                    relation = await access.artifact_owner(resource)
+                    assert relation is not None
+                    assert relation.owner == migration_owner
+                    assert relation.idempotency_key == bounded_idempotency_key(
+                        "handoff-owner", target_scope, artifact_id
+                    )
+
+    asyncio.run(scenario())
+
+
+def test_publication_retry_completes_legacy_owner_audit_after_audit_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _IndependentAuditStore:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+            self.fail_owner_audits = False
+
+        async def append_audit(self, event: Any) -> Any:
+            if self.fail_owner_audits and event.reason_code == "artifact-owner-established":
+                raise AccessUnavailableError("audit_store_unavailable")
+            return await self._inner.append_audit(event)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._inner, name)
+
+    async def scenario() -> None:
+        database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'legacy-audit-retry.db'}")
+        bootstrap = create_server_app(settings=_settings(database, "disabled"))
+        async with bootstrap.router.lifespan_context(bootstrap):
+            pass
+        async with open_builtin_access_control(
+            database, bootstrap_administrators=(ADMIN,), deployment_id=DEPLOYMENT
+        ) as access:
+            audit_store = _IndependentAuditStore(access.audit)
+            monkeypatch.setattr(access, "audit", audit_store)
+            auth = _Authentication()
+            backing = create_server_app(
+                settings=_settings(database, "enforced"),
+                authentication_provider=auth,
+                access_control=access,
+            )
+            async with backing.router.lifespan_context(backing):
+                app = create_app(
+                    application=_PostCommitApplication(backing.state.application),
+                    access_control=access,
+                    access_mode="enforced",
+                    authentication_provider=auth,
+                    middleware=(Middleware(AuthenticationMiddleware, provider=auth),),
+                )
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://test",
+                ) as client:
+                    source_scope = checked(
+                        await client.post(
+                            "/v1/scopes",
+                            json={"title": "Source", "summary": "Source", "idempotency_key": "legacy-pub-source"},
+                        ),
+                        201,
+                    )["scope_id"]
+                    target_scope = checked(
+                        await client.post(
+                            "/v1/scopes",
+                            json={"title": "Target", "summary": "Target", "idempotency_key": "legacy-pub-target"},
+                        ),
+                        201,
+                    )["scope_id"]
+                    for scope_id, role, key in (
+                        (source_scope, "scope.admin", "legacy-agent-source-admin"),
+                        (source_scope, "scope.contributor", "legacy-agent-source-contributor"),
+                        (target_scope, "scope.admin", "legacy-agent-target-admin"),
+                    ):
+                        checked(
+                            await client.post(
+                                "/v1/access/bindings/create",
+                                json={
+                                    "subject": {"type": AGENT.type, "id": AGENT.id},
+                                    "resource": {"type": "scope", "scope_id": scope_id},
+                                    "role": role,
+                                    "idempotency_key": key,
+                                },
+                            ),
+                            201,
+                        )
+                    agent = {"Authorization": f"Bearer {AGENT.id}"}
+                    checked(
+                        await client.post(
+                            "/v1/sources/content",
+                            headers=agent,
+                            json={"scope_id": source_scope, "source_id": "evidence", "content": "Verified."},
+                        ),
+                        202,
+                    )
+                    original = checked(
+                        await client.post(
+                            f"/v1/scopes/{source_scope}/artifacts",
+                            headers=agent,
+                            json={
+                                "family": "handoff",
+                                "content": {
+                                    "schema": "powercontext.handoff.v1",
+                                    "objective": "Completed task.",
+                                    "state": [
+                                        {
+                                            "text": "Verified task state.",
+                                            "citations": [
+                                                {
+                                                    "kind": "source",
+                                                    "source_ref": {"name": "content", "source_id": "evidence"},
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                    "disposition": "complete",
+                                    "next_action": None,
+                                    "omissions": [],
+                                },
+                            },
+                        ),
+                        201,
+                    )
+                    publish = {
+                        "source": {
+                            "scope_id": source_scope,
+                            "artifact": {
+                                "family": "handoff",
+                                "artifact_id": "handoff",
+                                "revision": original["revision"],
+                            },
+                        },
+                        "target_scope_id": target_scope,
+                        "idempotency_key": "publish-legacy-audit-1",
+                    }
+                    original_establish = access.establish_artifact_owner
+                    legacy_resources: list[ResourceRef] = []
+
+                    async def write_with_legacy_key(resource, owner, *, idempotency_key, context):
+                        if resource.scope_id == target_scope:
+                            legacy_resources.append(resource)
+                            idempotency_key = f"artifact-publication-owner:{resource.artifact_id}"
+                        return await original_establish(
+                            resource, owner, idempotency_key=idempotency_key, context=context
+                        )
+
+                    # Simulate a pre-upgrade post-commit publication whose owner relation persisted
+                    # under the legacy key before the independent audit store failed.
+                    audit_store.fail_owner_audits = True
+                    with monkeypatch.context() as legacy_patch:
+                        legacy_patch.setattr(access, "establish_artifact_owner", write_with_legacy_key)
+                        checked(await client.post("/v1/artifact-publications", headers=agent, json=publish), 503)
+
+                    [resource] = legacy_resources
+                    assert resource.artifact_id is not None
+                    legacy_key = f"artifact-publication-owner:{resource.artifact_id}"
+                    stored = await access.artifact_owner(resource)
+                    assert stored is not None
+                    assert stored.owner == AGENT
+                    assert stored.idempotency_key == legacy_key
+                    initial_audits = [
+                        item
+                        for item in await access.audit.list_audit(resource=resource, limit=100)
+                        if item.reason_code == "artifact-owner-established"
+                    ]
+                    assert initial_audits == []
+
+                    # Retrying after upgrade while the audit store is still down must fail with 503.
+                    checked(await client.post("/v1/artifact-publications", headers=agent, json=publish), 503)
+                    still_missing = [
+                        item
+                        for item in await access.audit.list_audit(resource=resource, limit=100)
+                        if item.reason_code == "artifact-owner-established"
+                    ]
+                    assert still_missing == []
+
+                    # Once the audit store recovers, retrying must record the missing audit before returning 201.
+                    audit_store.fail_owner_audits = False
+                    recovered = checked(
+                        await client.post("/v1/artifact-publications", headers=agent, json=publish), 201
+                    )
+                    assert recovered["target"]["artifact"]["artifact_id"] == resource.artifact_id
+                    assert await access.artifact_owner(resource) == stored
+                    completed_audits = [
+                        item
+                        for item in await access.audit.list_audit(resource=resource, limit=100)
+                        if item.reason_code == "artifact-owner-established"
+                    ]
+                    assert len(completed_audits) == 1
+                    assert completed_audits[0].principal == AGENT
+                    assert completed_audits[0].target == AGENT
+                    assert completed_audits[0].resource == resource
 
     asyncio.run(scenario())
 

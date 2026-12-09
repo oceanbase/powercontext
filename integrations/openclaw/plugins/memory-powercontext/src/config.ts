@@ -25,6 +25,7 @@ export type PowerContextConfig = {
   allowInsecureHttp: boolean;
   scopeId?: string;
   tokenEnv: string;
+  caFile?: string;
   timeoutMs: number;
   prepareMaxBytes: number;
   contextAssembly?: Record<string, unknown>;
@@ -75,11 +76,13 @@ export function resolvePowerContextConfig(
       ? raw.tokenEnv.trim()
       : DEFAULT_CONFIG.tokenEnv;
   const scopeId = typeof raw.scopeId === "string" && raw.scopeId.trim() ? raw.scopeId.trim() : undefined;
+  const caFile = typeof raw.caFile === "string" && raw.caFile.trim() ? raw.caFile.trim() : undefined;
   return {
     ...DEFAULT_CONFIG,
     allowInsecureHttp: transport.allowInsecureHttp,
     ...(endpoint ? { endpoint } : {}),
     ...(scopeId ? { scopeId } : {}),
+    ...(caFile ? { caFile } : {}),
     tokenEnv,
     ...(assembly !== undefined ? { contextAssembly: structuredClone(assembly as Record<string, unknown>) } : {}),
     timeoutMs: boundedInteger(raw.timeoutMs, DEFAULT_CONFIG.timeoutMs, 250, 15000),

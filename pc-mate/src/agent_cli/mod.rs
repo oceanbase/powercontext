@@ -31,6 +31,8 @@ pub mod opencode;
 pub struct AgentRun {
     pub prompt: String,
     pub cwd: PathBuf,
+    /// Local image files supplied as visual inputs for this run.
+    pub images: Vec<PathBuf>,
     pub env: BTreeMap<OsString, OsString>,
     pub model: Option<String>,
     pub read_only: bool,
@@ -54,6 +56,26 @@ impl AgentResult {
         } else {
             self.final_text.trim()
         }
+    }
+
+    /// Why the run produced nothing usable, when the reason is more than the output itself.
+    ///
+    /// A run that ran out of time, or that exited badly, produced no text at all. A parser
+    /// would report that as malformed output and hide the real cause, so the caller checks
+    /// this first and names the failure the operator can act on.
+    pub fn empty_reason(&self) -> Option<String> {
+        if self.timed_out {
+            return Some("the agent run timed out".to_string());
+        }
+        if !self.ok {
+            let stderr = self.stderr.trim();
+            return Some(if stderr.is_empty() {
+                format!("the agent exited {:?}", self.exit_code)
+            } else {
+                format!("the agent exited {:?}: {}", self.exit_code, stderr)
+            });
+        }
+        None
     }
 }
 
@@ -110,12 +132,15 @@ pub(crate) async fn checkout_status(cwd: &std::path::Path) -> Option<String> {
     let output = crate::util::run_command(
         "git",
         &[
+            "-c".to_string(),
+            "core.fsmonitor=false".to_string(),
+            "--no-optional-locks".to_string(),
             "status".to_string(),
             "--porcelain=v1".to_string(),
             "--untracked-files=all".to_string(),
         ],
         cwd,
-        None,
+        Some(&crate::util::git_environment(None)),
         None,
         Duration::from_secs(30),
     )
