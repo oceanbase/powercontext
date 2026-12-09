@@ -227,10 +227,19 @@ Pi 只把这个请求头加到它用该 provider 配置准备的请求上，因�
 package 为每条提示词重新解析 Scope，
 Pi 工作期间排队的 steer 或 follow-up 消息也包括在内，同一条提示词的工具循环中的每个请求都沿用这个 Scope，
 因此 binding 改变后，从下一条提示词起生效。
-未设置这个变量、package 无法解析 Scope，
-或 Scope ID 不符合[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)中的请求头语法时，
-请求不带 Scope 请求头，gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`。
-这样的 ID 会报告为诊断 `gateway_scope`，原因为 `scope_id_unsupported`，不包含 ID 本身。
+未设置这个变量时，请求不带 Scope 请求头，gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`。
+
+package 无法解析 workspace Scope，
+或解析出的 Scope ID 不符合[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)中的请求头语法时，
+这条提示词发给 gateway provider 的请求带 `X-PowerContext-Turn: internal`，不带 Scope 请求头和会话请求头。
+下一条提示词会重新解析 Scope。
+gateway 不为 internal 请求准备或注入上下文，也不采集它。
+这样的一轮因此既没有召回，也不会被采集；gateway 不会改在 `PC_GATEWAY_DEFAULT_SCOPE` 中准备和采集它。
+gateway 发送请求之前和放行响应之前，Core 仍会在 `PC_GATEWAY_DEFAULT_SCOPE` 中检查这个请求。
+解析失败会报告为诊断 `gateway_scope`；
+不支持的 ID 报告为诊断 `gateway_scope`，原因为 `scope_id_unsupported`，不包含 ID 本身。
+package 不能识别为 gateway 请求的请求，例如另一个扩展后注册请求头的 provider 的请求，
+仍不带 Scope 请求头，使用 `PC_GATEWAY_DEFAULT_SCOPE`。
 
 修改这些设置后请重启 Pi。已有会话可以继续：Pi 每一轮都重新构建 system prompt，不把 package 召回的上下文存进会话。
 `pc_prepare_context` 返回过上下文的会话还能继续对话，因为 gateway 会在每一轮的请求中把这个结果替换为占位文本。
@@ -339,7 +348,7 @@ powercontext setup pi --remove
 | `POWERCONTEXT_PI_AUTHORIZATION` | 未设置 | package HTTP 请求使用的完整 `Bearer <token>` header；覆盖 setup 保存的凭据 |
 | `POWERCONTEXT_PI_CAPTURE_PROMPTS` | `true` | 把符合条件的用户提示词采集为 Source 证据 |
 | `POWERCONTEXT_PI_PROMPT_RECALL` | `true` | 为每条提示词准备并添加上下文，并提供 `pc_prepare_context`；`false` 时把提示词时上下文交给 gateway，并发送 gateway 会话请求头和轮次请求头 |
-| `POWERCONTEXT_PI_GATEWAY_PROVIDER` | 未设置 | 经由 gateway 的 Pi provider；关闭提示词召回时，只有它的请求以 `X-PowerContext-Scope-ID` 携带 workspace Scope |
+| `POWERCONTEXT_PI_GATEWAY_PROVIDER` | 未设置 | 经由 gateway 的 Pi provider；关闭提示词召回时，只有它的请求以 `X-PowerContext-Scope-ID` 携带 workspace Scope，package 没有可用的 Scope 时带 `X-PowerContext-Turn: internal` |
 | `POWERCONTEXT_PI_REQUEST_TIMEOUT_MS` | `3000` | 单请求超时，单位毫秒 |
 | `POWERCONTEXT_PI_HTTP_BUDGET_MS` | `6000` | 召回/采集共享 HTTP 时间预算，单位毫秒 |
 | `POWERCONTEXT_PI_MAX_BYTES` | `8000` | 请求并校验的 PreparedContext byte 上限（`512`–`32768`） |

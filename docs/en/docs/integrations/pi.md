@@ -241,11 +241,19 @@ registers headers for the same provider after the package, the package no longer
 they carry no Scope header and the gateway uses `PC_GATEWAY_DEFAULT_SCOPE`. If the other extension registers first, the
 package's registration replaces that extension's headers. The package resolves the Scope again for every prompt,
 including a steer or follow-up message queued while Pi works, and keeps it for every request of that prompt's tool loop,
-so a changed binding applies from the next prompt. When the variable is unset, the package cannot resolve the Scope, or
-the Scope ID does not meet the header syntax in
-[Gateway request Scope](../operate/deploy-server.md#gateway-request-scope), the request carries no Scope header and the
-gateway uses `PC_GATEWAY_DEFAULT_SCOPE`. Such an ID is reported as the diagnostic `gateway_scope` with the reason
-`scope_id_unsupported`, without the ID.
+so a changed binding applies from the next prompt. When the variable is unset, requests carry no Scope header and the
+gateway uses `PC_GATEWAY_DEFAULT_SCOPE`.
+
+When the package cannot resolve the workspace Scope, or the resolved Scope ID does not meet the header syntax in
+[Gateway request Scope](../operate/deploy-server.md#gateway-request-scope), it sends the requests of that prompt to the
+gateway provider with `X-PowerContext-Turn: internal` and no Scope or conversation header. The next prompt resolves the
+Scope again. The gateway neither prepares, injects nor captures an internal request, so it gives such a turn no recall
+and does not capture it, instead of preparing and capturing it in `PC_GATEWAY_DEFAULT_SCOPE`. Core still checks the
+request before the gateway sends it and before the gateway releases the response, in `PC_GATEWAY_DEFAULT_SCOPE`. A
+failed resolution is reported as the diagnostic `gateway_scope`, and an unsupported ID as `gateway_scope` with the
+reason `scope_id_unsupported`, without the ID. Requests that the package does not recognize as gateway requests, such
+as those of a provider whose headers another extension registered later, still carry no Scope header and use
+`PC_GATEWAY_DEFAULT_SCOPE`.
 
 Restart Pi after changing these settings. An existing session can continue: Pi rebuilds the system prompt for every turn
 and does not store the package's recalled context in the session. A session in which `pc_prepare_context` returned
@@ -363,7 +371,7 @@ the `pi remove` command; rerunning removal once Pi is available also unregisters
 | `POWERCONTEXT_PI_AUTHORIZATION` | unset | Complete `Bearer <token>` header for package HTTP requests; overrides the credential that setup saved |
 | `POWERCONTEXT_PI_CAPTURE_PROMPTS` | `true` | Capture eligible user prompts as Source evidence |
 | `POWERCONTEXT_PI_PROMPT_RECALL` | `true` | Prepare and add context for each prompt and offer `pc_prepare_context`; `false` leaves prompt-time context to the gateway and sends the gateway conversation and turn headers |
-| `POWERCONTEXT_PI_GATEWAY_PROVIDER` | unset | Pi provider that routes through the gateway; while prompt recall is off, only its requests carry the workspace Scope as `X-PowerContext-Scope-ID` |
+| `POWERCONTEXT_PI_GATEWAY_PROVIDER` | unset | Pi provider that routes through the gateway; while prompt recall is off, only its requests carry the workspace Scope as `X-PowerContext-Scope-ID`, or `X-PowerContext-Turn: internal` when the package has no usable Scope |
 | `POWERCONTEXT_PI_REQUEST_TIMEOUT_MS` | `3000` | Per-request timeout in milliseconds |
 | `POWERCONTEXT_PI_HTTP_BUDGET_MS` | `6000` | Shared recall/capture HTTP budget in milliseconds |
 | `POWERCONTEXT_PI_MAX_BYTES` | `8000` | Requested and validated PreparedContext byte limit (`512`–`32768`) |
