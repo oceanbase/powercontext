@@ -37,6 +37,7 @@ function config(overrides: Partial<ResolvedConfig> = {}): ResolvedConfig {
     requestTimeoutMs: 1_000,
     maxBytes: 8_000,
     promptRecall: true,
+    promptRecallMode: 'every-turn',
     capturePrompts: true,
     flushOnCapture: false,
     flushMaxCalls: 4,

@@ -37,6 +37,7 @@ interface GatewayModel {
 }
 //#endregion
 //#region src/config.d.ts
+type PromptRecallMode = 'every-turn' | 'once';
 interface PluginConfig {
   contextAssembly?: Record<string, unknown>;
   baseUrl?: string;
@@ -48,6 +49,8 @@ interface PluginConfig {
   maxBytes?: number;
   /** Prepare and inject context before each model step; turn off when a gateway does this. */
   promptRecall?: boolean;
+  /** Control recall frequency when promptRecall is enabled: 'every-turn' (default) or 'once' (first turn per session). */
+  promptRecallMode?: PromptRecallMode;
   capturePrompts?: boolean;
   flushOnCapture?: boolean;
   flushMaxCalls?: number;

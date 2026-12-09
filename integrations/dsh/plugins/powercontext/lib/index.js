@@ -15,7 +15,7 @@
  */
 
 import { createRequire } from "node:module";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -3529,6 +3529,7 @@ const SKIP_REASONS = {
 	no_user_text: "No non-empty user-authored text was eligible for capture.",
 	capture_disabled: "Automatic prompt capture is disabled in the running plugin.",
 	recall_disabled: "Automatic prompt-time recall is disabled in the running plugin.",
+	already_recalled: "Automatic prompt-time recall already ran for this session under promptRecallMode=once.",
 	source_too_long: "The user text exceeds the Source length limit.",
 	sensitive_content: "The user text matched the secret exclusion rules.",
 	scope_unresolved: "No Scope was resolved for this attempt.",
@@ -3950,7 +3951,7 @@ async function removeGatewayRoute(ctx) {
 	return true;
 }
 /** Sessions are remembered up to this count; an evicted session is treated as direct until its next step. */
-const MAX_TRACKED_SESSIONS = 1024;
+const MAX_TRACKED_SESSIONS$1 = 1024;
 /**
 * Track which sessions run on the gateway route. The gateway recalls and captures by itself, so the plugin's own
 * memory paths stand down for those sessions; the MCP tools are hidden because they address a memory the gateway
@@ -3969,7 +3970,7 @@ function createGatewaySessions(effect) {
 			routed.delete(sessionId);
 			if (onGateway) {
 				routed.add(sessionId);
-				if (routed.size > MAX_TRACKED_SESSIONS) routed.delete(routed.values().next().value);
+				if (routed.size > MAX_TRACKED_SESSIONS$1) routed.delete(routed.values().next().value);
 			}
 			hidden.get(agent)?.();
 			hidden.delete(agent);
@@ -3998,6 +3999,7 @@ const DEFAULTS = {
 	requestTimeoutMs: 3e3,
 	maxBytes: 8e3,
 	promptRecall: true,
+	promptRecallMode: "every-turn",
 	capturePrompts: true,
 	flushOnCapture: false,
 	flushMaxCalls: 4,
@@ -4038,6 +4040,11 @@ function contextAssembly(raw, fallback) {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("PowerContext context assembly must be a JSON object");
 	return structuredClone(value);
 }
+function promptRecallMode(env, configured) {
+	const value = envString(env, "POWERCONTEXT_DSH_PROMPT_RECALL_MODE")?.toLowerCase() ?? configured ?? DEFAULTS.promptRecallMode;
+	if (value !== "every-turn" && value !== "once") throw new Error("promptRecallMode must be every-turn or once");
+	return value;
+}
 function ownerLocal(env, configured) {
 	const value = envBoolean(env, "POWERCONTEXT_DSH_OWNER_LOCAL") ?? configured;
 	if (value !== void 0 && typeof value !== "boolean") throw new Error("ownerLocal must be a boolean");
@@ -4064,6 +4071,7 @@ function resolveConfig(config = {}, env = process.env) {
 		requestTimeoutMs: config.requestTimeoutMs ?? DEFAULTS.requestTimeoutMs,
 		maxBytes,
 		promptRecall: envBoolean(env, "POWERCONTEXT_DSH_PROMPT_RECALL") ?? config.promptRecall ?? DEFAULTS.promptRecall,
+		promptRecallMode: promptRecallMode(env, config.promptRecallMode),
 		capturePrompts: envBoolean(env, "POWERCONTEXT_DSH_CAPTURE_PROMPTS") ?? config.capturePrompts ?? DEFAULTS.capturePrompts,
 		flushOnCapture: envBoolean(env, "POWERCONTEXT_DSH_FLUSH_ON_CAPTURE") ?? config.flushOnCapture ?? DEFAULTS.flushOnCapture,
 		flushMaxCalls: config.flushMaxCalls ?? DEFAULTS.flushMaxCalls,
@@ -4506,6 +4514,15 @@ function boundedRecallQuery(prompt) {
 
 //#endregion
 //#region src/recall.ts
+const POWERCONTEXT_SNAPSHOT_SECTION = "PowerContext";
+const SCOPE_ROUTING_SNAPSHOT_SECTION = "PowerContext Scope routing";
+const POWERCONTEXT_SNAPSHOT_SECTIONS = new Set([POWERCONTEXT_SNAPSHOT_SECTION, SCOPE_ROUTING_SNAPSHOT_SECTION]);
+const HOST_NOTIFICATION_KINDS = new Set([
+	"subagent-settled",
+	"subagent-result",
+	"host-notification",
+	"system-notification"
+]);
 function messageText(message) {
 	if (!message || typeof message !== "object") return "";
 	const content = message.content;
@@ -4529,8 +4546,36 @@ function isHostSkillMessage(message) {
 	const kind = source.kind;
 	return kind === "skill-catalog" || kind === "skill-invocation";
 }
+function isHostNotificationMessage(message) {
+	if (!message || typeof message !== "object") return false;
+	const source = message.source;
+	if (!source || typeof source !== "object") return false;
+	const kind = source.kind;
+	return typeof kind === "string" && HOST_NOTIFICATION_KINDS.has(kind);
+}
+function isPowerContextSnapshot(message, sections = POWERCONTEXT_SNAPSHOT_SECTIONS) {
+	if (!message || typeof message !== "object") return false;
+	const source = message.source;
+	if (!source || typeof source !== "object") return false;
+	const value = source;
+	if (!(value.kind === `plugin:${PLUGIN_NAME}` || value.kind === "plugin" && value.plugin === PLUGIN_NAME) || value.form !== "snapshot" || !Array.isArray(value.sections)) return false;
+	return value.sections.some((section) => !!section && typeof section === "object" && typeof section.name === "string" && sections.has(section.name));
+}
+function replaceSupersededSnapshots(messages, additions, supersededSections) {
+	if (supersededSections.size === 0) return [...messages, ...additions];
+	return [...messages.filter((message) => !isPowerContextSnapshot(message, supersededSections)), ...additions];
+}
+function pruneSupersededSnapshotsInPlace(messages, supersededSections) {
+	if (supersededSections.size === 0) return 0;
+	let removed = 0;
+	for (let index = messages.length - 1; index >= 0; index -= 1) if (isPowerContextSnapshot(messages[index], supersededSections)) {
+		messages.splice(index, 1);
+		removed += 1;
+	}
+	return removed;
+}
 function messagesToQuery(messages) {
-	return messagesToText(messages.filter((message) => !isRuntimeContextSnapshot(message) && !isHostSkillMessage(message)));
+	return messagesToText(messages.filter((message) => !isRuntimeContextSnapshot(message) && !isHostSkillMessage(message) && !isHostNotificationMessage(message) && !isPowerContextSnapshot(message)));
 }
 function messagesToUserPrompt(messages) {
 	return messagesToText(messages.filter((message) => {
@@ -4569,7 +4614,10 @@ async function recallContent(input, query, scopeId, observation) {
 				context_status: "empty",
 				content_bytes: 0
 			});
-			return;
+			return {
+				content: void 0,
+				completed: true
+			};
 		}
 		logSafely(input.log, {
 			event: "context_prepare",
@@ -4583,12 +4631,18 @@ async function recallContent(input, query, scopeId, observation) {
 			http_status: result.status,
 			content_bytes: prepared.content_bytes
 		});
-		return prepared.content ?? void 0;
+		return {
+			content: prepared.content ?? void 0,
+			completed: true
+		};
 	} catch (error) {
 		const observedError = error instanceof InvalidResponseError && response ? new InvalidResponseError(error.path, response.requestId, response.status, error.issue) : error;
 		observation?.fail("prepare", observedError, false, input.signal);
 		reportFailure(input.log, "context_prepare", error);
-		return;
+		return {
+			content: void 0,
+			completed: false
+		};
 	}
 }
 async function runRecallPreStep(input) {
@@ -4650,6 +4704,10 @@ async function runRecallPreStep(input) {
 			observation?.skip("injection", "recall_disabled");
 			return downstream;
 		}
+		if (recalled.alreadyRecalled) {
+			observation?.skip("injection", "already_recalled");
+			return downstream;
+		}
 		if (recalled.content) observation?.record("injection", { state: "running" });
 		const cancelled = input.signal?.aborted === true;
 		if (!recalled.scopeId && !recalled.content || cancelled) {
@@ -4659,12 +4717,23 @@ async function runRecallPreStep(input) {
 		try {
 			if (input.signal?.aborted) throw new TransportError("", input.signal.reason);
 			const additions = [];
-			if (recalled.scopeId && input.wrapScope) additions.push(input.wrapScope(formatScopeRouting(recalled.scopeId, input.cwd)));
-			if (recalled.content) additions.push(input.wrapContent(formatUntrustedContext(recalled.content)));
+			const supersededSections = /* @__PURE__ */ new Set();
+			if (recalled.scopeId && input.wrapScope) {
+				additions.push(input.wrapScope(formatScopeRouting(recalled.scopeId, input.cwd)));
+				supersededSections.add(SCOPE_ROUTING_SNAPSHOT_SECTION);
+			}
+			if (recalled.content) {
+				additions.push(input.wrapContent(formatUntrustedContext(recalled.content)));
+				supersededSections.add(POWERCONTEXT_SNAPSHOT_SECTION);
+			}
+			if (input.pruneSessionSnapshots && supersededSections.size > 0) try {
+				input.pruneSessionSnapshots(supersededSections);
+			} catch {}
 			const decision = {
 				...downstream,
-				messages: [...downstream.messages ?? [], ...additions]
+				messages: replaceSupersededSnapshots(downstream.messages ?? [], additions, supersededSections)
 			};
+			if (input.config.promptRecallMode === "once" && recalled.scopeId && recalled.prepareCompleted) input.recallState?.markRecalled(input.sessionId, recalled.scopeId);
 			if (recalled.content) observation?.record("injection", { state: "appended" });
 			else observation?.skip("injection", "no_prepared_content");
 			return decision;
@@ -4713,11 +4782,18 @@ async function recallThenCapture(input, query, userPrompt, observation) {
 		return {};
 	}
 	observation?.scope(scopeId);
+	const alreadyRecalled = input.config.promptRecall && input.config.promptRecallMode === "once" && input.recallState?.hasRecalled(input.sessionId, scopeId) === true;
 	if (!input.config.promptRecall) observation?.skip("prepare", "recall_disabled");
-	const content = input.config.promptRecall ? await recallContent(input, query, scopeId, observation) : void 0;
+	else if (alreadyRecalled) observation?.skip("prepare", "already_recalled");
+	const prepared = input.config.promptRecall && !alreadyRecalled ? await recallContent(input, query, scopeId, observation) : {
+		content: void 0,
+		completed: false
+	};
 	const settled = input.signal?.aborted ? {} : {
 		scopeId,
-		content: content ?? void 0
+		content: prepared.content,
+		prepareCompleted: prepared.completed,
+		alreadyRecalled
 	};
 	observation?.skip("capture", input.signal?.aborted ? cancellationReason(input.signal) : "no_user_text");
 	observation?.skip("flush", "capture_skipped");
@@ -4740,6 +4816,111 @@ async function recallThenCapture(input, query, userPrompt, observation) {
 	}
 	return settled;
 }
+
+//#endregion
+//#region src/recall-state.ts
+const MAX_TRACKED_SESSIONS = 1024;
+const STATE_DIR_ENV = "POWERCONTEXT_DSH_STATE_DIR";
+function resolveStateRoot(env, explicitDir) {
+	const configured = explicitDir?.trim() || env[STATE_DIR_ENV]?.trim();
+	if (!configured) return void 0;
+	const expanded = configured === "~" ? homedir() : configured.startsWith("~/") || configured.startsWith("~\\") ? join(homedir(), configured.slice(2)) : configured;
+	return isAbsolute(expanded) ? expanded : void 0;
+}
+function recallFilePath(root, sessionId) {
+	return join(root, "powercontext-bootstrap", `${createHash("sha256").update(sessionId.trim()).digest("hex")}.recall.json`);
+}
+function readPersistedScope(path) {
+	try {
+		const stats = lstatSync(path);
+		if (stats.isSymbolicLink() || !stats.isFile()) return void 0;
+		const parsed = JSON.parse(readFileSync(path, "utf8"));
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return void 0;
+		const record$3 = parsed;
+		const keys = Object.keys(record$3);
+		if (keys.length !== 2 || !keys.includes("version") || !keys.includes("scope_id")) return void 0;
+		if (record$3.version !== 1 || typeof record$3.scope_id !== "string") return void 0;
+		const scopeId = record$3.scope_id.trim();
+		if (!scopeId || scopeId.length > 256) return void 0;
+		return scopeId;
+	} catch {
+		return;
+	}
+}
+function writePersistedScope(path, scopeId) {
+	const directory = join(path, "..");
+	mkdirSync(directory, {
+		recursive: true,
+		mode: 448
+	});
+	if (lstatSync(directory).isSymbolicLink()) return;
+	const temporary = join(directory, `.recall.${randomUUID()}.tmp`);
+	const payload = JSON.stringify({
+		version: 1,
+		scope_id: scopeId
+	});
+	try {
+		writeFileSync(temporary, payload, {
+			encoding: "utf8",
+			mode: 384,
+			flag: "wx"
+		});
+		renameSync(temporary, path);
+	} finally {
+		try {
+			unlinkSync(temporary);
+		} catch {}
+	}
+}
+/**
+* Tracks per-session one-shot recall state for `promptRecallMode: 'once'`.
+*
+* Keeps a bounded in-memory LRU map for the running plugin and optionally mirrors the
+* `powercontext-bootstrap/<sha256(sessionId)>.recall.json` layout used by
+* `powercontext_integration_lifecycle.bootstrap_state` when `POWERCONTEXT_DSH_STATE_DIR`
+* (or an explicit directory) is configured. Filesystem errors fail open.
+*/
+var SessionRecallState = class {
+	recalled = /* @__PURE__ */ new Map();
+	stateRoot;
+	constructor(env = process.env, stateDir) {
+		this.stateRoot = resolveStateRoot(env, stateDir);
+	}
+	hasRecalled(sessionId, scopeId) {
+		const key$1 = sessionId.trim();
+		if (!key$1) return false;
+		const cached = this.recalled.get(key$1);
+		if (cached !== void 0) return cached === scopeId;
+		if (!this.stateRoot) return false;
+		const persisted = readPersistedScope(recallFilePath(this.stateRoot, key$1));
+		if (persisted !== void 0) this.remember(key$1, persisted);
+		return persisted === scopeId;
+	}
+	markRecalled(sessionId, scopeId) {
+		const key$1 = sessionId.trim();
+		if (!key$1) return;
+		this.remember(key$1, scopeId);
+		if (!this.stateRoot) return;
+		try {
+			writePersistedScope(recallFilePath(this.stateRoot, key$1), scopeId);
+		} catch {}
+	}
+	clear(sessionId) {
+		const key$1 = sessionId.trim();
+		if (!key$1) return;
+		this.recalled.delete(key$1);
+		if (!this.stateRoot) return;
+		try {
+			const path = recallFilePath(this.stateRoot, key$1);
+			if (!lstatSync(path).isSymbolicLink()) unlinkSync(path);
+		} catch {}
+	}
+	remember(key$1, scopeId) {
+		this.recalled.delete(key$1);
+		this.recalled.set(key$1, scopeId);
+		if (this.recalled.size > MAX_TRACKED_SESSIONS) this.recalled.delete(this.recalled.keys().next().value);
+	}
+};
 
 //#endregion
 //#region src/guidance.ts
@@ -6051,6 +6232,7 @@ function registerScopeRoutingContext(ctx, currentScope) {
 	});
 }
 function registerRecall(ctx, runtime, createUserMessage, resolveSessionScope, sessions) {
+	const recallState = new SessionRecallState();
 	if (sessions) ctx.on("agent/created", ((payload) => {
 		sessions.update(payload.agent, payload.agent.model?.current()?.provider === GATEWAY_PROVIDER);
 	}));
@@ -6084,7 +6266,7 @@ function registerRecall(ctx, runtime, createUserMessage, resolveSessionScope, se
 					kind: `plugin:${PLUGIN_NAME}`,
 					form: "snapshot",
 					sections: [{
-						name: "PowerContext",
+						name: POWERCONTEXT_SNAPSHOT_SECTION,
 						text
 					}]
 				}
@@ -6098,11 +6280,16 @@ function registerRecall(ctx, runtime, createUserMessage, resolveSessionScope, se
 					kind: `plugin:${PLUGIN_NAME}`,
 					form: "snapshot",
 					sections: [{
-						name: "PowerContext Scope routing",
+						name: SCOPE_ROUTING_SNAPSHOT_SECTION,
 						text
 					}]
 				}
 			}),
+			recallState,
+			pruneSessionSnapshots: (supersededSections) => {
+				const sessionMessages = payload.agent.session.messages;
+				if (Array.isArray(sessionMessages)) pruneSupersededSnapshotsInPlace(sessionMessages, supersededSections);
+			},
 			log: runtime.log,
 			status: runtime.status
 		});

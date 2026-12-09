@@ -25,7 +25,14 @@ import { PLUGIN_NAME } from './errors.ts'
 import type { PluginRuntime } from './invoke.ts'
 import { registerMcp, registerMcpPolicy, type McpScopeResolutionRequest } from './mcp.ts'
 import { loadPeer } from './peers.ts'
-import { runRecallPreStep, type PromptMessage } from './recall.ts'
+import {
+  POWERCONTEXT_SNAPSHOT_SECTION,
+  SCOPE_ROUTING_SNAPSHOT_SECTION,
+  pruneSupersededSnapshotsInPlace,
+  runRecallPreStep,
+  type PromptMessage,
+} from './recall.ts'
+import { SessionRecallState } from './recall-state.ts'
 import { formatScopeRouting, resolveScopeId } from './scope.ts'
 import {
   createGatewaySessions, GATEWAY_PROVIDER, registerGatewayRoute, removeGatewayRoute,
@@ -173,6 +180,7 @@ function registerRecall(
   resolveSessionScope: SessionScopeResolver,
   sessions: GatewaySessions | undefined,
 ): void {
+  const recallState = new SessionRecallState()
   if (sessions) {
     // DSH resolves a step's tool set before its pre-step, so a new Agent is switched when it is created.
     ctx.on('agent/created', ((payload: {
@@ -182,7 +190,7 @@ function registerRecall(
     }) as never)
   }
   ctx.on('agent/pre-step', (async (payload: {
-    agent: { session: { header: { id: string; cwd?: string } } } & GatewayAgent
+    agent: { session: { header: { id: string; cwd?: string }; messages?: unknown[] } } & GatewayAgent
     messages: PromptMessage[]
     turn: number
     signal: AbortSignal
@@ -210,16 +218,21 @@ function registerRecall(
         content: [{ type: 'text', text }],
         source: {
           kind: `plugin:${PLUGIN_NAME}`, form: 'snapshot',
-          sections: [{ name: 'PowerContext', text }],
+          sections: [{ name: POWERCONTEXT_SNAPSHOT_SECTION, text }],
         },
       }),
       wrapScope: (text) => createUserMessage({
         content: [{ type: 'text', text }],
         source: {
           kind: `plugin:${PLUGIN_NAME}`, form: 'snapshot',
-          sections: [{ name: 'PowerContext Scope routing', text }],
+          sections: [{ name: SCOPE_ROUTING_SNAPSHOT_SECTION, text }],
         },
       }),
+      recallState,
+      pruneSessionSnapshots: (supersededSections) => {
+        const sessionMessages = payload.agent.session.messages
+        if (Array.isArray(sessionMessages)) pruneSupersededSnapshotsInPlace(sessionMessages, supersededSections)
+      },
       log: runtime.log,
       status: runtime.status,
     })

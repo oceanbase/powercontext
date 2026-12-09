@@ -56,39 +56,38 @@ class BootstrapState:
         path = self._state_path(session_id)
         if path is None:
             raise OSError
-        root = path.parent
-        root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if root.is_symlink() or not root.is_dir():
-            raise OSError
-        if os.name != "nt":
-            root.chmod(0o700)
         payload = json.dumps(
             {"version": 1, "scope_id": scope_id, "receipt_id": receipt_id},
             separators=(",", ":"),
         ).encode()
-        with _locked(path):
-            temporary = root / f".{path.name}.{uuid4().hex}.tmp"
-            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-            if hasattr(os, "O_CLOEXEC"):
-                flags |= os.O_CLOEXEC
-            if hasattr(os, "O_NOFOLLOW"):
-                flags |= os.O_NOFOLLOW
-            descriptor = os.open(temporary, flags, 0o600)
-            try:
-                try:
-                    with os.fdopen(descriptor, "wb", closefd=False) as output:
-                        output.write(payload)
-                        output.flush()
-                        os.fsync(output.fileno())
-                finally:
-                    # Windows cannot replace the temporary file while its descriptor is open.
-                    os.close(descriptor)
-                os.replace(temporary, path)
-                if os.name != "nt":
-                    path.chmod(0o600)
-            finally:
-                with suppress(FileNotFoundError):
-                    temporary.unlink()
+        _write_state_file(path, payload)
+
+    def has_recalled(self, session_id: str | None, scope_id: str) -> bool:
+        path = self._recall_state_path(session_id)
+        if path is None:
+            return False
+        return _read_recall_scope(path) == scope_id
+
+    def mark_recalled(self, session_id: str | None, scope_id: str) -> None:
+        path = self._recall_state_path(session_id)
+        if path is None:
+            return
+        payload = json.dumps(
+            {"version": 1, "scope_id": scope_id},
+            separators=(",", ":"),
+        ).encode()
+        _write_state_file(path, payload)
+
+    def clear_recalled(self, session_id: str | None) -> None:
+        path = self._recall_state_path(session_id)
+        if path is None or not path.parent.exists():
+            return
+        try:
+            with _locked(path):
+                if not path.is_symlink():
+                    path.unlink(missing_ok=True)
+        except OSError:
+            return
 
     def clear_receipt(self, session_id: str | None) -> None:
         path = self._state_path(session_id)
@@ -118,6 +117,12 @@ class BootstrapState:
             return
 
     def _state_path(self, session_id: str | None) -> Path | None:
+        return self._session_file_path(session_id, ".json")
+
+    def _recall_state_path(self, session_id: str | None) -> Path | None:
+        return self._session_file_path(session_id, ".recall.json")
+
+    def _session_file_path(self, session_id: str | None, suffix: str) -> Path | None:
         if session_id is None or not session_id.strip():
             return None
         configured = os.environ.get(self.directory_variable)
@@ -128,7 +133,54 @@ class BootstrapState:
         if not root.is_absolute():
             return None
         digest = sha256(session_id.strip().encode()).hexdigest()
-        return root / "powercontext-bootstrap" / f"{digest}.json"
+        return root / "powercontext-bootstrap" / f"{digest}{suffix}"
+
+
+def _write_state_file(path: Path, payload: bytes) -> None:
+    root = path.parent
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if root.is_symlink() or not root.is_dir():
+        raise OSError
+    if os.name != "nt":
+        root.chmod(0o700)
+    with _locked(path):
+        temporary = root / f".{path.name}.{uuid4().hex}.tmp"
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+        if hasattr(os, "O_CLOEXEC"):
+            flags |= os.O_CLOEXEC
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        descriptor = os.open(temporary, flags, 0o600)
+        try:
+            try:
+                with os.fdopen(descriptor, "wb", closefd=False) as output:
+                    output.write(payload)
+                    output.flush()
+                    os.fsync(output.fileno())
+            finally:
+                # Windows cannot replace the temporary file while its descriptor is open.
+                os.close(descriptor)
+            os.replace(temporary, path)
+            if os.name != "nt":
+                path.chmod(0o600)
+        finally:
+            with suppress(FileNotFoundError):
+                temporary.unlink()
+
+
+def _read_recall_scope(path: Path) -> str | None:
+    try:
+        if path.is_symlink() or not path.is_file() or (os.name != "nt" and stat.S_IMODE(path.stat().st_mode) & 0o077):
+            return None
+        value = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(value, dict) or set(value) != {"version", "scope_id"}:
+            return None
+        scope_id = value.get("scope_id")
+        if value.get("version") != 1 or not isinstance(scope_id, str) or not scope_id.strip() or len(scope_id) > 256:
+            return None
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return None
+    return scope_id
 
 
 def _read_receipt_state(path: Path) -> tuple[str, str] | None:

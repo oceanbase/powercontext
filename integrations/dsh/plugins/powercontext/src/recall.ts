@@ -19,9 +19,10 @@ import { combineSignals, type PowerContextClient } from './client.ts'
 import type { ResolvedConfig } from './config.ts'
 import { captureUserPrompt } from './capture.ts'
 import { logSafely, reportFailure } from './diagnostics.ts'
-import { InvalidResponseError, TransportError } from './errors.ts'
+import { InvalidResponseError, PLUGIN_NAME, TransportError } from './errors.ts'
 import { validatePreparedContext } from './prepared-context.ts'
 import { boundedRecallQuery } from './recall-query.ts'
+import type { SessionRecallState } from './recall-state.ts'
 import { formatScopeRouting, sessionCwd } from './scope.ts'
 import { scrubSecrets } from './prompt-privacy.ts'
 import { cancellationReason, type RuntimeStatus, type StatusAttempt, type SkipReason } from './status.ts'
@@ -41,6 +42,24 @@ export interface EnterDecision {
 
 export type PreStepDecision = { kind: 'reject' } | EnterDecision | { kind: string; messages?: unknown[] }
 
+export const POWERCONTEXT_SNAPSHOT_SECTION = 'PowerContext'
+export const SCOPE_ROUTING_SNAPSHOT_SECTION = 'PowerContext Scope routing'
+export type PowerContextSnapshotSection =
+  | typeof POWERCONTEXT_SNAPSHOT_SECTION
+  | typeof SCOPE_ROUTING_SNAPSHOT_SECTION
+
+const POWERCONTEXT_SNAPSHOT_SECTIONS: ReadonlySet<string> = new Set([
+  POWERCONTEXT_SNAPSHOT_SECTION,
+  SCOPE_ROUTING_SNAPSHOT_SECTION,
+])
+
+const HOST_NOTIFICATION_KINDS: ReadonlySet<string> = new Set([
+  'subagent-settled',
+  'subagent-result',
+  'host-notification',
+  'system-notification',
+])
+
 export interface RecallInput {
   messages: PromptMessage[]
   next: () => Promise<PreStepDecision>
@@ -53,6 +72,8 @@ export interface RecallInput {
   resolveScope: (cwd?: string, signal?: AbortSignal) => Promise<string | undefined>
   wrapContent: (text: string) => unknown
   wrapScope?: (text: string) => unknown
+  recallState?: SessionRecallState
+  pruneSessionSnapshots?: (supersededSections: ReadonlySet<PowerContextSnapshotSection>) => void
   log: (event: Record<string, unknown>) => void
   status?: RuntimeStatus
 }
@@ -97,8 +118,66 @@ function isHostSkillMessage(message: unknown): boolean {
   return kind === 'skill-catalog' || kind === 'skill-invocation'
 }
 
+function isHostNotificationMessage(message: unknown): boolean {
+  if (!message || typeof message !== 'object') return false
+  const source = (message as { source?: unknown }).source
+  if (!source || typeof source !== 'object') return false
+  const kind = (source as { kind?: unknown }).kind
+  return typeof kind === 'string' && HOST_NOTIFICATION_KINDS.has(kind)
+}
+
+export function isPowerContextSnapshot(
+  message: unknown,
+  sections: ReadonlySet<string> = POWERCONTEXT_SNAPSHOT_SECTIONS,
+): boolean {
+  if (!message || typeof message !== 'object') return false
+  const source = (message as { source?: unknown }).source
+  if (!source || typeof source !== 'object') return false
+  const value = source as { kind?: unknown; plugin?: unknown; form?: unknown; sections?: unknown }
+  const isPowerContextPlugin = value.kind === `plugin:${PLUGIN_NAME}`
+    || (value.kind === 'plugin' && value.plugin === PLUGIN_NAME)
+  if (!isPowerContextPlugin || value.form !== 'snapshot' || !Array.isArray(value.sections)) return false
+  return value.sections.some((section) => (
+    !!section && typeof section === 'object'
+    && typeof (section as { name?: unknown }).name === 'string'
+    && sections.has((section as { name: string }).name)
+  ))
+}
+
+export function replaceSupersededSnapshots(
+  messages: readonly unknown[],
+  additions: readonly unknown[],
+  supersededSections: ReadonlySet<string>,
+): unknown[] {
+  if (supersededSections.size === 0) return [...messages, ...additions]
+  return [
+    ...messages.filter((message) => !isPowerContextSnapshot(message, supersededSections)),
+    ...additions,
+  ]
+}
+
+export function pruneSupersededSnapshotsInPlace(
+  messages: unknown[],
+  supersededSections: ReadonlySet<string>,
+): number {
+  if (supersededSections.size === 0) return 0
+  let removed = 0
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (isPowerContextSnapshot(messages[index], supersededSections)) {
+      messages.splice(index, 1)
+      removed += 1
+    }
+  }
+  return removed
+}
+
 export function messagesToQuery(messages: readonly unknown[]): string {
-  return messagesToText(messages.filter((message) => !isRuntimeContextSnapshot(message) && !isHostSkillMessage(message)))
+  return messagesToText(messages.filter((message) => (
+    !isRuntimeContextSnapshot(message)
+    && !isHostSkillMessage(message)
+    && !isHostNotificationMessage(message)
+    && !isPowerContextSnapshot(message)
+  )))
 }
 
 export function messagesToUserPrompt(messages: readonly unknown[]): string {
@@ -114,7 +193,7 @@ export function formatUntrustedContext(content: string): string {
 }
 
 async function recallContent(input: RecallInput, query: string, scopeId: string,
-  observation?: StatusAttempt): Promise<string | undefined> {
+  observation?: StatusAttempt): Promise<{ content: string | undefined; completed: boolean }> {
   observation?.record('prepare', { state: 'running' })
   let response: { status: number; requestId?: string } | undefined
   try {
@@ -135,17 +214,17 @@ async function recallContent(input: RecallInput, query: string, scopeId: string,
     if (prepared.status === 'empty') {
       observation?.record('prepare', { state: 'empty', http_status: result.status, content_bytes: 0 })
       logSafely(input.log, { event: 'context_prepare', outcome: 'empty', http_status: 200, context_status: 'empty', content_bytes: 0 })
-      return undefined
+      return { content: undefined, completed: true }
     }
     logSafely(input.log, { event: 'context_prepare', outcome: 'ready', http_status: 200, context_status: 'ready', content_bytes: prepared.content_bytes })
     observation?.record('prepare', { state: 'ready', http_status: result.status, content_bytes: prepared.content_bytes })
-    return prepared.content ?? undefined
+    return { content: prepared.content ?? undefined, completed: true }
   } catch (error) {
     const observedError = error instanceof InvalidResponseError && response
       ? new InvalidResponseError(error.path, response.requestId, response.status, error.issue) : error
     observation?.fail('prepare', observedError, false, input.signal)
     reportFailure(input.log, 'context_prepare', error)
-    return undefined
+    return { content: undefined, completed: false }
   }
 }
 
@@ -200,6 +279,10 @@ export async function runRecallPreStep(input: RecallInput): Promise<PreStepDecis
       observation?.skip('injection', 'recall_disabled')
       return downstream
     }
+    if (recalled.alreadyRecalled) {
+      observation?.skip('injection', 'already_recalled')
+      return downstream
+    }
     if (recalled.content) observation?.record('injection', { state: 'running' })
     // The automatic deadline only bounds waiting; host cancellation still withdraws results that settled in time.
     const cancelled = input.signal?.aborted === true
@@ -211,11 +294,28 @@ export async function runRecallPreStep(input: RecallInput): Promise<PreStepDecis
     try {
       if (input.signal?.aborted) throw new TransportError('', input.signal.reason)
       const additions = []
-      if (recalled.scopeId && input.wrapScope) additions.push(input.wrapScope(formatScopeRouting(recalled.scopeId, input.cwd)))
-      if (recalled.content) additions.push(input.wrapContent(formatUntrustedContext(recalled.content)))
+      const supersededSections = new Set<PowerContextSnapshotSection>()
+      if (recalled.scopeId && input.wrapScope) {
+        additions.push(input.wrapScope(formatScopeRouting(recalled.scopeId, input.cwd)))
+        supersededSections.add(SCOPE_ROUTING_SNAPSHOT_SECTION)
+      }
+      if (recalled.content) {
+        additions.push(input.wrapContent(formatUntrustedContext(recalled.content)))
+        supersededSections.add(POWERCONTEXT_SNAPSHOT_SECTION)
+      }
+      if (input.pruneSessionSnapshots && supersededSections.size > 0) {
+        try {
+          input.pruneSessionSnapshots(supersededSections)
+        } catch {
+          // Session history pruning is fail-open; current-step replacement still applies.
+        }
+      }
       const decision = {
         ...downstream,
-        messages: [...downstream.messages ?? [], ...additions],
+        messages: replaceSupersededSnapshots(downstream.messages ?? [], additions, supersededSections),
+      }
+      if (input.config.promptRecallMode === 'once' && recalled.scopeId && recalled.prepareCompleted) {
+        input.recallState?.markRecalled(input.sessionId, recalled.scopeId)
       }
       if (recalled.content) observation?.record('injection', { state: 'appended' })
       else observation?.skip('injection', 'no_prepared_content')
@@ -236,7 +336,7 @@ async function recallThenCapture(
   query: string,
   userPrompt: string,
   observation?: StatusAttempt,
-): Promise<{ scopeId?: string; content?: string }> {
+): Promise<{ scopeId?: string; content?: string; prepareCompleted?: boolean; alreadyRecalled?: boolean }> {
   let scopeId: string | undefined
   observation?.record('scope', { state: 'running' })
   try {
@@ -255,10 +355,18 @@ async function recallThenCapture(
     return {}
   }
   observation?.scope(scopeId)
+  const alreadyRecalled = input.config.promptRecall
+    && input.config.promptRecallMode === 'once'
+    && input.recallState?.hasRecalled(input.sessionId, scopeId) === true
   if (!input.config.promptRecall) observation?.skip('prepare', 'recall_disabled')
-  const content = input.config.promptRecall ? await recallContent(input, query, scopeId, observation) : undefined
+  else if (alreadyRecalled) observation?.skip('prepare', 'already_recalled')
+  const prepared = input.config.promptRecall && !alreadyRecalled
+    ? await recallContent(input, query, scopeId, observation)
+    : { content: undefined, completed: false }
   // Preparation results are final once they settle before the deadline; later capture/flush cannot withdraw them.
-  const settled = input.signal?.aborted ? {} : { scopeId, content: content ?? undefined }
+  const settled = input.signal?.aborted
+    ? {}
+    : { scopeId, content: prepared.content, prepareCompleted: prepared.completed, alreadyRecalled }
   observation?.skip('capture', input.signal?.aborted ? cancellationReason(input.signal) : 'no_user_text')
   observation?.skip('flush', 'capture_skipped')
   if (userPrompt && !input.signal?.aborted) {
