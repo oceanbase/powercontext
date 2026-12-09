@@ -67,6 +67,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.artifacts import StableHandle
+from powercontext.builtin.artifacts.atomic_memory.models import AtomicMemoryContent
 from powercontext.builtin.artifacts.experience.recurrence import (
     RecurrenceMatch,
     RecurrenceObservation,
@@ -81,7 +82,7 @@ from powercontext.builtin.persistence.atomic_memory_evidence_schema import (
     ATOMIC_MEMORY_EVIDENCE_HISTORY_TABLE,
     SOURCE_EVIDENCE_BINDINGS_TABLE,
 )
-from powercontext.builtin.persistence.atomic_memory_idempotency import DIGEST_VERSION, RETENTION
+from powercontext.builtin.persistence.atomic_memory_idempotency import DIGEST_VERSION, RETENTION, request_digest
 from powercontext.builtin.persistence.candidates import decode_candidate_proposal_envelope
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import (
@@ -2028,6 +2029,8 @@ def _validate_dependencies(
 
         for record in _iter_records(source):
             _validate_record_dependencies(record, contains)
+            if record.record_type == "atomic_memory_idempotency":
+                _validate_atomic_memory_receipt(record, index)
             _validate_candidate_record(record, index, candidate_decoder)
             _validate_observation_record(record, index)
             _validate_skill_package_dependency(record, packages)
@@ -2167,6 +2170,29 @@ async def _validate_target_tag_sets(
     return True
 
 
+def _validate_atomic_memory_receipt(record: _Record, index: sqlite3.Connection, /) -> None:
+    payload = record.payload
+    creation_identity = {
+        "scope_id": payload["scope_id"],
+        "family": "atomic-memory",
+        "artifact_id": payload["artifact_id"],
+        "revision": payload["revision"],
+    }
+    document = index.execute(
+        "SELECT document FROM identities WHERE record_type = 'artifact_revision' AND identity = ?",
+        (_identity_key(creation_identity),),
+    ).fetchone()
+    if document is None:
+        raise BundleFormatError("Atomic Memory retry receipt references missing creation revision")
+    try:
+        content = AtomicMemoryContent.model_validate_json(base64.b64decode(document[0], validate=True))
+        digest = request_digest(content, version=payload["digest_version"])
+    except ValueError as error:
+        raise BundleFormatError("Atomic Memory retry receipt references invalid creation content") from error
+    if digest != payload["request_digest"]:
+        raise BundleFormatError("Atomic Memory retry receipt digest does not match creation content")
+
+
 def _validate_observation_record(record: _Record, index: sqlite3.Connection, /) -> None:
     if record.record_type != "source":
         return
@@ -2274,17 +2300,6 @@ def _validate_record_dependencies(  # noqa: C901 - logical record kinds have dis
             },
         ):
             raise BundleFormatError("Source evidence binding references missing Source definition")
-    elif record.record_type == "atomic_memory_idempotency":
-        if not contains(
-            "artifact_revision",
-            {
-                "scope_id": scope,
-                "family": "atomic-memory",
-                "artifact_id": payload["artifact_id"],
-                "revision": payload["revision"],
-            },
-        ):
-            raise BundleFormatError("Atomic Memory retry receipt references missing creation revision")
     elif record.record_type == "atomic_memory_evidence_history":
         if not contains(
             "artifact_revision",
@@ -2631,6 +2646,18 @@ def _unique_identities(record: _Record, /) -> Iterator[dict[str, Any]]:
             yield identity
 
 
+def _dependency_document(record: _Record, /) -> bytes | None:
+    if record.record_type in {"candidate_version", "source_definition"}:
+        return _canonical_json(_record_document(record))
+    if (
+        record.record_type == "artifact_revision"
+        and record.identity["family"] == "atomic-memory"
+        and record.identity["revision"] == 1
+    ):
+        return record.payload["content"]["base64"].encode("ascii")
+    return None
+
+
 @contextmanager
 def _identity_index(source: Path, /) -> Iterator[sqlite3.Connection]:
     index_path = _temporary_path(Path(tempfile.gettempdir()), suffix=".identities.sqlite3")
@@ -2655,13 +2682,7 @@ def _identity_index(source: Path, /) -> Iterator[sqlite3.Connection]:
             try:
                 connection.execute(
                     "INSERT INTO identities (record_type, identity, document) VALUES (?, ?, ?)",
-                    (
-                        record.record_type,
-                        _identity_key(record.identity),
-                        _canonical_json(_record_document(record))
-                        if record.record_type in {"candidate_version", "source_definition"}
-                        else None,
-                    ),
+                    (record.record_type, _identity_key(record.identity), _dependency_document(record)),
                 )
                 for identity in _unique_identities(record):
                     connection.execute(

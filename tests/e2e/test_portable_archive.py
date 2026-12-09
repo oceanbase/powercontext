@@ -314,6 +314,43 @@ def test_archive_preserves_keyed_memory_replay_and_expiry(tmp_path: Path) -> Non
     asyncio.run(scenario())
 
 
+def test_archive_rejects_keyed_memory_receipt_with_mismatched_content_digest(tmp_path: Path) -> None:
+    async def authorize(_scopes: tuple[str, ...]) -> None:
+        pass
+
+    def change_request_digest(records):
+        (receipt,) = [record for record in records if record["record_type"] == "atomic_memory_idempotency"]
+        receipt["payload"]["request_digest"] = "0" * 64
+        return records
+
+    async def scenario() -> None:
+        archive = tmp_path / "memory.pcb"
+        async with open_builtin_runtime(BuiltinConfig()) as source:
+            assert source.scopes is not None and source.atomic_memory is not None and source.archive is not None
+            scope = await source.scopes.create(
+                ScopeDraft(title="Keyed Memory", summary="Archive validation", idempotency_key="archive-scope")
+            )
+            await source.atomic_memory.for_scope(scope.scope_id).create(
+                (AtomicMemoryContent(kind="note", text="Remember this once"),), idempotency_key="archive-key"
+            )
+            await source.archive.export([scope.scope_id], archive, authorize=authorize)
+
+        _rewrite_archive_records(archive, change_request_digest)
+        async with open_builtin_contexts(BuiltinConfig()) as target:
+            for operation in (target.portability.validate, target.portability.restore):
+                with pytest.raises(BundleFormatError, match="retry receipt digest does not match creation content"):
+                    await operation(archive)
+            async with target.database.transaction() as connection:
+                assert (
+                    await connection.scalar(
+                        select(SCOPES_TABLE.c.scope_id).where(SCOPES_TABLE.c.scope_id == scope.scope_id)
+                    )
+                    is None
+                )
+
+    asyncio.run(scenario())
+
+
 def test_archive_recovers_canonical_default_scope_into_a_fresh_deployment(
     tmp_path: Path, target_config: BuiltinConfig
 ) -> None:
