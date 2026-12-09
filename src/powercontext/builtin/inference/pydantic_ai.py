@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import sys
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
@@ -183,14 +184,13 @@ def _receipt_model_settings(model: Model, settings: ModelSettings | None) -> dic
     profile = getattr(model, "profile", None)
     if not hasattr(profile, "get"):
         return effective
-    # Imported here so that building other providers' models does not load the provider SDKs.
-    from pydantic_ai.models.anthropic import AnthropicModel
-    from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
-
     adapter = model
     while isinstance(adapter, WrapperModel):
         adapter = adapter.wrapped
-    if isinstance(adapter, AnthropicModel) and "max_tokens" not in effective:
+    # An adapter instance can only come from a loaded module. Inspect it
+    # without importing an unrelated provider SDK to classify this request.
+    anthropic_model = getattr(sys.modules.get("pydantic_ai.models.anthropic"), "AnthropicModel", ())
+    if isinstance(adapter, anthropic_model) and "max_tokens" not in effective:
         effective["max_tokens"] = _anthropic_default_max_tokens(profile, effective)
     if profile.get("anthropic_disallows_sampling_settings", False):
         for setting in _ANTHROPIC_SAMPLING_PARAMS:
@@ -198,7 +198,10 @@ def _receipt_model_settings(model: Model, settings: ModelSettings | None) -> dic
     elif _openai_reasoning_drops_sampling(profile, effective):
         for setting in SAMPLING_PARAMS:
             effective.pop(setting, None)
-    if isinstance(adapter, OpenAIChatModel | OpenAIResponsesModel):
+    openai_models = sys.modules.get("pydantic_ai.models.openai")
+    if isinstance(
+        adapter, (getattr(openai_models, "OpenAIChatModel", ()), getattr(openai_models, "OpenAIResponsesModel", ()))
+    ):
         # The OpenAI adapters drop these last, after deciding whether reasoning drops sampling.
         for setting in profile.get("openai_unsupported_model_settings", ()):
             effective.pop(setting, None)
