@@ -851,6 +851,53 @@ require later design work if demanded:
 - cross-Scope import and publication workflows; and
 - a general Prompt templating language.
 
+# Amendment: Deployment-owned default Prompt guidance
+
+Tracking issue [#3097](https://github.com/oceanbase/powercontext/issues/3097). This amendment proposes a
+deployment-owned layer for operational Prompts. Its initial targets are Atomic Memory extraction and reconciliation,
+Topic Memory generation, and Profile generation. For example, a deployment can select different guidance for
+personal and group memory while allowing each Scope to maintain its own Custom guidance.
+
+## Ownership and assignment
+
+The deployment configures named, versioned entries. Each entry supplies default guidance by supported Prompt key.
+A Scope has at most one assignment to an entry. In enforced mode, creating, changing, or clearing that assignment
+requires `server.admin`. The assignment is independent of the Scope's Prompt Artifacts and their history.
+
+Prompt Artifacts continue to use `powercontext.prompt.v1`. Custom writes, reviews, and rollbacks change only
+Scope-owned guidance and demonstrations. Clearing Custom guidance selects Auto with the same assignment.
+The assignment's storage, concurrency control, and management API remain design questions for review.
+
+## Resolution and failure behavior
+
+For each covered key, compile the Server-owned invariants followed by the effective default guidance. A configured
+override replaces only the default guidance for that key. Auto uses that base directly. Custom appends the
+Scope's instructions and typed demonstrations to it, using the existing compilation rules. Keep evidence handling,
+identity rules, privacy instructions, and stage contracts in the Server-owned invariants. Preserve code-enforced
+validation and permissions independently of text. The same boundaries apply across per-candidate, one-pass, and
+prefixed processing. Split the shared instruction constants for `atomic_memory.extract` and
+`atomic_memory.reconcile` without changing the resulting instructions for unassigned Scopes.
+
+An unassigned Scope follows the existing resolution rules. If the Scope is assigned to an entry that is no longer
+configured, resolution of a covered operation returns a stable, coded error before model dispatch. Restoring the
+entry or explicitly clearing the assignment restores operation. The exact error code and the behavior for a
+configured entry with an omitted key remain design questions for review.
+
+Freeze the selected entry ID and version with the effective Prompt before the first model request. Traces and the
+Prompt read view report the entry ID and version actually used. Keep the deployment-authored text out of traces
+and read responses.
+
+## Acceptance criteria
+
+- With no assignment, compare the exact compiled instructions for every key across applicable per-candidate,
+  one-pass, and prefixed paths. The resulting bytes match the pre-amendment output in Auto and Custom.
+- With an assignment, verify that the deployment text replaces default guidance in Auto and Custom and that
+  Custom guidance follows the protected base. Bound Auto `atomic_memory.reconcile` retains the Auto candidate gate.
+- Verify that ordinary Prompt edits and rollbacks preserve the assignment, that assignment changes require
+  `server.admin` in enforced mode, and that a missing entry fails with a coded error before model dispatch.
+- Verify that both Auto and Custom traces and the Prompt read view report the effective entry ID and version.
+  Verify that traces and read responses omit the deployment-authored text.
+
 # Future possibilities
 
 A later RFC may add Prompt evaluation cases kept separate from demonstrations, compare revisions against a stable

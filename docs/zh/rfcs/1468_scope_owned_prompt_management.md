@@ -799,6 +799,41 @@ compiled-prompt trace 的一部分。
 - cross-Scope import 与 publication workflow；
 - 通用 Prompt templating language。
 
+# Amendment: 部署方管理的 Prompt 默认指导
+
+追踪 Issue [#3097](https://github.com/oceanbase/powercontext/issues/3097)。此补充提案为操作型 Prompt 增加部署方管理的一层，
+首批覆盖原子记忆提取与协调、主题记忆生成和用户画像生成。例如，部署方可以为个人记忆和群组记忆选择不同的指导，
+各 Scope 仍可维护自己的 Custom 指导。
+
+## 所有权与绑定
+
+部署方配置带名称和版本的条目。每个条目按受支持的 Prompt key 提供默认指导。每个 Scope 最多绑定一个条目。
+在 enforced 模式下，创建、变更或清除绑定需要 `server.admin`。绑定独立于 Scope 的 Prompt Artifact 及其历史版本。
+
+Prompt Artifact 继续使用 `powercontext.prompt.v1`。Custom 写入、审查和回滚只修改 Scope 自己的指导和类型化示例。
+清除 Custom 指导后，以原绑定进入 Auto。绑定的存储方式、并发控制和管理 API 留待设计审查确定。
+
+## 解析与失败行为
+
+对每个覆盖的 key，先编译 Server 持有的固定指令，再加入实际生效的默认指导。部署方的配置只替换该 key 的默认指导。
+Auto 直接使用这部分内容，Custom 按现有编译规则追加 Scope 指令和类型化示例。证据处理、身份规则、隐私指令和各阶段契约
+保留在 Server 的固定指令中。代码强制执行的校验和权限独立于提示词正文。逐候选处理、one-pass 处理和带前缀的处理遵循相同边界。
+拆分 `atomic_memory.extract` 和 `atomic_memory.reconcile` 共用的指令常量时，保证未绑定 Scope 的编译结果一致。
+
+未绑定的 Scope 继续使用现有解析规则。若 Scope 绑定的条目已从部署配置中移除，覆盖范围内的操作在发出模型请求前返回带稳定错误码的错误。
+恢复该条目或显式清除绑定后可恢复操作。具体错误码，以及条目存在但未配置某个 key 时的行为，留待设计审查确定。
+
+在第一次模型请求之前，随生效的 Prompt 一并冻结选中的条目 ID 和版本。Trace 和 Prompt 读取视图报告实际使用的条目 ID 和版本。
+Trace 和读取响应均省略部署方编写的正文。
+
+## 验收条件
+
+- 对未绑定的 Scope，比较每个 key 在适用的逐候选、one-pass 和带前缀路径上的完整编译结果，确认 Auto 和 Custom 均与改动前逐字节一致。
+- 对已绑定的 Scope，验证 Auto 和 Custom 均用部署方指导替换默认指导，且 Custom 在受保护的基础内容后追加指导。
+  已绑定的 Auto `atomic_memory.reconcile` 保留 Auto 候选筛选。
+- 验证普通 Prompt 编辑和回滚会保留绑定、enforced 模式下变更绑定需要 `server.admin`，以及绑定条目缺失时会在请求模型前返回错误码。
+- 验证 Auto 和 Custom 的 Trace 及 Prompt 读取视图均报告实际生效的条目 ID 和版本，且 Trace 和读取响应均省略部署方编写的正文。
+
 # Future possibilities
 
 后续 RFC 可以增加与 demonstrations 分开管理的 Prompt evaluation case，用稳定 dataset 对比 revision，并以显式质量阈值
