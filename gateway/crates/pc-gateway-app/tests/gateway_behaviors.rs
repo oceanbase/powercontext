@@ -2589,7 +2589,9 @@ async fn messages_replays_injection_and_captures_only_completed_tool_turns() {
             {"role":"user","content":"earlier"},
             {"role":"assistant","content":"earlier reply"},
             {"role":"system","content":[{"type":"text","text":"mid-conversation instruction"}]},
-            {"role":"user","content":[{"type":"text","text":"Look it up"}]}
+            {"role":"user","content":[{
+                "type":"text","text":"Look it up","cache_control":{"type":"ephemeral"}
+            }]}
         ]
     });
     let send = |request: &Value, agent: &str| {
@@ -2612,11 +2614,18 @@ async fn messages_replays_injection_and_captures_only_completed_tool_turns() {
     assert!(gateway.peers.captures.lock().unwrap().is_empty());
 
     let messages = request["messages"].as_array_mut().unwrap();
+    // Clients can move an explicit cache breakpoint to the newest tool result.
+    let cache_control = messages[3]["content"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("cache_control")
+        .unwrap();
     messages.push(json!({"role":"assistant","content":[
         {"type":"thinking","thinking":"private thinking","signature":"opaque signature"}, tool_use
     ]}));
     messages.push(json!({"role":"user","content":[
-        {"type":"tool_result","tool_use_id":"toolu_test","content":"tool answer","is_error":false}
+        {"type":"tool_result","tool_use_id":"toolu_test","content":"tool answer","is_error":false,
+         "cache_control":cache_control}
     ]}));
     for agent in ["child", "other-child"] {
         let response = send(&request, agent).await.unwrap();
@@ -2664,6 +2673,16 @@ async fn messages_replays_injection_and_captures_only_completed_tool_turns() {
             include_str!("../src/default_steering.txt").trim()
         );
         if index < 2 {
+            if index == 0 {
+                assert_eq!(
+                    upstream["messages"][3]["content"][0]["cache_control"],
+                    json!({"type":"ephemeral"})
+                );
+            } else {
+                assert!(upstream["messages"][3]["content"][0]
+                    .get("cache_control")
+                    .is_none());
+            }
             let prepared = &phases[0]["prepared_contexts"][0];
             assert_eq!(prepared["binding"], "reuse-1");
             let pointer = prepared["location"]["pointer"].as_str().unwrap();

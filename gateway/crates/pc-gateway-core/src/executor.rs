@@ -512,7 +512,9 @@ where
             .or(replay_identity)
             .filter(|_| call.inject_context)
             .zip(start)
-            .and_then(|(id, index)| Some((id, message_anchor(&pristine_request, index)?)));
+            .and_then(|(id, index)| {
+                Some((id, message_anchor(&pristine_request, index, protocol)?))
+            });
         let mut refreshed = false;
         // Core 使已重放的块失效后，本请求需要重新准备一次；`refreshed` 保证每个请求至多刷新一次。
         let mut recall = RecallPolicy {
