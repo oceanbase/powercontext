@@ -32,7 +32,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from powercontext.artifacts import ArtifactRef, ChannelScore
 from powercontext.artifacts.fusion import FusionCandidate, FusionChannel, RrfParameters, fuse_rrf
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
-from powercontext.builtin.artifacts.memory.canonical import canonical_embedding, canonical_json, normalize_query
+from powercontext.builtin.artifacts.memory.canonical import (
+    canonical_embedding,
+    canonical_json,
+    canonical_model_json,
+    normalize_query,
+)
 from powercontext.builtin.artifacts.search import (
     DEFAULT_ADMISSION_FLOOR,
     AdmissionFloor,
@@ -419,7 +424,7 @@ class AtomicMemoryProjectionPublisher:
         artifact = record.artifact
         if record.state.state != "active":
             raise AtomicMemoryIndexError("state", "Bulk projection requires active Atomic Memory")
-        content_hash = sha256(canonical_json(artifact.content.model_dump(mode="json", by_alias=True))).hexdigest()
+        content_hash = sha256(canonical_model_json(artifact.content)).hexdigest()
         if content_hash != prepared.content_hash:
             raise AtomicMemoryIndexError("prepared-content", "Prepared projection does not match the committed content")
         self.validate_prepared(prepared)
