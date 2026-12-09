@@ -1,5 +1,5 @@
 ---
-title: "RFC 0000: Multi-node Consumption for Artifact Background Processing"
+title: "RFC 3175: Multi-node Consumption for Artifact Background Processing"
 description: Let several nodes process different Scopes of the same artifact type concurrently. The master node puts pending Scopes into a lossy queue; worker nodes pop them, register a claim in the database, and commit their own work.
 ---
 
@@ -8,7 +8,7 @@ description: Let several nodes process different Scopes of the same artifact typ
 - Status: Proposed
 - Amends: dispatch, execution-right validation, backoff, and the discovery query of
   [RFC 1515: Artifact Processing Supervisor](1515_artifact_processing_supervisor.md)
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3175](https://github.com/oceanbase/powercontext/pull/3175)
 - Tracking Issue: [#3013](https://github.com/oceanbase/powercontext/issues/3013)
 
 # Summary

@@ -1,5 +1,5 @@
 ---
-title: RFC 0000：Artifact 后台处理的多节点消费
+title: RFC 3175：Artifact 后台处理的多节点消费
 description: 让多个节点并发处理同一制品的不同 Scope：master 节点把待处理的 Scope 放入一个可丢失的队列，worker 节点取出后在数据库登记并自行提交。
 ---
 
@@ -7,7 +7,7 @@ description: 让多个节点并发处理同一制品的不同 Scope：master 节
 - Start Date: 2026-12-07
 - Status: Proposed
 - Amends: [RFC 1515：Artifact 后台处理调度](1515_artifact_processing_supervisor.md) 的派发、执行权校验、退避和发现查询
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3175](https://github.com/oceanbase/powercontext/pull/3175)
 - Tracking Issue: [#3013](https://github.com/oceanbase/powercontext/issues/3013)
 
 # Summary
