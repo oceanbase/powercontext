@@ -14,7 +14,27 @@
 
 import pytest
 
-from powercontext.builtin.artifacts.search import admits_fts_text, analyze_fts_query, analyze_text
+from powercontext.builtin.artifacts.search import (
+    admits_fts_text,
+    analyze_fts_query,
+    analyze_text,
+    analyze_text_with_spans,
+)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "…🚀！",  # noqa: RUF001
+        "Rollback ROLLBACK v2.7; pcu123 release_gate_v3.",
+        "发布前复核回滚步骤，确认数据库快照。回滚",  # noqa: RUF001
+        "Cafe\N{COMBINING ACUTE ACCENT} Straße; don't do what it doesn’t allow. 部署𠀀",  # noqa: RUF001
+        "z" * 90,
+    ],
+)
+def test_document_words_match_span_analysis(text: str) -> None:
+    assert analyze_text(text).split() == [word for word, _, _ in analyze_text_with_spans(text)]
 
 
 @pytest.mark.parametrize(

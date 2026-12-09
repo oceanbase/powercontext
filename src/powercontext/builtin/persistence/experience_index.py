@@ -29,7 +29,6 @@ from powercontext.builtin.artifacts.experience import (
     ExperienceContent,
     ExperienceSearchHit,
     ExperienceSearchOutcome,
-    experience_search_text,
     experience_searchable_text,
 )
 from powercontext.builtin.artifacts.search import (
@@ -37,12 +36,12 @@ from powercontext.builtin.artifacts.search import (
     AdmissionFloor,
     InvalidSearchScore,
     admits_fts_projection,
-    admits_fts_text,
     analyze_fts_query,
     analyze_text,
     fts_match_query,
     fts_query_requirements,
     lexical_search_score,
+    matches_fts_requirements,
 )
 from powercontext.builtin.artifacts.skill import (
     Skill,
@@ -527,6 +526,7 @@ def experience_search_hits(
     hits: list[ExperienceSearchHit] = []
     examined = 0
     admitted = 0
+    requirements = None
     for row in rows:
         examined += 1
         if row.get("is_rejected"):
@@ -542,10 +542,11 @@ def experience_search_hits(
                 ),
             )
         content = _content(row["content"])
-        if not row.get("projection_admitted") and not admits_fts_text(
-            query, experience_search_text(content), floor=admission
-        ):
-            continue
+        if not row.get("projection_admitted"):
+            if requirements is None:
+                requirements = fts_query_requirements(query, floor=admission)
+            if not matches_fts_requirements(experience_searchable_text(content), requirements):
+                continue
         admitted += 1
         retrieval_score, channel_scores = _search_scores(row, required=require_scores or min_score is not None)
         if min_score is not None and (retrieval_score is None or retrieval_score < min_score):

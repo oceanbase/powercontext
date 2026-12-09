@@ -18,8 +18,10 @@ import math
 
 import pytest
 
+from powercontext.builtin.artifacts.atomic_memory.models import AtomicMemoryContent, AtomicMemoryCreation
 from powercontext.builtin.artifacts.memory.canonical import (
     canonical_json,
+    canonical_model_json,
     embedding_content_hash,
     entry_content_bytes,
     entry_content_hash,
@@ -31,6 +33,21 @@ from powercontext.builtin.artifacts.memory.canonical import (
     validate_embedding,
     validate_identifier,
 )
+
+
+def test_atomic_memory_model_preserves_canonical_storage_bytes() -> None:
+    historical = AtomicMemoryContent(kind="fact", text="Cafe\N{COMBINING ACUTE ACCENT}  ")
+    merged = AtomicMemoryContent(
+        kind="re\N{COMBINING ACUTE ACCENT}sume\N{COMBINING ACUTE ACCENT}",
+        text='Mixed "引号" 🚀\n和换行',
+        description="A\N{COMBINING RING ABOVE} summary",
+        creation=AtomicMemoryCreation(input_artifact_ids=("mem-b", "mem-a")),
+    )
+    for content in (historical, merged):
+        assert canonical_model_json(content) == canonical_json(content.model_dump(mode="json", by_alias=True))
+    assert canonical_model_json(historical) == (
+        b'{"creation":null,"kind":"fact","schema":"powercontext.atomic-memory.v1","text":"Caf\xc3\xa9  "}'
+    )
 
 
 def test_entry_hash_uses_normalized_content_and_sorted_refs() -> None:
