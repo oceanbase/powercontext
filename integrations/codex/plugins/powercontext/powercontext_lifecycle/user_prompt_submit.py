@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from http.client import HTTPException
 from time import monotonic
-from typing import Protocol, cast
+from typing import Literal, Protocol, cast
 from urllib.error import HTTPError
 from urllib.request import Request
 
@@ -120,6 +120,7 @@ class PromptSettings:
     capture_prompts: bool
     flush_on_capture: bool
     flush_max_calls: int
+    prompt_recall_mode: Literal["every-turn", "once"] = "every-turn"
 
 
 @dataclass(frozen=True)
@@ -211,7 +212,14 @@ def run_user_prompt_submit(
     query = bounded_recall_query(scrubbed_prompt)
     context: str | None = None
     # Behind the gateway, Core rejects any prepared-context block that the gateway did not inject itself.
-    if settings.prompt_recall:
+    already_recalled = (
+        settings.prompt_recall
+        and settings.prompt_recall_mode == "once"
+        and host.bootstrap_state.has_recalled(event.session_id, scope_id)
+    )
+    if settings.prompt_recall and not already_recalled:
+        before_diagnostics = set(emitted_diagnostics)
+        recall_completed = False
         with suppress(Exception):
             context = _recall_context(
                 host,
@@ -223,6 +231,13 @@ def run_user_prompt_submit(
                 emitted_diagnostics=emitted_diagnostics,
                 diagnostic_events=diagnostic_events,
             )
+            recall_completed = not (emitted_diagnostics - before_diagnostics)
+        if recall_completed and settings.prompt_recall_mode == "once":
+            with suppress(OSError):
+                host.bootstrap_state.mark_recalled(event.session_id, scope_id)
+    elif already_recalled:
+        with suppress(Exception):
+            _emit_context_event(host, "skipped", reason="already_recalled")
     if scrubbed_prompt != prompt:
         with suppress(Exception):
             _emit_context_event(host, "skipped", event_name="capture_source", reason="sensitive_content")

@@ -932,6 +932,7 @@ with `--dsh-command /path/to/Desktop/resources/runtime/cli/bin/dsh` (`dsh.cmd` o
 | `POWERCONTEXT_DSH_SCOPE_ID` | unset | Explicit existing Scope before workspace binding and Server default |
 | `POWERCONTEXT_DSH_AUTHORIZATION` | unset | Complete `Bearer <token>` header for MCP and lifecycle HTTP requests |
 | `POWERCONTEXT_DSH_PROMPT_RECALL` | `true` | Prepare and add context before each model step and provide the companion memory service; `false` leaves prompt-time context to the gateway and sends the gateway conversation and internal-turn headers |
+| `POWERCONTEXT_DSH_PROMPT_RECALL_MODE` | `every-turn` | Recall frequency when `POWERCONTEXT_DSH_PROMPT_RECALL` is `true`: `every-turn` prepares on each turn, `once` prepares and injects on the first recall-eligible turn of a session only while keeping prompt capture active on later turns |
 | `POWERCONTEXT_DSH_CAPTURE_PROMPTS` | `true` | Capture user prompts as Source evidence |
 | `POWERCONTEXT_DSH_GATEWAY_URL` | unset | The gateway's API root; when set, the plugin registers the `powercontext-gateway` [model route](#choose-the-gateway-per-session-the-model-route) |
 | `POWERCONTEXT_DSH_GATEWAY_MODELS` | unset | Models the route offers: names separated by commas, or a JSON array with `contextWindow` and `maxTokens` |

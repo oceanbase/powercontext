@@ -147,6 +147,7 @@ class CodexPluginSettings(BaseSettings):
     bootstrap_handoff: BootstrapHandoff | None = None
     include_code: bool = False
     prompt_recall: bool = True
+    prompt_recall_mode: Literal["every-turn", "once"] = "every-turn"
     capture_prompts: bool = True
     flush_on_capture: bool = False
     request_timeout_seconds: float = Field(default=3.0, gt=0)
@@ -238,6 +239,7 @@ class CodexPluginSettings(BaseSettings):
             include_code=self.include_code,
             context_assembly=self.context_assembly,
             prompt_recall=self.prompt_recall,
+            prompt_recall_mode=self.prompt_recall_mode,
             capture_prompts=self.capture_prompts,
             flush_on_capture=self.flush_on_capture,
             flush_max_calls=self.flush_max_calls,

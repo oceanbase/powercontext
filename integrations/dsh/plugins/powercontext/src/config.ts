@@ -17,6 +17,8 @@
 import { resolveGatewayRoute, type GatewayRouteConfig } from './gateway-route.ts'
 import { resolveTransport, storedAuthorization } from './transport.ts'
 
+export type PromptRecallMode = 'every-turn' | 'once'
+
 export interface PluginConfig {
   contextAssembly?: Record<string, unknown>
   baseUrl?: string
@@ -28,6 +30,8 @@ export interface PluginConfig {
   maxBytes?: number
   /** Prepare and inject context before each model step; turn off when a gateway does this. */
   promptRecall?: boolean
+  /** Control recall frequency when promptRecall is enabled: 'every-turn' (default) or 'once' (first turn per session). */
+  promptRecallMode?: PromptRecallMode
   capturePrompts?: boolean
   flushOnCapture?: boolean
   flushMaxCalls?: number
@@ -50,6 +54,7 @@ export interface ResolvedConfig {
   requestTimeoutMs: number
   maxBytes: number
   promptRecall: boolean
+  promptRecallMode: PromptRecallMode
   capturePrompts: boolean
   flushOnCapture: boolean
   flushMaxCalls: number
@@ -72,6 +77,7 @@ const DEFAULTS: ResolvedConfig = {
   requestTimeoutMs: 3000,
   maxBytes: 8000,
   promptRecall: true,
+  promptRecallMode: 'every-turn',
   capturePrompts: true,
   flushOnCapture: false,
   flushMaxCalls: 4,
@@ -108,6 +114,14 @@ function contextAssembly(raw: string | undefined, fallback?: Record<string, unkn
     throw new Error('PowerContext context assembly must be a JSON object')
   }
   return structuredClone(value as Record<string, unknown>)
+}
+
+function promptRecallMode(env: NodeJS.ProcessEnv, configured: PromptRecallMode | undefined): PromptRecallMode {
+  const value = envString(env, 'POWERCONTEXT_DSH_PROMPT_RECALL_MODE')?.toLowerCase() ?? configured ?? DEFAULTS.promptRecallMode
+  if (value !== 'every-turn' && value !== 'once') {
+    throw new Error('promptRecallMode must be every-turn or once')
+  }
+  return value
 }
 
 function ownerLocal(env: NodeJS.ProcessEnv, configured: boolean | undefined): boolean | undefined {
@@ -151,6 +165,7 @@ export function resolveConfig(
     requestTimeoutMs: config.requestTimeoutMs ?? DEFAULTS.requestTimeoutMs,
     maxBytes,
     promptRecall: envBoolean(env, 'POWERCONTEXT_DSH_PROMPT_RECALL') ?? config.promptRecall ?? DEFAULTS.promptRecall,
+    promptRecallMode: promptRecallMode(env, config.promptRecallMode),
     capturePrompts: envBoolean(env, 'POWERCONTEXT_DSH_CAPTURE_PROMPTS') ?? config.capturePrompts ?? DEFAULTS.capturePrompts,
     flushOnCapture: envBoolean(env, 'POWERCONTEXT_DSH_FLUSH_ON_CAPTURE') ?? config.flushOnCapture ?? DEFAULTS.flushOnCapture,
     flushMaxCalls: config.flushMaxCalls ?? DEFAULTS.flushMaxCalls,

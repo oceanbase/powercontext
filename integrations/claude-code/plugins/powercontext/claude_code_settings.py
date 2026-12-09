@@ -22,6 +22,7 @@ import os
 import stat
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
 from powercontext_lifecycle.client_config import load_client_settings, parse_boolean, resolve_allow_insecure_http
@@ -86,6 +87,7 @@ class ClaudeCodePluginSettings:
     bootstrap_max_bytes: int = 4096
     bootstrap_handoff: BootstrapHandoff | None = None
     include_code: bool = False
+    prompt_recall_mode: Literal["every-turn", "once"] = "every-turn"
     capture_prompts: bool = True
     flush_on_capture: bool = False
     request_timeout_seconds: float = 3.0
@@ -118,6 +120,8 @@ class ClaudeCodePluginSettings:
             raise ValueError("PowerContext bootstrap_max_bytes must be between 512 and 8192")  # noqa: TRY003
         if not 1 <= self.flush_max_calls <= 16:
             raise ValueError("PowerContext flush_max_calls must be between 1 and 16")  # noqa: TRY003
+        if self.prompt_recall_mode not in {"every-turn", "once"}:
+            raise ValueError("PowerContext prompt_recall_mode must be every-turn or once")  # noqa: TRY003
 
     @classmethod
     def from_environment(cls, *, server_url: str | None = None) -> ClaudeCodePluginSettings:
@@ -156,6 +160,7 @@ class ClaudeCodePluginSettings:
             ),
             bootstrap_handoff=_environment_bootstrap_handoff("POWERCONTEXT_CLAUDE_BOOTSTRAP_HANDOFF"),
             include_code=_environment_bool("POWERCONTEXT_CLAUDE_INCLUDE_CODE", default=False),
+            prompt_recall_mode=_environment_recall_mode("POWERCONTEXT_CLAUDE_PROMPT_RECALL_MODE"),
             capture_prompts=_environment_bool(
                 "POWERCONTEXT_CLAUDE_CAPTURE_PROMPTS",
                 "CLAUDE_PLUGIN_OPTION_CAPTURE_PROMPTS",
@@ -197,6 +202,7 @@ class ClaudeCodePluginSettings:
             include_code=self.include_code,
             context_assembly=self.context_assembly,
             prompt_recall=True,
+            prompt_recall_mode=self.prompt_recall_mode,
             capture_prompts=self.capture_prompts,
             flush_on_capture=self.flush_on_capture,
             flush_max_calls=self.flush_max_calls,
@@ -236,6 +242,18 @@ def _environment_bootstrap_handoff(name: str) -> BootstrapHandoff | None:
     if not isinstance(artifact_id, str) or not isinstance(revision, int) or not isinstance(family, str):
         raise TypeError("PowerContext bootstrap Handoff must be an exact identity")  # noqa: TRY003
     return BootstrapHandoff(artifact_id=artifact_id, revision=revision, family=family)
+
+
+def _environment_recall_mode(*names: str) -> Literal["every-turn", "once"]:
+    value = _first_environment(*names)
+    if value is None:
+        return "every-turn"
+    normalized = value.strip().casefold()
+    if normalized == "every-turn":
+        return "every-turn"
+    if normalized == "once":
+        return "once"
+    raise ValueError("PowerContext prompt_recall_mode must be every-turn or once")  # noqa: TRY003
 
 
 def _environment_bool(*names: str, default: bool) -> bool:
