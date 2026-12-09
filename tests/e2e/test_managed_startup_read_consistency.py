@@ -157,7 +157,7 @@ def test_concurrent_publication_does_not_reject_managed_startup(migration_backen
             elif entry == "background":
                 # Exercise the full background runtime and readiness; replace
                 # only the listener lifetime so this test does not need signals.
-                monkeypatch.setattr(cli, "serve_background_metrics", serve_metrics)
+                monkeypatch.setattr("powercontext.server.background_metrics.serve_background_metrics", serve_metrics)
                 asyncio.run(cli._run_background_async(settings, ServerTracing.context_only(role="background")))
             else:
                 with TestClient(
