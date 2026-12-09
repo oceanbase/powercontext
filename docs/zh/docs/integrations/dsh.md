@@ -400,11 +400,12 @@ DSH 始终发起流式请求，建议走 Responses 路由（gateway 以非流式
 
 ### 3. 关闭插件的提示词召回和采集
 
-启动 DSH 前关闭插件侧的提示词召回与采集（等效于在插件 patch 中配置 `promptRecall` 与 `capturePrompts`）：
+启动 DSH 前关闭插件侧的提示词召回与采集，并指定 gateway provider（等效于在插件 patch 中配置 `promptRecall`、`capturePrompts` 与 `gatewayProvider`）：
 
 ```bash
 export POWERCONTEXT_DSH_PROMPT_RECALL=false
 export POWERCONTEXT_DSH_CAPTURE_PROMPTS=false
+export POWERCONTEXT_DSH_GATEWAY_PROVIDER=powercontext-gateway
 dsh web
 ```
 
@@ -420,13 +421,7 @@ dsh web
 
 以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway 并配置以下变量：
 
-- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 与 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES`：设为目标 `endpoint` 与供应商密钥（未配置 URL 时 Responses 路由返回 HTTP 501 `responses_route_disabled`）。
-- `PC_GATEWAY_API_KEY`：设为 DSH 通过 `apiKeyEnv` 发送的密钥（监听非环回地址时必填）。
-- `PC_GATEWAY_CORE_TOKEN`：Core 启用鉴权时设为服务身份，在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应 Server 资源上授予 `server.observer`，并在 `PC_GATEWAY_DEFAULT_SCOPE` 及每个通过 `X-PowerContext-Scope-ID` 选择的目标 Scope 上授予 `scope.contributor`（包含 `scope.read`；仅 `scope.viewer` 权限不足以写入采集）。见[网关认证边界](../operate/deploy-server.md#网关认证边界)。
-- `PC_GATEWAY_SEDIMENT=on`：由 gateway 采集完成轮次。
-- `PC_GATEWAY_DEFAULT_SCOPE`：设为插件为该工作区解析的 Scope（可通过 `/pc` 查看；若未使用按会话模型路由，插件不发送 `X-PowerContext-Scope-ID`，gateway 会统一在该默认 Scope 中准备和采集）。
-
-gateway 鉴权与单请求 1 MiB 上限详见[部署 Server](../operate/deploy-server.md#网关认证边界)。
+- **Gateway Provider Scope 透传**：`POWERCONTEXT_DSH_GATEWAY_PROVIDER` 以 `providers` 下的键指定指向 gateway 的 `llm-pi-ai` provider。关闭召回后，插件会为该 provider 的每个请求（含压缩、会话标题与 auto review 请求）附带 `X-PowerContext-Scope-ID`（在每条提示词首个模型请求前解析一次并沿用于整条提示词，binding 变更自下一条提示词生效）；其他 provider 不带该头（[模型路由](#按会话选择-gateway模型路由)除外）。若 Scope 未解析、ID 无法由请求头携带或请求无法匹配已解析的提示词，请求将改为附带 `X-PowerContext-Turn: internal`（不带 Scope/会话请求头），gateway 跳过准备、注入与采集（不落入 `PC_GATEWAY_DEFAULT_SCOPE`），仅由 Core 在 `PC_GATEWAY_DEFAULT_SCOPE` 中检查；插件会记录 `gateway_scope` 诊断（`scope_unresolved` 或 `scope_id_unsupported`），自身采集与 MCP 工具仍使用该 Scope。详见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 
 ### 按会话选择 gateway：模型路由
 
@@ -458,7 +453,7 @@ dsh web
 | [只读桌宠记忆服务](#只读桌宠记忆服务) | 对该会话返回 `unavailable` | 不变 |
 | gateway 请求头 | 发送 | 不发送 |
 
-在这条路由上，插件把为会话解析出的 Scope 放在 `X-PowerContext-Scope-ID` 中发送，gateway 因此在与 `/pc` 命令相同的 Scope 中准备和采集，而不是使用 `PC_GATEWAY_DEFAULT_SCOPE`。Scope 解析失败、超时或没有结果时，插件为该请求发送 `X-PowerContext-Turn: internal`：gateway 只转发请求，这一轮不使用记忆，也不会落入 gateway 的默认 Scope。
+这条路由遵循与 `POWERCONTEXT_DSH_GATEWAY_PROVIDER` 相同的 Scope 规则（见[关闭插件的提示词召回和采集](#关闭插件的提示词召回和采集)）：插件在每条提示词前置步骤中解析 Scope（关闭自身召回与采集），并在每个请求（含压缩、会话标题与 auto review）上以 `X-PowerContext-Scope-ID` 发送 `/pc` 对应的 Scope，使 gateway 在同一 Scope 中准备与采集；若解析失败、超时、无结果或 Scope ID 无法由请求头携带，请求改为附带 `X-PowerContext-Turn: internal`（不带 Scope/会话请求头），gateway 仅转发请求且不落入默认 Scope，由 Core 在 `PC_GATEWAY_DEFAULT_SCOPE` 中检查。
 
 已知限制：
 
@@ -466,6 +461,19 @@ dsh web
 - DSH 在单步前置钩子之前确定该步工具集，会话中途切换模型后的第一步可能仍沿用切换前的工具可见性。
 - 插件召回过上下文的会话不能切换到这条路由（原因同上文），请新建会话。
 - DSH 没有插件卸载钩子。移除插件前请先在会话中运行 `/pc route remove`，否则 `powercontext-gateway` 会留在模型选择器中；只要插件仍然安装并配置了 gateway 地址，下次启动时会重新登记这条路由。
+
+### 配置 gateway
+
+以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway 并配置以下变量：
+
+- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 与 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES`：设为目标 `endpoint` 与供应商密钥（未配置 URL 时 Responses 路由返回 HTTP 501 `responses_route_disabled`）。
+- `PC_GATEWAY_API_KEY`：设为 DSH 通过 `apiKeyEnv` 发送的密钥（监听非环回地址时必填）。
+- `PC_GATEWAY_CORE_TOKEN`：Core 启用鉴权时设为服务身份，在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应 Server 资源上授予 `server.observer`，并在 `PC_GATEWAY_DEFAULT_SCOPE` 及每个通过 `X-PowerContext-Scope-ID` 选择的目标 Scope 上授予 `scope.contributor`（包含 `scope.read`；开启采集时须使用 `scope.contributor` 而非 `scope.viewer`）。
+- `PC_GATEWAY_SEDIMENT=on`：由 gateway 采集完成轮次。
+- `PC_GATEWAY_DEFAULT_SCOPE`：设为不带 Scope 请求头的请求所用的 Scope（未启用模型路由且未设置 `POWERCONTEXT_DSH_GATEWAY_PROVIDER` 时，设为插件为该工作区解析的 Scope）。
+
+> [!NOTE]
+> gateway 密钥本身不限制客户端选择 Scope，任何可访问 gateway 的客户端均可使用凭据有权访问的任意 Scope。Core 启用鉴权时，请在 DSH 进入新工作区前先在对应 Scope 上授予上述角色。请求大小上限与鉴权细节见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)与[网关认证边界](../operate/deploy-server.md#网关认证边界)。
 
 ## 连接启用鉴权的本地 Server
 
@@ -514,6 +522,7 @@ powercontext setup dsh --remove --profile desktop
 | `POWERCONTEXT_DSH_SCOPE_ID` | 未设置 | 在 workspace binding 和 Server 默认值之前显式选择已有 Scope |
 | `POWERCONTEXT_DSH_AUTHORIZATION` | 未设置 | MCP 与生命周期 HTTP 请求使用的完整 `Bearer <token>` header |
 | `POWERCONTEXT_DSH_PROMPT_RECALL` | `true` | 每次模型调用前准备并添加上下文，并提供桌宠记忆服务；`false` 把提示词时上下文交给 gateway，并发送 gateway 会话请求头和 internal 轮次请求头 |
+| `POWERCONTEXT_DSH_GATEWAY_PROVIDER` | 未设置 | 经由 gateway 的 `llm-pi-ai` provider；关闭提示词召回时，它的请求与模型路由上的请求一样，以 `X-PowerContext-Scope-ID` 携带提示词的 Scope，提示词没有可用的 Scope 时带 `X-PowerContext-Turn: internal`；发给其他 provider 的请求不带 Scope 请求头 |
 | `POWERCONTEXT_DSH_CAPTURE_PROMPTS` | `true` | 把用户提示词采集为 Source 证据 |
 | `POWERCONTEXT_DSH_GATEWAY_URL` | 未设置 | gateway 的 API 根地址；设置后插件登记 `powercontext-gateway` [模型路由](#按会话选择-gateway模型路由) |
 | `POWERCONTEXT_DSH_GATEWAY_MODELS` | 未设置 | 路由提供的模型：用逗号分隔的模型名，或带 `contextWindow`、`maxTokens` 的 JSON 数组 |

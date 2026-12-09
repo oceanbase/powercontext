@@ -214,6 +214,108 @@ CI 自动化配置与报告说明见[可重复 CLI 验收](https://github.com/oc
 $env:POWERCONTEXT_ZCODE_CAPTURE_PROMPTS = 'false'
 ```
 
+## 把提示词时上下文交给 gateway
+
+当 ZCode 的模型请求经过 PowerContext gateway 时，由 gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 也会采集完成轮次。Core 在所有隐私模式下都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块（若保留插件提示词 Hook，Core 返回 HTTP 422、gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`）。直连模型时请保留默认设置。
+
+> [!NOTE]
+> 在较长的工具循环中，ZCode 会在工具结果后追加自身提醒消息（例如连续三次相同调用或连续十条 assistant 消息未使用 TodoWrite）。gateway 在选择本轮提示词时会自动跳过这些提醒，将其原样转发给模型，仅针对真实提示词准备、注入并在工具循环各步重放上下文。以上行为已在开源 ZCode CLI 0.16.9 与真实 Server/gateway 上实测验证。
+
+### 1. 让 Core 运行在非 enforcing 模式
+
+ZCode 在 Responses 路由上不发送 `store: false`（provider 配置亦无法添加该字段），而 enforcing 模式的 Core 会以 `provider_state_unsupported` 拒收请求并返回 HTTP 400。请将 Core 推理保护设为 `disabled`、`shadow` 或 `advisory` 模式，并为 `PC_GATEWAY_UPSTREAM_PROFILE`（默认 `default`）配置目标（否则返回 `target_unsupported` / HTTP 400），详见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)、[上下文复用与最终准入](../operate/context-protection.md)与[推理隐私保护](../operate/inference-protection.md)：
+
+```bash
+export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
+  "mode": "advisory",
+  "targets": {
+    "default": {
+      "endpoint": "https://models.example/v1/responses",
+      "model": "approved-model",
+      "protocol": "openai-responses"
+    }
+  }
+}'
+```
+
+修改模式后请重启 gateway（gateway 仅在启动时检查 Core 是否处于非 enforcing 模式）。
+
+### 2. 让 ZCode 指向 gateway
+
+ZCode 0.16.9 仅首次将 `~/.zcode/cli/config.json` 复制到 `~/.zcode/v2/provider_config.json`，后续请直接编辑 `~/.zcode/v2/provider_config.json`（保留既有规则，妥善保管其中的 API key），添加指向 `/gateway/v1` 的 `openai-responses` provider 规则、模型规则及默认模型选择：
+
+```json
+{
+  "schemaVersion": 1,
+  "config": {
+    "providerConfigRules": {
+      "providerRules": [
+        {
+          "providerId": "powercontext-gateway",
+          "config": {
+            "group": "standard-personal",
+            "access": { "type": "api-key", "apiKey": "<PC_GATEWAY_API_KEY 的值>" },
+            "api": {
+              "type": "openai-responses",
+              "baseUrl": "http://127.0.0.1:8787/gateway/v1",
+              "headers": { "X-PowerContext-Scope-ID": "<插件的 Scope ID>" }
+            },
+            "personalModelIds": ["approved-model"],
+            "modelOrder": ["approved-model"]
+          }
+        }
+      ]
+    },
+    "modelConfigRules": {
+      "providerModelRules": [
+        {
+          "providerId": "powercontext-gateway",
+          "modelId": "approved-model",
+          "config": { "properties": { "contextWindow": 128000 } }
+        }
+      ],
+      "manualProviderModelRules": []
+    },
+    "defaultModelSelection": {
+      "providerId": "powercontext-gateway",
+      "modelId": "approved-model",
+      "options": { "reasoningLevel": "high" }
+    }
+  }
+}
+```
+
+- **流式与 Responses API**：ZCode 始终发起流式请求，请使用 Responses 路由（gateway 以非流式调用上游模型后再重放流式响应）。
+- **容量与压缩阈值**：gateway 单请求上限为 1 MiB（包含注入上下文与成本指引，无法通过配置调高；到达即超限返回 HTTP 413，注入后超限返回 HTTP 403 `request_payload_too_large`），见 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)。ZCode 0.16.9 会在 `contextWindow - 34000`（示例 `128000` 约为 `94000` token）时触发压缩，为注入内容留出充足余量。
+- **Scope 请求头**：`X-PowerContext-Scope-ID` 应设为 `node ~/.zcode/cli/plugins/powercontext/scripts/scope.mjs resolve --cwd /absolute/project` 输出的 `scope_id`（并在启动环境同步设置 `POWERCONTEXT_ZCODE_SCOPE_ID`）；未发送该头时 gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`（默认 `gateway:default`）。注意任何可调用 gateway 的客户端均能使用凭据有权访问的任意 Scope，见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。在组合部署（`PC_GATEWAY_CORE_UDS`）中，插件的 Server URL 可直接指向 gateway 地址。
+
+### 3. 关闭插件的提示词时召回和采集
+
+在启动 ZCode 的环境中关闭插件侧的提示词召回与采集（已在 CLI 上验证，桌面应用是否透传环境变量未验证）：
+
+```bash
+export POWERCONTEXT_ZCODE_PROMPT_RECALL=false
+export POWERCONTEXT_ZCODE_CAPTURE_PROMPTS=false
+```
+
+```powershell
+$env:POWERCONTEXT_ZCODE_PROMPT_RECALL = 'false'
+$env:POWERCONTEXT_ZCODE_CAPTURE_PROMPTS = 'false'
+```
+
+关闭召回后，提示词 Hook 与 `SessionStart` 不再发送准备请求或注入绑定元数据（Skill 主动操作前按[主动操作的 Scope 与工作流](#主动操作的-scope-与工作流)解析 Scope；若两项均关闭则提示词不再发起任何请求）。运行状态脚本或 `powercontext doctor zcode --runtime-data-dir` 时须保持这两个环境变量一致，否则会报告 `configuration_mismatch`。修改后请重启 ZCode（ZCode 不在后续轮次重发历史 Hook 上下文，已有会话可继续经 gateway 使用）。
+
+### 4. 配置 gateway
+
+以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway（独立部署 `PC_GATEWAY_CORE_BASE` 仅在 `PC_GATEWAY_INJECTION=on` 时注入）：
+
+- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 与 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES`：设为目标 `endpoint` 与供应商密钥（未配置 URL 时 Responses 路由返回 HTTP 501 `responses_route_disabled`）。
+- `PC_GATEWAY_API_KEY`：设为 ZCode provider 中的 key（监听非环回地址时必填）。
+- `PC_GATEWAY_SEDIMENT=on`：由 gateway 采集完成轮次。
+- `PC_GATEWAY_CORE_TOKEN`：Core 启用鉴权时设为服务身份，在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应 Server 资源上授予 `server.observer`，并在 `PC_GATEWAY_DEFAULT_SCOPE` 及所有通过 `X-PowerContext-Scope-ID` 选择的 Scope 上授予 `scope.contributor`（包含 `scope.read`；开启采集须用 `scope.contributor` 而非 `scope.viewer`）。
+- **会话推导与压缩**：ZCode 不使用 `previous_response_id` 或 `conversation`，且 gateway 不读取 `x-session-id` / `x-zcode-session-type`，因此 gateway 按请求前缀（system 消息与 Skill 列表）在同一进程内推导会话 ID（请勿在 provider `headers` 中固定 `X-PowerContext-Conversation-ID`；无会话头时不支持跨重启会话标识与前缀提取）。压缩请求以及 `subagent` / 标题请求会按各自的请求流单独准备和采集。
+
+参见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)与[网关认证边界](../operate/deploy-server.md#网关认证边界)。
 ## 连接启用鉴权的本地 Server
 
 Server 启用访问控制后，在设置好完整 Authorization 请求头的环境中运行 `setup`，使 MCP 配置通过 `${POWERCONTEXT_ZCODE_AUTHORIZATION}` 引用运行时环境变量（启动 ZCode 的进程也须带有该变量，切勿将 token 写入 `.mcp.json`、`powercontext.json` 或 Server URL）：
@@ -233,6 +335,7 @@ Server 鉴权与访问控制配置见[部署认证](../operate/deploy-server.md)
 | `POWERCONTEXT_ZCODE_SCOPE_ID` | 未设置 | 在 session/workspace binding 与默认 Scope 前显式选择已有 Scope。 |
 | `POWERCONTEXT_ZCODE_REMOTE_WORKSPACE` | `false` | 远程工作区禁用本地路径 binding；需同时设置 Scope ID。 |
 | `POWERCONTEXT_ZCODE_CAPTURE_PROMPTS` | 安装时设置，默认 `true` | 在运行时覆盖提示词采集开关。 |
+| `POWERCONTEXT_ZCODE_PROMPT_RECALL` | `true` | gateway 注入上下文时设为 `false`，停止提示词时召回；参见[把提示词时上下文交给 gateway](#把提示词时上下文交给-gateway)。 |
 | `POWERCONTEXT_ZCODE_BOUNDARY_FLUSH` | 保存值，默认 `false` | 开启有预算的 Stop Memory 处理；setup 保存显式环境值。 |
 | `POWERCONTEXT_ZCODE_AUTHORIZATION` | 未设置 | Hook 与 MCP 使用的完整 `Bearer <token>` header。 |
 

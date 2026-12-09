@@ -60,6 +60,9 @@ powercontext doctor claude-code --json
 
 `setup` 会同时配置宿主原生 MCP 地址与 Hook 地址。其中 Codex Hook 直接读取已安装插件中的 `.mcp.json`，每次插件升级覆盖该文件后需重新执行 `setup`。单独修改 Hook 的 URL 环境变量不会同步更新宿主原生 MCP 的连接地址。
 
+- **DSH `cordis.patch.yml` 预检与保留**：DSH setup 保留既有界面、模型与其他无关 `cordis.patch.yml` 自定义配置（不启动插件、不执行 `!!js`），并借助已安装 DSH 的原生解析接口校验 `baseUrl`、`allowInsecureHttp` 以及实际待启用的完整 bundle 组合。若配置一致则直接放行；若会覆盖所选地址或 HTTP 同意状态、PowerContext 连接字段为动态值，或插件条目被禁用/不唯一，setup 会提前报错（其他插件的动态配置保持原样）。
+- **DSH bundle 筛选规则**：`setup` 与 `doctor` 遵循已安装 DSH 的筛选规则——自 `0.1.7-alpha.1` 起跳过缺失或不可读的 bundle（早于该版本包括 `0.1.2-rc.1` 会报错），自 `0.2.1-alpha.1` 起排除已退役 bundle，自 `0.2.2-alpha.2` 起按平台筛选。被跳过的 profile bundle 名称会输出到 `stderr`（`--json` 仍输出到 `stdout`）；若 PowerContext bundle 本身不可用则检查失败。检查 bundle 版本兼容性的宿主会保留用户明确豁免的配置层并继续校验连接覆盖。
+
 ### DSH
 
 DSH `setup` 保留已有的界面、模型及其他无关的 `cordis.patch.yml` 自定义配置，并从当前安装的 `@deepseek-ai/dsh-app-boot` 加载原生解析与合成接口（需要 Node.js 以及 npm/pnpm 安装的 DSH；缺失时会在安装前提示升级或重装 DSH）：

@@ -192,6 +192,9 @@ impl CodexRunner {
             args.extend(["-m".to_string(), model.clone()]);
         }
         args.extend(self.extra_args.iter().cloned());
+        for image in &run.images {
+            args.extend(["--image".to_string(), image.to_string_lossy().into_owned()]);
+        }
         args.push("-".to_string());
         args
     }
@@ -239,6 +242,7 @@ mod tests {
         AgentRun {
             prompt: "hi".to_string(),
             cwd: PathBuf::from("/tmp/checkout"),
+            images: Vec::new(),
             env: BTreeMap::new(),
             model: None,
             read_only,
@@ -272,6 +276,23 @@ mod tests {
     fn a_writable_run_widens_the_sandbox_only_to_the_workspace() {
         let args = runner().args_for(&run(false), std::path::Path::new("/tmp/m.txt"));
         assert_eq!(sandbox(&args), Some("workspace-write"));
+    }
+
+    #[test]
+    fn images_are_passed_to_codex_before_the_stdin_prompt() {
+        let mut input = run(true);
+        input.images = vec![
+            PathBuf::from("/tmp/first.jpg"),
+            PathBuf::from("/tmp/second.png"),
+        ];
+        let args = runner().args_for(&input, std::path::Path::new("/tmp/m.txt"));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["--image", "/tmp/first.jpg"]));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["--image", "/tmp/second.png"]));
+        assert_eq!(args.last().map(String::as_str), Some("-"));
     }
 
     #[test]
