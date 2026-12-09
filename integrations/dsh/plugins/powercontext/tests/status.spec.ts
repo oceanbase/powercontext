@@ -204,7 +204,9 @@ describe('registered /pc automatic status', () => {
       return waitForAbort(init.signal!)
     }, { timeoutMs: 20, requestTimeoutMs: 100 })
     const pending = slow.run()
-    await preparing
+    // Scope resolution runs Git. Advance time only once Prepare is in flight.
+    await Promise.race([preparing, pending])
+    expect(slow.requests).toEqual([SCOPE, PREPARE])
     await vi.advanceTimersByTimeAsync(20)
     await pending
     expect(slow.requests).toEqual([SCOPE, PREPARE])

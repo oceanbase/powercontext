@@ -1065,10 +1065,11 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let before = heartbeat
+        let before_fencing = heartbeat
             .metadata()
             .expect("the descendant wrote a heartbeat")
             .len();
+        assert!(before_fencing > 0, "the descendant must have written");
         assert!(!process_alive(pid), "the leader is gone");
         assert!(
             process_group_alive(pid),
@@ -1088,20 +1089,43 @@ mod tests {
         )
         .expect("write the lease");
 
+        // Exercise a write between the first observation and fencing, as can happen under load.
+        for _ in 0..50 {
+            if heartbeat
+                .metadata()
+                .is_ok_and(|metadata| metadata.len() > before_fencing)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let wrote_before_fencing = heartbeat
+            .metadata()
+            .is_ok_and(|metadata| metadata.len() > before_fencing);
         let fenced = fence_attempt(temp.path()).await.expect("fence the attempt");
         assert_eq!(fenced, Some(pid));
+        assert!(
+            wrote_before_fencing,
+            "the descendant must be able to write before fencing starts"
+        );
         assert!(!lease.exists(), "the lease is removed after fencing");
         assert!(
             !process_group_alive(pid),
             "the descendant group must be gone before the lease is released"
         );
+        // Writes made between the initial observation and termination are legitimate. The
+        // guarantee is that no write happens after fencing has completed.
+        let after_fencing = heartbeat
+            .metadata()
+            .expect("the heartbeat remains after fencing")
+            .len();
         tokio::time::sleep(Duration::from_millis(300)).await;
         let after = heartbeat
             .metadata()
             .map(|metadata| metadata.len())
             .unwrap_or(0);
         assert_eq!(
-            before, after,
+            after_fencing, after,
             "the descendant kept writing to the worktree after fencing"
         );
     }

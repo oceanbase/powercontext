@@ -91,6 +91,11 @@ Source 接受不等于 Memory extraction 已完成。关闭 generation 不会关
 `powercontext_memory_revise` 和 `powercontext_memory_retire`。写工具需要模型显式调用，由 OpenClaw 控制
 side-effecting 工具的执行。
 
+`powercontext_memory_get` 返回正文片段，有剩余内容时还会返回续读位置。
+如果一行超过输出预算，沿用原来的 `path` 和 `from`，并把 `nextOffset` 作为 `offset` 传入。
+该偏移量按起始行内的 UTF-16 代码单元计数。同一行的片段直接拼接。
+工具返回 `nextFrom` 时，把它作为 `from` 传入，省略 `offset`，并用换行符拼接两段正文。
+
 ### 压缩前 checkpoint
 
 插件通过 OpenClaw 公开的 `before_compaction` 事件提供 **best-effort** 压缩前 checkpoint。它只解析一次 Scope，
@@ -165,6 +170,20 @@ openclaw gateway restart
 不要把凭据放进 endpoint。CLI 和插件默认拒绝非环回明文 HTTP；使用 HTTPS，或显式设置
 `POWERCONTEXT_OPENCLAW_ALLOW_INSECURE_HTTP=true`（也可使用插件的 `allowInsecureHttp` 配置）。
 HTTPS 证书校验仍然启用。安装与持久化同意见[连接远程 Server](../operate/connect-remote-server.md)。
+
+### 为插件信任私有 CA
+
+当私有 CA 签发 Server 证书，而该 CA 不在 Gateway 的默认信任库中时，让插件使用 PEM CA 包：
+
+```bash
+openclaw config set plugins.entries.memory-powercontext.config.caFile /etc/powercontext/private-ca.pem
+openclaw gateway restart
+```
+
+`caFile` 只在该插件的 HTTPS PowerContext 请求中，将 CA 包追加到 Node.js 默认根证书。它不会改变 Gateway
+进程的信任库、其他插件或明文 HTTP 请求。保持未配置时继续使用 Node.js 默认证书校验。该文件必须包含 PEM 证书，
+并且 Gateway 进程可读；文件不可读、证书并非由该 CA 签发以及主机名不匹配仍会使请求失败，并作为 PowerContext
+请求错误报告。仅当 Gateway 进程中的每个请求都应信任该 CA 时才改用 `NODE_EXTRA_CA_CERTS`。
 
 ## 把提示词时上下文交给 gateway
 

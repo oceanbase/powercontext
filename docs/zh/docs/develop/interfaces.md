@@ -313,8 +313,9 @@ MCP 使用无状态 Streamable HTTP，不签发 MCP 会话 ID。启用认证时�
 组成员关系。Scope、Memory 和 Handoff 仍持久化在 Runtime 中。升级后请重新连接 MCP 客户端；不提供跨请求的
 SSE 流恢复。
 
-所有检查通过时 readiness 为 HTTP 200 的 `ready`；只有已配置的推理检查失败时为 HTTP 200 的 `degraded`；
-Runtime 或数据库失败时为 HTTP 503 的 `not_ready`。依赖检查使用 `ready`、`unavailable`、`timeout` 或
+所有检查通过时，就绪探测返回 HTTP 200 和 `ready`。必选检查通过时，
+若已配置的推理检查失败或本地 Artifact Processing Supervisor 降级，返回 HTTP 200 和 `degraded`。
+Runtime、数据库或已启用的认证或访问控制提供方不可用时，返回 HTTP 503 和 `not_ready`。数据库和推理检查使用 `ready`、`unavailable`、`timeout` 或
 `misconfigured`；有意不绑定 Runtime 时，`runtime` 检查使用 `not_ready`。
 `POST /v1/context/prepare` 及对应的 Python Client method 通过 HTTP 提供最终的临时 `PreparedContext`；
 Runtime 召回 active Memory 与 approved Experience head，统一负责选择和总输出预算；该 operation 不会投影为

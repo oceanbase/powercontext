@@ -237,6 +237,7 @@ maintainer's approval.
 
 ## News
 
+- **2026-12-07 · [v1.6.2](https://powercontext.oceanbase.io/en/changelog/v1.6.2/)** — Introduce PC-Mate, an independently deployed maintainer agent that connects GitHub and Feishu discussions to repository work and opens pull requests when explicitly enabled. Improve Gateway recall, Desktop usability, and memory processing reliability; default Server Docker images and Agent installation guidance to embedded seekDB.
 - **2026-12-01 · [v1.6.1](https://powercontext.oceanbase.io/en/changelog/v1.6.1/)** — Improve Atomic Memory processing, improve Gateway conversation and integration reliability, and make processing status clearer.
 - **2026-11-23 · [v1.6.0](https://powercontext.oceanbase.io/en/changelog/v1.6.0/)** — Knowledge bases debut: import Markdown and images, search with hybrid retrieval, and manage revisioned chunks in the Dashboard. The Gateway reaches its stable release with prebuilt binaries, and memory extraction can reuse the prompt cache of the Agent's conversation.
 - **2026-11-16 · [v1.5.2](https://powercontext.oceanbase.io/en/changelog/v1.5.2/)** — Batched writes and query optimizations: maintainer measurements report about 190% higher write throughput and 171% higher query throughput than v1.5.1. The Dashboard now shows processing progress, failure diagnostics, and token usage.

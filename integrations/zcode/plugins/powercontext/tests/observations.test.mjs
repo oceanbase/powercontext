@@ -103,7 +103,8 @@ test('Hook observations preserve latest-attempt order, unknown writes and conten
     const hook = (prompt, extra = {}) => run('hooks/user_prompt_submit.mjs', [], {
       hookEventName: 'UserPromptSubmit', cwd, sessionId: 'session-runtime', prompt,
     }, extra)
-    const status = () => run('scripts/status.mjs', ['--cwd', cwd, '--session-id', 'session-runtime'])
+    const status = (extra = {}) =>
+      run('scripts/status.mjs', ['--cwd', cwd, '--session-id', 'session-runtime'], undefined, extra)
     // Start the newer hook's process first, so that process startup on a slow runner cannot outlast the older
     // prompt's held request, and begin its attempt only after the older attempt has started.
     let submitNewer
@@ -155,6 +156,11 @@ test('Hook observations preserve latest-attempt order, unknown writes and conten
     assert.equal(disabled.result.observation.stages.prepare.state, 'empty')
     assert.equal(disabled.result.observation.stages.capture.reason, 'capture_disabled')
     assert.equal(disabled.result.status, 'configuration_mismatch') // The query process has capture enabled.
+    await hook('ordinary prompt with recall enabled')
+    assert.equal((await status({ POWERCONTEXT_ZCODE_PROMPT_RECALL: 'false' })).result.status, 'configuration_mismatch')
+    await hook('ordinary prompt with recall disabled', { POWERCONTEXT_ZCODE_PROMPT_RECALL: 'false' })
+    assert.equal((await status()).result.status, 'configuration_mismatch') // The query process has recall enabled.
+    assert.equal((await status({ POWERCONTEXT_ZCODE_PROMPT_RECALL: 'false' })).result.status, 'observed')
     await hook('api_key=synthetic-secret-value')
     assert.equal((await status()).result.observation.stages.capture.reason, 'sensitive_content')
     await hook('a'.repeat(200_001))
@@ -196,6 +202,24 @@ test('Hook observations preserve latest-attempt order, unknown writes and conten
     await new Promise(resolve => server.close(resolve))
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('status reads an observation recorded before prompt recall was tracked as recall on', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pc-zcode-legacy-recall-'))
+  try {
+    const settings = { serverUrl: 'http://127.0.0.1:8000', serverUrlSource: 'installed', capturePrompts: true }
+    const input = { cwd: root, sessionId: 'legacy-recall', hookEventName: 'UserPromptSubmit' }
+    const observation = await startObservation(input, settings, bindingKeys(input, settings), root)
+    await observation.finish()
+    const [name] = await readdir(join(root, 'runtime'))
+    const path = join(root, 'runtime', name)
+    const stored = JSON.parse(await readFile(path, 'utf8'))
+    delete stored.config.prompt_recall
+    await writeFile(path, JSON.stringify(stored))
+    assert.equal((await queryObservations(input, settings, root)).status, 'observed')
+    assert.equal((await queryObservations(input, { ...settings, promptRecall: false }, root)).status,
+      'configuration_mismatch')
+  } finally { await rm(root, { recursive: true, force: true }) }
 })
 
 test('status isolates profiles and sessions, retains incomplete attempts and bounds completed history', async t => {
