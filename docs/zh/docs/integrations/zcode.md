@@ -390,8 +390,8 @@ $env:POWERCONTEXT_ZCODE_CAPTURE_PROMPTS = 'false'
 ZCode 的模型请求经过 PowerContext gateway 时，gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on`
 后，gateway 也会采集这一轮。Core 检查 gateway 转发的每个请求，在任何模式下都拒绝不是 gateway 注入的
 prepared-context 块。插件的提示词 Hook 会在提示词之前加入这样的块，因此 Core 以 HTTP 422 拒绝请求，
-gateway 返回 HTTP 503 `gate_paused`，ZCode 重试同一请求（默认在几分钟内重试十次），模型收不到这一轮。
-ZCode 直接调用模型时，请保留插件的默认设置。
+gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`，
+这一轮在模型收到请求前失败。ZCode 直接调用模型时，请保留插件的默认设置。
 
 在较长的工具循环中，ZCode 会把自己的提醒作为用户消息放在工具结果之后，
 例如模型连续三次发起相同调用，或连续十条 assistant 消息未使用 TodoWrite 时。

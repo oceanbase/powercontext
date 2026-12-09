@@ -445,9 +445,9 @@ or explicit MCP tools.
 When ZCode sends its model requests through the PowerContext gateway, the gateway prepares and injects context for each
 turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards and rejects
 a prepared-context block that the gateway did not inject, in every mode. The plugin's prompt Hook adds such a block
-before the prompt, so Core rejects the request with HTTP 422, the gateway returns HTTP 503 `gate_paused`, ZCode retries
-the same request (ten times over several minutes by default), and the model never receives the turn. Keep the plugin
-defaults where ZCode calls its model directly.
+before the prompt, so Core rejects the request with HTTP 422, the gateway returns a non-retryable HTTP 400
+`gate_rejected` with `reason_codes: ["context-binding-required"]`, and the turn fails before the model receives it.
+Keep the plugin defaults where ZCode calls its model directly.
 
 In a long tool loop, ZCode adds its own reminders as user messages after the tool results, for example when the model
 repeats the same call three times or has gone ten assistant messages without TodoWrite. The gateway skips these
