@@ -550,9 +550,10 @@ def test_a_session_that_ran_with_prompt_recall_can_continue_behind_the_gateway(
     assert [record["status"] for record in zcode_gateway.model_requests()] == [200]
 
 
-def test_the_plugins_prompt_recall_behind_the_gateway_pauses_every_request(zcode_gateway: ZCodeGatewayStack) -> None:
+def test_the_plugins_prompt_recall_behind_the_gateway_is_rejected(zcode_gateway: ZCodeGatewayStack) -> None:
     prompt = "What is the heron release color?"
-    # ZCode retries a 503 ten times over about six minutes by default; its own settings shorten that to three attempts.
+    # ZCode does not retry a 400. Short retry settings make an unexpected retry fail this test quickly instead of
+    # waiting through ZCode's default ten retries.
     completed = zcode_gateway.process(
         prompt,
         POWERCONTEXT_ZCODE_PROMPT_RECALL="true",
@@ -564,16 +565,18 @@ def test_the_plugins_prompt_recall_behind_the_gateway_pauses_every_request(zcode
         record["body"]["query"] for record in zcode_gateway.recorder.records if record["path"] == "/v1/context/prepare"
     ]
     assert plugin == [prompt]
-    # Core refuses a block the gateway did not bind, so the gateway pauses every attempt and the turn fails.
+    # Core refuses a block the gateway did not bind, so the gateway rejects the request with Core's reason, and the
+    # turn fails after one attempt.
     sent = zcode_gateway.model_requests()
-    assert len(sent) == 3
-    assert [(record["status"], json.loads(record["error"])["decision"]) for record in sent] == [
-        (503, "gate_paused")
-    ] * len(sent)
+    assert [record["status"] for record in sent] == [400]
+    body = json.loads(sent[0]["error"])
+    assert body["decision"] == "gate_rejected", body
+    assert body["code"] == "invalid_request", body
+    assert body["reason_codes"] == ["context-binding-required"], body
     checks = [
         record["status"] for record in zcode_gateway.core_recorder.records if record["path"] == "/v1/context/check"
     ]
-    assert checks == [422] * len(sent)
+    assert checks == [422]
     assert not zcode_gateway.model.requests
     assert completed.returncode != 0
 
