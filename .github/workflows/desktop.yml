@@ -50,7 +50,7 @@ jobs:
           if ((git rev-parse refs/tags/powercontext-v1.0.0) -ne 'ec97efba5f26fc972e9d8bf5027d8233acab3ca1') {
             throw 'Unexpected Server version baseline tag'
           }
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
           working_directory: desktop
       - name: Install pinned Windows Rust toolchain
@@ -83,7 +83,7 @@ jobs:
         run: cargo run --locked --manifest-path src-tauri/Cargo.toml --example credential_probe
       - name: Set up Python fixture tooling
         timeout-minutes: 5
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.10.12"
           # Use the release source directly; a stalled mirror download can exhaust the job budget.
@@ -159,7 +159,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
           working_directory: desktop
       - run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
@@ -180,7 +180,7 @@ jobs:
       - run: pnpm ipc:check
       - name: Set up Python for macOS bundle regressions
         if: matrix.runner == 'macos-15'
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.13.5'
           enable-cache: true
@@ -297,13 +297,16 @@ jobs:
             cargo run --locked --manifest-path src-tauri/Cargo.toml --example credential_probe
           '
       - name: Build unsigned Debian package
-        run: pnpm tauri build --bundles deb --ci -- --locked
-      - name: Verify Debian package
+        run: pnpm tauri build --bundles deb --ci --config src-tauri/tauri.linux.conf.json -- --locked
+      - name: Verify Debian package contract
         run: |
           packages=(src-tauri/target/release/bundle/deb/*.deb)
           test "${#packages[@]}" -eq 1
-          dpkg-deb --info "${packages[0]}"
-          dpkg-deb --contents "${packages[0]}" >/dev/null
+          desktop_version="$(python3 -c 'import json; from pathlib import Path; print(json.loads(Path("src-tauri/tauri.conf.json").read_text())["version"])')"
+          python3 ../scripts/desktop_linux_package.py \
+            --package "${packages[0]}" \
+            --version "$desktop_version" \
+            --output .artifacts/linux-package-evidence.json
       - name: Save Linux Rust dependencies and compilation
         if: (success() || failure()) && steps.rust-cache.outputs.cache-backend == 's3' && steps.rust-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/cache-save
@@ -314,5 +317,8 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: desktop-linux-ubuntu-24.04-internal-unsigned
-          path: desktop/src-tauri/target/release/bundle/deb/*.deb
+          path: |
+            desktop/src-tauri/target/release/bundle/deb/*.deb
+            desktop/.artifacts/linux-package-evidence.json
           if-no-files-found: error
+          include-hidden-files: true

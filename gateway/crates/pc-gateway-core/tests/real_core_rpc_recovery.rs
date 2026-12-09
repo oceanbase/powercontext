@@ -286,7 +286,7 @@ async fn real_core_capture_commit_loss_recovers_same_record_and_prepare_is_not_r
         );
         assert!(matches!(
             client.capture(different).await,
-            Err(GateError::GateRejected(409))
+            Err(GateError::GateRejected(rejection)) if rejection.status == 409
         ));
     }
     let mut second = capture.clone();
