@@ -79,9 +79,11 @@ flowchart LR
     B4 --> B5["ADAPT | Existing Source write boundary accepts references"]
     B5 --> B6["EXISTING | Per-scope journal, evidence, and dirty intent"]
     B6 --> B7["EXISTING | Schedule per scope configuration"]
-    B7 --> B8["ADAPT | Resolve payload and consumption context<br/>Recheck purge at commit or review"]
+    B7 --> B8["ADAPT | Resolve payload, perspective, and budgeted explicit context<br/>Recheck purge at commit or review"]
     B8 --> B9["EXISTING | Family processing, review, and binding cursors<br/>Original retries and startup recovery"]
   end
+  %% Layout only: keep the existing flow left of the shared flow.
+  BEFORE ~~~ AFTER
   classDef existing fill:#e8f0fb,stroke:#426b99,color:#142f50
   classDef added fill:#e3f5ed,stroke:#25805b,color:#144a35
   classDef adapted fill:#fff1d7,stroke:#af791c,color:#64450e
@@ -127,7 +129,54 @@ When Lin leaves, stop the subscription. Subsequent material is no longer automat
 
 A failure-log package can be delivered once to diagnosis and review scopes; a completed Agent report can be delivered once to task-summary and quality-evaluation scopes. Neither needs a stream.
 
-Use streams and subscriptions only for ongoing log batches or execution segments. Default subscriptions accept all new Sources without subject metadata. Stream positions represent server acceptance order, while event time remains in evidence; late results become new Sources. Material may be an independent message, complete exchange, bounded log batch, or action/result segment. Applications own segmentation and necessary context. Planning a tool call is not successful execution.
+Use streams and subscriptions only for ongoing log batches or execution segments. Default subscriptions accept all new Sources without subject metadata. Stream positions represent server acceptance order, while event time remains in evidence; late results become new Sources. Material may be an independent message, complete exchange, bounded log batch, or action/result segment. Applications retain original material and explicit relationships; generation reads supplement available prior context under the rules below. Planning a tool call is not successful execution.
+
+## Input segmentation and context completion
+
+**A storage unit is not a semantic boundary.** By default, capture chat messages individually, preserving message ID, speaker, event time, and original reply target. Existing transcripts/reports may be saved whole, and bounded logs in batches. Time/size batching is an ingestion choice, not a guarantee that each Source is independently interpretable. Applications meet byte limits without waiting for an entire discussion or guessing complete dialogue boundaries.
+
+| Responsibility | Owner | Scope in this release |
+| --- | --- | --- |
+| Capture and segmentation | Integrating application | Preserve original content, stable identity, and explicit reply relationships; submit individual messages or existing segments |
+| Storage and delivery | Shared layer | Keep payloads immutable and deliver through targets or subscriptions; no semantic segmentation or automatic widening of delivery |
+| Processing windows | Existing families and generation-read adaptation | Reuse journal windows and budgets, following explicit reference chains within traversal and evidence budgets |
+| Evidence assessment | Existing generation and input adaptation | Distinguish current material from supporting context; avoid conclusions requiring unavailable context |
+
+### Existing mechanisms verified
+
+[ContentCapture/ContentSource](../../../src/powercontext/builtin/sources/content.py) already retain content and metadata for original message information. [SourceRepository](../../../src/powercontext/builtin/persistence/sources.py) supports scope-bound batch reference reads and exact `(after, through]` windows. [GenerationSourceAccess](../../../src/powercontext/builtin/persistence/generation_sources.py) supports explicit SourceRef reads and generation-eligibility checks. Reuse these primitives, but current paths do not follow reply relationships across windows, and a reply ID in metadata does not trigger completion. Existing ordered windows do not guarantee complete dialogue.
+
+### Budgeted explicit-reference traversal
+
+Fixed shared-Source metadata may contain one optional `context_source_id` pointing to an already stored shared Source. Chat adapters map trusted reply targets to that ID; logs and execution traces may also use it. Without a reliable mapping, retain the original reply ID rather than guessing this field. Validate that the target exists and is not a self-reference on write. The relationship is immutable with the payload and participates in its write fingerprint. Omitting it does not prevent sharing; no additional table or endpoint is introduced.
+
+Generation first selects the original journal window, then follows explicit context_source_id links step by step. Continue when prior material itself has an explicit reference. Each step may read only material already delivered to the target scope, no later than current through, readable and eligible for generation. Never search across scopes, infer implicit relationships, or deliver automatically because of a reference. Prior material may have passed the original cursor but serves only as supporting evidence, without new journal records or independent cursor advancement.
+
+Use a bounded loop, without a graph engine or background waiting tasks. Each chain has a finite traversal limit H, finalized during implementation acceptance. Every reference step counts, even for cached material. The entire window and all supporting context share existing evidence-count, text, and model budgets; individual chains do not receive separate full budgets. Cache content by shared ID and track visited IDs per chain. Different replies sharing prior material require deduplication, not cycle detection; revisiting an ID within the current chain is a cycle. Context already in the current window follows the same rules and retains explicit relationships.
+
+| Stop condition | Handling |
+| --- | --- |
+| No further explicit reference | End traversal normally; reaching a chain end does not guarantee semantic completeness, so assess what the evidence supports |
+| Traversal limit or shared evidence budget reached | Stop the chain and mark insufficient context; do not truncate required context and claim completeness |
+| Missing reply mapping, undelivered context, position after through, purged or ineligible material | Stop the chain and mark insufficient context without widening reads or delivery |
+| Cycle within the current chain | Stop the chain and mark insufficient context, without repeated reads or indefinite traversal |
+| Read timeout, corrupt registered evidence, or dangling reference | Report and retry or await repair under the original family's failure contract; do not treat as a normal chain end or successful progress |
+
+Input adaptation retains available material and the stop reason, distinguishing current input from supporting context. With insufficient context, generate only conclusions independent of missing material; an isolated "Yes" cannot establish a specific commitment. Even reaching the chain end cannot fill an implicit reference such as "the scope we discussed yesterday." Adjacent unrelated replies are not question/answer pairs.
+
+Conclusions dependent on context must bind current material and actually used supporting evidence together, rechecking their digests and purge state at commit/review. Normal completion or no conclusion follows the original family's progress contract without indefinite waiting. Later context availability does not rewind cursors automatically; applications submit a new event version with explicit context for reinterpretation. Integrate with existing input, budget, and evidence paths rather than another generation workflow.
+
+### Consistency with cursors, retries, and purge
+
+Processing cursors follow only the original journal window's after/through and the family's commit rules. They neither take the maximum supporting-context position nor rewind when old evidence is read. Traverse current items in journal order and each chain in explicit-reference order, deduplicating by shared ID under the common budget so identical inputs and budgets have deterministic selection order.
+
+Before each model call, fix its read set: current window, all supporting SourceRefs actually supplied to the model, digests, consumption context, and insufficiency reasons. Recheck the entire supplied evidence set at commit rather than only references the model ultimately cites. Final results bind their actual evidence dependencies; pending Candidates must retain the full input evidence set for decision checks, without another traversal-task table.
+
+Delivery retries change neither references nor cursors. After an uncommitted processing attempt fails, it may reread currently available context and regenerate, but must not combine old model output with a new read set. A pending Candidate retains its original evidence set; invalidate it before reprocessing when dependencies become invalid. Model output is not promised to be byte-identical on retry. Idempotency protects reference identity, committed artifacts, and original progress-commit contracts.
+
+When supporting context is purged, scopes holding its reference already appear in the payload's consumer reverse index. Reuse the same dirty-intent marking rather than recursively finding consumers along every reference chain. Commit-time revalidation remains the correctness boundary; notifications only schedule work. Purging context does not cascade to the current reply: the current Source remains valid with insufficient context. Regenerate according to evidence sufficiency rather than skipping the current window as purged input. Terminal advancement applies only when the current journal item itself is terminal.
+
+For example, Zhou asks Lin at 10:00 whether the fix can arrive Tuesday, unrelated discussion intervenes, and Lin replies "Yes" at 10:08. Save the messages as Q and A, with A's context_source_id pointing to Q. Even if Q was processed in an earlier window, reading A can supplement Q when the scope already received it and it remains available. Otherwise, infer no Tuesday delivery commitment. A related filter may not match Q; referencing Q from A does not make Q visible automatically. Applications explicitly deliver Q within business visibility rules or use an appropriate all subscription.
 
 # Reference-level explanation
 
@@ -194,7 +243,7 @@ This release adds four tables organized by data responsibility. Both sharing mod
 
 | Table | Contents and usage |
 | --- | --- |
-| `pc_shared_source_payloads` | Shared by both modes: shared ID, event identity, payload, digest, write fingerprint, fixed metadata, active/purged; stream_id and stream_position are both null for direct sharing and both present for subscription sharing |
+| `pc_shared_source_payloads` | Shared by both modes: shared ID, event identity, payload, digest, write fingerprint, fixed metadata (including optional context_source_id), active/purged; stream_id and stream_position are both null for direct sharing and both present for subscription sharing |
 | `pc_shared_source_links` | Shared by both modes: scope, shared ID, pinned consumption context, SourceRef, digest, first-delivery origin; subscription revision is null for direct delivery |
 | `pc_shared_source_streams` | Stream ID, fixed producer namespace, head, for continuous acceptance order |
 | `pc_source_subscriptions` | Subscription revision, target, rules/context, acceptance interval, watermark, blocking information, cumulative conflicts and latest conflict, for automatic targeting and distribution recovery |
@@ -228,7 +277,7 @@ Use existing service authentication and target scope contribute/read checks; bac
 
 ## Reading, purge, and deletion adaptations
 
-Source GET/list resolves references and adds `storage_kind=inline|shared_reference`, shared ID, and `reference_state=active|purged`; missing fields in old responses mean unknown. Derive reference_state from the shared payload rather than storing another state per reference. Batch-resolve shared IDs within windows, passing consumption context separately. Digest the original material rather than the reference envelope. Evidence retains SourceRef, Definition, and declaration; adapt capture/verify/rebuild resolvers while retaining the v1 history shape.
+Source GET/list resolves references and adds `storage_kind=inline|shared_reference`, shared ID, and `reference_state=active|purged`; missing fields in old responses mean unknown. Derive reference_state from the shared payload rather than storing another state per reference. Batch-resolve shared IDs within windows and follow explicit reference chains within the budgets above. Pass perspective and purpose separately; these differ from references to prior original material. Digest the original material rather than the reference envelope. Evidence retains SourceRef, Definition, and declaration; adapt capture/verify/rebuild resolvers while retaining the v1 history shape.
 
 Purge removes content while retaining identity, digest, and a valid tombstone. Replay cannot restore it. Reject new delivery of purged Sources. Existing reference GET returns 410, ordinary list omits the record, and internal journal scans retain terminal entries. Identical-fingerprint replay of a purged identity returns 200 with its original shared ID and purged state. Direct targets all return failed/source_purged; subscription requests return the original stream position without delivery. Different fingerprints still return 409. Shared-payload GET returns 200 with body-free purged state; deliver returns 200 with per-target failed/source_purged. HTTP success does not imply payload availability or delivery success. New material requires a new event version.
 
@@ -244,11 +293,11 @@ The four tables and reference-encoding adaptations enter unpublished migration `
 
 Full database backups preserve payloads, delivery records, and existing processing progress, along with existing streams, subscription revisions, and watermarks. Recovery does not invent uncommitted one-time targets; applications still retry unconfirmed deliveries.
 
-Portable scope packages stop at delivered data, deduplicating payloads and retaining references, evidence, and family progress. They carry no undistributed tasks and activate no subscriptions. Imports allocate independent import namespaces and stable identity mappings for payloads, without creating streams or triggering distribution; retries reuse mappings. Configure live subscriptions separately when needed. Reject missing payloads without valid tombstones, preserve purged unreadability, and reject incompatible export formats upfront.
+Portable scope packages stop at delivered data, deduplicating payloads and retaining references, evidence, and family progress. They carry no undistributed tasks and activate no subscriptions. Imports allocate independent import namespaces and stable identity mappings for payloads, without creating streams or triggering distribution; retries reuse mappings. Restore package context_source_id relationships through the same identity mapping rather than leaving dangling exporting-system IDs. If the format cannot preserve relationships and valid unavailable states, reject before export instead of silently dropping relationships or automatically exporting undelivered payloads. Configure live subscriptions separately when needed. Reject missing payloads without valid tombstones, preserve purged unreadability, and reject incompatible export formats upfront.
 
 ## Impact and cost
 
-This release adds four tables, eight endpoints, a common delivery function, a subscription distribution worker, and shared-reference adaptations. Both sharing modes reuse existing continuous processing; model budgets, schedules, review, and processing retries retain family contracts.
+This release adds four tables, eight endpoints, a common delivery function, a subscription distribution worker, and shared-reference adaptations, including budgeted explicit-reference traversal. Both sharing modes reuse existing continuous processing; model budgets, schedules, review, and processing retries retain family contracts.
 
 For payload B, actual consumers K, and reference R, principal evidence storage changes from `K×B` to `B+K×R`, excluding indexes, artifacts, and backups. One-time requests perform O(K) target operations and must bound target counts. Writes specifying stream_id do not wait for fan-out, but background processing may require O(N×S) subscription checks. Short material may save no space, and scopes still invoke models independently.
 
@@ -261,6 +310,10 @@ Accept direct sharing, subscription sharing, and their common consumption path t
 | Unified writes | Reject both or neither targets/stream_id; empty targets saves only; missing stream or namespace mismatch writes nothing; replay cannot change membership |
 | Sharing without streams | No stream or subscription is created; one submission reaches two scopes, and adding a third consumer does not copy content |
 | Partial failure and response loss | Successful targets remain; application retries allocate no duplicate journal positions and complete unfinished targets without claiming background ownership |
+| Cross-window replies | Supplement an explicit question processed in an earlier window for a new reply; unrelated intervening messages do not change the relationship, redeliver context, or advance its cursor independently |
+| Multi-hop references and stopping | Follow question/clarification/confirmation across windows; stop correctly at chain ends, traversal limits, shared budgets, cycles, and unavailable context; shared context deduplication does not imply a cycle |
+| Traversal retries and Candidates | An uncommitted attempt must regenerate after rereading evidence; pending Candidates pin original inputs; purging supporting context invalidates old inputs without deleting the current reply or incorrectly advancing its window |
+| Insufficient context and purge | Undelivered, late, purged, or over-budget context supports no specific commitment; read failures still retry, and actually used context participates in evidence and purge checks |
 | Duplicate targets and concurrency | Merge matching duplicates and reject conflicting duplicates before all writes; concurrent deliveries create one reference and no duplicate journal position |
 | Identity and context | Identical payload identity replays without duplication, different material conflicts, and different perspective/purpose for the same target conflicts |
 | Reused continuous processing | Private and shared Sources use original journals and binding cursors; model failure does not redeliver, and existing scheduling/startup recovery continues |
@@ -287,8 +340,9 @@ Build on [Source definitions and observations](1400_source_definition_and_observ
 # Unresolved questions
 
 - Finalize finite target counts, metadata limits, package versions, and per-target response fields during implementation.
-- Validate shared resolvers, consumption context, and purge checks across families and real databases.
+- Validate shared resolvers, budgeted explicit-reference traversal, consumption perspective, and purge checks across families and real databases.
 - Size scanning batches from actual stream workloads; measure one-time delivery and subscription distribution separately.
+- Use multi-turn reply samples to finalize finite traversal limit H and validate shared window budgets and evidence-count limits.
 
 # Future possibilities
 
