@@ -228,6 +228,16 @@ Gemini 关闭 Gateway 上下文注入。Claude CLI 只接受新的单轮文本�
 
 在 Responses 入口，指令文本成为客户端第一条 developer 消息之后那条 developer 消息的第一个内容块，也就是 Codex 放置自身 `developer_instructions` 的位置。没有这样的消息时，网关在客户端第一条 developer 消息之后插入一条新的 developer 消息；请求中没有 developer 消息时，插在第一条用户消息之前。在 Chat 入口，网关将指令追加到第一条 system 消息，或在第一条用户消息之前插入一条 system 消息。每个请求中的文本都相同，因此它始终是缓存前缀的一部分。Core 把它作为最终请求的一部分，像其他请求文本一样检查。它与上下文注入、沉淀和重放相互独立。
 
+### 流式回复
+
+默认情况下，Gateway 在回复完整、`before_release` 准许之后才交付，所以流式客户端要等模型全部生成完，才一次收到整段流。
+
+Core 的保护模式为 `disabled` 时，准许的 `before_send` 带有 `early_release: true`，Gateway 会把流式的 Chat Completions 回复在到达时就转发给客户端。条件是：请求发到 `/gateway/v1/chat/completions` 且 `stream: true`，上游使用 API key，并以 HTTP 200 和 `text/event-stream` 应答。客户端收到的就是上游的原始字节。Gateway 仍会缓冲整段回复，用完整正文调用 `before_release`，并沉淀这个回合；这些步骤在客户端拿到回复之后进行，不再推迟回复。`shadow`、`advisory`、`enforcing` 模式，启动时发现 Core 为 enforcing 的 Gateway，Responses 路由，OAuth 订阅，以及上游返回错误或非流式回复时，回复仍然在完整之后才交付。针对 enforcing Core 启动的 Gateway 在重启之前不采用这项许可。
+
+响应正文在上游正文结束时结束。客户端在上游结束之前断开，调用以 `request_cancelled` 取消：对上游的请求被丢弃，回合不沉淀。客户端已经拿到流的结束标记（`data: [DONE]`）或上游的全部正文之后，它断开连接不再取消调用；放行记录与沉淀在连接结束后最多还有 20 秒，同时受原有的 180 秒期限和停机排空期限约束，模型并发许可保持到它们完成或被停止。上游在转发途中停止时，Gateway 异常结束客户端连接，而不是正常结束这段流，残缺的回复不会被当成完整回复。
+
+转发中的回复超过响应缓冲上限时，仍然转发到结束，但不沉淀，也没有放行记录；调用记录为 `withheld`，并有一次 `buffer_limit_exceeded` 尝试。回复转发之后放行检查失败或 Core 不可用，已交付的内容无法收回：调用记录保留这一结果和 `early_release`，回合不沉淀。
+
 ### Gateway 字节容量
 
 Rust Gateway 在启动时通过 `/v1/capabilities` 查询一次 `context_protection`。模型入口要求 OpenAPI 定义的完整 `ContextProtectionCapabilities` DTO： `check_versions`、`payload_versions`、`reuse_versions`、`reuse_families`、`enforcing`，以及包含 `payload_bytes`、`binding_bytes`、`prepared_contexts`、`dependencies`、`send_seconds` 和 `correlate_seconds` 的 `limits`。即使存在输入容量，任何必需字段缺失或类型错误也会暂停准入。 check/payload 版本必须包含 v1，且 `limits.payload_bytes` 必须是正整数。查询失败、版本不兼容、DTO 不完整或容量无效时，两个模型入口返回 HTTP 503 暂停服务； `/healthz` 和已配置的 Core/MCP 转发仍可访问。恢复 Core 契约后，重启 Gateway 以重新发现容量。每次模型发送和响应释放仍须分别通过 Core 检查。若 Core 在 Gateway 重启前收紧限制，这次检查可以拒绝调用；增大 Core 限制不会在重启前放大 Gateway 启动时确认的额度。启动诊断通过固定消息区分传输失败、查询被拒、响应畸形/不完整、版本不兼容和容量无效，不输出 Core 错误值。
@@ -236,9 +246,9 @@ Rust Gateway 在启动时通过 `/v1/capabilities` 查询一次 `context_protect
 
 固定长度和 chunked/SSE provider 响应的默认缓冲上限均为 1 MiB。传输器显式设置的缓冲上限可以进一步收紧该值。输入 `payload_bytes` **不声明**输出额度。 Core 的响应配置、内容检查以及 JSON/RPC 包装仍有各自的限制，因此低于 1 MiB 的正文也可能被拒绝。 UDS 客户端的 8 MiB RPC 响应解析上限属于另一个传输方向，不是模型正文容量。
 
-响应缓冲超限时丢弃响应，返回 HTTP 400 和 `response_buffer_limit_exceeded`。不会释放 provider 正文，也不会自动重发。执行观察保留 `PossiblySent` 与 `Withheld` 终态： provider 可能已经计费。这不代表收到了完整响应，也不承诺零费用。该观察仅在进程内可见；本阶段尚未导出含尝试次数、执行终态与发送状态的可读取调用记录。 G5-A 的“可能已计费进入调用证据”仍待接入 [#2506](https://github.com/oceanbase/powercontext/pull/2506)，并通过导出记录的回归测试后才能验收。更小的完整响应仍须通过 `before_release` 才能释放。
+响应缓冲超限时丢弃响应，返回 HTTP 400 和 `response_buffer_limit_exceeded`。不会释放 provider 正文，也不会自动重发；已经按[提前交付](#流式回复)在转发的回复除外。执行观察保留 `PossiblySent` 与 `Withheld` 终态： provider 可能已经计费。这不代表收到了完整响应，也不承诺零费用。该观察仅在进程内可见；本阶段尚未导出含尝试次数、执行终态与发送状态的可读取调用记录。 G5-A 的“可能已计费进入调用证据”仍待接入 [#2506](https://github.com/oceanbase/powercontext/pull/2506)，并通过导出记录的回归测试后才能验收。更小的完整响应仍须通过 `before_release` 才能释放。
 
-透明 Core/MCP 转发继续使用部署正文上限，不消耗模型输入额度。 `PC_GATEWAY_MAX_CONCURRENT`（默认 64）分别限制模型调用与 fallback 调用， 活跃的 fallback SSE 连接不会耗尽模型并发许可。两类合计最多可持有配置值两倍的许可， 不含豁免的健康探测；该设置不是进程全局并发上限。 模型许可由实际 HTTP/1 连接 owner 持有，覆盖本地响应交付及相关请求工作结束， 包括 body EOF/drop 后仍由框架缓冲的待写数据。模型响应声明 `Connection: close`； 连接正常完成表示本地完成，不证明客户端已经读取或接受响应。 原始 180 秒单调期限覆盖入口、执行和本地交付；到期直接结束连接，不另加交付或清理窗口， 部分响应可能截断，错误 JSON 仅尽力返回。框架实际观察到断连时以 `request_cancelled` 停止本地工作； 没有观察到断连的网络失联由原期限收束。交付中断保留已完成的执行终态和模型发送事实， 包括 `ReleaseAuthorized` 与 `ResponseReceived`；取消不证明 provider 回滚，也不代表可以安全重发。 进程内 `ExecutionSnapshot::local_delivery` 用 `NotStarted`、`InProgress`、`Completed` 与 `Interrupted(reason)` 表示模型内容的交付状态；拒绝和生命周期错误响应不启动模型内容交付。 它独立于执行终态，不持有响应字节或并发许可。 fallback 许可仍随响应 body 持有，直到 body drop；fallback 保留认证、keep-alive 与流式行为， 不继承模型期限或强制关闭连接策略。provider 发送与 HTTP Core RPC 使用全新 HTTP/1 连接，不复用空闲连接； UDS Core 客户端保留有界空闲连接池。Gateway 从首个停机信号起最多排空 25 秒，并将进程退出限制在 30 秒内。 `/healthz` 豁免两类并发限制。已知 Content-Length 的 fallback 超限请求在转发前返回 413。 未知长度超限会产生 body error：前缀可能已经到达 Core，转发失败时代理返回 502。 这不是成功截断，Gateway 不会通过完整缓冲 MCP 流来强制统一错误状态码。
+透明 Core/MCP 转发继续使用部署正文上限，不消耗模型输入额度。 `PC_GATEWAY_MAX_CONCURRENT`（默认 64）分别限制模型调用与 fallback 调用， 活跃的 fallback SSE 连接不会耗尽模型并发许可。两类合计最多可持有配置值两倍的许可， 不含豁免的健康探测；该设置不是进程全局并发上限。 模型许可由实际 HTTP/1 连接 owner 持有，覆盖本地响应交付及相关请求工作结束， 包括 body EOF/drop 后仍由框架缓冲的待写数据。模型响应声明 `Connection: close`； 连接正常完成表示本地完成，不证明客户端已经读取或接受响应。 原始 180 秒单调期限覆盖入口、执行和本地交付；到期直接结束连接，不另加交付或清理窗口， 部分响应可能截断，错误 JSON 仅尽力返回。框架实际观察到断连时以 `request_cancelled` 停止本地工作，转发中的回复已经完整之后除外（见[流式回复](#流式回复)）； 没有观察到断连的网络失联由原期限收束。交付中断保留已完成的执行终态和模型发送事实， 包括 `ReleaseAuthorized` 与 `ResponseReceived`；取消不证明 provider 回滚，也不代表可以安全重发。 进程内 `ExecutionSnapshot::local_delivery` 用 `NotStarted`、`InProgress`、`Completed` 与 `Interrupted(reason)` 表示模型内容的交付状态；拒绝和生命周期错误响应不启动模型内容交付。 它独立于执行终态，不持有响应字节或并发许可。 fallback 许可仍随响应 body 持有，直到 body drop；fallback 保留认证、keep-alive 与流式行为， 不继承模型期限或强制关闭连接策略。provider 发送与 HTTP Core RPC 使用全新 HTTP/1 连接，不复用空闲连接； UDS Core 客户端保留有界空闲连接池。Gateway 从首个停机信号起最多排空 25 秒，并将进程退出限制在 30 秒内。 `/healthz` 豁免两类并发限制。已知 Content-Length 的 fallback 超限请求在转发前返回 413。 未知长度超限会产生 body error：前缀可能已经到达 Core，转发失败时代理返回 502。 这不是成功截断，Gateway 不会通过完整缓冲 MCP 流来强制统一错误状态码。
 
 这些是逐正文和分类并发限制，不是驻留字节测量，也不构成进程 RSS 上限。全局驻留字节记账与输出容量发现属于 [#2464 的 G5-B 后续工作](https://github.com/oceanbase/powercontext/issues/2464)。
 
@@ -330,6 +340,29 @@ docker run --rm \
 
 镜像内部监听 `0.0.0.0:8000`，所以 `--publish` 中的宿主机地址非常重要。镜像默认设置 `POWERCONTEXT_HOME=/data`，嵌入式 seekdb 的数据存放在 `/data/seekdb`。容器停止或替换后，named volume 仍会保留数据库和 scheduler 状态。
 
+### 使用绑定挂载或固定挂载点
+
+镜像以 UID/GID `10001:10001` 运行。Docker 会用镜像中的 `/data` 初始化新的命名卷。
+绑定挂载沿用宿主目录自身的权限。在 Linux 宿主机上，为容器用户准备专用目录。平台启用用户命名空间重映射时，
+应向对应的映射 ID 授权。
+
+```bash
+sudo install -d -m 0750 -o 10001 -g 10001 /srv/powercontext-state
+docker run --rm \
+  --name powercontext-server \
+  --publish 127.0.0.1:8000:8000 \
+  --mount type=bind,source=/srv/powercontext-state,target=/state \
+  --env POWERCONTEXT_HOME=/state \
+  powercontext-server:local
+```
+
+如果平台将持久卷挂载到固定路径，把 `POWERCONTEXT_HOME` 设为该可写路径。
+seekdb 默认位于 `$POWERCONTEXT_HOME/seekdb`。如果已设置 `POWERCONTEXT_SERVER_DATABASE_PATH`，
+请通过挂载后的路径继续指向原数据库。移动挂载点或修改数据库路径时，存量数据不会自动迁移。
+
+`seekdb.pc-migration.lock` 权限错误指向所配置的 seekdb 路径的父目录。
+`cursor-signing.key.lock` 权限错误指向 PowerContext 状态目录。容器用户需要对这两个目录有写权限。
+
 ### 继续使用已有 SQLite 数据库
 
 升级使用 SQLite 的部署时，应显式设置 `POWERCONTEXT_SERVER_DATABASE_KIND=sqlite`，复用原数据卷，并保留已有的 `POWERCONTEXT_SERVER_DATABASE_URL` 自定义配置：
@@ -409,7 +442,13 @@ curl --fail http://127.0.0.1:8000/health/live
 curl --fail http://127.0.0.1:8000/health/ready
 ```
 
-必需的 Runtime 或数据库绑定不可用时，readiness 返回 HTTP 503。可选推理服务故障时可能返回 HTTP 200 和 `degraded`，数据库操作仍然可用。因此 `curl --fail` 只能判断 HTTP 状态，不能把 `degraded` 判定为失败。如果部署依赖推理能力，应进一步要求响应中的 `status` 为 `ready`：
+将 Kubernetes 就绪探针或负载均衡器指向各 `api` 或 `all` 实例的 `GET /health/ready`。
+HTTP 200 表示实例可以继续接收流量。必选检查通过时，可选推理检查失败或本地 Artifact Processing Supervisor
+降级均返回 `200 / degraded`。Runtime、数据库或已启用的认证或访问控制提供方不可用时，返回 HTTP 503
+（`not_ready`），负载均衡器可据此摘除此实例。
+
+在各 `all` 或 `background` 实例上使用 [Supervisor 指标](observability.md#后台处理指标)单独监控后台加工。
+如果部署检查要求所有已配置的能力都健康，可显式检查响应状态。
 
 ```bash
 curl --fail --silent --show-error http://127.0.0.1:8000/health/ready \

@@ -104,7 +104,9 @@ export function Card({
     width: 0,
   });
   const zh = lang === 'zh';
-  const flip = back ? (zh ? '查看正面' : 'Show front') : zh ? '翻面' : 'Flip card';
+  const flipFront = zh ? '翻面' : 'Flip card';
+  const flipBack = zh ? '查看正面' : 'Show front';
+  const flip = back ? flipBack : flipFront;
   const url = absoluteSiteUrl(profilePath(lang, person.login));
   const text = zh
     ? `我是 PowerContext 的第 ${Number(person.serial)} 号贡献者：${person.nickname.zh}。`
@@ -295,9 +297,21 @@ export function Card({
       {share && (
         <>
           <div className={styles.controls}>
-            <button type="button" onClick={toggle}>
-              <FlipHorizontal2 aria-hidden size={15} strokeWidth={1.75} />
-              {flip}
+            <button
+              type="button"
+              className={styles.flipButton}
+              onClick={toggle}
+              aria-pressed={back}
+              aria-label={flip}
+            >
+              <span className={styles.flipFace} aria-hidden={back} data-hidden={back || undefined}>
+                <FlipHorizontal2 aria-hidden size={15} strokeWidth={1.75} />
+                {flipFront}
+              </span>
+              <span className={styles.flipFace} aria-hidden={!back} data-hidden={!back || undefined}>
+                <FlipHorizontal2 aria-hidden size={15} strokeWidth={1.75} />
+                {flipBack}
+              </span>
             </button>
             <div className={styles.group}>
               <button

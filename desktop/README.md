@@ -1,6 +1,6 @@
 # PowerContext Desktop preview
 
-Internal Windows and macOS preview for [#1654](https://github.com/oceanbase/powercontext/issues/1654), following RFC #1455. It provides a packaged Tauri 2 shell with Home, Memories, Services & Agents, and bilingual Settings with light, dark, and system themes. Connection profiles, explicit activation, identity/readiness checks and exact Scope selection are implemented. Shared note saving, bounded FTS search and exact-version reading are implemented; release qualification remains open.
+Internal Windows, macOS, and optional Ubuntu 24.04 Linux preview for [#1654](https://github.com/oceanbase/powercontext/issues/1654), following RFC #1455. It provides a packaged Tauri 2 shell with Home, Memories, Services & Agents, and bilingual Settings with light, dark, and system themes. Connection profiles, explicit activation, identity/readiness checks and exact Scope selection are implemented. Shared note saving, bounded FTS search and exact-version reading are implemented; release qualification remains open.
 
 See [中文说明](README.zh.md) and the [security boundary](SECURITY.md). This is not a supported or signed release, and does not close #1654 or #1428.
 
@@ -25,6 +25,22 @@ Install it, then open **PowerContext Desktop** from the Windows Start menu. Vite
 Uninstall Desktop through Windows **Installed apps**. Uninstallation does not manage the independent Server, business database or Agent configuration; removing Server data is not part of removing Desktop.
 
 Repeated launches activate the existing window for this channel. Profile storage is exclusively owned until the application exits, preventing concurrent instances from overwriting saved connections. Late save completions cannot clear the unsaved-input warning of a new editor or Scope.
+
+## Run the installed Linux preview
+
+The Linux package is an optional Ubuntu 24.04 qualification target. It is intended for an actual GNOME login session on Wayland or X11, not Xvfb or a browser-only test. The package uses the current user's desktop session and does not install a system-level systemd unit. The acceptance harness uses `sudo -n` only for temporary package installation and removal; it must not replace an existing Desktop installation.
+
+From the repository root, run the installed UI partial acceptance after building or obtaining one Debian package:
+
+```sh
+uv run --locked python desktop/tests/installed_linux_ui.py \
+  --package "desktop/src-tauri/target/release/bundle/deb/PowerContext Desktop_0.1.0_amd64.deb" \
+  --session-type wayland \
+  --version 0.1.0 \
+  --output build/linux-installed-ui-wayland.json
+```
+
+Use `--session-type x11` in an X11 GNOME login. To exercise an upgrade, pass an earlier locally built Beta package with `--previous-package`; without it, the report explicitly records that upgrade was not tested. The harness seeds a real saved connection profile and an independent SQLite Server record, checks their supported reads before and after the upgrade, launches the installed Tauri application through `tauri-driver` and the selected `WebKitWebDriver`, captures evidence outside the temporary fixture directory, then removes the package and checks persistence again. To exercise connection, exact Scope selection, and memory save/search/exact read in the normal installed product, supply `--product-server-wheel` with a wheel whose digest and current API contract match a bundled product compatibility profile. The harness rejects mismatched wheels before installation. With an explicitly built `ci-fixtures` test package matching the qualified Server wheel, `--exercise-fixture-workflow` can test the same journey, but that is fixture evidence only: a normal release package does not embed that disposable profile. Do not click the window while the harness is running. This is not full #2111 qualification: packaged clipboard paste-back, observation views, personal setup, accessibility and layout checks remain open. A partial report must not be used to close #2111.
 
 ## Build on Windows
 
@@ -61,11 +77,15 @@ The unsigned installer is for internal verification. If WebView2 is absent, its 
 
 ## Connect an existing Server
 
-Choose **Connect an existing service** on Home or in **Services & Agents**. Enter the service address and choose its authentication mode. Use HTTPS for remote services and a literal loopback address for local HTTP. Choose a [verified compatibility profile](src-tauri/src/connections/compatibility.json) that matches the Server deployment. Bearer credentials can stay in the system vault or be limited to the current session.
+Choose **Connect an existing service** on Home or in **Services & Agents**. Enter the service address and choose its authentication mode. Use HTTPS for remote services and a literal loopback address for local HTTP. Desktop selects the only matching [verified compatibility profile](src-tauri/src/connections/compatibility.json) automatically. If several match, choose the one for your deployment. Bearer credentials can stay in the system vault or be limited to the current session.
 
 For a new HTTPS connection to a service that uses a private CA, open **Advanced settings** and paste the PEM CA certificate from your administrator. Desktop trusts the certificate alongside system certificates for this connection and still verifies the hostname. Leave the field empty to use the system trust store alone.
 
-Confirm the connection, then use the space menu in the top bar to select an authorized space. The Desktop application verifies the target and credentials before enabling qualified operations.
+Quick Connect opens the default space when available. If the service permits exact space lookup but does not expose an accessible default, choose an authorized space in the top bar. The Desktop application verifies the target and credentials before enabling qualified operations.
+
+Saved profiles remain available after you quit Desktop. When you reopen it, Desktop automatically restores the last space when the saved endpoint, Server deployment (`server_id`), signed-in identity, and space access still match. If the service is temporarily unreachable, Home offers **Retry**. If only space access has changed, Desktop keeps the verified service active so you can choose another space from the top bar. If the service identity has changed or cannot be verified—including expired session-only credentials or edited profiles—Home explains why confirmation is needed and lets you confirm a saved service with **Use this connection** or open **Manage connections** before selecting a space.
+
+To change a saved remote address, choose **Edit connection** from the same menu. For Bearer connections, enter the credential for the new address. Saving the edit ends the active context for that connection. Use the edited connection and select a space before writing again.
 
 ## Save, search, and read a memory
 
