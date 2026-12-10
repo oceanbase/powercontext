@@ -76,10 +76,10 @@ Kimi Code 和 MiniMax Code 为实验性接入，版本与连接限制见各自�
 
    | 条件 | 路径 |
    | --- | --- |
-   | Agent 是 Codex 或 OpenCode，目标环境能运行网关，且已在该环境确认 Codex 的 ChatGPT 登录与文件凭据 | 推荐[网关路径](#3a-网关路径) |
+   | Agent 是 Codex 或 OpenCode 1（`opencode --version` 输出 1.x），目标环境能运行网关，且已在该环境确认 Codex 的 ChatGPT 登录与文件凭据 | 推荐[网关路径](#3a-网关路径) |
    | 其他 Agent 或配置 | 按宿主的[集成指南](../integrations/index.md)操作；安装原生插件时使用[插件路径](#3b-插件路径) |
 
-   本页的网关快捷示例使用 Codex 订阅接入 Codex 和 OpenCode。网关接受 OpenAI Responses 和 Chat Completions 两种接口的请求，这两个宿主并非完整的客户端列表。其他配置请按[网关部署说明](../operate/deploy-server.md#网关上下文注入)和宿主专用指南操作，包括 [DeepSeek Harness](../integrations/dsh.md#把提示词时上下文交给-gateway) 和 [Pi](../integrations/pi.md#把提示词时上下文交给-gateway)。会话标识、上下文注入和采集取决于宿主、协议和 Core 配置。
+   本页的网关快捷示例使用 Codex 订阅接入 Codex 和 OpenCode 1。OpenCode 2 走插件路径：它的网关配置尚未验证，而且插件运行在 OpenCode 2 的后台服务中，读不到 OpenCode 启动脚本导出的变量。网关接受 OpenAI Responses 和 Chat Completions 两种接口的请求，这两个宿主并非完整的客户端列表。其他配置请按[网关部署说明](../operate/deploy-server.md#网关上下文注入)和宿主专用指南操作，包括 [DeepSeek Harness](../integrations/dsh.md#把提示词时上下文交给-gateway) 和 [Pi](../integrations/pi.md#把提示词时上下文交给-gateway)。会话标识、上下文注入和采集取决于宿主、协议和 Core 配置。
 
    推荐网关路径时，向用户说明取舍，由用户决定：
    - **好处**：网关在模型请求中加入节省成本的指令，采集已完成的用户回合，并可复用 Agent 已缓存的前缀生成记忆。本快捷示例使用 Codex 订阅生成记忆，不需要另外的生成模型 API。
@@ -281,6 +281,8 @@ exec codex --profile powercontext-gateway "$@"
 网关只监听本机，`PC_GATEWAY_KEY` 可以是任意值，但必须设置。后两项只在装有插件时起作用，没有插件时也无害。
 
 ### 接入 OpenCode
+
+本节只适用于 OpenCode 1。OpenCode 2 配置服务商的方式不同，而且它在后台服务中运行插件，服务保留启动时的环境，因此下文启动脚本导出的设置到不了插件。OpenCode 2 请使用[插件路径](#3b-插件路径)。
 
 本 Codex 订阅示例使用 `@ai-sdk/openai` 和 Responses 接口。对于 Chat Completions 服务商，使用 `@ai-sdk/openai-compatible` 时，如果非 enforcing 模式的 Core 放行了终态助手响应，设置 `PC_GATEWAY_SEDIMENT=on` 也能采集流式响应；enforcing 模式的 Core 会扣留 Chat 流式响应。协议要求见 [OpenCode 网关指南](../integrations/opencode.md#把提示词时上下文交给-gateway)。
 

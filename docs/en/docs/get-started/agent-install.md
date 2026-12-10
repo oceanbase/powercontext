@@ -76,10 +76,10 @@ Ask these questions at once, and state the default for each:
 
    | Condition | Path |
    | --- | --- |
-   | The Agent is Codex or OpenCode, the target environment can run the Gateway, and Codex ChatGPT login and file credentials are confirmed there | Recommend the [Gateway path](#3a-gateway-path) |
+   | The Agent is Codex or OpenCode 1 (`opencode --version` prints 1.x), the target environment can run the Gateway, and Codex ChatGPT login and file credentials are confirmed there | Recommend the [Gateway path](#3a-gateway-path) |
    | Another Agent or configuration | Follow the host's [integration guide](../integrations/index.md); for native plugin installation, use the [plugin path](#3b-plugin-path) |
 
-   This page's Gateway quick-start configures Codex and OpenCode with a Codex subscription. The Gateway accepts both OpenAI Responses and Chat Completions requests; these two hosts are not its full client list. For other setups, follow [Gateway deployment](../operate/deploy-server.md#gateway-context-injection) and the host-specific instructions, including [DeepSeek Harness](../integrations/dsh.md#leave-prompt-time-context-to-the-gateway) and [Pi](../integrations/pi.md#leave-prompt-time-context-to-the-gateway). Conversation identity, context injection and capture depend on the host, protocol and Core configuration.
+   This page's Gateway quick-start configures Codex and OpenCode 1 with a Codex subscription. OpenCode 2 takes the plugin path: its Gateway setup has not been verified, and the plugin runs in OpenCode 2's background service, which does not read the variables the OpenCode launch script exports. The Gateway accepts both OpenAI Responses and Chat Completions requests; these two hosts are not its full client list. For other setups, follow [Gateway deployment](../operate/deploy-server.md#gateway-context-injection) and the host-specific instructions, including [DeepSeek Harness](../integrations/dsh.md#leave-prompt-time-context-to-the-gateway) and [Pi](../integrations/pi.md#leave-prompt-time-context-to-the-gateway). Conversation identity, context injection and capture depend on the host, protocol and Core configuration.
 
    When you recommend the Gateway path, explain the trade-off and let the user decide:
    - **Benefits:** the Gateway adds cost guidance to model requests, captures completed user turns, and can reuse the Agent's cached prefix for memory generation. In this quick-start, memory generation uses the Codex subscription, so no separate generation API is needed.
@@ -281,6 +281,8 @@ exec codex --profile powercontext-gateway "$@"
 The Gateway listens only on this machine, so `PC_GATEWAY_KEY` can be any value, but it must be set. The last two settings matter only when the plugin is installed and are harmless otherwise.
 
 ### Connect OpenCode
+
+This section applies to OpenCode 1 only. OpenCode 2 configures providers differently, and it runs the plugin in its background service, which keeps the environment it started with, so the settings the launch script below exports never reach the plugin. For OpenCode 2, use the [plugin path](#3b-plugin-path).
 
 This Codex subscription example uses `@ai-sdk/openai` and the Responses API. For Chat Completions providers, `@ai-sdk/openai-compatible` streams can also be captured with `PC_GATEWAY_SEDIMENT=on` when a non-enforcing Core allows a terminal assistant response; an enforcing Core withholds streamed Chat responses. See the [OpenCode Gateway guide](../integrations/opencode.md#leave-prompt-time-context-to-the-gateway) for the protocol requirements.
 
