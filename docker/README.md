@@ -96,8 +96,57 @@ TLS-terminating proxy and enable enforced Access Control with
 `POWERCONTEXT_SERVER_ACCESS_MODE=enforced` and `POWERCONTEXT_SERVER_AUTH_TOKEN=...`; in enforced mode the
 opt-in is no longer required.
 
-The manually triggered `Build Docker image` GitHub workflow builds downloadable Linux amd64 and arm64 image
-archives. It does not publish images to a container registry.
+## Build and publish images
+
+`Build Docker image` remains a manual build-only workflow. It also supplies the reusable native Linux amd64 and
+arm64 builds for `Publish Docker images`. Both architectures must pass real Server startup, HTTP writes and
+container replacement with persistent volumes using embedded SeekDB and both SQLite overrides before publication.
+The publisher loads these tested archives; it does not rebuild them.
+
+For version `1.6.2`, the default registry destinations are:
+
+- `docker.io/oceanbase/powercontext:1.6.2`
+- `quay.io/oceanbase/powercontext:1.6.2`
+- `ghcr.io/oceanbase/powercontext:1.6.2`
+
+Each version tag selects `linux/amd64` or `linux/arm64` automatically. Explicit `1.6.2-amd64` and `1.6.2-arm64`
+tags are also published. These names describe the publication scheme; availability depends on a successful run.
+The image contains the Server, CLI, embedded SeekDB and optional tracing exporter. It does not bundle the Gateway.
+
+After merging the workflows into the default branch:
+
+1. Open **Actions → Publish Docker images → Run workflow** in `oceanbase/powercontext`.
+2. Select the default branch and enter an existing published stable Release tag, such as `powercontext-v1.6.2`.
+3. Leave `publish` unchecked for a build-and-test run with downloadable image archives and no registry login.
+4. Check `publish` to push the tested images to all three registries. Check `latest` only when explicitly promoting
+   that version to `latest`; it is unchecked by default, including for automatic releases.
+
+The `Release` workflow calls the same publisher after both `release-verify` and `gateway-release-verify` succeed.
+Automatic publication excludes prereleases and runs that skip upgrade acceptance. The release tag must contain the
+updated workflow for the automatic path to run. Publishing an existing older Release can use the manual entry.
+The tag resolves to a full commit SHA, the installed package version must match the Release version, and the tag is
+checked again before publication. Manual publication is restricted to the default branch and the upstream repository.
+
+Credentials are configured in this repository under **Settings → Secrets and variables → Actions**:
+
+| Type | Name | Purpose |
+| --- | --- | --- |
+| Secret (repository or accessible organization secret) | `DOCKER_USERNAME`, `DOCKER_PASSWORD` | Write access to Docker Hub `oceanbase/powercontext` |
+| Secret (repository or accessible organization secret) | `QUAY_IO_USERNAME`, `QUAY_IO_PASSWORD` | Write access to Quay `oceanbase/powercontext` |
+| Automatic token | `GITHUB_TOKEN` | GHCR publication with job-level `packages: write` |
+| Optional repository variables | `DOCKER_PUSH_BASE`, `QUAY_IO_PUSH_BASE` | Override the namespace; both default to the repository owner |
+
+No personal access token, cross-repository dispatch secret, or enabling variable is required. If the GHCR package
+already belongs to another repository, grant `oceanbase/powercontext` Actions write access in that package's settings.
+For a newly created GHCR package, verify its visibility and set it public if anonymous pulls are required.
+The Docker Hub and Quay credentials must actually permit writes to the target repositories; secret visibility alone
+does not establish that permission. Use PowerContext as the publication owner and stop invoking the former
+`docker-images` PowerContext publisher to avoid competing writes to the same tags.
+
+Publication is serialized, but writes across registries are not atomic. A failure can leave some version tags published;
+`latest` promotion starts only after every version index is verified. Re-run failed jobs within the 30-day artifact
+retention period to reuse the tested images. After archives expire, start a new manual run to rebuild and retest.
+If promotion itself fails, some registries may already have the new `latest`; rerun to complete it.
 
 The image's OCI labels record the source repository, PowerContext package version, and source commit.
 For a local build from a known snapshot, add `--build-arg POWERCONTEXT_SOURCE_REVISION=<full-git-sha>`
