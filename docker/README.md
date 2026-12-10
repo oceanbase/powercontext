@@ -1,15 +1,54 @@
 # PowerContext Server container
 
-Build the image from the repository root:
+## Build the image
+
+Build from a Git checkout at the repository root. Hatchling reads the package version from Git metadata:
 
 ```bash
-POWERCONTEXT_VERSION=$(uvx --from hatchling --with hatch-vcs hatchling version)
+POWERCONTEXT_VERSION=$(uvx --from hatchling --with hatch-vcs hatchling version) || {
+  echo "Could not determine POWERCONTEXT_VERSION from Git metadata. For a source archive without .git, resolve the version in a Git checkout and pass it explicitly; see below." >&2
+  exit 1
+}
+test -n "${POWERCONTEXT_VERSION}" || {
+  echo "Hatchling returned an empty POWERCONTEXT_VERSION." >&2
+  exit 1
+}
 docker build \
   --file docker/Dockerfile \
   --build-arg "POWERCONTEXT_VERSION=${POWERCONTEXT_VERSION}" \
   --tag powercontext-server:local \
   .
 ```
+
+### Build from a source archive without `.git`
+
+A `git archive` export contains no Git metadata, so Hatchling cannot resolve the package version inside the extracted archive. Resolve the version in a full Git checkout at the commit to build, export that commit, then pass the version explicitly to the archive build:
+
+```bash
+# In a Git checkout at the commit to build:
+POWERCONTEXT_VERSION=$(uvx --from hatchling --with hatch-vcs hatchling version) || {
+  echo "Could not resolve POWERCONTEXT_VERSION in the Git checkout. Check out the target commit with its tags before archiving." >&2
+  exit 1
+}
+git archive --format=tar --output=/tmp/powercontext-src.tar HEAD
+
+# In the extracted archive root, which has no .git:
+rm -rf /tmp/powercontext-src
+mkdir -p /tmp/powercontext-src
+tar -xf /tmp/powercontext-src.tar -C /tmp/powercontext-src
+cd /tmp/powercontext-src
+test -n "${POWERCONTEXT_VERSION}" || {
+  echo "POWERCONTEXT_VERSION is empty: pass the package version resolved from the Git checkout." >&2
+  exit 1
+}
+docker build \
+  --file docker/Dockerfile \
+  --build-arg "POWERCONTEXT_VERSION=${POWERCONTEXT_VERSION}" \
+  --tag powercontext-server:local \
+  .
+```
+
+Do not run the automatic Hatchling version command in the extracted archive. It exits with status 1 and empty output because there is no Git metadata, so the build argument would be empty.
 
 The image includes `pylibseekdb==1.4.0.post2` and defaults to embedded seekdb. The dependency is pinned to this exact
 version, so rebuilding the image does not automatically pick up a newer seekdb release. Run the Server with persistent
