@@ -368,3 +368,50 @@ Core's Python and SQLite requirements and provider CLI requirements are separate
 macOS builds target macOS 15+; macOS binaries are unsigned and not notarized.
 These packages do not include Core or provider CLIs, and do not establish real-provider acceptance. See
 [Gateway installation](../docs/operate/install-gateway.md). Docker distribution is separate future work.
+
+## Notify the production image publisher
+
+The optional `notify-docker-images` job dispatches to
+[oceanbase/docker-images](https://github.com/oceanbase/docker-images) after both
+`release-verify` and `gateway-release-verify` succeed. It sends the resolved stable
+release tag and full source SHA, including for manually selected release tags.
+Prereleases and publications using `skip_upgrade_acceptance=true` do not notify.
+This does not change which components are included in the image.
+
+Merge the receiving `auto-release-powercontext.yml` into the image repository's
+default branch before enabling this job. Configure the following in this
+**PowerContext** repository:
+
+| Setting | Purpose |
+| --- | --- |
+| Secret `DOCKER_IMAGES_DISPATCH_TOKEN` | A fine-grained PAT limited to `oceanbase/docker-images` with Contents read/write permission. Obtain any required organization approval and rotate it before expiry. |
+| Variable `POWERCONTEXT_IMAGE_DISPATCH_ENABLED` | Only the literal `true` enables notifications; unset or any other value disables them. |
+| Variable `POWERCONTEXT_IMAGE_DRY_RUN` | Only the literal `false` requests publication; unset or any other value requests build/test only. |
+
+Set the secret interactively, then enable notifications in dry-run mode:
+
+```bash
+gh secret set DOCKER_IMAGES_DISPATCH_TOKEN --repo oceanbase/powercontext
+gh variable set POWERCONTEXT_IMAGE_DRY_RUN --repo oceanbase/powercontext --body true
+gh variable set POWERCONTEXT_IMAGE_DISPATCH_ENABLED --repo oceanbase/powercontext --body true
+```
+
+After validating the receiving workflow, set `POWERCONTEXT_IMAGE_DRY_RUN=false`
+to publish version tags on future successful stable releases. Automatic image
+publication does not promote `latest`. The image repository retains its own
+registry credentials, build/runtime gates, publication receipts and retry policy.
+The notification job uses the internal light runner and adds no dependency installs.
+
+A successful dispatch only means GitHub accepted the notification. Follow the
+separate run in [image repository Actions](https://github.com/oceanbase/docker-images/actions)
+to determine publication success. If dispatch fails, rerun the failed job after
+fixing the credential or receiver; successful publication receipts prevent duplicate
+automatic image releases. For image-publication failures, rerun failed jobs in the
+image repository while its tested archives are retained.
+
+Set `POWERCONTEXT_IMAGE_DISPATCH_ENABLED=false` to disable future notifications;
+this does not cancel image runs already queued. Merge this job before tagging the
+next release: existing release tags do not gain a workflow change made later.
+For older verified releases, use the receiver's manual entry point. The repository's
+own `GITHUB_TOKEN` is not a cross-repository credential. Never print the dispatch
+token or include it in the event payload.

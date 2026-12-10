@@ -375,3 +375,51 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+
+  notify-docker-images:
+    needs: [resolve-release, release-verify, gateway-release-verify]
+    if: >-
+      github.repository == 'oceanbase/powercontext' &&
+      vars.POWERCONTEXT_IMAGE_DISPATCH_ENABLED == 'true' &&
+      needs.resolve-release.outputs.prerelease == 'false' &&
+      inputs.skip_upgrade_acceptance != true
+    runs-on: powercontext-ci-light
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Notify the image release pipeline
+        env:
+          GH_TOKEN: ${{ secrets.DOCKER_IMAGES_DISPATCH_TOKEN }}
+          RELEASE_TAG: ${{ needs.resolve-release.outputs.tag }}
+          SOURCE_REVISION: ${{ needs.resolve-release.outputs.source_sha }}
+          DRY_RUN: ${{ vars.POWERCONTEXT_IMAGE_DRY_RUN != 'false' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${GH_TOKEN:?Configure DOCKER_IMAGES_DISPATCH_TOKEN before enabling image notifications}"
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+          tag = os.environ['RELEASE_TAG']
+          revision = os.environ['SOURCE_REVISION']
+          if not re.fullmatch(r'powercontext-v[0-9]+\.[0-9]+\.[0-9]+', tag):
+              raise SystemExit('Only powercontext-vX.Y.Z stable releases are supported')
+          if not re.fullmatch(r'[0-9a-f]{40}', revision):
+              raise SystemExit('Invalid source revision')
+          payload = {
+              'event_type': 'powercontext-release',
+              'client_payload': {
+                  'release_tag': tag,
+                  'source_revision': revision,
+                  'dry_run': os.environ['DRY_RUN'] == 'true',
+              },
+          }
+          Path('image-dispatch.json').write_text(json.dumps(payload))
+          PY
+          gh api --method POST repos/oceanbase/docker-images/dispatches \
+            --input image-dispatch.json
+          echo 'Dispatch accepted. Follow the separate image run:' >> "$GITHUB_STEP_SUMMARY"
+          echo 'https://github.com/oceanbase/docker-images/actions/workflows/auto-release-powercontext.yml' >> "$GITHUB_STEP_SUMMARY"

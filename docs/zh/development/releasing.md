@@ -334,3 +334,43 @@ Core 对 Python、SQLite 的要求，以及供应商 CLI 的运行要求，独�
 macOS 构建以 macOS 15+ 为基线；macOS 二进制未签名、未公证。
 压缩包不包含 Core 和供应商 CLI，这些检查也不代表真实供应商验收。详见[Gateway 安装](../docs/operate/install-gateway.md)。
 Docker 分发留待后续实现。
+
+## 通知生产镜像发布流水线
+
+可选的 `notify-docker-images` job 在 `release-verify` 和
+`gateway-release-verify` 都成功后，向
+[oceanbase/docker-images](https://github.com/oceanbase/docker-images) 发送通知。
+载荷使用已解析的正式版本标签和完整源码 SHA，手动选择发布标签时也一样。
+预发布版本和使用 `skip_upgrade_acceptance=true` 的发布不会通知。
+这项改动不改变镜像中包含的组件。
+
+启用前，先把接收端 `auto-release-powercontext.yml` 合并到镜像仓库的默认分支。
+在本 **PowerContext** 仓库配置以下内容：
+
+| 配置 | 用途 |
+| --- | --- |
+| Secret `DOCKER_IMAGES_DISPATCH_TOKEN` | 仅授权 `oceanbase/docker-images`、具有 Contents 读写权限的 fine-grained PAT。完成组织要求的审批，并在到期前轮换。 |
+| Variable `POWERCONTEXT_IMAGE_DISPATCH_ENABLED` | 只有字面值 `true` 才启用通知；未设置或其他值均关闭。 |
+| Variable `POWERCONTEXT_IMAGE_DRY_RUN` | 只有字面值 `false` 才请求发布；未设置或其他值均只请求构建和测试。 |
+
+交互式设置 Secret，然后以演练模式启用通知：
+
+```bash
+gh secret set DOCKER_IMAGES_DISPATCH_TOKEN --repo oceanbase/powercontext
+gh variable set POWERCONTEXT_IMAGE_DRY_RUN --repo oceanbase/powercontext --body true
+gh variable set POWERCONTEXT_IMAGE_DISPATCH_ENABLED --repo oceanbase/powercontext --body true
+```
+
+验证接收端工作流后，将 `POWERCONTEXT_IMAGE_DRY_RUN` 设为 `false`，后续成功的正式版发布
+就会触发版本镜像发布。自动镜像发布不会提升 `latest`。镜像仓库继续自行管理镜像仓库凭据、
+构建及运行验收、发布回执和重试策略。通知 job 使用内部 light runner，不新增依赖安装。
+
+通知成功只表示 GitHub 接受了事件。是否发布成功，以
+[镜像仓库 Actions](https://github.com/oceanbase/docker-images/actions) 中的独立运行为准。
+通知失败时，修复凭据或接收端后重跑失败 job；成功发布回执会阻止重复的自动镜像发布。
+镜像发布失败时，应在测试镜像产物仍保留期间，在镜像仓库重跑失败 job。
+
+将 `POWERCONTEXT_IMAGE_DISPATCH_ENABLED` 设为 `false` 可停止后续通知，但不会取消已排队
+的镜像运行。应在下次打发布标签前合并本 job；已有发布标签不会自动获得后续工作流改动。
+较早的已验收版本可使用接收端手动入口。仓库自身的 `GITHUB_TOKEN` 不是跨仓库凭据。
+不要打印通知 token，也不要将其放入事件载荷。
