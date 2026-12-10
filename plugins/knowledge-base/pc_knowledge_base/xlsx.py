@@ -22,7 +22,7 @@ import re
 import zlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from importlib.metadata import version
 from xml.etree.ElementTree import ParseError
 from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, LargeZipFile, ZipFile, ZipInfo
@@ -48,7 +48,14 @@ from pc_knowledge_base.parser_contract import (
 SHEET = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 PACKAGE_REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+CONTENT_TYPES = "{http://schemas.openxmlformats.org/package/2006/content-types}"
 DRAWING = "{http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing}"
+MIME_TCHAR = r"[a-z0-9!#$%&'*+.^_`{|}~-]"
+WORKBOOK_CONTENT_TYPE = re.compile(
+    r"application/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet\.main\+xml"
+    rf'(?:[ \t]*;[ \t]*charset=(?:{MIME_TCHAR}+|"(?:\\?{MIME_TCHAR})+"))?',
+    re.IGNORECASE | re.ASCII,
+)
 
 # These limits apply to one workbook. Rows and columns bound source coordinates as well
 # as the number of row elements; cells count all declared cells, including empty ones.
@@ -228,6 +235,28 @@ def _relationships(archive: ZipFile, members: dict[str, ZipInfo], source: str, c
     return relationships
 
 
+def _validate_workbook_content_type(
+    archive: ZipFile, members: dict[str, ZipInfo], name: str, counts: _Counts, limit: int
+) -> None:
+    root = _read_xml(archive, members, "[Content_Types].xml", counts, limit)
+    if root.tag != f"{CONTENT_TYPES}Types":
+        raise ContentError("XLSX has invalid content types")  # noqa: TRY003
+    part = _part_key(f"/{name}")
+    declarations = [
+        item for item in root.findall(f"{CONTENT_TYPES}Override") if _part_key(item.get("PartName", "")) == part
+    ]
+    if not declarations:
+        _, dot, extension = posixpath.basename(name).rpartition(".")
+        if dot:
+            declarations = [
+                item
+                for item in root.findall(f"{CONTENT_TYPES}Default")
+                if _part_key(item.get("Extension", "")) == _part_key(extension)
+            ]
+    if len(declarations) != 1 or WORKBOOK_CONTENT_TYPE.fullmatch(declarations[0].get("ContentType", "")) is None:
+        raise ContentError("XLSX has an invalid workbook content type")  # noqa: TRY003
+
+
 def _related(source: str, relation: tuple[str, str, bool], expected: str) -> str:
     kind, target, external = relation
     if kind != expected or external:
@@ -335,8 +364,12 @@ def _styles(archive: ZipFile, members: dict[str, ZipInfo], name: str, counts: _C
     ]
 
 
+def _microseconds(serial: Decimal) -> int:
+    return int((serial * 86_400_000_000).to_integral_value(rounding=ROUND_HALF_UP))
+
+
 def _elapsed_time(serial: Decimal) -> str:
-    hours, remainder = divmod(int(serial * 86_400_000_000), 3_600_000_000)
+    hours, remainder = divmod(_microseconds(serial), 3_600_000_000)
     minutes, remainder = divmod(remainder, 60_000_000)
     seconds, micros = divmod(remainder, 1_000_000)
     value = f"{hours:02}:{minutes:02}:{seconds:02}"
@@ -360,7 +393,7 @@ def _excel_date(value: str, kind: str, *, epoch_1904: bool) -> str:
         return _elapsed_time(serial)
     try:
         days = int(serial)
-        micros = int((serial - days) * 86_400_000_000)
+        micros = _microseconds(serial - days)
         # Excel serial dates are timezone-free wall-clock values.
         base = datetime(1904, 1, 1) if epoch_1904 else datetime(1899, 12, 30)  # noqa: DTZ001
         parsed = base + timedelta(days=days + (not epoch_1904 and 0 < serial < 60), microseconds=micros)
@@ -639,6 +672,7 @@ def parse_workbook(data: bytes, limits: ResourceLimits = LIMITS) -> tuple[Parser
             if main is None:
                 raise ContentError("XLSX has no workbook part")  # noqa: TRY003
             workbook_path = _related("", main, "officeDocument")
+            _validate_workbook_content_type(archive, members, workbook_path, counts, expanded_limit)
             workbook = _read_xml(archive, members, workbook_path, counts, expanded_limit)
             if workbook.tag != f"{SHEET}workbook":
                 raise ContentError("XLSX has an invalid workbook part")  # noqa: TRY003

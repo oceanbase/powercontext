@@ -35,6 +35,9 @@ from evaluation.knowledge_base.__main__ import score_parse
 from evaluation.knowledge_base.fixtures import OFFICE, SCHEMAS, generate, office, relationships, xlsx
 
 NS = f"{SCHEMAS}/spreadsheetml/2006/main"
+CONTENT_TYPES_NS = f"{SCHEMAS}/package/2006/content-types"
+XLSX_MAIN_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
+PPTX_MAIN_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
 
 
 def _workbook(
@@ -291,6 +294,77 @@ def test_builtin_time_and_datetime_styles_preserve_stored_time():
         ("2026-12-03 12:34:56", _span(0, 0, 5)),
     ]
     assert (document.coverage.covered, document.coverage.total, document.coverage.warnings) == (1, 1, ())
+
+
+def test_wall_clock_times_round_fractional_microseconds_and_carry():
+    styles = f'<styleSheet xmlns="{NS}"><cellXfs><xf numFmtId="21"/><xf numFmtId="22"/></cellXfs></styleSheet>'
+    cells = (
+        _cell("A1", "0.3333333333333333", kind="n", style=0)
+        + _cell("B1", "46359.3333333333333333", kind="n", style=1)
+        + _cell("C1", "46359.9999999999999999", kind="n", style=1)
+    )
+    source = _workbook(
+        [_sheet(_row(1, cells))],
+        relations=[("styles", "styles.xml")],
+        extra={"xl/styles.xml": ("spreadsheetml.styles", styles)},
+    )
+    document = ADAPTER.parse_document(source)
+    assert [(block.text, block.locator) for block in document.blocks] == [
+        ("08:00:00", _span(0, 0, 0)),
+        ("2026-12-03 08:00:00", _span(0, 0, 1)),
+        ("2026-12-04 00:00:00", _span(0, 0, 2)),
+    ]
+    assert (document.coverage.covered, document.coverage.total, document.coverage.warnings) == (1, 1, ())
+
+
+def test_workbook_content_type_accepts_ascii_case_and_override_precedence():
+    worksheet = _sheet(_row(1, _cell("A1", "value")))
+    declarations = [
+        f'<Default Extension="XML" ContentType="{PPTX_MAIN_TYPE}"/>'
+        f'<Override PartName="/XL/WORKBOOK.XML" ContentType="{XLSX_MAIN_TYPE.upper()}"/>',
+        f'<Default Extension="XML" ContentType="{XLSX_MAIN_TYPE}"/>',
+    ]
+    for declaration in declarations:
+        content_types = f'<Types xmlns="{CONTENT_TYPES_NS}">{declaration}</Types>'
+        source = _workbook([worksheet], extra={"[Content_Types].xml": ("", content_types)})
+        document = ADAPTER.parse_document(source)
+        assert [(block.text, block.locator) for block in document.blocks] == [("value", _span(0, 0, 0))]
+        assert (document.coverage.covered, document.coverage.total, document.coverage.warnings) == (1, 1, ())
+
+
+@pytest.mark.parametrize(
+    "declarations",
+    [
+        f'<Override PartName="/xl/workbook.xml" ContentType="{PPTX_MAIN_TYPE}"/>',
+        f'<Default Extension="xml" ContentType="{XLSX_MAIN_TYPE}"/>'
+        f'<Override PartName="/xl/workbook.xml" ContentType="{PPTX_MAIN_TYPE}"/>',
+        f'<Override PartName="/xl/workbook.xml" ContentType="{XLSX_MAIN_TYPE}"/>'
+        f'<Override PartName="/XL/WORKBOOK.XML" ContentType="{XLSX_MAIN_TYPE}"/>',
+        f'<Default Extension="xml" ContentType="{XLSX_MAIN_TYPE}"/>'
+        f'<Default Extension="XML" ContentType="{XLSX_MAIN_TYPE}"/>',
+        '<Override PartName="/xl/other.xml" ContentType="application/xml"/>',
+        "",
+    ],
+)
+def test_workbook_content_type_rejects_wrong_or_ambiguous_declarations(declarations: str):
+    content_types = f'<Types xmlns="{CONTENT_TYPES_NS}">{declarations}</Types>'
+    source = _workbook(
+        [_sheet(_row(1, _cell("A1", "value")))],
+        extra={"[Content_Types].xml": ("", content_types)},
+    )
+    with pytest.raises(ContentError, match="content type"):
+        ADAPTER.parse_document(source)
+
+
+def test_workbook_requires_content_types_manifest():
+    source = _workbook([_sheet(_row(1, _cell("A1", "value")))])
+    missing = io.BytesIO()
+    with ZipFile(io.BytesIO(source)) as archive, ZipFile(missing, "w", compression=ZIP_DEFLATED) as target:
+        for info in archive.infolist():
+            if info.filename != "[Content_Types].xml":
+                target.writestr(info.filename, archive.read(info))
+    with pytest.raises(ContentError, match="required package part"):
+        ADAPTER.parse_document(missing.getvalue())
 
 
 def test_elapsed_duration_formats_preserve_whole_days():
