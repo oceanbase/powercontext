@@ -31,6 +31,8 @@ pub mod opencode;
 pub struct AgentRun {
     pub prompt: String,
     pub cwd: PathBuf,
+    /// Local image files supplied as visual inputs for this run.
+    pub images: Vec<PathBuf>,
     pub env: BTreeMap<OsString, OsString>,
     pub model: Option<String>,
     pub read_only: bool,

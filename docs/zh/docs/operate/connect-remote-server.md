@@ -69,10 +69,15 @@ DSH setup 保留已有的界面、模型及其他无关 `cordis.patch.yml` 自�
 检查 PowerContext 的 `baseUrl` 与 `allowInsecureHttp`，并在安装前用实际待安装 bundle 检查原生安装器最终会启用的
 完整 bundle 组合，包括旧版 DSH 会重新启用的已安装但未启用的依赖。检查保留原有 bundle 顺序，遵循所选 CLI 的启用规则。
 配置一致时允许安装；会覆盖所选地址或 HTTP 同意状态的设置，需要先对齐或移除。
-检查不会改写用户 patch、启动插件或执行 `!!js`。动态 PowerContext 连接字段、被禁用或不唯一的插件条目，
-以及无法读取的 bundle 会明确报错。PowerContext 自身不兼容会阻止安装；如果所选 DSH 会跳过不兼容的第三方 bundle，
-setup 会告警并同样排除其 patch。用户明确授权的版本豁免仍保留这些 patch，其连接覆盖也会继续检查。
-其他插件的动态配置不会因此阻止安装。
+预检保留 profile 清单和用户 patch，不启动插件，也不执行 `!!js`。PowerContext 连接字段为动态值，或插件条目被禁用或不唯一时，
+setup 会报错。其他插件的动态配置可以保留。
+
+setup 和 doctor 遵循已安装 DSH 的 bundle 筛选规则。DSH 从 `0.1.7-alpha.1` 起跳过缺失或无法读取的 bundle，
+从 `0.2.1-alpha.1` 起排除已退役的 bundle，从 `0.2.2-alpha.2` 起按平台筛选 bundle。
+早于 `0.1.7-alpha.1` 的宿主（包括 `0.1.2-rc.1`）遇到清单中缺失或无法读取的 bundle 时，检查会失败。
+setup 和 doctor 在 stderr 报告被跳过的 profile bundle 名称，`--json` 输出仍写入 stdout。
+PowerContext bundle 不可用时检查仍会失败。检查 bundle 版本兼容性的宿主会保留用户明确授权豁免的配置层，
+并继续检查这些层的连接覆盖。
 
 安装后，setup 会再次读取实际已启用的配置，验证通过才保存连接设置或凭据。若结果无法验证或与所选连接配置冲突，
 setup 会失败并保留原有连接设置；请在重启前检查已改动的 DSH profile。这项读回检查不会回滚原生包安装。

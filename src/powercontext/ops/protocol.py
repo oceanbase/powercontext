@@ -28,11 +28,32 @@ _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}\Z")
 _REQUEST_FIELDS = {
     "inspect": set(),
     "config_validate": set(),
+    "model_status": set(),
+    "model_check": {"capability", "endpoint"},
     "preflight": {"operation", "options"},
     "apply": {"operation_id", "plan", "authorization"},
     "resume": {"operation_id", "expected_attempt", "plan", "authorization"},
     "operation_status": {"operation_id"},
     "cancel": {"operation_id", "attempt"},
+}
+_OPTIONAL_REQUEST_FIELDS = {
+    "apply": {"secrets"},
+    "model_check": {"protocol", "model", "dimension", "use_env_credential", "secrets"},
+}
+_CONFIG_APPLY_MODEL_OPTIONS = {
+    "generation_model",
+    "generation_base_url",
+    "generation_protocol",
+    "generation_use_env_credential",
+    "generation_clear",
+    "embedding_model",
+    "embedding_base_url",
+    "embedding_protocol",
+    "embedding_dimension",
+    "embedding_profile_id",
+    "embedding_send_dimensions",
+    "embedding_use_env_credential",
+    "embedding_clear",
 }
 
 
@@ -96,16 +117,64 @@ def request(value: object) -> dict[str, Any]:
     action = value.get("action")
     if not isinstance(action, str) or action not in _REQUEST_FIELDS:
         raise OpsError("unsupported_action")
-    object_fields(value, {"protocol_version", "request_id", "action"} | _REQUEST_FIELDS[action])
+    required = {"protocol_version", "request_id", "action"} | _REQUEST_FIELDS[action]
+    optional = _OPTIONAL_REQUEST_FIELDS.get(action, set())
+    if not required <= set(value) <= required | optional:
+        raise OpsError("invalid_request")
     identifier(value["request_id"])
     if "operation_id" in value:
         identifier(value["operation_id"])
     for field in ("attempt", "expected_attempt"):
         if field in value:
             integer(value[field])
+    if "secrets" in value:
+        _validate_request_secrets(action, value["secrets"])
     if len(canonical(value)) > MAX_MESSAGE_BYTES:
         raise OpsError("request_too_large")
     return value
+
+
+def _validate_request_secrets(action: str, value: object) -> None:
+    if not isinstance(value, dict):
+        raise OpsError("invalid_request")
+    allowed = {"api_key"} if action == "model_check" else {"generation_api_key", "embedding_api_key"}
+    if not set(value) <= allowed:
+        raise OpsError("invalid_request")
+    for secret in value.values():
+        if not isinstance(secret, str) or not secret or not secret.strip() or len(secret) > 2048:
+            raise OpsError("invalid_request")
+        if any(ord(character) < 32 or ord(character) == 127 for character in secret):
+            raise OpsError("invalid_request")
+
+
+_STRING_OPTIONS = frozenset({
+    "generation_model",
+    "generation_base_url",
+    "generation_protocol",
+    "embedding_model",
+    "embedding_base_url",
+    "embedding_protocol",
+    "embedding_profile_id",
+})
+
+
+def _validate_option_value(name: str, item: object) -> None:
+    if name == "http_port":
+        if type(item) is not int or not 1 <= item <= 65535:
+            raise OpsError("invalid_request")
+        return
+    if name == "embedding_dimension":
+        if type(item) is not int or item < 1:
+            raise OpsError("invalid_request")
+        return
+    if name in _STRING_OPTIONS:
+        if not isinstance(item, str) or not item.strip() or len(item) > 2048:
+            raise OpsError("invalid_request")
+        if any(ord(character) < 32 or ord(character) == 127 for character in item):
+            raise OpsError("invalid_request")
+        return
+    if type(item) is not bool:
+        raise OpsError("invalid_request")
 
 
 def options(operation: object, value: object) -> dict[str, Any]:
@@ -114,17 +183,13 @@ def options(operation: object, value: object) -> dict[str, Any]:
     value = cast(dict[str, Any], value)
     allowed = {"start_on_login"} if operation == "register" else set()
     if operation == "config_apply":
-        allowed = {"http_port", "dashboard_enabled", "start_on_login", "restart"}
+        allowed = {"http_port", "dashboard_enabled", "start_on_login", "restart"} | _CONFIG_APPLY_MODEL_OPTIONS
     elif operation == "install":
         allowed = {"http_port", "start_on_login"}
     if not set(value) <= allowed:
         raise OpsError("invalid_request")
     for name, item in value.items():
-        if name == "http_port":
-            if type(item) is not int or not 1 <= item <= 65535:
-                raise OpsError("invalid_request")
-        elif type(item) is not bool:
-            raise OpsError("invalid_request")
+        _validate_option_value(name, item)
     return dict(value)
 
 
