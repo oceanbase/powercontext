@@ -31,6 +31,16 @@ const CONVERSATION_HEADER = 'X-PowerContext-Conversation-ID'
 const CONVERSATION_ID = /^[\x21-\x7e]{1,256}$/
 /** Marks a model request that is not a conversation turn, so the gateway neither prepares, injects nor captures it. */
 const TURN_HEADER = 'X-PowerContext-Turn'
+/** Selects the Scope in which the gateway prepares, checks and captures a request, instead of its default Scope. */
+const SCOPE_HEADER = 'X-PowerContext-Scope-ID'
+// The gateway rejects a Scope header outside 1-256 visible ASCII characters or with a comma, so such an ID is not sent.
+const GATEWAY_SCOPE_ID = /^[\x21-\x2b\x2d-\x7e]{1,256}$/
+/**
+ * Registered as a configured header of the gateway provider. Pi adds a provider's configured headers only to the
+ * requests it prepares with that provider's configuration, so the header marks such a request whatever model the
+ * session selects meanwhile, which the headers hook cannot tell. The hook removes it, so it is never sent.
+ */
+const GATEWAY_REQUEST_MARKER = 'x-powercontext-pi-gateway-request'
 
 function createRuntime(): PluginRuntime {
   const config = resolveConfig()
@@ -83,6 +93,9 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   // gateway conversation, so they carry no conversation header and are marked internal. Pi emits no end event for a
   // cancelled or failed summary, so the next agent turn also ends the summary window.
   let summarizing = false
+  // The workspace Scope sent to the gateway provider, resolved once per user message so a changed binding applies to
+  // the next prompt and every request of one prompt's tool loop uses the same Scope.
+  let gatewayScope: { cwd: string; scopeId: Promise<string | undefined> } | undefined
 
   pi.on('before_agent_start', async (event, ctx) => {
     summarizing = false
@@ -103,13 +116,67 @@ export default function powercontextPi(pi: ExtensionAPI): void {
   // Prompt recall is off when the gateway injects context. Only then does the Pi session id name the gateway
   // conversation, so a provider that Pi calls directly does not receive it as a header.
   if (runtime && !runtime.config.promptRecall) {
-    pi.on('before_provider_headers', (event, ctx) => {
+    const active = runtime
+    const gatewayProvider = active.config.gatewayProvider
+    if (gatewayProvider !== undefined) {
+      // A headers-only registration keeps the provider's models, address, credentials and models.json headers.
+      pi.registerProvider(gatewayProvider, { headers: { [GATEWAY_REQUEST_MARKER]: '1' } })
+    }
+    const workspaceScope = (cwd: string): Promise<string | undefined> => {
+      if (gatewayScope?.cwd !== cwd) {
+        // Without the header the gateway uses its default Scope; the request itself still proceeds. Diagnostics are best
+        // effort and must not affect the request.
+        const scopeId = active.resolveScope(cwd).then(
+          (resolved) => {
+            if (GATEWAY_SCOPE_ID.test(resolved)) return resolved
+            try {
+              active.observe?.({
+                component: 'powercontext.pi',
+                event: 'gateway_scope',
+                outcome: 'skipped',
+                reason: 'scope_id_unsupported',
+              })
+            } catch {
+              // ignore
+            }
+            return undefined
+          },
+          (error: unknown) => {
+            try {
+              active.diagnostic?.('gateway_scope', error)
+            } catch {
+              // ignore
+            }
+            return undefined
+          },
+        )
+        gatewayScope = { cwd, scopeId }
+      }
+      return gatewayScope.scopeId
+    }
+    pi.on('before_provider_headers', async (event, ctx) => {
+      // Only the gateway reads the Scope, so a provider that Pi calls directly does not receive it.
+      let toGateway = false
+      for (const name of Object.keys(event.headers)) {
+        if (name.toLowerCase() !== GATEWAY_REQUEST_MARKER) continue
+        toGateway = true
+        event.headers[name] = null
+      }
+      if (toGateway) {
+        const scopeId = await workspaceScope(ctx.cwd)
+        if (scopeId !== undefined) event.headers[SCOPE_HEADER] = scopeId
+      }
       if (summarizing) {
         event.headers[TURN_HEADER] = 'internal'
         return
       }
       const conversation = ctx.sessionManager.getSessionId()
       if (CONVERSATION_ID.test(conversation)) event.headers[CONVERSATION_HEADER] = conversation
+    })
+    // Pi 0.82 emits a user message_start before the next model request for every prompt, including steer and
+    // follow-up prompts queued while the agent runs, which skip before_agent_start. Tool-loop steps emit none.
+    pi.on('message_start', (event) => {
+      if (event.message.role === 'user') gatewayScope = undefined
     })
     pi.on('turn_start', () => {
       summarizing = false

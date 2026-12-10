@@ -263,15 +263,28 @@ HTTP 响应计数排除健康检查、`/metrics`、MCP 挂载路径和内部 bri
 与 HTTP 5xx 比例不同。只有有效且大于零的执行总速率存在时，缺少失败序列才可解释为失败为零。
 仅后台进程没有可分类的 REST 流量。
 
-`powercontext_server_runtime_ready=1` 只表示 Runtime 可以接收操作。即使 Server 处于 `degraded` 状态，该指标也可能为
-`1`，不能据此判断模型能力完整可用。请结合 `/health/ready` 返回的 `status` 和 `powercontext capabilities` 一起判断。
-
-`runtime_ready=1` 可以与 `degraded` 并存，只表示可以接收操作。结合 `runtime_readiness_state`、依赖状态及
-新鲜度判断，也可通过 `powercontext ready` 和 `powercontext capabilities` 区分数据库不可用与可选模型故障。
-后台进程在启用指标时于启动阶段及每 30 秒评估就绪状态；`/metrics` 本身不触发探测。
-首次评估完成前，或不执行就绪评估的嵌入式应用中，`unobserved` 是有效状态。
+`powercontext_server_runtime_ready=1` 表示 Runtime 可以接收操作。仅认证或访问控制提供方故障时，即使 Server 返回
+HTTP 503，这个指标也可以保持为 `1`。查看完整 Server 状态请使用 `powercontext_server_readiness_state`。
+查看 Runtime 最近观测到的依赖状态，请结合 `powercontext_server_runtime_readiness_state` 和对应的新鲜度指标。
+首次评估前，Runtime 状态为 `unobserved`。
 
 ### 后台处理指标
+
+要为本地 Artifact Processing Supervisor 降级设置告警，请在各 `all` 或 `background` 实例上使用以下表达式。
+
+```text
+powercontext_server_dependency_state{dependency="artifact_processing_supervisor",state="degraded"} == 1
+```
+
+对于每个已启用的加工 family，还应为 `powercontext_server_artifact_processing_supervisor_alive == 0` 设置告警。
+调度任务意外退出时，Supervisor 仍可能显示 standby。在独立的 `background` 实例上，
+Supervisor 降级会使 `readiness_state{state="not_ready"}` 变为 1，`runtime_ready` 变为 0。
+
+依赖检查覆盖 family 发现失败、Supervisor 主循环捕获的异常和无法确认 worker 已退出三种情况。其他依赖同时故障时，
+它仍能单独反映 Supervisor 的状态。按 family 上报的 `powercontext_server_artifact_processing_degraded` 衡量发现失败。
+仅推理服务故障也可能使 Server 整体状态变为 `degraded`。启用指标时，
+独立的 `background` 进程在开放监听端口前执行就绪评估，之后每 30 秒评估一次。抓取该进程自己的 `/metrics`（默认端口 `8001`）即可看到其 Supervisor
+最近一次评估的状态。
 
 下表后缀均以 `powercontext_server_artifact_processing_` 开头。逐 Family 指标使用 `family` 标签，额外标签
 在表中注明。只导出已注册且名称合法的 Family。Scope、Worker、请求、Trace、内容、Provider 错误文本或
@@ -407,6 +420,83 @@ Worker 报告覆盖使用同一窗口的 `received / (received + missing)`，不
 HTTP 状态或最终模型结果；展开记录可打开调用链。日志筛选要求 `service_target` 与 Prometheus `instance` 一致。
 缺失日志或 Trace 保持证据不足，不能仅凭 ID 判断为未采样、未导出或已过期。
 
+## 网关遥测 [#gateway-telemetry]
+
+Rust 网关在 `/gateway/metrics` 导出进程级 OpenMetrics，独立运行时也可使用 `/metrics`。
+通过 UDS 转发到 Core 时，`/metrics` 继续沿用 Server 的认证和指标处理逻辑。
+[参考栈](reference-observability-stack.md)可使用 `job="powercontext-gateway"` 抓取网关指标。
+
+以下网关指标名称以 `powercontext_gateway_` 开头。`route` 标签取值为 `chat_completions` 或 `responses`。
+
+- `calls_total` 按路由、回合类型、执行终态和发送结果统计受管理的模型调用。回合类型包括
+  `user_turn`、`tool_continuation`、`assistant_only` 和 `empty`。`outcome` 标签包括 `no_send`（未尝试发送）、
+  `definitely_not_sent`（确认未发送）、`possibly_sent`（可能已发送但未收到完整响应）、
+  `upstream_error`（收到 HTTP 状态码为 400 或更高的响应）和 `response_received`（收到其他完整上游响应）。
+  入口校验未通过的请求及抽取请求不计入该指标。`attempts_total` 按路由和尝试结果统计执行器向传输层交接的次数。
+- `in_flight` 涵盖模型入口至可观测的框架响应体处理。`admitted_in_flight` 仅统计通过 Core 发送准入的
+  调用。进程级仪表值无法证明客户端已收到响应。
+- `tokens_total` 在调用完成时按完整性汇总已知及经对账的用量。此时 `tokens_missing_total` 统计缺失的用量。
+  查看上游活动时，使用
+  `attempt_tokens_total{direction}` 查看 Token 总量，使用
+  `attempt_token_observations_total{direction,observation}` 查看覆盖情况。两项指标均在尝试报告完整适配器
+  响应（`delivered` 或 `upstream_error`）时更新。适配器响应也可来自非 HTTP 传输。
+  四个方向为 `input`、`output`、`cache_read` 和 `cache_write`。每个方向分别统计服务商报告了该值的响应
+  （`known`，含明确报告的零）和其他完整响应（`missing`）。OpenAI 协议报告的输入数量包含缓存读取，
+  缓存写入数量可能未知。
+- `call_duration_ms`、`attempt_duration_ms`、`response_first_byte_ms`、`release_decision_ms`、
+  `release_authorized_ms`、`prepare_duration_ms` 和两项 `check_before_*_duration_ms` 均为以毫秒为
+  单位的直方图。最大有限桶为 180,000 毫秒。响应首字节从 HTTP 发送开始计时，到第一个非空的上游 HTTP
+  响应体分块为止，该分块可能承载协议元数据。放行时间从请求控制对象创建时开始计算。
+- `request_body_bytes` 直方图记录每次尝试交给 HTTP 客户端的最终请求体字节数。
+  `response_complete_ms` 直方图记录从 HTTP 发送至正文 EOF 的毫秒数。两者均无标签。
+- `upstream_events_total` 统计编号为 2 或以上的尝试（`retry`）、收到的 HTTP 响应头（`http_response`），以及
+  零次尝试即被拦截、暂缓、准入过期或被 Core 拒绝的调用（`pre_send_block`）。
+  `upstream_http_responses_total{route,status_class}` 在观测尝试时统计已收到 HTTP 响应头的尝试。
+  状态类别为 `1xx`、`2xx`、`3xx`、`4xx`、`5xx` 和 `other`。
+  `upstream_http_rate_limited_total{route}` 统计 HTTP 429，属于 `4xx` 的子集。响应体未读完时，
+  尝试仍可报告已收到的响应头。
+  `cache_responses_total{population}` 统计完整适配器响应（`complete`）、输入与缓存读取均已知的响应
+  （`paired`）、缓存读取已知的响应（`read_known`）以及缓存读取大于零的响应（`hit`）。
+  `cache_reuse_tokens_total` 按 `direction` 汇总同一批配对响应的输入与缓存读取 Token。
+  `delivery_events_total` 按 `boundary` 统计观测到的本地交付节点。
+- `context_disambiguation_enabled` 报告进程生效的配置（1 为开启，0 为关闭）。
+  `main_call_duration_ms{route}` 以毫秒记录已完成的主调用流程，包含工具续轮。
+  `recall_queries_total{route,path}` 对符合条件的用户回合按首次路径计一次。
+  `rewritten_prepare_total{route,result}` 统计改写查询已记录的准备结果，包含刷新。
+  `recall_rewrite_total{route,result}` 统计辅助回忆的决策。
+  `recall_aux_calls_total{route,terminal}`、`recall_aux_attempts_total{route,status}`、
+  `recall_aux_cache_tokens_total{route,direction}` 和 `recall_aux_cache_responses_total{route,usage}`
+  分别统计辅助调用、其传输尝试、配对的缓存 Token 以及缓存用量覆盖情况。
+  `recall_aux_duration_ms{route}` 和 `recall_aux_attempt_duration_ms{route}` 以毫秒记录辅助流程和尝试的耗时。
+  `rewritten_context_bytes{route}` 以 UTF-8 字节记录改写查询取得的可复用上下文大小。
+  已采样 trace 的 `recall_path`、`recall_rewrite`、`prepare_prepared`、`prepare_empty` 和 `prepare_failed`
+  支持按路径、决策和结果搜索。 `before_send_result`、`context_handoff` 和 `model_send_outcome`
+  记录检查和传输观测。阶段缓冲区已满时，trace 带有 `phases_truncated` 标记。
+- `prepare_total` 按 `hit_replay`、`prepared`、`skipped`、`failed` 或 `empty` 统计准备决定。
+  `injected_bytes_total` 和 `injected_contexts_total` 统计发送准入时的 UTF-8 字节与声明的上下文块。
+  `context_refresh_total` 统计准备上下文的绑定失效后触发的恢复。
+- `blocked_total` 按 `local`、`core_send` 或 `core_release` 统计阻止和 Core 的请求级拒绝。`withheld_total` 按是否
+  可重试统计暂扣。`degraded_total`、`send_indeterminate_total`、`evidence_dropped_total` 和
+  `evidence_write_failed_total` 分别统计降级调用、可能已发送但未得到完整响应的调用、stdout 证据队列丢弃
+  和 stdout 证据写入失败。
+- `otlp_enabled{signal}` 在对应的导出器启用时为 `1`，否则为 `0`。
+  `otlp_queued_events{signal}` 表示等待导出的事件数。`otlp_queue_dropped_total{signal}` 统计被队列拒收的
+  事件数。`otlp_exported_events_total{signal,result}` 按批次结果 `success` 或 `failed` 统计批次中的
+  每条事件。`signal` 为 `logs`（日志记录）或 `traces`（span）。接收端返回 HTTP 2xx 表示批次导出成功。
+  导出器不解析部分成功的响应正文。要验证能否查询日志或 span，请分别检查 Loki 或 Tempo。
+
+设置 `PC_GATEWAY_OTLP=on` 启用 OTLP/HTTP JSON trace，并用 `OTEL_EXPORTER_OTLP_ENDPOINT` 配置接收端
+基础地址。要配置完整的 trace URL，请设置 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`。使用
+`OTEL_EXPORTER_OTLP_HEADERS` 或 `OTEL_EXPORTER_OTLP_TRACES_HEADERS` 配置导出凭据。
+有效的 00 版本 `traceparent` 提供父级标识和采样标志。启用导出时，无有效父级的调用会创建网关 trace。
+`gateway.model_call` span 使用证据中的 `call_id` 作为属性。子 span 覆盖实际观测到的分类、上下文补充、
+检查、上游尝试和框架交付。导出使用有界的尽力而为队列。Exemplar 标识已采样的调用，其 trace 可能仍在等待
+导出，也可能已被丢弃。指标与 span 不包含请求或响应体、凭据、模型名称、原始 URL 或会话标识。调用标识仅
+出现在 span 中，trace ID 可出现在 exemplar 中。这些观测无法证明计费准确性、token 节省或任务成功。
+
+设置 `PC_GATEWAY_OTLP_LOGS=on` 可将 Gateway 证据日志发送到同一个 Collector。参考栈将这些记录保存在 Loki，
+服务标签为 `powercontext-gateway`。记录格式、trace 跳转和导出限制见[网关证据](gateway-evidence.md)。
+
 ## Tracing
 
 安装 `tracing-otlp` extra，启用 `POWERCONTEXT_SERVER_TRACING_ENABLED=true`，并配置 OTLP HTTP 接收端。
@@ -465,6 +555,9 @@ Scope 的后台处理结果尚未确认写入成功；长时间大于零可能�
 
 - `window_attempt_limit`：同一 Cursor 后的这批 Source 已尝试 3 次，仍未完成。因并发 replace 或 Dream 导致
   Topic head 冲突的尝试不计入。请求数和 Token 预算不一定用完。
+- `invalid_topic_placeholder` 或 `invalid_topic_coordination_content`：这批 Source 已尝试 3 次，
+  最后一次以该[可恢复拒绝码](#topic-生成拒绝码)被拒绝。最后一次尝试因其他原因失败时，
+  即使更早的尝试曾以这些码被拒绝，阻塞也报告 `window_attempt_limit`。
 - `window_provider_budget_exceeded`：同一批 Source 已达到请求数或 Token 预算。
 - `source_complexity_limit`：该窗口的 Source 结构超过处理上限。
 
@@ -531,6 +624,8 @@ Phoenix/Langfuse 或所选 backend 的部署文档执行。Metrics dashboard、t
 
 ### Artifact 直接读取观测
 
+`inference.budget.rejected` 记录一次在发出前被拒绝的推理请求：`operation` 是受保护的生成操作，`stage` 是 Topic Memory 阶段（其余为空），`budget_dimension` 与 `budget_phase` 说明触发的维度与派发阶段，`estimated_value`、`limit_value` 与 `budget_unit` 给出有界的比较事实，`estimator_id`、`estimator_version` 说明估算身份，`outcome` 固定为 `rejected`。该记录不含 Prompt、消息、证据正文或 Scope 内容；同一个异常只记录一次。
+
 `artifact.read.completed` 记录已派发的 `get_artifact` 和 `get_artifact_revision` 操作，计时包含条件读取判断与响应组装。`family` 是受支持的 Artifact 读取类型或 `other`。字符串字段 `read_outcome` 的值为：`success`（返回内容）、`not_modified`（HTTP 304）、`failure`、`cancelled`。304 的普通 `outcome` 仍为 `success`。失败保留映射后的 `error_code`、`status_code` 和有界 `error_category`。JSON 与控制台使用相同白名单；参考 Collector 保留 `read_outcome` 结构化字段，不将其提升为索引标签。
 
 `powercontext_server_artifact_read_duration_seconds` 是以秒为单位的直方图，仅使用有界 `operation`、`family`、`outcome` 标签；其 `_count` 序列提供各读取结果的完成计数。日志 `duration_ms` 的单位是毫秒。计时覆盖应用派发，不含宿主网络时间。HTTP/MCP 对每次应用派发只统计一次，条件读取也遵循该规则。入口认证和校验拒绝仍由 transport 记录。请求、Trace 与 Scope 复用已绑定标识，仅保留在日志和 Trace 中。不记录内容、Artifact ID、ETag、查询或凭据。
@@ -542,7 +637,10 @@ Phoenix/Langfuse 或所选 backend 的部署文档执行。Metrics dashboard、t
 Topic 处理可通过 `invalid_topic_placeholder` 标识可识别的编号占位正文，
 或通过 `invalid_topic_coordination_content` 标识纯身份协调正文。
 这些不含内容的诊断码表示可恢复的生成拒绝，不表示成功 NOOP。
-重试消耗现有 Window 持久化预算；耗尽后保留待处理前沿。诊断码由现有 Worker 事件及关联字段承载。
+重试消耗现有 Window 持久化预算；耗尽后保留待处理前沿。记录的拒绝码只属于产生它的那次尝试：下一次尝试会清除它，
+因此只有最后一次尝试以该码被拒绝时，阻塞才会报告它。
+每次尝试的 `artifact_processing.worker.failed` 和 `artifact_processing.failed` 事件都带有该次尝试的拒绝码及关联字段，
+因此更早尝试的拒绝码仍保留在处理日志中。
 不得将 Source 文本、生成正文或服务商响应写入运维日志。
 
 
