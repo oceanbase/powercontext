@@ -101,7 +101,9 @@ opt-in is no longer required.
 `Build Docker image` remains a manual build-only workflow. It also supplies the reusable native Linux amd64 and
 arm64 builds for `Publish Docker images`. Both architectures must pass real Server startup, HTTP writes and
 container replacement with persistent volumes using embedded SeekDB and both SQLite overrides before publication.
-The publisher loads these tested archives; it does not rebuild them.
+The publisher loads these tested archives; it does not rebuild them. The Dockerfile comes from the selected workflow
+revision, while the source, dependency lock and license declarations come from the selected release commit. This
+allows current packaging fixes to apply when publishing an older release.
 
 For version `1.6.2`, the default registry destinations are:
 

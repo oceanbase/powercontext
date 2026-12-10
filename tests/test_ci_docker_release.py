@@ -181,3 +181,20 @@ def test_release_publication_waits_for_acceptance_and_dry_run_has_no_login_job()
     assert set(workflow["jobs"]["publish"]["needs"]) == {"resolve", "build"}
     build = yaml.safe_load((ROOT / ".github/workflows/build-docker.yml").read_text())
     assert not any("login-action" in s.get("uses", "") for s in build["jobs"]["build"]["steps"])
+
+
+def test_license_acceptance_uses_the_selected_release_declaration(tmp_path, monkeypatch):
+    from scripts import ci_docker_smoke
+
+    (tmp_path / "pyproject.toml").write_text('[project]\nlicense-files = ["LICENSE", "LICENSES/*"]\n')
+    (tmp_path / "LICENSE").write_text("release license")
+    (tmp_path / "LICENSES").mkdir()
+    (tmp_path / "LICENSES/notice.txt").write_text("release third-party notice")
+    installed = {"files": ["LICENSE", "LICENSES/notice.txt"], "metadata": ["LICENSE", "LICENSES/notice.txt"]}
+    monkeypatch.setattr(
+        ci_docker_smoke, "docker", lambda *args: subprocess.CompletedProcess(args, 0, stdout=json.dumps(installed))
+    )
+    ci_docker_smoke.verify_license_files("release-image", tmp_path)
+    installed["files"] = ["LICENSE"]
+    with pytest.raises(AssertionError, match="Installed license files differ"):
+        ci_docker_smoke.verify_license_files("release-image", tmp_path)

@@ -130,7 +130,7 @@ jobs:
           fi
 
           docker buildx build \
-              --file source/docker/Dockerfile \
+              --file docker/Dockerfile \
               --platform "$platform" \
               --tag "${IMAGE_NAME}:${IMAGE_TAG}-${ARCH}" \
               --build-arg "POWERCONTEXT_VERSION=${{ steps.metadata.outputs.package_version }}" \
@@ -156,7 +156,7 @@ jobs:
           docker run --rm --entrypoint python "$image" -c \
             'import os, sys; from importlib.metadata import version; assert version("powercontext") == sys.argv[1]; assert os.getuid() == 10001' \
             '${{ steps.metadata.outputs.package_version }}'
-          python3 scripts/ci_docker_smoke.py --image "$image" --output docker-smoke
+          python3 scripts/ci_docker_smoke.py --image "$image" --source-root source --output docker-smoke
 
       - name: Upload Docker smoke diagnostics
         if: ${{ !cancelled() }}
