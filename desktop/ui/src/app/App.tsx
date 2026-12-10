@@ -269,6 +269,11 @@ export function App() {
   const [stateLoading, setStateLoading] = useState(true);
   const stateRequest = useRef(0);
   const [dirty, setDirty] = useState(false);
+  const latestDirty = useRef(false);
+  const updateDirty = useCallback((value: boolean) => {
+    latestDirty.current = value;
+    setDirty(value);
+  }, []);
   const [createScopeOpen, setCreateScopeOpen] = useState(false);
   const [localServiceAction, setLocalServiceAction] =
     useState<LocalServiceAction | null>(null);
@@ -374,10 +379,12 @@ export function App() {
     generation: number,
     startupOperationId?: string,
   ) {
+    if (!(await confirmSwitch())) return false;
     connectionPending(true);
     try {
       if (!receiveState(await opsApi.connect(generation, startupOperationId)))
         throw { code: "stale_context" };
+      return true;
     } catch (error) {
       await refreshConnectionState(receiveState);
       throw error;
@@ -403,9 +410,15 @@ export function App() {
       return;
 
     const generation = active.generation;
+    const scopeId = active.scope.scope_id;
     return async () => {
       try {
-        if (!receiveState(await desktopApi.retryConnection(generation)))
+        const next = await desktopApi.retryConnection(generation, true);
+        if (
+          !receiveState(next) ||
+          next.active?.connectionId !== profile.id ||
+          next.active.scope?.scope_id !== scopeId
+        )
           throw { code: "stale_context" };
       } catch (error) {
         await refreshConnectionState(receiveState);
@@ -416,7 +429,10 @@ export function App() {
   const memorySubmissions = useMemorySubmissions();
   const { confirm, confirmation } = useConfirmation(language);
   async function confirmSwitch() {
-    if (dirty && !(await confirm(connectionMessages[language].discard)))
+    if (
+      latestDirty.current &&
+      !(await confirm(connectionMessages[language].discard))
+    )
       return false;
     return true;
   }
@@ -912,7 +928,7 @@ export function App() {
                 onOpenLocalServer={openLocalSetup}
                 onOpenExistingServer={openQuickConnect}
                 contextPending={contextSwitchPending}
-                onDraftChange={setDirty}
+                onDraftChange={updateDirty}
                 preview={previewMode}
               />
             </>

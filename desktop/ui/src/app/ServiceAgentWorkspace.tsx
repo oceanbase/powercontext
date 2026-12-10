@@ -1474,7 +1474,11 @@ function ManagedLocalServiceActions({
   const managed = managedCopy[language];
   if (canRegisterService(service, current)) {
     return (
-      <DropdownMenuItem onSelect={() => onOperation({ kind: "setup" })}>
+      <DropdownMenuItem
+        onSelect={() =>
+          onOperation({ kind: "operation", operation: "register" })
+        }
+      >
         {managed.register}
       </DropdownMenuItem>
     );
@@ -1557,6 +1561,10 @@ function ManagedLocalService({
 }) {
   const t = copy[language];
   const managed = managedCopy[language];
+  const register =
+    service && canRegisterService(service, current) && onOperation
+      ? () => onOperation({ kind: "operation", operation: "register" })
+      : undefined;
   return (
     <section className="service-connection" aria-label={managed.title}>
       <ServiceHeader
@@ -1617,11 +1625,11 @@ function ManagedLocalService({
         <section className="service-accordion-panel local-empty-panel">
           <div className="service-agent-empty">
             {!service && <p>{managed.setupDescription}</p>}
-            <Button size="sm" onClick={onSetup}>
-              {!service
-                ? managed.setup
-                : service.registration === "not_installed"
-                  ? managed.register
+            <Button size="sm" onClick={register ?? onSetup}>
+              {register
+                ? managed.register
+                : !service || service.registration === "not_installed"
+                  ? managed.setup
                   : managed.connect}
             </Button>
           </div>

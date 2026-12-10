@@ -991,6 +991,27 @@ def test_windows_definition_round_trips_with_task_scheduler_logs(tmp_path: Path)
     assert (Path(definition.data_dir) / "logs").is_dir()
 
 
+def test_windows_inspection_accepts_the_previous_priority_without_accepting_other_changes(tmp_path: Path) -> None:
+    adapter = WindowsTaskSchedulerAdapter(
+        config_home=tmp_path,
+        identifier=r"\PowerContext Test",
+        user_account=r"CONTOSO\alice",
+        user_sid="S-1-5-21-100-200-300-1001",
+    )
+    definition = _definition(tmp_path)
+    rendered = adapter.render(definition).decode("utf-16")
+    assert "<Priority>6</Priority>" in rendered
+    legacy = rendered.replace("<Priority>6</Priority>", "<Priority>7</Priority>")
+
+    adapter.write(legacy.encode("utf-16"))
+    assert adapter.inspect().state is RegistrationState.INSTALLED
+    assert adapter.inspect().definition == definition
+
+    changed = legacy.replace("<Hidden>true</Hidden>", "<Hidden>false</Hidden>")
+    adapter.write(changed.encode("utf-16"))
+    assert adapter.inspect().state is RegistrationState.INVALID
+
+
 def test_windows_definition_can_disable_login_trigger(tmp_path: Path) -> None:
     adapter = WindowsTaskSchedulerAdapter(
         config_home=tmp_path,

@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   inspect: vi.fn(),
   preflight: vi.fn(),
   apply: vi.fn(),
+  cancel: vi.fn(),
   operationStatus: vi.fn(),
   resume: vi.fn(),
   subscribeOpsProgress: vi.fn(),
@@ -73,7 +74,7 @@ const reference = {
   options: { httpPort: 8000 },
 };
 
-function openSetup(connect = vi.fn(async (_generation: number) => {})) {
+function openSetup(connect = vi.fn(async (_generation: number) => true)) {
   render(
     <LocalServiceDeploymentDialog
       language="en"
@@ -215,6 +216,177 @@ test("reopening with an interrupted installation reviews and resumes the retaine
   expect(connect).toHaveBeenCalledExactlyOnceWith(7, reference.operationId);
 });
 
+test("resuming an interrupted restart still reopens the original space", async () => {
+  const user = userEvent.setup();
+  let activeSpace: string | undefined = "original-space";
+  mocks.preflight.mockResolvedValue({
+    outcome: "succeeded",
+    approval: { ...plan, operation: "restart", options: {} },
+  });
+  mocks.apply.mockImplementation(async () => {
+    activeSpace = undefined;
+    return {
+      outcome: "pending",
+      operationId: reference.operationId,
+      status: {
+        attempt: 1,
+        executionState: "interrupted",
+        recoveryActions: ["preflight"],
+      },
+    };
+  });
+  mocks.resume.mockResolvedValue({
+    outcome: "succeeded",
+    operationId: reference.operationId,
+  });
+  render(
+    <LocalServiceDeploymentDialog
+      language="en"
+      action={{ kind: "operation", operation: "restart" }}
+      open
+      preview={false}
+      connectionPending={false}
+      getGeneration={() => 7}
+      captureRestartRecovery={() => {
+        const original = activeSpace;
+        return original
+          ? async () => {
+              activeSpace = original;
+            }
+          : undefined;
+      }}
+      connect={vi.fn()}
+      onVerified={vi.fn()}
+      onServiceChanged={vi.fn()}
+      onClose={vi.fn()}
+      onPreviewComplete={vi.fn()}
+    />,
+  );
+
+  await user.click(screen.getByRole("button", { name: "Review plan" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Restart service" }),
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "Review recovery plan" }),
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "Restart service" }),
+  );
+  expect(await screen.findByText("Service operation complete")).toBeTruthy();
+  expect(activeSpace).toBe("original-space");
+});
+
+test.each(["cancelled", "succeeded"] as const)(
+  "requests cancellation for the accepted install and displays the producer's %s result",
+  async (outcome) => {
+    const user = userEvent.setup();
+    let publish!: (event: OpsProgress) => void;
+    let finishInstall!: (reply: OpsOperationReply) => void;
+    let finishCancel!: (reply: OpsOperationReply) => void;
+    mocks.subscribeOpsProgress.mockImplementation(async (callback) => {
+      publish = callback;
+      return vi.fn();
+    });
+    mocks.apply.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishInstall = resolve;
+        }),
+    );
+    mocks.cancel.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishCancel = resolve;
+        }),
+    );
+    const connect = openSetup();
+
+    await user.click(screen.getByRole("button", { name: "Review plan" }));
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Install PowerContext service",
+      }),
+    );
+    const accepted: OpsProgress = {
+      approvalId: plan.approvalId,
+      operationId: reference.operationId,
+      requestId: "accepted-install",
+      accepted: true,
+      attempt: 2,
+      sequence: null,
+      phase: "accepted",
+    };
+    act(() => publish({ ...accepted, approvalId: "different-plan" }));
+    expect(
+      screen.queryByRole("button", { name: "Cancel installation" }),
+    ).toBeNull();
+    act(() => publish(accepted));
+    await user.click(
+      screen.getByRole("button", { name: "Cancel installation" }),
+    );
+    expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith({
+      operationId: reference.operationId,
+      attempt: 2,
+    });
+    const acknowledgement: OpsOperationReply = {
+      operationId: reference.operationId,
+      outcome: "pending",
+      status: {
+        operationId: reference.operationId,
+        attempt: 2,
+        phase: "executing",
+        executionState: "unknown",
+        executor: { observation: "not_confirmed_exited" },
+        outcome: "pending",
+        cancelRequested: true,
+        history: [],
+        recoveryActions: [],
+      },
+    };
+    if (outcome === "cancelled") {
+      await act(async () => finishCancel(acknowledgement));
+      expect(screen.getByText(/Cancellation requested/)).toBeTruthy();
+      expect(screen.queryByText("Installation cancelled")).toBeNull();
+    }
+    await act(async () =>
+      finishInstall({ operationId: reference.operationId, outcome }),
+    );
+    if (outcome === "cancelled") {
+      expect(screen.getByText("Installation cancelled")).toBeTruthy();
+      expect(connect).not.toHaveBeenCalled();
+    } else {
+      await act(async () => finishCancel(acknowledgement));
+      expect(screen.queryByText("Installation cancelled")).toBeNull();
+      expect(connect).toHaveBeenCalledExactlyOnceWith(7, reference.operationId);
+    }
+  },
+);
+
+test("keeps the installed service available when the connection handoff is declined", async () => {
+  const user = userEvent.setup();
+  const connect = openSetup();
+  connect.mockResolvedValueOnce(false);
+  mocks.apply.mockResolvedValue({
+    operationId: reference.operationId,
+    outcome: "succeeded",
+  });
+
+  await user.click(screen.getByRole("button", { name: "Review plan" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Install PowerContext service" }),
+  );
+  const retry = await screen.findByRole("button", {
+    name: "Verify and open default space",
+  });
+  expect(
+    screen.queryByText("Could not open the default memory space"),
+  ).toBeNull();
+  await user.click(retry);
+  expect(connect).toHaveBeenCalledTimes(2);
+  expect(mocks.apply).toHaveBeenCalledOnce();
+});
+
 test.each(["already finished", "resume", "check status"])(
   "asks to start a stopped service after repair (%s)",
   async (path) => {
@@ -290,7 +462,7 @@ test.each(["already finished", "resume", "check status"])(
 
 test("closing while installation runs keeps the result available without switching context", async () => {
   const user = userEvent.setup();
-  const connect = vi.fn(async (_generation: number) => {});
+  const connect = vi.fn(async (_generation: number) => true);
   let finishInstall!: (reply: OpsOperationReply) => void;
   mocks.apply.mockImplementation(
     () =>
