@@ -14,6 +14,101 @@
 
 use bytes::Bytes;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::task::{Context, Poll};
+use tokio::sync::mpsc;
+
+/// 一次发送里最多有这么多块响应正文在等调用方取走；取走之前传输器不再读上游。
+const LIVE_CHUNKS: usize = 16;
+
+/// 把响应正文在到达时交给调用方的出口。只有 Core 在 before_send 许可提前交付时，执行器才把它放进
+/// [`AdmittedSend`]。传输器只转发原样交付的 200 SSE 响应；其他响应仍然只随 [`SendOutcome`] 整体返回。
+#[derive(Debug, Clone)]
+pub struct LiveOutput {
+    chunks: mpsc::Sender<Bytes>,
+    shared: Arc<LiveShared>,
+}
+
+/// [`LiveOutput`] 的接收端。所有出口都销毁后，取完剩余的块即结束；[`LiveResponse::complete`] 区分上游正文
+/// 完整结束与中途停止。
+#[derive(Debug)]
+pub struct LiveResponse {
+    chunks: mpsc::Receiver<Bytes>,
+    shared: Arc<LiveShared>,
+}
+
+#[derive(Debug, Default)]
+struct LiveShared {
+    content_type: OnceLock<String>,
+    complete: AtomicBool,
+}
+
+impl LiveOutput {
+    pub fn channel() -> (Self, LiveResponse) {
+        let (sender, receiver) = mpsc::channel(LIVE_CHUNKS);
+        let shared = Arc::new(LiveShared::default());
+        (
+            Self {
+                chunks: sender,
+                shared: shared.clone(),
+            },
+            LiveResponse {
+                chunks: receiver,
+                shared,
+            },
+        )
+    }
+
+    /// 不占用出口的观察句柄：出口都销毁后仍能回答是否交出过内容。
+    pub fn progress(&self) -> LiveProgress {
+        LiveProgress(self.shared.clone())
+    }
+
+    /// 上游正文已经完整读完，交出的块就是全部响应。
+    pub fn complete(self) {
+        self.shared.complete.store(true, Ordering::Release);
+    }
+
+    /// 交出一块响应正文，等到调用方有位置接收。调用方已经不再接收时直接返回，不算传输失败。
+    pub async fn forward(&self, content_type: &str, chunk: Bytes) {
+        self.shared
+            .content_type
+            .get_or_init(|| content_type.to_owned());
+        let _ = self.chunks.send(chunk).await;
+    }
+}
+
+/// 一个 [`LiveOutput`] 的交付进度。
+#[derive(Debug, Clone)]
+pub struct LiveProgress(Arc<LiveShared>);
+
+impl LiveProgress {
+    /// 已经有响应正文从出口交给调用方。
+    pub fn forwarded(&self) -> bool {
+        self.0.content_type.get().is_some()
+    }
+}
+
+impl LiveResponse {
+    pub async fn next(&mut self) -> Option<Bytes> {
+        self.chunks.recv().await
+    }
+
+    pub fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
+        self.chunks.poll_recv(cx)
+    }
+
+    /// 上游响应的 Content-Type；第一块到达之前为 `None`。
+    pub fn content_type(&self) -> Option<&str> {
+        self.shared.content_type.get().map(String::as_str)
+    }
+
+    /// 接收结束后调用：`false` 表示上游正文没有读完，已经取到的块不是完整响应。
+    pub fn complete(&self) -> bool {
+        self.shared.complete.load(Ordering::Acquire)
+    }
+}
 
 /// 一次已获准的发送。
 #[derive(Debug, Clone)]
@@ -28,6 +123,8 @@ pub struct AdmittedSend {
     pub headers: Vec<(String, String)>,
     /// 上游流式（SSE）接收：逐块读入并计量，strict 语义不变。
     pub stream: bool,
+    /// Core 许可提前交付时的响应出口；`None` 时响应只整体返回。
+    pub live: Option<LiveOutput>,
 }
 
 /// 原始响应 + 传输结果，交给 output/check 后才允许释放。
@@ -84,9 +181,27 @@ pub enum SendIndeterminateReason {
     BufferLimitExceeded,
 }
 
+/// Facts from the actual transport, retained even when its future is cancelled.
+#[derive(Default)]
+pub struct TransportObservation {
+    pub request_body_bytes: Option<u64>,
+    pub http_status: Option<u16>,
+    pub response_first_byte_ms: Option<u64>,
+    pub response_complete_ms: Option<u64>,
+    pub anthropic_usage: Option<serde_json::Value>,
+}
+
 /// 传输器抽象；实现保证只发送 `AdmittedSend`（类型上无法构造未准入的发送）。
 pub trait Transport: Send + Sync {
     fn send<'a>(&'a self, send: AdmittedSend) -> impl Future<Output = SendOutcome> + Send + 'a;
+
+    fn send_observed<'a>(
+        &'a self,
+        send: AdmittedSend,
+        _observation: &'a mut TransportObservation,
+    ) -> impl Future<Output = SendOutcome> + Send + 'a {
+        self.send(send)
+    }
 
     /// 尽力取消上游（strict 检查失败/缓冲超限时必需）。
     /// RPITIT 声明以固化 Send 约束（trait 是公开 API）。
