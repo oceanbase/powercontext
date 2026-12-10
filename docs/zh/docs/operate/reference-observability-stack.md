@@ -108,6 +108,94 @@ powercontext observability down
 - `down` 仅停止参考监控栈容器，不停止业务 Server，也不删除 volume、配置或密码。并发操作冲突由 `operation.lock` 拦截（确认无进程运行后可手动清理残留锁）；端口冲突可在首次初始化时用 `--grafana-port`、`--gateway-port` 调整。模板版本升级不兼容时请使用对应版本处理现有配置。
 - **OTLP 日志与本地审计文件**：启用 `POWERCONTEXT_SERVER_LOGGING_OTLP_ENABLED=true` 后，Server 直接通过 OTLP/HTTP 发送白名单允许的结构化日志并保留控制台输出（队列满或 Collector 不可达不影响业务）。可选 JSON 文件按进程独立存放（单文件 10 MiB、保留 3 个备份、启动时清理至最多 64 组共约 2.5 GiB 名义上限，非严格磁盘配额），Collector 不读取该文件，而是由 OTLP 字段白名单统一裁剪自由文本 message、异常栈与路径。
 
+## 观测已有的模型网关
+
+用 Prometheus 容器能够访问的网关地址启动同一套参考栈。沿用原有的 Server 和网关配置。参考栈会启动监控容器，并写出私有的 `model-gateway.env`，供网关连接 OTLP 接收端。
+
+```bash
+powercontext observability up --server-env /path/to/existing.env \
+  --model-gateway-target host.docker.internal:8787
+powercontext server run --env-file /path/to/existing.env --observability
+```
+
+在不同终端分别启动 Server 和网关。启动或重启网关前，从 `up` 打印的部署目录加载 `model-gateway.env`：
+
+```bash
+set -a
+. /path/to/observability/model-gateway.env
+set +a
+pc-gateway
+```
+
+- **网络与认证**：Docker 必须能访问网关的 HTTP 监听地址。在 Linux 上经宿主机路由时，为 `PC_GATEWAY_LISTEN` 选择合适的绑定，并用宿主机防火墙限制访问。模型监听地址不是回环地址时需要 `PC_GATEWAY_API_KEY`。网关抓取端点无需认证。
+- **同一容器网络**：网关与监控服务在同一容器网络时，用容器名和端口作为抓取目标。使用 Compose 遥测代理时，在该容器中设置 `OTEL_EXPORTER_OTLP_ENDPOINT=http://gateway:8080`。
+
+通过网关发送一次普通的 Chat Completions 或 Responses 请求，等抓取完成后再检查：
+
+```bash
+powercontext observability check --exercise
+```
+
+- **检查范围**：确认网关抓取当前可用、仪表盘使用的指标族可以查询，且被抓取的网关进程至少完成了一次模型调用。少见结果的计数可以为零。这次演练只主动发送一个只读的 Server 请求，网关模型流量需要另外发送。
+- **打开调用**：在 Grafana 打开 **PowerContext · Model Gateway**（`pc-gateway`）。在 **View** 中选择 **Gateway lifecycle**，再点 **Gateway call duration** 上的 exemplar，即可在 Tempo 中打开该采样调用。
+- **证据日志**：生成的配置会启用 Gateway OTLP 证据日志。打开 `up` 或 `status` 打印的 Gateway 日志 URL，或在 Grafana Explore 中选择 Loki，查询 `{service_name="powercontext-gateway"} | json`。Gateway 根 span 的 **Logs for this span** 打开对应的证据日志；带采样 trace ID 的 Loki 日志可以跳回 Tempo。宿主机和容器中的 Gateway 都可以走这条链路，前提是能访问带认证的 OTLP 接收端。日志保留完整的证据 JSON。字段见[证据契约](gateway-evidence.md)。
+- **接到已有部署**：同一个 Collector 也可以把网关 trace 发给 Phoenix。单位、标签和采样见[网关遥测](observability.md#gateway-telemetry)。给已有托管部署加网关监控并保留原配置时，另设 `POWERCONTEXT_OBSERVABILITY_HOME`，并选用空闲的监控端口。
+
+### 查看 Gateway 召回改写
+
+设置 `PC_GATEWAY_CONTEXT_DISAMBIGUATION=on`，配置 Gateway 抓取目标，然后打开 **PowerContext · Gateway Recall**（`pc-gateway-recall`）。
+
+- **Initial recall paths**：按首次路径统计符合条件的外部用户回合，每轮计一次。原文包含回退；复用可以沿用此前的跳过结果。
+- **Prepare after a changed query**：按已记录的 Core 结果统计。同一轮刷新可能再增加一次结果。没有复用绑定也计为空。
+- **读数**：次数由 Prometheus 估算，分母为零时留空。配置卡片显示所选时间范围结束时的配置。Gateway 配置采集不完整或没有抓取目标时，显示 Unknown。
+
+在 **Searchable requests** 里按 Session、首次路径或任一次 prepare 结果筛选已采样的 Gateway trace：
+
+- Session 筛选作用于请求明细。设置 `PC_GATEWAY_SESSION_EVIDENCE=on` 可得到进程内指纹。Session 选择全部时，可以看到未绑定指纹的请求。
+- Trace 按顺序展示准备结果、发送前检查和传输交接。携带上下文的交接表示 Gateway 已把该请求交给传输层；发送结果记录是否观测到完整上游响应。
+- 采样和导出是否可用会影响明细覆盖率。打开 trace 详情需要 Grafana Explore 权限。
+
+展开 **Recall diagnostics** 查看上游尝试、辅助调用延迟、缓存复用和上报覆盖率。这些面板描述运行时的处理过程。按标注核对相关性时，使用[合成样本召回评估](https://github.com/oceanbase/powercontext/tree/master/tests/e2e/gateway_recall)。运行遥测不包含查询和召回正文。
+
+### 查看与对比 Gateway Session
+
+启动 Gateway 时加载生成的遥测环境，并设置 `PC_GATEWAY_SESSION_EVIDENCE=on`。同一宿主会话和 Scope 在同一 Gateway 进程内使用相同指纹。重启或换一个实例后，指纹可能变化。
+
+打开 **PowerContext · Model Gateway**（`pc-gateway`），先设置 Grafana 时间范围：
+
+1. **Global** 显示 Gateway 汇总指标。
+2. 查找会话时，在 **View** 中选择 **Find a fingerprint**，再点 **Recent observed fingerprints** 表中的指纹。链接会保留时间范围并打开该指纹的 **Session** 视图。
+3. 已有指纹时，在 **View** 中选择 **Session**，把指纹粘贴到 **Session fingerprint**。
+4. 也可以在 Loki Explore 中查找指纹：
+
+```text
+{service_name="powercontext-gateway"} | json session="evidence.session_fingerprint" | session!=""
+```
+
+用第二个浏览器标签打开同一仪表盘，即可对比另一个 Session 或时间段。每个标签页各自保留指纹和时间选择。在 **Attempt details** 表中选择 trace ID，即可在 Tempo 中打开采样调用。
+
+- **总量**：全局总量由 Prometheus 根据抓取样本估算计数器增量。Session 总量统计匹配的 Loki 证据。一次尝试和它所属的调用可以落在不同时间范围。
+- **阶段**：两个视图都区分传输交接、重试、收到 HTTP 响应头和发送前拦截。**Upstream HTTP status** 把 HTTP 429 和其他 4xx 分开显示。
+- **体积与延迟**：请求体大小以交给 HTTP 客户端的字节数为准。排查延迟时，比较收到第一个非空 HTTP 响应体分块的耗时，以及读完响应体的耗时。全局视图的体积与延迟图显示分位数。Session 视图显示逐次尝试，每张图或表最多 1,000 条记录。
+
+请求缓存命中率用缓存读取大于零的响应数，除以缓存读取已知的响应数。输入复用率在输入和缓存读取都已知的响应中，用缓存读取 Token 总和除以输入 Token 总和。比较比率时，同时看 **Cache observations in range** 和 **Input reuse sample in range**。
+
+- Token 覆盖统计基于完整适配器响应。明确报告的零仍显示为零。
+- 某个 Token 方向没有报告值，或比率没有可用分母时，不显示数值。
+
+两张 Token 趋势图的单位都是 Token 每秒：
+
+| 视图 | 计算方式 |
+| --- | --- |
+| 全局 | 使用 Grafana 的 Prometheus rate interval，可能包含选定范围开始前的抓取样本 |
+| Session | 按图表间隔回看，最短一秒，只用所选范围内的证据。速率等于观测数量除以图表间隔的秒数 |
+
+如果最后一个分桶的结束时间超出所选范围，Grafana 可能裁掉最后一个点。Session 区间汇总和逐次表仍包含匹配的记录。
+
+选择 **Telemetry** 可检查 Gateway、Collector 和 Loki 的抓取状态、Gateway stdout 证据丢失、OTLP 队列和导出结果，以及 Collector 到 Loki 的导出失败。这些信号覆盖整个部署。证据未启用、导出丢失、Loki 不可用或保留期结束，都可能让 Session 记录缺失。OTLP 成功表示接收端返回 HTTP 2xx。要确认实际存进了后端，再查询 Loki 或 Tempo。字段、采样和隐私边界见 [Gateway 证据](gateway-evidence.md)。
+
+软件包升级会保留已有部署文件。先备份自定义仪表盘，再用新版软件包里的同名文件替换部署中的 `grafana/dashboards/main/pc-gateway.json`，并保留 UID 和链接。如果旧的 `pc-gateway-session.json` 是上一版软件包中未经修改的副本，把它移到 Grafana provisioning 目录以外备份。自定义仪表盘和存储卷留在原地。Grafana 会从 provisioning 目录重新加载仪表盘。
+
 ## 从源码启动（开发验证）
 
 在安装有 Docker Compose、OpenSSL 与 `uv` 的仓库根目录执行：

@@ -48,9 +48,21 @@ Gateway 证据沿用[可观测性契约](observability.md)与[参考监控栈](r
 | 其他终态尝试结果 | `failure` |
 | 任何 delivery 观测 | null |
 
-- `null` 表示分类不可得（非 `success` 或 `noop`）。future 销毁时即便检测到取消信号，也因无法确认实际中断原因而保持 `null`（不归类为 `cancelled`）。详细状态请结合嵌套的 `terminal`、`sending`、`interruption` 与尝试 `outcome` 判断；顶层 `outcome=success` 仅反映上游状态码或释放流程正常。
-- 顶层 `duration_ms` 复制 `call`/`attempt` 耗时（`delivery` 置 `null`，因其 `elapsed_ms` 起点不同）。
-- 托管 Collector 默认接收 Server OTLP 日志并按白名单字段裁剪，**不采集** Gateway stdout，且会丢弃嵌套的 `schema`/`evidence`/`loss`。若需保留完整 JSONL，请直接接入具备有界保留策略的日志采集器并自行验证查询链路。
+- `null` 表示分类不可得，不是 `success` 或 `noop`。销毁时已有取消意图，仍不能据此确认取消原因，因此不记为 `cancelled`。请结合嵌套的 `terminal`、`sending`、`interruption` 与尝试 `outcome` 判断；顶层 `outcome` 不能替代这些事实。
+- 这里的 `success` 只对应上表中的上游状态码或释放结果。降级输出是否获得 strict 释放批准、客户端是否收到、任务是否被采用或已经成功，要另看嵌套字段。
+- 顶层 `duration_ms` 复制 `call` / `attempt` 耗时。`delivery` 为 `null`，因为其 `elapsed_ms` 起点不同。
+
+设置 `PC_GATEWAY_OTLP_LOGS=on` 后，Gateway 同时通过 OTLP/HTTP JSON 发送证据：
+
+| 变量 | 作用 |
+| --- | --- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | 接收端基础地址 |
+| `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | 完整日志地址 |
+| `OTEL_EXPORTER_OTLP_HEADERS`、`OTEL_EXPORTER_OTLP_LOGS_HEADERS` | 导出认证 |
+
+- **Loki 与 stdout**：参考 Collector 把完整 Gateway JSON 正文写入 Loki 的 `service_name="powercontext-gateway"` 日志流，并继续按字段白名单精简 Server 日志。stdout 仍可用于本地审计。采集 stdout 的工具需自行配置轮转和保留期，且不要把同一路证据再写入同一个 Loki。
+- **导出边界**：OTLP 使用独立的有界尽力队列。Collector 故障不改变 Gateway 请求结果，也不改变 stdout。`loss` 只记录 stdout sink 的计数。Loki 保留期和导出失败会造成远端副本缺失。`PC_GATEWAY_EVIDENCE=off` 同时关闭两种输出。
+- **按 trace 或 call 查询**：已采样调用的 OTLP JSON 正文带有 trace ID，可在 Grafana 里用 `trace_id` 在 trace 与日志之间跳转。没有采样 trace 时，查询 `{service_name="powercontext-gateway"} | json | evidence_call_id="<call-id>"`。这些 ID 留在日志正文中。
 
 ## 关联与覆盖范围
 
@@ -74,11 +86,28 @@ Gateway 证据沿用[可观测性契约](observability.md)与[参考监控栈](r
 
 ## 终态与发送事实
 
-`call` 记录包含 `terminal`、`sending`、`attempts`、`upstream_status`、归一化 `usage`、`internal`、`core_status`、`core_error_code`、`core_reason`、可选 `interruption` 与计时字段（`internal=true` 表示宿主用 `X-PowerContext-Turn: internal` 标记了请求，或网关发起了追问消歧调用；两类调用都经过模型检查，并跳过准备、注入、重放与回合捕获。消歧调用有独立的 `call_id`，若父请求有请求 ID 则共享相同请求指纹，其 `turn_kind` 为 `null`；`core_status`/`core_error_code`/`core_reason` 仅在 Core 以 HTTP 400/422 拒绝上下文检查时携带对应状态、错误码和有界原因码，不含请求内容，其余情况为 `null`；`gate_rejected` 表示 Core 带请求级原因码的不可重试 400/422 拒绝并归入 `blocked`，仅 access 层错误码的 400/422 保持 `gate_paused`）：
+调用和尝试记录中的可选 `route` 表示网关入口：`chat`（Chat Completions）或 `responses`（Responses）。证据 sink 无法识别入口时省略该字段。
 
-- **`terminal` 取值**：`release_authorized`、`blocked`、`withheld`、`send_indeterminate`、`not_sent`、`gate_paused`、`degraded`、`admission_expired`、`abandoned`，以及生命周期停止编码 `{"stopped":"deadline_exceeded"}`、`{"stopped":"gateway_shutdown"}`、`{"stopped":"request_cancelled"}`。生命周期快照与证据共享 `pc-gateway-types` 中的 `ExecutionTerminal`、`ModelSendState`（`ManagedOutcome` 仅保留单一终态映射，现有 Rust 重导出名称保持兼容）。
-- **`sending` 与销毁观测**：`sending` 独立记录 `no_send`、`definitely_not_sent`、`possibly_sent` 或 `response_received`（获取响应后即便释放被拒或过期，仍保留 `response_received` 及已知 usage）。pending future 被销毁时保留所有者已确认的终态和发送状态；无已知停止原因的销毁记为 `abandoned`，`interruption` 依据当时信号记为 `cancellation_requested`、`deadline_elapsed` 或 `future_dropped`。传输中途取消维持 `possibly_sent` 与未知 usage。
-- **`attempt` 结果与缓冲区超限**：每个 `attempt` 记录 `attempt`、`outcome`（`possibly_sent`、`delivered`、`upstream_error`、`connect_refused`、`rejected_locally`、`lost_after_handoff`、`timeout_awaiting_response`、`buffer_limit_exceeded`）、`started_ms`、`duration_ms`、`upstream_status`、归一化 `usage`、`response_first_byte_ms` 与 `response_complete_ms`。`timeout_awaiting_response`（含等待响应头及读取正文超时）与 `lost_after_handoff` 均禁止自动重试；部分响应失败保留已观察到的状态码与首字节时间，响应体超限时调用记为 `withheld`、`sending` 为 `possibly_sent` 并仅产生一次 `buffer_limit_exceeded` 尝试（不释放响应前缀、不重试，降级直通亦然）。
+`call` 记录包含 `terminal`、`sending`、`attempts`、`upstream_status`、归一化 `usage`、`internal`、`core_status`、`core_error_code`、`core_reason`、可选 `interruption` 与计时字段。
+
+- **`internal`**：为 true 时，表示宿主用 `X-PowerContext-Turn: internal` 标记了请求，或网关发起了追问消歧调用。两类调用都经过模型检查，并跳过准备、注入、重放与回合捕获。消歧调用有独立的 `call_id`；父请求有请求 ID 时共享同一请求指纹，其 `turn_kind` 为 `null`。
+- **Core 拒绝字段**：`core_status`、`core_error_code`、`core_reason` 始终存在。只有 Core 以 HTTP 400 或 422 拒绝上下文检查时，才填入 HTTP 状态、Core 错误码和有界原因码，不含请求内容；其余情况为 `null`。
+- **`terminal` 取值**：`release_authorized`、`blocked`、`withheld`、`send_indeterminate`、`not_sent`、`gate_paused`、`gate_rejected`、`degraded`、`admission_expired`、`abandoned`，以及 `{"stopped":"deadline_exceeded"}`、`{"stopped":"gateway_shutdown"}`、`{"stopped":"request_cancelled"}`。`gate_rejected` 是 Core 带请求级原因码的不可重试 400/422 拒绝，归入 `blocked`；只有 access 层错误码的 400/422 仍为 `gate_paused`。生命周期快照与证据共享 `pc-gateway-types` 中的 `ExecutionTerminal`、`ModelSendState`。`ManagedOutcome` 只保留一处终态映射；core 与 evidence 现有 Rust 导入名称继续通过重导出提供。
+- **`sending`**：独立记录 `no_send`、`definitely_not_sent`、`possibly_sent` 或 `response_received`。取得响应后再发生释放拒绝或期限过期，仍保留 `response_received` 与已上报的 usage。
+- **销毁观测**：执行所有者记录已确认的期限、停机或取消。pending future 被销毁时，证据保留所有者已确认的终态和发送事实；没有已知停止原因的销毁记为 `abandoned`。此时 `interruption` 只描述销毁瞬间看到的信号：共享取消信号已设置时为 `cancellation_requested`，否则宿主期限已过时为 `deadline_elapsed`，其余为 `future_dropped`。已确认的停止原因看共享执行终态。证据层不新增取消权或定时器。传输途中取消保持 `possibly_sent` 与未知 usage，不能记成 `not_sent`。
+- **`attempt` 结果**：每个 `attempt` 记录 `attempt`、`outcome`、`started_ms`、`duration_ms`、`upstream_status`、归一化 `usage`、`response_first_byte_ms` 与 `response_complete_ms`。`outcome` 取值为 `possibly_sent`（pending 发送被中断）、`delivered`、`upstream_error`（完整 HTTP 响应且状态码 >= 400）、`connect_refused`、`rejected_locally`、`lost_after_handoff`、`timeout_awaiting_response`、`buffer_limit_exceeded`。
+- **超时与部分响应**：部分响应失败保留已观察到的状态码与首字节时间，完整响应时间和 usage 保持未知。`timeout_awaiting_response` 覆盖等待响应头超时和读取正文超时（含已收到部分正文）；`lost_after_handoff` 表示其他传输或正文读取失败。两者都不自动重试。transport 交付完整响应后，解码或释放失败仍保留 usage。
+- **响应缓冲区超限**：调用记为 `withheld`，发送事实为 `possibly_sent`，只产生一次 `buffer_limit_exceeded` 尝试。usage 与完整响应时间未知，已观察到的状态码和首字节时间予以保留。不释放响应前缀，也不重试，降级直通同样如此。容量限制的拒绝结论与可能计费事实分开保留。
+
+- **请求体大小与 HTTP 事实**：可选字段 `request_body_bytes` 记录补充上下文、渲染及协议转换完成后交给 HTTP 客户端的最终请求体字节数，不含 HTTP 头或分帧。连接被拒绝时仍可知道交接大小，即使上游收到零字节。请求构建失败、未到达 HTTP 客户端，或使用 CLI 传输时，大小未知。发送前拦截没有尝试记录。只有收到真实上游响应头才有 `http_status`。取消保留已观测到的传输事实。HTTP 正文读到 EOF 即可得到完整响应时长，后续适配失败也会保留该值。CLI 尝试可在 `response_complete_ms` 中记录执行时长，但没有 `http_status`，也不计入 HTTP 延迟。已采样 trace 的 `upstream.send` span 带有对应的 `attempt` 序号。
+
+### Session 指纹
+
+设置 `PC_GATEWAY_SESSION_EVIDENCE=on` 后，调用、尝试、交付记录及已采样的根 span 会加入 `session_fingerprint`。
+
+- **派生范围**：Gateway 用已识别的带命名空间宿主会话 ID 和所选 Scope 派生指纹。随机密钥属于当前 Gateway 进程及其配置的 Core 连接。同一宿主会话与 Scope 在当前进程内使用同一指纹；进程重启后重新派生。不同进程、Scope 和宿主身份命名空间各自独立。
+- **省略条件**：没有宿主会话 ID 的调用和内部回合省略该字段，包括只有上游缓存键、或用历史推导身份重放准备结果的调用。
+- **查询与保留**：Session 通过 Loki 日志 JSON 正文查询。指纹不进入指标标签或 Loki 流索引。该值供运维人员关联记录，本身不授予访问权限。能查询遥测后端的人可以读取指纹及关联的运维记录。请使用带认证的监控栈，限制查看权限，并按监控栈保留期管理已有观测。
 
 ## Usage 映射
 
@@ -93,8 +122,9 @@ Gateway 证据沿用[可观测性契约](observability.md)与[参考监控栈](r
 | 缓存读取 | `usage.prompt_tokens_details.cached_tokens` | `usage.input_tokens_details.cached_tokens` |
 | 缓存写入 | 未知 | 未知 |
 
-- 上述输入字段已包含缓存读取 Token，切勿再与缓存读取相加或从中扣除；不会把 Anthropic 缓存字段猜测映射为 OpenAI 字段。缺失、畸形或负数计为未知，明确上报的 `0` 记为已知零，仅含 `total_tokens` 无法推导输入输出拆分。
-- SSE 仅读取 Chat usage chunk 中的明确 usage 对象或 Responses 的 `response.usage`（保留最后一个有效对象而不累加）。SSE 媒体类型剥离参数后大小写不敏感匹配；usage 与首内容检测仅跳过流开头的单个 UTF-8 BOM（首内容字节偏移仍以含 BOM 的原始字节为准），响应体与 `Content-Type` 原样透传。
+- 上述输入数量**包含**缓存读取，不能再把缓存读取加到输入上，也不能从已上报的输入字段中减掉。Claude Code print-mode 适配器收到原生 usage 后使用 `anthropic`：直接读取 `cache_read_input_tokens`、`cache_creation_input_tokens` 和 `output_tokens`；读取、写入以及未缓存 `input_tokens` 三者都已知时才相加得到总输入。契约见 [Anthropic 提示缓存](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)。其他当前适配器的缓存写入保持未知。
+- 缺失、`null`、畸形或负数保持未知；明确上报的 `0` 记为已知零。仅有 `total_tokens` 不能确定输入与输出。SSE 只采用 Chat usage chunk 中明确的 usage 对象，或 Responses 事件的 `response.usage`，保留最后一个对象而不累加。SSE usage 缺失或无法解析时保持未知。
+- SSE 媒体类型在去掉参数后按大小写不敏感比较。usage 与首内容检测只跳过流开头的一个 UTF-8 BOM；首内容字节偏移仍按含 BOM 的原始字节计算。响应体与原始 `Content-Type` 原样保留。这不扩大 Core 接受的流式协议范围。
 
 ## 计时与 HTTP 交付
 

@@ -314,11 +314,17 @@ fn session_commands_work_without_a_connection_and_reject_untrusted_callers() {
 
 #[test]
 fn ops_commands_require_the_packaged_main_window_and_reject_arbitrary_input() {
-    use powercontext_desktop::{commands, ops_bridge::OpsHost};
+    use powercontext_desktop::{
+        commands::{self, LocalModelState},
+        local_models::LocalModelStore,
+        ops_bridge::OpsHost,
+    };
     use serde_json::json;
     use tauri::Manager;
+    let vault = std::sync::Arc::new(powercontext_desktop::credentials::NativeVault);
     let app = mock_builder()
         .manage(OpsHost::new(None, None, None))
+        .manage(LocalModelState(Ok(LocalModelStore::ephemeral(vault))))
         .invoke_handler(tauri::generate_handler![
             commands::ops_inspect,
             commands::ops_config_validate,
@@ -327,7 +333,11 @@ fn ops_commands_require_the_packaged_main_window_and_reject_arbitrary_input() {
             commands::ops_resume,
             commands::ops_operation_status,
             commands::ops_cancel,
-            commands::ops_references
+            commands::ops_references,
+            commands::ops_local_model_status,
+            commands::ops_check_local_model,
+            commands::ops_save_local_model_config,
+            commands::ops_check_agent_model_config
         ])
         .build(test_context())
         .unwrap();
@@ -383,6 +393,22 @@ fn ops_commands_require_the_packaged_main_window_and_reject_arbitrary_input() {
             "ops_cancel",
             json!({"input":{"operationId":"operation","attempt":0}}),
             Some("invalid_input"),
+        ),
+        ("ops_local_model_status", json!({}), None),
+        (
+            "ops_check_local_model",
+            json!({"input":{"capability":"generation","protocol":"openai_chat","endpoint":"https://api.example.com/v1","useStoredCredential":false}}),
+            None,
+        ),
+        (
+            "ops_save_local_model_config",
+            json!({"input":{"capability":"generation","protocol":"openai_chat","endpoint":"ftp://invalid","model":"qwen-plus","storage":"persistent"}}),
+            None,
+        ),
+        (
+            "ops_check_agent_model_config",
+            json!({"input":{"capability":"generation"}}),
+            None,
         ),
     ] {
         let permitted = invoke("main", LOCAL_ORIGIN, command, body.clone());
