@@ -127,6 +127,8 @@ async function fixture(options: { maxPreflights?: number; referenced?: ReadonlyS
   }
   const delivery = {
     get: vi.fn(get), getForLaunch: vi.fn(getForLaunch),
+    withLaunchBundle: async (context, id, use) => use(await getForLaunch(context, id)),
+    canForgetLaunchHistory: () => false,
     prepare: vi.fn<DeliveryService['prepare']>(async (context, input) => {
       await setDelivery(await preflight.validateForPrepare(context, input))
       return get(context, id)
@@ -568,11 +570,13 @@ describe('launch and recovery', () => {
     }
     const delivery: DeliveryService = {
       ...f.delivery,
-      getForLaunch: vi.fn(async (_ctx, deliveryId) => {
+      getForLaunch: async (_ctx, deliveryId) => {
         const item = bundles.get(deliveryId)
         if (!item) throw new HandoffError('not_found')
         return item
-      }),
+      },
+      withLaunchBundle: async (ctx, deliveryId, use) => use(await delivery.getForLaunch(ctx, deliveryId)),
+      canForgetLaunchHistory: (_owner, deliveryId) => !live.has(deliveryId),
     }
     const records = launchRecords(join(f.root, 'launch-reclaim'), 2)
     const launch = new LaunchService({
@@ -580,7 +584,6 @@ describe('launch and recovery', () => {
       preflight: f.preflight,
       records,
       requireLocal: f.authority.requireLocal,
-      referencedDeliveryIds: () => live,
       plan: f.plan,
       signal,
     })

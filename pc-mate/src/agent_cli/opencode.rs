@@ -42,6 +42,9 @@ impl AgentRunner for OpencodeRunner {
     }
 
     async fn run(&self, run: AgentRun, _agent: &AgentConfig) -> Result<AgentResult> {
+        if !run.images.is_empty() {
+            bail!("the opencode runner does not support image inputs");
+        }
         // OpenCode has no documented flag that removes its write and shell tools for one run, and its
         // `permission` schema differs between major versions. An empty config only removes user and
         // project configuration — the built-in `edit`, `write` and `bash` tools stay available, so a
@@ -169,6 +172,7 @@ mod tests {
         AgentRun {
             prompt: "create a marker file".to_string(),
             cwd: cwd.to_path_buf(),
+            images: Vec::new(),
             env: BTreeMap::new(),
             model: None,
             read_only,
@@ -229,6 +233,7 @@ mod tests {
                 AgentRun {
                     prompt: "work".into(),
                     cwd: worktree.clone(),
+                    images: Vec::new(),
                     env: BTreeMap::new(),
                     model: None,
                     read_only: false,

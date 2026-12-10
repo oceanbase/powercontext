@@ -80,7 +80,6 @@ interface Options {
   preflight: Pick<PreflightService, 'validateForLaunch'>
   records: HandoffRecords<LaunchRecord>
   plan: LaunchPlanner
-  referencedDeliveryIds?: () => ReadonlySet<string>
   requireLocal(): void
   signal: AbortSignal
 }
@@ -121,9 +120,8 @@ export class LaunchService {
     await Promise.allSettled(Array.from(this.pending.values(), item => item.done))
   }
 
-  maintain(knownReferenced?: ReadonlySet<string>): void {
-    const shouldRemove = this.reclaimable(knownReferenced)
-    if (shouldRemove) this.options.records.reclaim(shouldRemove)
+  maintain(): void {
+    this.options.records.reclaim(candidate => this.canReclaim(candidate))
   }
 
   list(context: CallContext, deliveryId: string, sessionId: string): LaunchView[] {
@@ -178,12 +176,18 @@ export class LaunchService {
   }
 
   private async run(context: CallContext, key: string, deliveryId: string, previous: LaunchRecord | undefined, pending: Pending) {
-    const { input } = pending
     const deadline = AbortSignal.timeout(CHECK_TIMEOUT_MS)
     const signal = AbortSignal.any([context.signal, pending.controller.signal, this.options.signal, deadline])
     const call = { ...context, signal }
     signal.throwIfAborted()
-    const bundle = await this.options.delivery.getForLaunch(call, deliveryId)
+    return this.options.delivery.withLaunchBundle(call, deliveryId, bundle =>
+      this.runWithBundle(call, key, deliveryId, bundle, previous, pending, deadline))
+  }
+
+  private async runWithBundle(call: CallContext, key: string, deliveryId: string, bundle: LaunchBundle,
+    previous: LaunchRecord | undefined, pending: Pending, deadline: AbortSignal) {
+    const { input } = pending
+    const { signal } = call
     if (bundle.source.sessionId !== input.sessionId || bundle.deliveryId !== deliveryId) throw new HandoffError('not_found')
     if (bundle.binding.targetId !== input.targetId || !sameSource(bundle.source, bundle.binding.source)
       || (previous && (bundle.packageSha256 !== previous.packageSha256
@@ -191,7 +195,7 @@ export class LaunchService {
       throw new HandoffError('binding_mismatch')
     }
     const record: LaunchRecord = {
-      schema: SCHEMA, ownerId: context.ownerId, sessionId: bundle.source.sessionId,
+      schema: SCHEMA, ownerId: call.ownerId, sessionId: bundle.source.sessionId,
       deliveryId, targetId: bundle.binding.targetId, packageSha256: bundle.packageSha256,
       receiptAttemptId: bundle.receiptAttempt.receiptAttemptId,
       attempts: (previous?.attempts ?? []).map(attempt =>
@@ -216,7 +220,7 @@ export class LaunchService {
       signal.throwIfAborted()
       this.options.requireLocal()
       record.attempts.push(attempt)
-      this.options.records.save(key, record, previous === undefined, this.reclaimable())
+      this.options.records.save(key, record, previous === undefined, candidate => this.canReclaim(candidate))
       // No await between durable requested and the issuance decision. Cancelling a dispatched action
       // cannot change its outcome; persist the actual observation even if the HTTP client disconnects.
       pending.dispatched = true
@@ -230,20 +234,18 @@ export class LaunchService {
       if (!signal.aborted || deadline.aborted || pending.dispatched) throw error
       const cancelled = result(attempt, 'cancelled')
       record.attempts.push({ ...attempt, ...cancelled })
-      this.options.records.save(key, record, previous === undefined, this.reclaimable())
+      this.options.records.save(key, record, previous === undefined, candidate => this.canReclaim(candidate))
       return publicAttempt(cancelled)
     }
   }
 
-  private reclaimable(knownReferenced?: ReadonlySet<string>) {
-    const references = knownReferenced ? () => knownReferenced : this.options.referencedDeliveryIds
-    if (!references) return undefined
-    let referenced: ReadonlySet<string> | undefined
-    return (record: LaunchRecord) => {
-      const key = keyFor(record.ownerId, record.deliveryId)
-      if (this.pending.has(key) || record.attempts.some(attempt => attempt.state === 'requested')) return false
-      return !(referenced ??= references()).has(record.deliveryId)
-    }
+  private canReclaim(record: LaunchRecord): boolean {
+    // Interrupted dispatch may still have opened the target. Keep the evidence across restarts.
+    return typeof record.ownerId === 'string' && typeof record.deliveryId === 'string'
+      && !this.pending.has(keyFor(record.ownerId, record.deliveryId))
+      && Array.isArray(record.attempts) && record.attempts.length > 0
+      && record.attempts.every(attempt => ['opened', 'failed', 'cancelled'].includes(attempt?.state))
+      && this.options.delivery.canForgetLaunchHistory(record.ownerId, record.deliveryId)
   }
 
   private read(context: CallContext, key: string, sessionId: string): LaunchRecord | undefined {

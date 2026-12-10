@@ -73,7 +73,6 @@ export function createHandoffServices({ root, authority, catalog, client, signal
   })
   const launch = new LaunchService({
     preflight, delivery, requireLocal: () => authority.requireLocal(),
-    referencedDeliveryIds: () => delivery.referencedDeliveryIds(),
     plan: plan ?? ((target, cwd, intent) => planNativeLaunch(target, cwd, intent, authorization)),
     records: launchRecords(join(root, 'launch-attempts')), signal,
   })
@@ -85,9 +84,10 @@ export function createHandoffServices({ root, authority, catalog, client, signal
       launch.maintain()
     },
     async close() {
-      // Closing delivery stops any pending preparation. Hold the Host lease until
-      // both stores have finished settling work and recording outcomes.
-      const [, , shutdown] = await Promise.allSettled([preflight.drain(), launch.drain(), delivery.close()])
+      // Stop preparation immediately, but keep the writer lease while a launch consumes its package.
+      const [, , shutdown] = await Promise.allSettled([
+        preflight.drain(), launch.drain(), delivery.close({ waitForReaders: true }),
+      ])
       if (shutdown.status === 'rejected') throw shutdown.reason
     },
   }

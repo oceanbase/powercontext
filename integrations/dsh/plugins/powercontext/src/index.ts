@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url'
 import { PowerContextClient } from './client.ts'
 import { registerCommands } from './commands.ts'
 import { resolveConfig, type PluginConfig } from './config.ts'
-import { createDiagnosticEmitter } from './diagnostics.ts'
+import { createDiagnosticEmitter, logSafely } from './diagnostics.ts'
 import { PLUGIN_NAME } from './errors.ts'
 import type { PluginRuntime } from './invoke.ts'
 import { registerMcp, registerMcpPolicy, type McpScopeResolutionRequest } from './mcp.ts'
@@ -97,13 +97,23 @@ function createRuntime(ctx: Context, config: PluginConfig): PluginRuntime {
 
 type SessionScopeResolver = (request: McpScopeResolutionRequest) => Promise<string | undefined>
 
+/** The Scope a session's latest prompt resolved in its pre-step, and which prompt that was. */
+interface PromptScope {
+  scopeId: string | undefined
+  attempt: number
+}
+
 function createSessionScopeResolver(runtime: PluginRuntime): {
-  forPreStep: SessionScopeResolver
+  forPrompt: (sessionId: string) => SessionScopeResolver
   forTool: SessionScopeResolver
   current: (sessionId: string, cwd: string | undefined) => string | undefined
-  forSession: (sessionId: string) => string | undefined
+  forGateway: (sessionId: string) => PromptScope
 } {
   const cache = new Map<string, { cwd?: string; scopeId: string }>()
+  // Gateway routing reads only what each prompt's pre-step resolved, an unresolved result included. Recall replay,
+  // Core's checks and capture all follow the Scope header, so a tool resolution that succeeds after a failed
+  // pre-step, uses another cwd or fails must not move the prompt's remaining model requests to another Scope.
+  const promptScopes = new Map<string, PromptScope>()
   const keyFor = (sessionId: string | undefined, cwd: string | undefined) => (
     sessionId ? `session:${sessionId}` : `cwd:${cwd ?? ''}`
   )
@@ -118,15 +128,28 @@ function createSessionScopeResolver(runtime: PluginRuntime): {
     return scopeId
   }
   return {
-    forPreStep: request => resolve(request, true),
+    // DSH runs the pre-step before every step of the agent loop, but only a step that brings the prompt's messages
+    // resolves the Scope. That resolution starts the prompt's snapshot as unresolved and fills it; a later step of
+    // the same prompt, such as a tool continuation, leaves it as it is.
+    forPrompt: (sessionId) => async (request) => {
+      const attempt = (promptScopes.get(sessionId)?.attempt ?? 0) + 1
+      promptScopes.set(sessionId, { scopeId: undefined, attempt })
+      const scopeId = await resolve(request, true)
+      // A later prompt of the session owns the snapshot once its resolution has started.
+      if (promptScopes.get(sessionId)?.attempt === attempt) promptScopes.set(sessionId, { scopeId, attempt })
+      return scopeId
+    },
     forTool: request => resolve(request, false),
+    forGateway: (sessionId) => {
+      // A request without a session ID cannot be matched to a prompt's resolution.
+      if (!sessionId) return { scopeId: undefined, attempt: 0 }
+      return promptScopes.get(sessionId) ?? { scopeId: undefined, attempt: 0 }
+    },
     // Reads what the session's latest resolution left, without contacting the Server.
     current: (sessionId, cwd) => {
       const cached = cache.get(keyFor(sessionId, cwd))
       return cached && cached.cwd === cwd ? cached.scopeId : undefined
     },
-    // A model request names its session but not its directory; the pre-step of the same step resolved for it.
-    forSession: sessionId => cache.get(keyFor(sessionId, undefined))?.scopeId,
   }
 }
 
@@ -171,7 +194,7 @@ function registerRecall(
   ctx: Context,
   runtime: PluginRuntime,
   createUserMessage: CreateUserMessage,
-  resolveSessionScope: SessionScopeResolver,
+  resolvePromptScope: (sessionId: string) => SessionScopeResolver,
   sessions: GatewaySessions | undefined,
 ): void {
   if (sessions) {
@@ -192,6 +215,7 @@ function registerRecall(
     // The model is selected per step, so one session can move between the gateway route and a direct provider.
     const onGateway = sessions !== undefined && payload.modelSelection?.provider === GATEWAY_PROVIDER
     sessions?.update(payload.agent, onGateway)
+    const resolveSessionScope = resolvePromptScope(payload.agent.session.header.id)
     return runRecallPreStep({
       messages: payload.messages,
       next,
@@ -233,45 +257,61 @@ const CONVERSATION_HEADER = 'X-PowerContext-Conversation-ID'
 const HEADER_VALUE = /^[\x21-\x7e]{1,256}$/
 /** With the value `internal`, the gateway neither prepares, injects nor captures the request as a turn. */
 const TURN_HEADER = 'X-PowerContext-Turn'
-
-/** The Scope in which the gateway recalls and captures the request; without it the gateway uses its own default. */
+/** Selects the Scope in which the gateway prepares, checks and captures a request, instead of its default Scope. */
 const SCOPE_HEADER = 'X-PowerContext-Scope-ID'
+// The gateway accepts one ID of 1-256 visible ASCII characters other than `,`. Scopes from early releases can have
+// IDs outside this syntax; sending one would fail the request, and `Headers.set` throws on non-Latin-1 text.
+const GATEWAY_SCOPE_ID = /^[\x21-\x2b\x2d-\x7e]{1,256}$/
 
 /**
  * Name the gateway conversation on each model request of a session's agent loop. DSH marks its other model
  * requests, such as compaction, session titles and auto review, with a `purpose`; they are not turns of the
  * conversation, so they are marked internal instead. The hook is synchronous and must not throw.
  *
- * A request on the plugin's gateway route also names the Scope that the step's pre-step resolved. When that
- * resolution failed or found no Scope, the request is marked internal: the gateway forwards it without memory
- * rather than recalling from, or capturing into, its own default Scope.
+ * A request to a gateway-bound provider, internal ones included, also carries the Scope that the session's latest
+ * prompt resolved in its pre-step. When that prompt resolved no Scope, resolved one whose ID the gateway does not
+ * accept, or cannot be identified, the request is marked internal instead, so the gateway neither prepares nor
+ * captures it in its default Scope.
  */
-function registerGatewayHeaders(ctx: Context, options: {
+function registerGatewayHeaders(ctx: Context, runtime: PluginRuntime, options: {
+  /** Whether providers that are not gateway-bound also receive the conversation and internal markers. */
   everyProvider: boolean
-  routeScope?: (sessionId: string) => string | undefined
+  gatewayBound: (provider: unknown) => boolean
+  promptScope: (sessionId: string) => PromptScope
 }): void {
+  const reported = new Map<string, number>()
   ctx.on('llm-pi-ai/request-headers', ((
-    request: { sessionId?: unknown; purpose?: unknown; provider?: unknown },
+    request: { provider?: unknown; sessionId?: unknown; purpose?: unknown },
     _headers: Headers,
     next: () => Headers,
   ) => {
     const result = next()
-    const onRoute = options.routeScope !== undefined && request.provider === GATEWAY_PROVIDER
-    if (!options.everyProvider && !onRoute) return result
-    if (request.purpose !== undefined) {
-      result.set(TURN_HEADER, 'internal')
-      return result
-    }
-    const conversation = typeof request.sessionId === 'string' ? request.sessionId : undefined
-    if (onRoute) {
-      const scopeId = conversation === undefined ? undefined : options.routeScope?.(conversation)
-      if (!scopeId || !HEADER_VALUE.test(scopeId)) {
-        result.set(TURN_HEADER, 'internal')
-        return result
+    const bound = options.gatewayBound(request.provider)
+    if (!options.everyProvider && !bound) return result
+    const conversation = request.sessionId
+    let internal = request.purpose !== undefined
+    // Only the gateway reads the Scope, so a provider that DSH calls directly does not receive it.
+    if (bound) {
+      const sessionId = typeof conversation === 'string' ? conversation : ''
+      const resolved = options.promptScope(sessionId)
+      if (resolved.scopeId !== undefined && GATEWAY_SCOPE_ID.test(resolved.scopeId)) {
+        result.set(SCOPE_HEADER, resolved.scopeId)
+      } else {
+        // Without the header the gateway would prepare and capture the turn in its default Scope, not the
+        // workspace's. An internal request is still checked by Core, but is neither prepared nor captured.
+        internal = true
+        if (reported.get(sessionId) !== resolved.attempt) {
+          reported.set(sessionId, resolved.attempt)
+          const reason = resolved.scopeId === undefined ? 'scope_unresolved' : 'scope_id_unsupported'
+          logSafely(runtime.log, { event: 'gateway_scope', outcome: 'skipped', reason })
+        }
       }
-      result.set(SCOPE_HEADER, scopeId)
     }
-    if (conversation !== undefined && HEADER_VALUE.test(conversation)) result.set(CONVERSATION_HEADER, conversation)
+    if (internal) {
+      result.set(TURN_HEADER, 'internal')
+    } else if (typeof conversation === 'string' && HEADER_VALUE.test(conversation)) {
+      result.set(CONVERSATION_HEADER, conversation)
+    }
     return result
   }) as never)
 }
@@ -303,17 +343,21 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       ).effect(execute))
     : undefined
   registerGuidance(ctx, route ? GATEWAY_PROVIDER : undefined)
-  registerRecall(ctx, runtime, llmMod.createUserMessage, sessionScope.forPreStep, sessions)
-  // With prompt recall off, every provider is taken to be a gateway: the gateway headers go to all of them and
-  // the Scope routing moves from the step's messages to the runtime context. With recall on, a provider that DSH
-  // calls directly must not receive the headers, so they go only to the plugin's own gateway route.
-  const routeScope = route ? sessionScope.forSession : undefined
-  if (!runtime.config.promptRecall) {
-    registerGatewayHeaders(ctx, { everyProvider: true, routeScope })
-    registerScopeRoutingContext(ctx, sessionScope.current)
-  } else if (route) {
-    registerGatewayHeaders(ctx, { everyProvider: false, routeScope })
+  registerRecall(ctx, runtime, llmMod.createUserMessage, sessionScope.forPrompt, sessions)
+  // With prompt recall off, every provider is taken to be a gateway: the conversation and internal markers go to
+  // all of them, the provider named by `gatewayProvider` is gateway-bound, and the Scope routing moves from the
+  // step's messages to the runtime context. With recall on, a provider that DSH calls directly must not receive the
+  // headers, so they go only to the plugin's own gateway route. Gateway-bound requests take their Scope from the
+  // prompt's pre-step, which resolves on every prompt, on the route too.
+  const gatewayProvider = runtime.config.promptRecall ? undefined : runtime.config.gatewayProvider
+  const gatewayBound = (provider: unknown) => (route !== undefined && provider === GATEWAY_PROVIDER)
+    || (gatewayProvider !== undefined && provider === gatewayProvider)
+  if (!runtime.config.promptRecall || route) {
+    registerGatewayHeaders(ctx, runtime, {
+      everyProvider: !runtime.config.promptRecall, gatewayBound, promptScope: sessionScope.forGateway,
+    })
   }
+  if (!runtime.config.promptRecall) registerScopeRoutingContext(ctx, sessionScope.current)
   if (route) registerGatewayRoute(ctx, route, runtime.log)
   registerCommands(ctx, runtime)
   // Its content carries a prepared-context block, which a gateway rejects unless the gateway injected it.

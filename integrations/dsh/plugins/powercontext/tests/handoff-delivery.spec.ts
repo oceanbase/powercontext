@@ -24,6 +24,11 @@ import { PowerContextClient } from '../src/client.ts'
 import type { CallContext, PrepareDeliveryInput, SourceBoundary, VerifiedPreflight } from '../src/handoff/contracts.ts'
 import { LocalDeliveryService } from '../src/handoff/delivery.ts'
 import { createBoundaryReader } from '../src/handoff/boundary-reader.ts'
+import { createHandoffServices } from '../src/handoff/assembly.ts'
+import { TargetCatalog, type TargetAdapter } from '../src/handoff/targets.ts'
+import { createCodexDesktopAdapter } from '../src/handoff/adapters/codex-desktop.ts'
+import { LaunchService, launchRecords } from '../src/handoff/launch.ts'
+import { HandoffError } from '../src/handoff/errors.ts'
 import type { DeliveryOptions } from '../src/handoff/delivery.ts'
 import type { BoundaryReader, WorkEvent } from '../src/handoff/materials.ts'
 import { preparedDigest, sha256, wire } from '../src/handoff/wire.ts'
@@ -694,6 +699,153 @@ describe('local DSH handoff deliveries', () => {
       ]) })
     },
   )
+
+  const adapter: TargetAdapter = {
+    ...createCodexDesktopAdapter({}), qualification: { platform: 'darwin', evidence: 'fixture' },
+    detect: async () => ({ state: 'present', version: '1', configurationKey: 'test' }),
+    checkIntegration: async () => ({ state: 'ready' }),
+    resolveEnvironment: async (_target, cwd) => ({ serverIdentity: 'local-server', scopeId: 'scope-a',
+      effectiveCwd: cwd, configurationGeneration: 'test', newSession: true, unsentPrefill: true, packageAccess: true }),
+    canReadPackage: async () => true, launchIntent: () => ({ draft: 'Open saved package' }),
+  }
+
+  function launchFixture(maxRecords?: number) {
+    const verified = { adapter, target: { state: 'present' as const, version: '1', configurationKey: 'test' },
+      assertCurrent() {} }
+    const validateForLaunch = vi.fn(async () => verified)
+    const dispatch = vi.fn<() => Promise<'opened' | 'unknown'>>(async () => 'opened')
+    const launch = new LaunchService({ delivery: service, preflight: { validateForLaunch },
+      records: launchRecords(join(parent, 'launch-attempts'), maxRecords), requireLocal() {},
+      signal: caller().signal, plan: () => ({ dispatch }) })
+    const run = (id: string) => launch.launch(caller(), id, { targetId: adapter.id,
+      sessionId: source.sessionId, requestId: 'launch' })
+    return { launch, run, validateForLaunch, verified, dispatch }
+  }
+
+  function openForLaunch(now: () => number) {
+    open({ now, preflightGate: { validateForPrepare: async (_ctx, selection) =>
+      ({ ...bindingFor(selection.source, selection.preflightId), targetId: 'codex-desktop' }) } })
+  }
+
+  it.each(['opened', 'failed validation', 'cancelled'] as const)(
+    'holds the package through final launch validation and releases it after %s', async outcome => {
+      let now = Date.now()
+      openForLaunch(() => now)
+      const owner = caller()
+      const { deliveryId } = await service.prepare(owner, input())
+      const confirmedAt = now
+      now += 8 * 86_400_000
+      const f = launchFixture()
+      const validating = deferred<void>()
+      const proceed = deferred<void>()
+      f.validateForLaunch.mockResolvedValueOnce(f.verified).mockImplementationOnce(async () => {
+        validating.resolve()
+        await proceed.promise
+        if (outcome === 'failed validation') throw new HandoffError('binding_mismatch')
+        return f.verified
+      })
+      const result = f.run(deliveryId)
+      await validating.promise
+      let cancel: Promise<unknown> | undefined
+      try {
+        await expect(service.delete(owner, deliveryId)).rejects.toMatchObject({ code: 'not_ready' })
+        await service.prune(owner, async () => confirmedAt)
+        expect((await service.get(owner, deliveryId)).expired).toBe(false)
+        if (outcome === 'cancelled') cancel = f.launch.cancelPending(owner, deliveryId, source.sessionId)
+      } finally { proceed.resolve(); await result.catch(() => undefined) }
+      if (outcome === 'failed validation') await expect(result).rejects.toMatchObject({ code: 'binding_mismatch' })
+      else expect((await result).state).toBe(outcome)
+      await cancel
+      expect(f.dispatch).toHaveBeenCalledTimes(outcome === 'opened' ? 1 : 0)
+      await service.delete(owner, deliveryId)
+      await expect(service.get(owner, deliveryId)).rejects.toMatchObject({ code: 'not_found' })
+    },
+  )
+
+  it('aborts preparation on shutdown while a dispatched launch still holds the delivery writer lease', async () => {
+    const dispatched = deferred<void>()
+    const finish = deferred<'opened'>()
+    const lifetime = new AbortController()
+    const owner = caller()
+    const services = createHandoffServices({
+      root: parent, catalog: new TargetCatalog([adapter], 'darwin'), signal: lifetime.signal, client,
+      authority: { requireLocal() {}, verifySource: async () => {}, sourceConnection: async () => ({
+        serverIdentity: 'local-server', scopeId: 'scope-a', connectionRef: 'profile-a', connectionGeneration: 1,
+      }) },
+      plan: () => ({ dispatch: () => { dispatched.resolve(); return finish.promise } }),
+    })
+    const prepare = async (id: string) => {
+      const selected = { ...source, cwd: parent, messageId: id }
+      const gate = await services.preflight.create(owner, { requestId: id, source: selected, targetId: adapter.id })
+      return services.delivery.prepare(owner, input({ requestId: id, source: selected,
+        preflightId: gate.preflightId, expectedRevision: gate.revision }))
+    }
+    const first = await prepare('first')
+    const opening = services.launch.launch(owner, first.deliveryId,
+      { targetId: adapter.id, sessionId: source.sessionId, requestId: 'open' })
+    await dispatched.promise
+    const writing = deferred<AbortSignal>()
+    fetch.mockImplementationOnce(async (_url, request) => new Promise((_resolve, reject) => {
+      writing.resolve(request.signal!)
+      request.signal!.addEventListener('abort', () => reject(request.signal!.reason), { once: true })
+    }))
+    const preparing = prepare('second')
+    const signal = await writing.promise
+    lifetime.abort()
+    const shutdown = services.close()
+    try {
+      expect(signal.aborted).toBe(true)
+      expect((await preparing).preparationState).toBe('unknown')
+      expect(() => new LocalDeliveryService({ directory })).toThrow()
+    } finally {
+      finish.resolve('opened')
+      await shutdown
+    }
+    expect((await opening).state).toBe('opened')
+    expect((await open().get(owner, first.deliveryId)).preparationState).toBe('prepared')
+  })
+
+  it.each([false, true])('reclaims only ended launches after restart (delivery metadata pruned: %s)', async prune => {
+    let now = Date.now()
+    const day = 86_400_000
+    openForLaunch(() => now)
+    const owner = caller()
+    const prepare = async (id: string) => (await service.prepare(owner, input({ requestId: id,
+      source: { ...source, messageId: id } }))).deliveryId
+    let f = launchFixture(3)
+    const live = await prepare('live')
+    const liveAttempt = await f.run(live)
+    await service.pin(owner, live, true)
+    const unknown = await prepare('uncertain')
+    f.dispatch.mockResolvedValueOnce('unknown')
+    const unknownAttempt = await f.run(unknown)
+    await service.delete(owner, unknown)
+    const ended = await prepare('ended')
+    const endedAttempt = await f.run(ended)
+    // Time while a delivery is still live does not count toward terminal retention.
+    now += 40 * day
+    await service.delete(owner, ended)
+    const fresh = await prepare('new')
+    await service.close()
+    openForLaunch(() => now)
+    f = launchFixture(3)
+    now += 29 * day
+    await service.prune(owner)
+    f.launch.maintain()
+    await expect(f.run(fresh)).rejects.toMatchObject({ code: 'capacity_exceeded' })
+    expect(await f.run(ended)).toEqual(endedAttempt)
+    now += day
+    if (prune) {
+      await service.prune(owner)
+      f.launch.maintain()
+      expect(f.launch.list(owner, ended, source.sessionId)).toEqual([])
+    }
+    expect((await f.run(fresh)).state).toBe('opened')
+    expect(f.launch.list(owner, ended, source.sessionId)).toEqual([])
+    expect(await f.run(unknown)).toEqual(unknownAttempt)
+    expect(await f.run(live)).toEqual(liveAttempt)
+    expect(f.dispatch).toHaveBeenCalledTimes(1)
+  })
 
   it('protects unconfirmed and pinned packages, and serializes deletion with a path consumer', async () => {
     let now = Date.parse(source.workspaceObservedAt)

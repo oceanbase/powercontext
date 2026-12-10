@@ -4053,6 +4053,7 @@ function resolveConfig(config = {}, env = process.env) {
 	const transport = resolveTransport("dsh", env, config.baseUrl, config.allowInsecureHttp, DEFAULTS.baseUrl);
 	if (config.updateChannel !== void 0 && config.updateChannel !== "stable" && config.updateChannel !== "preview") throw new Error("updateChannel must be stable or preview");
 	if (config.updateHold !== void 0 && typeof config.updateHold !== "boolean") throw new Error("updateHold must be a boolean");
+	if (config.gatewayProvider !== void 0 && typeof config.gatewayProvider !== "string") throw new Error("gatewayProvider must be a string");
 	const maxBytes = config.maxBytes ?? DEFAULTS.maxBytes;
 	if (maxBytes < 512 || maxBytes > 32768) throw new Error("maxBytes must be between 512 and 32768");
 	return {
@@ -4070,6 +4071,7 @@ function resolveConfig(config = {}, env = process.env) {
 		requestTimeoutMs: config.requestTimeoutMs ?? DEFAULTS.requestTimeoutMs,
 		maxBytes,
 		promptRecall: envBoolean(env, "POWERCONTEXT_DSH_PROMPT_RECALL") ?? config.promptRecall ?? DEFAULTS.promptRecall,
+		gatewayProvider: envString(env, "POWERCONTEXT_DSH_GATEWAY_PROVIDER") ?? optionalText(config.gatewayProvider),
 		capturePrompts: envBoolean(env, "POWERCONTEXT_DSH_CAPTURE_PROMPTS") ?? config.capturePrompts ?? DEFAULTS.capturePrompts,
 		flushOnCapture: envBoolean(env, "POWERCONTEXT_DSH_FLUSH_ON_CAPTURE") ?? config.flushOnCapture ?? DEFAULTS.flushOnCapture,
 		flushMaxCalls: config.flushMaxCalls ?? DEFAULTS.flushMaxCalls,
@@ -6884,6 +6886,7 @@ var LocalDeliveryService = class {
 	requestIndex = /* @__PURE__ */ new Map();
 	limits;
 	options;
+	readersDrained;
 	closing;
 	constructor(options) {
 		this.options = options;
@@ -7104,12 +7107,6 @@ var LocalDeliveryService = class {
 		for (const record$3 of this.store.records.values()) if (!record$3.deletedAt) ids.add(record$3.binding.preflightId);
 		return ids;
 	}
-	/** Includes in-flight preparation/launch readers and non-retired deliveries. */
-	referencedDeliveryIds() {
-		const ids = new Set([...this.active.keys(), ...this.launchReaders.keys()]);
-		for (const record$3 of this.store.records.values()) if (!record$3.deletedAt && !record$3.expiredAt) ids.add(record$3.deliveryId);
-		return ids;
-	}
 	async prepareVerified(context, gate, normalized, fingerprint$2) {
 		const { preflightId, expectedRevision, source: source$1, requestId: requestId$1 } = normalized;
 		const owner = context.ownerId;
@@ -7276,6 +7273,7 @@ var LocalDeliveryService = class {
 			const remaining = this.launchReaders.get(deliveryId) - 1;
 			if (remaining) this.launchReaders.set(deliveryId, remaining);
 			else this.launchReaders.delete(deliveryId);
+			if (!this.launchReaders.size) this.readersDrained?.();
 		};
 	}
 	async getForLaunch(context, deliveryId) {
@@ -7333,6 +7331,18 @@ var LocalDeliveryService = class {
 			throw safeError(error);
 		}
 	}
+	metadataRetentionElapsed(record$3) {
+		const endedAt = record$3.deletedAt ?? record$3.expiredAt ?? ([
+			"failed",
+			"cancelled",
+			"needs_input"
+		].includes(record$3.preparationState) ? record$3.updatedAt : void 0);
+		return endedAt !== void 0 && this.now - Date.parse(endedAt) >= THIRTY_DAYS;
+	}
+	canForgetLaunchHistory(ownerId, deliveryId) {
+		const record$3 = this.store.records.get(deliveryId);
+		return !record$3 || record$3.ownerId === ownerId && (!record$3.pinned || !!record$3.deletedAt) && !this.active.has(deliveryId) && !this.launchReaders.has(deliveryId) && this.metadataRetentionElapsed(record$3);
+	}
 	/** Only the future exact ACK verifier may supply confirmedAt. No ACK state is written here. */
 	async prune(context, confirmedAt) {
 		this.caller(context);
@@ -7340,12 +7350,7 @@ var LocalDeliveryService = class {
 			this.caller(context);
 			if (original.ownerId !== context.ownerId || original.pinned && !original.deletedAt || this.active.has(original.deliveryId) || this.launchReaders.has(original.deliveryId)) continue;
 			const id = original.deliveryId;
-			const age = this.now - Date.parse(original.deletedAt ?? original.expiredAt ?? original.updatedAt);
-			if ((original.deletedAt || original.expiredAt || [
-				"failed",
-				"cancelled",
-				"needs_input"
-			].includes(original.preparationState)) && age >= THIRTY_DAYS) try {
+			if (this.metadataRetentionElapsed(original)) try {
 				this.store.forget(id);
 				for (const request$2 of original.requests) this.requestIndex.delete(key$1(original.ownerId, request$2.id));
 			} catch (error) {
@@ -7374,11 +7379,14 @@ var LocalDeliveryService = class {
 		}
 	}
 	/** Dispose on Host shutdown. Requests that may have run recover as unknown. */
-	close() {
-		if (this.launchReaders.size) return Promise.reject(new DeliveryError("not_ready"));
+	close({ waitForReaders = false } = {}) {
+		if (!waitForReaders && this.launchReaders.size) return Promise.reject(new DeliveryError("not_ready"));
 		return this.closing ??= (async () => {
 			for (const operation of this.active.values()) operation.controller.abort();
 			await Promise.allSettled([...this.active.values()].map((operation) => operation.done));
+			if (this.launchReaders.size) await new Promise((resolve$1) => {
+				this.readersDrained = resolve$1;
+			});
 			this.store.close();
 		})();
 	}
@@ -8259,9 +8267,8 @@ var LaunchService = class {
 	async drain() {
 		await Promise.allSettled(Array.from(this.pending.values(), (item) => item.done));
 	}
-	maintain(knownReferenced) {
-		const shouldRemove = this.reclaimable(knownReferenced);
-		if (shouldRemove) this.options.records.reclaim(shouldRemove);
+	maintain() {
+		this.options.records.reclaim((candidate) => this.canReclaim(candidate));
 	}
 	list(context, deliveryId, sessionId) {
 		const key$2 = keyFor(context.ownerId, deliveryId);
@@ -8309,7 +8316,6 @@ var LaunchService = class {
 		return pending.done;
 	}
 	async run(context, key$2, deliveryId, previous, pending) {
-		const { input } = pending;
 		const deadline = AbortSignal.timeout(CHECK_TIMEOUT_MS);
 		const signal = AbortSignal.any([
 			context.signal,
@@ -8322,12 +8328,16 @@ var LaunchService = class {
 			signal
 		};
 		signal.throwIfAborted();
-		const bundle = await this.options.delivery.getForLaunch(call$1, deliveryId);
+		return this.options.delivery.withLaunchBundle(call$1, deliveryId, (bundle) => this.runWithBundle(call$1, key$2, deliveryId, bundle, previous, pending, deadline));
+	}
+	async runWithBundle(call$1, key$2, deliveryId, bundle, previous, pending, deadline) {
+		const { input } = pending;
+		const { signal } = call$1;
 		if (bundle.source.sessionId !== input.sessionId || bundle.deliveryId !== deliveryId) throw new HandoffError("not_found");
 		if (bundle.binding.targetId !== input.targetId || !sameSource(bundle.source, bundle.binding.source) || previous && (bundle.packageSha256 !== previous.packageSha256 || bundle.receiptAttempt.receiptAttemptId !== previous.receiptAttemptId)) throw new HandoffError("binding_mismatch");
 		const record$3 = {
 			schema: SCHEMA,
-			ownerId: context.ownerId,
+			ownerId: call$1.ownerId,
 			sessionId: bundle.source.sessionId,
 			deliveryId,
 			targetId: bundle.binding.targetId,
@@ -8360,7 +8370,7 @@ var LaunchService = class {
 			signal.throwIfAborted();
 			this.options.requireLocal();
 			record$3.attempts.push(attempt);
-			this.options.records.save(key$2, record$3, previous === void 0, this.reclaimable());
+			this.options.records.save(key$2, record$3, previous === void 0, (candidate) => this.canReclaim(candidate));
 			pending.dispatched = true;
 			let state;
 			try {
@@ -8386,19 +8396,16 @@ var LaunchService = class {
 				...attempt,
 				...cancelled
 			});
-			this.options.records.save(key$2, record$3, previous === void 0, this.reclaimable());
+			this.options.records.save(key$2, record$3, previous === void 0, (candidate) => this.canReclaim(candidate));
 			return publicAttempt(cancelled);
 		}
 	}
-	reclaimable(knownReferenced) {
-		const references = knownReferenced ? () => knownReferenced : this.options.referencedDeliveryIds;
-		if (!references) return void 0;
-		let referenced;
-		return (record$3) => {
-			const key$2 = keyFor(record$3.ownerId, record$3.deliveryId);
-			if (this.pending.has(key$2) || record$3.attempts.some((attempt) => attempt.state === "requested")) return false;
-			return !(referenced ??= references()).has(record$3.deliveryId);
-		};
+	canReclaim(record$3) {
+		return typeof record$3.ownerId === "string" && typeof record$3.deliveryId === "string" && !this.pending.has(keyFor(record$3.ownerId, record$3.deliveryId)) && Array.isArray(record$3.attempts) && record$3.attempts.length > 0 && record$3.attempts.every((attempt) => [
+			"opened",
+			"failed",
+			"cancelled"
+		].includes(attempt?.state)) && this.options.delivery.canForgetLaunchHistory(record$3.ownerId, record$3.deliveryId);
 	}
 	read(context, key$2, sessionId) {
 		const record$3 = this.options.records.read(key$2);
@@ -8798,7 +8805,6 @@ function createHandoffServices({ root, authority, catalog, client, signal, autho
 		preflight,
 		delivery,
 		requireLocal: () => authority.requireLocal(),
-		referencedDeliveryIds: () => delivery.referencedDeliveryIds(),
 		plan: plan ?? ((target, cwd, intent) => planNativeLaunch(target, cwd, intent, authorization)),
 		records: launchRecords(join(root, "launch-attempts")),
 		signal
@@ -8817,7 +8823,7 @@ function createHandoffServices({ root, authority, catalog, client, signal, autho
 			const [, , shutdown] = await Promise.allSettled([
 				preflight.drain(),
 				launch.drain(),
-				delivery.close()
+				delivery.close({ waitForReaders: true })
 			]);
 			if (shutdown.status === "rejected") throw shutdown.reason;
 		}
@@ -11903,6 +11909,7 @@ function createRuntime(ctx, config) {
 }
 function createSessionScopeResolver(runtime) {
 	const cache = /* @__PURE__ */ new Map();
+	const promptScopes = /* @__PURE__ */ new Map();
 	const keyFor$1 = (sessionId, cwd) => sessionId ? `session:${sessionId}` : `cwd:${cwd ?? ""}`;
 	const resolve$1 = async (request$2, refresh) => {
 		const key$2 = keyFor$1(request$2.sessionId, request$2.cwd);
@@ -11917,13 +11924,34 @@ function createSessionScopeResolver(runtime) {
 		return scopeId;
 	};
 	return {
-		forPreStep: (request$2) => resolve$1(request$2, true),
+		forPrompt: (sessionId) => async (request$2) => {
+			const attempt = (promptScopes.get(sessionId)?.attempt ?? 0) + 1;
+			promptScopes.set(sessionId, {
+				scopeId: void 0,
+				attempt
+			});
+			const scopeId = await resolve$1(request$2, true);
+			if (promptScopes.get(sessionId)?.attempt === attempt) promptScopes.set(sessionId, {
+				scopeId,
+				attempt
+			});
+			return scopeId;
+		},
 		forTool: (request$2) => resolve$1(request$2, false),
+		forGateway: (sessionId) => {
+			if (!sessionId) return {
+				scopeId: void 0,
+				attempt: 0
+			};
+			return promptScopes.get(sessionId) ?? {
+				scopeId: void 0,
+				attempt: 0
+			};
+		},
 		current: (sessionId, cwd) => {
 			const cached = cache.get(keyFor$1(sessionId, cwd));
 			return cached && cached.cwd === cwd ? cached.scopeId : void 0;
-		},
-		forSession: (sessionId) => cache.get(keyFor$1(sessionId, void 0))?.scopeId
+		}
 	};
 }
 /** Runtime-context name of the Scope routing that the plugin contributes while prompt recall is off. */
@@ -11948,13 +11976,14 @@ function registerScopeRoutingContext(ctx, currentScope) {
 		}
 	});
 }
-function registerRecall(ctx, runtime, createUserMessage, resolveSessionScope, sessions) {
+function registerRecall(ctx, runtime, createUserMessage, resolvePromptScope, sessions) {
 	if (sessions) ctx.on("agent/created", ((payload) => {
 		sessions.update(payload.agent, payload.agent.model?.current()?.provider === GATEWAY_PROVIDER);
 	}));
 	ctx.on("agent/pre-step", (async (payload, next) => {
 		const onGateway = sessions !== void 0 && payload.modelSelection?.provider === GATEWAY_PROVIDER;
 		sessions?.update(payload.agent, onGateway);
+		const resolveSessionScope = resolvePromptScope(payload.agent.session.header.id);
 		return runRecallPreStep({
 			messages: payload.messages,
 			next,
@@ -12011,36 +12040,46 @@ const CONVERSATION_HEADER = "X-PowerContext-Conversation-ID";
 const HEADER_VALUE = /^[\x21-\x7e]{1,256}$/;
 /** With the value `internal`, the gateway neither prepares, injects nor captures the request as a turn. */
 const TURN_HEADER = "X-PowerContext-Turn";
-/** The Scope in which the gateway recalls and captures the request; without it the gateway uses its own default. */
+/** Selects the Scope in which the gateway prepares, checks and captures a request, instead of its default Scope. */
 const SCOPE_HEADER = "X-PowerContext-Scope-ID";
+const GATEWAY_SCOPE_ID = /^[\x21-\x2b\x2d-\x7e]{1,256}$/;
 /**
 * Name the gateway conversation on each model request of a session's agent loop. DSH marks its other model
 * requests, such as compaction, session titles and auto review, with a `purpose`; they are not turns of the
 * conversation, so they are marked internal instead. The hook is synchronous and must not throw.
 *
-* A request on the plugin's gateway route also names the Scope that the step's pre-step resolved. When that
-* resolution failed or found no Scope, the request is marked internal: the gateway forwards it without memory
-* rather than recalling from, or capturing into, its own default Scope.
+* A request to a gateway-bound provider, internal ones included, also carries the Scope that the session's latest
+* prompt resolved in its pre-step. When that prompt resolved no Scope, resolved one whose ID the gateway does not
+* accept, or cannot be identified, the request is marked internal instead, so the gateway neither prepares nor
+* captures it in its default Scope.
 */
-function registerGatewayHeaders(ctx, options) {
+function registerGatewayHeaders(ctx, runtime, options) {
+	const reported = /* @__PURE__ */ new Map();
 	ctx.on("llm-pi-ai/request-headers", ((request$2, _headers, next) => {
 		const result$1 = next();
-		const onRoute = options.routeScope !== void 0 && request$2.provider === GATEWAY_PROVIDER;
-		if (!options.everyProvider && !onRoute) return result$1;
-		if (request$2.purpose !== void 0) {
-			result$1.set(TURN_HEADER, "internal");
-			return result$1;
-		}
-		const conversation = typeof request$2.sessionId === "string" ? request$2.sessionId : void 0;
-		if (onRoute) {
-			const scopeId = conversation === void 0 ? void 0 : options.routeScope?.(conversation);
-			if (!scopeId || !HEADER_VALUE.test(scopeId)) {
-				result$1.set(TURN_HEADER, "internal");
-				return result$1;
+		const bound = options.gatewayBound(request$2.provider);
+		if (!options.everyProvider && !bound) return result$1;
+		const conversation = request$2.sessionId;
+		let internal = request$2.purpose !== void 0;
+		if (bound) {
+			const sessionId = typeof conversation === "string" ? conversation : "";
+			const resolved = options.promptScope(sessionId);
+			if (resolved.scopeId !== void 0 && GATEWAY_SCOPE_ID.test(resolved.scopeId)) result$1.set(SCOPE_HEADER, resolved.scopeId);
+			else {
+				internal = true;
+				if (reported.get(sessionId) !== resolved.attempt) {
+					reported.set(sessionId, resolved.attempt);
+					const reason = resolved.scopeId === void 0 ? "scope_unresolved" : "scope_id_unsupported";
+					logSafely(runtime.log, {
+						event: "gateway_scope",
+						outcome: "skipped",
+						reason
+					});
+				}
 			}
-			result$1.set(SCOPE_HEADER, scopeId);
 		}
-		if (conversation !== void 0 && HEADER_VALUE.test(conversation)) result$1.set(CONVERSATION_HEADER, conversation);
+		if (internal) result$1.set(TURN_HEADER, "internal");
+		else if (typeof conversation === "string" && HEADER_VALUE.test(conversation)) result$1.set(CONVERSATION_HEADER, conversation);
 		return result$1;
 	}));
 }
@@ -12069,18 +12108,15 @@ async function apply(ctx, config) {
 	const route = runtime.config.gateway;
 	const sessions = route ? createGatewaySessions((execute$2) => ctx.effect(execute$2)) : void 0;
 	registerGuidance(ctx, route ? GATEWAY_PROVIDER : void 0);
-	registerRecall(ctx, runtime, llmMod.createUserMessage, sessionScope.forPreStep, sessions);
-	const routeScope = route ? sessionScope.forSession : void 0;
-	if (!runtime.config.promptRecall) {
-		registerGatewayHeaders(ctx, {
-			everyProvider: true,
-			routeScope
-		});
-		registerScopeRoutingContext(ctx, sessionScope.current);
-	} else if (route) registerGatewayHeaders(ctx, {
-		everyProvider: false,
-		routeScope
+	registerRecall(ctx, runtime, llmMod.createUserMessage, sessionScope.forPrompt, sessions);
+	const gatewayProvider = runtime.config.promptRecall ? void 0 : runtime.config.gatewayProvider;
+	const gatewayBound = (provider) => route !== void 0 && provider === GATEWAY_PROVIDER || gatewayProvider !== void 0 && provider === gatewayProvider;
+	if (!runtime.config.promptRecall || route) registerGatewayHeaders(ctx, runtime, {
+		everyProvider: !runtime.config.promptRecall,
+		gatewayBound,
+		promptScope: sessionScope.forGateway
 	});
+	if (!runtime.config.promptRecall) registerScopeRoutingContext(ctx, sessionScope.current);
 	if (route) registerGatewayRoute(ctx, route, runtime.log);
 	registerCommands(ctx, runtime);
 	if (runtime.config.promptRecall) registerCompanionMemory(ctx, runtime, sessions?.onGateway);

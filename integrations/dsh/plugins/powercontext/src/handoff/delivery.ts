@@ -105,6 +105,7 @@ export class LocalDeliveryService implements DeliveryService {
   private readonly requestIndex = new Map<string, { deliveryId: string; fingerprint: string }>()
   private readonly limits: typeof defaultLimits
   private readonly options: DeliveryOptions
+  private readersDrained?: () => void
   private closing?: Promise<void>
 
   constructor(options: DeliveryOptions) {
@@ -316,15 +317,6 @@ export class LocalDeliveryService implements DeliveryService {
     return ids
   }
 
-  /** Includes in-flight preparation/launch readers and non-retired deliveries. */
-  referencedDeliveryIds(): ReadonlySet<string> {
-    const ids = new Set<string>([...this.active.keys(), ...this.launchReaders.keys()])
-    for (const record of this.store.records.values()) {
-      if (!record.deletedAt && !record.expiredAt) ids.add(record.deliveryId)
-    }
-    return ids
-  }
-
   private async prepareVerified(context: CallContext, gate: PreflightGate, normalized: NormalizedInput, fingerprint: string) {
     const { preflightId, expectedRevision, source, requestId } = normalized
     const owner = context.ownerId
@@ -459,6 +451,7 @@ export class LocalDeliveryService implements DeliveryService {
       const remaining = this.launchReaders.get(deliveryId)! - 1
       if (remaining) this.launchReaders.set(deliveryId, remaining)
       else this.launchReaders.delete(deliveryId)
+      if (!this.launchReaders.size) this.readersDrained?.()
     }
   }
 
@@ -519,6 +512,19 @@ export class LocalDeliveryService implements DeliveryService {
     }
   }
 
+  private metadataRetentionElapsed(record: DeliveryRecord): boolean {
+    const endedAt = record.deletedAt ?? record.expiredAt
+      ?? (['failed', 'cancelled', 'needs_input'].includes(record.preparationState) ? record.updatedAt : undefined)
+    return endedAt !== undefined && this.now - Date.parse(endedAt) >= THIRTY_DAYS
+  }
+
+  canForgetLaunchHistory(ownerId: string, deliveryId: string): boolean {
+    const record = this.store.records.get(deliveryId)
+    // A forgotten delivery has already passed metadata retention in prune().
+    return !record || (record.ownerId === ownerId && (!record.pinned || !!record.deletedAt)
+      && !this.active.has(deliveryId) && !this.launchReaders.has(deliveryId) && this.metadataRetentionElapsed(record))
+  }
+
   /** Only the future exact ACK verifier may supply confirmedAt. No ACK state is written here. */
   async prune(
     context: CallContext,
@@ -530,9 +536,7 @@ export class LocalDeliveryService implements DeliveryService {
       if (original.ownerId !== context.ownerId || original.pinned && !original.deletedAt
         || this.active.has(original.deliveryId) || this.launchReaders.has(original.deliveryId)) continue
       const id = original.deliveryId
-      const age = this.now - Date.parse(original.deletedAt ?? original.expiredAt ?? original.updatedAt)
-      if ((original.deletedAt || original.expiredAt || ['failed', 'cancelled', 'needs_input'].includes(original.preparationState))
-        && age >= THIRTY_DAYS) {
+      if (this.metadataRetentionElapsed(original)) {
         try {
           this.store.forget(id)
           for (const request of original.requests) this.requestIndex.delete(key(original.ownerId, request.id))
@@ -562,11 +566,12 @@ export class LocalDeliveryService implements DeliveryService {
   }
 
   /** Dispose on Host shutdown. Requests that may have run recover as unknown. */
-  close(): Promise<void> {
-    if (this.launchReaders.size) return Promise.reject(new DeliveryError('not_ready'))
+  close({ waitForReaders = false } = {}): Promise<void> {
+    if (!waitForReaders && this.launchReaders.size) return Promise.reject(new DeliveryError('not_ready'))
     return this.closing ??= (async () => {
       for (const operation of this.active.values()) operation.controller.abort()
       await Promise.allSettled([...this.active.values()].map(operation => operation.done))
+      if (this.launchReaders.size) await new Promise<void>(resolve => { this.readersDrained = resolve })
       this.store.close()
     })()
   }
