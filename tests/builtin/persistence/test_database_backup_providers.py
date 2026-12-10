@@ -31,6 +31,7 @@ from powercontext.builtin.persistence.migrations.backup import (
     ForkBackupProvider,
     ForkWorkflowAcceptance,
     SQLiteBackupProvider,
+    expected_fork_products,
     identify_fork_server,
 )
 from powercontext.builtin.persistence.migrations.models import MigrationError, digest
@@ -139,8 +140,12 @@ def test_sqlite_invalid_target_reports_unsupported_without_creating_anything(tmp
         ("5.7.25-OceanBase seekdb-v1.4.0.0", "OceanBase 4.3.5.3 seekdb (r1.4.0.0)", "seekdb", (1, 4, 0)),
         ("5.7.25", "OceanBase seekdb (r1.1.0.0)", "seekdb", (1, 1, 0)),
         ("5.7.25-OceanBase_CE-v4.6.2.0", "OceanBase", "oceanbase_ai", (4, 6, 2)),
+        ("5.7.25-OceanSeek-v4.6.3.0", "OceanSeek", "oceanseek", (4, 6, 3)),
+        ("5.7.25-OceanSeek-v4.6.3.0", "OceanBase", "oceanseek", (4, 6, 3)),
+        ("5.7.25", "OceanSeek (v4.6.3.0)", "oceanseek", (4, 6, 3)),
         ("8.0.36", "MySQL Community Server", None, None),
         ("5.7.25-OceanBase", "OceanBase seekdb", "seekdb", None),
+        ("5.7.25-OceanSeek", "OceanSeek", "oceanseek", None),
     ],
 )
 def test_server_identity_uses_product_version_instead_of_mysql_handshake_version(
@@ -170,9 +175,20 @@ class _ReadOnlyServer:
     class dialect:
         name = "oceanbase"
 
-    def __init__(self, version: str, comment: str) -> None:
+    def __init__(
+        self,
+        version: str,
+        comment: str,
+        *,
+        compatibility_mode: str = "MYSQL",
+        grants: list[str] | None = None,
+        table_type: str = "BASE TABLE",
+    ) -> None:
         self.version = version
         self.comment = comment
+        self.compatibility_mode = compatibility_mode
+        self.grants = grants if grants is not None else ["GRANT ALL PRIVILEGES ON *.* TO 'root'@'%'"]
+        self.table_type = table_type
         self.queries: list[str] = []
 
     def exec_driver_sql(self, query: str) -> _ReadResult:
@@ -184,7 +200,9 @@ class _ReadOnlyServer:
         if query == "SELECT DATABASE()":
             return _ReadResult([("test",)])
         if query == "SHOW VARIABLES LIKE 'ob_compatibility_mode'":
-            return _ReadResult([("ob_compatibility_mode", "MYSQL")])
+            return _ReadResult([("ob_compatibility_mode", self.compatibility_mode)])
+        if query == "SHOW GRANTS":
+            return _ReadResult([(grant,) for grant in self.grants])
         if query.startswith("SHOW CREATE TABLE"):
             return _ReadResult([("pc_artifacts", "CREATE TABLE pc_artifacts (id INT PRIMARY KEY)")])
         raise AssertionError(query)
@@ -193,7 +211,7 @@ class _ReadOnlyServer:
         sql = str(query)
         self.queries.append(sql)
         if "TABLE_NAME, TABLE_TYPE" in sql:
-            return _ReadResult([("pc_artifacts", "BASE TABLE")])
+            return _ReadResult([("pc_artifacts", self.table_type)])
         if "COUNT(*)" in sql:
             return _ReadResult([(0,)])
         raise AssertionError(sql)
@@ -207,12 +225,14 @@ class _ReadOnlyServer:
         ("seekdb", "1.2.0", True, True),
         ("oceanbase_ai", "4.6.1", False, False),
         ("oceanbase_ai", "4.6.2", True, True),
+        ("oceanseek", "4.6.2", False, False),
+        ("oceanseek", "4.6.3", True, True),
     ],
 )
 def test_product_specific_fork_minimum_never_enables_unaccepted_recovery(
     tmp_path: Path, product: str, version: str, table_available: bool, database_available: bool
 ) -> None:
-    marker = "seekdb" if product == "seekdb" else "OceanBase_CE"
+    marker = "seekdb" if product == "seekdb" else "OceanSeek" if product == "oceanseek" else "OceanBase_CE"
     server = _ReadOnlyServer(f"5.7.25-{marker}-v{version}", marker)
     provider = ForkBackupProvider(
         cast(Connection, server),
@@ -221,6 +241,7 @@ def test_product_specific_fork_minimum_never_enables_unaccepted_recovery(
         directory=tmp_path / "manifests",
     )
     capability = provider.capabilities(context())
+    assert capability.product == product
     assert capability.table_fork_available == table_available
     assert capability.database_fork_available == database_available
     assert not capability.available
@@ -229,6 +250,108 @@ def test_product_specific_fork_minimum_never_enables_unaccepted_recovery(
     assert error.value.code == "backup_unsupported"
     assert all(query.startswith(("SELECT", "SHOW")) for query in server.queries)
     assert not provider.directory.exists()
+
+
+def test_oceanbase_expected_products_accept_oceanseek_and_reject_mismatched_engines(tmp_path: Path) -> None:
+    oceanseek = _ReadOnlyServer("5.7.25-OceanSeek-v4.6.3.0", "OceanSeek")
+    provider = ForkBackupProvider(
+        cast(Connection, oceanseek),
+        database_name="test",
+        expected_product=expected_fork_products("oceanbase"),
+        directory=tmp_path / "manifests",
+    )
+    capability = provider.capabilities(context())
+    assert capability.product == "oceanseek"
+    assert capability.server_version == "4.6.3"
+    assert capability.table_fork_minimum == "4.6.3"
+    assert capability.database_fork_minimum == "4.6.3"
+    assert capability.table_fork_available
+    assert capability.database_fork_available
+    assert not capability.available
+    assert capability.reasons == (
+        "PC has no accepted object, DDL, restart, and configured-target recovery workflow for this engine.",
+    )
+
+    seekdb = _ReadOnlyServer("5.7.25-OceanBase seekdb-v1.4.0.0", "OceanBase seekdb (r1.4.0.0)")
+    mismatched = ForkBackupProvider(
+        cast(Connection, seekdb),
+        database_name="test",
+        expected_product=expected_fork_products("oceanbase"),
+        directory=tmp_path / "manifests",
+    )
+    mismatch_capability = mismatched.capabilities(context())
+    assert mismatch_capability.product == "seekdb"
+    assert not mismatch_capability.available
+    assert mismatch_capability.reasons == ("The actual server product or version does not match the selected backend.",)
+
+
+def test_oceanseek_fork_capabilities_enforce_mysql_mode_grants_and_object_types(tmp_path: Path) -> None:
+    version = "5.7.25-OceanSeek-v4.6.3.0"
+    comment = "OceanSeek"
+    definition = "CREATE TABLE pc_artifacts (id INT PRIMARY KEY)"
+    acceptance = ForkWorkflowAcceptance(
+        product="oceanseek",
+        server_version="4.6.3",
+        server_identity_digest=digest([version, comment]),
+        method="fork_table",
+        schema_fingerprint=digest({"pc_artifacts": definition}),
+        bundle_checksum=context().bundle_checksum,
+        covered_objects=("pc_artifacts",),
+        evidence_reference="oceanseek-unit-acceptance",
+        restore_steps=("Restore via FORK TABLE and atomic RENAME TABLE.",),
+        ddl_verified=True,
+        restart_verified=True,
+        restore_to_original_database=True,
+        cross_table_consistency_verified=True,
+    )
+
+    oracle_tenant = _ReadOnlyServer(version, comment, compatibility_mode="ORACLE")
+    oracle_cap = ForkBackupProvider(
+        cast(Connection, oracle_tenant),
+        database_name="test",
+        expected_product=expected_fork_products("oceanbase"),
+        directory=tmp_path / "oracle",
+        acceptance=acceptance,
+    ).capabilities(context())
+    assert not oracle_cap.available
+    assert oracle_cap.reasons == ("OceanBase and OceanSeek Fork require a verified MySQL user tenant.",)
+
+    no_create = _ReadOnlyServer(version, comment, grants=["GRANT SELECT ON `test`.* TO 'app'@'%'"])
+    grant_cap = ForkBackupProvider(
+        cast(Connection, no_create),
+        database_name="test",
+        expected_product=expected_fork_products("oceanbase"),
+        directory=tmp_path / "grants",
+        acceptance=acceptance,
+    ).capabilities(context())
+    assert not grant_cap.available
+    assert grant_cap.reasons == (
+        "Required Fork SELECT/CREATE permissions could not be verified from the current user's direct grants.",
+    )
+
+    with_view = _ReadOnlyServer(version, comment, table_type="VIEW")
+    view_cap = ForkBackupProvider(
+        cast(Connection, with_view),
+        database_name="test",
+        expected_product=expected_fork_products("oceanbase"),
+        directory=tmp_path / "view",
+        acceptance=acceptance,
+    ).capabilities(context())
+    assert not view_cap.available
+    assert view_cap.reasons == ("Server product, permissions, objects, or recovery conditions could not be verified.",)
+
+    eligible = _ReadOnlyServer(version, comment, grants=["GRANT SELECT, CREATE ON `test`.* TO 'app'@'%'"])
+    eligible_cap = ForkBackupProvider(
+        cast(Connection, eligible),
+        database_name="test",
+        expected_product=expected_fork_products("oceanbase"),
+        directory=tmp_path / "ok",
+        acceptance=acceptance,
+    ).capabilities(context())
+    assert eligible_cap.available
+    assert eligible_cap.product == "oceanseek"
+    assert eligible_cap.method == "fork_table"
+    assert eligible_cap.recovery_workflow_accepted
 
 
 @pytest.mark.skipif(os.environ.get("POWERCONTEXT_TEST_MIGRATION_SEEKDB") != "1", reason="real seekdb probe not enabled")

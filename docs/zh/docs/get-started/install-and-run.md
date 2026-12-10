@@ -307,6 +307,23 @@ CREATE DATABASE IF NOT EXISTS `powercontext` CHARACTER SET utf8mb4;
 - **完整 Server 部署**：建库后按[数据库迁移](../operate/database-migrations.md)对登记的 Server bundle 执行 `plan`、`apply` 和 `verify`，确认数据库就绪再运行 `powercontext server run`（Server 启动仅检查就绪，不自动建表或升级表结构）。
 - **Python SDK 初始化**：优先直接连接目标库；仅当收到明确的“数据库不存在”错误时，才尝试执行 `CREATE DATABASE IF NOT EXISTS` 并建表。认证或网络错误不会触发建库或切库。
 
+### OceanSeek
+
+OceanSeek 使用同一 `oceanbase` kind 和 `mysql+aoceanbase://` URL 格式，不是单独的存储 kind。已验证支持从
+**OceanSeek 4.6.3.0**（`SELECT VERSION()` 报告 `OceanSeek-v4.6.3.0`）的 **MySQL 兼容模式用户租户**
+（`ob_compatibility_mode = MYSQL`）开始。
+
+- **应用与迁移权限**：为部署账户授予目标数据库上的 DDL/DML 权限（`SELECT`、`INSERT`、`UPDATE`、`DELETE`、
+  `CREATE`、`ALTER`、`INDEX`、`DROP`），以及用于维护身份校验的 `effective_tenant_id()`、
+  `oceanbase.GV$OB_PARAMETERS` 和 `oceanbase.DBA_OB_TENANTS` 读取权限。
+- **Fork 备份权限与限制**：`ForkBackupProvider` 识别 OceanSeek `4.6.3+`，并检查 `SHOW GRANTS` 直接权限
+  （`FORK DATABASE` 需 `*.*` 上的 `SELECT` 和 `CREATE`；`FORK TABLE` 需 `*.*` 或 `` `<database>`.* `` 上的
+  `SELECT` 和 `CREATE`）、MySQL 租户模式以及 `BASE TABLE` 对象覆盖。Fork 保留的是同实例快照而非独立容灾，
+  保留对象和后续写入会占用额外空间；在发行版验收证据覆盖目标表结构与升级路径前，自动备份 `--backup auto`
+  保持禁用（返回 `backup_unsupported`）。
+- **完整 Server 部署**：先创建目标数据库，并在启动 `powercontext server run` 前显式运行带
+  `--evidence-dir <path>` 和 `--lock-coordination single-host` 的 `powercontext server db-migrate` 命令。
+
 ### 独立 seekdb 服务器
 
 独立 seekdb 服务器复用 `oceanbase` kind 与 `mysql+aoceanbase://` URL（无需 `pylibseekdb` 或本地引擎目录）。
