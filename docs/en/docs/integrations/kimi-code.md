@@ -111,8 +111,9 @@ Use the current Scope for all operations and the actual native tool names in Kim
 When Kimi sends its model requests through the PowerContext gateway, the gateway prepares and injects context for each
 turn and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards and rejects
 a prepared-context block that the gateway did not inject, in every mode. The plugin's hook result carries such a
-block, so Core rejects the request with HTTP 422, the gateway returns HTTP 503 `gate_paused`, and the model never
-receives the turn. Keep the plugin defaults where Kimi calls its model directly.
+block, so Core rejects the request with HTTP 422, the gateway returns a non-retryable HTTP 400 `gate_rejected` with
+`reason_codes: ["context-binding-required"]`, and the turn fails before the model receives it. Keep the plugin
+defaults where Kimi calls its model directly.
 
 Kimi sends some reminders as separate user messages after the prompt: the date and this plugin's session-start Skill
 on the first turn of a session, and the permission-mode reminder on every `kimi -p` turn. The gateway skips these

@@ -231,7 +231,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get deployment readiness */
+        /**
+         * Get deployment readiness
+         * @description The Runtime, database, and enabled authentication and access providers must be ready for API traffic. When these checks pass, a failed configured inference check or a degraded local Artifact Processing Supervisor yields HTTP 200 with status degraded. Each artifact_processing.<family> check reports local processing details. Among the processing checks, only artifact_processing_supervisor affects readiness. HTTP admission can reject a request before readiness is evaluated, returning a server_overloaded error without readiness checks.
+         */
         get: operations["get_readiness"];
         put?: never;
         post?: never;
@@ -4793,6 +4796,8 @@ export interface components {
             correlate_until?: string;
             /** @description Present only for allow, bound to this phase, identity, target, policy, and exact payload. */
             binding?: string;
+            /** @description Present and true only on a before_send allow issued while protection is disabled. The executor may forward the response of this request to its caller while it arrives. The completed response still requires before_release with this request's binding. */
+            early_release?: boolean;
             /** @description Exact Core-configured endpoint, present only on an allow for before_send when X-PowerContext-Resolve-Target was authorized for a service principal. */
             target_endpoint?: string;
             /**
@@ -7216,7 +7221,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Required Server bindings are ready; optional capabilities may be degraded. */
+            /** @description The Server can accept traffic. The status is ready or degraded. */
             200: {
                 headers: {
                     "X-PowerContext-Request-ID": components["headers"]["RequestId"];
@@ -7226,14 +7231,16 @@ export interface operations {
                     "application/json": components["schemas"]["ReadinessResponse"];
                 };
             };
-            /** @description Required Server bindings are not ready. */
+            /** @description A required check failed (status not_ready), or HTTP admission rejected the request before evaluating readiness (error code server_overloaded). */
             503: {
                 headers: {
                     "X-PowerContext-Request-ID": components["headers"]["RequestId"];
+                    /** @description Seconds to wait before retrying when HTTP admission rejects a request at capacity. */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ReadinessResponse"];
+                    "application/json": components["schemas"]["ReadinessResponse"] | components["schemas"]["ErrorResponse"];
                 };
             };
         };
