@@ -1,6 +1,6 @@
 ---
 title: "RFC 3100: Shared Source Storage and Independent Consumption"
-description: "Store immutable chat evidence once while scopes independently consume references to generate memories, profiles, and topic memories."
+description: "Store complete text segments once and let scopes generate memories through local references; reuse existing journals, cursors, and evidence history in the first release."
 ---
 
 - Proposal Name: `shared_source_storage`
@@ -10,312 +10,254 @@ description: "Store immutable chat evidence once while scopes independently cons
 
 # Summary
 
-Separate evidence payloads from scope-local consumption records. Within an authorized owner scope, store each immutable message, sealed conversation segment, or call version once. Consuming scopes keep lightweight references and retain independent Memory, Profile, and Topic Memory cursors, artifacts, and model usage accounting.
+Store a complete, immutable text segment as a neutral shared Source owned by no scope, and create a local Source reference in each consuming scope. Each scope continues along its own journal with existing `(scope_id, binding_name)` cursors, independently generating Memory, Profile, and Topic Memory. Share the payload, not generated results, processing progress, or model costs.
 
-Evidence sharing does not share profiles, generated memories, scope permissions, or processing progress. This change adds RFC documents only; the database, runtime, and OpenAPI remain unchanged.
+The first release accepts complete segments already prepared by the integrator. It does not manage message relationships inside a segment. A segment contains the questions, answers, and stable speaker identities needed to understand it, within one visibility boundary. PowerContext does not wait for later replies, probe group history, or create separate context links. A single consumer can keep using inline Sources.
+
+This is a design proposal. It changes no runtime code, database, or OpenAPI and claims no completed real acceptance testing.
 
 # Motivation
 
-## User workflows
+An incident discussion can matter to both a project and its participants. The project retains the cause and shared decisions; participants retain their own responsibilities. Writing the full payload separately duplicates storage, while sharing one scope mixes subjects, progress, and results.
 
-**Direct chat:** capture a conversation between A and B once, then attach references to their personal scopes. Each profile describes its own subject; processing failure or delay in one scope does not affect the other.
+This proposal shares the payload while keeping consumption independent. Typical uses include direct chats with multiple subjects, project discussions, and call transcripts. The business selects actual consumers: a group of 100 members does not imply 100 personal references.
 
-**Group chat:** for a group of 100 members, capture each message or sealed segment once. A group scope may consume it, together with the ten members who enabled personal memory. Membership does not automatically create a reference or start processing. Group summaries are not personal profiles.
+## Phone call: caller and callee consume independently
 
-**Customer call:** capture C001 v1, including shared tags and metadata, and attach it to two subject scopes. Enterprise identity mapping determines each subject; caller/callee describes this particular call and must not imply employee/customer. Calls are a use case, not a telephone-specific schema.
+In call C001, the integrator maps the stable identities of caller A and callee B. Seal the complete transcript as v1:
 
-**Coding agents:** attach a sealed incident discussion to a project scope and participating users' scopes. The project retains incident knowledge while individuals retain their responsibilities and preferences, without sharing all generated Memory.
+```text
+Caller A: Please arrange for the samples to arrive Friday afternoon. That afternoon is the only time I can receive them that day.
+Callee B: Yes, I will arrange delivery for Friday afternoon.
+Caller A: Agreed, I will receive them Friday afternoon.
+```
 
-## Scope
+Store one neutral shared Source `S-call` and create one reference in each of A's and B's scopes, two references total. Both references read the complete exchange with different perspectives: A may retain their receiving arrangement, and B their commitment to arrange delivery. B's delivery commitment must not become A's responsibility, nor A's availability on that day a lasting preference. Caller/callee describe roles in this call, not employee/customer status or permanent business identities. No additional call scope is required.
 
-The first release supports explicitly captured text Content Sources: immutable messages and sealed segments. It rejects arbitrary plugin objects, mutable remote URLs, working notes, `lineage_only` sources, and other internal-role sources before writing anything.
+Revoking A's reference stops reading or generation through that reference for A without affecting B. Application purge of `S-call` makes the payload unreadable through both references. Previously generated lawful artifacts follow their separate existing lifecycle.
 
-Cross-enterprise deduplication, membership management, automatic consumer discovery, shared model outputs, media attachments, unbounded subscriptions, and sentence-level permission filtering are excluded. Independent generation still incurs independent token costs.
+## Four-person group: shared decisions and personal responsibilities
+
+Group G contains Zhou, Lin, Chen, and Ye. The integrator seals this discussion; Ye does not speak:
+
+```text
+Zhou: Lin, can you deliver the fix next Tuesday? Chen, can you finish testing on Wednesday?
+Lin: I will handle the fix and deliver next Tuesday.
+Chen: I will handle testing and finish verification on Wednesday.
+Zhou: Good, let us follow that schedule.
+```
+
+Store one neutral shared Source `S-group`. The business enables long-term processing for group G, Lin, and Chen, but not Zhou's personal scope; Ye has no personal consumption association either. Create three references rather than one for each of the four members:
+
+| Consuming scope | Supported output |
+| --- | --- |
+| Group G | Shared schedule: fix delivery Tuesday, testing complete Wednesday; no personal Profile by default |
+| Lin | Their accepted fix responsibility and Tuesday commitment; Chen's remarks provide background |
+| Chen | Their accepted testing responsibility and Wednesday commitment, not responsibility for the fix |
+
+These illustrate evidence-supported conclusions, not guaranteed model output. Initiating the schedule does not make Zhou responsible for the fix or testing, and group membership does not cause a personal profile update for Ye. The payload does not belong to group G: deleting that scope removes only its consumption records, and Lin and Chen can still read. Revoking Lin's reference does not affect Chen; application purge of `S-group` makes all references unavailable.
 
 # Guide-level explanation
 
-1. A trusted integration captures immutable evidence under its enterprise, conversation, and message identity and receives a `shared_source_id`.
-2. It checks historical visibility and attaches a version-pinned reference, with a subject perspective, to each authorized consuming scope.
-3. References enter ordinary scope-local Source journals. Existing processors consume their own journal positions.
-4. Source reads resolve references in bounded batches. Generation receives validated content, speaker mappings, and the current subject identity.
-5. Generated artifacts retain scope-local SourceRefs that resolve to the exact shared evidence version.
+## First-release scope
+
+| Included | Outside the first release |
+| --- | --- |
+| Captured, immutable, semantically complete text Content Sources | Live mutable documents, remote URLs, audio/video, arbitrary plugin objects, and Sources with internal special roles |
+| One payload and multiple scope-local references | Message-level context tables, reply-graph traversal, and sealing timers |
+| Neutral shared payloads; whole-segment references and revocation | Scope ownership, sentence-level filtering or revocation, built-in membership and subscriptions |
+| Independent family processing, idempotent retries, evidence readback | Shared model output, global text-hash deduplication, server-side fan-out tasks |
+| Required migration, export/import, and recovery | A general dead-letter framework or unified evidence-history v2 redesign |
+
+A complete segment may also be a single message understandable without other messages. An isolated "Yes" should not be submitted as evidence of a specific commitment. When the segment cannot independently support a conclusion, the family retains only limited facts or produces a no-op; it does not invent the missing context.
+
+## Minimal processing flow
+
+1. **Prepare the segment.** The integrator assembles complete questions and answers, speakers, and event times, verifies that the whole segment is visible to the subject, and bounds its size. Segmentation belongs to the integrator; this RFC sets no waiting duration or preceding/following message count.
+2. **Store the payload.** Write the complete segment through the shared Source endpoint with a producer namespace, stable event ID, and version, receiving a `shared_source_id`. The payload has no owning scope and does not automatically trigger processing.
+3. **Create references.** Make one reference request per actual consumer with a stable `grant_id`, subject perspective, and enabled families. The server checks integration identity, target scope permission, and budget, then writes the link, local Source, journal position, and dirty intent in one transaction.
+4. **Process independently.** Each family scans its local window, resolves shared payloads in batches, and assembles input for the current subject. Private and shared records use the same journal; no shared cursor is added.
+5. **Commit results.** Recheck reference and payload availability before committing artifacts, evidence bindings, and the cursor atomically under the family's existing protocol. If state changed, discard the old output and reprocess remaining valid records.
+6. **Read evidence back.** Artifacts retain local SourceRefs. The common reader resolves them to the complete segment's fixed version. Ordinary consumers read through their own scope references without directly accessing shared-resource endpoints.
 
 ```mermaid
 flowchart LR
-  I[Trusted chat integration] --> S[Shared immutable evidence v1]
-  S --> A[Reference in scope A]
-  S --> B[Reference in scope B]
-  S --> G[Optional group scope reference]
-  A --> AP[Independent cursors and artifacts A]
-  B --> BP[Independent cursors and artifacts B]
-  G --> GP[Independent group cursors and artifacts]
+  I[Integrator prepares complete segment] --> S[Neutral shared payload fixed version]
+  S --> A[Project scope local reference]
+  S --> B[Personal scope local reference]
+  A --> AP[Project family cursors and artifacts]
+  B --> BP[Personal family cursors and artifacts]
 ```
 
-“One copy” means one logical primary payload per evidence version, excluding replicas, backups, model requests, and explicit exports. References, indexes, cursors, and artifacts still consume storage.
+Successful payload creation means stored evidence; successful reference creation means arrival in the target journal; successful family commit means that type of processing completed. These are distinct states.
 
-## Group history
+## Perspective and complete segments
 
-- Capture individual messages or sealed, bounded segments. Do not rewrite the entire growing conversation for each message.
-- Joining grants no historical access by default. Explicitly attaching authorized history creates new local journal entries; changing a cursor is not an authorization mechanism.
-- Leaving stops future attachments by default. Previously authorized history remains unless explicitly revoked.
-- A reference grants the complete evidence unit. Split segments when members have different visibility within them; first-release reads do not filter individual messages inside a referenced segment.
-- Late arrivals, historical grants, and corrected versions use new local journal positions. Event timestamps inform interpretation, not cursor ordering.
-- Only explicitly selected scopes consume evidence. Enabling 100 personal profiles is a business choice, not a storage default.
+The payload holds public content, stable speaker identities, event times, and shared metadata. The reference holds the scope's subject perspective and consumption purpose without copying the payload. Every family must distinguish the current subject from other speakers; restoring text alone does not establish correct personal attribution.
+
+When A tells B "I do not eat spicy food," A's profile can retain that preference. B's memory can retain a consideration when interacting with A, but not B's own preference. A structured assignment is not acceptance, and an Agent plan is not completed tool execution. Ambiguous identity must not produce personal attribution.
+
+A persistent group assistant may process only the group scope. Reading a segment to answer temporarily does not automatically create a long-term Agent reference. The business must explicitly enable an Agent work scope.
+
+The integrator must split content with different visibility boundaries into separate segments. The first release accepts coarser authorization: revocation covers the entire segment, not an individual sentence. Segments may duplicate some background; this is the tradeoff for avoiding message-level dependency management. Late replies or corrections create a new segment version without changing sealed payloads.
+
+## Progress, budgets, and failures
+
+Distribution progress belongs to the integrator; the local journal records what a scope actually received; a family cursor records committed processing positions. Checking 1,000 upstream messages and selecting eight segments for a person requires only those eight references. Upstream sequence numbers and local positions are not comparable.
+
+For example, local position 101 may be a private note, 102 a shared segment, and 103 a private document. Memory may reach 103 while Profile remains at 101. A reference that does not enable a family is a no-op for that family but still advances with a successful window. A processing window is a contiguous local prefix, not a claim that adjacent segments belong to one conversation.
+
+Reuse each family's existing window limits and evidence budget; introduce no shared-specific 4096-token default. Reference creation checks whether the entire segment individually fits every enabled family's budget. If not, return 422 so the integrator can split it into semantically complete segments and resubmit. When the combined window exceeds budget, shorten the contiguous prefix rather than skip records in the middle. Runtime rechecks after configuration changes; deterministic overflow reports the blocking position instead of repeatedly calling the model.
+
+Temporary read or model failures do not advance the cursor and follow worker retries. The same binding cannot pass unfinished records, while other families, scopes, and writes continue. Revoked or purged records are terminal no-ops; an explicit generation request naming them fails. Digest mismatches, dangling references, and decoding failures are errors, not empty payloads or successful processing.
+
+The first release adds no general dead-letter table or endpoint. Permanent failures require repairing underlying data. A shared reference explicitly abandoned by its operator can be revoked to unblock the window and, if needed, recreated under a new grant at a new position. This revokes the reference for all families; it does not skip only one family. Private Source failure handling retains its existing contract.
+
+## Delivery and retries
+
+Within the current deployment data-isolation boundary, payloads use `(producer_namespace, external_id, version)` as their stable business identity, with no scope ID. The integrating application assigns stable producer namespaces to distinguish events from different sources. A namespace identifies events, not ownership or access rights. Deployments with existing tenant isolation retain per-tenant storage and deduplication boundaries; there is no cross-tenant sharing. Replaying the same identity with the same canonical payload returns the original ID; different content returns 409. Identical text from different events must not be merged.
+
+References are idempotent on `(scope_id, shared_source_id, grant_id)`. Retries of one delivery reuse the grant; an uncertain timeout must not produce a new grant. Changing perspective or purpose on the same grant returns 409. Replaying a revoked grant returns its current unavailable state without allocating a new position. For an existing grant, compare the complete reference request and return the existing result before applying new-reference payload availability or current budget checks; otherwise purge, revocation, or configuration changes would break retries.
+
+A scope has at most one active reference to a shared ID. A different grant returns 409 when an active reference exists, even with identical perspective and purpose, and allocates no position. To correct perspective, revoke the old reference and create a new grant, SourceRef, and position without copying the payload. Corrected content uses a new version and shared ID with explicit references; old artifacts retain the old version, with no automatic rewrite or switch to latest. The first release has no supersedes version graph.
+
+The integrator durably retains unfinished deliveries. An outbox transaction can record selection decisions, pending deliveries, and checked progress together, marking deliveries complete after server acknowledgment. Without an outbox, the corresponding distribution progress must not advance before successful receipt. Targets commit separately; there is no cross-scope atomicity.
+
+Payload storage and reference creation are two steps. Failure between them leaves the payload available for retries with the original identity. The first release does not automatically collect zero-reference payloads, avoiding deletion of pending or intentionally retained segments. The integrating application explicitly purges unwanted payloads. Integrators should therefore monitor failed deliveries and unused storage.
 
 # Reference-level explanation
 
-## Existing contracts
+## Storage and evidence contract
 
-The following behavior was verified at `origin/main` commit `c5c4707169de1e911f73c02439352013e5195242`; shared storage is not implemented:
+Shared payloads and references live in the existing database, using the existing SQLite/MySQL migration and transaction paths. The first release adds two tables:
 
-| Code | Existing behavior | Proposed change |
-| --- | --- | --- |
-| `builtin/scope/subject_sources.py` | Writes a Source separately into business and user scopes | Preserve the existing operation; introduce explicit shared ingestion |
-| `builtin/persistence/sources.py` | Stores a payload and journal position per scope; conflicting payloads reject duplicate identities | Add a reference representation and resolve it into compatible Content Sources |
-| `builtin/persistence/cursors.py` | Cursors use scope, binding name, and generation CAS | Reuse; no shared-payload cursor |
-| `builtin/persistence/generation_sources.py` | Explicit references and journal windows have distinct eligibility handling | Resolve and authorize shared references without merging those semantics |
-| `builtin/triggers/source_window.py` | Selects bounded `(after, through]` local journal windows | Preserve; do not scan the shared pool |
-| `openapi/powercontext.yaml` | Defines existing Source and subject-sources operations | Add explicit operations and regenerate clients during implementation |
-
-Implementation also affects public Source get/list, evidence readback, Profile/Topic input assembly, export/import, scope deletion, and background workers. A write-only change is insufficient.
-
-## Identity and immutability
-
-The business key is `(owner_scope_id, producer_namespace, external_id, version)`. The server allocates an unguessable `shared_source_id`. Ownership points to an existing scope rather than introducing a storage-domain entity, domain membership, or tenant-mapping table. Group evidence can belong to the group scope; direct-chat evidence can belong to an existing conversation or business scope. No per-message scope is required. Ownership does not enable processing: attach an explicit reference when the owner scope also consumes evidence. Ownership is immutable; transfer is unsupported initially. The server checks existing owner-scope permissions; embedded SDKs retain their application-owned trusted-local authorization boundary.
-
-An external ID identifies a message, sealed segment, or call. Version is an immutable identifier, not necessarily a number. A digest verifies integrity and idempotency; it is neither a global deduplication identity nor an access credential. Identical words in different events remain distinct evidence.
-
-The canonical payload includes text, Source schema identity, shared tags, shared metadata, event time, and stable speaker IDs. All participate in its digest. An identical business key and payload replays the original result; a different payload returns `409 shared_source_conflict`, even if only metadata changed. Corrections create a new version with `supersedes`, preserving v1.
-
-A local reference is unique by `(scope_id, shared_source_id)` and has a stable local Content SourceRef. The public `source_type/source_id` shape remains unchanged; a global ID does not replace an existing local Source ID. Perspective contains subject identity, business roles, and speaker mappings; group scopes use an explicit group perspective. Identical retries replay the original reference. A changed perspective conflicts rather than reinterpreting historical evidence. Identity correction requires revocation and an explicitly replaced evidence version, without rewriting old artifacts.
-
-Shared tags and metadata remain on the payload; references contain only bounded local perspective, never duplicated text or complete shared metadata.
-
-## Persistence
-
-The first implementation uses the existing database, avoiding external blob storage and distributed transactions. These are proposed structures, not applied DDL:
-
-| Structure | Contents and constraints |
+| Table | Main contents |
 | --- | --- |
-| New `pc_shared_source_payloads` | Shared ID, `owner_scope_id`, unique business key, schema, payload, digest, supersession, active/tombstoned/purged state; identity tombstones preserve idempotency |
-| New `pc_shared_source_links` | Shared ID, target scope, local SourceRef, perspective, active/revoked state and generation; unique identities and a shared-ID reverse index |
-| New `pc_shared_source_context_refs` | Ordered anchor-context dependencies and authorization generations; reverse index for deletion checks; no copied text |
-| Existing `pc_sources` | A versioned reference payload containing link identity; journal identity and position remain local |
-| Existing journal heads, cursors, processing intents | Reference insertion, head allocation, and dirty intent commit together; preserve CAS |
+| `pc_shared_source_payloads` | Shared ID; full business key and unique digest; canonical complete Content payload and digest; accepted Definition name/version, manifest fingerprint, and declaration; active/purged state |
+| `pc_shared_source_links` | Consuming scope; shared ID; grant and unique digest; local SourceRef; subject perspective; purpose; pinned payload digest; active/revoked state; active-reference unique key |
 
-Resolution verifies matching Source, link, and payload identities. Corruption fails explicitly; it never produces empty evidence. Source definition manifests, encodings, migrations, and backup formats must evolve together; adding an optional JSON field alone does not establish compatibility.
+The payload table has no owning or administrative scope foreign key; scope relationships exist only in the link table. Existing `pc_sources` rows store a versioned reference encoding, not a materialized payload copy. Every link has a local SourceRef, so no context rows or evidence lists without SourceRefs are needed. Journal heads, cursors, and processing intents are reused.
 
-Reuse existing scope read/write checks without adding roles or authorization-management APIs. Capture requires owner-scope write access. Distribution requires write access to both owner and target scopes plus historical visibility. Reading the shared-payload management endpoint requires owner-scope read access; enumerating consumers and deleting payloads require owner-scope write access. Consumers read through an active reference and target-scope read access; background processing revalidates the reference grant. Consumers need not read everything in the owner scope. Either the owner-scope writer or the specific target-scope writer may revoke that reference. Consumer-scope permission alone cannot redistribute evidence or enumerate other consumers. Existing deployment isolation still applies; scope ancestry grants no implicit access.
+Each local reference Source corresponds to exactly one link. The reference encoding stores only the link identifier; the link is authoritative for perspective, purpose, and the fixed shared ID, without independently mutable copies in both places. Payload, reference identity, perspective, and purpose are immutable after acceptance; corrections require new identities. Ordinary Source writes cannot overwrite reference encodings. Revocation retains the link, local Source, and evidence binding; physical removal occurs only through deletion of the consuming scope.
 
-## Proposed operations and fan-out
+Long business keys use fixed-length digests for unique indexes with full identity comparison. Equal digests with different identities return 409 rather than merge. The active-reference key is populated only while active; revocation clears it. Grant identity remains for replay. Add lookup indexes for shared IDs and scopes, and pass the MySQL index byte-budget checks for all indexes.
 
-Corresponding SDK operations accompany these proposed HTTP contracts. Basic Source read shapes remain compatible; shared-reference lifecycle details use the new management operations.
+Store canonical Content Sources. Reference identity and perspective do not rewrite the payload. SourceEvidence retains the existing contract of local SourceRef, canonical Source material digest, Definition, and declaration. Digest computation follows existing rules, including exclusion of the server-owned handoff receipt witness. A reference-envelope digest must not replace the material digest, and perspective must not change canonical material.
 
-| Operation | Contract |
-| --- | --- |
-| `POST /v1/shared-sources` | Capture a business key and complete payload; return shared ID and digest, 201 for creation or 200 for replay |
-| `POST /v1/shared-sources/{id}/references` | Attach 1–100 scopes and perspectives; return each stable local SourceRef, 201 if any were created or 200 for complete replay |
-| `GET /v1/shared-sources/{id}` | Owner-scope readers read payload and lifecycle state; consumers read via their own SourceRefs |
-| `GET /v1/shared-sources/{id}/references` | Owner-scope writers inspect actual fan-out using stable keyset pagination, default 50 and maximum 100 |
-| `DELETE /v1/shared-sources/{id}/references/{scope_id}` | Idempotently revoke one reference, 204; retain other scopes and shared text |
-| `DELETE /v1/shared-sources/{id}` | Owner-scope writers initiate evidence deletion, 202; GET reports durable deletion state |
+New evidence bindings retain these accepted facts when references are accepted. Atomic Memory capture, verify, and rebuild use the same material binding through the common resolver and retain the existing v1 history shape. Do not add `source_evidence` v2 or backfill old histories. Implementation must verify this reuse path, not merely Source GET.
 
-Capture and attachment reuse the owner/target scope checks above. Ordinary scope access grants neither arbitrary global-ID reads nor redistribution. Unauthorized identities return 404 to avoid existence disclosure. Invalid types, formats, and visibility units return 422; oversized bodies or target sets return 413. Text retains the current Content capture limit; shared metadata and perspective are capped at 16 KiB and 4 KiB respectively. Implementation must also declare a finite total request limit in OpenAPI.
+After revocation or purge, historical evidence readback exposes an unavailable, body-free state and checks history against retained identity, digest, and accepted facts. Legal revocation must not become neutral or require rereading purged content. Missing rows or digest mismatches remain errors. An unchanged history shape does not make old runtimes reference-aware; readers still need the new Source encoding.
 
-Reference requests include consumption purpose, optional `context_refs`, and a sealed manifest; management reads return these bounded fields. Validate and commit each reference batch atomically. Any unauthorized target, deployment-isolation violation, or conflicting target rejects the whole batch without journal writes. Lock scopes in stable order and rely on database uniqueness across processes, not process-local locks. Replayed references allocate no new positions; mixed batches allocate positions only for new links. Check authorization and revocation generations inside the transaction.
+## Reading, access, and commits
 
-Capture and attachment are separate recoverable steps. A successful capture with failed attachment leaves an unassociated payload that the caller can retry by business identity. Success does not imply completed fan-out or generation. For more than 100 consumers, the integration submits bounded batches and tracks/retries their results. There is no cross-batch atomicity or generic server fan-out framework in the first release. Management reads expose actual attachments, not estimated completion percentages.
+Consumers keep Source get/list and existing `scope.read` checks. Shared responses add `storage_kind=shared_reference`, shared ID, and reference state; inline uses `scope_local`. An absent field in old responses means unknown, not implicitly inline. GET returns 410 for unavailable references, ordinary list omits them, and internal journal scans still see terminal positions.
 
-## Reading, processing, and lineage
+The reader fetches payloads by shared ID in batches, deduplicates within a window, avoids one query per reference, and adds no persisted payload cache. Generation carries perspective and purpose separately from the payload and preserves each segment's boundary.
 
-Resolve one bounded Source page in batches, deduplicating shared IDs before queries. Avoid per-reference queries, full-table scans, and persisted resolved-text copies. Any future cache must isolate owner scope, consumer scope, evidence version, and revocation generation; cross-request payload caching is not required initially.
+Shared Source creation, direct reading, and purge are for trusted integrating applications through the deployment's existing service authentication entry point. Add no owner field, application-registration system, or per-Source ACL. Reference creation is called by a trusted integrating application and also requires target `scope.contribute`. Ordinary consumers read references with existing scope read access; scope permissions or a shared ID alone do not allow direct payload reading, redistribution, or purge. The integrator owns external historical visibility. Neutral means no scope ownership, not public access. Implementation must connect shared operations to the existing trusted service entry point and verify that ordinary scope credentials cannot call them; new routes do not automatically acquire this isolation.
 
-Both ordinary reads and generation resolve references. Generation additionally preserves eligibility checks. Family input assembly explicitly separates the current subject from other speakers. Without a speaker mapping, group facts may remain usable but personal attribution must not be invented. Merely reconstructing a Content Source does not prove correct Profile behavior.
+Workers snapshot the fixed link identity, shared ID, and digest, then lock the corresponding rows and recheck state before committing any durable model output. Payloads only transition `active → purged`, and links only `active → revoked`; neither can revive or change perspective in place, so no authorization generation is added. A new grant creates a new link and cannot substitute for the old snapshot link. Reading and committing check the same material, with compatible lock ordering across revocation, purge, and commit. If revocation commits first, discard the whole window's old output and reprocess remaining valid records. If all records are terminal, atomically commit no-op and cursor. Previously committed lawful artifacts remain and are not automatically deleted by subsequent revocation.
 
-Cursors remain keyed by `(scope_id, binding_name)`. Memory, Profile, and Topic Memory succeed, fail, and retry independently. A failed window does not advance its cursor. A legitimately revoked row is a skippable tombstone in a journal window; success advances to the original `through`. Explicit selection of revoked evidence fails the entire request instead of silently omitting it. Storage errors, malformed payloads, and dangling references fail and retry; they are not revocation.
+Pending Profile Candidates follow the same rule. If flush or decision detects revoked or purged input, prohibit approval, clear pending, and retain an invalidation record without generated content. Advance the original window if all inputs are terminal; otherwise reprocess remaining valid records from the original after position. Recovery must not require manual rejection. This is the minimum consistency handling required by revocation, not a general review framework.
 
-Check reference, owner-scope, and payload state before a model call and recheck the same generation at artifact commit, serialized with revocation. If revocation commits first, discard the result. If artifact commit wins, it is an already-generated artifact. Preserve each family's atomic commit or idempotent recovery protocol for outputs, lineage, and cursor CAS; do not assume identical transaction structures across families. Acceptance covers each family individually.
+## Interfaces and lifecycle
 
-Lineage retains the local SourceRef and resolves to the exact shared ID, version, digest, and perspective. Publishing v2 does not change v1 evidence. Explicit v2 attachments enter local journals, but do not automatically remove old conclusions; existing artifact management determines replacement or regeneration.
+Payload endpoints live under `/v1/shared-sources`, and consumption references under `/v1/scopes/{scope_id}/shared-source-references`. The table uses full paths and describes the proposed contract; concrete fields will be defined with OpenAPI.
 
-## Chat consumption policy
-
-### Consumption purpose precedes membership
-
-Permission to see a message does not make it personal-profile evidence. Integrations explicitly configure each target scope's consumption purpose; the Runtime rechecks subject attribution during generation. Integration filtering does not replace Runtime domain rules.
-
-| Target | Candidate evidence | Permitted conclusions |
+| Operation | Path | Behavior |
 | --- | --- | --- |
-| Group scope | Authorized group discussions | Group facts, shared decisions, tasks, and topics; personal Profile processing is disabled by default |
-| Personal Profile | Self-statements or verifiable identity, preference, and responsibility evidence explicitly about the subject | Only that subject's attributes; third-party assessments retain attribution and uncertainty |
-| Personal Memory | The subject's statements, commitments, assigned tasks, and discussions explicitly involving them | Distinguish assignment from acceptance and plans from completion; observing does not imply agreement |
-| Personally followed group knowledge | Explicitly selected topics or discussions | External knowledge useful to the person, not evidence of their preferences or experiences |
+| POST | `/v1/shared-sources` | Trusted integrating application creates payload; creation returns 201, identical identity and content replay 200, different content 409 |
+| GET | `/v1/shared-sources/{shared_source_id}` | Trusted integrating application reads payload or body-free purged state |
+| POST | `/v1/scopes/{scope_id}/shared-source-references` | Trusted integrating application with target contribute creates link and journal record; returns local SourceRef with 201; same-grant replay returns 200; a different grant conflicting with an active reference returns 409 |
+| POST | `/v1/scopes/{scope_id}/shared-source-references/{shared_source_id}/{grant_id}/revoke` | Target scope contribute permits local-reference revocation; returns state idempotently with 200 |
+| POST | `/v1/shared-sources/{shared_source_id}/purge` | Trusted integrating application explicitly purges payload; clears content and sets purged in one transaction, returning completed state with 200 |
 
-Consumption purpose includes an explicit target-family set. The Runtime commits no-ops for families not enabled by that purpose rather than generating every family merely because a reference entered the journal. Each family still enforces attribution rules for business facts and personal attributes; an enabled flag is insufficient admission.
+Consumers retain existing Source read endpoints. Add no reference enumeration, revoke-access, transfer, or dead-letter endpoint. Without separate context links, revoking the segment's active reference removes this scope's access to that evidence unit; it does not remove text that may be repeated in other segments.
 
-Without speech or an explicit relationship, do not create a personal processing reference by default. For a one-word acceptance, use that statement as the anchor and recover the question/answer relationship. A mention is only a candidate signal, not a guarantee of Memory creation; no useful conclusion is a valid no-op. A matching display name without a trusted subject mapping does not permit personal attribution. Initial selection prioritizes structured sender, reply_to, explicit mention, and trusted task-assignment signals. Implicit relationships without structured links are not guaranteed to be discovered; forwarding every message to every member is not a substitute for acknowledging this recall limitation.
+One reference request allocates one target journal position and commits link, local Source, head, and dirty intent atomically. It locks relevant rows in the same order as revocation and purge. Purged payloads cannot receive new references. Existing-grant replay retains the creation endpoint's trusted-application and target-contribute checks, then compares the complete request and returns the original identity and current state without reauthorizing or reviving it. Only a previously unseen grant is subject to payload availability, active-reference conflict, and current budget checks; a new grant for a purged payload returns 410. If reference creation commits before purge, the reference becomes unavailable with purge. If purge commits first, creation fails without allocating a new journal position.
 
-For example, M100 asks B whether delivery next Tuesday is possible, M102 is B's reply to M100 accepting, and M103 confirms the arrangement. M102 is B's processing anchor; M100/M103 supply semantic context. B's commitment may be recorded, but observer C must not become the committer. With only M100, record a question or assignment, not acceptance.
+The first release stores only text bounded by the existing Content capture limit. Purge clears one payload row in one database transaction, with no asynchronous tombstone phase. Retain business identity, digest, and accepted Definition facts. Payload-create replay after purge compares against the retained digest and returns the original ID and purged state without restoring content. Purge changes all references' effective availability without updating every link. Generation commits must check payload state, not just the link's stored active state. Repeated purge or revoke returns 200 without restoring content or references.
 
-### Three Agent roles in a group
+Stored link state differs from effective availability: payload availability requires both an active link and an active payload; generation also requires purpose eligibility and existing family conditions. A purged payload makes even a stored-active link unavailable. GET, list, creation replay, generation, and export use the same rule and return computed `reference_state=active|revoked|purged`, with purged payloads taking precedence. Purge does not rewrite individual links.
 
-| Behavior | Scope and consumption policy |
+Revocation marks relevant processing intents in the target scope dirty in the same transaction. Purge finds affected consumers through the shared-ID reverse index and marks their relevant intents in the same transaction that clears the payload. Reuse existing scheduling without adding a background fan-out framework. Workers therefore recheck pending Candidates even when no new Source arrives. Purge avoids rewriting all links, but scheduling marks still cost O(K); it is not a constant-cost single-row update. Any failure inside the transaction rolls back all changes.
+
+Stopping a subscription stops new references only. Revocation does not delete the shared payload or previously generated lawful artifacts. Purge is not complete forgetting; derived results still use existing scope and artifact deletion flows.
+
+Deleting a scope removes only its links and local state, not shared payloads. Shared payloads do not prevent scope deletion. Even deleting the last reference retains the payload until the integrating application explicitly purges it. The first release retains body-free tombstones for idempotency and historical verification, with no endpoint for physically deleting shared records. Scope deletion follows its complete deletion flow, removing local artifacts, history bindings, Sources, and links without leaving local artifacts that still need those links. New reference writes serialize with scope deletion: requests after deletion return 404 without creating a scope or reference; a write committed first is removed with the scope. Retention guarantees for revocation and grant replay apply while the consuming scope exists.
+
+## Impact
+
+| Module | Required adaptation |
 | --- | --- |
-| Answer when mentioned | Read group context under current authorization; a reply does not automatically create long-term Agent processing references |
-| Persistent group assistant | Process shared decisions and tasks in the group scope, without a second full copy of Agent memory by default |
-| Agent needing cross-task experience | Explicitly enable an Agent work scope and reference evidence concerning its tasks, actions, and execution results |
+| Source persistence and get/list | Two tables, reference encoding, idempotent writes, batch resolution, unavailable states |
+| Journal and triggers | Reuse positions and bindings; no-op disabled or revoked records; do not pass failures |
+| Memory/Profile/Topic processing | Subject perspective, segment boundaries, commit-time rechecks, Candidate invalidation recovery |
+| Source evidence and Atomic Memory | Bind complete canonical material; common capture/verify/rebuild resolution; retain v1 history |
+| Workers and scope deletion | Schedule affected bindings after revoke or purge; scope deletion removes local references only |
+| OpenAPI and clients | New endpoints, Source responses, error codes, regenerated code |
+| Migrations and portable packages | Both backends, snapshots, recovery registrations, reference and evidence-binding restoration |
+| Integrators | Complete segments, subject mapping, consumer selection, historical visibility, durable delivery |
 
-The group scope records group decisions; the Agent work scope records the Agent's actions and outcomes. Preserve human, Agent, and tool roles and production provenance. Agent speculation is not user confirmation; plans are not successful tool results; summaries derived from existing artifacts must not reinforce their original conclusions as new independent facts. Agent chat messages remain usable as context with derived provenance; absent that provenance, they are not independent verification evidence. This introduces neither autonomous execution nor automatic approval.
+Keep existing `SubjectSourceService` copy semantics, default inline writes, and historical Source identities. Do not deduplicate historical text, change the Gateway model-traffic protocol, or add membership/subscription services.
 
-### Direct conversations
+## Migration, export, and recovery
 
-For human-to-human conversations, attach shared evidence to A and B as needed with separate subject perspectives. A's statement about disliking spicy food can support A's preference; B may remember how to accommodate A, but must not acquire that preference personally. A conversation scope can hold shared agreements but is optional.
+Accumulate new structures in unpublished Server revision `000`, synchronize SQLite/MySQL, snapshots, and recovery layouts, then freeze at release. Do not modify frozen migrations. Deploy runtimes that read both inline and reference encodings before enabling shared writes. Old processes must not connect to reference-enabled databases.
 
-For human-to-Agent conversations, enable long-term user-scope processing by default. Agent responses provide context without automatically creating an Agent profile. Add an Agent work scope only for cross-task experience. Complete exchanges, reply relationships, and conversation gaps determine semantic boundaries; shared references must not transfer private-chat context into a group scope. A single consumer can continue using inline Sources; sharing is not guaranteed to save storage.
+Multi-scope closure packages deduplicate by shared ID. Single-scope packages contain their own references and evidence bindings, but only currently readable payloads, without exposing other consumers. Revoked or purged records still export as body-free tombstones; export must not omit them merely because ordinary Source list hides unavailable records. Separate exports and imports may duplicate payloads. Package formats must explicitly declare shared-reference support. Reject unsupported old formats before export rather than produce unrestorable packages.
 
-## Subscriptions, distribution, and independent processing
+Restore runs through a trusted integrating application, checks target scope permissions, and maps original shared IDs, local SourceRefs, and journal-position relationships to the target. Each independent import uses a new import namespace and new shared IDs while retaining original identity mappings. Retries of the same import reuse that namespace and mapping for idempotency. Restore each shared ID only once within a package, without connecting package IDs to existing target payloads. Neither single-scope nor multi-scope packages require a payload-owning scope. Perspective, purpose, cursors, evidence bindings, and revocation states follow the mapping. Reject the whole package if content is missing without a legitimate tombstone. Do not export generated content from invalidated Candidates. A shared record represented only by tombstones remains body-unavailable in the import target and cannot trigger new generation; this does not change the original database's payload state. If a multi-scope package contains content through a lawful active reference, restore one active payload while keeping other revoked references revoked; included content must not restore their access. Export rechecks availability rather than bypassing revocation through a history-package path.
 
-The initial design supports integration-managed subscription semantics, not new PowerContext subscription APIs, membership services, or server-side subscription tables. Integrations own rules and durable distribution state; PowerContext owns idempotent reference admission, authorization, evidence resolution, and independent family processing. Explicit reference APIs do not require subscriptions.
+Disabling new writes does not permit downgrading readers. Existing references need a verified offline expansion tool to become inline Sources. That tool is outside the first release, so this downgrade is unsupported.
 
-A subscription specifies a stable ID, owner scope, conversation ID, target scope, subject perspective, consumption purpose, selection rule, starting position, authorized history range, rule version, and enabled state. Rules are not authorization credentials. Rule changes apply prospectively; historical replay requires an explicitly authorized backfill rather than resetting an old cursor. Disabling processing does not revoke historical read access.
+# Cost and tradeoffs
 
-```mermaid
-flowchart LR
-  S[Shared message stream] --> R[Integration: select and seal context]
-  R --> O[Durable pending delivery]
-  O --> J[PowerContext: scope-local reference journal]
-  J --> M[Memory cursor]
-  J --> P[Profile cursor]
-  J --> T[Topic cursor]
-```
+Let B be payload plus shared metadata size, K the actual consumer count, and R each reference plus perspective. Independent copies cost approximately `K × B`; sharing costs `B + K × R`, excluding indexes, artifacts, and backups.
 
-Distribution progress keyed by `(subscription_id, rule_version)` records inspected messages; processing progress keyed by `(scope_id, binding_name)` records processed references. After inspecting 1000 group messages with eight matches, distribution can reach 1000 while the personal processor sees its eight local references. Rule changes never reset family cursors. Initially allow one effective distribution configuration per scope/conversation; combine business requirements before distribution to avoid conflicting perspectives or context manifests for the same reference.
+With B=100 KiB, K=100, and R=1 KiB, simplified evidence data drops from 10000 KiB to 200 KiB. This is storage arithmetic, not a measured result; a 100 KiB segment may not pass the enabled families' evidence budgets. Short messages or K=1 may save nothing; choose inline or appropriately sized complete segments.
 
-In a local transaction, the integration persists selection decisions, pending unsealed anchors or complete outbox entries, and the contiguous inspected position. Network delivery is at least once, with stable-identity idempotent admission; mark delivered only after acknowledgment. Without an outbox, advance distribution only after acknowledged admission. Retry ambiguous timeouts with the same identity. A crash must not leave advanced progress with missing intended deliveries. Use platform sequence numbers or durable integration receive positions, not event timestamps alone.
-
-Deliver anchors in receive order within each subscription. Later anchors must not overtake and lose a pending unsealed anchor; every pending item has a deadline, and failed items remain visible and retryable rather than silently skipped. Large-group batches remain non-atomic across batches, with independent subscription recovery. Unmatched messages advance inspected progress without empty personal journal entries or model calls.
-
-## Processing windows and sealed semantic context
-
-### Processing window: one local order for shared and private Sources
-
-Shared references and private Sources coexist in the same target-scope journal without storage-specific cursors. For example, position 101 is private, 102/103 are shared references, and 104 is private. Memory can process `(100,104]` while resolution handles both representations. Other families retain their own windows and progress. Group message M1000 may be local position 102; these positions cannot be compared.
-
-Fix `after/through` and bound the window by record count and input budget. If necessary, select a smaller contiguous prefix. If even one anchor and its necessary context cannot fit, report a budget error instead of dropping the anchor or essential semantics and producing a confident conclusion. Valid no-ops durably commit window outcomes and cursor CAS just as artifact-producing processing does; failures do not advance. Reading another message for context does not consume its journal position in any scope.
-
-### Semantic window: relationship selection with bounded closure
-
-The integration seals semantic context before reference delivery. The Runtime validates and consumes a fixed manifest rather than widening queries on each retry. Initially select only within the same authorized conversation, never arbitrary private conversations.
-
-1. Prioritize direct reply_to, responses, and explicit references, retaining those relationships.
-2. Add relevant messages from the same thread.
-3. Without thread relationships, use neighboring positions and time distance as fallback, never crossing historical authorization boundaries.
-4. Context may precede or follow an anchor, but indefinite waiting must not turn a growing conversation into one window.
-
-The following configurable starting policy requires acceptance testing. It is neither a current product default nor a proven optimal window. Record configured and actual values in the sealed manifest for replay and evaluation.
-
-| Parameter | Starting policy | Constraint |
-| --- | --- | --- |
-| Neighbor fallback | Up to ten preceding and five following messages, within five minutes of event time | Use only without stronger relationships; filling the quota is unnecessary |
-| Relationship expansion | At most two hops and 32 context messages per anchor | May skip unrelated messages, but never cross conversation or permission boundaries; no unbounded traversal |
-| Input budget | At most 4096 evidence-text tokens per family call | Deduplicate repeated context; separately reserve system prompts, existing artifacts, and output; shrink or reject if the model limit is exceeded |
-| Live closure | Thirty seconds without relevant messages, or at most 120 seconds since durable anchor receipt | Seal when either condition holds; unrelated activity does not extend waiting, and restart does not reset deadlines |
-
-Use a fixed tokenizer identity to measure evidence budgets and retain actual token counts; recheck the concrete model's complete context limit before sending. Explicit replies to older messages bypass the five-minute neighbor fallback, but retain hop, count, and token limits. Drop weak neighboring context first when over budget. If necessary question/answer relationships cannot fit, return an observable error rather than treating an isolated acceptance as a definite commitment. Compare neighbor counts, waiting latency, evidence completeness, attribution errors, and actual token costs before selecting release defaults.
-
-Historical replay uses a fixed upstream high-watermark without waiting for future messages. Live sealing records the anchor, watermark, exact message versions, selection order, rule version, budget, and closure reason. Later confirmations, backfills, and corrections arrive as new anchors that may reference earlier context; they do not mutate old manifests or rewind cursors. Context reused across windows provides background rather than new facts. Artifact lineage includes every evidence identity supporting the conclusion, not only the anchor.
-
-### Anchor and context persistence and authorization
-
-Each local Source reference is a processing anchor. Reference creation can include at most 32 version-pinned `context_refs` and a bounded sealed manifest; absent context, this is empty. The manifest is a new versioned input contract. Changing the perspective, consumption purpose, message set, or sealing policy for the same `(scope_id, shared_source_id)` conflicts. Retries reuse the original manifest; later changes use a new message or explicit correction version.
-
-Persist context as anchor dependencies, without separate local journal entries, independent processing, or recursive dependency expansion. If a context message later becomes an independent anchor, ordinary reference creation allocates its own journal position. Being read as context therefore does not prevent later consumption as new evidence.
-
-Add `pc_shared_source_context_refs`, storing the anchor link, shared context ID, version/digest, order, and authorization generation. Its unique key is `(anchor_link_id, context_shared_source_id)`, with a reverse shared-context-ID index; it contains no copied text. Store sealing parameters and consumption purpose in the link's versioned manifest, capped at 16 KiB; subject perspective retains its separate 4 KiB cap. Together with payloads and links, this makes three proposed new tables; ownership and permissions reuse existing scopes.
-
-Authorize and commit each anchor batch and all dependencies together. Each dependency requires the same owner scope, owner-scope write permission, target-scope historical visibility, and exact-version validation. Anchor authorization does not grant context authorization. Distribution explicitly grants each dependency; another scope's reference is not a grant. Recheck the whole authorization-generation set on read and artifact commit. Any revoked, deleted, or inaccessible dependency blocks generation for the complete anchor. Windows may commit terminal no-ops for explicitly revoked groups; explicit requests fail. Transient read errors still retry.
-
-Existing local Source GET text remains the anchor text rather than concatenated context. New reference-management responses return bounded manifests; generation uses the common resolver for anchors and dependencies. Evidence readback follows anchor authorization without exposing bypassable global addresses. Revoking a reference revokes its dependency grants. Revoking a subject's conversation-history access must cover both anchor and dependency grants, not merely delete independent anchors and leave context routes. Shared-payload tombstones block all anchor and context reads.
-
-Export closure, import identity mapping, reverse deletion queries, and migrations include this table and manifests. Packages deduplicate text and include only dependencies authorized for the exported scope. Batch resolution deduplicates all anchor and dependency IDs; query count grows with bounded batches, not one query per message. Dependencies add O(W × C) relationships, C≤32. Model budgets count all expanded text rather than only W anchors.
-
-## Revocation and deletion
-
-Three distinct actions must remain explicit in user-facing contracts:
-
-1. **Unsubscribe or leave:** stop future attachments; retain authorized history and artifacts.
-2. **Revoke a reference:** immediately block subsequent evidence reads, exports, and generation in that scope. Already-generated Memory, Profile, and Topic Memory remain, as do other scopes. Reauthorization does not reactivate the old reference; initially it requires an explicit new evidence version, avoiding implicit cursor replay.
-3. **Delete shared evidence:** transactionally tombstone it, block new attachments and reads, then purge the text. Retain body-free identity/digest tombstones and lineage status. This does not delete all derived personal data.
-
-The first release does not promise complete forgetting through evidence deletion. “Delete all data about this person” requires separate scope/artifact deletion before evidence deletion. Backups and previously exported copies follow deployment retention policies; immediate erasure from backups is not promised.
-
-Deleting a consumer scope removes its references and local state, not payloads used elsewhere. Deleting an owner scope with unpurged shared payloads returns `409 shared_sources_owned`; explicitly purge its evidence before deleting the owner scope, without cascading deletion or dangling ownership. After purge, body-free tombstones retain the original owner ID as historical identity without requiring an accessible scope row. Zero-reference payloads are retained until an authorized retention operation deletes them, avoiding races between capture and attachment. Cleanup locks the shared row and rechecks final state, serializing against attachment. A reference count is at most an optimization, never the sole liveness proof. Only successful physical cleanup sets purged; tombstoned cleanup can retry.
-
-## Migration, portability, and rollback
-
-Existing inline Sources and default ingestion remain unchanged. Initially only new explicit shared captures use this representation. Do not scan historical text for inferred deduplication or renumber Source IDs, journal positions, cursors, or artifact references. Any future migration requires verified event identities rather than text hashes.
-
-Deploy readers supporting both encodings before enabling shared writes. Old readers must not connect to a database using the new encoding. Accumulate storage changes in the unpublished Server revision `000`, keeping SQLite/MySQL migrations, snapshots, recovery layouts, and registrations synchronized; freeze it as `vX_Y_Z` at release. Rebuild unpublished `000` databases when the draft changes rather than promising development-database upgrades. Assign release versions and upgrade-support rules during implementation without modifying frozen migrations; use repository migrations on SQLite and supported MySQL-compatible backends.
-
-Portable export must contain the authorized closure: a single-scope package includes only its authorized payloads and references, never other scopes' perspectives or consumer lists. Deduplicate payloads inside the package; export revoked evidence only as tombstones. Import rechecks target owner-scope and consumer-scope authorization and records original-to-local identity mappings. Matching external package IDs must not silently connect another owner scope's existing data. Restore all artifact evidence through those mappings; reject an incomplete package atomically. The first release requires this new versioned format; incompatible older formats explicitly reject reference data rather than producing unusable packages.
-
-Disabling new writes is not a reader downgrade. Downgrading existing data requires an offline expansion to inline Sources preserving local identity, journals, cursors, and lineage, followed by readback validation. Until that tool is implemented and verified, downgrading to old readers is unsupported.
-
-## Cost and scale
-
-For payload plus shared metadata size B, K consuming scopes, and reference plus perspective size R, copied evidence costs approximately `K × B`; shared evidence costs `B + K × R`, excluding indexes, backups, and generated artifacts.
-
-For B=100 KiB, K=100, and R=1 KiB, the estimate falls from 10,000 KiB to 200 KiB: approximately 98% less evidence storage. This is arithmetic, not a benchmark. For a 200-byte message, reference/index overhead may exceed text storage. Sealing messages into bounded segments with identical visibility can reduce overhead; never combine across permission boundaries merely to improve compression.
-
-Payload writing is O(B), fan-out O(K), and a consumption window resolves W anchors and at most W × C context dependencies, then U distinct payloads in bounded batches, where U≤W × (1+C) and C≤32. Incremental ingestion does not traverse all historical messages, scopes, or artifacts. Independent generation may still run K times and remains charged to the existing scope/purpose usage dimensions.
+Payload writes are O(B), distribution O(K), and windows batch-read distinct payloads. Models may still run K independent times. Segments may repeat background, unused payloads require explicit application cleanup, and corruption of shared content can affect multiple consumers. These are the costs of the first-release simplification.
 
 # Validation and rollout
 
-This RFC claims no runtime acceptance. Implement persistence, authorization, reads, migration, and portable packages first; then integrate all three processors, perspective propagation, and real workers. Enable shared writes only after the complete workflow passes.
+Implement storage, reading, access, migration, and package recovery first, then complete family and real-worker acceptance. Enable shared writes only after the complete flow works. This RFC contains no execution results.
 
-| Scenario | Required evidence |
+| Scenario | Required result |
 | --- | --- |
-| Direct chat and two-role customer call | One payload and two references; correct subject attribution; independent failure handling |
-| 100-member group, ten personal consumers | When the unit matches all ten personal selection rules, one unit and eleven anchor references including the group; no personal reference for nonmatches |
-| Join, leave, history grant, mixed visibility | No default pre-join history; no post-leave attachments; new positions for history grants; reject mixed-visibility segments |
-| Three processors and restart | Independent progress and retry without loss/duplication through real spawned workers |
-| Concurrent retries and batch conflict | One business identity; failed batch creates no links/positions; cross-batch state is recoverable |
-| Version and perspective conflicts | Old artifacts retain v1; v2 is explicit; changed perspective cannot overwrite v1 |
-| Authorization | No unauthorized scope access, consumer enumeration, or export bypass |
-| Revocation versus generation | Revocation winning commit prevents new artifacts; windows skip tombstones while explicit selection fails; prior artifacts remain |
-| Scope deletion and physical purge | Other scopes remain readable; no attachments after tombstone; cleanup resumes after failure |
-| Portability and upgrade | Identity, perspective, exact evidence, and cursors survive; unknown encodings reject early; no dangling links |
-| Mixed Sources and no-op | Private/shared records share contiguous local windows; valid no-ops commit progress; failures do not skip |
-| Sparse speech and observers | One-word acceptance resolves the correct exchange; no observer preferences; assignment is not acceptance |
-| Sealing and late messages | Relationship-first selection; bounded counts/tokens/deadlines; stable retry sets; late messages create new anchors |
-| Agents and direct chat | Human/Agent/tool provenance remains distinct; group assistants do not automatically duplicate all memory; personal preferences remain separate |
-| Distribution crash recovery | No loss/duplication across selection, send, and acknowledgment failures; pending deadlines survive restart |
-| Context revocation and portability | Revoking any dependency blocks generation; reverse lookup and packages retain the complete dependency and authorization closure |
-| Scale matrix | B=0.2/10/100 KiB and K=1/2/10/100/1000; measure total database/index bytes, write/read p95, query counts, and peak memory |
+| Complete question/answer shared by project and person | One payload, two references, independent correctly attributed results, no bystander references |
+| Single consumer and mixed journal | Inline remains available; shared/private records use one window; family cursors remain independent |
+| Duplicate delivery and crashes | Same grant never allocates another position; replay after revoke, purge, or budget changes returns the existing state; conflicting active references under a different grant return 409; unacknowledged delivery recovers |
+| Budgets and failures | Reject excessive evidence before reference write; temporary failure does not advance; permanent errors are visible and explicit revocation unblocks |
+| Revocation, purge, and in-flight commits | Earlier state change prevents stale output commit; remaining valid records regenerate; all-terminal windows commit no-op |
+| Pending Profile | Revoke or purge schedules rechecks without a new Source; invalidated input cannot be approved, leaves no pending blockage, and cannot reuse old generated content |
+| Version and perspective correction | New payload versions do not rewrite old conclusions; perspective correction reuses payload at a new position |
+| Evidence history | v1 capture/verify/rebuild preserve the same material binding; lawful tombstones remain verifiable after revoke or purge |
+| Neutral storage and cleanup | Payloads have no owning scope; deleting the last consumer retains payloads; deletion serializes with new references without orphans; purge reports unavailable even for stored-active links |
+| Service entry point | Trusted integrating applications can create, read, purge, and distribute; ordinary scope credentials only access or revoke their own references as authorized |
+| Migration and package recovery | Restore mixed active/revoked references and tombstone-only packages without reviving access or dangling references; correct identity, perspective, progress, and history bindings; reject unknown formats early |
+| Performance and models | Compare total database space, query count, write/resolve p95, lock time, and memory against inline; verify attribution with real models |
 
-Run an inline control on the same hardware, database version, dataset, batch sizes, and repeat count. Large-payload/many-consumer cases must reduce total database storage; query counts must not grow per individual reference within a window. Document any net increase for tiny messages and recommend evidence granularity accordingly. Set capacity thresholds from measurements, not invented latency guarantees. Validate SQLite and actual deployment backends such as OceanBase/SeekDB; mocks are not backend acceptance. Use real models to verify attribution for Memory, Profile, and Topic Memory, with controlled models reserved for failure/concurrency injection.
-
-# Drawbacks
-
-Three new tables, authorization, resolution, and migration increase complexity. Shared-payload failures affect multiple consumers. Small messages may not save space, and references retain O(K) fan-out. Revocation cannot retract content already sent to a model; independent generation still costs independently.
+Database coverage includes SQLite and the deployed OceanBase/SeekDB. Test worker recovery with real spawned workers. Controlled models verify failure injection and concurrency, not real attribution. Performance results report payload size, actual K, hardware, database version, batches, and repetitions, with no advance savings or p95 promise.
 
 # Rationale and alternatives
 
-- **Continue copying:** simple and compatible, but retains duplication; keep it as the existing default.
-- **One scope for everyone:** mixes permissions, cursors, and profiles, losing independent consumption.
-- **Transparent storage compression:** may reduce bytes, but does not define versioned references, authorization, or lifecycle.
-- **Global text-hash deduplication:** conflates different events and exposes cross-tenant information; reject it.
-- **Shared-stream subscriptions:** could reduce large-group fan-out, but change journal, historical authorization, and evidence lookup contracts. Defer to a separate design.
+- **Continue copying.** Simple and retained for single consumers and small payloads; larger multi-consumer duplication remains.
+- **Share one scope.** Mixes subjects, processing progress, and artifacts, so it cannot replace independent consumption.
+- **Individual messages with context relationships.** Finer-grained but adds sealing, dependency revocation, and evidence-history complexity; choose complete segments initially.
+- **Share model output.** Different subjects have different semantics and purposes; correctness needs separate justification.
+- **Transparent compression or global text deduplication.** Compression does not express reference lifecycle; global text deduplication conflates distinct events with identical wording.
 
 # Prior art
 
-This builds on the repository's [Source definition and observation model](1400_source_definition_and_observation_model.md), [Source/Artifact REST API](1437_source_artifact_rest_api.md), [generation evidence access](1458_artifact_generation_source_access.md), and [scope organization](1345_scope_organization_and_agent_integration.md). Shared payloads do not collapse the distinction between evidence and artifacts or turn scope organization into an authorization grant. No unverified external product claims underpin this proposal.
+Follow the [Source definition and observation model](1400_source_definition_and_observation_model.md), [Source/Artifact REST API](1437_source_artifact_rest_api.md), [unified generation evidence reading](1458_artifact_generation_source_access.md), and [scope organization model](1345_scope_organization_and_agent_integration.md). Shared storage does not change the distinction between Sources and artifacts.
 
 # Unresolved questions
 
-- Obtain aggregate customer unit-size, active-consumer, and membership-change statistics to recommend message versus sealed-segment granularity.
-- Allocate migration/package versions, SDK names, and total HTTP request limits during implementation without weakening the specified idempotency, authorization, or round-trip guarantees.
+- Determine recommended segment sizes from actual payload sizes, consumer counts, and repeated-background rates; establish whether net storage savings exist.
+- Define OpenAPI total request limits, reference-metadata limits, SDK method names, and portable-package versions during implementation. Keep them bounded and cover the complete write/read/recovery flow.
+- Verify existing v1 evidence-resolver adaptation for references and legitimate tombstones, and each family's budget and review behavior. These are acceptance gates before enabling writes.
 
 # Future possibilities
 
-External blob storage, media, durable server-side group fan-out, finer-grained visibility, and complete derived-data forgetting require separate extensions. Sharing extracted model results requires proof of equivalent subject semantics and permissions and is not a default consequence of shared evidence.
+Message-level context, granular revocation, automatic cleanup, server-side subscription fan-out, per-family dead-letter handling, external blob stores, and shared model extraction can be proposed separately when needed. None is a first-release dependency.
