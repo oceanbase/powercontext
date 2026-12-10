@@ -12230,6 +12230,47 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "exact "
                         "payload.",
                     },
+                    "early_release": {
+                        "type": "boolean",
+                        "description": "Present "
+                        "and "
+                        "true "
+                        "only "
+                        "on "
+                        "a "
+                        "before_send "
+                        "allow "
+                        "issued "
+                        "while "
+                        "protection "
+                        "is "
+                        "disabled. "
+                        "The "
+                        "executor "
+                        "may "
+                        "forward "
+                        "the "
+                        "response "
+                        "of "
+                        "this "
+                        "request "
+                        "to "
+                        "its "
+                        "caller "
+                        "while "
+                        "it "
+                        "arrives. "
+                        "The "
+                        "completed "
+                        "response "
+                        "still "
+                        "requires "
+                        "before_release "
+                        "with "
+                        "this "
+                        "request's "
+                        "binding.",
+                    },
                     "target_endpoint": {
                         "type": "string",
                         "maxLength": 2048,

@@ -15,7 +15,7 @@
  */
 
 // Generated from openapi/powercontext.yaml. Do not edit.
-export const contractSha256 = "d3d044072b5858977456055875ca4c34765030a38462caecfbb4f1f4ef9c9973";
+export const contractSha256 = "c7f3f9b89ca30a176cb01a8c5690d1ddd9e548ac310b9f2946a56cf05f66c041";
 export const operations = {
   "get_liveness": {
     "method": "GET",

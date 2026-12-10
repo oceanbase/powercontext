@@ -16,7 +16,8 @@
 //!
 //! RFC 约束：strict 模式在完整 output/check 之后才组帧，
 //! 因此网关 v1 对上游流是全量缓冲单元，不做增量放行；
-//! bounded streaming 是后续独立提案。
+//! bounded streaming 是后续独立提案。Core 在 before_send 许可提前交付的请求是例外：
+//! 传输器把原始字节边读边交给调用方，同时照常缓冲完整单元。
 
 use bytes::Bytes;
 

@@ -74,6 +74,7 @@ async fn upstream_closing_after_full_body_is_indeterminate_and_not_resent() {
 
     let transport = ReqwestTransport::default();
     let send = AdmittedSend {
+        live: None,
         binding: "b".into(),
         payload: bytes::Bytes::from_static(br#"{"model":"m","messages":[]}"#),
         target_url: format!("http://127.0.0.1:{port}/v1/chat/completions"),
