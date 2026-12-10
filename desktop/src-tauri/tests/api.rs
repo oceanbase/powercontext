@@ -269,6 +269,45 @@ async fn readiness_failure_is_a_fact_and_write_failure_keeps_dispatch_uncertaint
 }
 
 #[tokio::test]
+async fn readiness_distinguishes_admission_overload_from_invalid_response() {
+    let (api, request) = fixture(
+        503,
+        r#"{"error":{"code":"server_overloaded","message":"synthetic overload","details":null}}"#,
+    )
+    .await;
+    assert_eq!(api.readiness().await.err().unwrap().code, SafeError::Server);
+    request.await.unwrap();
+    let (api, request) = fixture(
+        503,
+        r#"{"error":{"code":"runtime_not_ready","message":"synthetic not ready","details":null}}"#,
+    )
+    .await;
+    assert_eq!(
+        api.readiness().await.err().unwrap().code,
+        SafeError::RuntimeNotReady
+    );
+    request.await.unwrap();
+    let (api, request) = fixture(503, r#"{"error":{"code":"server_overloaded"}}"#).await;
+    assert_eq!(
+        api.readiness().await.err().unwrap().code,
+        SafeError::InvalidResponse
+    );
+    request.await.unwrap();
+    let (api, request) = fixture(503, r#"{"error":{"message":"missing code"}}"#).await;
+    assert_eq!(
+        api.readiness().await.err().unwrap().code,
+        SafeError::InvalidResponse
+    );
+    request.await.unwrap();
+    let (api, request) = fixture(503, r#"{"status":"unexpected"}"#).await;
+    assert_eq!(
+        api.readiness().await.err().unwrap().code,
+        SafeError::InvalidResponse
+    );
+    request.await.unwrap();
+}
+
+#[tokio::test]
 async fn request_observations_keep_http_status_and_exclude_private_response_and_request_data() {
     let observations = SessionObservations::default();
     let (api, task) = fixture(

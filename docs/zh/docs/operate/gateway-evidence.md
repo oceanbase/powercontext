@@ -76,10 +76,17 @@ null 表示分类不可得，不是 `success` 或 `noop`。销毁时存在取消
 这里的 `success` 不证明降级输出获得 strict 释放批准、客户端收到、任务采用或任务成功。
 顶层 `duration_ms` 复制调用/尝试耗时；delivery 为 null，因为其 `elapsed_ms` 使用不同的起点。
 
-现有托管 Collector 接收 Server OTLP 日志，并通过 Server 字段白名单精简；默认**不采集** Gateway stdout，
-该 transform 也会丢弃嵌套的 `schema/evidence/loss`。完整 JSONL 应交给具有有界保留策略的采集器；
-通过 Server formatter 或当前 OTLP pipeline 转发不能保全此证据流。公共字段用于词汇兼容的查询，
-本实现不新增 Prometheus 指标、OTLP exporter 或重复监控栈；未验证该流在外部 Collector/Loki 中的存储与读回。
+设置 `PC_GATEWAY_OTLP_LOGS=on` 可同时通过 OTLP/HTTP JSON 发送证据。使用
+`OTEL_EXPORTER_OTLP_ENDPOINT` 设置接收端基础地址，或用 `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` 设置完整日志地址。
+使用 `OTEL_EXPORTER_OTLP_HEADERS` 或 `OTEL_EXPORTER_OTLP_LOGS_HEADERS` 配置认证。参考 Collector 将完整的
+Gateway JSON 正文保存在 Loki 的 `service_name="powercontext-gateway"` 日志流中，并继续按字段白名单精简 Server
+日志。Gateway stdout 仍可用于本地审计。为采集 stdout 的工具配置轮转和保留期，避免将同一路证据重复采集到同一个 Loki。
+
+OTLP 使用独立的有界尽力导出队列。Collector 故障不改变 Gateway 请求结果或 stdout 输出。`loss` 对象记录 stdout
+sink 的计数。Loki 保留期和导出故障可能造成远端副本缺失。`PC_GATEWAY_EVIDENCE=off` 同时关闭两种证据输出。
+已采样调用的 OTLP JSON 正文包含 trace ID。使用 `trace_id` 在 Grafana 的 trace 和日志之间跳转。
+对于没有采样 trace 的调用，查询 `{service_name="powercontext-gateway"} | json | evidence_call_id="<call-id>"`。
+这些 ID 保留在日志正文。
 
 ## 关联与覆盖范围
 
@@ -123,7 +130,10 @@ reasoning 一类条目以及服务商已在响应内执行完毕的工具为 ass
 
 ## 终态与发送事实
 
-`call` 记录包含 `terminal`、`sending`、`attempts`、`upstream_status`、归一化 `usage`、`internal`、
+调用和尝试记录中的可选 `route` 表示网关入口，取值为 `chat`（Chat Completions）或 `responses`（Responses）。
+证据 sink 无法识别入口时省略此字段。
+
+`call` 记录包含 `terminal`、`sending`、`attempts`、`upstream_status`、归一化 `usage`、`internal`、`early_release`、
 `core_status`、`core_error_code`、`core_reason`、可选 `interruption` 和计时字段。`internal` 为 true 表示宿主用 `X-PowerContext-Turn: internal` 标记了请求，或网关发起了追问消歧调用。两类调用都经过模型检查，并跳过准备、注入、重放和捕获。消歧调用有独立的 `call_id`。如父请求有请求 ID，消歧调用共享相同请求指纹，其 `turn_kind` 为 null。`core_status`、`core_error_code` 和 `core_reason` 始终存在；除非 Core 以 HTTP 400 或 422 拒绝上下文检查，
 它们的值为 `null`。出现时分别携带 HTTP 状态、Core 错误码和有界的原因码，不含请求内容。
 终态取值为 `release_authorized`、`blocked`、`withheld`、
@@ -142,6 +152,11 @@ reasoning 一类条目以及服务商已在响应内执行完毕的工具为 ass
 该字段描述销毁时的观测，共享执行终态标识已确认的停止原因。证据层不新增取消权或定时器。
 传输中取消保持 `possibly_sent` 和未知 usage，不能记成 `not_sent`。
 
+Gateway 经 Core 许可、在回复到达时就把它转发给了客户端时，`early_release` 为 true（见
+[流式回复](deploy-server.md#流式回复)）。这样的调用里，`terminal`、`release_decision_ms` 和 `release_authorized_ms`
+描述的是客户端拿到回复之后完成的放行记录与沉淀，不是交付之前的关卡：`release_authorized` 以外的终态表示回合没有
+沉淀，不表示回复没有交给客户端。交给框架的内容以 `delivery` 记录为准。回复完整之后才交付的调用，这个字段都是 false。
+
 每个 `attempt` 包含 `attempt`、`outcome`、`started_ms`、`duration_ms`、`upstream_status`、归一化
 `usage`、`response_first_byte_ms`、`response_complete_ms`。
 结果取值为 `possibly_sent`（pending 发送被中断）、`delivered`、`upstream_error`（完整 HTTP 响应且状态码 >= 400）、
@@ -149,10 +164,30 @@ reasoning 一类条目以及服务商已在响应内执行完毕的工具为 ass
 部分响应失败保留已观察到的状态码与首字节时间，完整响应时间和 usage 保持未知。
 `timeout_awaiting_response` 包含等待响应头超时和读取正文超时（含已经收到部分正文）；
 `lost_after_handoff` 表示其他传输/正文读取失败。两者均不允许自动重试。
-transport 交付完整响应后，解码或释放失败不会丢掉 usage。直接丢弃 pending transport 时无法取得其内部的部分观测。
+transport 交付完整响应后，解码或释放失败不会丢掉 usage。
 响应缓冲区超限时，调用记录为 `withheld`、发送事实为 `possibly_sent`，仅有一次 `buffer_limit_exceeded` 尝试；
-usage 与完整响应时间未知，保留已观察到的状态码和首字节时间。不释放响应前缀，也不重试，降级直通同样遵循此行为。
+usage 与完整响应时间未知，保留已观察到的状态码和首字节时间。不释放响应前缀，也不重试，降级直通同样遵循此行为；
+`early_release` 的调用里，回复已经转发到结束，缺少的只是沉淀和放行记录。
 容量限制的拒绝结论与可能计费事实分别保留。
+
+可选字段 `request_body_bytes` 记录补充上下文、渲染及协议转换完成后交给 HTTP 客户端的最终请求体字节数，
+不含 HTTP 头或分帧。连接被拒绝时仍可知道交接大小，即使上游收到零字节。请求构建失败、未到达 HTTP 客户端、
+或使用 CLI 传输时，大小未知。发送前拦截没有尝试记录。只有收到真实上游响应头才有 `http_status`。
+取消保留已观测到的传输事实。HTTP 正文读到 EOF 即可得到完整响应时长，后续适配失败也会保留该值。
+CLI 尝试可在 `response_complete_ms` 中记录执行时长，但没有 `http_status`，也不计入 HTTP 延迟。
+已采样 trace 的 `upstream.send` span 带有对应的 `attempt` 序号。
+
+### Session 指纹
+
+设置 `PC_GATEWAY_SESSION_EVIDENCE=on` 后，调用、尝试、交付记录及已采样的根 span 会加入
+`session_fingerprint`。Gateway 使用已识别的带命名空间宿主会话 ID 和所选 Scope 派生指纹。随机密钥
+属于当前 Gateway 进程及其配置的 Core 连接。相同会话与 Scope 可关联至进程重启。不同进程、Scope 和
+宿主身份命名空间各有独立的关联范围。没有宿主会话 ID 的调用和内部回合省略该字段。这包括只有上游缓存键
+或使用历史推导身份进行准备结果重放的调用。
+
+Session 通过 Loki 日志 JSON 正文查询。指纹不进入指标标签或 Loki 流索引。该值供运维人员关联记录，
+本身不授予访问权限。能查询遥测后端的人可以读取指纹及关联的运维记录。使用带认证的监控栈，限制查看权限，
+并按监控栈保留期管理已有观测。
 
 ## Usage 映射
 
@@ -170,7 +205,10 @@ usage 与完整响应时间未知，保留已观察到的状态码和首字节�
 | 缓存写入 | 未知 | 未知 |
 
 输入数量**包含**缓存输入；不能把缓存读取再加到输入上，也不能从已上报的输入字段减掉它。
-不会把 Anthropic 的缓存创建/写入字段猜测为 OpenAI 字段。缺失、null、畸形或负数保持未知；明确上报的零为已知零。
+Claude Code print-mode 适配器收到原生 usage 后使用 `anthropic`。它直接读取 `cache_read_input_tokens`、
+`cache_creation_input_tokens` 和 `output_tokens`。读取、写入以及未缓存 `input_tokens` 均已知时才相加得到总输入。
+参见 [Anthropic 提示缓存契约](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)。
+其他当前适配器的缓存写入保持未知。缺失、null、畸形或负数保持未知，明确上报的零为已知零。
 仅有 `total_tokens` 不能确定输入/输出数量。SSE 只使用 Chat usage chunk 中明确的 usage 对象或 Responses
 事件的 `response.usage`，保留最后一个对象，不累加累计 chunk。SSE usage 缺失或无法解析时保持未知。
 SSE 媒体类型在分离参数后按大小写不敏感方式比较。usage 与首内容检查只忽略流开头的一个 UTF-8 BOM；
@@ -187,7 +225,7 @@ SSE 媒体类型在分离参数后按大小写不敏感方式比较。usage 与�
 | 尝试 `started_ms` | 创建请求控制至交给 transport |
 | 尝试 `duration_ms` | 交给 transport 至得到传输结果或 future 销毁 |
 | `response_first_byte_ms` | 从等待响应头**之前**的 transport 发送起点至首个非空 HTTP 正文 chunk |
-| `response_complete_ms` | 从同一 transport 起点至完整缓冲响应 |
+| `response_complete_ms` | 从同一 transport 起点至完整缓冲响应；转发中的回复同样会缓冲 |
 | `upstream_ttft_ms` | 始终为 null；HTTP JSON/SSE 字节无法证明模型首 token |
 | `release_decision_ms` | 创建请求控制至 before-release 检查返回，包含错误与拒绝 |
 | `release_authorized_ms` | 创建请求控制至通过校验且未过期的释放批准，位于可选 capture 之后 |
@@ -199,12 +237,13 @@ SSE 媒体类型在分离参数后按大小写不敏感方式比较。usage 与�
 `delivery` 在获准/降级响应体放入 HTTP 响应时报告 `framework_handoff`，框架首次轮询取出非空 data frame
 时报告 `first_body_frame`，取出包含首个可识别模型输出编码字节的 frame 时报告 `first_model_content`，
 包装的 body 报告完成时为 `body_completed`，观察到完成之前被丢弃时为 `body_dropped`。
-strict 模式的释放批准先于框架交接、首个 data frame 与首内容观测。降级响应没有释放批准时间。
+strict 模式的释放批准先于框架交接、首个 data frame 与首内容观测；`early_release` 的调用里它在这些观测之后。降级响应没有释放批准时间。
 
 首内容边界识别 OpenAI Chat/Responses JSON 与所支持 SSE 输出中的非空 assistant 文本、拒绝字符串、
 函数调用名称及参数，包含 Responses 重放。仅含 role、usage、reasoning、error 及其他控制信息的事件不触发。
 item-added 事件若确实包含函数名或输出文本，也可以建立内容边界；仅凭事件名称不能建立。
-定位器检查实际发送的完整缓冲正文，只把字节偏移交给观察器。观察器累计已轮询 data 字节，支持任意 frame
+定位器检查实际发送的完整缓冲正文，只把字节偏移交给观察器。按 `early_release` 转发的回复在交接时还没有完整
+正文：观察器保留已轮询的 frame（最多 256 KiB），直到一个完整的 SSE 事件建立内容边界，随该 frame 报告边界后丢弃。观察器累计已轮询 data 字节，支持任意 frame
 切分，不保留正文，不改变响应字节。记录的是包含首个**编码**内容字节的 frame，该字节可能属于 JSON 转义，
 不等待完整解码字符或完整 SSE 事件。
 

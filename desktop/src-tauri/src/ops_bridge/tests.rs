@@ -144,6 +144,40 @@ if action=='inspect':
  emit(outcome='succeeded',components=components)
 elif action=='config_validate':
  emit(outcome='rejected',error=dict(code='configuration_invalid'));sys.exit(1)
+elif action=='model_status':
+ ms_file=root/'models_state.json'
+ st_file=root/'agent-model-staging.json'
+ state=json.loads(ms_file.read_text()) if ms_file.exists() else {}
+ def cap(k):
+  v=state.get(k)
+  return v if v else dict(configured=False,protocol=None,model=None,model_id=None,endpoint=None,has_credential=False,dimension=None,profile_id=None)
+ staging=dict(path=str(st_file),generation=None,embedding=None,error=None)
+ if st_file.exists():
+  raw=json.loads(st_file.read_text())
+  if any('api_key' in str(v) or 'sk-' in str(v) for v in raw.values()):
+   staging['error']='credential_exposed_in_staging'
+  else:
+   for k in ('generation','embedding'):
+    if k in raw:staging[k]=dict(protocol=raw[k].get('protocol','openai_chat'),endpoint=raw[k]['endpoint'],model=raw[k]['model'],dimension=raw[k].get('dimension'))
+ g,e=cap('generation'),cap('embedding')
+ g['revision']=digest(g)
+ e['revision']=digest(e)
+ emit(outcome='succeeded',models=dict(generation=g,embedding=e,revision=digest(dict(g=g,e=e,s=staging)),staging=staging))
+elif action=='model_check':
+ cap=request.get('capability')
+ secrets=request.get('secrets') or {}
+ if request.get('use_env_credential'):
+  ms_file=root/'models_state.json'
+  state=json.loads(ms_file.read_text()) if ms_file.exists() else {}
+  current=(state.get(cap) or {}).get('endpoint')
+  if not current or current.rstrip('/')!=str(request.get('endpoint') or '').rstrip('/'):
+   emit(outcome='rejected',error=dict(code='credential_missing'));sys.exit(0)
+ if behavior=='reject_key' or secrets.get('api_key')=='bad-key':
+  emit(outcome='rejected',error=dict(code='credential_rejected'));sys.exit(0)
+ if behavior=='model_unsupported' and request.get('model'):
+  emit(outcome='rejected',error=dict(code='model_unsupported'));sys.exit(0)
+ models=['qwen-plus','qwen-max'] if cap=='generation' else ['text-embedding-3-small']
+ emit(outcome='succeeded',model_check=dict(available_models=models,models_listing_supported=True,model_validated=bool(request.get('model')),detected_dimension=4 if cap=='embedding' else None,send_dimensions=True if cap=='embedding' else None))
 elif action=='preflight':
  target=json.loads(pathlib.Path(sys.argv[sys.argv.index('--target-file')+1]).read_text());target.pop('format_version')
  p=dict(protocol_version=1,target_id=target['target_id'],binding_id=digest(target),operation=request['operation'],options=request['options'],before='b'*64,effects=dict(may_start=False,preserves_data=True),target_summary={k:target[k] for k in ('python_executable','package_version','env_file')})
@@ -171,7 +205,20 @@ else:
     assert signal.exists(), 'test synchronization timed out'
    else:time.sleep(0.4 if behavior!='slow' else 0.9)
    result=dict(outcome='cancelled' if cancel.exists() else 'succeeded',components=components)
-   if behavior=='operation_failure':result=dict(outcome='failed',error=dict(code='operation_failed'))
+   opts=(request.get('plan') or {}).get('options') or {}
+   if behavior=='activation_failed_restored':
+    result=dict(outcome='failed',error=dict(code='activation_failed_restored'))
+   elif behavior=='operation_failure':
+    result=dict(outcome='failed',error=dict(code='operation_failed'))
+   elif 'generation_model' in opts or 'embedding_model' in opts:
+    ms_file=root/'models_state.json'
+    st=json.loads(ms_file.read_text()) if ms_file.exists() else {}
+    if 'generation_model' in opts:
+     st['generation']=dict(configured=True,protocol=opts.get('generation_protocol','openai_chat'),model=opts['generation_model'],model_id='openai-chat:'+opts['generation_model'],endpoint=opts['generation_base_url'],has_credential=True,dimension=None,profile_id=None)
+    if 'embedding_model' in opts:
+     dim=opts.get('embedding_dimension',4)
+     st['embedding']=dict(configured=True,protocol=opts.get('embedding_protocol','openai_chat'),model=opts['embedding_model'],model_id='openai:'+opts['embedding_model'],endpoint=opts['embedding_base_url'],has_credential=True,dimension=dim,profile_id='vec-1')
+    ms_file.write_text(json.dumps(st))
   final=status(result,n);save(final);emit(**final)
  elif not file.exists():
   emit(outcome='rejected',error=dict(code='operation_missing'));sys.exit(1)
@@ -1315,4 +1362,325 @@ fn local_qualification_is_bound_to_the_pinned_catalog_and_observed_resource_dige
             .connection_qualification(&components, &qualifications),
         Err(OpsBridgeError::IntegrityFailure)
     ));
+}
+
+#[derive(Default)]
+struct TestVault(std::sync::Mutex<std::collections::HashMap<String, String>>);
+
+impl crate::credentials::Vault for TestVault {
+    fn put(
+        &self,
+        id: &crate::credentials::CredentialId,
+        secret: &crate::credentials::Secret,
+    ) -> Result<(), crate::error::SafeError> {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(id.as_str().to_string(), secret.expose().to_string());
+        Ok(())
+    }
+
+    fn read(
+        &self,
+        id: &crate::credentials::CredentialId,
+    ) -> Result<crate::credentials::Secret, crate::error::SafeError> {
+        let value = self
+            .0
+            .lock()
+            .unwrap()
+            .get(id.as_str())
+            .cloned()
+            .ok_or(crate::error::SafeError::CredentialMissing)?;
+        crate::credentials::Secret::new(value)
+    }
+
+    fn delete(&self, id: &crate::credentials::CredentialId) -> Result<(), crate::error::SafeError> {
+        self.0.lock().unwrap().remove(id.as_str());
+        Ok(())
+    }
+}
+
+#[test]
+fn local_model_status_check_save_and_reopen_persist_vault_and_readback() {
+    let f = Fixture::new();
+    let host = f.host();
+    let vault = Arc::new(TestVault::default());
+    let store_path = f.support.join("local-models.json");
+    let store =
+        crate::local_models::LocalModelStore::open(store_path.clone(), vault.clone()).unwrap();
+
+    let check = host.check_local_model(
+        Some(&store),
+        OpsLocalModelCheckInput {
+            capability: LocalModelCapability::Generation,
+            protocol: ModelProtocol::OpenaiChat,
+            endpoint: "https://api.example.com/v1/".into(),
+            model: Some("qwen-plus".into()),
+            dimension: None,
+            api_key: Some(crate::credentials::Secret::new("sk-first".into()).unwrap()),
+            use_stored_credential: false,
+        },
+    );
+    assert_eq!(check.outcome, OpsOutcome::Succeeded);
+    assert!(check.model_validated);
+    assert!(check.available_models.contains(&"qwen-plus".to_string()));
+
+    let saved = host.save_local_model_config(
+        &store,
+        OpsLocalModelSaveInput {
+            capability: LocalModelCapability::Generation,
+            protocol: ModelProtocol::OpenaiChat,
+            endpoint: "https://api.example.com/v1".into(),
+            model: "qwen-plus".into(),
+            dimension: None,
+            api_key: Some(crate::credentials::Secret::new("sk-first".into()).unwrap()),
+            use_stored_credential: false,
+            storage: crate::credentials::StorageChoice::Persistent,
+            restart: true,
+        },
+        |_| {},
+    );
+    assert_eq!(saved.outcome, OpsOutcome::Succeeded);
+    let saved_json = fs::read_to_string(&store_path).unwrap();
+    assert!(!saved_json.contains("sk-first"));
+
+    // Simulate app restart: reload store from disk with same Vault.
+    let reopened_store = crate::local_models::LocalModelStore::open(store_path, vault).unwrap();
+    let reopened_status = host.model_status(Some(&reopened_store));
+    let generation = reopened_status.generation.unwrap();
+    assert!(generation.configured);
+    assert_eq!(generation.model.as_deref(), Some("qwen-plus"));
+    assert_eq!(
+        generation.credential_state,
+        crate::local_models::LocalModelCredentialState::VaultStored
+    );
+
+    // Reusing stored credential works on same endpoint, but fails when switching endpoint.
+    let same_endpoint = host.check_local_model(
+        Some(&reopened_store),
+        OpsLocalModelCheckInput {
+            capability: LocalModelCapability::Generation,
+            protocol: ModelProtocol::OpenaiChat,
+            endpoint: "https://api.example.com/v1".into(),
+            model: Some("qwen-max".into()),
+            dimension: None,
+            api_key: None,
+            use_stored_credential: true,
+        },
+    );
+    assert_eq!(same_endpoint.outcome, OpsOutcome::Succeeded);
+
+    let changed_endpoint = host.check_local_model(
+        Some(&reopened_store),
+        OpsLocalModelCheckInput {
+            capability: LocalModelCapability::Generation,
+            protocol: ModelProtocol::OpenaiChat,
+            endpoint: "https://other.example.com/v1".into(),
+            model: Some("qwen-max".into()),
+            dimension: None,
+            api_key: None,
+            use_stored_credential: true,
+        },
+    );
+    assert_eq!(changed_endpoint.outcome, OpsOutcome::Rejected);
+    assert_eq!(
+        changed_endpoint.error,
+        Some(OpsErrorCode::CredentialMissing)
+    );
+}
+
+#[test]
+fn failed_model_save_and_activation_rollback_preserve_previous_vault_entry() {
+    let f = Fixture::new();
+    let host = f.host();
+    let vault = Arc::new(TestVault::default());
+    let store = crate::local_models::LocalModelStore::open(
+        f.support.join("local-models.json"),
+        vault.clone(),
+    )
+    .unwrap();
+
+    let first = host.save_local_model_config(
+        &store,
+        OpsLocalModelSaveInput {
+            capability: LocalModelCapability::Generation,
+            protocol: ModelProtocol::OpenaiChat,
+            endpoint: "https://provider-a.example/v1".into(),
+            model: "qwen-plus".into(),
+            dimension: None,
+            api_key: Some(crate::credentials::Secret::new("sk-working".into()).unwrap()),
+            use_stored_credential: false,
+            storage: crate::credentials::StorageChoice::Persistent,
+            restart: true,
+        },
+        |_| {},
+    );
+    assert_eq!(first.outcome, OpsOutcome::Succeeded);
+
+    f.behavior("activation_failed_restored");
+    let failed = host.save_local_model_config(
+        &store,
+        OpsLocalModelSaveInput {
+            capability: LocalModelCapability::Generation,
+            protocol: ModelProtocol::OpenaiChat,
+            endpoint: "https://provider-b.example/v1".into(),
+            model: "qwen-max".into(),
+            dimension: None,
+            api_key: Some(crate::credentials::Secret::new("sk-broken".into()).unwrap()),
+            use_stored_credential: false,
+            storage: crate::credentials::StorageChoice::Persistent,
+            restart: true,
+        },
+        |_| {},
+    );
+    assert_eq!(failed.outcome, OpsOutcome::Failed);
+    assert_eq!(failed.error, Some(OpsErrorCode::ActivationFailedRestored));
+
+    let restored_secret = store
+        .resolve_for_check(
+            LocalModelCapability::Generation,
+            "https://provider-a.example/v1",
+            None,
+            true,
+        )
+        .unwrap();
+    let crate::local_models::PreparedModelCredential::Secret(secret) = restored_secret else {
+        panic!("expected restored secret in vault");
+    };
+    assert_eq!(secret.expose(), "sk-working");
+    let status = host.model_status(Some(&store));
+    assert_eq!(
+        status.generation.unwrap().model.as_deref(),
+        Some("qwen-plus")
+    );
+}
+
+#[test]
+fn agent_model_check_handles_unchanged_staged_rejected_and_applied() {
+    let f = Fixture::new();
+    let host = f.host();
+    let vault = Arc::new(TestVault::default());
+    let store =
+        crate::local_models::LocalModelStore::open(f.support.join("local-models.json"), vault)
+            .unwrap();
+
+    let initial = host.model_status(Some(&store));
+    let unchanged = host.check_agent_model_config(
+        &store,
+        OpsAgentModelCheckInput {
+            capability: LocalModelCapability::Generation,
+            baseline_revision: initial.revision.clone(),
+        },
+        |_| {},
+    );
+    assert_eq!(unchanged.status, OpsAgentModelCheckStatus::Unchanged);
+
+    // Rejected when Agent exposes secret in staging file.
+    let staging_path = f.support.join("agent-model-staging.json");
+    fs::write(
+        &staging_path,
+        r#"{"generation":{"protocol":"openai_chat","endpoint":"https://api.example/v1","model":"qwen-plus","api_key":"sk-leaked"}}"#,
+    )
+    .unwrap();
+    let rejected = host.check_agent_model_config(
+        &store,
+        OpsAgentModelCheckInput {
+            capability: LocalModelCapability::Generation,
+            baseline_revision: initial.revision.clone(),
+        },
+        |_| {},
+    );
+    assert_eq!(rejected.status, OpsAgentModelCheckStatus::Rejected);
+    assert_eq!(
+        rejected.error,
+        Some(OpsErrorCode::CredentialExposedInStaging)
+    );
+
+    // Clean staged entry without credential prompts Desktop user for credential.
+    fs::write(
+        &staging_path,
+        r#"{"generation":{"protocol":"openai_chat","endpoint":"https://api.example/v1","model":"qwen-plus"}}"#,
+    )
+    .unwrap();
+    let staged = host.check_agent_model_config(
+        &store,
+        OpsAgentModelCheckInput {
+            capability: LocalModelCapability::Generation,
+            baseline_revision: initial.revision.clone(),
+        },
+        |_| {},
+    );
+    assert_eq!(
+        staged.status,
+        OpsAgentModelCheckStatus::StagedNeedsCredential
+    );
+    assert_eq!(staged.staged.unwrap().model, "qwen-plus");
+
+    // Applied when Agent configured model directly via Ops and revision advanced.
+    fs::remove_file(&staging_path).unwrap();
+    fs::write(
+        f.support.join("models_state.json"),
+        r#"{"generation":{"configured":true,"protocol":"openai_chat","model":"qwen-plus","model_id":"openai-chat:qwen-plus","endpoint":"https://api.example/v1","has_credential":true,"dimension":null,"profile_id":null}}"#,
+    )
+    .unwrap();
+    let applied = host.check_agent_model_config(
+        &store,
+        OpsAgentModelCheckInput {
+            capability: LocalModelCapability::Generation,
+            baseline_revision: initial.revision,
+        },
+        |_| {},
+    );
+    assert_eq!(applied.status, OpsAgentModelCheckStatus::Applied);
+    assert_eq!(
+        applied
+            .model_status
+            .unwrap()
+            .generation
+            .unwrap()
+            .model
+            .as_deref(),
+        Some("qwen-plus")
+    );
+
+    // Changing only embedding must keep generation check Unchanged.
+    let after_gen = host.model_status(Some(&store));
+    let gen_rev = after_gen
+        .generation
+        .as_ref()
+        .and_then(|c| c.revision.clone());
+    fs::write(
+        f.support.join("models_state.json"),
+        r#"{"generation":{"configured":true,"protocol":"openai_chat","model":"qwen-plus","model_id":"openai-chat:qwen-plus","endpoint":"https://api.example/v1","has_credential":true,"dimension":null,"profile_id":null},"embedding":{"configured":true,"protocol":"openai_chat","model":"text-embedding-3-small","model_id":"openai:text-embedding-3-small","endpoint":"https://api.example/v1","has_credential":true,"dimension":4,"profile_id":"vec-1"}}"#,
+    )
+    .unwrap();
+    let gen_unchanged = host.check_agent_model_config(
+        &store,
+        OpsAgentModelCheckInput {
+            capability: LocalModelCapability::Generation,
+            baseline_revision: gen_rev,
+        },
+        |_| {},
+    );
+    assert_eq!(gen_unchanged.status, OpsAgentModelCheckStatus::Unchanged);
+
+    // Matching staged entry with unchanged revision returns Unchanged instead of restarting.
+    fs::write(
+        &staging_path,
+        r#"{"generation":{"protocol":"openai_chat","endpoint":"https://api.example/v1","model":"qwen-plus"}}"#,
+    )
+    .unwrap();
+    let staged_matching = host.check_agent_model_config(
+        &store,
+        OpsAgentModelCheckInput {
+            capability: LocalModelCapability::Generation,
+            baseline_revision: gen_unchanged
+                .model_status
+                .as_ref()
+                .and_then(|s| s.generation.as_ref())
+                .and_then(|c| c.revision.clone()),
+        },
+        |_| {},
+    );
+    assert_eq!(staged_matching.status, OpsAgentModelCheckStatus::Unchanged);
 }
