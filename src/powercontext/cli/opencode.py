@@ -183,11 +183,13 @@ def _installed_plugin_files(directory: Path) -> tuple[str, ...] | None:
     recorded = manifest.get("plugin_directory") if manifest is not None else None
     if not isinstance(recorded, list) or not recorded or not directory.is_dir() or directory.is_symlink():
         return None
-    names = tuple(recorded)
-    plain = all(
-        isinstance(name, str) and name not in {"", ".", ".."} and "/" not in name and "\\" not in name for name in names
+    # Only plain file names, so a manifest can never point setup or removal outside the directory.
+    names = tuple(
+        name
+        for name in recorded
+        if isinstance(name, str) and name not in {"", ".", ".."} and "/" not in name and "\\" not in name
     )
-    return names if plain and len(set(names)) == len(names) else None
+    return names if len(names) == len(recorded) == len(set(names)) else None
 
 
 def _owned_plugin_directory(directory: Path) -> bool:
