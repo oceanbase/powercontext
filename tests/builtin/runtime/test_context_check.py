@@ -215,6 +215,21 @@ async def test_send_and_release_honor_privacy_mode(mode):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory", "enforcing"])
+async def test_only_a_disabled_send_admission_permits_early_release(mode):
+    codec = BindingCodec()
+    config = _config(mode=mode)
+    send = await _check(_send(), codec, config=config)
+    assert send.decision == "allow"
+    assert send.early_release is (True if mode == "disabled" else None)
+    assert ("early_release" in send.model_dump(exclude_none=True)) is (mode == "disabled")
+    release = await _check(_release(send.binding), codec, config=config)
+    assert release.decision == "allow" and release.early_release is None
+    unknown = await _check(_send().model_copy(update={"target_profile": "missing"}), codec, config=config)
+    assert unknown.decision == "withhold" and unknown.early_release is None
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory"])
 async def test_non_enforcing_modes_allow_uninspected_content(mode):
     codec = BindingCodec()
