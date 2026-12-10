@@ -317,7 +317,10 @@ kind. Verified support starts with **OceanSeek 4.6.3.0** (`SELECT VERSION()` rep
   `FORK TABLE`), MySQL tenant mode, and `BASE TABLE` object eligibility. Fork retains a same-instance snapshot rather
   than independent disaster recovery, consumes extra storage for retained objects and subsequent writes, and keeps
   automatic `--backup auto` disabled (`backup_unsupported`) until release-owned recovery acceptance covers the target
-  schema and upgrade path.
+  schema and upgrade path. Plain tables and full-text-only tables on OceanSeek `4.6.3.0` support both `FORK TABLE`
+  and `FORK DATABASE`, whereas tables with an HNSW vector index fail both operations with error `1235` (so
+  database-level Fork on a vector-enabled PowerContext database also fails). Use `--backup manual` (or `--backup skip`
+  when appropriate) for migrations on vector-enabled deployments.
 - **Full Server setup**: Create the database first and run explicit `powercontext server db-migrate` commands with
   `--evidence-dir <path>` and `--lock-coordination single-host` before starting `powercontext server run`.
 

@@ -400,7 +400,7 @@ powercontext server db-migrate verify --env-file oceanbase.env \
 | **OceanSeek** | V4.6.3 | V4.6.3 |
 | **seekdb** | V1.1.0 | V1.2.0 |
 
-版本满足只是能力检查的起点，还需校验实际产品、MySQL 用户租户模式（OceanBase 和 OceanSeek 要求 `ob_compatibility_mode = MYSQL`）、`SHOW GRANTS` 直接权限（`fork_database` 须具备 `*.*` 上的 `SELECT` 和 `CREATE`，`fork_table` 须具备 `*.*` 或 `` `<database>`.* `` 上的 `SELECT` 和 `CREATE`）、无未验收触发器／例程／事件的 `BASE TABLE` 对象覆盖、后续 DDL 限制和恢复路径。多个表 Fork 不自动代表整库共同快照；Fork 共享底层存储，不提供磁盘或实例损坏保护，大数据量耗时更长，保留对象与后续写入会持续占用空间且不会自动清理。简单表的 Fork 探针不代表四表 bundle 的完整恢复能力；在发行版验收证据覆盖目标结构、DDL、重启和恢复路径前，OceanBase 与 OceanSeek 的完整 Fork 自动恢复仍保持关闭，存在 provider 不等于可用生产升级。
+版本满足只是能力检查的起点，还需校验实际产品、MySQL 用户租户模式（OceanBase 和 OceanSeek 要求 `ob_compatibility_mode = MYSQL`）、`SHOW GRANTS` 直接权限（`fork_database` 须具备 `*.*` 上的 `SELECT` 和 `CREATE`，`fork_table` 须具备 `*.*` 或 `` `<database>`.* `` 上的 `SELECT` 和 `CREATE`）、无未验收触发器／例程／事件的 `BASE TABLE` 对象覆盖、后续 DDL 限制和恢复路径。在 OceanSeek `4.6.3.0` 上，普通表和仅含全文索引的表支持 `FORK TABLE` 与 `FORK DATABASE`，但包含 HNSW 向量索引的表执行这两项操作都会报 `1235` 错误，启用向量的 PowerContext 数据库也无法执行整库 Fork。多个表 Fork 不自动代表整库共同快照；Fork 共享底层存储，不提供磁盘或实例损坏保护，大数据量耗时更长，保留对象与后续写入会持续占用空间且不会自动清理。简单表的 Fork 探针不代表四表 bundle 的完整恢复能力；在发行版验收证据覆盖目标结构、DDL、重启和恢复路径前，OceanBase 与 OceanSeek 的完整 Fork 自动恢复仍保持关闭（`--backup auto` 禁用），存在 provider 不等于可用生产升级。
 
 > [!TIP]
 > Fork 共享底层存储，不提供跨盘物理隔离保护。OceanBase 和 OceanSeek 生产环境若需物理隔离恢复，建议使用人工标准备份（`--backup manual`）。
