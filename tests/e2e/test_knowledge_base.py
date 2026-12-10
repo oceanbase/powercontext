@@ -33,6 +33,16 @@ P = "/v1/plugins/knowledge-base/api"
 PLUGIN = Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"
 
 
+def stage_kb_plugin(destination: Path) -> Path:
+    """Copy the installable plugin files without frontend sources or node_modules."""
+    shutil.copytree(
+        PLUGIN,
+        destination,
+        ignore=shutil.ignore_patterns("frontend", "node_modules", "__pycache__"),
+    )
+    return destination
+
+
 @pytest.mark.parametrize("real_model", [False, True], ids=["fixture-embedding", "real-embedding"])
 def test_knowledge_base_import_edit_forget_and_space_selection(tmp_path, real_model):
     if real_model and not os.environ.get("POWERCONTEXT_TEST_KB_MODELS"):
@@ -40,11 +50,11 @@ def test_knowledge_base_import_edit_forget_and_space_selection(tmp_path, real_mo
     if real_model:
         pytest.importorskip("fastembed")
     directory = tmp_path / "plugins"
-    shutil.copytree(PLUGIN, directory / "knowledge-base")
-    installed = directory / "knowledge-base"
+    installed = stage_kb_plugin(directory / "knowledge-base")
     assert (installed / "plugin.py").is_file()
     assert (installed / ".pluginignore").is_file()
     assert not (installed / "runtime").exists()
+    assert not (installed / "frontend").exists()
     assert not (installed / "node_modules").exists()
     if not real_model:
         entry = directory / "knowledge-base" / "plugin.py"
