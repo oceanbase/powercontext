@@ -47,8 +47,9 @@ OPENCODE_TUI_BUNDLE = Path("lib") / "tui.js"
 OPENCODE_SKILL = SKILL_FILE
 SKILL_MANIFEST = ".powercontext.json"
 PLUGIN_MANIFEST = ".powercontext-opencode.json"
-# The files setup copies into the OpenCode 2 plugin directory. The manifest lists them only while setup owns that
-# directory, so a directory of the same name that setup did not create is never replaced or deleted.
+# The files setup copies into the OpenCode 2 plugin directory. The manifest records the files it copied there only
+# while setup owns that directory, so a directory of the same name that setup did not create is never replaced or
+# deleted, and a release that copies other files still recognizes a directory an earlier release created.
 PLUGIN_DIRECTORY_FILES = ("index.js", "tui.js")
 OPENCODE_TUI_USER = "OpenCode's TUI config"
 # The oldest supported release of each OpenCode major line. OpenCode 1 loads the plugin file and the tui.json entry;
@@ -176,30 +177,51 @@ def _owned_plugin(path: Path) -> bool:
     return _plugin_manifest(path) is not None
 
 
-def _owned_plugin_directory(directory: Path) -> bool:
-    """Whether setup created this OpenCode 2 plugin directory, which the manifest beside it then lists."""
+def _installed_plugin_files(directory: Path) -> tuple[str, ...] | None:
+    """The files setup copied into this OpenCode 2 plugin directory, or None when setup did not create it."""
     manifest = _plugin_manifest(directory)
-    return (
-        manifest is not None
-        and manifest.get("plugin_directory") == list(PLUGIN_DIRECTORY_FILES)
-        and directory.is_dir()
-        and not directory.is_symlink()
+    recorded = manifest.get("plugin_directory") if manifest is not None else None
+    if not isinstance(recorded, list) or not recorded or not directory.is_dir() or directory.is_symlink():
+        return None
+    names = tuple(recorded)
+    plain = all(
+        isinstance(name, str) and name not in {"", ".", ".."} and "/" not in name and "\\" not in name for name in names
     )
+    return names if plain and len(set(names)) == len(names) else None
+
+
+def _owned_plugin_directory(directory: Path) -> bool:
+    return _installed_plugin_files(directory) is not None
 
 
 def _require_replaceable_plugin_directory(directory: Path) -> None:
-    if (directory.exists() or directory.is_symlink()) and not _owned_plugin_directory(directory):
+    if not (directory.exists() or directory.is_symlink()):
+        return
+    installed = _installed_plugin_files(directory)
+    if installed is None:
         raise SetupError(f"OpenCode plugin path {directory} already exists and is not owned by PowerContext.")  # noqa: TRY003
+    # A file the user added under a name that this release now installs would otherwise be overwritten.
+    added = sorted(
+        name
+        for name in PLUGIN_DIRECTORY_FILES
+        if name not in installed and ((directory / name).exists() or (directory / name).is_symlink())
+    )
+    if added:
+        raise SetupError(  # noqa: TRY003
+            f"OpenCode plugin directory {directory} holds {', '.join(added)}, which PowerContext did not install; "
+            "move it out of the directory and run setup again."
+        )
 
 
 def _plugin_directory_removal(directory: Path) -> tuple[dict[Path, bytes | None], list[str]]:
     """Plan the removal of the OpenCode 2 plugin directory, deleting only what setup put there."""
-    if not _owned_plugin_directory(directory):
+    installed = _installed_plugin_files(directory)
+    if installed is None:
         return {}, []
-    others = sorted(entry.name for entry in directory.iterdir() if entry.name not in PLUGIN_DIRECTORY_FILES)
+    others = sorted(entry.name for entry in directory.iterdir() if entry.name not in installed)
     if not others:
         return {directory: None}, []
-    owned = [directory / name for name in PLUGIN_DIRECTORY_FILES]
+    owned = [directory / name for name in installed]
     note = f"Kept {directory} because it holds files that PowerContext did not install: {', '.join(others)}."
     return dict.fromkeys(path for path in owned if path.exists() or path.is_symlink()), [note]
 
@@ -794,6 +816,9 @@ class OpenCodeInstaller:
                     staged = Path(temporary) / "plugin"
                     if directory.exists():
                         shutil.copytree(directory, staged, symlinks=True)
+                        # An earlier release may have installed files that this one does not.
+                        for name in _installed_plugin_files(directory) or ():
+                            (staged / name).unlink(missing_ok=True)
                     else:
                         staged.mkdir()
                     for name, bundle in zip(

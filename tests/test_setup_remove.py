@@ -702,6 +702,49 @@ def test_opencode_2_setup_and_removal_keep_user_files_in_the_plugin_directory(
     ]
 
 
+def test_opencode_2_setup_and_removal_follow_the_files_an_earlier_release_recorded(
+    tmp_path: Path, monkeypatch, client_config: Path, installed_agent_checks
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    checkout = tmp_path / "checkout"
+    plugin = write_opencode_plugin(checkout)
+    _patch_opencode_runtime(tmp_path, monkeypatch, plugin, config, "2.4.1")
+    assert _setup_opencode(checkout).exit_code == 0
+    # An earlier release installed index.js and a helper, and recorded both; the user then added a file.
+    directory = config / "plugins" / "powercontext-opencode"
+    manifest_path = config / "plugins" / ".powercontext-opencode.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest_path.write_text(json.dumps({**manifest, "plugin_directory": ["index.js", "helper.js"]}), encoding="utf-8")
+    (directory / "tui.js").unlink()
+    (directory / "helper.js").write_text("earlier release\n", encoding="utf-8")
+    (directory / "custom-settings.json").write_text('{"mine": true}\n', encoding="utf-8")
+
+    result = _setup_opencode(checkout)
+
+    assert result.exit_code == 0, result.output
+    assert sorted(path.name for path in directory.iterdir()) == ["custom-settings.json", "index.js", "tui.js"]
+    assert json.loads(manifest_path.read_text(encoding="utf-8"))["plugin_directory"] == ["index.js", "tui.js"]
+
+    manifest_path.write_text(json.dumps({**manifest, "plugin_directory": ["index.js"]}), encoding="utf-8")
+    refused = _setup_opencode(checkout)
+
+    # The current release installs tui.js, which that release did not record, so the file is the user's.
+    assert refused.exit_code == 1
+    assert f"OpenCode plugin directory {directory} holds tui.js, which PowerContext did not install" in (
+        " ".join(refused.output.split())
+    )
+    assert (directory / "tui.js").is_file()
+
+    code, payload = _remove("opencode")
+
+    assert code == 0
+    assert sorted(path.name for path in directory.iterdir()) == ["custom-settings.json", "tui.js"]
+    assert payload["hosts"]["opencode"]["result"]["notes"] == [
+        f"Kept {directory} because it holds files that PowerContext did not install: custom-settings.json, tui.js."
+    ]
+
+
 class _FakeClaude:
     """Model the plugin state that the Claude Code CLI keeps, failing like it does on missing entries."""
 
