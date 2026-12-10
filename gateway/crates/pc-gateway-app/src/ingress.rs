@@ -273,6 +273,7 @@ pub async fn extract(
         return subscription_auth_failed();
     };
     let call = ManagedCall {
+        live: None,
         degrade_policy: pc_gateway_core::DegradePolicy::Pause,
         scope_id: scope_id.to_owned(),
         target_profile: profile.clone(),
@@ -469,7 +470,11 @@ async fn ingress_common(
     req: Request,
     format: Format,
 ) -> Response {
-    let control = match req.extensions().get::<crate::connection::ModelConnection>() {
+    let owner = req
+        .extensions()
+        .get::<crate::connection::ModelConnection>()
+        .cloned();
+    let control = match &owner {
         Some(owner) => owner.take_control(),
         None => RequestControl::new(
             tokio::time::Instant::now() + std::time::Duration::from_secs(180),
@@ -494,12 +499,13 @@ async fn ingress_common(
     );
     let mut response = match lifecycle
         .run(ingress_model(
-            state,
+            state.clone(),
             headers,
             req,
             format,
             control,
-            telemetry.as_ref(),
+            owner,
+            &telemetry,
         ))
         .await
     {
@@ -513,10 +519,16 @@ async fn ingress_common(
         ),
     };
     if response.extensions().get::<ModelContent>().is_some() {
-        let first_content = response
-            .extensions()
-            .get::<FirstContentOffset>()
-            .and_then(|offset| offset.0);
+        let first_content = if response.extensions().get::<LiveContent>().is_some() {
+            crate::evidence_body::FirstContent::Arriving(protocol)
+        } else {
+            crate::evidence_body::FirstContent::At(
+                response
+                    .extensions()
+                    .get::<FirstContentOffset>()
+                    .and_then(|offset| offset.0),
+            )
+        };
         let (parts, body) = response.into_parts();
         response = Response::from_parts(
             parts,
@@ -544,8 +556,10 @@ async fn ingress_model(
     req: Request,
     format: Format,
     control: RequestControl,
-    telemetry: &crate::telemetry::ModelCall,
+    owner: Option<crate::connection::ModelConnection>,
+    shared_telemetry: &Arc<crate::telemetry::ModelCall>,
 ) -> Response {
+    let telemetry: &crate::telemetry::ModelCall = shared_telemetry;
     if let Some(rejected) = unauthorized(&state, &headers) {
         return rejected;
     }
@@ -788,7 +802,8 @@ async fn ingress_model(
     if let Some(conversation_id) = &conversation {
         telemetry.bind_session(scope_id, conversation_id);
     }
-    let call = ManagedCall {
+    let mut call = ManagedCall {
+        live: None,
         degrade_policy: if state.target_posture == TargetPosture::Compatible
             && state.degradation_allowed
             && subscription_kind != Some(pc_gateway_auth::Subscription::Claude)
@@ -839,6 +854,49 @@ async fn ingress_model(
             },
         );
     }
+    // A streamed Chat reply that reaches the client unchanged can be forwarded while it arrives, when
+    // Core permits it for this request. The connection driver owns that execution: it ends the response
+    // with the upstream body and completes the release record and capture afterwards.
+    if let Some(owner) = owner.filter(|_| {
+        call.request.stream && matches!(format, Format::Chat) && subscription_kind.is_none()
+    }) {
+        let (output, mut reply) = pc_gateway_transport::LiveOutput::channel();
+        call.live = Some(output);
+        let (finished, outcome) = tokio::sync::oneshot::channel();
+        let execution = state.clone();
+        // The execution outlives this request future, so it holds the call's telemetry itself.
+        let telemetry = shared_telemetry.clone();
+        owner.own(async move {
+            let outcome = execution
+                .executor
+                .run_with_replay_identity(
+                    control,
+                    call,
+                    &channel.renderer,
+                    telemetry.as_ref(),
+                    history_id.as_deref(),
+                )
+                .await;
+            let _ = finished.send(outcome);
+        });
+        return match reply.next().await {
+            Some(first) => live_response(owner, reply, first),
+            // Nothing was forwarded: the complete outcome decides the response, as on every other call.
+            None => match outcome.await {
+                Ok(outcome) => respond(outcome, OutputProtocol::OpenAiChat),
+                Err(_) => respond(
+                    ManagedOutcome::Stopped {
+                        reason: lifecycle
+                            .checkpoint()
+                            .err()
+                            .unwrap_or(pc_gateway_core::LifecycleStopReason::RequestCancelled),
+                        model_send: lifecycle.observation().snapshot().model_send,
+                    },
+                    OutputProtocol::OpenAiChat,
+                ),
+            },
+        };
+    }
     let outcome = state
         .executor
         .run_with_replay_identity(
@@ -859,6 +917,132 @@ async fn ingress_model(
             Format::Responses => OutputProtocol::OpenAiResponses,
         },
     )
+}
+
+/// 边到达边交付的 Chat SSE 响应。正文在上游正文结束时结束；上游中途停止时以错误结束，连接随之中断，
+/// 客户端不会把残缺的流当成完整回复。
+fn live_response(
+    owner: crate::connection::ModelConnection,
+    reply: pc_gateway_transport::LiveResponse,
+    first: bytes::Bytes,
+) -> Response {
+    let content_type = header::HeaderValue::from_str(reply.content_type().unwrap_or_default())
+        .unwrap_or(header::HeaderValue::from_static("text/event-stream"));
+    let mut response = (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, content_type)],
+        axum::body::Body::new(LiveBody {
+            first: Some(first),
+            reply,
+            end: Default::default(),
+            owner,
+            ended: false,
+        }),
+    )
+        .into_response();
+    response.extensions_mut().insert(ModelContent);
+    response.extensions_mut().insert(LiveContent);
+    response
+}
+
+/// Marks a response whose body is forwarded while it arrives, so its first model content is located
+/// in the frames as they pass.
+#[derive(Clone, Copy)]
+pub(crate) struct LiveContent;
+
+struct LiveBody {
+    first: Option<bytes::Bytes>,
+    reply: pc_gateway_transport::LiveResponse,
+    end: ChatStreamEnd,
+    owner: crate::connection::ModelConnection,
+    ended: bool,
+}
+
+/// Finds the `[DONE]` event of a Chat Completions stream in the bytes as they pass. It keeps the
+/// start of the current line only, so an event of any size costs it nothing.
+#[derive(Default)]
+struct ChatStreamEnd {
+    line: Vec<u8>,
+    long_line: bool,
+    done: bool,
+    other_data: bool,
+}
+
+impl ChatStreamEnd {
+    /// Longer than `data: [DONE]` with a carriage return; a longer line is not the marker.
+    const LINE: usize = 16;
+
+    /// True once a complete event whose data is exactly `[DONE]` has passed.
+    fn passed(&mut self, chunk: &[u8]) -> bool {
+        let mut passed = false;
+        for &byte in chunk {
+            if byte != b'\n' {
+                if self.line.len() < Self::LINE {
+                    self.line.push(byte);
+                } else {
+                    self.long_line = true;
+                }
+                continue;
+            }
+            let line = self.line.strip_suffix(b"\r").unwrap_or(&self.line);
+            if line.is_empty() && !self.long_line {
+                passed |= self.done && !self.other_data;
+                self.done = false;
+                self.other_data = false;
+            } else if let Some(data) = line.strip_prefix(b"data:") {
+                // A second data line joins the first, so the event's data is no longer the marker alone.
+                let marker = data.strip_prefix(b" ").unwrap_or(data) == b"[DONE]";
+                if marker && !self.long_line && !self.done {
+                    self.done = true;
+                } else {
+                    self.other_data = true;
+                }
+            } else if line == b"data" {
+                self.other_data = true;
+            }
+            // Comments and other fields, of any length, are not data.
+            self.line.clear();
+            self.long_line = false;
+        }
+        passed
+    }
+}
+
+impl http_body::Body for LiveBody {
+    type Data = bytes::Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<bytes::Bytes>, Self::Error>>> {
+        use std::task::Poll;
+        if self.ended {
+            return Poll::Ready(None);
+        }
+        let chunk = match self.first.take() {
+            Some(first) => Some(first),
+            None => match self.reply.poll_next(cx) {
+                Poll::Ready(chunk) => chunk,
+                Poll::Pending => return Poll::Pending,
+            },
+        };
+        let Some(chunk) = chunk else {
+            self.ended = true;
+            if !self.reply.complete() {
+                return Poll::Ready(Some(Err(std::io::Error::other(
+                    "upstream response ended before completion",
+                ))));
+            }
+            self.owner.reply_complete();
+            return Poll::Ready(None);
+        };
+        // A client may close as soon as it reads the protocol end; from here on that is not a cancellation.
+        if self.end.passed(&chunk) {
+            self.owner.reply_complete();
+        }
+        Poll::Ready(Some(Ok(http_body::Frame::data(chunk))))
+    }
 }
 
 /// 流式 Responses 客户端：把放行（或允许降级直通）后的完整响应重放为 Responses SSE 事件。
@@ -1790,6 +1974,40 @@ pub(crate) mod tests {
         pub blocked_phase: std::sync::atomic::AtomicUsize,
         pub entered: tokio::sync::Notify,
         pub release: tokio::sync::Notify,
+    }
+
+    #[test]
+    fn the_end_of_a_chat_stream_is_its_done_event_however_the_bytes_are_split() {
+        let passes = |chunks: &[&[u8]]| {
+            let mut end = ChatStreamEnd::default();
+            chunks.iter().filter(|chunk| end.passed(chunk)).count() > 0
+        };
+        assert!(passes(&[b"data: {\"a\":1}\n\ndata: [DONE]\n\n"]));
+        assert!(passes(&[
+            b"data: {\"a\":1}\r\n\r\nda",
+            b"ta:[DO",
+            b"NE]\r\n",
+            b"\r\n"
+        ]));
+        let long = [b"data: ".as_slice(), &vec![b'x'; 4096], b"\n\n"].concat();
+        assert!(passes(&[&long, b"data: [DONE]\n\n"]));
+        // The event is not over until its blank line, and `[DONE]` inside other data is content.
+        assert!(!passes(&[b"data: [DONE]\n"]));
+        assert!(!passes(&[
+            b"data: {\"content\":\"\\n\\ndata: [DONE]\\n\\n\"}\n\n"
+        ]));
+        assert!(!passes(&[b"data: [DONE]\ndata: more\n\n"]));
+        assert!(!passes(&[b"data: [DONE]\ndata: [DONE]\n\n"]));
+        assert!(!passes(&[b"data: [DONE]\ndata\n\n"]));
+        assert!(!passes(&[b"data: [DONE] and a long remainder\n\n"]));
+        // Comments and other fields of any length do not change the event's data.
+        assert!(passes(&[
+            b": a sufficiently long heartbeat comment\ndata: [DONE]\n\n"
+        ]));
+        assert!(passes(&[
+            b"event: done\nid: 0123456789abcdef0123\ndata: [DONE]\nretry: 1\n\n"
+        ]));
+        assert!(!passes(&[&long[..long.len() - 2], b"\ndata: [DONE]\n\n"]));
     }
 
     #[tokio::test]

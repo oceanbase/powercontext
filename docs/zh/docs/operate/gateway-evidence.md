@@ -88,16 +88,17 @@ Gateway 证据沿用[可观测性契约](observability.md)与[参考监控栈](r
 
 调用和尝试记录中的可选 `route` 表示网关入口：`chat`（Chat Completions）或 `responses`（Responses）。证据 sink 无法识别入口时省略该字段。
 
-`call` 记录包含 `terminal`、`sending`、`attempts`、`upstream_status`、归一化 `usage`、`internal`、`core_status`、`core_error_code`、`core_reason`、可选 `interruption` 与计时字段。
+`call` 记录包含 `terminal`、`sending`、`attempts`、`upstream_status`、归一化 `usage`、`internal`、`early_release`、`core_status`、`core_error_code`、`core_reason`、可选 `interruption` 与计时字段。
 
 - **`internal`**：为 true 时，表示宿主用 `X-PowerContext-Turn: internal` 标记了请求，或网关发起了追问消歧调用。两类调用都经过模型检查，并跳过准备、注入、重放与回合捕获。消歧调用有独立的 `call_id`；父请求有请求 ID 时共享同一请求指纹，其 `turn_kind` 为 `null`。
 - **Core 拒绝字段**：`core_status`、`core_error_code`、`core_reason` 始终存在。只有 Core 以 HTTP 400 或 422 拒绝上下文检查时，才填入 HTTP 状态、Core 错误码和有界原因码，不含请求内容；其余情况为 `null`。
 - **`terminal` 取值**：`release_authorized`、`blocked`、`withheld`、`send_indeterminate`、`not_sent`、`gate_paused`、`gate_rejected`、`degraded`、`admission_expired`、`abandoned`，以及 `{"stopped":"deadline_exceeded"}`、`{"stopped":"gateway_shutdown"}`、`{"stopped":"request_cancelled"}`。`gate_rejected` 是 Core 带请求级原因码的不可重试 400/422 拒绝，归入 `blocked`；只有 access 层错误码的 400/422 仍为 `gate_paused`。生命周期快照与证据共享 `pc-gateway-types` 中的 `ExecutionTerminal`、`ModelSendState`。`ManagedOutcome` 只保留一处终态映射；core 与 evidence 现有 Rust 导入名称继续通过重导出提供。
 - **`sending`**：独立记录 `no_send`、`definitely_not_sent`、`possibly_sent` 或 `response_received`。取得响应后再发生释放拒绝或期限过期，仍保留 `response_received` 与已上报的 usage。
 - **销毁观测**：执行所有者记录已确认的期限、停机或取消。pending future 被销毁时，证据保留所有者已确认的终态和发送事实；没有已知停止原因的销毁记为 `abandoned`。此时 `interruption` 只描述销毁瞬间看到的信号：共享取消信号已设置时为 `cancellation_requested`，否则宿主期限已过时为 `deadline_elapsed`，其余为 `future_dropped`。已确认的停止原因看共享执行终态。证据层不新增取消权或定时器。传输途中取消保持 `possibly_sent` 与未知 usage，不能记成 `not_sent`。
+- **`early_release`**：Gateway 经 Core 许可、在回复到达时就转发给客户端时为 true，见[流式回复](deploy-server.md#流式回复)。这时 `terminal`、`release_decision_ms` 和 `release_authorized_ms` 描述的是客户端拿到回复之后完成的放行记录与沉淀。`release_authorized` 以外的终态表示这一轮没有沉淀；客户端是否已经拿到回复，看 `delivery` 记录。回复完整之后才交付的调用，这个字段都是 false。
 - **`attempt` 结果**：每个 `attempt` 记录 `attempt`、`outcome`、`started_ms`、`duration_ms`、`upstream_status`、归一化 `usage`、`response_first_byte_ms` 与 `response_complete_ms`。`outcome` 取值为 `possibly_sent`（pending 发送被中断）、`delivered`、`upstream_error`（完整 HTTP 响应且状态码 >= 400）、`connect_refused`、`rejected_locally`、`lost_after_handoff`、`timeout_awaiting_response`、`buffer_limit_exceeded`。
 - **超时与部分响应**：部分响应失败保留已观察到的状态码与首字节时间，完整响应时间和 usage 保持未知。`timeout_awaiting_response` 覆盖等待响应头超时和读取正文超时（含已收到部分正文）；`lost_after_handoff` 表示其他传输或正文读取失败。两者都不自动重试。transport 交付完整响应后，解码或释放失败仍保留 usage。
-- **响应缓冲区超限**：调用记为 `withheld`，发送事实为 `possibly_sent`，只产生一次 `buffer_limit_exceeded` 尝试。usage 与完整响应时间未知，已观察到的状态码和首字节时间予以保留。不释放响应前缀，也不重试，降级直通同样如此。容量限制的拒绝结论与可能计费事实分开保留。
+- **响应缓冲区超限**：调用记为 `withheld`，发送事实为 `possibly_sent`，只产生一次 `buffer_limit_exceeded` 尝试。usage 与完整响应时间未知，已观察到的状态码和首字节时间予以保留。不释放响应前缀，也不重试，降级直通同样如此。`early_release` 的调用里，回复已经转发到结束，缺少的只是沉淀和放行记录。容量限制的拒绝结论与可能计费事实分开保留。
 
 - **请求体大小与 HTTP 事实**：可选字段 `request_body_bytes` 记录补充上下文、渲染及协议转换完成后交给 HTTP 客户端的最终请求体字节数，不含 HTTP 头或分帧。连接被拒绝时仍可知道交接大小，即使上游收到零字节。请求构建失败、未到达 HTTP 客户端，或使用 CLI 传输时，大小未知。发送前拦截没有尝试记录。只有收到真实上游响应头才有 `http_status`。取消保留已观测到的传输事实。HTTP 正文读到 EOF 即可得到完整响应时长，后续适配失败也会保留该值。CLI 尝试可在 `response_complete_ms` 中记录执行时长，但没有 `http_status`，也不计入 HTTP 延迟。已采样 trace 的 `upstream.send` span 带有对应的 `attempt` 序号。
 
@@ -136,7 +137,7 @@ Gateway 证据沿用[可观测性契约](observability.md)与[参考监控栈](r
 | 尝试 `started_ms` | 创建请求控制至交给 transport |
 | 尝试 `duration_ms` | 交给 transport 至得到传输结果或 future 销毁 |
 | `response_first_byte_ms` | 从等待响应头**之前**的 transport 发送起点至首个非空 HTTP 正文 chunk |
-| `response_complete_ms` | 从同一 transport 起点至完整缓冲响应 |
+| `response_complete_ms` | 从同一 transport 起点至完整缓冲响应；转发中的回复同样会缓冲 |
 | `upstream_ttft_ms` | 始终为 `null`（HTTP JSON/SSE 字节到达时间与上游模型首 token 生成时间语义不同） |
 | `release_decision_ms` | 创建请求控制至 `before_release` 检查返回（含错误与拒绝） |
 | `release_authorized_ms` | 创建请求控制至通过校验且未过期的释放批准（位于可选 capture 之后） |
@@ -145,7 +146,7 @@ Gateway 证据沿用[可观测性契约](observability.md)与[参考监控栈](r
 > [!NOTE]
 > 执行器交接与 transport 实际发送起点间存在未记录的微小偏移，因此 `started_ms + response_first_byte_ms` 与相对调用起点的绝对偏移存在微小差异。
 
-`delivery` 记录 HTTP 响应体交付生命周期（strict 模式下释放批准先于框架交接、首个 data frame 与首内容观测；降级直通无释放批准时间戳）：
+`delivery` 记录 HTTP 响应体交付生命周期。strict 模式下释放批准先于框架交接、首个 data frame 与首内容观测；`early_release` 时释放批准在这些观测之后。降级直通没有释放批准时间戳。
 
 | 边界名称 | 含义 |
 | --- | --- |
@@ -155,7 +156,7 @@ Gateway 证据沿用[可观测性契约](observability.md)与[参考监控栈](r
 | `body_completed` | 包装体读取完成 |
 | `body_dropped` | 响应体在读取完成前被丢弃 |
 
-- **首内容检测规则**：识别 OpenAI Chat/Responses JSON 及受支持 SSE 输出中的非空 assistant 文本、拒绝字符串、函数调用名称及参数（含 Responses 重放）；仅含 `role`、`usage`、`reasoning`、`error` 或控制信息的事件不触发（`item-added` 事件仅在确实包含函数名或输出文本时触发）。检测器仅向观察器传递字节偏移，支持任意 frame 切分而不缓存或修改正文；记录基准为首个**编码**内容字节（即使处于 JSON 转义序列中）。
+- **首内容检测规则**：识别 OpenAI Chat/Responses JSON 及受支持 SSE 输出中的非空 assistant 文本、拒绝字符串、函数调用名称及参数（含 Responses 重放）；仅含 `role`、`usage`、`reasoning`、`error` 或控制信息的事件不触发（`item-added` 事件仅在确实包含函数名或输出文本时触发）。检测器只向观察器传递字节偏移，支持任意 frame 切分，也不修改响应字节。记录基准为首个**编码**内容字节（即使处于 JSON 转义序列中）。按 `early_release` 转发的回复在交接时还没有完整正文：观察器保留已轮询的 frame，最多 256 KiB，直到一个完整的 SSE 事件确定内容边界，随该 frame 报告边界后丢弃这些 frame。
 - **缺失语义**：仅控制事件、空体、畸形/不支持输出或轮询到内容前即被丢弃时，不产生 `first_model_content`（缺失代表不可得，而非耗时为零）。由于首个 body frame 可能仅为 `response.created` 等控制帧，消费方应单独读取 `first_model_content`（若同一 frame 同时命中两个边界，两者共用相同时间戳）。上述边界仅观察框架轮询行为，不观测底层 socket 实际写出或客户端接收情况；非流式 JSON 首字节及重放 SSE 输出亦不等同于上游 TTFT。
 
 ## 部署与兼容说明

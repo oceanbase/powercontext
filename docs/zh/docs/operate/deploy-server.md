@@ -224,6 +224,24 @@ PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
 - **自定义指令文件**：通过 `PC_GATEWAY_STEERING_FILE` 在启动时加载，要求 UTF-8 编码、去空白后非空、不超过 4096 字节且不含 `BEGIN_POWERCONTEXT_` 保留标记，校验失败直接退出（`PC_GATEWAY_STEERING=off` 时忽略）。
 - **插入位置与检查**：Responses 入口插在首条 `developer` 消息后（无则插在首条用户消息前）；Chat 入口追加至首条 `system` 消息（无则插在首条用户消息前）。指令文本作为缓存前缀的一部分经 Core 检查，与上下文注入相互独立。
 
+### 流式回复
+
+默认情况下，Gateway 在回复完整且 `before_release` 准许之后才交付。流式客户端要等模型全部生成完，才一次收到整段流。
+
+Core 的保护模式为 `disabled` 时，准许的 `before_send` 带有 `early_release: true`。Gateway 会把流式的 Chat Completions 回复在到达时转发给客户端。
+
+- **适用条件**：请求发到 `/gateway/v1/chat/completions` 且 `stream: true`，上游使用 API key，并以 HTTP 200 和 `text/event-stream` 应答。客户端收到的是上游的原始字节。
+- **事后记录**：Gateway 仍缓冲整段回复，用完整正文调用 `before_release`，并沉淀这个回合。这些步骤在客户端拿到回复之后进行，不再推迟回复。
+- **仍等完整回复**：`shadow`、`advisory`、`enforcing`，启动时发现 Core 为 enforcing 的 Gateway，Responses 路由，OAuth 订阅，以及上游返回错误或非流式回复。针对 enforcing Core 启动的 Gateway 在重启之前不采用这项许可。
+
+响应正文在上游正文结束时结束。
+
+- **提前断开**：客户端在上游结束之前断开时，调用以 `request_cancelled` 取消。对上游的请求被丢弃，回合不沉淀。
+- **已经收完**：客户端已经拿到流的结束标记（`data: [DONE]`）或上游的全部正文之后，再断开不再取消调用。放行记录与沉淀在连接结束后最多还有 20 秒，同时受原来的 180 秒期限和停机排空期限约束。模型并发许可保持到它们完成或被停止。
+- **上游中途停止**：Gateway 异常结束客户端连接，而不是正常结束这段流。残缺的回复不会被当成完整回复。
+
+转发中的回复超过响应缓冲上限时，仍然转发到结束，但不沉淀，也没有放行记录。调用记录为 `withheld`，并有一次 `buffer_limit_exceeded` 尝试。回复转发之后放行检查失败或 Core 不可用时，已交付的内容无法收回：调用记录保留这一结果和 `early_release`，回合不沉淀。
+
 ### Gateway 字节容量
 
 启动时 Gateway 从 `/v1/capabilities` 读取 `ContextProtectionCapabilities`：
@@ -232,11 +250,11 @@ PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
 - **降级与生效时机**：能力发现失败或字段无效时，两个模型入口返回 HTTP `503`（`/healthz` 与 Core/MCP 转发不受影响；恢复或调大上限后需重启 Gateway 生效）。每次发送与释放仍受 Core 实时校验约束，Core 启动后收紧限制会立即拒绝超限调用。
 
 - **请求输入上限**：`PC_GATEWAY_MAX_BODY_BYTES` 默认 `16 MiB`（`1 MiB = 1,048,576` 字节）。实际输入上限取该配置、Core 声明的 `payload_bytes` 与当前完整正文解析器 `1 MiB` 硬上限三者的最小值（设为 `0` 时禁用模型输入，返回 HTTP 503 `input_capacity_disabled`）。入口 `Content-Length` 与 chunked 读取超限返回 HTTP `413`；注入上下文与固定指令后最终 UTF-8 JSON 超限返回 HTTP `403 request_payload_too_large` 而不发往上游。
-- **响应缓冲上限**：固定长度与 chunked/SSE 上游响应默认缓冲上限均为 `1 MiB`（传输层显式配置可进一步收紧；输入 `payload_bytes` 不控制输出额度，且 Core 自身检查上限可能更低；UDS 客户端的 `8 MiB` RPC 上限仅用于内部通信）。响应超限时丢弃响应体，返回 HTTP `400 response_buffer_limit_exceeded`，不释放前缀也不重发（执行记录记为 `Withheld` 与 `PossiblySent`，上游仍可能已计费）；较小完整响应仍须通过 `before_release` 后方可释放。
+- **响应缓冲上限**：固定长度与 chunked/SSE 上游响应默认缓冲上限均为 `1 MiB`（传输层显式配置可进一步收紧；输入 `payload_bytes` 不控制输出额度，且 Core 自身检查上限可能更低；UDS 客户端的 `8 MiB` RPC 上限仅用于内部通信）。响应超限时丢弃响应体，返回 HTTP `400 response_buffer_limit_exceeded`，不释放前缀也不重发。已经按[流式回复](#流式回复)提前转发的回复除外：那种回复会转发到结束，缺少的是沉淀和放行记录。执行记录记为 `Withheld` 与 `PossiblySent`，上游仍可能已计费。较小的完整响应仍须通过 `before_release` 后方可释放。
 - **并发、超时与停机排空**：
   - 透明 Core/MCP 转发继续使用部署正文上限，不占用模型输入额度。
   - `PC_GATEWAY_MAX_CONCURRENT`（默认 `64`）分别独立限制模型调用与 fallback 调用并发（活跃 fallback SSE 不占用模型名额，两类合计上限为配置值两倍；`/healthz` 豁免）。模型并发许可覆盖 HTTP/1 连接与本地交付直至响应缓冲写入完毕（响应声明 `Connection: close`）；fallback 许可随响应 body 持有直至 drop，保留认证、keep-alive 与流式转发。
-  - 模型调用受 `180 秒`单调总期限约束（覆盖入口、执行与本地交付）；到期直接终止连接并尽力返回错误 JSON（可能截断部分响应）。检测到客户端断连时以 `request_cancelled` 停止本地处理（静默断网由 180 秒期限兜底），保留已确认终态与发送事实（如 `ReleaseAuthorized`、`ResponseReceived`），取消不触发重发。
+  - 模型调用受 `180 秒`单调总期限约束（覆盖入口、执行与本地交付）；到期直接终止连接并尽力返回错误 JSON（可能截断部分响应）。检测到客户端断连时以 `request_cancelled` 停止本地处理，转发中的回复已经完整之后除外（见[流式回复](#流式回复)）。静默断网由 180 秒期限兜底。已确认的终态与发送事实予以保留（如 `ReleaseAuthorized`、`ResponseReceived`），取消不触发重发。
   - `ExecutionSnapshot::local_delivery` 以 `NotStarted`、`InProgress`、`Completed` 与 `Interrupted(reason)` 跟踪本地交付（拒绝与生命周期错误不触发交付）。provider 请求与 HTTP Core RPC 均使用新建 HTTP/1 连接，UDS Core 客户端保留有界空闲池。Gateway 收到停机信号后最多优雅排空 `25 秒`，总退出时限为 `30 秒`。
   - fallback 入口对已知 `Content-Length` 超限返回 `413`；未知长度流超限在传输中途返回 `502`（前缀可能已到达 Core，Gateway 不会为统一状态码而整包缓冲 MCP 流）。上述配置均为逐正文上限与分类型并发限制，不构成进程总内存（RSS）硬上限。
 

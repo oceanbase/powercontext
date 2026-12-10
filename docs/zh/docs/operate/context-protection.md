@@ -91,6 +91,7 @@ Python 调用方使用 `PowerContextClient.check_context(request, resolve_target
 - **决策判断与状态码**：调用方要求完整隐私检查时，必须在返回 `allow` 且 `coverage.complete=true` 时才可执行后续动作。`block` 与 `withhold` 虽然返回 HTTP 200，但同样禁止放行，不可仅以 HTTP 状态码判断结果。载荷或位置不合法返回 422，权限校验失败返回 401/403，正文超限返回 413；必需检查不可用时既不发送也不交付。
 - **非强制模式的行为**：在 `disabled`、`shadow` 和 `advisory` 模式下，Core 完成授权与复用核验后可返回 `allow` 与绑定，但 `coverage.complete` 为 `false`。仅当 Gateway 通过可信能力发现确认 Core 明确返回 `enforcing=false` 时才接受不完整覆盖（仍需满足允许决策、有效绑定与未过期期限；能力发现失败时保持严格拒放）。调整 Core 隐私模式后需重启 Gateway 以刷新能力状态。
 - **请求与响应绑定关联**：`before_send` 的 60 秒发送期限与 5 分钟响应关联期限分开计算。调用 `before_release` 时需将发送批准的 `binding` 填入 `before_release.request_binding`，连同完整响应载体与 `completion: "complete"` 提交，以再次校验当前策略、身份与准备依赖。交付批准不能用于发送新请求，关联期限也不延长发送期限，且绑定不提供恰好一次执行保证。
+- **提前交付**：保护模式为 `disabled` 时，准许的 `before_send` 还会返回 `early_release: true`。这个模式不检查响应，执行器可以在这次请求的响应到达时转发给调用方。许可只属于这一次请求，并在转发任何字节之前确定；Core 不会中断已经在转发的响应。执行器仍要在收齐响应后调用 `before_release`，把完整响应与请求绑定关联起来。`shadow`、`advisory` 和 `enforcing` 不返回这个字段，执行器在 `before_release` 准许之前不交付任何内容。
 - **响应转换场景**：若中间件在交付前改写了提供方响应字节，需在 `before_release` 的 `upstream_payload` 中同时携带原始响应，由 Core 同时检查原始 JSON/Responses SSE 与最终交付载荷（两份正文共用响应字节上限）。升级时请先升级 Core 再升级发送 `upstream_payload` 的 Gateway，旧版 Core 会拒绝该未知字段。
 - **流式 SSE 支持**：公开载体默认要求完整 JSON；显式开启 `allow_streaming=true` 后，本地 protected transport 另外支持单 choice 的 OpenAI Chat SSE 与以成功 `response.completed` 事件结尾的 Responses SSE，其余流式协议暂缓交付。本地传输层会按字节、超时和并发上限缓冲完整流并完成检查后再交付原始字节（严禁将 SSE 摘要包装为 JSON 当作完整响应）；严格缓冲会推迟首段内容到达调用方的时间。
 
