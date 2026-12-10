@@ -15,6 +15,8 @@ The default upstream uses the same API format as the client. [Subscription adapt
 Blocked calls return HTTP 403. Withheld calls return HTTP 400 unless the executor marks them retryable, in which case they return HTTP 409. Currently, only a nonempty reason list containing exclusively `context-refresh-required` is retryable. Admission expiry also returns HTTP 409. A retry after upstream generation may spend provider quota again.
 A Core check rejection with HTTP 400 or 422, its error envelope and a request-level reason code returns HTTP 400 with `{"decision":"gate_rejected","code":...,"reason_codes":[...]}` and is not retryable. Authentication failures (401/403), timeouts (408), throttling (429), conflicts (409), capacity rejections (413), a rejected body that stalls past 2 seconds or exceeds 8 KiB (status-only), 5xx, an unreachable Core and a malformed verdict stay on the retryable HTTP 503 `gate_paused` path.
 
+An explicit output limit is forwarded unchanged. If an upstream rejects it with a client error that states a single supported maximum, the gateway lowers that limit, re-renders the request, obtains a new before-send admission for the changed bytes, and retries at most twice. This recovery applies only to an explicit limit rejection with an unambiguous maximum, never to a timeout, partial response, or other indeterminate delivery. Learned limits are scoped to the exact upstream URL and model and expire after 30 minutes.
+
 ## Observability
 
 Scrape OpenMetrics at `/gateway/metrics` or at `/metrics` in standalone mode. Set `PC_GATEWAY_OTLP=on`

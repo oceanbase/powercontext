@@ -31,6 +31,7 @@ mod executor;
 mod gate_client;
 mod http_gate_client;
 mod lifecycle;
+mod output_limits;
 mod prefix_store;
 mod replay_cache;
 pub mod replay_epoch;
