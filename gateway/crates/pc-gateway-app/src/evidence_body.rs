@@ -120,6 +120,7 @@ impl EvidenceBody {
     fn record_at(&self, boundary: DeliveryBoundary, elapsed_ms: u64) {
         self.sink.record_delivery(&DeliveryEvidence {
             call_id: self.observation.call_id().to_owned(),
+            session_fingerprint: self.sink.session_fingerprint().map(str::to_owned),
             boundary,
             elapsed_ms,
         });

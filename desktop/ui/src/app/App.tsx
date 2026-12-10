@@ -723,8 +723,11 @@ export function App() {
             void desktopApi
               .selectScope(desktop.active.generation, scope.scope_id)
               .then(receiveState, async (error: unknown) => {
-                setNativeError(error);
-                await refreshConnectionState(receiveState);
+                const next = await refreshConnectionState((state) => {
+                  if (receiveState(state, error) === false) return;
+                  if (state.active) setNativeError(error);
+                });
+                if (!next) setNativeError(error);
               })
               .finally(() => connectionPending(false));
           }}
