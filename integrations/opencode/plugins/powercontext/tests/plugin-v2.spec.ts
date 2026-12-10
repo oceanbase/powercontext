@@ -281,6 +281,77 @@ describe('PowerContext OpenCode 2 plugin', () => {
     expect(later.messages[2]?.content).toHaveLength(1)
   })
 
+  it('keeps each prompt\'s recall when a follow-up is admitted while the active turn runs', async () => {
+    process.env.POWERCONTEXT_OPENCODE_SCOPE_ID = 'project:test'
+    const calls: Array<{ url: string; body: any }> = []
+    const recalled = new Map([
+      ['continue the parser work', 'Parser decision: preserve the public token shape.'],
+      ['then update the changelog', 'Changelog decision: group entries by package.'],
+    ])
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      const body = init.body ? JSON.parse(String(init.body)) : undefined
+      calls.push({ url, body })
+      const binding = bindingResponse(url, body)
+      if (binding) return binding
+      if (url.endsWith('/v1/context/prepare')) {
+        const content = recalled.get(body.query)!
+        return Response.json({
+          schema: 'powercontext.prepared-context.v1',
+          status: 'ready',
+          content,
+          content_bytes: Buffer.byteLength(content),
+        })
+      }
+      return Response.json({ position: 7 }, { status: 202 })
+    }))
+    const fake = fakeContext()
+    await PowerContextSetup(fake.context)
+    const injected = (event: SessionContext) => {
+      const content = event.messages.at(-1)?.content
+      return Array.isArray(content) ? content.slice(1).map((part) => part.text) : []
+    }
+
+    await fake.prompt({ sessionID: 'session-1', messageID: 'msg-1', prompt: { text: 'continue the parser work' } })
+    const first = request('msg-1')
+    await fake.request(first)
+    // OpenCode admits the follow-up, and runs its prompt hook, before the active turn's next model call.
+    await fake.prompt({ sessionID: 'session-1', messageID: 'msg-2', prompt: { text: 'then update the changelog' } })
+    const afterTool = request('msg-1')
+    await fake.request(afterTool)
+    const followUp = request('msg-2')
+    await fake.request(followUp)
+
+    const parser = '\n\nPowerContext host-supplied context.\n\nParser decision: preserve the public token shape.'
+    expect(injected(first)).toEqual([parser])
+    expect(injected(afterTool)).toEqual([parser])
+    expect(injected(followUp)).toEqual([
+      '\n\nPowerContext host-supplied context.\n\nChangelog decision: group entries by package.',
+    ])
+  })
+
+  it('bounds the prompts it keeps per session and forgets them with the session', async () => {
+    process.env.POWERCONTEXT_OPENCODE_SCOPE_ID = 'project:test'
+    serve([])
+    const fake = fakeContext()
+    await PowerContextSetup(fake.context)
+    const recalls = async (messageID: string) => {
+      const event = request(messageID)
+      await fake.request(event)
+      const content = event.messages[2]?.content
+      return Array.isArray(content) && content.length > 1
+    }
+
+    for (let index = 1; index <= 9; index += 1) {
+      await fake.prompt({ sessionID: 'session-1', messageID: `msg-${index}`, prompt: { text: `prompt ${index}` } })
+    }
+    expect(await recalls('msg-1')).toBe(false)
+    expect(await recalls('msg-2')).toBe(true)
+    expect(await recalls('msg-9')).toBe(true)
+
+    await fake.emit({ type: 'session.deleted', data: { sessionID: 'session-1' } })
+    expect(await recalls('msg-9')).toBe(false)
+  })
+
   it('loads the session directory again after the session is deleted', async () => {
     process.env.POWERCONTEXT_OPENCODE_PROMPT_RECALL = 'false'
     const calls: Array<{ url: string; body: any }> = []

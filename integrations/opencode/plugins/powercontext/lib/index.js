@@ -6526,6 +6526,7 @@ const PERMISSION = "powercontext";
 const DEFAULT_PERMISSION_KEYS = [...PERMISSION].map((_, index) => `${PERMISSION.slice(0, index)}?${PERMISSION.slice(index + 1)}`).reverse();
 const MAX_SOURCE_BYTES = 2e5;
 const MAX_SESSION_CACHE = 256;
+const MAX_TURNS_PER_SESSION = 8;
 const bundledZod = {
 	array,
 	boolean,
@@ -6569,14 +6570,26 @@ async function signalActivationProbe(runtime) {
 		});
 	}
 }
-function setTurn(runtime, sessionID, turn) {
-	runtime.turns.delete(sessionID);
-	runtime.turns.set(sessionID, turn);
+function turnKey(sessionID, messageID) {
+	return `${sessionID}\0${messageID}`;
+}
+function setTurn(runtime, sessionID, messageID, content) {
+	const key = turnKey(sessionID, messageID);
+	runtime.turns.delete(key);
+	const session = [...runtime.turns].filter(([, turn]) => turn.sessionID === sessionID).map(([entry]) => entry);
+	while (session.length >= MAX_TURNS_PER_SESSION) runtime.turns.delete(session.shift());
+	runtime.turns.set(key, {
+		sessionID,
+		content
+	});
 	while (runtime.turns.size > MAX_SESSION_CACHE) {
 		const oldest = runtime.turns.keys().next().value;
 		if (typeof oldest !== "string") break;
 		runtime.turns.delete(oldest);
 	}
+}
+function preparedTurn(runtime, sessionID, messageID) {
+	return runtime.turns.get(turnKey(sessionID, messageID))?.content;
 }
 function sourceId(scopeId, sessionID, messageID, prompt) {
 	const identity = [
@@ -6631,7 +6644,6 @@ async function capturePrompt(runtime, input) {
 	}
 }
 async function prepareTurn(runtime, input) {
-	setTurn(runtime, input.sessionID, { messageID: input.messageID });
 	if (!runtime.config.promptRecall && !runtime.config.capturePrompts) return;
 	const signal = createTimeoutSignal(runtime.config.httpBudgetMs);
 	try {
@@ -6656,10 +6668,7 @@ async function prepareTurn(runtime, input) {
 				outcome: "failed"
 			});
 		}
-		setTurn(runtime, input.sessionID, {
-			messageID: input.messageID,
-			content
-		});
+		if (content) setTurn(runtime, input.sessionID, input.messageID, content);
 		await capturePrompt(runtime, {
 			...input,
 			...context,
@@ -6778,7 +6787,7 @@ async function addGatewayScope(runtime, sessionID, providerID, headers) {
 }
 function forgetSession(runtime, sessionID) {
 	runtime.sessionContexts.delete(sessionID);
-	runtime.turns.delete(sessionID);
+	for (const [key, turn] of runtime.turns) if (turn.sessionID === sessionID) runtime.turns.delete(key);
 	runtime.unsupportedGatewayScopes.delete(sessionID);
 }
 const operationTool = (definition) => definition;
@@ -7241,10 +7250,7 @@ const PowerContextPlugin = async (input) => {
 		"chat.message": async (event, output) => {
 			const messageID = event.messageID ?? output.message.id;
 			const prompt = promptText(output.parts, event.messageID === void 0);
-			if (!messageID || !prompt) {
-				if (messageID) setTurn(runtime, event.sessionID, { messageID });
-				return;
-			}
+			if (!messageID || !prompt) return;
 			await prepareTurn(runtime, {
 				sessionID: event.sessionID,
 				messageID,
@@ -7254,13 +7260,13 @@ const PowerContextPlugin = async (input) => {
 		"experimental.chat.messages.transform": async (_event, output) => {
 			const current = [...output.messages].reverse().find((message) => message.info.role === "user");
 			if (!current) return;
-			const cached$1 = runtime.turns.get(current.info.sessionID);
-			if (!cached$1?.content || cached$1.messageID !== current.info.id) return;
+			const content = preparedTurn(runtime, current.info.sessionID, current.info.id);
+			if (!content) return;
 			if (current.parts.some((part) => part.synthetic && part.text?.startsWith(CONTEXT_PREFIX))) return;
 			current.parts.push({
 				type: "text",
 				synthetic: true,
-				text: `${CONTEXT_PREFIX}\n\n${cached$1.content}`,
+				text: `${CONTEXT_PREFIX}\n\n${content}`,
 				messageID: current.info.id,
 				sessionID: current.info.sessionID
 			});
@@ -7353,10 +7359,7 @@ async function PowerContextSetup(context) {
 	await context.agent.transform(addDefaultAsk);
 	await context.session.hook("prompt", async (event) => {
 		const prompt = event.prompt.text?.trim();
-		if (!prompt) {
-			setTurn(runtime, event.sessionID, { messageID: event.messageID });
-			return;
-		}
+		if (!prompt) return;
 		await prepareTurn(runtime, {
 			sessionID: event.sessionID,
 			messageID: event.messageID,
@@ -7368,13 +7371,13 @@ async function PowerContextSetup(context) {
 			type: "text",
 			text: GUIDANCE
 		});
-		const cached$1 = runtime.turns.get(event.sessionID);
-		if (!cached$1?.content) return;
 		const current = [...event.messages].reverse().find((message) => message.role === "user");
-		if (!current || current.id !== cached$1.messageID || !Array.isArray(current.content)) return;
+		if (!current || !Array.isArray(current.content)) return;
+		const content = preparedTurn(runtime, event.sessionID, current.id);
+		if (!content) return;
 		current.content.push({
 			type: "text",
-			text: `\n\n${CONTEXT_PREFIX}\n\n${cached$1.content}`
+			text: `\n\n${CONTEXT_PREFIX}\n\n${content}`
 		});
 	});
 	await context.session.hook("model.request", async (event) => {

@@ -75,6 +75,9 @@ const DEFAULT_PERMISSION_KEYS = [...PERMISSION]
   .reverse()
 const MAX_SOURCE_BYTES = 200_000
 const MAX_SESSION_CACHE = 256
+// OpenCode 2 admits a prompt while an earlier turn of the same Session is still calling the model, so a Session keeps
+// the prepared context of its active turn beside that of its queued prompts.
+const MAX_TURNS_PER_SESSION = 8
 
 type MessagePart = {
   type: string
@@ -89,7 +92,7 @@ type MessageBundle = {
   parts: MessagePart[]
 }
 
-type CachedTurn = { messageID: string; content?: string }
+type CachedTurn = { sessionID: string; content: string }
 type SessionContext = { cwd: string; scopeId: string }
 type Zod = Pick<typeof z, 'array' | 'boolean' | 'enum' | 'literal' | 'number' | 'object' | 'record' | 'string' | 'union' | 'unknown'>
 // Named imports let the bundle leave out the parts of zod the plugin does not use.
@@ -108,6 +111,7 @@ interface Runtime {
   cacheSessionContext: (sessionID: string, cwd: string) => void
   resolveSessionContext: (sessionID: string) => Promise<SessionContext>
   sessionContexts: Map<string, Promise<SessionContext>>
+  /** Prepared context by Session and prompt message ID, oldest first, at most MAX_SESSION_CACHE in all. */
   turns: Map<string, CachedTurn>
   /** Sessions whose Scope ID the gateway header cannot carry and that have already logged it. */
   unsupportedGatewayScopes: Set<string>
@@ -145,14 +149,25 @@ async function signalActivationProbe(runtime: Runtime): Promise<void> {
   }
 }
 
-function setTurn(runtime: Runtime, sessionID: string, turn: CachedTurn): void {
-  runtime.turns.delete(sessionID)
-  runtime.turns.set(sessionID, turn)
+function turnKey(sessionID: string, messageID: string): string {
+  return `${sessionID}\0${messageID}`
+}
+
+function setTurn(runtime: Runtime, sessionID: string, messageID: string, content: string): void {
+  const key = turnKey(sessionID, messageID)
+  runtime.turns.delete(key)
+  const session = [...runtime.turns].filter(([, turn]) => turn.sessionID === sessionID).map(([entry]) => entry)
+  while (session.length >= MAX_TURNS_PER_SESSION) runtime.turns.delete(session.shift()!)
+  runtime.turns.set(key, { sessionID, content })
   while (runtime.turns.size > MAX_SESSION_CACHE) {
     const oldest = runtime.turns.keys().next().value
     if (typeof oldest !== 'string') break
     runtime.turns.delete(oldest)
   }
+}
+
+function preparedTurn(runtime: Runtime, sessionID: string, messageID: string): string | undefined {
+  return runtime.turns.get(turnKey(sessionID, messageID))?.content
 }
 
 function sourceId(scopeId: string, sessionID: string, messageID: string, prompt: string): string {
@@ -217,7 +232,6 @@ async function prepareTurn(
   runtime: Runtime,
   input: { sessionID: string; messageID: string; prompt: string },
 ): Promise<void> {
-  setTurn(runtime, input.sessionID, { messageID: input.messageID })
   if (!runtime.config.promptRecall && !runtime.config.capturePrompts) return
   const signal = createTimeoutSignal(runtime.config.httpBudgetMs)
   try {
@@ -243,7 +257,7 @@ async function prepareTurn(
         await runtime.log({ event: 'context_prepare', outcome: 'failed' })
       }
     }
-    setTurn(runtime, input.sessionID, { messageID: input.messageID, content })
+    if (content) setTurn(runtime, input.sessionID, input.messageID, content)
     await capturePrompt(runtime, { ...input, ...context, signal })
   } catch {
     await runtime.log({ event: 'turn_prepare', outcome: 'failed' })
@@ -379,7 +393,9 @@ async function addGatewayScope(
 
 function forgetSession(runtime: Runtime, sessionID: string): void {
   runtime.sessionContexts.delete(sessionID)
-  runtime.turns.delete(sessionID)
+  for (const [key, turn] of runtime.turns) {
+    if (turn.sessionID === sessionID) runtime.turns.delete(key)
+  }
   runtime.unsupportedGatewayScopes.delete(sessionID)
 }
 
@@ -814,23 +830,20 @@ export const PowerContextPlugin: Plugin = async (input) => {
     'chat.message': async (event, output) => {
       const messageID = event.messageID ?? output.message.id
       const prompt = promptText(output.parts as MessagePart[], event.messageID === undefined)
-      if (!messageID || !prompt) {
-        if (messageID) setTurn(runtime, event.sessionID, { messageID })
-        return
-      }
+      if (!messageID || !prompt) return
       await prepareTurn(runtime, { sessionID: event.sessionID, messageID, prompt })
     },
     'experimental.chat.messages.transform': async (_event, output) => {
       const messages = output.messages as MessageBundle[]
       const current = [...messages].reverse().find((message) => message.info.role === 'user')
       if (!current) return
-      const cached = runtime.turns.get(current.info.sessionID)
-      if (!cached?.content || cached.messageID !== current.info.id) return
+      const content = preparedTurn(runtime, current.info.sessionID, current.info.id)
+      if (!content) return
       if (current.parts.some((part) => part.synthetic && part.text?.startsWith(CONTEXT_PREFIX))) return
       current.parts.push({
         type: 'text',
         synthetic: true,
-        text: `${CONTEXT_PREFIX}\n\n${cached.content}`,
+        text: `${CONTEXT_PREFIX}\n\n${content}`,
         messageID: current.info.id,
         sessionID: current.info.sessionID,
       })
@@ -931,21 +944,19 @@ export async function PowerContextSetup(context: V2.Context): Promise<V2.Cleanup
   // The prompt hook runs once when OpenCode admits a prompt, and edits to it are saved. It only reads the prompt.
   await context.session.hook('prompt', async (event) => {
     const prompt = event.prompt.text?.trim()
-    if (!prompt) {
-      setTurn(runtime, event.sessionID, { messageID: event.messageID })
-      return
-    }
+    if (!prompt) return
     await prepareTurn(runtime, { sessionID: event.sessionID, messageID: event.messageID, prompt })
   })
   // The context hook edits only the request being sent, so recalled context is not saved in the session.
   await context.session.hook('context', (event) => {
     event.system.push({ type: 'text', text: GUIDANCE })
-    const cached = runtime.turns.get(event.sessionID)
-    if (!cached?.content) return
     const current = [...event.messages].reverse().find((message) => message.role === 'user')
-    if (!current || current.id !== cached.messageID || !Array.isArray(current.content)) return
+    if (!current || !Array.isArray(current.content)) return
+    // A prompt admitted while this turn runs keeps its own entry, so it cannot take this turn's context away.
+    const content = preparedTurn(runtime, event.sessionID, current.id)
+    if (!content) return
     // OpenCode joins a message's text parts without a separator.
-    current.content.push({ type: 'text', text: `\n\n${CONTEXT_PREFIX}\n\n${cached.content}` })
+    current.content.push({ type: 'text', text: `\n\n${CONTEXT_PREFIX}\n\n${content}` })
   })
   await context.session.hook('model.request', async (event) => {
     await addGatewayScope(runtime, event.sessionID, event.model.providerID, event.headers)
