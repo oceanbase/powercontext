@@ -255,6 +255,12 @@ pub struct OpsPreflightInput {
     #[serde(default)]
     #[ts(optional)]
     pub resume: Option<OpsResumeReference>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub setup: Option<bool>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub previous_operation_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
@@ -369,6 +375,12 @@ pub struct OpsPreflightReply {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub approval: Option<OpsPlanApproval>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub connect: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub previous: Option<OpsOperationReply>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub error: Option<OpsErrorCode>,
@@ -578,7 +590,9 @@ pub struct OpsOperationStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub result: Option<OpsStoredResult>,
-    pub observation: OpsObservation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub observation: Option<OpsObservation>,
     pub history: Vec<OpsAttemptSummary>,
     pub recovery_actions: Vec<OpsRecoveryAction>,
 }

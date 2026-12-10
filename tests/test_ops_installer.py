@@ -243,6 +243,32 @@ def test_install_is_readonly_until_approval_and_repeated_install_does_not_restar
     assert adapter.events == before
 
 
+def test_setup_offers_install_connect_or_start_without_changing_service_state(managed):
+    ops, adapter, installer = managed
+    port = _free_port()
+    setup = {
+        "protocol_version": 1,
+        "request_id": "setup",
+        "action": "preflight",
+        "operation": "install",
+        "options": {"http_port": port},
+        "setup": True,
+    }
+    plan = ops.handle(setup)["plan"]
+    assert plan["operation"] == "install"
+    assert not installer.layout.programs.exists()
+
+    assert ops.handle(_apply_request(plan, "install"))["outcome"] == "succeeded"
+    assert ops.handle(setup)["connect"] is True
+    assert ops.handle(_apply_request(_plan(ops, "stop"), "stop"))["outcome"] == "succeeded"
+
+    startup = ops.handle(setup)["plan"]
+    assert startup["operation"] == "start"
+    assert startup["options"] == {}
+    assert adapter.manager is ManagerState.INACTIVE
+    assert ops.handle(_apply_request(startup, "start"))["outcome"] == "succeeded"
+
+
 @pytest.mark.parametrize("operation", ["start", "restart", "register", "config_apply", "repair", "install"])
 def test_device_renumbering_preserves_verified_installation(managed, monkeypatch, operation):
     ops, _adapter, installer = managed
@@ -344,6 +370,11 @@ def test_interrupted_install_resumes_existing_identity_and_configuration(managed
 
     with pytest.raises(SystemExit):
         ops.handle(request, emit=interrupted)
+    setup = ops.handle(
+        _request("preflight", operation="install", options={"http_port": port}, setup=True, operation_id="install")
+    )
+    assert setup["previous"]["outcome"] == "pending"
+    assert "plan" not in setup
     previous = ops.store.operation("install")
     assert previous is not None
     identity = previous["attempts"][-1]["installation"]["installation_id"]
@@ -509,6 +540,25 @@ def test_first_registration_failure_can_resume(managed, monkeypatch, failure):
     assert result["outcome"] == "succeeded", result
     assert result["result"]["components"]["installation_id"] == identity
     assert adapter.manager == ManagerState.ACTIVE
+
+
+def test_resuming_first_install_starts_the_previously_registered_server(managed):
+    ops, adapter, _installer = managed
+    port = _free_port()
+    adapter.fail_start = True
+    failed = ops.handle(_apply_request(_plan(ops, "install", http_port=port), "install"))
+    assert failed["outcome"] == "partial_failure", failed
+    assert adapter.manager == ManagerState.INACTIVE
+
+    adapter.fail_start = False
+    result = ops.handle({
+        **_apply_request(_plan(ops, "install", http_port=port), "install"),
+        "action": "resume",
+        "expected_attempt": 1,
+    })
+    assert result["outcome"] == "succeeded", result
+    assert result["result"]["components"]["liveness"] == "live"
+    assert result["result"]["components"]["readiness"] == "verified_during_operation"
 
 
 @pytest.mark.parametrize("resume", [True, False])

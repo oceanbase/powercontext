@@ -389,40 +389,55 @@ impl ConnectionManager {
     pub async fn check(&self, id: &str, activate: bool) -> Result<DesktopState, ApiFailure> {
         self.check_expected(id, activate, None, None).await
     }
-    /// Resume the verified service, retaining the original Scope if it is still available.
-    pub async fn retry_connection(&self, generation: u32) -> Result<DesktopState, ApiFailure> {
+    /// Resume the verified service. After a managed restart, recheck even a still-active Scope.
+    pub async fn retry_connection(
+        &self,
+        generation: u32,
+        recheck_active: bool,
+    ) -> Result<DesktopState, ApiFailure> {
         let _permit = self.probes.try_acquire().map_err(|_| SafeError::Busy)?;
-        let (mut interrupted, expected, mut cancelled) = {
+        let (mut previous, expected, was_active, mut cancelled) = {
             let inner = self.lock()?;
-            if inner.generation == generation && inner.active.is_some() {
-                return Ok(self.state_view(&inner));
+            if let Some(active) = inner.active.as_ref() {
+                if inner.generation != generation {
+                    return Err(SafeError::StaleContext.into());
+                }
+                if !recheck_active {
+                    return Ok(self.state_view(&inner));
+                }
+                (active.clone(), generation, true, self.changed.subscribe())
+            } else {
+                let interrupted = inner
+                    .interrupted
+                    .as_ref()
+                    .filter(|active| active.view.generation == generation)
+                    .ok_or(SafeError::StaleContext)?;
+                (
+                    interrupted.clone(),
+                    inner.generation,
+                    false,
+                    self.changed.subscribe(),
+                )
             }
-            let interrupted = inner
-                .interrupted
-                .as_ref()
-                .filter(|active| active.view.generation == generation)
-                .ok_or(SafeError::StaleContext)?
-                .clone();
-            (interrupted, inner.generation, self.changed.subscribe())
         };
-        let scope_id = &interrupted
+        let scope_id = &previous
             .view
             .scope
             .as_ref()
             .ok_or(SafeError::ScopeRequired)?
             .scope_id;
-        let report = &interrupted.view.report;
+        let report = &previous.view.report;
         let identity = NativeIdentity::from_report(report)?;
         let result = Self::cancellable(&mut cancelled, async {
-            Self::verify_identity(&interrupted.api, &identity, report.server_id()).await?;
-            let scope = match interrupted.api.scope(scope_id).await {
+            Self::verify_identity(&previous.api, &identity, report.server_id()).await?;
+            let scope = match previous.api.scope(scope_id).await {
                 Ok(scope) => Some(scope),
                 Err(error) if matches!(error.code, SafeError::Forbidden | SafeError::NotFound) => {
                     None
                 }
                 Err(error) => return Err(error),
             };
-            Self::verify_identity(&interrupted.api, &identity, report.server_id()).await?;
+            Self::verify_identity(&previous.api, &identity, report.server_id()).await?;
             Ok(scope)
         })
         .await;
@@ -431,9 +446,11 @@ impl ConnectionManager {
             return Err(SafeError::StaleContext.into());
         }
         match result {
-            Ok(scope) => interrupted.view.scope = scope,
+            Ok(scope) => previous.view.scope = scope,
             Err(error) => {
-                if !Self::retryable_interruption(error.code) {
+                if was_active {
+                    self.retire_active(&mut inner, error.code)?;
+                } else if !Self::retryable_interruption(error.code) {
                     // Publish a new generation when the retry handle is retired.
                     self.invalidate(&mut inner)?;
                 }
@@ -441,12 +458,12 @@ impl ConnectionManager {
             }
         }
         self.invalidate(&mut inner)?;
-        interrupted.view.generation = inner.generation;
+        previous.view.generation = inner.generation;
         inner.reports.insert(
-            interrupted.view.connection_id.clone(),
-            interrupted.view.report.clone(),
+            previous.view.connection_id.clone(),
+            previous.view.report.clone(),
         );
-        inner.active = Some(interrupted);
+        inner.active = Some(previous);
         Ok(self.state_view(&inner))
     }
     /// Explicit local setup handoff. The endpoint comes from native Ops, never the renderer.
@@ -551,7 +568,12 @@ impl ConnectionManager {
             };
             // A failed recheck must not expose a previously verified report.
             inner.reports.remove(id);
-            if use_as_active {
+            let local_handoff_keeps_other_context = local_version.is_some()
+                && inner
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.view.connection_id != id);
+            if use_as_active && !local_handoff_keeps_other_context {
                 inner.active = None;
                 self.invalidate(&mut inner)?;
             }
@@ -732,15 +754,20 @@ impl ConnectionManager {
                 Self::cancellable(&mut cancelled, async {
                     self.identity_unchanged(&api, &identity, Some(server_id.as_str()), generation)
                         .await?;
-                    report.readiness = api.readiness().await.into();
+                    let readiness = api.readiness().await;
+                    self.identity_unchanged(&api, &identity, Some(server_id.as_str()), generation)
+                        .await?;
+                    let readiness = readiness?;
+                    if readiness.status == ReadinessStatus::NotReady {
+                        return Err(SafeError::RuntimeNotReady.into());
+                    }
+                    report.readiness = Ok(readiness).into();
                     report.readiness_checked_at = Some(
                         std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .unwrap_or_default()
                             .as_secs(),
                     );
-                    self.identity_unchanged(&api, &identity, Some(server_id.as_str()), generation)
-                        .await?;
                     let default = api.default_scope().await?;
                     self.identity_unchanged(&api, &identity, Some(server_id.as_str()), generation)
                         .await?;
@@ -985,6 +1012,17 @@ impl ConnectionManager {
                 | SafeError::RuntimeNotReady
         )
     }
+    fn retire_active(&self, inner: &mut Inner, code: SafeError) -> Result<(), SafeError> {
+        let active = inner.active.take();
+        if let Some(active) = &active {
+            inner.reports.remove(&active.view.connection_id);
+        }
+        self.invalidate(inner)?;
+        if Self::retryable_interruption(code) {
+            inner.interrupted = active.filter(|active| active.view.scope.is_some());
+        }
+        Ok(())
+    }
     async fn identity_unchanged(
         &self,
         api: &ServerApi,
@@ -993,18 +1031,10 @@ impl ConnectionManager {
         generation: u32,
     ) -> Result<(), ApiFailure> {
         let result = Self::verify_identity(api, original, server_id).await;
-        if result.is_ok() {
-            return result;
-        }
-        let mut inner = self.lock()?;
-        if inner.generation == generation {
-            let active = inner.active.take();
-            if let Some(active) = &active {
-                inner.reports.remove(&active.view.connection_id);
-            }
-            self.invalidate(&mut inner)?;
-            if matches!(&result, Err(error) if Self::retryable_interruption(error.code)) {
-                inner.interrupted = active.filter(|active| active.view.scope.is_some());
+        if let Err(error) = &result {
+            let mut inner = self.lock()?;
+            if inner.generation == generation {
+                self.retire_active(&mut inner, error.code)?;
             }
         }
         result

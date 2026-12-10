@@ -712,7 +712,7 @@ async fn retry_reopens_the_original_scope_after_an_outage() {
         fixture.manager.state().unwrap().retry_generation,
         Some(generation)
     );
-    let still_down = fixture.manager.retry_connection(generation).await;
+    let still_down = fixture.manager.retry_connection(generation, false).await;
     assert_eq!(still_down.err().unwrap().code, SafeError::Server);
     assert_eq!(
         fixture.manager.state().unwrap().retry_generation,
@@ -720,7 +720,11 @@ async fn retry_reopens_the_original_scope_after_an_outage() {
     );
 
     fixture.state.lock().unwrap().identity_response = None;
-    let restored = fixture.manager.retry_connection(generation).await.unwrap();
+    let restored = fixture
+        .manager
+        .retry_connection(generation, false)
+        .await
+        .unwrap();
     assert_eq!(restored.retry_generation, None);
     let active = restored.active.unwrap();
     assert_eq!(active.connection_id, fixture.id);
@@ -750,7 +754,11 @@ async fn retry_keeps_the_verified_service_when_the_original_scope_is_unavailable
             state.identity_response = None;
             state.scope_a_status = status;
         }
-        let restored = fixture.manager.retry_connection(generation).await.unwrap();
+        let restored = fixture
+            .manager
+            .retry_connection(generation, false)
+            .await
+            .unwrap();
         assert!(restored.generation > interrupted.generation);
         assert_eq!(restored.retry_generation, None);
         let active = restored.active.unwrap();
@@ -782,7 +790,7 @@ async fn retry_rechecks_the_service_after_the_original_scope_denies_access() {
     }
 
     let manager = fixture.manager.clone();
-    let retry = tokio::spawn(async move { manager.retry_connection(generation).await });
+    let retry = tokio::spawn(async move { manager.retry_connection(generation, false).await });
     fixture.entered().await;
     fixture.replace();
     fixture.release.notify_one();
@@ -807,10 +815,33 @@ async fn retry_never_reopens_a_scope_on_a_replacement_service() {
     fixture.replace();
     let interrupted = fixture.manager.state().unwrap();
     assert_eq!(interrupted.retry_generation, Some(generation));
-    let retry = fixture.manager.retry_connection(generation).await;
+    let retry = fixture.manager.retry_connection(generation, false).await;
     assert_eq!(retry.err().unwrap().code, SafeError::StaleContext);
     fixture.assert_disconnected(interrupted.generation);
     assert_eq!(fixture.manager.state().unwrap().retry_generation, None);
+}
+
+#[tokio::test]
+async fn a_managed_restart_rechecks_access_to_a_still_active_scope() {
+    let fixture = Fixture::new(true).await;
+    let generation = fixture.select().await;
+    fixture.state.lock().unwrap().scope_a_status = 403;
+
+    let restored = fixture
+        .manager
+        .retry_connection(generation, true)
+        .await
+        .unwrap();
+    assert!(restored.generation > generation);
+    let active = restored.active.unwrap();
+    assert_eq!(active.connection_id, fixture.id);
+    assert!(active.scope.is_none());
+    let selected = fixture
+        .manager
+        .select_scope(restored.generation, "scope-b")
+        .await
+        .unwrap();
+    assert_eq!(selected.active.unwrap().scope.unwrap().scope_id, "scope-b");
 }
 
 #[tokio::test]
@@ -1593,6 +1624,38 @@ async fn local_handoff_fences_default_and_exact_scope_reads_with_the_observed_de
             );
         }
     }
+}
+
+#[tokio::test]
+async fn not_ready_local_service_does_not_replace_a_verified_context() {
+    let current = Fixture::new(false).await;
+    let generation = current.select().await;
+    let local = Fixture::new(false).await;
+    local.state.lock().unwrap().readiness_status = 503;
+    let endpoint = local.manager.state().unwrap().profiles[0].endpoint.clone();
+
+    let result = current
+        .manager
+        .connect_local(
+            generation,
+            endpoint,
+            common::PROFILE_ID.into(),
+            "synthetic".into(),
+        )
+        .await;
+    assert_eq!(result.err().unwrap().code, SafeError::RuntimeNotReady);
+    let state = current.manager.state().unwrap();
+    let active = state.active.unwrap();
+    assert_eq!(active.connection_id, current.id);
+    assert_eq!(active.generation, state.generation);
+    assert_eq!(active.scope.unwrap().scope_id, "scope-a");
+    let local_requests = &local.state.lock().unwrap().requests;
+    assert!(local_requests.iter().any(|path| path == "/health/ready"));
+    assert!(
+        !local_requests
+            .iter()
+            .any(|path| path.starts_with("/v1/scopes"))
+    );
 }
 
 #[tokio::test]

@@ -520,6 +520,15 @@ def test_native_stopped_service_registration_updates_without_starting(tmp_path: 
         assert adapter.manager_state() is ManagerState.INACTIVE
         assert controller.maintenance_path.exists()
 
+        if isinstance(adapter, WindowsTaskSchedulerAdapter):
+            # Reproduce the stored and loaded task from before normal scheduling.
+            current = adapter.artifact_path.read_text(encoding="utf-16")
+            assert "<Priority>6</Priority>" in current
+            previous = current.replace("<Priority>6</Priority>", "<Priority>7</Priority>")
+            adapter.write(previous.encode("utf-16"))
+            adapter.update_suspended()
+            assert adapter.loaded_registration().state is ManagerOwnershipState.OWNED
+
         # Keep the same valid configuration and permissions while changing its
         # protected identity, as an upgrade may update the deployment file.
         environment.write_text(environment.read_text(encoding="utf-8") + "# upgraded registration\n", encoding="utf-8")
@@ -544,6 +553,11 @@ def test_native_stopped_service_registration_updates_without_starting(tmp_path: 
         else:
             assert loaded.state is ManagerOwnershipState.OWNED
             assert loaded.definition == updated
+        if isinstance(adapter, WindowsTaskSchedulerAdapter):
+            task = _run("schtasks.exe", "/Query", "/TN", adapter.identifier, "/XML", "/HRESULT")
+            updated_task = ET.fromstring(task.stdout)  # noqa: S314
+            namespace = "{http://schemas.microsoft.com/windows/2004/02/mit/task}"
+            assert updated_task.findtext(f"{namespace}Settings/{namespace}Priority") == "6"
 
         assert controller.start().ok
         assert not controller.maintenance_path.exists()
