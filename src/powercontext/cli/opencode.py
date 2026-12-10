@@ -201,7 +201,10 @@ def _require_replaceable_plugin_directory(directory: Path) -> None:
         return
     installed = _installed_plugin_files(directory)
     if installed is None:
-        raise SetupError(f"OpenCode plugin path {directory} already exists and is not owned by PowerContext.")  # noqa: TRY003
+        raise SetupError(  # noqa: TRY003
+            f"OpenCode plugin path {directory} already exists and is not owned by PowerContext. "
+            "Move or delete it, then run setup again."
+        )
     # A file the user added under a name that this release now installs would otherwise be overwritten.
     added = sorted(
         name

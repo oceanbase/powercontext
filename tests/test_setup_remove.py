@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from subprocess import CompletedProcess
 from typing import Any
@@ -743,6 +744,44 @@ def test_opencode_2_setup_and_removal_follow_the_files_an_earlier_release_record
     assert payload["hosts"]["opencode"]["result"]["notes"] == [
         f"Kept {directory} because it holds files that PowerContext did not install: custom-settings.json, tui.js."
     ]
+
+
+def test_opencode_2_setup_and_removal_leave_a_plugin_directory_whose_files_were_not_recorded(
+    tmp_path: Path, monkeypatch, client_config: Path, installed_agent_checks
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    checkout = tmp_path / "checkout"
+    plugin = write_opencode_plugin(checkout)
+    _patch_opencode_runtime(tmp_path, monkeypatch, plugin, config, "2.4.1")
+    assert _setup_opencode(checkout).exit_code == 0
+    # A manifest beside the directory that does not record the directory's files.
+    directory = config / "plugins" / "powercontext-opencode"
+    manifest_path = config / "plugins" / ".powercontext-opencode.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    del manifest["plugin_directory"]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    refused = _setup_opencode(checkout)
+
+    assert refused.exit_code == 1
+    assert (
+        f"OpenCode plugin path {directory} already exists and is not owned by PowerContext. "
+        "Move or delete it, then run setup again."
+    ) in " ".join(refused.output.split())
+    assert sorted(path.name for path in directory.iterdir()) == ["index.js", "tui.js"]
+
+    code, payload = _remove("opencode")
+
+    assert code == 0
+    assert payload["hosts"]["opencode"]["removal"] == "removed"
+    assert sorted(path.name for path in directory.iterdir()) == ["index.js", "tui.js"]
+
+    shutil.rmtree(directory)
+    result = _setup_opencode(checkout)
+
+    assert result.exit_code == 0, result.output
+    assert sorted(path.name for path in directory.iterdir()) == ["index.js", "tui.js"]
 
 
 class _FakeClaude:
