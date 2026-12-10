@@ -55,6 +55,7 @@ from powercontext.builtin.artifacts.atomic_memory.prefixed_extraction import (
     PrefixedExtractionUnavailable,
     prefix_handle,
     prefix_start,
+    prefix_turn_count,
     source_records,
 )
 from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
@@ -728,7 +729,12 @@ class AtomicMemorySourceWindowProcessor:
                 prefixed = _OnePassConversation(
                     pipeline,
                     pipeline.prefixed_conversation,
-                    one_pass_instructions(extraction_rules, guidance, evidence_in_prefix=True),
+                    one_pass_instructions(
+                        extraction_rules,
+                        guidance,
+                        evidence_in_prefix=True,
+                        evidence_turns=prefix_turn_count(extraction_input),
+                    ),
                     metadata,
                     self.config.input_tokens_limit,
                     (prefix_start(extraction_input, conversation.estimate(evidence)),),

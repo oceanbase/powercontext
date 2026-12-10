@@ -880,6 +880,12 @@ where
                                         "target_profile": call.target_profile,
                                         "powercontext_capture_coverage": coverage,
                                     });
+                                    // Core may reuse the last turn's prefix for several consecutive turns of the
+                                    // same conversation; the identity lets it reject a window that mixes them.
+                                    if let Some(conversation_id) = call.conversation_id.as_ref() {
+                                        metadata["conversation_id"] =
+                                            conversation_id.clone().into();
+                                    }
                                     if count > 1 {
                                         metadata["turn"] = serde_json::json!({
                                             "source_id": source_id,

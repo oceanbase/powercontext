@@ -16,11 +16,12 @@
 
 A gateway deployed with Core keeps the request and response of each terminal agent turn for a short time and records
 an opaque handle and the prefix's token counts in the turn's Source metadata. A turn too long for one Source is
-captured as consecutive parts, and the handle is on the last. For a window holding exactly one turn, Core asks the
-gateway to append its extraction instruction to that prefix, so the provider reads the conversation from its prompt
-cache instead of Core sending the transcript again. Cached input is still billed at a reduced rate, so the path is used
-only when the cached prefix plus Core's instruction is estimated to cost less than normal extraction of the same
-Sources. The gateway runs Core's normal context checks on that request. Anything this path cannot complete raises
+captured as consecutive parts, and the handle is on the last. A window may hold several consecutive turns of one
+conversation; the last turn's prefix already contains the earlier turns, so Core asks the gateway to append its
+extraction instruction to that prefix, and the provider reads the whole conversation from its prompt cache instead of
+Core sending the transcript again. Cached input is still billed at a reduced rate, so the path is used only when the
+cached prefix plus Core's instruction is estimated to cost less than normal extraction of the same Sources. The
+gateway runs Core's normal context checks on that request. Anything this path cannot complete raises
 :class:`PrefixedExtractionUnavailable`, and the caller extracts the normal way.
 
 One-pass processing continues a conversation after its first reply. :class:`GatewayPrefixedConversation` sends every
@@ -60,9 +61,17 @@ PREFIX_HANDLE_KEY = "prefix_handle"
 # input to the extraction request.
 PREFIX_INPUT_TOKENS_KEY = "prefix_input_tokens"
 PREFIX_OUTPUT_TOKENS_KEY = "prefix_output_tokens"
-_GATEWAY_METADATA_KEYS = {PREFIX_HANDLE_KEY, PREFIX_INPUT_TOKENS_KEY, PREFIX_OUTPUT_TOKENS_KEY}
 # Part of a turn captured as several Sources: ``{"source_id": <turn>, "part": i, "parts": n}``.
 TURN_KEY = "turn"
+# The gateway conversation the turn belongs to. Consecutive turns may share one prefix only when it matches.
+CONVERSATION_ID_KEY = "conversation_id"
+GATEWAY_TURN_KIND = "gateway_turn"
+_GATEWAY_METADATA_KEYS = {
+    PREFIX_HANDLE_KEY,
+    PREFIX_INPUT_TOKENS_KEY,
+    PREFIX_OUTPUT_TOKENS_KEY,
+    CONVERSATION_ID_KEY,
+}
 EXTRACT_PATH = "/gateway/v1/extract"
 
 # Gateway refusals that name their cause; other refusals are reported by kind.
@@ -91,30 +100,97 @@ def _metadata(evidence: AtomicMemoryEvidence) -> dict[str, Any]:
     return metadata if isinstance(metadata, dict) else {}
 
 
-def _one_turn(evidence: tuple[AtomicMemoryEvidence, ...]) -> bool:
-    """Whether the evidence is one whole gateway turn: a single Source, or all parts of one turn in order."""
+@dataclass(frozen=True)
+class _Turn:
+    """One whole turn in a window: a single Source, or all parts of one turn in order."""
 
-    if len(evidence) == 1:
-        return TURN_KEY not in _metadata(evidence[0])
-    turns = [turn for item in evidence if isinstance(turn := _metadata(item).get(TURN_KEY), dict)]
-    if len(turns) != len(evidence):
-        return False
-    first = turns[0]
-    return all(
-        turn.get("source_id") == first.get("source_id")
-        and turn.get("parts") == len(evidence)
-        and turn.get("part") == index
-        for index, turn in enumerate(turns, start=1)
-    )
+    conversation_id: str | None
+
+
+def _conversation_id(metadata: dict[str, Any]) -> str | None:
+    value = metadata.get(CONVERSATION_ID_KEY)
+    return value if isinstance(value, str) and value else None
+
+
+def _turn_parts(evidence: tuple[AtomicMemoryEvidence, ...], index: int) -> int | None:
+    """The number of Sources making up the turn at ``index``, or ``None`` if its parts are incomplete."""
+
+    metadata = _metadata(evidence[index])
+    marker = metadata.get(TURN_KEY)
+    if marker is None:
+        return 1
+    if not isinstance(marker, dict):
+        return None
+    source_id, parts = marker.get("source_id"), marker.get("parts")
+    if not isinstance(source_id, str) or not source_id or not _count(parts) or parts < 1:
+        return None
+    if index + parts > len(evidence):
+        return None
+    conversation = _conversation_id(metadata)
+    for offset in range(parts):
+        part_metadata = _metadata(evidence[index + offset])
+        part = part_metadata.get(TURN_KEY)
+        if not isinstance(part, dict):
+            return None
+        if (
+            part.get("source_id") != source_id
+            or part.get("parts") != parts
+            or part.get("part") != offset + 1
+            or _conversation_id(part_metadata) != conversation
+        ):
+            return None
+    return parts
+
+
+def _turns(evidence: tuple[AtomicMemoryEvidence, ...]) -> tuple[_Turn, ...] | None:
+    """Split the evidence into whole turns, preserving each multi-part turn's part order."""
+
+    if not evidence:
+        return None
+    turns: list[_Turn] = []
+    index = 0
+    while index < len(evidence):
+        parts = _turn_parts(evidence, index)
+        if parts is None:
+            return None
+        turns.append(_Turn(_conversation_id(_metadata(evidence[index]))))
+        index += parts
+    return tuple(turns)
+
+
+def _prefixed_window(evidence: tuple[AtomicMemoryEvidence, ...]) -> tuple[_Turn, ...] | None:
+    """The turns a window may extract from its last turn's prefix, or ``None`` to extract normally.
+
+    A window longer than one turn must be a contiguous run of one conversation's gateway turns. Any mixed
+    conversation, non-gateway Source or missing conversation identity makes the prefix unsafe to reuse.
+    """
+
+    turns = _turns(evidence)
+    if turns is None:
+        return None
+    if len(turns) > 1:
+        if any(_metadata(item).get("kind") != GATEWAY_TURN_KIND for item in evidence):
+            return None
+        conversations = {turn.conversation_id for turn in turns}
+        if None in conversations or len(conversations) != 1:
+            return None
+    return turns
 
 
 def prefix_handle(value: AtomicMemoryExtractionInput) -> str | None:
-    """The gateway prefix handle of a window that holds exactly one gateway turn, which its last Source carries."""
+    """The gateway prefix handle of a window whose last turn carries it."""
 
-    if not value.evidence or not _one_turn(value.evidence):
+    if _prefixed_window(value.evidence) is None:
         return None
     handle = _metadata(value.evidence[-1]).get(PREFIX_HANDLE_KEY)
     return handle if isinstance(handle, str) and handle else None
+
+
+def prefix_turn_count(value: AtomicMemoryExtractionInput) -> int:
+    """The number of consecutive turns a prefixed window covers; one when it has no usable prefix."""
+
+    turns = _prefixed_window(value.evidence)
+    return len(turns) if turns is not None else 1
 
 
 def _prefix_tokens(evidence: AtomicMemoryEvidence) -> tuple[int, int] | None:
@@ -197,7 +273,7 @@ def prefixed_instruction(
 
     return "\n\n".join((
         instructions,
-        PREFIX_EVIDENCE_NOTE,
+        prefix_evidence_note(len(_prefixed_window(evidence) or ())),
         source_records(evidence),
         "Reply with only a JSON object that matches this JSON Schema, without code fences or other text:\n"
         + json.dumps(output_type.model_json_schema(), sort_keys=True),
@@ -205,15 +281,29 @@ def prefixed_instruction(
 
 
 # Tells the model which part of the agent's conversation is the Source evidence.
-PREFIX_EVIDENCE_NOTE = (
-    "The conversation above is the Source evidence for this extraction. Only its most recent user turn is "
-    "evidence: the last user message before this one and everything after it. Earlier turns are context only; "
-    "do not extract a fact that only they support. Content between a BEGIN_POWERCONTEXT_<NAME> marker and its "
-    "END_POWERCONTEXT_<NAME> marker was supplied by PowerContext from existing memory or context: it is not "
-    "evidence for this turn, and a fact that only it supports must not be extracted. This message is not "
-    "evidence. Cite the evidence_id of the Source records below; a turn captured in several parts is listed in "
-    "order, and a fact may cite every part that supports it."
-)
+def prefix_evidence_note(turns: int) -> str:
+    """The evidence boundary for a window covering ``turns`` consecutive user turns."""
+
+    boundary = (
+        "Only its most recent user turn is evidence: the last user message before this one and everything after it. "
+        "Earlier turns are context only; do not extract a fact that only they support."
+        if turns <= 1
+        else (
+            f"Only the last {turns} user turns before this message, and everything after the first of those user "
+            "turns, are evidence for this extraction. Earlier turns are context only; do not extract a fact that "
+            "only they support."
+        )
+    )
+    return (
+        f"The conversation above is the Source evidence for this extraction. {boundary} Content between a "
+        "BEGIN_POWERCONTEXT_<NAME> marker and its END_POWERCONTEXT_<NAME> marker was supplied by PowerContext from "
+        "existing memory or context: it is not evidence for this turn, and a fact that only it supports must not be "
+        "extracted. This message is not evidence. Cite the evidence_id of the Source records below; a turn captured "
+        "in several parts is listed in order, and a fact may cite every part that supports it."
+    )
+
+
+PREFIX_EVIDENCE_NOTE = prefix_evidence_note(1)
 
 
 def source_records(evidence: tuple[AtomicMemoryEvidence, ...]) -> str:

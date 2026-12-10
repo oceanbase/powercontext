@@ -4858,6 +4858,9 @@ async fn a_terminal_responses_turn_keeps_its_prefix_for_extraction() {
         metadata[1].get("prefix_handle").is_none(),
         "without opt-in nothing is kept"
     );
+    // Core reads this identity to reuse one prefix for consecutive turns of the same conversation.
+    assert_eq!(metadata[0]["conversation_id"], "conversation-a");
+    assert_eq!(metadata[1]["conversation_id"], "conversation-a");
     let handle = metadata[0]["prefix_handle"].as_str().unwrap().to_owned();
     let prefix = executor.prefix(&handle, "project:test").unwrap();
     assert_eq!(prefix.conversation_id, "conversation-a");

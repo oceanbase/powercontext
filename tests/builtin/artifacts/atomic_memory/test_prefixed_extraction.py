@@ -166,9 +166,15 @@ def _create_source_scope(client: TestClient) -> str:
 
 
 def _turn(
-    source_id: str, handle: str | None = "a" * 32, prefix_tokens: tuple[int, int] | None = (30_000, 50)
+    source_id: str,
+    handle: str | None = "a" * 32,
+    prefix_tokens: tuple[int, int] | None = (30_000, 50),
+    *,
+    conversation: str | None = None,
 ) -> dict[str, object]:
     metadata: dict[str, object] = {"kind": "gateway_turn", "target_profile": "codex"}
+    if conversation is not None:
+        metadata["conversation_id"] = conversation
     if handle is not None:
         metadata["prefix_handle"] = handle
     if prefix_tokens is not None:
@@ -202,6 +208,94 @@ def test_a_gateway_turn_is_extracted_over_its_prefix_without_resending_the_trans
         and getattr(record, "outcome", None) == "success"
         for record in caplog.records
     )
+
+
+def test_consecutive_turns_of_one_conversation_are_extracted_over_the_latest_prefix(tmp_path, caplog) -> None:
+    candidate = {**CANDIDATE, "evidence_ids": ["source:1", "source:2"]}
+    gateway = _Gateway(200, {"text": json.dumps({"candidates": [candidate]}), "usage": {}})
+    with caplog.at_level(logging.INFO):
+        extractor = _flush(
+            tmp_path,
+            gateway,
+            [
+                _turn("turn-1", handle="a" * 32, conversation="conversation-a"),
+                _turn("turn-2", handle="b" * 32, conversation="conversation-a"),
+            ],
+        )
+
+    # The last turn's prefix already holds the first turn, so one prefixed call extracts the whole window.
+    assert extractor.calls == 0
+    assert gateway.memories == [CANDIDATE["text"]]
+    (request,) = gateway.requests
+    assert request["handle"] == "b" * 32
+    instruction = request["instruction"]
+    assert isinstance(instruction, str)
+    for evidence_id in ("source:1", "source:2"):
+        assert f'"evidence_id": "{evidence_id}"' in instruction
+    assert "Only the last 2 user turns before this message" in instruction
+    # The transcript still comes from the cached prefix, not from Core.
+    assert "deploys only on Tuesdays" not in instruction
+    assert "prefix_input_tokens" not in instruction
+    assert "conversation_id" not in instruction
+    assert _prefixed_extract_events(caplog) == [("success", None)]
+
+
+def test_a_multi_turn_window_includes_all_parts_of_an_earlier_turn(tmp_path) -> None:
+    candidate = {**CANDIDATE, "evidence_ids": ["source:1", "source:2", "source:3"]}
+    gateway = _Gateway(200, {"text": json.dumps({"candidates": [candidate]}), "usage": {}})
+    first, second = _part(1, 2, handle=False), _part(2, 2, handle=False)
+    for source in (first, second):
+        cast("dict[str, object]", source["metadata"])["conversation_id"] = "conversation-a"
+    extractor = _flush(
+        tmp_path,
+        gateway,
+        [first, second, _turn("turn-2", handle="b" * 32, conversation="conversation-a")],
+    )
+
+    assert extractor.calls == 0
+    (request,) = gateway.requests
+    assert request["handle"] == "b" * 32
+    instruction = request["instruction"]
+    assert isinstance(instruction, str)
+    for evidence_id in ("source:1", "source:2", "source:3"):
+        assert f'"evidence_id": "{evidence_id}"' in instruction
+
+
+def test_multi_turn_windows_that_cannot_share_one_prefix_use_normal_extraction(tmp_path) -> None:
+    other = _turn("turn-2", handle="b" * 32, conversation="conversation-b")
+    non_gateway = _turn("turn-2", handle="b" * 32, conversation="conversation-a")
+    cast("dict[str, object]", non_gateway["metadata"])["kind"] = "note"
+    cases = [
+        [
+            _turn("turn-1", handle="a" * 32, conversation="conversation-a"),
+            other,
+        ],
+        [
+            _turn("turn-1", handle="a" * 32, conversation="conversation-a"),
+            non_gateway,
+        ],
+        [
+            _turn("turn-1", handle="a" * 32),
+            _turn("turn-2", handle="b" * 32),
+        ],
+    ]
+    for index, sources in enumerate(cases):
+        gateway = _Gateway(500, {})
+        case_dir = tmp_path / str(index)
+        case_dir.mkdir()
+        extractor = _flush(case_dir, gateway, sources)
+
+        assert gateway.requests == []
+        assert extractor.calls == 1
+
+
+def _prefixed_extract_events(caplog) -> list[tuple[object, object]]:
+    return [
+        (getattr(record, "outcome", None), getattr(record, "fallback_reason", None))
+        for record in caplog.records
+        if getattr(record, "event", None) == "atomic_memory.prefixed_extraction"
+        and getattr(record, "operation", None) == "atomic_memory.extract"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -339,6 +433,12 @@ def _text(reply: object) -> tuple[int, object]:
 def _flush_one_pass(tmp_path, gateway: _Gateway, source: dict[str, object], *fallback_replies) -> _Conversation:
     """Process one gateway turn in one-pass mode; the returned conversation is the one Core runs without the prefix."""
 
+    return _flush_one_pass_sources(tmp_path, gateway, [source], *fallback_replies)
+
+
+def _flush_one_pass_sources(
+    tmp_path, gateway: _Gateway, sources: list[dict[str, object]], *fallback_replies
+) -> _Conversation:
     conversation = _Conversation(*fallback_replies)
     client = httpx.AsyncClient(
         base_url="http://gateway.local",
@@ -361,8 +461,9 @@ def _flush_one_pass(tmp_path, gateway: _Gateway, source: dict[str, object], *fal
     )
     with TestClient(app) as test_client:
         scope_id = gateway.source_scope = _create_source_scope(test_client)
-        captured = test_client.post("/v1/sources/content", json={"scope_id": scope_id, **source})
-        assert captured.status_code == 202, captured.text
+        for source in sources:
+            captured = test_client.post("/v1/sources/content", json={"scope_id": scope_id, **source})
+            assert captured.status_code == 202, captured.text
         flushed = test_client.post("/v1/memory/flush", json={"scope_id": scope_id})
         assert flushed.status_code == 200, flushed.text
         listed = test_client.post("/v1/memory/entries/list", json={"scope_id": scope_id})
@@ -403,6 +504,38 @@ def test_a_one_pass_window_continues_the_prefix_through_every_step(tmp_path, cap
     reply, memories = cast("list[dict[str, str]]", second["continuation"])
     assert reply == {"role": "assistant", "text": json.dumps(ENTRIES)}
     assert memories["role"] == "user"
+    assert _prefixed_one_pass_events(caplog) == [("success", None)]
+
+
+def test_a_multi_turn_one_pass_window_continues_the_latest_prefix(tmp_path, caplog) -> None:
+    gateway = _ScriptedGateway(_text(ENTRIES), _text(OPERATIONS))
+    with caplog.at_level(logging.INFO):
+        conversation = _flush_one_pass_sources(
+            tmp_path,
+            gateway,
+            [
+                _turn("turn-1", prefix_tokens=(10_000, 50), conversation="conversation-a"),
+                _turn(
+                    "turn-2",
+                    handle="b" * 32,
+                    prefix_tokens=(12_000, 50),
+                    conversation="conversation-a",
+                ),
+            ],
+            ENTRIES,
+            OPERATIONS,
+        )
+
+    assert conversation.turns == []
+    assert gateway.memories == [CANDIDATE["text"]]
+    first, second = gateway.requests
+    assert first["handle"] == second["handle"] == "b" * 32
+    instruction = first["instruction"]
+    assert isinstance(instruction, str)
+    assert "Only the last 2 user turns before this message" in instruction
+    for evidence_id in ("source:1", "source:2"):
+        assert f'"evidence_id": "{evidence_id}"' in instruction
+    assert "deploys only on Tuesdays" not in instruction
     assert _prefixed_one_pass_events(caplog) == [("success", None)]
 
 
