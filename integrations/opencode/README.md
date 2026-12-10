@@ -2,7 +2,7 @@
 
 `community`
 
-`plugins/powercontext` contains the native PowerContext plugin for OpenCode 1.x.
+`plugins/powercontext` contains the native PowerContext plugin for OpenCode 1.x and 2.x.
 
 Install PowerContext and the plugin from the same Git ref:
 

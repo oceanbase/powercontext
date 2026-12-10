@@ -10,14 +10,25 @@ status: community
 
 ## 安装或刷新插件
 
-插件要求 OpenCode 1.18.21 或更新的 1.x 版本。插件应与 PowerContext Server、CLI 使用同一 Git ref：
+插件要求 OpenCode 1.18.21 或更新的 1.x 版本，或 OpenCode 2.4.1 或更新的 2.x 版本。
+插件应与 PowerContext Server、CLI 使用同一 Git ref：
 
 ```bash
 powercontext setup opencode
 ```
 
 该命令会全局注册原生插件，并把属于 PowerContext 的 `powercontext-project-context` Skill 安装到 OpenCode 配置目录。
-如果同名 Skill 不是 PowerContext 安装的，命令会停止并保留原文件。本地 checkout 同样可以使用：
+如果同名 Skill 不是 PowerContext 安装的，命令会停止并保留原文件。
+
+setup 按已安装的 OpenCode 写入它加载的布局。OpenCode 1 下，
+它把服务端插件写入 `plugins/powercontext-opencode.js`，并把 TUI 插件加入 `tui.json`。
+OpenCode 2 下，它把两部分复制到 `plugins/powercontext-opencode/`，并删除 OpenCode 1 的布局。
+如果同名目录不是 setup 创建的，命令会停止并保留原目录；你在 setup 创建的目录中添加的文件，setup 和移除都会保留。
+它还会移除 OpenCode 2 首次启动时从 `tui.json` 复制到 `cli.json` 的 PowerContext 条目。
+把 OpenCode 从 1.x 升级到 2.x 后，请重新运行 setup。
+已运行的 OpenCode 2 后台服务会在 setup 改动插件后自动加载、重新加载或卸载它，无需重启。
+
+本地 checkout 同样可以使用：
 
 ```bash
 powercontext setup opencode --source .
@@ -42,12 +53,21 @@ OpenCode 会要求确认；Candidate 的批准和拒绝仍由用户通过 CLI �
 
 插件每轮都会向 OpenCode 提供指引，在任务实际完成或明确中断时调用 `pc_task_outcome`。中间回合、`Stop` 和会话结束本身都不足以触发记录。记录操作使用当前 Scope 和 `record_task_outcome` 权限模式。
 
-这项确认对应 OpenCode 的 `powercontext` 权限，插件将它设为 `ask`。你配置的匹配规则优先，例如 `permission` 或某个
-agent 的 `permission` 中的 `"*": "allow"`。每次请求以操作名作为模式，因此
+这项确认对应 OpenCode 的 `powercontext` 权限，插件将它设为 `ask`。在 OpenCode 1 中，你配置的匹配规则优先，
+例如 `permission` 或某个 agent 的 `permission` 中的 `"*": "allow"`。每次请求以操作名作为模式，因此
 `"permission": {"powercontext": {"remember_memory": "allow"}}` 会让保存 Memory 时不再询问，其他写入仍会询问。
-选择 “Allow always” 只批准当前这一次调用。
 
-在 `opencode run` 中，OpenCode 会拒绝每个权限请求并结束当前回合，因此非交互运行会停在第一次 PowerContext 写入。
+OpenCode 2 把权限读作有序的 `permissions` 列表，最后一条匹配的规则生效。
+插件在每个 agent 的基础规则之后加入 `{"action": "powercontext", "resource": "*", "effect": "ask"}`，
+因此你配置的规则仍决定它匹配的操作。每次请求以操作名作为 resource，因此
+`"permissions": [{"action": "powercontext", "resource": "remember_memory", "effect": "allow"}]`
+会让保存 Memory 时不再询问，其他写入仍会询问。
+
+选择 “Allow always” 只批准当前这一次调用。
+OpenCode 2 的终端界面对这些请求只提供 “Allow once” 和 “Reject”。
+
+在 OpenCode 1 的 `opencode run` 中，OpenCode 会拒绝每个权限请求并结束当前回合，
+因此非交互运行会停在第一次 PowerContext 写入。
 请为这类运行允许它需要的操作，例如 `"permission": {"powercontext": "allow"}`，而不是批准这次运行的所有权限。
 
 ## 配置连接
@@ -58,6 +78,16 @@ agent 的 `permission` 中的 `"*": "allow"`。每次请求以操作名作为模
 export POWERCONTEXT_OPENCODE_BASE_URL=http://127.0.0.1:8000
 export POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=true
 opencode
+```
+
+OpenCode 2 在后台服务中运行插件的服务端部分，在终端客户端中运行 TUI 部分。
+TUI 部分从启动 `opencode` 的 shell 读取这些变量。服务端部分从后台服务读取，
+而后台服务保留它启动时的环境。请同时为服务保存每个变量，然后停止服务，
+让 OpenCode 用保存的变量重新启动它：
+
+```bash
+opencode service set env POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS true
+opencode service stop
 ```
 
 每个 OpenCode session 按显式的 `POWERCONTEXT_OPENCODE_SCOPE_ID`、持久 Session binding、workspace binding、
@@ -89,6 +119,9 @@ HTTPS 证书校验仍然启用。安装与持久化同意见[连接远程 Server
 
 ## 把提示词时上下文交给 gateway
 
+本节只在 OpenCode 1 上验证过。OpenCode 2 的 provider 配置方式不同，
+它的模型请求尚未与 gateway 一起检查。
+
 OpenCode 的模型请求经过 PowerContext gateway 时，gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on`
 后，gateway 也会采集这一轮。启动 OpenCode 前，关闭插件的提示词时召回和提示词采集，并指定 gateway provider：
 
@@ -98,6 +131,9 @@ export POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS=false
 export POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER=powercontext-gateway
 opencode
 ```
+
+在 OpenCode 2 中，插件的服务端部分只从后台服务读取这些变量。
+请用 `opencode service set env` 保存它们并停止服务，见[配置连接](#配置连接)。
 
 关闭召回后，插件不发送准备请求，不向用户消息添加上下文，也不提供 `pc_prepare_context` 工具。
 `POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS` 为
@@ -110,7 +146,7 @@ gateway 会将该结果的文本替换为 `PowerContext plugin prepared context 
 请求和响应仍会经过 Core 的常规检查。
 
 关闭召回后，提示词时上下文只来自 gateway。
-`POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER` 指定指向 gateway 的 OpenCode provider，取值为它在 OpenCode 配置 `provider` 下的键名。
+`POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER` 指定指向 gateway 的 OpenCode provider，取值为它在 OpenCode 配置 `provider`（OpenCode 2 中为 `providers`）下的键名。
 关闭召回时，插件会把 Session 的 Scope（即 `pc_*` 工具使用的 Scope）作为 `X-PowerContext-Scope-ID`，
 发送到这个 provider 的每个模型请求上。
 gateway 随后在这个 Scope 而不是 `PC_GATEWAY_DEFAULT_SCOPE` 中准备、检查和采集每一轮。
@@ -118,8 +154,8 @@ gateway 随后在这个 Scope 而不是 `PC_GATEWAY_DEFAULT_SCOPE` 中准备、�
 关闭召回时，误填的 provider 会在这个请求头中收到 Session 的 Scope ID。
 Session 始终使用它最初解析的 Scope，因此它的所有请求都选择同一个 Scope，
 恢复会话后也是如此。
-即使召回和采集都已关闭，每当 OpenCode 报告 Session 已创建或已更新时，插件都会解析 Scope，
-这在一轮中可能发生多次；插件需要 Scope 而没有缓存结果时（例如重启后或解析失败后），也会解析。
+即使召回和采集都已关闭，插件需要 Scope 而没有缓存结果时（例如重启后或解析失败后），也会解析 Scope。
+在 OpenCode 1 中，每当 OpenCode 报告 Session 已创建或已更新时，插件还会解析 Scope，这在一轮中可能发生多次。
 每次解析都发送 `POST /v1/scope-bindings/resolve`；未设置 `POWERCONTEXT_OPENCODE_SCOPE_ID` 时，
 还会用 `PUT /v1/scope-bindings` 把结果写为 Session binding。
 Session binding 优先于 workspace binding，因此之后的每次解析都返回第一次解析的 Scope。
@@ -127,7 +163,7 @@ Session binding 优先于 workspace binding，因此之后的每次解析都返�
 gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`；未设置这个变量时，请把这个默认值设为插件解析的 Scope。
 插件会自行设置这个请求头，因此不要再在 provider 配置中添加它。
 如果 Scope 的 ID 无法放入这个请求头（早期版本的 Scope 可能有这样的 ID），请求同样不带 Scope 请求头：
-gateway 使用默认 Scope，插件在每个 Session 中记录一次警告。
+gateway 使用默认 Scope；在 OpenCode 1 中，插件在每个 Session 中记录一次警告，OpenCode 2 不向插件提供日志 API。
 请求头的规则见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 
 Core 启用鉴权时，把 `PC_GATEWAY_CORE_TOKEN` 设为经过认证的服务身份。
@@ -172,7 +208,13 @@ powercontext doctor
 powercontext doctor opencode
 ```
 
-集成专用 doctor 会检查 OpenCode 版本、解析后的插件配置和 PowerContext 所有的 Skill。Server 状态由默认
+集成专用 doctor 会检查 OpenCode 版本、已安装的插件和 PowerContext 所有的 Skill。
+OpenCode 1 下它读取解析后的插件配置；OpenCode 2 下它检查插件目录。
+doctor 用自己的环境启动一个独立的 OpenCode server，因此在 OpenCode 2 下，
+它看不到用 `opencode service set env` 保存的变量。
+如果保存的值被插件拒绝，例如未设置 `POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP=true` 时使用非环回地址的 `http://` URL，
+后台服务中的插件会保持未启用，且没有任何提示；doctor 仍可能报告它已启用。
+请用 `opencode service get env` 检查保存的值。Server 状态由默认
 doctor 单独检查；Server 不可用不会阻止 OpenCode 正常工作。
 
 ## 移除插件
@@ -181,9 +223,10 @@ doctor 单独检查；Server 不可用不会阻止 OpenCode 正常工作。
 powercontext setup opencode --remove
 ```
 
-该命令删除 setup 安装在 OpenCode 配置目录中的插件和 Skill、`tui.json` 或 `tui.jsonc` 中的 PowerContext 条目、
-setup 克隆的源码 checkout，以及已保存的凭据和 OpenCode 连接。该文件中的其他条目和注释会保留。
-其他链接仍指向的 checkout 会保留：该文件中的其他条目、DSH profile 中的 package，
+该命令删除 setup 安装在 OpenCode 配置目录中的插件和 Skill、
+`tui.json` 或 `tui.jsonc` 以及 OpenCode 2 的 `cli.json` 中的 PowerContext 条目、
+setup 克隆的源码 checkout，以及已保存的凭据和 OpenCode 连接。这些文件中的其他条目和注释会保留。
+其他链接仍指向的 checkout 会保留：这些文件中的其他条目、DSH profile 中的 package，
 或用 `--source` 指向它的 Codex、Claude Code marketplace。
 无法读取其他 Agent 的配置时，checkout 也会保留，结果会说明保留的原因。
 如果 `PATH` 中没有 OpenCode CLI，移除就找不到配置目录；
