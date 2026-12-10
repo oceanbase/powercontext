@@ -302,6 +302,44 @@ def test_device_renumbering_preserves_verified_installation(managed, monkeypatch
     assert repeated["outcome"] == "succeeded", repeated
 
 
+@pytest.mark.parametrize("restart", [False, True])
+def test_model_configuration_after_device_renumbering_preserves_verified_identity(managed, monkeypatch, restart):
+    ops, _adapter, installer = managed
+    install(ops)
+    persisted = ops.store.read("_installation.json")
+    _renumber_device(monkeypatch)
+
+    options = {
+        "generation_model": "test-model",
+        "generation_base_url": "https://example.invalid/v1",
+        "generation_protocol": "openai_chat",
+        "restart": restart,
+    }
+    plan = _plan(ops, "config_apply", **options)
+    assert ops.store.read("_installation.json") == persisted
+
+    result = ops.handle({
+        **_apply_request(plan, "model-after-renumbering"),
+        "secrets": {"generation_api_key": "test-key"},
+    })
+
+    assert result["outcome"] == "succeeded", result
+    migrated = ops.store.read("_installation.json")
+    assert migrated is not None
+    assert migrated["resource_identity"] == installer_module.owned_directory_identity(installer.directory)
+    status = ops.handle(_request("model_status"))
+    assert status["outcome"] == "succeeded", status
+    assert status["models"]["generation"]["model"] == "test-model"
+
+    monkeypatch.setattr(
+        installer_module,
+        "verify",
+        lambda *_args, **_kwargs: pytest.fail("a migrated identity must not re-hash the installed runtime"),
+    )
+    repeated = ops.handle(_request("preflight", operation="config_apply", options=options))
+    assert repeated["outcome"] == "succeeded", repeated
+
+
 def test_device_renumbering_does_not_authorize_an_unverifiable_tree(managed, monkeypatch):
     ops, _adapter, installer = managed
     install(ops)

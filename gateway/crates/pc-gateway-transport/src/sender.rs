@@ -84,9 +84,27 @@ pub enum SendIndeterminateReason {
     BufferLimitExceeded,
 }
 
+/// Facts from the actual transport, retained even when its future is cancelled.
+#[derive(Default)]
+pub struct TransportObservation {
+    pub request_body_bytes: Option<u64>,
+    pub http_status: Option<u16>,
+    pub response_first_byte_ms: Option<u64>,
+    pub response_complete_ms: Option<u64>,
+    pub anthropic_usage: Option<serde_json::Value>,
+}
+
 /// 传输器抽象；实现保证只发送 `AdmittedSend`（类型上无法构造未准入的发送）。
 pub trait Transport: Send + Sync {
     fn send<'a>(&'a self, send: AdmittedSend) -> impl Future<Output = SendOutcome> + Send + 'a;
+
+    fn send_observed<'a>(
+        &'a self,
+        send: AdmittedSend,
+        _observation: &'a mut TransportObservation,
+    ) -> impl Future<Output = SendOutcome> + Send + 'a {
+        self.send(send)
+    }
 
     /// 尽力取消上游（strict 检查失败/缓冲超限时必需）。
     /// RPITIT 声明以固化 Send 约束（trait 是公开 API）。

@@ -20,6 +20,7 @@ import os
 import shlex
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from contextlib import nullcontext, suppress
 from dataclasses import asdict, dataclass
@@ -28,10 +29,21 @@ from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy.exc import ArgumentError
 
+from powercontext.env_file import environment_context
 from powercontext.ops import protocol
+from powercontext.ops.database_admission import admit_database, require_admitted
+from powercontext.ops.local_policy import _ambient_configuration_names, _configuration_summary, classify_database
+from powercontext.ops.model_configuration import (
+    STAGING_FILENAME,
+    apply_model_options,
+    check_model_endpoint,
+    clear_staged_capability,
+    summarize_model_configuration,
+)
 from powercontext.ops.protocol import OpsError
 from powercontext.ops.storage import OperationStore
-from powercontext.service.controller import ServiceController
+from powercontext.server.configuration import ServerConfigurationError, server_settings_context
+from powercontext.service.controller import ServiceController, ServiceRollbackError
 from powercontext.service.environment import (
     LoadedEnvironmentFile,
     load_protected_environment_file,
@@ -158,6 +170,10 @@ class Ops:
             snapshot = self.controller.operation_snapshot()
             self._configuration(snapshot)
             return {"outcome": "succeeded", "components": {"configuration": "valid"}}
+        if action == "model_status":
+            return {"outcome": "succeeded", "models": self.model_status()}
+        if action == "model_check":
+            return {"outcome": "succeeded", "model_check": self.model_check(request)}
         if action == "preflight":
             return self._preflight_request(request)
         if action == "operation_status":
@@ -227,7 +243,6 @@ class Ops:
     def _configuration(self, snapshot: dict[str, Any]) -> LoadedEnvironmentFile:
         path = self._configuration_path(snapshot)
         loaded = load_protected_environment_file(path)
-        from powercontext.server.configuration import ServerConfigurationError, server_settings_context
 
         try:
             with server_settings_context(environment=loaded.values) as settings:
@@ -272,6 +287,144 @@ class Ops:
             plan = self.preflight("install", options, snapshot=snapshot)
         return {"outcome": "succeeded", "plan": plan}
 
+    def model_status(self) -> dict[str, Any]:
+        snapshot: dict[str, Any] = self.controller.operation_snapshot()
+        values = self._configuration(snapshot).values
+        definition = snapshot["registration"].get("definition")
+        data_dir = Path(definition["data_dir"]) if isinstance(definition, dict) and definition.get("data_dir") else None
+        summary = _configuration_summary(values, data_dir=data_dir)
+        return summarize_model_configuration(values, data_dir=summary.data_dir)
+
+    def model_check(self, request: dict[str, Any]) -> dict[str, Any]:
+        values: dict[str, str] | None = None
+        if request.get("use_env_credential"):
+            snapshot = self.controller.operation_snapshot()
+            values = self._configuration(snapshot).values
+        return check_model_endpoint(request, current_values=values)
+
+    def _has_model_options(self, options: dict[str, Any]) -> bool:
+        return bool(set(options) & protocol._CONFIG_APPLY_MODEL_OPTIONS)
+
+    def _candidate_values(
+        self,
+        snapshot: dict[str, Any],
+        options: dict[str, Any],
+        *,
+        secrets: dict[str, str] | None = None,
+        placeholder_secrets: bool = False,
+    ) -> dict[str, str]:
+        values = self._configuration(snapshot).values
+        for option, name in (
+            ("http_port", "POWERCONTEXT_SERVER_HTTP_PORT"),
+            ("dashboard_enabled", "POWERCONTEXT_SERVER_DASHBOARD_ENABLED"),
+        ):
+            if option in options:
+                values = {key: value for key, value in values.items() if key.casefold() != name.casefold()}
+                values[name] = str(options[option]).lower()
+        if self._has_model_options(options):
+            values = apply_model_options(
+                values,
+                options,
+                secrets=secrets,
+                placeholder_secrets=placeholder_secrets,
+            )
+        with (
+            environment_context({}, clear=_ambient_configuration_names()),
+            server_settings_context(environment=values),
+        ):
+            pass
+        return values
+
+    def _admit_candidate_database(
+        self,
+        snapshot: dict[str, Any],
+        candidate_values: dict[str, str],
+        *,
+        verified_resource: Callable[[dict[str, int]], None] | None = None,
+    ):
+        definition = snapshot["registration"].get("definition")
+        data_dir = Path(definition["data_dir"]) if isinstance(definition, dict) and definition.get("data_dir") else None
+        summary = _configuration_summary(candidate_values, data_dir=data_dir)
+        observed = classify_database(summary, self.target.package_version)
+        # Skip spawning the target admission process when the DB does not exist yet
+        # (unless orphan migration markers are present or ManagedInstaller owns resources).
+        if (
+            self.installer is None
+            and observed.classification == "new"
+            and not (
+                Path(f"{summary.database_path}.pc-migration-state").exists()
+                or Path(f"{summary.database_path}.pc-migration-state").is_symlink()
+                or Path(f"{summary.database_path}.pc-migration.lock").exists()
+                or Path(f"{summary.database_path}.pc-migration.lock").is_symlink()
+            )
+        ):
+            return observed
+        with tempfile.TemporaryDirectory(prefix="pc-ops-candidate-") as temp_root:
+            protected_root = protect_directory(Path(temp_root).resolve(), create=True)
+            temp_env = protected_root / "candidate.env"
+            content = "".join(
+                f"{key}={shlex.quote(value)}\n" for key, value in sorted(candidate_values.items())
+            ).encode("utf-8")
+            write_protected_file(temp_env, content)
+            temp_summary = _configuration_summary(
+                candidate_values,
+                data_dir=summary.data_dir,
+                identity=read_protected_file(temp_env).identity,
+            )
+            if self.installer is not None:
+                return self.installer.admit_start(
+                    self, snapshot, configuration=temp_summary, verified_resource=verified_resource
+                )
+            database = admit_database(
+                temp_summary,
+                self.target.package_version,
+                python_executable=Path(self.target.python_executable),
+            )
+            require_admitted(database)
+            return database
+
+    def _check_preflight_configuration(
+        self,
+        snapshot: dict[str, Any],
+        operation: str,
+        selected: dict[str, Any],
+    ) -> tuple[dict[str, object] | None, dict[str, str] | None]:
+        identity = None
+        candidate_values: dict[str, str] | None = None
+        if operation in {"register", "start", "restart", "config_apply"}:
+            identity = asdict(self._configuration(snapshot).identity)
+            if not Path(self.target.python_executable).is_file():
+                raise OpsError("runtime_damaged")
+        if operation == "config_apply":
+            path = self._configuration_path(snapshot)
+            revisions = self.store.directory / "configurations"
+            if not self.target.configuration_owned or (path != Path(self.target.env_file) and path.parent != revisions):
+                raise OpsError("configuration_not_owned")
+            candidate_values = self._candidate_values(snapshot, selected, placeholder_secrets=True)
+        return identity, candidate_values
+
+    def _admit_preflight_database(
+        self,
+        snapshot: dict[str, Any],
+        operation: str,
+        selected: dict[str, Any],
+        candidate_values: dict[str, str] | None,
+        *,
+        may_start: bool,
+        verified_resource: Callable[[dict[str, int]], None] | None = None,
+    ):
+        has_model_changes = operation == "config_apply" and self._has_model_options(selected)
+        if candidate_values is not None and (may_start or has_model_changes):
+            if has_model_changes:
+                # Candidate model settings must pass target DB admission before mutating,
+                # surfacing #2618 / vector mismatches accurately while keeping previous state.
+                return self._admit_candidate_database(snapshot, candidate_values, verified_resource=verified_resource)
+            if self.installer is not None and may_start:
+                return self.installer.admit_start(self, snapshot, verified_resource=verified_resource)
+        elif self.installer is not None and may_start:
+            return self.installer.admit_start(self, snapshot, verified_resource=verified_resource)
+        return None
+
     def preflight(
         self,
         operation: object,
@@ -304,16 +457,7 @@ class Ops:
         verified_resource: Callable[[dict[str, int]], None] | None,
     ) -> dict[str, Any]:
         self._assert_target(snapshot, operation)
-        identity = None
-        if operation in {"register", "start", "restart", "config_apply"}:
-            identity = asdict(self._configuration(snapshot).identity)
-            if not Path(self.target.python_executable).is_file():
-                raise OpsError("runtime_damaged")
-        if operation == "config_apply":
-            path = self._configuration_path(snapshot)
-            revisions = self.store.directory / "configurations"
-            if not self.target.configuration_owned or (path != Path(self.target.env_file) and path.parent != revisions):
-                raise OpsError("configuration_not_owned")
+        identity, candidate_values = self._check_preflight_configuration(snapshot, str(operation), selected)
         if selected.get("start_on_login") is False and sys.platform != "win32":
             raise OpsError("option_unsupported")
         maintenance = snapshot["maintenance"]
@@ -324,9 +468,14 @@ class Ops:
             may_start = (
                 selected.get("restart", False) and snapshot["manager"] == "active" and not stopped and not switching
             )
-        database = None
-        if self.installer is not None and may_start:
-            database = self.installer.admit_start(self, snapshot, verified_resource=verified_resource)
+        database = self._admit_preflight_database(
+            snapshot,
+            str(operation),
+            selected,
+            candidate_values,
+            may_start=may_start,
+            verified_resource=verified_resource,
+        )
         result = {
             "protocol_version": 1,
             "target_id": self.target.target_id,
@@ -434,6 +583,30 @@ class Ops:
             raise OpsError("attempt_conflict")
         return None
 
+    def _checkpoint_attempt(self, record: dict[str, Any], current: dict[str, Any]) -> dict[str, Any] | None:
+        try:
+            self.store.save(record)
+            self.store.write("_latest.json", {"operation_id": record["operation_id"]})
+        except (OSError, ValueError):
+            # Acceptance can be durable even if its coordination pointer
+            # could not be saved. Never label this an input rejection.
+            outcome = "uncertain"
+            recovery_actions = ["operation_status"]
+            try:
+                if self.store.operation(record["operation_id"]) is None:
+                    outcome = "failed"
+                    recovery_actions = ["preflight"]
+            except (OSError, ValueError):
+                pass
+            return {
+                "operation_id": record["operation_id"],
+                "attempt": current["attempt"],
+                "outcome": outcome,
+                "error": {"code": "checkpoint_failed"},
+                "recovery_actions": recovery_actions,
+            }
+        return None
+
     def _revalidate(self, plan: dict[str, Any]) -> None:
         verified_identity: dict[str, int] | None = None
 
@@ -456,6 +629,9 @@ class Ops:
     def _apply(self, request: dict[str, Any], emit: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
         plan = protocol.plan(request["plan"])
         protocol.authorize(request["authorization"], plan)
+        secrets = request.get("secrets")
+        if secrets is not None and (request["action"] != "apply" or plan["operation"] != "config_apply"):
+            raise OpsError("invalid_request")
         if plan["binding_id"] != protocol.digest(self.target.as_dict()) or plan["target_id"] != self.target.target_id:
             raise OpsError("target_conflict")
         duplicate = self._duplicate(request, plan)
@@ -469,27 +645,9 @@ class Ops:
             record = self._new_attempt(request, plan)
             current = record["attempts"][-1]
             self._revalidate(plan)
-            try:
-                self.store.save(record)
-                self.store.write("_latest.json", {"operation_id": record["operation_id"]})
-            except (OSError, ValueError):
-                # Acceptance can be durable even if its coordination pointer
-                # could not be saved. Never label this an input rejection.
-                outcome = "uncertain"
-                recovery_actions = ["operation_status"]
-                try:
-                    if self.store.operation(record["operation_id"]) is None:
-                        outcome = "failed"
-                        recovery_actions = ["preflight"]
-                except (OSError, ValueError):
-                    pass
-                return {
-                    "operation_id": record["operation_id"],
-                    "attempt": current["attempt"],
-                    "outcome": outcome,
-                    "error": {"code": "checkpoint_failed"},
-                    "recovery_actions": recovery_actions,
-                }
+            checkpoint_error = self._checkpoint_attempt(record, current)
+            if checkpoint_error is not None:
+                return checkpoint_error
             try:
                 emit({"type": "accepted", "operation_id": record["operation_id"], "attempt": current["attempt"]})
             except (OSError, ValueError, ServiceError, subprocess.SubprocessError, KeyError, TypeError):
@@ -499,7 +657,7 @@ class Ops:
                 except (OSError, ValueError):
                     current["result"] = {"outcome": "uncertain", "error": {"code": "checkpoint_failed"}}
                 return self._status(record, observe=False)
-            self._execute(record, emit)
+            self._execute(record, emit, secrets=secrets)
             return self._status(record, observe=False)
 
     def _new_attempt(self, request: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:  # noqa: C901
@@ -680,7 +838,101 @@ class Ops:
                 return {"action": "configuration_switch", "revision": revision}
         raise OpsError("outcome_uncertain")
 
-    def _execute(self, record: dict[str, Any], emit: Callable[[dict[str, Any]], None]) -> None:  # noqa: C901
+    def _execute_service_mutation(
+        self,
+        record: dict[str, Any],
+        current: dict[str, Any],
+        emit: Callable[[dict[str, Any]], None],
+        cancelled: Callable[[], bool],
+        cancelled_at_boundary: Callable[[], bool],
+        *,
+        secrets: dict[str, str] | None,
+    ) -> tuple[dict[str, Any], bool]:
+        plan = current["plan"]
+        operation_id = record["operation_id"]
+        recovery = current.get("recovery")
+        if plan["operation"] == "config_apply" and (not recovery or recovery["action"] == "configuration_switch"):
+            current["configuration_revision"] = (
+                recovery["revision"]
+                if recovery and recovery["action"] == "configuration_switch"
+                else self._prepare_configuration(plan, secrets=secrets)
+            )
+        current["phase"] = "executing"
+        self.store.save(record)
+        try:
+            emit({
+                "type": "progress",
+                "operation_id": operation_id,
+                "attempt": current["attempt"],
+                "sequence": 1,
+                "phase": "service",
+            })
+        except (OSError, ValueError, ServiceError, subprocess.SubprocessError, KeyError, TypeError):
+            return {"outcome": "failed", "error": {"code": "progress_unavailable"}}, False
+        if cancelled():
+            return {"outcome": "cancelled", "components": self.inspect()}, False
+
+        def native_checkpoint(value: dict[str, object]) -> None:
+            current["native_command"] = value
+            self.store.save(record)
+
+        if recovery and recovery["action"] == "verify_running":
+            self.controller.verify_running()
+        elif not recovery or recovery["action"] != "completed":
+            with observe_native_commands(native_checkpoint):
+                self._mutate(
+                    plan,
+                    cancelled_at_boundary,
+                    current.get("configuration_revision"),
+                    recovering=bool(recovery),
+                )
+        components = self.inspect()
+        if (
+            plan["effects"]["may_start"]
+            and components["manager"] == "active"
+            and not cancelled()
+            and (not recovery or recovery["action"] == "verify_running")
+        ):
+            components["readiness"] = "verified_during_operation"
+        if plan["operation"] == "config_apply" and not cancelled() and self._has_model_options(plan["options"]):
+            self._clear_applied_staging(plan["options"], current.get("configuration_revision"))
+        return {"outcome": "succeeded", "components": components}, True
+
+    def _record_execute_exception(
+        self,
+        current: dict[str, Any],
+        plan: dict[str, Any],
+        error: BaseException,
+    ) -> None:
+        if isinstance(error, ServiceRollbackError):
+            if error.restored:
+                current["phase"] = "finished"
+                current["result"] = {
+                    "outcome": "failed",
+                    "components": self.inspect(),
+                    "error": {"code": "activation_failed_restored"},
+                    "recovery_actions": ["inspect", "preflight"],
+                }
+            else:
+                current["result"] = self._failure(current)
+            return
+        if isinstance(error, OpsError):
+            if error.code == "resource_cancelled" and plan["operation"] in {"install", "repair"}:
+                current["result"] = {"outcome": "cancelled", "components": self.inspect()}
+                current["phase"] = "finished"
+            else:
+                current["result"] = self._failure(current)
+                current["result"]["error"] = {"code": error.code}
+            return
+        current["result"] = self._failure(current)
+
+    def _execute(
+        self,
+        record: dict[str, Any],
+        emit: Callable[[dict[str, Any]], None],
+        *,
+        secrets: dict[str, str] | None = None,
+    ) -> None:
         current = record["attempts"][-1]
         plan = current["plan"]
         operation_id = record["operation_id"]
@@ -695,10 +947,6 @@ class Ops:
             configuration_cancelled = configuration_cancelled or requested
             return requested
 
-        def native_checkpoint(value: dict[str, object]) -> None:
-            current["native_command"] = value
-            self.store.save(record)
-
         try:
             if plan["operation"] in {"install", "repair"}:
                 if self.installer is None:
@@ -707,73 +955,40 @@ class Ops:
             elif cancelled():
                 current["result"] = {"outcome": "cancelled", "components": self.inspect()}
             else:
-                recovery = current.get("recovery")
-                if plan["operation"] == "config_apply" and (
-                    not recovery or recovery["action"] == "configuration_switch"
-                ):
-                    current["configuration_revision"] = (
-                        recovery["revision"]
-                        if recovery and recovery["action"] == "configuration_switch"
-                        else self._prepare_configuration(plan)
-                    )
-                current["phase"] = "executing"
-                self.store.save(record)
-                try:
-                    emit({
-                        "type": "progress",
-                        "operation_id": operation_id,
-                        "attempt": current["attempt"],
-                        "sequence": 1,
-                        "phase": "service",
-                    })
-                except (OSError, ValueError, ServiceError, subprocess.SubprocessError, KeyError, TypeError):
-                    # No native mutation has started. A broken progress channel
-                    # must not turn this known failure into unresolved work.
-                    current["phase"] = "finished"
-                    current["result"] = {"outcome": "failed", "error": {"code": "progress_unavailable"}}
-                    self.store.save(record)
-                    return
-                if cancelled():
-                    current["result"] = {"outcome": "cancelled", "components": self.inspect()}
-                    current["phase"] = "finished"
-                    self.store.save(record)
-                    return
-                recovery = current.get("recovery")
-                if recovery and recovery["action"] == "verify_running":
-                    self.controller.verify_running()
-                elif not recovery or recovery["action"] != "completed":
-                    with observe_native_commands(native_checkpoint):
-                        self._mutate(
-                            plan,
-                            cancelled_at_mutation_boundary,
-                            current.get("configuration_revision"),
-                            recovering=bool(recovery),
-                        )
-                components = self.inspect()
-                if (
-                    plan["effects"]["may_start"]
-                    and components["manager"] == "active"
-                    and not cancelled()
-                    and (not recovery or recovery["action"] == "verify_running")
-                ):
-                    components["readiness"] = "verified_during_operation"
-                current["result"] = {"outcome": "succeeded", "components": components}
-                if configuration_cancelled:
-                    current["result"]["outcome"] = "cancelled"
+                result, check_cancel = self._execute_service_mutation(
+                    record,
+                    current,
+                    emit,
+                    cancelled,
+                    cancelled_at_mutation_boundary,
+                    secrets=secrets,
+                )
+                if check_cancel and configuration_cancelled:
+                    result["outcome"] = "cancelled"
+                current["result"] = result
             current["phase"] = "finished"
-        except OpsError as error:
-            if error.code == "resource_cancelled" and plan["operation"] in {"install", "repair"}:
-                current["result"] = {"outcome": "cancelled", "components": self.inspect()}
-                current["phase"] = "finished"
-            else:
-                current["result"] = self._failure(current)
-                current["result"]["error"] = {"code": error.code}
-        except (OSError, ValueError, ServiceError, subprocess.SubprocessError, KeyError, TypeError):
-            current["result"] = self._failure(current)
+        except (
+            OpsError,
+            ServiceRollbackError,
+            OSError,
+            ValueError,
+            ServiceError,
+            subprocess.SubprocessError,
+            KeyError,
+            TypeError,
+        ) as error:
+            self._record_execute_exception(current, plan, error)
         try:
             self.store.save(record)
         except (OSError, ValueError):
             current["result"] = {"outcome": "uncertain", "error": {"code": "checkpoint_failed"}}
+        outcome = current["result"]["outcome"] if isinstance(current.get("result"), dict) else None
+        if (
+            plan["operation"] == "config_apply"
+            and current.get("phase") == "finished"
+            and outcome in {"succeeded", "failed", "partial_failure", "cancelled"}
+        ):
+            self._prune_superseded_configurations()
 
     def _failure(self, current: dict[str, Any]) -> dict[str, Any]:
         outcome = "failed" if current["phase"] != "executing" else "uncertain"
@@ -800,21 +1015,10 @@ class Ops:
             "recovery_actions": ["inspect", "preflight"],
         }
 
-    def _prepare_configuration(self, plan: dict[str, Any]) -> dict[str, Any]:
-        from powercontext.server.configuration import server_settings_context
-
+    def _prepare_configuration(self, plan: dict[str, Any], *, secrets: dict[str, str] | None = None) -> dict[str, Any]:
         snapshot = self.controller.operation_snapshot()
-        values = self._configuration(snapshot).values
         options = plan["options"]
-        for option, name in (
-            ("http_port", "POWERCONTEXT_SERVER_HTTP_PORT"),
-            ("dashboard_enabled", "POWERCONTEXT_SERVER_DASHBOARD_ENABLED"),
-        ):
-            if option in options:
-                values = {key: value for key, value in values.items() if key.casefold() != name.casefold()}
-                values[name] = str(options[option]).lower()
-        with server_settings_context(environment=values):
-            pass
+        values = self._candidate_values(snapshot, options, secrets=secrets, placeholder_secrets=False)
         content = "".join(f"{key}={shlex.quote(value)}\n" for key, value in sorted(values.items())).encode("utf-8")
         directory = self.store.directory / "configurations"
         protect_directory(directory, create=True)
@@ -825,6 +1029,44 @@ class Ops:
         else:
             write_protected_file(path, content)
         return {"path": str(path), "identity": asdict(read_protected_file(path).identity)}
+
+    def _prune_superseded_configurations(self) -> None:
+        """Delete superseded revision .env files once a terminal config_apply completes or rolls back."""
+        directory = self.store.directory / "configurations"
+        if not directory.exists():
+            return
+        try:
+            snapshot = self.controller.operation_snapshot()
+        except (OSError, ValueError, ServiceError, subprocess.SubprocessError, KeyError, TypeError):
+            return
+        registration = snapshot.get("registration")
+        definition = cast(dict[str, Any], registration).get("definition") if isinstance(registration, dict) else None
+        env_file = cast(dict[str, Any], definition).get("env_file") if isinstance(definition, dict) else None
+        raw_path = cast(dict[str, Any], env_file).get("path") if isinstance(env_file, dict) else None
+        keep: set[Path] = set()
+        if isinstance(raw_path, str):
+            raw = Path(raw_path)
+            keep.add(raw)
+            keep.add(raw.resolve())
+        for candidate in directory.glob("*.env"):
+            if candidate in keep or candidate.resolve() in keep:
+                continue
+            with suppress(OSError):
+                candidate.unlink(missing_ok=True)
+
+    def _clear_applied_staging(self, options: dict[str, Any], revision: dict[str, Any] | None) -> None:
+        if not isinstance(revision, dict) or not isinstance(revision.get("path"), str):
+            return
+        try:
+            loaded = load_protected_environment_file(Path(revision["path"]))
+            summary = _configuration_summary(loaded.values, data_dir=None)
+        except (OSError, ValueError):
+            return
+        staging = summary.data_dir / STAGING_FILENAME
+        if "generation_model" in options or options.get("generation_clear"):
+            clear_staged_capability(staging, capability="generation")
+        if "embedding_model" in options or options.get("embedding_clear"):
+            clear_staged_capability(staging, capability="embedding")
 
     def _mutate(
         self, plan: dict[str, Any], cancelled: Callable[[], bool], revision: dict[str, Any] | None, *, recovering: bool
@@ -847,6 +1089,7 @@ class Ops:
                 start_on_login=options.get("start_on_login", definition.get("start_on_login", True)),
                 restart=plan["effects"]["may_start"] and not recovering,
                 cancelled=cancelled,
+                rollback_on_start_failure=self._has_model_options(options) and not recovering,
             )
         else:
             methods = {
