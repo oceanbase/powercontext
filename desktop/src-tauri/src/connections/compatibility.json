@@ -2213,6 +2213,27 @@
     ]
   },
   {
+    "id": "sqlite-early-release-6857412e-v1",
+    "serverCommit": "6857412e8192da74fcb96eb0b034aad2d8daab13",
+    "contractSha256": "4c4c26cd78c047375e211e824836d8d445e3b2a64ba39739192f0aa9227c40ee",
+    "artifactSha256": "3f569b816cbce4f74a2dc3edc5509ac54db895df31d2fb63e17426dbd22daa91",
+    "operations": [
+      "get_access_principal",
+      "get_artifact_revision",
+      "get_capabilities",
+      "get_connection_identity",
+      "get_default_scope",
+      "get_liveness",
+      "get_readiness",
+      "get_scope",
+      "get_server_info",
+      "get_stats",
+      "list_scopes",
+      "remember_memory",
+      "search_memory"
+    ]
+  },
+  {
     "id": "sqlite-scope-mutations-03b98981-v1",
     "serverCommit": "03b98981837aaf5e5261d043149309b67de5919f",
     "contractSha256": "95b9d3245f0b10db97df57fde8400533b8f3f637bf6970b3d27832c3c02be0d7",
