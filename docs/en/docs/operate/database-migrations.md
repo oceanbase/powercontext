@@ -706,13 +706,10 @@ or another policy.
 | Product | First `FORK TABLE` version | First `FORK DATABASE` version |
 | --- | --- | --- |
 | OceanBase AI Database | V4.6.2 | V4.6.2 |
+| OceanSeek | V4.6.3 | V4.6.3 |
 | seekdb | V1.1.0 | V1.2.0 |
 
-Version eligibility is only the start: capability checks also consider actual product, tenant mode, permissions, objects,
-subsequent DDL limits, and restoration. Several table Forks do not automatically constitute one database snapshot. Fork
-shares underlying storage and does not protect against disk failure. A simple-table Fork probe does not establish
-recovery of this four-table bundle. Full Fork restoration acceptance remains outstanding for OceanBase; an implemented
-provider is not a production-upgrade guarantee.
+Version eligibility is only the start: capability checks also verify the actual product, MySQL user tenant mode (`ob_compatibility_mode = MYSQL` for OceanBase and OceanSeek), direct `SHOW GRANTS` privileges (`SELECT` and `CREATE` on `*.*` for `fork_database`, or on `*.*` or `` `<database>`.* `` for `fork_table`), eligible `BASE TABLE` objects without unaccepted triggers/routines/events, subsequent DDL limits, and restoration. Several table Forks do not automatically constitute one database snapshot. Fork shares underlying storage and does not protect against disk or instance failure; large databases may take longer, and retained objects plus subsequent writes consume storage without automatic cleanup. A simple-table Fork probe does not establish recovery of this four-table bundle. Full Fork restoration acceptance remains outstanding for OceanBase and OceanSeek until release-owned acceptance evidence covers the target schema, DDL, restart, and restore path; an implemented provider is not a production-upgrade guarantee.
 
 Retain old business tables, Fork recovery points, and SQLite backups during this upgrade. Migration success, normal
 startup, and retry do not delete them. A later independent revision removes old tables; explicit maintenance removes

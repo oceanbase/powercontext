@@ -85,12 +85,13 @@ def migration_backend(request: pytest.FixtureRequest, short_tmp_path: Path) -> I
             version = str((await connection.exec_driver_sql("SELECT VERSION()")).scalar_one())
             comment = str((await connection.exec_driver_sql("SELECT @@version_comment")).scalar_one())
             product, engine_version = identify_fork_server(version, comment)
-            if product != "oceanbase_ai" or engine_version is None:
+            if product not in {"oceanbase_ai", "oceanseek"} or engine_version is None:
                 pytest.fail(
-                    "Acceptance requires an identified real OceanBase version, not MySQL or SeekDB", pytrace=False
+                    "Acceptance requires an identified real OceanBase or OceanSeek version, not MySQL or SeekDB",
+                    pytrace=False,
                 )
             if create:
-                evidence = {"backend": "oceanbase", "version": version, "engine_version": engine_version}
+                evidence = {"backend": product, "version": version, "engine_version": engine_version}
                 request.node.user_properties.append(("backend_identity", evidence))
                 print(json.dumps(evidence, ensure_ascii=False))
             await connection.exec_driver_sql(

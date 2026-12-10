@@ -397,10 +397,13 @@ powercontext server db-migrate verify --env-file oceanbase.env \
 | 产品 | `FORK TABLE` 起始版本 | `FORK DATABASE` 起始版本 |
 | --- | --- | --- |
 | **OceanBase AI 数据库** | V4.6.2 | V4.6.2 |
+| **OceanSeek** | V4.6.3 | V4.6.3 |
 | **seekdb** | V1.1.0 | V1.2.0 |
 
+版本满足只是能力检查的起点，还需校验实际产品、MySQL 用户租户模式（OceanBase 和 OceanSeek 要求 `ob_compatibility_mode = MYSQL`）、`SHOW GRANTS` 直接权限（`fork_database` 须具备 `*.*` 上的 `SELECT` 和 `CREATE`，`fork_table` 须具备 `*.*` 或 `` `<database>`.* `` 上的 `SELECT` 和 `CREATE`）、无未验收触发器／例程／事件的 `BASE TABLE` 对象覆盖、后续 DDL 限制和恢复路径。多个表 Fork 不自动代表整库共同快照；Fork 共享底层存储，不提供磁盘或实例损坏保护，大数据量耗时更长，保留对象与后续写入会持续占用空间且不会自动清理。简单表的 Fork 探针不代表四表 bundle 的完整恢复能力；在发行版验收证据覆盖目标结构、DDL、重启和恢复路径前，OceanBase 与 OceanSeek 的完整 Fork 自动恢复仍保持关闭，存在 provider 不等于可用生产升级。
+
 > [!TIP]
-> Fork 共享底层存储，不提供跨盘物理隔离保护。OceanBase 生产环境若需物理隔离恢复，建议使用人工标准备份（`--backup manual`）。
+> Fork 共享底层存储，不提供跨盘物理隔离保护。OceanBase 和 OceanSeek 生产环境若需物理隔离恢复，建议使用人工标准备份（`--backup manual`）。
 
 - **历史副本与保留对象**：旧业务表、Fork 恢复点与 SQLite 备份均在迁移后保留，由后续显式维护或独立 revision 清理。局部 bundle 的 SQLite `p0003` 重建标签表并将旧表保留为 `pc_retained_p0002_artifact_tags`；seekdb/OceanBase 原地修改 CHECK，不创建副本。
 - **维护记录与本地锁探测**：完整 Server 迁移在三个后端均会检查证据目录中未完成的 Processing 或 Atomic 投影维护，存在未完成记录时返回 `recovery_required`。本地启动只读探测 SQLite/seekdb 活动锁（持锁返回 `migration_locked`）及默认相邻证据目录；若使用自定义 `--evidence-dir`，启动前须显式执行 `verify`。

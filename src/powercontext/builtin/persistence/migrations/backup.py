@@ -27,10 +27,11 @@ import json
 import os
 import re
 import sqlite3
+from collections.abc import Sequence
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, cast
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import Connection, text
@@ -39,7 +40,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from .models import MigrationError, digest
 
 BackupMethod = Literal["sqlite_online", "fork_database", "fork_table"]
-ForkProduct = Literal["seekdb", "oceanbase_ai"]
+ForkProduct = Literal["seekdb", "oceanbase_ai", "oceanseek"]
+
+
+def expected_fork_products(product: Literal["sqlite", "seekdb", "oceanbase"]) -> tuple[ForkProduct, ...]:
+    """Return the Fork engine products valid for a configured backend."""
+    return ("seekdb",) if product == "seekdb" else ("oceanbase_ai", "oceanseek")
 
 
 class BackupContext(BaseModel):
@@ -310,21 +316,25 @@ class ForkBackupProvider:
         connection: Connection,
         *,
         database_name: str,
-        expected_product: ForkProduct,
+        expected_product: ForkProduct | Sequence[ForkProduct],
         directory: Path,
         acceptance: ForkWorkflowAcceptance | None = None,
     ) -> None:
         self.connection = connection
         self.database_name = database_name
-        self.expected_product = expected_product
+        products: tuple[ForkProduct, ...] = (
+            (cast(ForkProduct, expected_product),) if isinstance(expected_product, str) else tuple(expected_product)
+        )
+        if not products:
+            raise ValueError("expected_product must include at least one Fork product")  # noqa: TRY003
+        self.expected_products: tuple[ForkProduct, ...] = products
         self.directory = directory.expanduser().resolve()
         self.acceptance = acceptance
 
     def capabilities(self, context: BackupContext) -> BackupCapabilities:
-        table_minimum, database_minimum = _fork_minimums(self.expected_product)
+        default_product = self.expected_products[0] if len(self.expected_products) == 1 else None
+        default_minimums = _fork_minimums(default_product) if default_product is not None else None
         common: dict[str, Any] = {
-            "table_fork_minimum": _format_version(table_minimum),
-            "database_fork_minimum": _format_version(database_minimum),
             "same_instance": True,
             "experimental": True,
             "limitations": (
@@ -339,17 +349,23 @@ class ForkBackupProvider:
         identity_digest: str | None = None
         table_available = False
         database_available = False
+        minimums = default_minimums
         try:
             product, version, identity_digest = self._server_identity()
-            if product != self.expected_product or version is None:
+            if product in self.expected_products:
+                minimums = _fork_minimums(product)
+            if product is None or product not in self.expected_products or version is None or minimums is None:
                 return BackupCapabilities(
                     available=False,
                     product=product or "unknown",
                     server_version=None if version is None else _format_version(version),
                     server_identity_digest=identity_digest,
+                    table_fork_minimum=_format_version(minimums[0]) if minimums is not None else None,
+                    database_fork_minimum=_format_version(minimums[1]) if minimums is not None else None,
                     reasons=("The actual server product or version does not match the selected backend.",),
                     **common,
                 )
+            table_minimum, database_minimum = minimums
             table_available = version >= table_minimum
             database_available = version >= database_minimum
             reasons = self._eligibility(context, product, version, identity_digest, table_available, database_available)
@@ -362,6 +378,8 @@ class ForkBackupProvider:
                 server_identity_digest=identity_digest,
                 table_fork_available=table_available,
                 database_fork_available=database_available,
+                table_fork_minimum=_format_version(table_minimum),
+                database_fork_minimum=_format_version(database_minimum),
                 reasons=reasons,
                 recovery_workflow_accepted=not reasons,
                 **common,
@@ -374,6 +392,8 @@ class ForkBackupProvider:
                 server_identity_digest=identity_digest,
                 table_fork_available=table_available,
                 database_fork_available=database_available,
+                table_fork_minimum=_format_version(minimums[0]) if minimums is not None else None,
+                database_fork_minimum=_format_version(minimums[1]) if minimums is not None else None,
                 reasons=("Server product, permissions, objects, or recovery conditions could not be verified.",),
                 **common,
             )
@@ -477,7 +497,7 @@ class ForkBackupProvider:
                 return BackupInspection(state="failed", reasons=("Fork creation did not reach the completed state.",))
             product, version, identity_digest = self._server_identity()
             if (
-                product != self.expected_product
+                product not in self.expected_products
                 or version is None
                 or _format_version(version) != ref.server_version
                 or identity_digest != ref.server_identity_digest
@@ -564,10 +584,10 @@ class ForkBackupProvider:
             "sys",
         }:
             return ("The maintenance connection does not target an eligible user database.",)
-        if product == "oceanbase_ai":
+        if product in {"oceanbase_ai", "oceanseek"}:
             rows = self.connection.exec_driver_sql("SHOW VARIABLES LIKE 'ob_compatibility_mode'").all()
             if not rows or str(rows[0][1]).upper() != "MYSQL":
-                return ("OceanBase Fork requires a verified MySQL user tenant.",)
+                return ("OceanBase and OceanSeek Fork require a verified MySQL user tenant.",)
         inventory, fingerprint = self._inventory()
         if not set(context.objects).issubset(inventory):
             return ("The affected object and dependency scope is not covered by eligible base tables.",)
@@ -639,7 +659,7 @@ class ForkBackupProvider:
                 if (
                     "information_schema.EVENTS " in query
                     and code in {1109, 1146}
-                    and self.expected_product == "seekdb"
+                    and "seekdb" in self.expected_products
                     and self.acceptance is not None
                     and self.acceptance.events_not_supported
                 ):
@@ -708,6 +728,12 @@ def identify_fork_server(version: str, comment: str) -> tuple[ForkProduct | None
             r"seekdb\s*\(r(\d+)\.(\d+)\.(\d+)",
         )
         product: ForkProduct = "seekdb"
+    elif "oceanseek" in identity.lower():
+        patterns = (
+            r"OceanSeek[\s_-]*(?:[vr])?(\d+)\.(\d+)\.(\d+)",
+            r"OceanSeek\s*\([vr]?(\d+)\.(\d+)\.(\d+)",
+        )
+        product = "oceanseek"
     elif "oceanbase" in identity.lower():
         patterns = (r"OceanBase(?:_CE|_EE|\s+AI)?[\s_-]*(?:v)?(\d+)\.(\d+)\.(\d+)",)
         product = "oceanbase_ai"
@@ -721,7 +747,11 @@ def identify_fork_server(version: str, comment: str) -> tuple[ForkProduct | None
 
 
 def _fork_minimums(product: ForkProduct) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
-    return ((1, 1, 0), (1, 2, 0)) if product == "seekdb" else ((4, 6, 2), (4, 6, 2))
+    if product == "seekdb":
+        return (1, 1, 0), (1, 2, 0)
+    if product == "oceanseek":
+        return (4, 6, 3), (4, 6, 3)
+    return (4, 6, 2), (4, 6, 2)
 
 
 def _format_version(version: tuple[int, int, int]) -> str:
