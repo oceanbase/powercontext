@@ -137,8 +137,10 @@ def test_reprocessing_legacy_table_replaces_duplicate_edges_in_active_outline(tm
             writer.transaction.return_value.__aenter__.return_value = writer
             await kb.generate(SimpleNamespace(scope_id="s1", sources=[processing]), writer)
             writer.put.assert_awaited_once()
-            assert writer.put.await_args.kwargs["expected_revision"] == 1
-            previous.content = writer.put.await_args.kwargs["content"]
+            published = writer.put.await_args
+            assert published is not None
+            assert published.kwargs["expected_revision"] == 1
+            previous.content = published.kwargs["content"]
             new_result = previous.content["result_id"]
             assert first_result != new_result
             assert len(await store.links_out("s1", "src", first_result)) == len(legacy)
