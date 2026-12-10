@@ -54,6 +54,7 @@ def test_knowledge_base_import_edit_forget_and_space_selection(tmp_path, real_mo
     assert (installed / "plugin.py").is_file()
     assert (installed / ".pluginignore").is_file()
     assert not (installed / "runtime").exists()
+    assert not (PLUGIN / "node_modules").exists()
     assert not (installed / "frontend").exists()
     assert not (installed / "node_modules").exists()
     if not real_model:
