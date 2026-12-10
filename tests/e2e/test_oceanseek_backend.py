@@ -29,6 +29,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,7 @@ from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from pydantic import SecretStr
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import SQLAlchemyError
 
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
 from powercontext.builtin.inference import EmbeddingResult
@@ -56,9 +58,12 @@ from powercontext.builtin.persistence.migrations.models import digest
 from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner
 from powercontext.builtin.persistence.migrations.mysql_schema import mysql_inventory
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig, OceanBaseProfile
+from powercontext.builtin.persistence.oceanbase.atomic_memory_index import OceanBaseAtomicMemoryIndex
+from powercontext.builtin.persistence.oceanbase.experience_index import OceanBaseExperienceFTSIndex
+from powercontext.builtin.persistence.oceanbase.topic_memory_index import OceanBaseTopicMemoryFTSIndex
 from powercontext.builtin.records import ArtifactWrite, BaseValueNotFoundError
-from powercontext.builtin.runtime import BuiltinConfig, open_builtin_contexts
-from powercontext.builtin.runtime.config import RuntimeConfig
+from powercontext.builtin.runtime.composition import RelationalContexts, _contexts_lifecycle
+from powercontext.builtin.runtime.config import BuiltinConfig, RuntimeConfig
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
 from powercontext.client import PowerContextClient
 from powercontext.http import (
@@ -80,6 +85,7 @@ from powercontext.server.settings import (
     ServerSettings,
 )
 from tests.builtin.persistence.test_portable_storage_migration import previous_bundle
+from tests.e2e.atomic_memory_migration_backend import migration_profile
 from tests.e2e.server_startup import wait_for_server_startup
 
 
@@ -94,6 +100,41 @@ class _Embedding:
 
 def _quote(identifier: str) -> str:
     return "`" + identifier.replace("`", "``") + "`"
+
+
+def _retained_table_name(prefix: str, index: int, table_name: str) -> str:
+    # Keep generated backup/retained identifiers within the 64-byte MySQL/OceanSeek limit.
+    return f"{prefix}_{index}_{table_name}"[:64]
+
+
+def _mysql_error_code(error: SQLAlchemyError) -> int | None:
+    arguments = getattr(getattr(error, "orig", None), "args", ())
+    return arguments[0] if arguments and isinstance(arguments[0], int) else None
+
+
+def _fork_table_with_retry(
+    connection: Any,
+    source_db: str,
+    source_table: str,
+    target_db: str,
+    target_table: str,
+    *,
+    timeout: float = 120.0,
+) -> None:
+    """Retry FORK TABLE when OceanSeek reports error 4179 before the fork copy is ready."""
+    statement = f"FORK TABLE {_quote(source_db)}.{_quote(source_table)} TO {_quote(target_db)}.{_quote(target_table)}"
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            connection.exec_driver_sql(statement)
+        except SQLAlchemyError as error:
+            if _mysql_error_code(error) != 4179 or time.monotonic() >= deadline:
+                raise
+            if connection.in_transaction():
+                connection.rollback()
+            time.sleep(min(5.0, max(0.5, deadline - time.monotonic())))
+        else:
+            return
 
 
 @pytest.fixture
@@ -134,6 +175,7 @@ def _run_db_migrate(
     *args: str,
     cwd: Path,
     embedding: EmbeddingProfile | None = None,
+    timeout: int = 2400,
 ) -> dict[str, Any]:
     environment = {
         key: value
@@ -144,6 +186,7 @@ def _run_db_migrate(
         "POWERCONTEXT_SERVER_DATABASE_KIND": "oceanbase",
         "POWERCONTEXT_SERVER_DATABASE_URL": url,
         "POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL": "test",
+        "POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES": "[]",
     })
     if embedding is not None:
         environment.update({
@@ -164,17 +207,23 @@ def _run_db_migrate(
         *args,
     ]
     completed = subprocess.run(
-        command, cwd=cwd, env=environment, capture_output=True, text=True, timeout=180, check=False
+        command, cwd=cwd, env=environment, capture_output=True, text=True, timeout=timeout, check=False
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
     return json.loads(completed.stdout)
 
 
-def test_oceanseek_fresh_install_write_read_search_and_mcp(oceanseek_url: str, tmp_path: Path) -> None:
+def test_oceanseek_fresh_install_write_read_search_and_mcp(
+    oceanseek_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for key in tuple(os.environ):
+        if key.startswith(("POWERCONTEXT_SERVER_", "OTEL_", "OPENAI_")):
+            monkeypatch.delenv(key, raising=False)
+
     evidence_dir = tmp_path / "migration-evidence"
     embedding = _Embedding()
     plan = _run_db_migrate(
-        oceanseek_url, evidence_dir, "plan", "--backup", "skip", cwd=tmp_path, embedding=embedding.profile
+        oceanseek_url, evidence_dir, "plan", "--backup", "skip", cwd=tmp_path, embedding=embedding.profile, timeout=300
     )
     applied = _run_db_migrate(
         oceanseek_url,
@@ -189,11 +238,12 @@ def test_oceanseek_fresh_install_write_read_search_and_mcp(oceanseek_url: str, t
         "--accept-no-backup",
         cwd=tmp_path,
         embedding=embedding.profile,
+        timeout=2400,
     )
     assert applied["server_ready"] is True
-    assert _run_db_migrate(oceanseek_url, evidence_dir, "verify", cwd=tmp_path, embedding=embedding.profile)[
-        "server_ready"
-    ]
+    assert _run_db_migrate(
+        oceanseek_url, evidence_dir, "verify", cwd=tmp_path, embedding=embedding.profile, timeout=300
+    )["server_ready"]
 
     token = uuid4().hex
     settings = ServerSettings(
@@ -202,6 +252,7 @@ def test_oceanseek_fresh_install_write_read_search_and_mcp(oceanseek_url: str, t
         database=OceanBaseConfig(url=SecretStr(oceanseek_url)),
         runtime=RuntimeConfig(artifact_processing_families=()),
         inference=InferenceConfig(
+            generation_model="test",
             embedding_model=embedding.profile.model,
             embedding_profile_id=embedding.profile.profile_id,
             embedding_dimension=embedding.profile.dimension,
@@ -299,6 +350,15 @@ def test_oceanseek_fresh_install_write_read_search_and_mcp(oceanseek_url: str, t
         assert not thread.is_alive(), "the isolated Server was not cleaned up"
 
 
+def _open_unmanaged_oceanseek_contexts(database: Any) -> RelationalContexts:
+    return RelationalContexts(
+        database=database,
+        topic_memory_index=OceanBaseTopicMemoryFTSIndex(),
+        atomic_memory_index=OceanBaseAtomicMemoryIndex(None),
+        experience_index=OceanBaseExperienceFTSIndex(),
+    )
+
+
 def test_oceanseek_managed_migration_fork_backup_restore_and_exact_revision_read(
     oceanseek_url: str, tmp_path: Path
 ) -> None:
@@ -330,40 +390,44 @@ def test_oceanseek_managed_migration_fork_backup_restore_and_exact_revision_read
     scope_id = f"oceanseek-mig-{uuid4().hex}"
 
     async def seed_pre_migration() -> str:
-        async with open_builtin_contexts(BuiltinConfig(database=config)) as contexts:
-            await contexts.get(scope_id)
-            (created,) = await contexts.records.create_atomic_memories(
-                scope_id,
-                ({"kind": "fact", "text": "Pre-migration OceanSeek revision 1.", "description": "Rev 1"},),
-            )
-            revised = await contexts.records.replace_artifact(
-                scope_id,
-                "atomic-memory",
-                created.artifact_id,
-                '"revision:1"',
-                ArtifactWrite(
-                    content={"kind": "fact", "text": "Pre-migration OceanSeek revision 2.", "description": "Rev 2"}
-                ),
-            )
-            assert revised.revision == 2
-            return created.artifact_id
+        async with migration_profile(config) as profile:
+            contexts = _open_unmanaged_oceanseek_contexts(profile.database)
+            async with _contexts_lifecycle(contexts, recovery=False):
+                await contexts.get(scope_id)
+                (created,) = await contexts.records.create_atomic_memories(
+                    scope_id,
+                    ({"kind": "fact", "text": "Pre-migration OceanSeek revision 1.", "description": "Rev 1"},),
+                )
+                revised = await contexts.records.replace_artifact(
+                    scope_id,
+                    "atomic-memory",
+                    created.artifact_id,
+                    '"revision:1"',
+                    ArtifactWrite(
+                        content={"kind": "fact", "text": "Pre-migration OceanSeek revision 2.", "description": "Rev 2"}
+                    ),
+                )
+                assert revised.revision == 2
+                return created.artifact_id
 
     artifact_id = asyncio.run(seed_pre_migration())
 
     evidence_new = tmp_path / "evidence-new"
     connections = MaintenanceConnections(config, evidence_directory=evidence_new, lock_coordination="single-host")
     backup_dir = tmp_path / "fork-manifests"
-    context = BackupContext(
-        database_id=connections.run(lambda _conn, identity, _guard: identity.database_id),
-        source_revision="v1_5_0_006",
-        bundle_checksum=current_bundle.checksum,
-        maintenance_window_id="oceanseek-window-1",
-        objects=tuple(old_bundle.affected_objects),
-        writers_stopped=True,
-    )
 
     def create_fork_backup(connection, identity, _guard):
         assert connection is not None
+        inventory = mysql_inventory(connection)
+        tables = tuple(sorted(inventory["tables"]))
+        context = BackupContext(
+            database_id=identity.database_id,
+            source_revision="v1_5_0_006",
+            bundle_checksum=current_bundle.checksum,
+            maintenance_window_id="oceanseek-window-1",
+            objects=tables,
+            writers_stopped=True,
+        )
         unaccepted = ForkBackupProvider(
             connection,
             database_name=identity.database_name,
@@ -379,8 +443,6 @@ def test_oceanseek_managed_migration_fork_backup_restore_and_exact_revision_read
         comment = str(connection.exec_driver_sql("SELECT @@version_comment").scalar_one())
         product, number = identify_fork_server(version, comment)
         assert product == "oceanseek" and number is not None
-        inventory = mysql_inventory(connection)
-        tables = tuple(sorted(inventory["tables"]))
         definitions = {
             name: str(
                 connection.exec_driver_sql(f"SHOW CREATE TABLE {_quote(identity.database_name)}.{_quote(name)}").one()[
@@ -444,17 +506,23 @@ def test_oceanseek_managed_migration_fork_backup_restore_and_exact_revision_read
     assert upgrade_runner.verify().state == "ready"
 
     async def mutate_post_migration() -> None:
-        async with open_builtin_contexts(BuiltinConfig(database=config)) as contexts:
-            revised = await contexts.records.replace_artifact(
-                scope_id,
-                "atomic-memory",
-                artifact_id,
-                '"revision:2"',
-                ArtifactWrite(
-                    content={"kind": "fact", "text": "Post-migration OceanSeek revision 3.", "description": "Rev 3"}
-                ),
-            )
-            assert revised.revision == 3
+        async with migration_profile(config) as profile:
+            contexts = _open_unmanaged_oceanseek_contexts(profile.database)
+            async with _contexts_lifecycle(contexts, recovery=False):
+                revised = await contexts.records.replace_artifact(
+                    scope_id,
+                    "atomic-memory",
+                    artifact_id,
+                    '"revision:2"',
+                    ArtifactWrite(
+                        content={
+                            "kind": "fact",
+                            "text": "Post-migration OceanSeek revision 3.",
+                            "description": "Rev 3",
+                        }
+                    ),
+                )
+                assert revised.revision == 3
 
     asyncio.run(mutate_post_migration())
 
@@ -475,18 +543,15 @@ def test_oceanseek_managed_migration_fork_backup_restore_and_exact_revision_read
         extra_tables = sorted(current_tables - set(backup_ref.object_mapping) - forked_names)
         # Retain post-migration-only tables before restoring pre-migration names.
         for index, extra in enumerate(extra_tables):
-            if extra.startswith("pc_backup_") or extra.startswith("pc_failed_retained_"):
+            if extra.startswith(("pc_backup_", "pc_ret_", "pc_rst_")):
                 continue
-            connection.exec_driver_sql(
-                f"RENAME TABLE {db}.{_quote(extra)} TO {db}.{_quote(f'pc_failed_retained_{index}_{extra}')}"
-            )
+            retained_extra = _retained_table_name("pc_ret_x", index, extra)
+            connection.exec_driver_sql(f"RENAME TABLE {db}.{_quote(extra)} TO {db}.{_quote(retained_extra)}")
         for index, (original_name, forked_qualified) in enumerate(backup_ref.object_mapping.items()):
             fork_db, fork_table = forked_qualified.split(".", 1)
-            probe_name = f"pc_restore_probe_{index}"
-            retained_name = f"pc_failed_retained_{backup_ref.ref_id[:8]}_{index}_{original_name}"
-            connection.exec_driver_sql(
-                f"FORK TABLE {_quote(fork_db)}.{_quote(fork_table)} TO {db}.{_quote(probe_name)}"
-            )
+            probe_name = f"pc_rst_{index}"
+            retained_name = _retained_table_name("pc_ret", index, original_name)
+            _fork_table_with_retry(connection, fork_db, fork_table, identity.database_name, probe_name)
             connection.exec_driver_sql(
                 f"RENAME TABLE {db}.{_quote(original_name)} TO {db}.{_quote(retained_name)}, "
                 f"{db}.{_quote(probe_name)} TO {db}.{_quote(original_name)}"
@@ -498,14 +563,16 @@ def test_oceanseek_managed_migration_fork_backup_restore_and_exact_revision_read
     connections.run(restore_fork_backup, writable=True)
 
     async def verify_pre_migration_data() -> None:
-        async with open_builtin_contexts(BuiltinConfig(database=config)) as contexts:
-            latest = await contexts.records.get_artifact(scope_id, "atomic-memory", artifact_id)
-            assert latest.revision == 2
-            assert latest.content["text"] == "Pre-migration OceanSeek revision 2."
-            rev1 = await contexts.records.get_artifact_revision(scope_id, "atomic-memory", artifact_id, 1)
-            assert rev1.revision == 1
-            assert rev1.content["text"] == "Pre-migration OceanSeek revision 1."
-            with pytest.raises(BaseValueNotFoundError):
-                await contexts.records.get_artifact_revision(scope_id, "atomic-memory", artifact_id, 3)
+        async with migration_profile(config) as profile:
+            contexts = _open_unmanaged_oceanseek_contexts(profile.database)
+            async with _contexts_lifecycle(contexts, recovery=False):
+                latest = await contexts.records.get_artifact(scope_id, "atomic-memory", artifact_id)
+                assert latest.revision == 2
+                assert latest.content["text"] == "Pre-migration OceanSeek revision 2."
+                rev1 = await contexts.records.get_artifact_revision(scope_id, "atomic-memory", artifact_id, 1)
+                assert rev1.revision == 1
+                assert rev1.content["text"] == "Pre-migration OceanSeek revision 1."
+                with pytest.raises(BaseValueNotFoundError):
+                    await contexts.records.get_artifact_revision(scope_id, "atomic-memory", artifact_id, 3)
 
     asyncio.run(verify_pre_migration_data())

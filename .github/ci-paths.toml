@@ -140,7 +140,7 @@ oceanbase_acceptance = [
   ".github/workflows/e2e-harness.yml", "tests/test_e2e_workflow_contract.py",
   "tests/e2e/test_atomic_memory_search_authorization_snapshot.py", "tests/e2e/test_atomic_memory_read_snapshot.py",
   "tests/e2e/atomic_memory_migration_backend.py", "tests/e2e/test_runtime_server.py",
-  "tests/e2e/test_server_metrics_oceanbase.py", "tests/e2e/test_oceanseek_backend.py", "tests/e2e/test_portable_archive.py",
+  "tests/e2e/test_server_metrics_oceanbase.py", "tests/e2e/test_portable_archive.py",
   "tests/e2e/server_storage.py", "tests/e2e/dream_support.py", "tests/builtin/persistence/contract.py",
   "tests/e2e/atomic_memory_migration_fixture.py", "tests/legacy_memory.py",
 ]

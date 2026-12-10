@@ -320,7 +320,10 @@ OceanSeek 使用同一 `oceanbase` kind 和 `mysql+aoceanbase://` URL 格式，�
   （`FORK DATABASE` 需 `*.*` 上的 `SELECT` 和 `CREATE`；`FORK TABLE` 需 `*.*` 或 `` `<database>`.* `` 上的
   `SELECT` 和 `CREATE`）、MySQL 租户模式以及 `BASE TABLE` 对象覆盖。Fork 保留的是同实例快照而非独立容灾，
   保留对象和后续写入会占用额外空间；在发行版验收证据覆盖目标表结构与升级路径前，自动备份 `--backup auto`
-  保持禁用（返回 `backup_unsupported`）。
+  保持禁用（返回 `backup_unsupported`）。OceanSeek `4.6.3.0` 上普通表和仅含全文索引的表支持 `FORK TABLE` 与
+  `FORK DATABASE`，但包含 HNSW 向量索引的表执行这两项操作都会报 `1235` 错误（因此启用向量索引的
+  PowerContext 数据库也无法使用整库 Fork）。启用向量的部署在迁移时请使用 `--backup manual`（或在适用时使用
+  `--backup skip`）。
 - **完整 Server 部署**：先创建目标数据库，并在启动 `powercontext server run` 前显式运行带
   `--evidence-dir <path>` 和 `--lock-coordination single-host` 的 `powercontext server db-migrate` 命令。
 
