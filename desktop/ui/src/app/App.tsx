@@ -30,7 +30,12 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Brain, CircleCheck, Home, Server, Settings } from "lucide-react";
 import { messages, type Language } from "./messages";
 import { desktopApi } from "../shared/ipc";
-import type { DesktopState, ProfileView } from "../generated/ipc";
+import { opsApi } from "../shared/ops";
+import type {
+  DesktopState,
+  OpsLocalModelStatusReply,
+  ProfileView,
+} from "../generated/ipc";
 import logo from "../../../src-tauri/icons/brand.png";
 
 import { TopBar } from "./TopBar";
@@ -173,6 +178,9 @@ export function App() {
     generation: false,
     embedding: false,
   });
+  const [localModelStatus, setLocalModelStatus] =
+    useState<OpsLocalModelStatusReply | null>(null);
+  const localModelStatusRequest = useRef(0);
   const [previousGuideEndedAt, setPreviousGuideEndedAt] = useState<
     number | null
   >(() => {
@@ -282,6 +290,43 @@ export function App() {
     // Pending operations may finish after their editor has unmounted.
     setPendingConnections((current) => current + (pending ? 1 : -1));
   }
+  useEffect(() => {
+    const requestId = ++localModelStatusRequest.current;
+    if (previewMode) {
+      setLocalModelStatus(null);
+      return;
+    }
+    let cancelled = false;
+    void opsApi
+      .localModelStatus()
+      .then((reply) => {
+        if (cancelled || requestId !== localModelStatusRequest.current) return;
+        if (reply.outcome === "succeeded") {
+          setLocalModelStatus(reply);
+          setConfiguredModels({
+            generation: Boolean(reply.generation?.configured),
+            embedding: Boolean(reply.embedding?.configured),
+          });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [previewMode]);
+
+  const handleLocalModelStatusChange = useCallback(
+    (next: OpsLocalModelStatusReply) => {
+      ++localModelStatusRequest.current;
+      setLocalModelStatus(next);
+      setConfiguredModels({
+        generation: Boolean(next.generation?.configured),
+        embedding: Boolean(next.embedding?.configured),
+      });
+    },
+    [],
+  );
+
   const receiveState = useCallback(
     (next: DesktopState, readError?: unknown, fromQuickConnect = false) => {
       const previous = currentState.current;
@@ -879,6 +924,8 @@ export function App() {
               }}
               configuredModels={configuredModels}
               onConfiguredModelsChange={setConfiguredModels}
+              localModelStatus={previewMode ? null : localModelStatus}
+              onLocalModelStatusChange={handleLocalModelStatusChange}
               modelConfigurationRequest={modelConfigurationRequest}
               onModelConfigurationRequestHandled={() =>
                 setModelConfigurationRequest(null)

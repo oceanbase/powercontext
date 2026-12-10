@@ -15,7 +15,13 @@
  */
 
 import { FieldError } from "@/components/ui/field";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   ChevronDown,
   CircleCheck,
@@ -24,9 +30,143 @@ import {
   Ellipsis,
   Eye,
   EyeOff,
+  Info,
 } from "lucide-react";
-import type { DesktopState, ProfileView } from "../generated/ipc";
+import type {
+  DesktopState,
+  ModelProtocol,
+  OpsCapabilityModelSummary,
+  OpsComponents,
+  OpsLocalModelStatusReply,
+  OpsReferences,
+  ProfileView,
+  StorageChoice,
+} from "../generated/ipc";
 import { desktopApi } from "../shared/ipc";
+import { opsApi } from "../shared/ops";
+import {
+  credentialStateLabel,
+  extractOpsErrorMessage,
+  isSameEndpoint,
+  normalizeEndpointInput,
+  protocolLabel,
+} from "./local-model-messages";
+
+const DEFAULT_LOCAL_ENDPOINT = "http://127.0.0.1:8000";
+
+function capabilityRevision(
+  status: OpsLocalModelStatusReply | null | undefined,
+  target: "generation" | "embedding",
+): string | undefined {
+  return (
+    (target === "generation"
+      ? status?.generation?.revision
+      : status?.embedding?.revision) ??
+    status?.revision ??
+    undefined
+  );
+}
+
+function credentialHintText(
+  initialSummary: OpsCapabilityModelSummary | undefined,
+  hasStoredCredential: boolean,
+  endpointChanged: boolean,
+  language: Language,
+): string {
+  const zh = language === "zh";
+  if (hasStoredCredential && initialSummary) {
+    return credentialStateLabel(initialSummary.credentialState, language);
+  }
+  if (endpointChanged) {
+    return zh
+      ? "更改接入地址后，必须为新地址输入 API Key。"
+      : "Enter a new API key for the updated endpoint.";
+  }
+  return zh
+    ? "当前接入地址尚未保存凭据，请输入 API Key。"
+    : "No credential is saved for this endpoint yet. Enter an API key.";
+}
+
+function editModelPlaceholder(
+  simulated: boolean,
+  connected: boolean,
+  zh: boolean,
+): string {
+  if (!simulated) {
+    return zh ? "选择或输入模型名称" : "Select or enter a model";
+  }
+  if (connected) {
+    return zh ? "选择或输入生成模型" : "Select or enter a model";
+  }
+  return zh
+    ? "请先校验 API Key 的连通性"
+    : "Check the API key connection first";
+}
+
+function connectivityFailureTitle(simulated: boolean, zh: boolean): string {
+  if (simulated) {
+    return zh ? "连通性校验失败" : "Connectivity check failed";
+  }
+  return zh ? "模型校验或应用失败" : "Verification or apply failed";
+}
+
+function connectivitySuccessText(
+  simulated: boolean,
+  modelsListingSupported: boolean,
+  zh: boolean,
+  manualHint: string,
+): string {
+  if (!simulated && !modelsListingSupported) {
+    return manualHint;
+  }
+  return zh ? "已获取可用模型" : "Available models loaded";
+}
+
+function connectFirstOrModelPlaceholder(
+  connected: boolean,
+  modelLabelZh: string,
+  zh: boolean,
+): string {
+  if (connected) {
+    return zh ? modelLabelZh : "Select or enter a model";
+  }
+  return zh
+    ? "请先校验 API Key 的连通性"
+    : "Check the API key connection first";
+}
+
+function editApiKeyErrorText(endpointChanged: boolean, zh: boolean): string {
+  if (endpointChanged) {
+    return zh
+      ? "更换接入地址后，请输入新地址的 API Key"
+      : "Enter an API key for the updated endpoint";
+  }
+  return zh ? "请输入 API Key" : "Enter an API key";
+}
+
+function editApiKeyPlaceholder(
+  simulated: boolean,
+  hasStoredCredential: boolean,
+  zh: boolean,
+): string | undefined {
+  if (simulated || !hasStoredCredential) return undefined;
+  return zh
+    ? "留空将继续使用当前保存的凭据"
+    : "Leave blank to keep the saved credential";
+}
+
+function modelProtocolChoices(
+  generation: boolean,
+  currentOrInitialProtocol?: ModelProtocol | null,
+): ModelProtocol[] {
+  if (generation) {
+    return ["openai_chat", "openai_responses", "anthropic"];
+  }
+  if (currentOrInitialProtocol === "openai_responses") {
+    return ["openai_chat", "openai_responses"];
+  }
+  return ["openai_chat"];
+}
 import { Button, ButtonGroup } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { ActionNotification } from "@/components/ui/action-notification";
@@ -263,6 +403,8 @@ const copy = {
     modelConfigurationSaved: (name: string) => `服务“${name}”的模型配置已保存`,
     modelConfigurationUpdated: (name: string) =>
       `服务“${name}”的模型配置已更新`,
+    localActionFailed: "无法完成本机服务操作",
+    loginStartUnsupported: "当前平台由系统服务定义托管开机自启",
   },
   en: {
     title: "Services & Agents",
@@ -386,6 +528,9 @@ const copy = {
       `Model configuration for service “${name}” saved`,
     modelConfigurationUpdated: (name: string) =>
       `Model configuration for service “${name}” updated`,
+    localActionFailed: "Local service action failed",
+    loginStartUnsupported:
+      "Start on login is controlled by the platform service definition here.",
   },
 } as const;
 
@@ -407,6 +552,8 @@ type Props = {
     generation: boolean;
     embedding: boolean;
   }) => void;
+  localModelStatus?: OpsLocalModelStatusReply | null;
+  onLocalModelStatusChange?: (status: OpsLocalModelStatusReply) => void;
   modelConfigurationRequest?: "generation" | "embedding" | null;
   onModelConfigurationRequestHandled?: () => void;
 };
@@ -426,6 +573,8 @@ export function ServiceAgentWorkspace({
   onStartOnLoginChange,
   configuredModels: controlledConfiguredModels,
   onConfiguredModelsChange,
+  localModelStatus: controlledLocalModelStatus,
+  onLocalModelStatusChange,
   modelConfigurationRequest = null,
   onModelConfigurationRequestHandled,
 }: Props) {
@@ -433,9 +582,55 @@ export function ServiceAgentWorkspace({
   const localService = model.simulated
     ? model.services.find((service) => service.kind === "local")
     : undefined;
-  const savedServices = model.services.filter(
-    (service) => !model.simulated || service.kind === "remote",
+  const [opsComponents, setOpsComponents] = useState<OpsComponents | null>(
+    null,
   );
+  const [opsReferences, setOpsReferences] = useState<OpsReferences | null>(
+    null,
+  );
+  const [internalLocalModelStatus, setInternalLocalModelStatus] =
+    useState<OpsLocalModelStatusReply | null>(null);
+  const [localServiceError, setLocalServiceError] = useState<string | null>(
+    null,
+  );
+  const [localActionBusy, setLocalActionBusy] = useState(false);
+  const effectiveModelStatus = model.simulated
+    ? null
+    : (controlledLocalModelStatus ?? internalLocalModelStatus);
+  const hasManagedLocalService = Boolean(
+    opsComponents &&
+      (opsComponents.registration === "installed" ||
+        opsComponents.resources === "present" ||
+        opsComponents.configuration === "valid" ||
+        opsComponents.managerOwnership === "owned" ||
+        opsComponents.manager === "active" ||
+        opsComponents.liveness === "live"),
+  );
+  const realLocalManaged =
+    !model.simulated &&
+    (hasManagedLocalService || effectiveModelStatus?.outcome === "succeeded");
+  const showLocalService = model.simulated || realLocalManaged;
+  const managedLocalEndpoint = normalizeEndpointInput(
+    opsComponents?.endpoint ?? DEFAULT_LOCAL_ENDPOINT,
+  );
+  const matchedLocalService =
+    !model.simulated && realLocalManaged
+      ? model.services.find(
+          (service) =>
+            service.kind === "local" &&
+            isSameEndpoint(service.profile.endpoint, managedLocalEndpoint),
+        )
+      : undefined;
+  const savedServices = model.services.filter((service) => {
+    if (model.simulated) return service.kind === "remote";
+    if (
+      matchedLocalService &&
+      service.profile.id === matchedLocalService.profile.id
+    ) {
+      return false;
+    }
+    return true;
+  });
   const profiles = savedServices.map((service) => service.profile);
   const [deployOpen, setDeployOpen] = useState(false);
   const [agentDialog, setAgentDialog] = useState<{
@@ -484,7 +679,7 @@ export function ServiceAgentWorkspace({
     t.local,
   );
   const [localEndpoint, setLocalEndpoint] = useState(
-    localService?.profile.endpoint ?? "http://127.0.0.1:8000",
+    localService?.profile.endpoint ?? DEFAULT_LOCAL_ENDPOINT,
   );
   const [localCheckResult, setLocalCheckResult] = useState<
     "idle" | "checking" | "passed" | "failed"
@@ -496,11 +691,6 @@ export function ServiceAgentWorkspace({
   const localAgents = localService?.agents ?? [];
   const visibleLocalAgents = localAgents.filter(
     (agent) => !hiddenLocalAgents.includes(agent.id),
-  );
-  const localAgentConnected =
-    localServicePresent && visibleLocalAgents.length > 0;
-  const connectedLocalAgentNames = visibleLocalAgents.map(
-    (agent) => agent.name,
   );
   const [modelConfigTarget, setModelConfigTarget] = useState<
     "generation" | "embedding" | null
@@ -523,12 +713,96 @@ export function ServiceAgentWorkspace({
   const { confirm: confirmLocal, confirmation: localConfirmation } =
     useConfirmation(language);
 
+  const onLocalModelStatusChangeRef = useRef(onLocalModelStatusChange);
+  onLocalModelStatusChangeRef.current = onLocalModelStatusChange;
+  const setConfiguredModelsRef = useRef(setConfiguredModels);
+  setConfiguredModelsRef.current = setConfiguredModels;
+
+  const applyModelStatus = useCallback((next: OpsLocalModelStatusReply) => {
+    if (next.outcome !== "succeeded") return;
+    setInternalLocalModelStatus(next);
+    onLocalModelStatusChangeRef.current?.(next);
+    setConfiguredModelsRef.current({
+      generation: Boolean(next.generation?.configured),
+      embedding: Boolean(next.embedding?.configured),
+    });
+  }, []);
+
+  const fetchRealOpsState = useCallback(async () => {
+    const [inspectResult, referencesResult, statusResult] =
+      await Promise.allSettled([
+        opsApi.inspect(),
+        opsApi.references(),
+        opsApi.localModelStatus(),
+      ]);
+    return { inspectResult, referencesResult, statusResult };
+  }, []);
+
+  const applyRealOpsSnapshot = useCallback(
+    ({
+      inspectResult,
+      referencesResult,
+      statusResult,
+    }: Awaited<ReturnType<typeof fetchRealOpsState>>) => {
+      if (inspectResult.status === "fulfilled") {
+        const reply = inspectResult.value;
+        if (reply.outcome === "succeeded") {
+          setOpsComponents(reply.components ?? null);
+        } else if (
+          reply.bridgeError === "unavailable" ||
+          reply.bridgeError === "unsupported_platform"
+        ) {
+          setOpsComponents(null);
+        }
+      }
+      if (referencesResult.status === "fulfilled") {
+        setOpsReferences(referencesResult.value);
+      }
+      if (
+        statusResult.status === "fulfilled" &&
+        statusResult.value.outcome === "succeeded"
+      ) {
+        applyModelStatus(statusResult.value);
+      }
+    },
+    [applyModelStatus],
+  );
+
+  async function refreshRealOpsState() {
+    if (model.simulated) return;
+    applyRealOpsSnapshot(await fetchRealOpsState());
+  }
+
+  useEffect(() => {
+    if (model.simulated) {
+      setOpsComponents(null);
+      setOpsReferences(null);
+      return;
+    }
+    let cancelled = false;
+    void fetchRealOpsState().then((snapshot) => {
+      if (cancelled) return;
+      applyRealOpsSnapshot(snapshot);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    model.simulated,
+    state?.generation,
+    fetchRealOpsState,
+    applyRealOpsSnapshot,
+  ]);
+
   useEffect(() => {
     if (!modelConfigurationRequest) return;
-    if (model.simulated) setModelConfigTarget(modelConfigurationRequest);
+    if (model.simulated || realLocalManaged) {
+      setModelConfigTarget(modelConfigurationRequest);
+    }
     onModelConfigurationRequestHandled?.();
   }, [
     model.simulated,
+    realLocalManaged,
     modelConfigurationRequest,
     onModelConfigurationRequestHandled,
   ]);
@@ -537,7 +811,7 @@ export function ServiceAgentWorkspace({
     setLocalServicePresent(!!localService);
     setLocalRunning(localService?.running ?? false);
     setLocalConnectionName(t.local);
-    setLocalEndpoint(localService?.profile.endpoint ?? "http://127.0.0.1:8000");
+    setLocalEndpoint(localService?.profile.endpoint ?? DEFAULT_LOCAL_ENDPOINT);
     setHiddenLocalAgents([]);
   }, [
     localService?.profile.id,
@@ -546,28 +820,136 @@ export function ServiceAgentWorkspace({
     t.local,
   ]);
 
-  const localProfile: ProfileView = {
-    ...(localService?.profile ?? {
-      id: "local-service",
-      revision: 1,
-      authentication: "unauthenticated_loopback" as const,
-      caPem: null,
-      compatibility: null,
-      credentialState: "not_required" as const,
-    }),
-    name: localConnectionName,
-    endpoint: localEndpoint,
-  };
-  const agentDialogProfiles = localServicePresent
-    ? [localProfile, ...profiles]
-    : profiles;
+  const localProfile: ProfileView = model.simulated
+    ? {
+        ...(localService?.profile ?? {
+          id: "local-service",
+          revision: 1,
+          authentication: "unauthenticated_loopback" as const,
+          caPem: null,
+          compatibility: null,
+          credentialState: "not_required" as const,
+        }),
+        name: localConnectionName,
+        endpoint: localEndpoint,
+      }
+    : {
+        ...(matchedLocalService?.profile ?? {
+          id: "local-service",
+          revision: 1,
+          authentication: "unauthenticated_loopback" as const,
+          caPem: null,
+          compatibility: null,
+          credentialState: "not_required" as const,
+        }),
+        name: matchedLocalService?.profile.name ?? t.local,
+        endpoint:
+          opsComponents?.endpoint ??
+          matchedLocalService?.profile.endpoint ??
+          DEFAULT_LOCAL_ENDPOINT,
+      };
+  const displayedLocalPresent = model.simulated
+    ? localServicePresent
+    : realLocalManaged;
+  const displayedLocalRunning = model.simulated
+    ? localRunning
+    : Boolean(
+        opsComponents?.liveness === "live" ||
+          opsComponents?.manager === "active" ||
+          matchedLocalService?.running,
+      );
+  const displayedLocalAgents = model.simulated
+    ? visibleLocalAgents
+    : (matchedLocalService?.agents ?? []).filter(
+        (agent) => !hiddenLocalAgents.includes(agent.id),
+      );
+  const connectedLocalAgentNames = displayedLocalAgents.map(
+    (agent) => agent.name,
+  );
+  const effectiveConfiguredModels = model.simulated
+    ? configuredModels
+    : {
+        generation: Boolean(effectiveModelStatus?.generation?.configured),
+        embedding: Boolean(effectiveModelStatus?.embedding?.configured),
+      };
+  const displayedGenerationName = model.simulated
+    ? generationModelName
+    : (effectiveModelStatus?.generation?.model ??
+      effectiveModelStatus?.generation?.modelId ??
+      "");
+  const displayedEmbeddingName = model.simulated
+    ? "text-embedding-v3"
+    : (effectiveModelStatus?.embedding?.model ??
+      effectiveModelStatus?.embedding?.modelId ??
+      "");
+  const loginStartKnownUnsupported =
+    !model.simulated &&
+    opsReferences !== null &&
+    !opsReferences.loginStartChoice;
+  const loginStartSupported =
+    model.simulated || !opsReferences || opsReferences.loginStartChoice;
+  const displayedStartOnLogin =
+    !model.simulated && loginStartKnownUnsupported ? true : startOnLogin;
+  const agentDialogProfiles = model.simulated
+    ? localServicePresent
+      ? [localProfile, ...profiles]
+      : profiles
+    : matchedLocalService
+      ? [matchedLocalService.profile, ...profiles]
+      : profiles;
   const [hiddenRemoteServiceIds, setHiddenRemoteServiceIds] = useState<
     string[]
   >([]);
   const visibleServices = savedServices.filter(
     (service) => !hiddenRemoteServiceIds.includes(service.profile.id),
   );
-  const hasAnyService = localServicePresent || visibleServices.length > 0;
+  const hasAnyService = displayedLocalPresent || visibleServices.length > 0;
+
+  async function runManagedServiceOperation(
+    operation: "start" | "stop" | "restart",
+  ) {
+    if (localActionBusy || localRestarting) return;
+    setLocalServiceError(null);
+    if (operation === "restart") {
+      setLocalRestarting(true);
+    } else {
+      setLocalActionBusy(true);
+    }
+    try {
+      const preflight = await opsApi.preflight({ operation, options: {} });
+      if (preflight.outcome !== "succeeded" || !preflight.approval) {
+        setLocalServiceError(
+          extractOpsErrorMessage(preflight, t.localActionFailed, language),
+        );
+        return;
+      }
+      const reply = await opsApi.apply({
+        approvalId: preflight.approval.approvalId,
+        planId: preflight.approval.planId,
+      });
+      if (reply.outcome !== "succeeded") {
+        setLocalServiceError(
+          extractOpsErrorMessage(reply, t.localActionFailed, language),
+        );
+        return;
+      }
+      await refreshRealOpsState();
+      if (matchedLocalService) {
+        await refreshConnectionState(onState).catch(() => undefined);
+      }
+      notifySuccess(operation, localProfile.name);
+    } catch (cause) {
+      setLocalServiceError(
+        extractOpsErrorMessage(cause, t.localActionFailed, language),
+      );
+    } finally {
+      if (operation === "restart") {
+        setLocalRestarting(false);
+      } else {
+        setLocalActionBusy(false);
+      }
+    }
+  }
 
   async function startLocalService() {
     if (
@@ -579,6 +961,10 @@ export function ServiceAgentWorkspace({
       }))
     )
       return;
+    if (!model.simulated) {
+      await runManagedServiceOperation("start");
+      return;
+    }
     setLocalRunning(true);
     notifySuccess("start");
   }
@@ -593,6 +979,10 @@ export function ServiceAgentWorkspace({
       }))
     )
       return;
+    if (!model.simulated) {
+      await runManagedServiceOperation("stop");
+      return;
+    }
     setLocalRunning(false);
     notifySuccess("stop");
   }
@@ -608,6 +998,10 @@ export function ServiceAgentWorkspace({
       }))
     )
       return;
+    if (!model.simulated) {
+      await runManagedServiceOperation("restart");
+      return;
+    }
     setLocalRestarting(true);
     window.setTimeout(() => {
       setLocalRestarting(false);
@@ -616,8 +1010,36 @@ export function ServiceAgentWorkspace({
   }
 
   async function checkLocalConnection() {
-    if (localRestarting || localCheckResult === "checking") return;
+    if (localRestarting || localActionBusy || localCheckResult === "checking")
+      return;
     setLocalCheckResult("checking");
+    if (!model.simulated) {
+      try {
+        const inspectReply = await opsApi.inspect().catch(() => null);
+        if (inspectReply?.outcome === "succeeded") {
+          setOpsComponents(inspectReply.components ?? null);
+        }
+        if (matchedLocalService) {
+          const checked = await desktopApi.check(
+            matchedLocalService.profile.id,
+            false,
+          );
+          onState(checked);
+          const report = connectionCheckReport(
+            checked,
+            matchedLocalService.profile.id,
+          );
+          setLocalCheckResult(connectionVerified(report) ? "passed" : "failed");
+          return;
+        }
+        setLocalCheckResult(
+          inspectReply?.components?.liveness === "live" ? "passed" : "failed",
+        );
+      } catch {
+        setLocalCheckResult("failed");
+      }
+      return;
+    }
     await new Promise((resolve) => window.setTimeout(resolve, 450));
     setLocalCheckResult(localRunning ? "passed" : "failed");
   }
@@ -632,9 +1054,68 @@ export function ServiceAgentWorkspace({
       }))
     )
       return;
+    if (!model.simulated) {
+      if (!matchedLocalService) return;
+      try {
+        const next = await desktopApi.remove(
+          matchedLocalService.profile.id,
+          matchedLocalService.profile.revision,
+        );
+        onState(next);
+        notifySuccess("deleteConnection", matchedLocalService.profile.name);
+      } catch (cause) {
+        setLocalServiceError(
+          extractOpsErrorMessage(cause, t.localActionFailed, language),
+        );
+      }
+      return;
+    }
     setLocalServicePresent(false);
     setLocalRunning(false);
     notifySuccess("deleteConnection");
+  }
+
+  async function handleStartOnLoginChange(enabled: boolean) {
+    if (model.simulated) {
+      setStartOnLogin(enabled);
+      return;
+    }
+    if (!loginStartSupported || localActionBusy || localRestarting) return;
+    setLocalServiceError(null);
+    setLocalActionBusy(true);
+    try {
+      const preflight = await opsApi.preflight({
+        operation: "config_apply",
+        options: { startOnLogin: enabled, restart: true },
+      });
+      if (preflight.outcome !== "succeeded" || !preflight.approval) {
+        setLocalServiceError(
+          extractOpsErrorMessage(preflight, t.localActionFailed, language),
+        );
+        return;
+      }
+      const reply = await opsApi.apply({
+        approvalId: preflight.approval.approvalId,
+        planId: preflight.approval.planId,
+      });
+      await refreshRealOpsState();
+      if (matchedLocalService) {
+        await refreshConnectionState(onState).catch(() => undefined);
+      }
+      if (reply.outcome !== "succeeded") {
+        setLocalServiceError(
+          extractOpsErrorMessage(reply, t.localActionFailed, language),
+        );
+        return;
+      }
+      setStartOnLogin(enabled);
+    } catch (cause) {
+      setLocalServiceError(
+        extractOpsErrorMessage(cause, t.localActionFailed, language),
+      );
+    } finally {
+      setLocalActionBusy(false);
+    }
   }
 
   async function deleteLocalService() {
@@ -676,12 +1157,12 @@ export function ServiceAgentWorkspace({
           </header>
 
           <div className="service-accordion">
-            {model.simulated && (
+            {showLocalService && (
               <section className="service-connection">
                 <ServiceHeader
-                  name={localConnectionName}
+                  name={localProfile.name}
                   actions={
-                    localServicePresent ? (
+                    displayedLocalPresent ? (
                       <div className="service-header-actions">
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
@@ -696,33 +1177,42 @@ export function ServiceAgentWorkspace({
                                 size="icon-sm"
                                 variant="outline"
                                 aria-label={t.moreActions}
-                                disabled={localRestarting}
+                                disabled={localRestarting || localActionBusy}
                               >
                                 <Ellipsis aria-hidden="true" />
                               </Button>
                             </span>
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="end">
-                            {localRunning ? (
+                            {displayedLocalRunning ? (
                               <>
-                                <DropdownMenuItem
-                                  onSelect={(event) => {
-                                    if (
-                                      event.currentTarget instanceof HTMLElement
-                                    )
-                                      onCreateSpace?.(event.currentTarget);
-                                  }}
-                                >
-                                  {language === "zh"
-                                    ? "创建记忆空间"
-                                    : "Create memory space"}
-                                </DropdownMenuItem>
-                                <DropdownMenuSeparator className="service-menu-separator" />
-                                <DropdownMenuItem
-                                  onSelect={() => setLocalEditOpen(true)}
-                                >
-                                  {t.editConnection}
-                                </DropdownMenuItem>
+                                {(model.simulated ||
+                                  Boolean(onCreateSpace)) && (
+                                  <>
+                                    <DropdownMenuItem
+                                      onSelect={(event) => {
+                                        if (
+                                          event.currentTarget instanceof
+                                          HTMLElement
+                                        )
+                                          onCreateSpace?.(event.currentTarget);
+                                      }}
+                                    >
+                                      {language === "zh"
+                                        ? "创建记忆空间"
+                                        : "Create memory space"}
+                                    </DropdownMenuItem>
+                                    <DropdownMenuSeparator className="service-menu-separator" />
+                                  </>
+                                )}
+                                {(model.simulated ||
+                                  Boolean(matchedLocalService)) && (
+                                  <DropdownMenuItem
+                                    onSelect={() => setLocalEditOpen(true)}
+                                  >
+                                    {t.editConnection}
+                                  </DropdownMenuItem>
+                                )}
                                 <DropdownMenuItem
                                   onSelect={() => void checkLocalConnection()}
                                 >
@@ -742,11 +1232,14 @@ export function ServiceAgentWorkspace({
                               </>
                             ) : (
                               <>
-                                <DropdownMenuItem
-                                  onSelect={() => setLocalEditOpen(true)}
-                                >
-                                  {t.editConnection}
-                                </DropdownMenuItem>
+                                {(model.simulated ||
+                                  Boolean(matchedLocalService)) && (
+                                  <DropdownMenuItem
+                                    onSelect={() => setLocalEditOpen(true)}
+                                  >
+                                    {t.editConnection}
+                                  </DropdownMenuItem>
+                                )}
                                 <DropdownMenuItem
                                   onSelect={() => void checkLocalConnection()}
                                 >
@@ -760,33 +1253,52 @@ export function ServiceAgentWorkspace({
                                 </DropdownMenuItem>
                               </>
                             )}
-                            <DropdownMenuSeparator className="service-menu-separator" />
-                            <DropdownMenuItem
-                              destructive
-                              onSelect={() => void deleteLocalConnection()}
-                            >
-                              {t.deleteConnection}
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              destructive
-                              onSelect={() => void deleteLocalService()}
-                            >
-                              {t.deleteLocalService}
-                            </DropdownMenuItem>
+                            {(model.simulated ||
+                              Boolean(matchedLocalService)) && (
+                              <>
+                                <DropdownMenuSeparator className="service-menu-separator" />
+                                <DropdownMenuItem
+                                  destructive
+                                  onSelect={() => void deleteLocalConnection()}
+                                >
+                                  {t.deleteConnection}
+                                </DropdownMenuItem>
+                              </>
+                            )}
+                            {model.simulated && (
+                              <DropdownMenuItem
+                                destructive
+                                onSelect={() => void deleteLocalService()}
+                              >
+                                {t.deleteLocalService}
+                              </DropdownMenuItem>
+                            )}
                           </DropdownMenuContent>
                         </DropdownMenu>
                       </div>
                     ) : undefined
                   }
                 />
-                {localServicePresent ? (
+                {displayedLocalPresent ? (
                   <div className="local-service-cards">
+                    {localServiceError && (
+                      <Alert variant="destructive">
+                        <CircleX
+                          aria-hidden="true"
+                          color="var(--destructive)"
+                          size={16}
+                          strokeWidth={1.75}
+                        />
+                        <AlertTitle>{t.localActionFailed}</AlertTitle>
+                        <AlertDescription>{localServiceError}</AlertDescription>
+                      </Alert>
+                    )}
                     <ServiceMetadataCard
                       type={t.localType}
                       status={
                         localRestarting
                           ? t.restarting
-                          : localRunning
+                          : displayedLocalRunning
                             ? t.running
                             : t.stopped
                       }
@@ -794,7 +1306,7 @@ export function ServiceAgentWorkspace({
                       statusTone={
                         localRestarting
                           ? "neutral"
-                          : localRunning
+                          : displayedLocalRunning
                             ? "success"
                             : "neutral"
                       }
@@ -818,19 +1330,23 @@ export function ServiceAgentWorkspace({
                               ? t.restartingUnavailable
                               : undefined
                           }
-                          onClick={() =>
-                            setAgentDialog({
-                              profileId: localProfile.id,
-                              mode: "connect",
-                            })
-                          }
+                          onClick={() => {
+                            if (model.simulated || matchedLocalService) {
+                              setAgentDialog({
+                                profileId: localProfile.id,
+                                mode: "connect",
+                              });
+                            } else {
+                              onOpenExistingServer();
+                            }
+                          }}
                         >
                           {t.connectLocalAgent}
                         </Button>
                       </header>
-                      {localAgentConnected ? (
+                      {displayedLocalAgents.length > 0 ? (
                         <ul className="connected-agent-list service-connected-agent-list">
-                          {visibleLocalAgents.map((agent) => (
+                          {displayedLocalAgents.map((agent) => (
                             <li key={agent.name}>
                               <span className="connected-agent-identity">
                                 <span className="connected-agent-name">
@@ -914,17 +1430,30 @@ export function ServiceAgentWorkspace({
                       <div className="local-setting-row">
                         <div>
                           <strong>{t.startupTitle}</strong>
-                          <p>{t.startupDescription}</p>
+                          <p>
+                            {loginStartSupported
+                              ? t.startupDescription
+                              : t.loginStartUnsupported}
+                          </p>
                         </div>
                         <Switch
-                          checked={startOnLogin}
-                          disabled={localRestarting}
+                          checked={displayedStartOnLogin}
+                          disabled={
+                            localRestarting ||
+                            localActionBusy ||
+                            (!model.simulated && !opsReferences) ||
+                            !loginStartSupported
+                          }
                           title={
                             localRestarting
                               ? t.restartingUnavailable
-                              : undefined
+                              : !loginStartSupported
+                                ? t.loginStartUnsupported
+                                : undefined
                           }
-                          onCheckedChange={setStartOnLogin}
+                          onCheckedChange={(checked) =>
+                            void handleStartOnLoginChange(checked)
+                          }
                           aria-label={t.startupTitle}
                         />
                       </div>
@@ -942,14 +1471,20 @@ export function ServiceAgentWorkspace({
                         <dl>
                           <div>
                             <dt>{t.generationModel}</dt>
-                            <dd data-configured={configuredModels.generation}>
-                              {configuredModels.generation && (
-                                <span>{generationModelName}</span>
+                            <dd
+                              data-configured={
+                                effectiveConfiguredModels.generation
+                              }
+                            >
+                              {effectiveConfiguredModels.generation && (
+                                <span>{displayedGenerationName}</span>
                               )}
                               <small
-                                data-configured={configuredModels.generation}
+                                data-configured={
+                                  effectiveConfiguredModels.generation
+                                }
                               >
-                                {configuredModels.generation
+                                {effectiveConfiguredModels.generation
                                   ? t.configured
                                   : t.notConfigured}
                               </small>
@@ -957,7 +1492,7 @@ export function ServiceAgentWorkspace({
                                 size="sm"
                                 variant="outline"
                                 aria-label={
-                                  configuredModels.generation
+                                  effectiveConfiguredModels.generation
                                     ? language === "zh"
                                       ? "修改生成模型"
                                       : "Edit generation model"
@@ -965,19 +1500,19 @@ export function ServiceAgentWorkspace({
                                       ? "配置生成模型"
                                       : "Configure generation model"
                                 }
-                                disabled={localRestarting}
+                                disabled={localRestarting || localActionBusy}
                                 title={
                                   localRestarting
                                     ? t.restartingUnavailable
                                     : undefined
                                 }
                                 onClick={() =>
-                                  configuredModels.generation
+                                  effectiveConfiguredModels.generation
                                     ? setModelEditTarget("generation")
                                     : setModelConfigTarget("generation")
                                 }
                               >
-                                {configuredModels.generation
+                                {effectiveConfiguredModels.generation
                                   ? language === "zh"
                                     ? "修改"
                                     : "Edit"
@@ -989,14 +1524,20 @@ export function ServiceAgentWorkspace({
                           </div>
                           <div>
                             <dt>{t.embeddingModel}</dt>
-                            <dd data-configured={configuredModels.embedding}>
-                              {configuredModels.embedding && (
-                                <span>text-embedding-v3</span>
+                            <dd
+                              data-configured={
+                                effectiveConfiguredModels.embedding
+                              }
+                            >
+                              {effectiveConfiguredModels.embedding && (
+                                <span>{displayedEmbeddingName}</span>
                               )}
                               <small
-                                data-configured={configuredModels.embedding}
+                                data-configured={
+                                  effectiveConfiguredModels.embedding
+                                }
                               >
-                                {configuredModels.embedding
+                                {effectiveConfiguredModels.embedding
                                   ? t.configured
                                   : t.notConfigured}
                               </small>
@@ -1004,7 +1545,7 @@ export function ServiceAgentWorkspace({
                                 size="sm"
                                 variant="outline"
                                 aria-label={
-                                  configuredModels.embedding
+                                  effectiveConfiguredModels.embedding
                                     ? language === "zh"
                                       ? "修改嵌入模型"
                                       : "Edit embedding model"
@@ -1012,19 +1553,19 @@ export function ServiceAgentWorkspace({
                                       ? "配置嵌入模型"
                                       : "Configure embedding model"
                                 }
-                                disabled={localRestarting}
+                                disabled={localRestarting || localActionBusy}
                                 title={
                                   localRestarting
                                     ? t.restartingUnavailable
                                     : undefined
                                 }
                                 onClick={() =>
-                                  configuredModels.embedding
+                                  effectiveConfiguredModels.embedding
                                     ? setModelEditTarget("embedding")
                                     : setModelConfigTarget("embedding")
                                 }
                               >
-                                {configuredModels.embedding
+                                {effectiveConfiguredModels.embedding
                                   ? language === "zh"
                                     ? "修改"
                                     : "Edit"
@@ -1135,7 +1676,7 @@ export function ServiceAgentWorkspace({
           }}
         />
       )}
-      {model.simulated && agentDialog && (
+      {(model.simulated || Boolean(matchedLocalService)) && agentDialog && (
         <ConnectAgentDialog
           state={state}
           language={language}
@@ -1208,17 +1749,25 @@ export function ServiceAgentWorkspace({
           onClose={() => setLocalCheckResult("idle")}
         />
       )}
-      {model.simulated && modelConfigTarget && (
+      {showLocalService && modelConfigTarget && (
         <ModelConfigurationDialog
           language={language}
+          simulated={model.simulated}
           target={modelConfigTarget}
-          configured={configuredModels}
+          configured={effectiveConfiguredModels}
+          initialStatus={effectiveModelStatus}
           connectedAgents={connectedLocalAgentNames}
           onClose={() => setModelConfigTarget(null)}
+          onRealModelStatus={(nextStatus) => {
+            applyModelStatus(nextStatus);
+            if (!model.simulated && matchedLocalService) {
+              void refreshConnectionState(onState).catch(() => undefined);
+            }
+          }}
           onApply={(next) => {
             setConfiguredModels(next);
             setModelConfigTarget(null);
-            notifySuccess("modelConfigurationSaved");
+            notifySuccess("modelConfigurationSaved", localProfile.name);
             globalThis.requestAnimationFrame(() => {
               modelListRef.current?.scrollIntoView?.({
                 behavior: "smooth",
@@ -1229,16 +1778,28 @@ export function ServiceAgentWorkspace({
           }}
         />
       )}
-      {model.simulated && modelEditTarget && (
+      {showLocalService && modelEditTarget && (
         <ModelEditDialog
           language={language}
+          simulated={model.simulated}
           target={modelEditTarget}
           generationModelName={generationModelName}
+          initialSummary={
+            modelEditTarget === "generation"
+              ? effectiveModelStatus?.generation
+              : effectiveModelStatus?.embedding
+          }
           onClose={() => setModelEditTarget(null)}
+          onRealModelStatus={(nextStatus) => {
+            applyModelStatus(nextStatus);
+            if (!model.simulated && matchedLocalService) {
+              void refreshConnectionState(onState).catch(() => undefined);
+            }
+          }}
           onSave={(name) => {
             if (name) setGenerationModelName(name);
             setModelEditTarget(null);
-            notifySuccess("modelConfigurationUpdated");
+            notifySuccess("modelConfigurationUpdated", localProfile.name);
           }}
         />
       )}
@@ -1588,24 +2149,74 @@ function SavedService({
   );
 }
 
+function parseOptionalDimension(raw: string): {
+  valid: boolean;
+  value?: number;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) return { valid: true };
+  if (!/^\d+$/.test(trimmed)) return { valid: false };
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65536) {
+    return { valid: false };
+  }
+  return { valid: true, value: parsed };
+}
+
 function ModelEditDialog({
   language,
+  simulated,
   target,
   generationModelName,
+  initialSummary,
+  onRealModelStatus,
   onSave,
   onClose,
 }: {
   language: Language;
+  simulated: boolean;
   target: "generation" | "embedding";
   generationModelName: string;
+  initialSummary?: OpsCapabilityModelSummary;
+  onRealModelStatus?: (status: OpsLocalModelStatusReply) => void;
   onSave: (generationModelName?: string) => void;
   onClose: () => void;
 }) {
   const zh = language === "zh";
   const generation = target === "generation";
-  const [modelName, setModelName] = useState(generationModelName);
-  const [endpoint, setEndpoint] = useState("https://api.example.com/v1");
+  const baselineEndpoint = normalizeEndpointInput(
+    initialSummary?.endpoint ?? "",
+  );
+  const protocolChoices = modelProtocolChoices(
+    generation,
+    initialSummary?.protocol,
+  );
+  const [protocol, setProtocol] = useState<ModelProtocol>(
+    initialSummary?.protocol ?? "openai_chat",
+  );
+  const [modelName, setModelName] = useState(
+    simulated
+      ? generationModelName
+      : (initialSummary?.model ?? initialSummary?.modelId ?? ""),
+  );
+  const [endpoint, setEndpoint] = useState(
+    simulated ? "https://api.example.com/v1" : (initialSummary?.endpoint ?? ""),
+  );
   const [apiKey, setApiKey] = useState("");
+  const [storage, setStorage] = useState<StorageChoice>(
+    initialSummary?.credentialState === "session_only"
+      ? "session_only"
+      : "persistent",
+  );
+  const [dimensionInput, setDimensionInput] = useState(
+    initialSummary?.dimension ? String(initialSummary.dimension) : "",
+  );
+  const [dimensionEdited, setDimensionEdited] = useState(false);
+  const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [modelsListingSupported, setModelsListingSupported] = useState(true);
+  const [detectedDimension, setDetectedDimension] = useState<number | null>(
+    null,
+  );
   const [submitted, setSubmitted] = useState(false);
   const [saveAttempted, setSaveAttempted] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -1615,12 +2226,37 @@ function ModelEditDialog({
   );
   const [modelValidationError, setModelValidationError] = useState(false);
   const [connectivityAttempts, setConnectivityAttempts] = useState(0);
+
+  const endpointChanged =
+    !simulated &&
+    Boolean(baselineEndpoint) &&
+    !isSameEndpoint(endpoint, baselineEndpoint);
+  const hasStoredCredential =
+    !simulated &&
+    Boolean(
+      initialSummary &&
+        initialSummary.credentialState !== "missing" &&
+        !endpointChanged,
+    );
+  const useStoredCredential =
+    !simulated && !apiKey.trim() && hasStoredCredential;
+  const missingApiKey = simulated
+    ? !apiKey.trim()
+    : !apiKey.trim() && !hasStoredCredential;
+  const dimensionValidation =
+    !simulated && !generation
+      ? parseOptionalDimension(dimensionInput)
+      : { valid: true };
   const fieldErrors = {
-    modelName: submitted && generation && connected && !modelName.trim(),
+    modelName: simulated
+      ? submitted && generation && connected && !modelName.trim()
+      : submitted && !modelName.trim(),
     endpoint: submitted && !endpoint.trim(),
-    apiKey: submitted && !apiKey.trim(),
+    apiKey: submitted && missingApiKey,
+    dimension: submitted && !dimensionValidation.valid,
   };
   const connectivityRequired =
+    simulated &&
     generation &&
     saveAttempted &&
     Boolean(endpoint.trim()) &&
@@ -1633,6 +2269,9 @@ function ModelEditDialog({
     : zh
       ? "修改嵌入模型"
       : "Edit embedding model";
+  const realFallbackError = zh
+    ? "保存或校验模型配置失败，已保留原有工作配置。"
+    : "Failed to verify or apply model configuration. Previous settings were preserved.";
 
   async function save() {
     if (checking) return;
@@ -1640,6 +2279,69 @@ function ModelEditDialog({
     setSaveAttempted(true);
     setConnectivityError(null);
     setModelValidationError(false);
+
+    if (!simulated) {
+      if (!endpoint.trim() || missingApiKey || !modelName.trim()) return;
+      if (!dimensionValidation.valid) return;
+      setChecking(true);
+      try {
+        const reply = await opsApi.saveLocalModelConfig({
+          capability: target,
+          protocol,
+          endpoint: endpoint.trim(),
+          model: modelName.trim(),
+          dimension: dimensionValidation.value,
+          apiKey: apiKey.trim() || undefined,
+          useStoredCredential,
+          storage,
+          restart: true,
+        });
+        if (reply.outcome !== "succeeded") {
+          if (reply.modelStatus?.outcome === "succeeded") {
+            onRealModelStatus?.(reply.modelStatus);
+          }
+          setConnectivityError(
+            extractOpsErrorMessage(
+              reply.operation ?? reply,
+              realFallbackError,
+              language,
+            ),
+          );
+          return;
+        }
+        const verifiedStatus =
+          reply.modelStatus?.outcome === "succeeded"
+            ? reply.modelStatus
+            : await opsApi.localModelStatus();
+        if (
+          verifiedStatus.outcome !== "succeeded" ||
+          !verifiedStatus[target]?.configured
+        ) {
+          const failureCause =
+            reply.modelStatus && reply.modelStatus.outcome !== "succeeded"
+              ? reply.modelStatus
+              : verifiedStatus;
+          setConnectivityError(
+            extractOpsErrorMessage(failureCause, realFallbackError, language),
+          );
+          return;
+        }
+        onRealModelStatus?.(verifiedStatus);
+        const effectiveName =
+          verifiedStatus[target]?.model ??
+          verifiedStatus[target]?.modelId ??
+          modelName.trim();
+        onSave(generation ? effectiveName : undefined);
+      } catch (cause) {
+        setConnectivityError(
+          extractOpsErrorMessage(cause, realFallbackError, language),
+        );
+      } finally {
+        setChecking(false);
+      }
+      return;
+    }
+
     if (!endpoint.trim() || !apiKey.trim()) return;
     if (generation && !connected) return;
     if (generation && !modelName.trim()) return;
@@ -1664,12 +2366,54 @@ function ModelEditDialog({
     onSave(generation ? modelName.trim() : undefined);
   }
 
-  async function checkGenerationConnectivity() {
+  async function checkConnectivity() {
     if (checking) return;
     setSubmitted(true);
     setSaveAttempted(false);
     setConnectivityError(null);
     setConnected(false);
+
+    if (!simulated) {
+      if (!endpoint.trim() || missingApiKey || !dimensionValidation.valid)
+        return;
+      setChecking(true);
+      try {
+        const reply = await opsApi.checkLocalModel({
+          capability: target,
+          protocol,
+          endpoint: endpoint.trim(),
+          model: modelName.trim() || undefined,
+          dimension: dimensionValidation.value,
+          apiKey: apiKey.trim() || undefined,
+          useStoredCredential,
+        });
+        if (reply.outcome !== "succeeded") {
+          setConnectivityError(
+            extractOpsErrorMessage(reply, realFallbackError, language),
+          );
+          return;
+        }
+        setAvailableModels(reply.availableModels);
+        setModelsListingSupported(reply.modelsListingSupported);
+        setDetectedDimension(reply.detectedDimension ?? null);
+        if (!generation && !dimensionEdited && reply.detectedDimension) {
+          setDimensionInput(String(reply.detectedDimension));
+        }
+        if (!modelName.trim() && reply.availableModels.length > 0) {
+          setModelName(reply.availableModels[0]);
+        }
+        setConnected(true);
+        setSubmitted(false);
+      } catch (cause) {
+        setConnectivityError(
+          extractOpsErrorMessage(cause, realFallbackError, language),
+        );
+      } finally {
+        setChecking(false);
+      }
+      return;
+    }
+
     if (!endpoint.trim() || !apiKey.trim()) return;
 
     let modelEndpoint: URL;
@@ -1728,7 +2472,7 @@ function ModelEditDialog({
                   strokeWidth={1.75}
                 />
                 <AlertTitle>
-                  {zh ? "连通性校验失败" : "Connectivity check failed"}
+                  {connectivityFailureTitle(simulated, zh)}
                 </AlertTitle>
                 <AlertDescription>{connectivityError}</AlertDescription>
               </Alert>
@@ -1737,6 +2481,33 @@ function ModelEditDialog({
               disabled={checking}
               className="manual-model-configuration"
             >
+              {!simulated && (
+                <div className="form-field">
+                  <label htmlFor={`edit-${target}-protocol`}>
+                    {zh ? "接入协议" : "Protocol"}
+                  </label>
+                  <Select
+                    value={protocol}
+                    onValueChange={(value) => {
+                      setProtocol(value as ModelProtocol);
+                      setConnected(false);
+                      setAvailableModels([]);
+                      setConnectivityError(null);
+                    }}
+                  >
+                    <SelectTrigger id={`edit-${target}-protocol`}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {protocolChoices.map((choice) => (
+                        <SelectItem key={choice} value={choice}>
+                          {protocolLabel(choice, language)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
               <div className="form-field">
                 <label htmlFor={`edit-${target}-endpoint`}>
                   {zh ? "服务地址" : "Endpoint"}
@@ -1753,6 +2524,8 @@ function ModelEditDialog({
                   onChange={(event) => {
                     setEndpoint(event.target.value);
                     setConnected(false);
+                    setAvailableModels([]);
+                    setDetectedDimension(null);
                     setSaveAttempted(false);
                     setConnectivityError(null);
                     setModelValidationError(false);
@@ -1765,7 +2538,7 @@ function ModelEditDialog({
                 )}
               </div>
               <div className="form-field">
-                {generation ? (
+                {generation || !simulated ? (
                   <div className="model-api-key-heading">
                     <label htmlFor={`edit-${target}-api-key`}>
                       {zh
@@ -1777,7 +2550,7 @@ function ModelEditDialog({
                       variant="outline"
                       type="button"
                       disabled={checking}
-                      onClick={() => void checkGenerationConnectivity()}
+                      onClick={() => void checkConnectivity()}
                     >
                       {checking
                         ? zh
@@ -1804,6 +2577,11 @@ function ModelEditDialog({
                   type="password"
                   value={apiKey}
                   autoComplete="new-password"
+                  placeholder={editApiKeyPlaceholder(
+                    simulated,
+                    hasStoredCredential,
+                    zh,
+                  )}
                   aria-invalid={fieldErrors.apiKey || undefined}
                   aria-describedby={
                     fieldErrors.apiKey || connectivityRequired
@@ -1812,15 +2590,25 @@ function ModelEditDialog({
                   }
                   onChange={(event) => {
                     setApiKey(event.target.value);
-                    if (generation) setConnected(false);
+                    if (generation || !simulated) setConnected(false);
                     setSaveAttempted(false);
                     setConnectivityError(null);
                     setModelValidationError(false);
                   }}
                 />
+                {!simulated && !apiKey.trim() && (
+                  <p className="model-field-hint">
+                    {credentialHintText(
+                      initialSummary,
+                      hasStoredCredential,
+                      endpointChanged,
+                      language,
+                    )}
+                  </p>
+                )}
                 {fieldErrors.apiKey && (
                   <FieldError id={`edit-${target}-api-key-error`}>
-                    {zh ? "请输入 API Key" : "Enter an API key"}
+                    {editApiKeyErrorText(endpointChanged, zh)}
                   </FieldError>
                 )}
                 {connectivityRequired && (
@@ -1830,47 +2618,108 @@ function ModelEditDialog({
                       : "Check the API key connection first"}
                   </FieldError>
                 )}
-                {generation && connected && (
+                {(generation || !simulated) && connected && (
                   <span className="model-connectivity-success" role="status">
                     <CircleCheck aria-hidden="true" />
-                    {zh ? "已获取可用模型" : "Available models loaded"}
+                    {connectivitySuccessText(
+                      simulated,
+                      modelsListingSupported,
+                      zh,
+                      zh
+                        ? "接入地址可达；该接口不支持模型列表，请直接填写模型名称"
+                        : "Endpoint reachable; models listing is unavailable, enter the model name directly",
+                    )}
                   </span>
                 )}
               </div>
-              {generation && (
+              {!simulated &&
+                !(
+                  useStoredCredential &&
+                  initialSummary?.credentialState === "env_stored"
+                ) && (
+                  <div className="form-field">
+                    <label htmlFor={`edit-${target}-storage`}>
+                      {zh ? "凭据保存方式" : "Credential storage"}
+                    </label>
+                    <Select
+                      value={storage}
+                      onValueChange={(value) =>
+                        setStorage(value as StorageChoice)
+                      }
+                    >
+                      <SelectTrigger id={`edit-${target}-storage`}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="persistent">
+                          {zh ? "系统凭据存储" : "System credential store"}
+                        </SelectItem>
+                        <SelectItem value="session_only">
+                          {zh ? "仅本次会话" : "Current session only"}
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <p className="model-field-hint">
+                      {zh
+                        ? "本机服务会在校验通过后于受保护的 .env 文件中使用该凭据。"
+                        : "Desktop keeps keys in your chosen storage; the local Server reads active credentials from its protected .env file."}
+                    </p>
+                  </div>
+                )}
+              {(generation || !simulated) && (
                 <div className="form-field">
-                  <label htmlFor="edit-generation-model">
-                    {zh ? "生成模型" : "Generation model"}
+                  <label htmlFor={`edit-${target}-model`}>
+                    {generation
+                      ? zh
+                        ? "生成模型"
+                        : "Generation model"
+                      : zh
+                        ? "嵌入模型"
+                        : "Embedding model"}
                   </label>
                   <ModelNameCombobox
-                    id="edit-generation-model"
+                    id={`edit-${target}-model`}
                     value={modelName}
-                    disabled={!connected}
-                    options={generationModelOptions}
-                    invalid={fieldErrors.modelName || modelValidationError}
-                    describedBy="edit-generation-model-error"
-                    menuLabel={zh ? "显示可用模型" : "Show available models"}
-                    placeholder={
-                      connected
-                        ? zh
-                          ? "选择或输入生成模型"
-                          : "Select or enter a model"
-                        : zh
-                          ? "请先校验 API Key 的连通性"
-                          : "Check the API key connection first"
+                    disabled={simulated && !connected}
+                    options={
+                      simulated ? generationModelOptions : availableModels
                     }
+                    invalid={fieldErrors.modelName || modelValidationError}
+                    describedBy={`edit-${target}-model-error`}
+                    menuLabel={zh ? "显示可用模型" : "Show available models"}
+                    placeholder={editModelPlaceholder(simulated, connected, zh)}
                     onChange={(value) => {
                       setModelName(value);
                       setModelValidationError(false);
+                      if (
+                        !simulated &&
+                        !generation &&
+                        !dimensionEdited &&
+                        value.trim() !==
+                          (
+                            initialSummary?.model ??
+                            initialSummary?.modelId ??
+                            ""
+                          ).trim()
+                      ) {
+                        setDimensionInput("");
+                        setDetectedDimension(null);
+                      }
                     }}
                   />
                   {fieldErrors.modelName && (
-                    <FieldError id="edit-generation-model-error">
-                      {zh ? "请选择生成模型" : "Select a generation model"}
+                    <FieldError id={`edit-${target}-model-error`}>
+                      {generation
+                        ? zh
+                          ? "请选择或输入生成模型"
+                          : "Select or enter a generation model"
+                        : zh
+                          ? "请选择或输入嵌入模型"
+                          : "Select or enter an embedding model"}
                     </FieldError>
                   )}
                   {modelValidationError && (
-                    <FieldError id="edit-generation-model-error">
+                    <FieldError id={`edit-${target}-model-error`}>
                       {zh
                         ? "该模型当前不可用，请检查名称或选择其他模型"
                         : "This model is unavailable. Check the name or choose another model."}
@@ -1878,7 +2727,44 @@ function ModelEditDialog({
                   )}
                 </div>
               )}
-              {!generation && (
+              {!simulated && !generation && (
+                <div className="form-field">
+                  <label htmlFor="edit-embedding-dimension">
+                    {zh ? "向量维度（可选）" : "Embedding dimension (optional)"}
+                  </label>
+                  <Input
+                    id="edit-embedding-dimension"
+                    inputMode="numeric"
+                    value={dimensionInput}
+                    placeholder={
+                      detectedDimension
+                        ? String(detectedDimension)
+                        : zh
+                          ? "留空则在校验时自动识别"
+                          : "Auto-detected during probe"
+                    }
+                    aria-invalid={fieldErrors.dimension || undefined}
+                    aria-describedby={
+                      fieldErrors.dimension
+                        ? "edit-embedding-dimension-error"
+                        : undefined
+                    }
+                    onChange={(event) => {
+                      setDimensionEdited(true);
+                      setDimensionInput(event.target.value);
+                      setConnectivityError(null);
+                    }}
+                  />
+                  {fieldErrors.dimension && (
+                    <FieldError id="edit-embedding-dimension-error">
+                      {zh
+                        ? "请输入 1 到 65536 之间的整数维度"
+                        : "Enter an integer dimension between 1 and 65536"}
+                    </FieldError>
+                  )}
+                </div>
+              )}
+              {simulated && !generation && (
                 <div className="form-field">
                   <label htmlFor="embedding-model-type">
                     {zh ? "模型类型（不可修改）" : "Model type (locked)"}
@@ -1920,16 +2806,22 @@ function ModelEditDialog({
 
 function ModelConfigurationDialog({
   language,
+  simulated,
   target,
   configured,
+  initialStatus,
   connectedAgents,
+  onRealModelStatus,
   onApply,
   onClose,
 }: {
   language: Language;
+  simulated: boolean;
   target: "generation" | "embedding";
   configured: { generation: boolean; embedding: boolean };
+  initialStatus?: OpsLocalModelStatusReply | null;
   connectedAgents: string[];
+  onRealModelStatus?: (status: OpsLocalModelStatusReply) => void;
   onApply: (next: { generation: boolean; embedding: boolean }) => void;
   onClose: () => void;
 }) {
@@ -1937,11 +2829,29 @@ function ModelConfigurationDialog({
   const [method, setMethod] = useState<"agent" | "manual">("agent");
   const generation = target === "generation";
   const embedding = target === "embedding";
+  const agentChoices = connectedAgents;
+  const baselineRevisionRef = useRef<string | undefined>(
+    capabilityRevision(initialStatus, target),
+  );
+  const [protocol, setProtocol] = useState<ModelProtocol>("openai_chat");
+  const protocolChoices = modelProtocolChoices(
+    generation,
+    protocol === "openai_responses"
+      ? protocol
+      : initialStatus?.embedding?.protocol,
+  );
   const [generationModel, setGenerationModel] = useState("");
   const [embeddingModel, setEmbeddingModel] = useState("");
   const [endpoint, setEndpoint] = useState("");
   const [apiKey, setApiKey] = useState("");
-  const [targetAgent, setTargetAgent] = useState(connectedAgents[0] ?? "");
+  const [storage, setStorage] = useState<StorageChoice>("persistent");
+  const [dimensionInput, setDimensionInput] = useState("");
+  const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [modelsListingSupported, setModelsListingSupported] = useState(true);
+  const [detectedDimension, setDetectedDimension] = useState<number | null>(
+    null,
+  );
+  const [targetAgent, setTargetAgent] = useState(agentChoices[0] ?? "");
   const [submitted, setSubmitted] = useState(false);
   const [manualSaveAttempted, setManualSaveAttempted] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -1950,9 +2860,15 @@ function ModelConfigurationDialog({
   const [connectivityError, setConnectivityError] = useState<string | null>(
     null,
   );
+  const [stagedNotice, setStagedNotice] = useState<string | null>(null);
   const [modelValidationError, setModelValidationError] = useState(false);
+
+  const dimensionValidation =
+    !simulated && embedding
+      ? parseOptionalDimension(dimensionInput)
+      : { valid: true };
   const fieldErrors = {
-    targetAgent: submitted && method === "agent" && !targetAgent,
+    targetAgent: submitted && method === "agent" && simulated && !targetAgent,
     generationModel:
       submitted &&
       method === "manual" &&
@@ -1967,6 +2883,7 @@ function ModelConfigurationDialog({
       !embeddingModel.trim(),
     endpoint: submitted && method === "manual" && !endpoint.trim(),
     apiKey: submitted && method === "manual" && !apiKey.trim(),
+    dimension: submitted && method === "manual" && !dimensionValidation.valid,
   };
   const manualConnectivityRequired =
     method === "manual" &&
@@ -1981,9 +2898,13 @@ function ModelConfigurationDialog({
     : zh
       ? "嵌入模型"
       : "embedding model";
+  const stagingPath = initialStatus?.staging?.path;
   const prompt = zh
-    ? `请检查当前 PowerContext 模型设置，并为${targetAgent || "所选 Agent"}配置${capability}。请只将非敏感配置写入 Desktop 可读取的本机暂存区，不要在对话、命令或回执中包含 API Key、Token 或其他凭据。完成后告诉我可以回到 Desktop 检查配置。`
-    : `Review the current PowerContext model settings and configure the ${capability} for ${targetAgent || "the selected Agent"}. Write only non-sensitive settings to the local staging area read by Desktop. Do not include API keys, tokens, or other credentials in chat, commands, or receipts. Tell me when Desktop can check the configuration.`;
+    ? `请检查当前 PowerContext 模型设置，并为${targetAgent || "所选 Agent"}配置${capability}。请只将非敏感配置写入 Desktop 可读取的本机暂存区${stagingPath ? `（${stagingPath}，按能力键 "${target}" 写入 protocol、endpoint、model${embedding ? "、dimension" : ""}）` : ""}，不要在对话、命令、文件或回执中包含 API Key、Token 或其他凭据。完成后告诉我可以回到 Desktop 检查配置。`
+    : `Review the current PowerContext model settings and configure the ${capability} for ${targetAgent || "the selected Agent"}. Write only non-sensitive settings to the local staging area read by Desktop${stagingPath ? ` (${stagingPath}, under key "${target}" with protocol, endpoint, model${embedding ? ", dimension" : ""})` : ""}. Do not include API keys, tokens, or other credentials in files, chat, commands, or receipts. Tell me when Desktop can check the configuration.`;
+  const realFallbackError = zh
+    ? "校验或应用模型配置失败，已保留原有工作配置。"
+    : "Failed to verify or apply model configuration. Previous settings were preserved.";
 
   async function copyPrompt() {
     await navigator.clipboard?.writeText(prompt);
@@ -1995,6 +2916,100 @@ function ModelConfigurationDialog({
     if (checking) return;
     setSubmitted(true);
     setConnectivityError(null);
+    setStagedNotice(null);
+
+    if (!simulated) {
+      setChecking(true);
+      try {
+        const reply = await opsApi.checkAgentModelConfig({
+          capability: target,
+          baselineRevision: baselineRevisionRef.current,
+        });
+        if (reply.bridgeError) {
+          setConnectivityError(
+            extractOpsErrorMessage(reply, realFallbackError, language),
+          );
+          return;
+        }
+        if (reply.modelStatus?.outcome === "succeeded") {
+          onRealModelStatus?.(reply.modelStatus);
+          baselineRevisionRef.current = capabilityRevision(
+            reply.modelStatus,
+            target,
+          );
+        }
+        if (reply.status === "rejected") {
+          setConnectivityError(
+            extractOpsErrorMessage(reply, realFallbackError, language),
+          );
+          return;
+        }
+        if (reply.status === "unchanged") {
+          setConnectivityError(
+            zh
+              ? "未检测到 Agent 对此模型能力写入或生效的新变更，已保留原有状态。"
+              : "No configuration change was detected for this capability. Previous settings remain unchanged.",
+          );
+          return;
+        }
+        if (reply.status === "staged_needs_credential" && reply.staged) {
+          setProtocol(reply.staged.protocol);
+          setEndpoint(reply.staged.endpoint);
+          if (generation) {
+            setGenerationModel(reply.staged.model);
+          } else {
+            setEmbeddingModel(reply.staged.model);
+          }
+          if (reply.staged.dimension) {
+            setDimensionInput(String(reply.staged.dimension));
+          }
+          setApiKey("");
+          setManualConnected(false);
+          setAvailableModels([]);
+          setSubmitted(false);
+          setManualSaveAttempted(false);
+          setStagedNotice(
+            zh
+              ? "已读取 Agent 提供的非敏感模型配置。请在下方安全输入 API Key，然后校验连通性并保存应用。"
+              : "Loaded non-sensitive model settings from Agent staging. Enter your API key securely below, verify connectivity, and save.",
+          );
+          setMethod("manual");
+          return;
+        }
+        const verifiedStatus =
+          reply.modelStatus?.outcome === "succeeded"
+            ? reply.modelStatus
+            : await opsApi.localModelStatus();
+        if (
+          verifiedStatus.outcome !== "succeeded" ||
+          !verifiedStatus[target]?.configured
+        ) {
+          setConnectivityError(
+            zh
+              ? "回读本机服务有效配置失败，未检测到该模型已生效。"
+              : "Readback did not confirm the model change on the local service.",
+          );
+          return;
+        }
+        onRealModelStatus?.(verifiedStatus);
+        baselineRevisionRef.current = capabilityRevision(
+          verifiedStatus,
+          target,
+        );
+        onApply({
+          generation: Boolean(verifiedStatus.generation?.configured),
+          embedding: Boolean(verifiedStatus.embedding?.configured),
+        });
+      } catch (cause) {
+        setConnectivityError(
+          extractOpsErrorMessage(cause, realFallbackError, language),
+        );
+      } finally {
+        setChecking(false);
+      }
+      return;
+    }
+
     if (!targetAgent) return;
     setChecking(true);
     await new Promise((resolve) => globalThis.setTimeout(resolve, 420));
@@ -2017,11 +3032,69 @@ function ModelConfigurationDialog({
       (embedding && !embeddingModel.trim())
     )
       return;
+    if (!dimensionValidation.valid) return;
 
     const modelName = generation
       ? generationModel.trim()
       : embeddingModel.trim();
     setChecking(true);
+
+    if (!simulated) {
+      try {
+        const reply = await opsApi.saveLocalModelConfig({
+          capability: target,
+          protocol,
+          endpoint: endpoint.trim(),
+          model: modelName,
+          dimension: dimensionValidation.value,
+          apiKey: apiKey.trim(),
+          useStoredCredential: false,
+          storage,
+          restart: true,
+        });
+        if (reply.outcome !== "succeeded") {
+          if (reply.modelStatus?.outcome === "succeeded") {
+            onRealModelStatus?.(reply.modelStatus);
+          }
+          setConnectivityError(
+            extractOpsErrorMessage(
+              reply.operation ?? reply,
+              realFallbackError,
+              language,
+            ),
+          );
+          return;
+        }
+        const verifiedStatus =
+          reply.modelStatus?.outcome === "succeeded"
+            ? reply.modelStatus
+            : await opsApi.localModelStatus();
+        if (
+          verifiedStatus.outcome !== "succeeded" ||
+          !verifiedStatus[target]?.configured
+        ) {
+          setConnectivityError(realFallbackError);
+          return;
+        }
+        onRealModelStatus?.(verifiedStatus);
+        baselineRevisionRef.current = capabilityRevision(
+          verifiedStatus,
+          target,
+        );
+        onApply({
+          generation: Boolean(verifiedStatus.generation?.configured),
+          embedding: Boolean(verifiedStatus.embedding?.configured),
+        });
+      } catch (cause) {
+        setConnectivityError(
+          extractOpsErrorMessage(cause, realFallbackError, language),
+        );
+      } finally {
+        setChecking(false);
+      }
+      return;
+    }
+
     if (!(await validateModelName(modelName))) {
       setModelValidationError(true);
       setChecking(false);
@@ -2040,6 +3113,49 @@ function ModelConfigurationDialog({
     setConnectivityError(null);
     setManualConnected(false);
     if (!endpoint.trim() || !apiKey.trim()) return;
+    if (!dimensionValidation.valid) return;
+
+    if (!simulated) {
+      const currentModelName = generation
+        ? generationModel.trim()
+        : embeddingModel.trim();
+      setChecking(true);
+      try {
+        const reply = await opsApi.checkLocalModel({
+          capability: target,
+          protocol,
+          endpoint: endpoint.trim(),
+          model: currentModelName || undefined,
+          dimension: dimensionValidation.value,
+          apiKey: apiKey.trim(),
+          useStoredCredential: false,
+        });
+        if (reply.outcome !== "succeeded") {
+          setConnectivityError(
+            extractOpsErrorMessage(reply, realFallbackError, language),
+          );
+          return;
+        }
+        setAvailableModels(reply.availableModels);
+        setModelsListingSupported(reply.modelsListingSupported);
+        setDetectedDimension(reply.detectedDimension ?? null);
+        if (generation && !generationModel.trim() && reply.availableModels[0]) {
+          setGenerationModel(reply.availableModels[0]);
+        }
+        if (embedding && !embeddingModel.trim() && reply.availableModels[0]) {
+          setEmbeddingModel(reply.availableModels[0]);
+        }
+        setManualConnected(true);
+        setSubmitted(false);
+      } catch (cause) {
+        setConnectivityError(
+          extractOpsErrorMessage(cause, realFallbackError, language),
+        );
+      } finally {
+        setChecking(false);
+      }
+      return;
+    }
 
     let modelEndpoint: URL;
     try {
@@ -2110,6 +3226,7 @@ function ModelConfigurationDialog({
                   setMethod("agent");
                   setSubmitted(false);
                   setConnectivityError(null);
+                  setStagedNotice(null);
                 }}
               >
                 {zh ? "Agent 协助" : "Agent-assisted"}
@@ -2146,52 +3263,70 @@ function ModelConfigurationDialog({
               </Alert>
             )}
 
+            {stagedNotice && (
+              <Alert className="model-staging-alert" role="status">
+                <Info aria-hidden="true" size={16} strokeWidth={1.75} />
+                <AlertTitle>
+                  {zh ? "已读取暂存配置" : "Loaded staged configuration"}
+                </AlertTitle>
+                <AlertDescription>{stagedNotice}</AlertDescription>
+              </Alert>
+            )}
+
             {method === "agent" ? (
               <div className="agent-model-configuration">
-                <div className="form-field">
-                  <label htmlFor="model-target-agent">
-                    {zh ? "目标 Agent" : "Target Agent"}
-                  </label>
-                  <Select
-                    value={targetAgent}
-                    onValueChange={(value) => {
-                      setTargetAgent(value);
-                      setConnectivityError(null);
-                    }}
-                  >
-                    <SelectTrigger
-                      id="model-target-agent"
-                      aria-invalid={fieldErrors.targetAgent || undefined}
-                      aria-describedby={
-                        fieldErrors.targetAgent
-                          ? "model-target-agent-error"
-                          : undefined
-                      }
+                {agentChoices.length > 0 ? (
+                  <div className="form-field">
+                    <label htmlFor="model-target-agent">
+                      {zh ? "目标 Agent" : "Target Agent"}
+                    </label>
+                    <Select
+                      value={targetAgent}
+                      onValueChange={(value) => {
+                        setTargetAgent(value);
+                        setConnectivityError(null);
+                      }}
                     >
-                      <SelectValue
-                        placeholder={
-                          zh
-                            ? "请选择已连接的 Agent"
-                            : "Select a connected Agent"
+                      <SelectTrigger
+                        id="model-target-agent"
+                        aria-invalid={fieldErrors.targetAgent || undefined}
+                        aria-describedby={
+                          fieldErrors.targetAgent
+                            ? "model-target-agent-error"
+                            : undefined
                         }
-                      />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {connectedAgents.map((agent) => (
-                        <SelectItem key={agent} value={agent}>
-                          {agent}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {fieldErrors.targetAgent && (
-                    <FieldError id="model-target-agent-error">
-                      {zh
-                        ? "请选择当前服务下已连接的本地 Agent"
-                        : "Select a local Agent connected to this service"}
-                    </FieldError>
-                  )}
-                </div>
+                      >
+                        <SelectValue
+                          placeholder={
+                            zh
+                              ? "请选择已连接的 Agent"
+                              : "Select a connected Agent"
+                          }
+                        />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {agentChoices.map((agent) => (
+                          <SelectItem key={agent} value={agent}>
+                            {agent}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    {fieldErrors.targetAgent && (
+                      <FieldError id="model-target-agent-error">
+                        {zh
+                          ? "请选择当前服务下已连接的本地 Agent"
+                          : "Select a local Agent connected to this service"}
+                      </FieldError>
+                    )}
+                  </div>
+                ) : (
+                  <p className="model-field-hint">
+                    {zh
+                      ? "暂未检测到已接入本机的 Agent。可先复制下方通用提示词让你的 Agent 完成配置，再点击检查。"
+                      : "No local Agent is registered with Desktop yet. Copy the setup prompt below for your Agent, then return here to check."}
+                  </p>
+                )}
                 <div className="model-prompt-block">
                   <strong>{zh ? "复制提示词" : "Copy prompt"}</strong>
                   <p>
@@ -2204,7 +3339,7 @@ function ModelConfigurationDialog({
                     size="sm"
                     type="button"
                     variant="outline"
-                    disabled={!targetAgent}
+                    disabled={simulated && !targetAgent}
                     onClick={() => void copyPrompt()}
                   >
                     <Copy aria-hidden="true" />
@@ -2220,6 +3355,35 @@ function ModelConfigurationDialog({
               </div>
             ) : (
               <div className="manual-model-configuration">
+                {!simulated && (
+                  <div className="form-field">
+                    <label htmlFor="model-protocol">
+                      {zh ? "接入协议" : "Protocol"}
+                    </label>
+                    <Select
+                      value={protocol}
+                      onValueChange={(value) => {
+                        setProtocol(value as ModelProtocol);
+                        setManualConnected(false);
+                        setAvailableModels([]);
+                        setDetectedDimension(null);
+                        setManualSaveAttempted(false);
+                        setConnectivityError(null);
+                      }}
+                    >
+                      <SelectTrigger id="model-protocol">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {protocolChoices.map((choice) => (
+                          <SelectItem key={choice} value={choice}>
+                            {protocolLabel(choice, language)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
                 <div className="form-field">
                   <label htmlFor="model-endpoint">
                     {zh ? "服务地址" : "Endpoint"}
@@ -2235,6 +3399,8 @@ function ModelConfigurationDialog({
                     onChange={(event) => {
                       setEndpoint(event.target.value);
                       setManualConnected(false);
+                      setAvailableModels([]);
+                      setDetectedDimension(null);
                       setManualSaveAttempted(false);
                       setConnectivityError(null);
                     }}
@@ -2307,10 +3473,47 @@ function ModelConfigurationDialog({
                   {manualConnected && (
                     <span className="model-connectivity-success" role="status">
                       <CircleCheck aria-hidden="true" />
-                      {zh ? "已获取可用模型" : "Available models loaded"}
+                      {connectivitySuccessText(
+                        simulated,
+                        modelsListingSupported,
+                        zh,
+                        zh
+                          ? "接入地址可达；该接口不支持模型列表，请手动填写模型名称"
+                          : "Endpoint reachable; enter the model name manually",
+                      )}
                     </span>
                   )}
                 </div>
+                {!simulated && (
+                  <div className="form-field">
+                    <label htmlFor="model-credential-storage">
+                      {zh ? "凭据保存方式" : "Credential storage"}
+                    </label>
+                    <Select
+                      value={storage}
+                      onValueChange={(value) =>
+                        setStorage(value as StorageChoice)
+                      }
+                    >
+                      <SelectTrigger id="model-credential-storage">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="persistent">
+                          {zh ? "系统凭据存储" : "System credential store"}
+                        </SelectItem>
+                        <SelectItem value="session_only">
+                          {zh ? "仅本次会话" : "Current session only"}
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <p className="model-field-hint">
+                      {zh
+                        ? "本机服务会在校验通过后于受保护的 .env 文件中使用该凭据。"
+                        : "Desktop keeps keys in your chosen storage; the local Server reads active credentials from its protected .env file."}
+                    </p>
+                  </div>
+                )}
                 {generation && (
                   <div className="form-field">
                     <label htmlFor="generation-model-name">
@@ -2320,21 +3523,19 @@ function ModelConfigurationDialog({
                       id="generation-model-name"
                       value={generationModel}
                       disabled={!manualConnected}
-                      options={generationModelOptions}
+                      options={
+                        simulated ? generationModelOptions : availableModels
+                      }
                       invalid={
                         fieldErrors.generationModel || modelValidationError
                       }
                       describedBy="generation-model-name-error"
                       menuLabel={zh ? "显示可用模型" : "Show available models"}
-                      placeholder={
-                        manualConnected
-                          ? zh
-                            ? "选择或输入生成模型"
-                            : "Select or enter a model"
-                          : zh
-                            ? "请先校验 API Key 的连通性"
-                            : "Check the API key connection first"
-                      }
+                      placeholder={connectFirstOrModelPlaceholder(
+                        manualConnected,
+                        "选择或输入生成模型",
+                        zh,
+                      )}
                       onChange={(value) => {
                         setGenerationModel(value);
                         setModelValidationError(false);
@@ -2363,21 +3564,19 @@ function ModelConfigurationDialog({
                       id="embedding-model-name"
                       value={embeddingModel}
                       disabled={!manualConnected}
-                      options={embeddingModelOptions}
+                      options={
+                        simulated ? embeddingModelOptions : availableModels
+                      }
                       invalid={
                         fieldErrors.embeddingModel || modelValidationError
                       }
                       describedBy="embedding-model-name-error"
                       menuLabel={zh ? "显示可用模型" : "Show available models"}
-                      placeholder={
-                        manualConnected
-                          ? zh
-                            ? "选择或输入嵌入模型"
-                            : "Select or enter a model"
-                          : zh
-                            ? "请先校验 API Key 的连通性"
-                            : "Check the API key connection first"
-                      }
+                      placeholder={connectFirstOrModelPlaceholder(
+                        manualConnected,
+                        "选择或输入嵌入模型",
+                        zh,
+                      )}
                       onChange={(value) => {
                         setEmbeddingModel(value);
                         setModelValidationError(false);
@@ -2393,6 +3592,44 @@ function ModelConfigurationDialog({
                         {zh
                           ? "该模型当前不可用，请检查名称或选择其他模型"
                           : "This model is unavailable. Check the name or choose another model."}
+                      </FieldError>
+                    )}
+                  </div>
+                )}
+                {!simulated && embedding && (
+                  <div className="form-field">
+                    <label htmlFor="embedding-dimension">
+                      {zh
+                        ? "向量维度（可选）"
+                        : "Embedding dimension (optional)"}
+                    </label>
+                    <Input
+                      id="embedding-dimension"
+                      inputMode="numeric"
+                      value={dimensionInput}
+                      placeholder={
+                        detectedDimension
+                          ? String(detectedDimension)
+                          : zh
+                            ? "留空则在校验时自动识别"
+                            : "Auto-detected during probe"
+                      }
+                      aria-invalid={fieldErrors.dimension || undefined}
+                      aria-describedby={
+                        fieldErrors.dimension
+                          ? "embedding-dimension-error"
+                          : undefined
+                      }
+                      onChange={(event) => {
+                        setDimensionInput(event.target.value);
+                        setConnectivityError(null);
+                      }}
+                    />
+                    {fieldErrors.dimension && (
+                      <FieldError id="embedding-dimension-error">
+                        {zh
+                          ? "请输入 1 到 65536 之间的整数维度"
+                          : "Enter an integer dimension between 1 and 65536"}
                       </FieldError>
                     )}
                   </div>
