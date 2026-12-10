@@ -16,7 +16,7 @@
 
 import type { CheckReport, DiscoveryResult } from "../generated/ipc";
 import type { operations } from "../generated/operations";
-import { operationSupported } from "./context";
+import { connectionProbeError, operationSupported } from "./context";
 
 export const connectionMessages = {
   zh: {
@@ -371,6 +371,21 @@ export function operationRestriction(
         ? discoveryMessage(report.discovery, language)
         : text.operation_unverified;
   }
+}
+
+export function checkReportFailureMessage(
+  report: CheckReport | undefined,
+  language: "zh" | "en",
+): string {
+  if (!report) {
+    return connectionError({ code: "compatibility_unverified" }, language);
+  }
+  const directError = connectionProbeError(report);
+  if (directError) return connectionError(directError, language);
+  if (report.discovery && report.discovery.status !== "supported") {
+    return discoveryMessage(report.discovery, language);
+  }
+  return connectionError({ code: "compatibility_unverified" }, language);
 }
 
 export function connectionErrorCode(error: unknown): string | null {

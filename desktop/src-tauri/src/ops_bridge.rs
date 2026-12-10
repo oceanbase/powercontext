@@ -16,7 +16,14 @@
 
 //! Native-only approvals and durable references for independent Ops v1 invocations.
 
-use crate::session_observations::{OpsCallObservation, SessionObservations};
+use crate::{
+    credentials::StorageChoice,
+    local_models::{
+        LocalModelCapability, LocalModelStore, ModelProtocol, PreparedModelCredential,
+        normalize_model_endpoint,
+    },
+    session_observations::{OpsCallObservation, SessionObservations},
+};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -378,19 +385,20 @@ impl OpsHost {
         input: OpsApprovalInput,
         emit: impl Fn(OpsProgress) + Send + 'static,
     ) -> Result<OpsOperationReply, OpsBridgeError> {
-        self.approved(input, false, emit)
+        self.approved(input, false, None, emit)
     }
     pub fn resume(
         &self,
         input: OpsApprovalInput,
         emit: impl Fn(OpsProgress) + Send + 'static,
     ) -> Result<OpsOperationReply, OpsBridgeError> {
-        self.approved(input, true, emit)
+        self.approved(input, true, None, emit)
     }
     fn approved(
         &self,
         input: OpsApprovalInput,
         resume: bool,
+        secrets: Option<Value>,
         emit: impl Fn(OpsProgress) + Send + 'static,
     ) -> Result<OpsOperationReply, OpsBridgeError> {
         if Uuid::parse_str(&input.approval_id).is_err() || !trust::is_digest(&input.plan_id) {
@@ -440,6 +448,9 @@ impl OpsHost {
         let mut fields = json!({"operation_id":id, "plan":approval.plan, "authorization":{"plan_id":input.plan_id,"approved":true}});
         if let Some(reference) = approval.resume {
             fields["expected_attempt"] = reference.expected_attempt.into();
+        }
+        if let Some(secrets) = secrets {
+            fields["secrets"] = secrets;
         }
         self.operation(&binding, action, id, fields, guard, move |mut progress| {
             progress.approval_id = Some(approval_id.clone());
@@ -536,12 +547,609 @@ impl OpsHost {
             Duration::from_secs(1800)
         } else if action == OpsAction::Preflight {
             Duration::from_secs(180)
+        } else if action == OpsAction::ModelCheck {
+            Duration::from_secs(90)
         } else {
             Duration::from_secs(30)
         };
         #[cfg(test)]
         let deadline = self.0.deadline.unwrap_or(deadline);
         process::run(launch, body, deadline, guard, emit)
+    }
+
+    pub fn model_status(&self, store: Option<&LocalModelStore>) -> OpsLocalModelStatusReply {
+        let mut reply = match self
+            .read(OpsAction::ModelStatus)
+            .and_then(|(v, code)| wire::model_status(&v, code))
+        {
+            Ok(reply) => reply,
+            Err(error) => OpsLocalModelStatusReply {
+                outcome: OpsOutcome::Unknown,
+                generation: None,
+                embedding: None,
+                revision: None,
+                staging: None,
+                error: None,
+                bridge_error: Some(error),
+                exit_code: None,
+            },
+        };
+        if let Some(store) = store {
+            if let Some(generation) = reply.generation.as_mut()
+                && let Ok(state) = store.credential_state(
+                    LocalModelCapability::Generation,
+                    generation.endpoint.as_deref(),
+                    generation.has_env_credential,
+                )
+            {
+                generation.credential_state = state;
+            }
+            if let Some(embedding) = reply.embedding.as_mut()
+                && let Ok(state) = store.credential_state(
+                    LocalModelCapability::Embedding,
+                    embedding.endpoint.as_deref(),
+                    embedding.has_env_credential,
+                )
+            {
+                embedding.credential_state = state;
+            }
+        }
+        reply
+    }
+
+    pub fn check_local_model(
+        &self,
+        store: Option<&LocalModelStore>,
+        input: OpsLocalModelCheckInput,
+    ) -> OpsLocalModelCheckReply {
+        let Ok(endpoint) = normalize_model_endpoint(&input.endpoint) else {
+            return rejected_model_check(OpsErrorCode::EndpointInvalid, None);
+        };
+        if input.capability == LocalModelCapability::Embedding
+            && input.protocol == ModelProtocol::Anthropic
+        {
+            return rejected_model_check(OpsErrorCode::CapabilityUnsupported, None);
+        }
+        let prepared = if let Some(store) = store {
+            store.resolve_for_check(
+                input.capability,
+                &endpoint,
+                input.api_key,
+                input.use_stored_credential,
+            )
+        } else if let Some(secret) = input.api_key {
+            Ok(PreparedModelCredential::Secret(secret))
+        } else if input.use_stored_credential {
+            Ok(PreparedModelCredential::UseOpsEnv)
+        } else {
+            Err(crate::error::SafeError::CredentialMissing)
+        };
+        let prepared = match prepared {
+            Ok(value) => value,
+            Err(err) => return map_credential_error_to_check_reply(err),
+        };
+        self.run_model_check(
+            input.capability,
+            input.protocol,
+            &endpoint,
+            input.model.as_deref(),
+            input.dimension,
+            &prepared,
+        )
+    }
+
+    fn run_model_check(
+        &self,
+        capability: LocalModelCapability,
+        protocol: ModelProtocol,
+        endpoint: &str,
+        model: Option<&str>,
+        dimension: Option<u32>,
+        credential: &PreparedModelCredential,
+    ) -> OpsLocalModelCheckReply {
+        let guard = match self.enter(OpsAction::ModelCheck) {
+            Ok(guard) => guard,
+            Err(err) => return failed_model_check_bridge(err),
+        };
+        let binding = match self.0.trust.binding() {
+            Ok(binding) => binding,
+            Err(err) => return failed_model_check_bridge(err),
+        };
+        let mut fields = json!({
+            "capability": match capability {
+                LocalModelCapability::Generation => "generation",
+                LocalModelCapability::Embedding => "embedding",
+            },
+            "protocol": protocol.wire_name(),
+            "endpoint": endpoint,
+        });
+        if let Some(model_name) = model {
+            let trimmed = model_name.trim();
+            if trimmed.is_empty()
+                || trimmed.len() > 256
+                || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
+                return failed_model_check_bridge(OpsBridgeError::InvalidInput);
+            }
+            fields["model"] = trimmed.into();
+        }
+        if let Some(dim) = dimension {
+            fields["dimension"] = dim.into();
+        }
+        match credential {
+            PreparedModelCredential::Secret(secret) => {
+                fields["secrets"] = json!({"api_key": secret.expose()});
+            }
+            PreparedModelCredential::UseOpsEnv => {
+                fields["use_env_credential"] = true.into();
+            }
+        }
+        match self
+            .invoke(
+                &binding,
+                OpsAction::ModelCheck,
+                request(OpsAction::ModelCheck, fields),
+                guard,
+                |_| {},
+            )
+            .and_then(|(v, code)| wire::model_check(&v, code))
+        {
+            Ok(reply) => reply,
+            Err(err) => failed_model_check_bridge(err),
+        }
+    }
+
+    pub fn save_local_model_config(
+        &self,
+        store: &LocalModelStore,
+        input: OpsLocalModelSaveInput,
+        emit: impl Fn(OpsProgress) + Send + 'static,
+    ) -> OpsLocalModelSaveReply {
+        let Ok(endpoint) = normalize_model_endpoint(&input.endpoint) else {
+            return OpsLocalModelSaveReply {
+                outcome: OpsOutcome::Rejected,
+                model_status: None,
+                operation: None,
+                error: Some(OpsErrorCode::EndpointInvalid),
+                bridge_error: None,
+                exit_code: None,
+            };
+        };
+        if input.capability == LocalModelCapability::Embedding
+            && input.protocol == ModelProtocol::Anthropic
+        {
+            return OpsLocalModelSaveReply {
+                outcome: OpsOutcome::Rejected,
+                model_status: None,
+                operation: None,
+                error: Some(OpsErrorCode::CapabilityUnsupported),
+                bridge_error: None,
+                exit_code: None,
+            };
+        }
+        let model_name = input.model.trim().to_owned();
+        if model_name.is_empty()
+            || model_name.len() > 256
+            || model_name
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        {
+            return OpsLocalModelSaveReply {
+                outcome: OpsOutcome::Rejected,
+                model_status: None,
+                operation: None,
+                error: None,
+                bridge_error: Some(OpsBridgeError::InvalidInput),
+                exit_code: None,
+            };
+        }
+
+        let (prepared, staged) = match store.prepare_write(
+            input.capability,
+            &endpoint,
+            input.api_key,
+            input.use_stored_credential,
+            input.storage,
+        ) {
+            Ok(pair) => pair,
+            Err(err) => {
+                let code = match err {
+                    crate::error::SafeError::CredentialMissing => {
+                        Some(OpsErrorCode::CredentialMissing)
+                    }
+                    _ => None,
+                };
+                let bridge = if code.is_some() {
+                    None
+                } else {
+                    Some(match err {
+                        crate::error::SafeError::InvalidCredential => OpsBridgeError::InvalidInput,
+                        crate::error::SafeError::CredentialUnavailable => OpsBridgeError::Storage,
+                        _ => OpsBridgeError::Storage,
+                    })
+                };
+                return OpsLocalModelSaveReply {
+                    outcome: if code.is_some() {
+                        OpsOutcome::Rejected
+                    } else {
+                        OpsOutcome::Unknown
+                    },
+                    model_status: Some(self.model_status(Some(store))),
+                    operation: None,
+                    error: code,
+                    bridge_error: bridge,
+                    exit_code: None,
+                };
+            }
+        };
+
+        let check = self.run_model_check(
+            input.capability,
+            input.protocol,
+            &endpoint,
+            Some(&model_name),
+            input.dimension,
+            &prepared,
+        );
+        if check.outcome != OpsOutcome::Succeeded || !check.model_validated {
+            store.rollback(staged);
+            let (outcome, error) = if check.outcome == OpsOutcome::Succeeded {
+                (
+                    OpsOutcome::Rejected,
+                    check.error.or(Some(OpsErrorCode::ModelUnsupported)),
+                )
+            } else {
+                (check.outcome, check.error)
+            };
+            return OpsLocalModelSaveReply {
+                outcome,
+                model_status: Some(self.model_status(Some(store))),
+                operation: None,
+                error,
+                bridge_error: check.bridge_error,
+                exit_code: check.exit_code,
+            };
+        }
+
+        let mut options = OpsOptions {
+            restart: Some(input.restart),
+            ..OpsOptions::default()
+        };
+        let use_env = matches!(&prepared, PreparedModelCredential::UseOpsEnv);
+        match input.capability {
+            LocalModelCapability::Generation => {
+                options.generation_model = Some(model_name);
+                options.generation_base_url = Some(endpoint);
+                options.generation_protocol = Some(input.protocol);
+                if use_env {
+                    options.generation_use_env_credential = Some(true);
+                }
+            }
+            LocalModelCapability::Embedding => {
+                let Some(dimension) = input.dimension.or(check.detected_dimension) else {
+                    store.rollback(staged);
+                    return OpsLocalModelSaveReply {
+                        outcome: OpsOutcome::Rejected,
+                        model_status: Some(self.model_status(Some(store))),
+                        operation: None,
+                        error: Some(OpsErrorCode::EmbeddingDimensionMismatch),
+                        bridge_error: None,
+                        exit_code: None,
+                    };
+                };
+                options.embedding_model = Some(model_name);
+                options.embedding_base_url = Some(endpoint);
+                options.embedding_protocol = Some(input.protocol);
+                options.embedding_dimension = Some(dimension);
+                options.embedding_send_dimensions = check.send_dimensions;
+                if use_env {
+                    options.embedding_use_env_credential = Some(true);
+                }
+            }
+        }
+
+        let preflight = match self.preflight(OpsPreflightInput {
+            operation: OpsOperation::ConfigApply,
+            options,
+            resume: None,
+        }) {
+            Ok(reply) => reply,
+            Err(err) => {
+                store.rollback(staged);
+                return OpsLocalModelSaveReply {
+                    outcome: OpsOutcome::Unknown,
+                    model_status: Some(self.model_status(Some(store))),
+                    operation: None,
+                    error: None,
+                    bridge_error: Some(err),
+                    exit_code: None,
+                };
+            }
+        };
+        let Some(approval) = preflight.approval else {
+            store.rollback(staged);
+            return OpsLocalModelSaveReply {
+                outcome: preflight.outcome,
+                model_status: Some(self.model_status(Some(store))),
+                operation: None,
+                error: preflight.error,
+                bridge_error: preflight.bridge_error,
+                exit_code: preflight.exit_code,
+            };
+        };
+
+        let secrets_value = match &prepared {
+            PreparedModelCredential::Secret(secret) => match input.capability {
+                LocalModelCapability::Generation => {
+                    Some(json!({"generation_api_key": secret.expose()}))
+                }
+                LocalModelCapability::Embedding => {
+                    Some(json!({"embedding_api_key": secret.expose()}))
+                }
+            },
+            PreparedModelCredential::UseOpsEnv => None,
+        };
+        let op_reply = match self.approved(
+            OpsApprovalInput {
+                approval_id: approval.approval_id,
+                plan_id: approval.plan_id,
+            },
+            false,
+            secrets_value,
+            emit,
+        ) {
+            Ok(reply) => reply,
+            Err(err) => {
+                store.rollback(staged);
+                return OpsLocalModelSaveReply {
+                    outcome: OpsOutcome::Unknown,
+                    model_status: Some(self.model_status(Some(store))),
+                    operation: None,
+                    error: None,
+                    bridge_error: Some(err),
+                    exit_code: None,
+                };
+            }
+        };
+
+        if op_reply.outcome != OpsOutcome::Succeeded {
+            store.rollback(staged);
+            let error = op_reply.error.or_else(|| {
+                op_reply
+                    .status
+                    .as_ref()
+                    .and_then(|s| s.result.as_ref().and_then(|r| r.error))
+            });
+            return OpsLocalModelSaveReply {
+                outcome: op_reply.outcome,
+                model_status: Some(self.model_status(Some(store))),
+                error,
+                bridge_error: op_reply.bridge_error,
+                exit_code: op_reply.exit_code,
+                operation: Some(op_reply),
+            };
+        }
+
+        if let Err(_commit_err) = store.commit(staged) {
+            return OpsLocalModelSaveReply {
+                outcome: OpsOutcome::PartialFailure,
+                model_status: Some(self.model_status(Some(store))),
+                operation: Some(op_reply),
+                error: None,
+                bridge_error: Some(OpsBridgeError::Storage),
+                exit_code: None,
+            };
+        }
+
+        OpsLocalModelSaveReply {
+            outcome: OpsOutcome::Succeeded,
+            model_status: Some(self.model_status(Some(store))),
+            operation: Some(op_reply),
+            error: None,
+            bridge_error: None,
+            exit_code: None,
+        }
+    }
+
+    pub fn check_agent_model_config(
+        &self,
+        store: &LocalModelStore,
+        input: OpsAgentModelCheckInput,
+        emit: impl Fn(OpsProgress) + Send + 'static,
+    ) -> OpsAgentModelCheckReply {
+        let status = self.model_status(Some(store));
+        if status.outcome != OpsOutcome::Succeeded {
+            return OpsAgentModelCheckReply {
+                status: OpsAgentModelCheckStatus::Rejected,
+                error: status.error,
+                bridge_error: status.bridge_error,
+                model_status: Some(status),
+                staged: None,
+            };
+        }
+        if let Some(staging_err) = status.staging.as_ref().and_then(|s| s.error) {
+            return OpsAgentModelCheckReply {
+                status: OpsAgentModelCheckStatus::Rejected,
+                model_status: Some(status),
+                staged: None,
+                error: Some(staging_err),
+                bridge_error: None,
+            };
+        }
+
+        let current_cap = match input.capability {
+            LocalModelCapability::Generation => status.generation.clone(),
+            LocalModelCapability::Embedding => status.embedding.clone(),
+        };
+        let staged_cap = status
+            .staging
+            .as_ref()
+            .and_then(|s| match input.capability {
+                LocalModelCapability::Generation => s.generation.clone(),
+                LocalModelCapability::Embedding => s.embedding.clone(),
+            });
+        let target_revision = current_cap
+            .as_ref()
+            .and_then(|cap| cap.revision.as_deref())
+            .or(status.revision.as_deref());
+        let revision_changed = input
+            .baseline_revision
+            .as_deref()
+            .is_none_or(|base| target_revision != Some(base));
+        let cap_matches_staged = |staged: &OpsStagedModelSummary| {
+            current_cap.as_ref().is_some_and(|cap| {
+                cap.configured
+                    && cap.endpoint.as_deref() == Some(staged.endpoint.as_str())
+                    && cap.model.as_deref() == Some(staged.model.as_str())
+                    && cap.protocol == Some(staged.protocol)
+                    && (input.capability != LocalModelCapability::Embedding
+                        || cap.dimension == staged.dimension)
+            })
+        };
+
+        if let Some(staged) = staged_cap
+            && !cap_matches_staged(&staged)
+        {
+            let vault_has = store
+                .has_vault_or_session_credential(input.capability, &staged.endpoint)
+                .unwrap_or(false);
+            let env_matches = current_cap.as_ref().is_some_and(|cap| {
+                cap.has_env_credential && cap.endpoint.as_deref() == Some(staged.endpoint.as_str())
+            });
+            if !vault_has && !env_matches {
+                return OpsAgentModelCheckReply {
+                    status: OpsAgentModelCheckStatus::StagedNeedsCredential,
+                    model_status: Some(status),
+                    staged: Some(staged),
+                    error: None,
+                    bridge_error: None,
+                };
+            }
+            let saved = self.save_local_model_config(
+                store,
+                OpsLocalModelSaveInput {
+                    capability: input.capability,
+                    protocol: staged.protocol,
+                    endpoint: staged.endpoint.clone(),
+                    model: staged.model.clone(),
+                    dimension: staged.dimension,
+                    api_key: None,
+                    use_stored_credential: true,
+                    storage: StorageChoice::Persistent,
+                    restart: true,
+                },
+                emit,
+            );
+            if saved.outcome == OpsOutcome::Succeeded {
+                return OpsAgentModelCheckReply {
+                    status: OpsAgentModelCheckStatus::Applied,
+                    model_status: saved.model_status,
+                    staged: None,
+                    error: None,
+                    bridge_error: None,
+                };
+            }
+            return OpsAgentModelCheckReply {
+                status: OpsAgentModelCheckStatus::Rejected,
+                model_status: saved.model_status,
+                staged: Some(staged),
+                error: saved.error,
+                bridge_error: saved.bridge_error,
+            };
+        }
+
+        if revision_changed
+            && let Some(ref cap) = current_cap
+            && cap.configured
+            && let (Some(endpoint), Some(model)) = (cap.endpoint.as_deref(), cap.model.as_deref())
+        {
+            let protocol = cap.protocol.unwrap_or(ModelProtocol::OpenaiChat);
+            let check = self.check_local_model(
+                Some(store),
+                OpsLocalModelCheckInput {
+                    capability: input.capability,
+                    protocol,
+                    endpoint: endpoint.to_owned(),
+                    model: Some(model.to_owned()),
+                    dimension: cap.dimension,
+                    api_key: None,
+                    use_stored_credential: true,
+                },
+            );
+            if check.outcome == OpsOutcome::Succeeded && check.model_validated {
+                return OpsAgentModelCheckReply {
+                    status: OpsAgentModelCheckStatus::Applied,
+                    model_status: Some(self.model_status(Some(store))),
+                    staged: None,
+                    error: None,
+                    bridge_error: None,
+                };
+            }
+            return OpsAgentModelCheckReply {
+                status: OpsAgentModelCheckStatus::Rejected,
+                model_status: Some(status),
+                staged: None,
+                error: check.error,
+                bridge_error: check.bridge_error,
+            };
+        }
+
+        OpsAgentModelCheckReply {
+            status: OpsAgentModelCheckStatus::Unchanged,
+            model_status: Some(status),
+            staged: None,
+            error: None,
+            bridge_error: None,
+        }
+    }
+}
+
+fn rejected_model_check(
+    error: OpsErrorCode,
+    bridge_error: Option<OpsBridgeError>,
+) -> OpsLocalModelCheckReply {
+    OpsLocalModelCheckReply {
+        outcome: OpsOutcome::Rejected,
+        available_models: vec![],
+        models_listing_supported: false,
+        model_validated: false,
+        detected_dimension: None,
+        send_dimensions: None,
+        error: Some(error),
+        bridge_error,
+        exit_code: None,
+    }
+}
+
+fn failed_model_check_bridge(error: OpsBridgeError) -> OpsLocalModelCheckReply {
+    OpsLocalModelCheckReply {
+        outcome: OpsOutcome::Unknown,
+        available_models: vec![],
+        models_listing_supported: false,
+        model_validated: false,
+        detected_dimension: None,
+        send_dimensions: None,
+        error: None,
+        bridge_error: Some(error),
+        exit_code: None,
+    }
+}
+
+fn map_credential_error_to_check_reply(error: crate::error::SafeError) -> OpsLocalModelCheckReply {
+    match error {
+        crate::error::SafeError::InvalidEndpoint => {
+            rejected_model_check(OpsErrorCode::EndpointInvalid, None)
+        }
+        crate::error::SafeError::CredentialMissing => {
+            rejected_model_check(OpsErrorCode::CredentialMissing, None)
+        }
+        crate::error::SafeError::InvalidCredential => {
+            failed_model_check_bridge(OpsBridgeError::InvalidInput)
+        }
+        crate::error::SafeError::CredentialUnavailable | crate::error::SafeError::Storage => {
+            failed_model_check_bridge(OpsBridgeError::Storage)
+        }
+        _ => failed_model_check_bridge(OpsBridgeError::InvalidInput),
     }
 }
 fn request(action: OpsAction, mut fields: Value) -> Value {
