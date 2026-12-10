@@ -32,7 +32,7 @@ fn script(directory: &Path, body: &str) -> std::path::PathBuf {
 }
 
 fn admitted() -> AdmittedSend {
-    AdmittedSend {binding:"approved-prompt".into(),payload:serde_json::to_vec(&json!({
+    AdmittedSend {live:None,binding:"approved-prompt".into(),payload:serde_json::to_vec(&json!({
         "model":"sonnet","messages":[{"role":"user","content":"ordinary request"}],"stream":false
     })).unwrap().into(),target_url:"claude-cli://execute".into(),headers:vec![],stream:false}
 }
