@@ -20,6 +20,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import ci_docker_smoke
 import pytest
 import yaml
 from ci_docker_release import REPOSITORY, resolve_release
@@ -184,8 +185,6 @@ def test_release_publication_waits_for_acceptance_and_dry_run_has_no_login_job()
 
 
 def test_license_acceptance_uses_the_selected_release_declaration(tmp_path, monkeypatch):
-    from scripts import ci_docker_smoke
-
     (tmp_path / "pyproject.toml").write_text('[project]\nlicense-files = ["LICENSE", "LICENSES/*"]\n')
     (tmp_path / "LICENSE").write_text("release license")
     (tmp_path / "LICENSES").mkdir()
