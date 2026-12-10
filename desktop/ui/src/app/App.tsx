@@ -57,6 +57,7 @@ import { ServiceAgentWorkspace } from "./ServiceAgentWorkspace";
 import {
   LocalServiceDeploymentDialog,
   type LocalServiceAction,
+  type LocalServiceRecovery,
 } from "./LocalServiceDeploymentDialog";
 import { connectionError, connectionMessages } from "./connection-messages";
 import { ErrorFeedback } from "./ErrorFeedback";
@@ -280,6 +281,7 @@ export function App() {
   const [localServiceRevision, setLocalServiceRevision] = useState(0);
   const [localServiceDialogOpen, setLocalServiceDialogOpen] = useState(false);
   const localServiceTrigger = useRef<HTMLElement | null>(null);
+  const retainedLocalRestart = useRef<LocalServiceRecovery | null>(null);
   function openLocalService(action?: LocalServiceAction) {
     localServiceTrigger.current =
       document.activeElement instanceof HTMLElement
@@ -1031,6 +1033,7 @@ export function App() {
           }
           getGeneration={() => currentState.current?.generation}
           captureRestartRecovery={prepareLocalRestartRecovery}
+          retainedRestart={retainedLocalRestart}
           connect={connectManagedLocalService}
           onVerified={finishLocalSetup}
           returnFocus={() =>

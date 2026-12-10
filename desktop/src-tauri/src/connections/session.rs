@@ -750,13 +750,12 @@ impl ConnectionManager {
             }
             let identity = NativeIdentity::from_report(&report)?;
             let server_id = server.server_id.clone();
+            // The candidate has not replaced the active connection yet.
             Some(
                 Self::cancellable(&mut cancelled, async {
-                    self.identity_unchanged(&api, &identity, Some(server_id.as_str()), generation)
-                        .await?;
+                    Self::verify_identity(&api, &identity, Some(server_id.as_str())).await?;
                     let readiness = api.readiness().await;
-                    self.identity_unchanged(&api, &identity, Some(server_id.as_str()), generation)
-                        .await?;
+                    Self::verify_identity(&api, &identity, Some(server_id.as_str())).await?;
                     let readiness = readiness?;
                     if readiness.status == ReadinessStatus::NotReady {
                         return Err(SafeError::RuntimeNotReady.into());
@@ -769,11 +768,9 @@ impl ConnectionManager {
                             .as_secs(),
                     );
                     let default = api.default_scope().await?;
-                    self.identity_unchanged(&api, &identity, Some(server_id.as_str()), generation)
-                        .await?;
+                    Self::verify_identity(&api, &identity, Some(server_id.as_str())).await?;
                     let exact = api.scope(&default.scope_id).await?;
-                    self.identity_unchanged(&api, &identity, Some(server_id.as_str()), generation)
-                        .await?;
+                    Self::verify_identity(&api, &identity, Some(server_id.as_str())).await?;
                     match api.server_info().await? {
                         crate::transport::DiscoveryDocument::Server(current)
                             if current.server_id == server_id

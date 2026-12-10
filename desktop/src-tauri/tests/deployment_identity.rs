@@ -1659,6 +1659,45 @@ async fn not_ready_local_service_does_not_replace_a_verified_context() {
 }
 
 #[tokio::test]
+async fn local_handoff_identity_failure_preserves_the_selected_space_on_another_service() {
+    let current = Fixture::new(false).await;
+    let generation = current.select().await;
+    let local = Fixture::new(false).await;
+    local.replace();
+    let endpoint = local.manager.state().unwrap().profiles[0].endpoint.clone();
+    local.state.lock().unwrap().pause = Some("/v1/scopes/default".into());
+    let manager = current.manager.clone();
+    let handoff = tokio::spawn(async move {
+        manager
+            .connect_local(
+                generation,
+                endpoint,
+                common::PROFILE_ID.into(),
+                "synthetic".into(),
+            )
+            .await
+    });
+
+    local.entered().await;
+    local.state.lock().unwrap().identity_response =
+        Some((503, json!({"error":{"code":"runtime_not_ready"}})));
+    local.release.notify_one();
+
+    let failure = timeout(Duration::from_secs(5), handoff)
+        .await
+        .unwrap()
+        .unwrap()
+        .err()
+        .unwrap();
+    assert_eq!(failure.code, SafeError::RuntimeNotReady);
+    let state = current.manager.state().unwrap();
+    let active = state.active.unwrap();
+    assert_eq!(active.connection_id, current.id);
+    assert_eq!(active.generation, state.generation);
+    assert_eq!(active.scope.unwrap().scope_id, "scope-a");
+}
+
+#[tokio::test]
 async fn local_scope_retention_requires_the_same_deployment_and_rechecks_it_after_the_exact_read() {
     for replace_during_read in [false, true] {
         let fixture = Fixture::new(false).await;

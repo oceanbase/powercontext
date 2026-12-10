@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageFeedback } from "@/components/ui/feedback";
@@ -49,6 +49,10 @@ export type LocalServiceAction =
   | { kind: "operation"; operation: OpsOperation; options?: OpsOptions };
 
 type RestoreScope = () => Promise<void>;
+export type LocalServiceRecovery = {
+  operationId: string;
+  restoreScope: RestoreScope;
+};
 
 type Recovery = {
   reference: Required<
@@ -286,6 +290,7 @@ export function LocalServiceDeploymentDialog({
   connectionPending,
   getGeneration,
   captureRestartRecovery,
+  retainedRestart,
   connect,
   onVerified,
   returnFocus,
@@ -300,6 +305,7 @@ export function LocalServiceDeploymentDialog({
   connectionPending: boolean;
   getGeneration: () => number | undefined;
   captureRestartRecovery?: (endpoint: string) => RestoreScope | undefined;
+  retainedRestart?: RefObject<LocalServiceRecovery | null>;
   connect: (
     generation: number,
     startupOperationId?: string,
@@ -432,16 +438,40 @@ export function LocalServiceDeploymentDialog({
     }
   }
 
+  function findRestartRecovery(operationId: string) {
+    const retained = retainedRestart?.current;
+    return retained?.operationId === operationId
+      ? retained.restoreScope
+      : undefined;
+  }
+
+  function keepRestartRecovery(
+    operationId: string,
+    restoreScope?: RestoreScope,
+  ) {
+    if (retainedRestart && restoreScope) {
+      retainedRestart.current = { operationId, restoreScope };
+    }
+  }
+
+  function clearRestartRecovery(operationId: string) {
+    if (retainedRestart?.current?.operationId === operationId) {
+      retainedRestart.current = null;
+    }
+  }
+
   async function checkPrevious(
     reference: Recovery["reference"],
-    restoreScope?: RestoreScope,
+    restoreScope = findRestartRecovery(reference.operationId),
   ) {
     const reply = await opsApi.operationStatus({
       operationId: reference.operationId,
     });
     if (!mounted.current) return "closed";
-    if (reply.outcome === "succeeded") return "succeeded";
-    if (reply.error === "operation_missing") return "missing";
+    if (reply.outcome === "succeeded" || reply.error === "operation_missing") {
+      clearRestartRecovery(reference.operationId);
+      return reply.outcome === "succeeded" ? "succeeded" : "missing";
+    }
     setPhase({ kind: "recover", recovery: { reference, reply, restoreScope } });
     return "unresolved";
   }
@@ -473,8 +503,14 @@ export function LocalServiceDeploymentDialog({
           ? { ...latest, operation: latest.operation, options: latest.options }
           : undefined;
       if (reference && !setup) {
-        const result = await checkPrevious(reference);
+        const restoreScope = findRestartRecovery(reference.operationId);
+        const result = await checkPrevious(reference, restoreScope);
         if (!mounted.current || result === "unresolved") return;
+        if (result === "succeeded" && restoreScope) {
+          onServiceChanged();
+          await completeOperation(restoreScope);
+          return;
+        }
       }
       if (!mounted.current) return;
       if (!setup) {
@@ -593,6 +629,8 @@ export function LocalServiceDeploymentDialog({
     try {
       unlisten = await subscribeOpsProgress((event) => {
         if (mounted.current && event.approvalId === plan.approvalId) {
+          if (event.accepted)
+            keepRestartRecovery(event.operationId, restoreScope);
           setPhase((current) =>
             current.kind === "running"
               ? {
@@ -617,6 +655,7 @@ export function LocalServiceDeploymentDialog({
       if (!mounted.current) return;
       onServiceChanged();
       if (reply.outcome === "succeeded") {
+        clearRestartRecovery(reply.operationId);
         if (plan.operation === "repair")
           await continueAfterRepair(restoreScope);
         else if (!setup) await completeOperation(restoreScope);
@@ -636,6 +675,7 @@ export function LocalServiceDeploymentDialog({
       } else if (reply.outcome === "rejected") {
         fail(outcomeCode(reply));
       } else {
+        keepRestartRecovery(reply.operationId, restoreScope);
         setPhase({
           kind: "recover",
           recovery: {
