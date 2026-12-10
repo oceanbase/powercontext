@@ -14,11 +14,11 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-{% from 'components/page-heading.html' import page_heading %}
+{% from 'components/page-heading.html' import page_heading with context %}
 {% if page == 'usage' %}
 {{ page_heading(t.usage_resources) }}
 <div class="observation-toolbar">
-  <span>{{ data.title }} · {{ t[period] }} · UTC</span>
+  <span>{{ t[period] }} · UTC</span>
   {% include 'components/period-picker.html' %}
 </div>
 {% else %}{% include 'components/processing-heading.html' %}{% endif %}
