@@ -123,6 +123,11 @@ Gateway 只有在可信的 Core 能力发现明确返回 `enforcing=false` 时�
 `completion: "complete"`，再次验证当前策略、身份和准备依赖。
 交付批准不能用于发送新请求，关联期限也不能延长发送期限；绑定不提供恰好一次执行保证。
 
+保护模式为 `disabled` 时，准许的 `before_send` 还会返回 `early_release: true`：这个模式不检查任何响应，执行器可以在
+这次请求的响应到达时就把它转发给调用方。这项许可只属于这一次请求，在转发任何字节之前就已确定；Core 不会中断已经在
+转发的响应。执行器仍要在收齐响应后调用 `before_release`，把完整响应与请求绑定关联起来。`shadow`、`advisory` 和
+`enforcing` 模式下不返回这个字段，执行器在 `before_release` 准许之前不交付任何内容。
+
 公开 carrier 当前支持完整 JSON。显式设置 `allow_streaming=true` 后，本地 protected transport 另外支持
 单 choice 的 OpenAI Chat SSE，以及以成功的 `response.completed` 事件结束的 Responses SSE。
 其他流式 profile 暂缓交付。按字节、时间、并发上限缓冲并检查完整流后，才交付原始字节；
