@@ -154,8 +154,7 @@ The workspace is the Git root, so the binding covers the checkout's subdirectori
 workspace key (ahead of any legacy `claude-code` workspace key). Binding a checkout once therefore applies across every
 PowerContext host on the machine. Clearing removes both the shared binding and Claude Code's legacy workspace binding,
 which also unbinds the checkout for every other host (any host that still has an older per-host binding returns to it);
-to restore a shared Scope across hosts, re-bind with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and check
-each host's diagnostic. A linked Git worktree that has no workspace binding of its own uses its main checkout's binding,
+to restore a shared Scope across hosts, re-bind with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and verify each host with `powercontext scope resolve --integration <host> --cwd <DIR>` (optionally cross-checking host diagnostics); to retire pre-upgrade per-host bindings so they do not return on a later clear, run `powercontext scope binding clear --cwd <DIR> --integration <host>` once per host in the main checkout (not a linked worktree) at the directory and path spelling that host originally bound, then re-bind the main checkout with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`. A linked Git worktree that has no workspace binding of its own uses its main checkout's binding,
 so a session started in such a worktree shares the checkout's Scope. Bind inside the worktree to give it a separate
 Scope. Binding and clearing there change only the worktree's own binding.
 

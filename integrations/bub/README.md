@@ -58,8 +58,7 @@ ahead of Bub's legacy directory key, then, in a linked Git worktree, the `shared
 and finally the Server default. Binding a checkout in any host or through `powercontext scope binding set --cwd`
 therefore applies to Bub as well, and a checkout's binding covers its linked worktrees until a worktree has a binding of
 its own. Clearing a checkout binding from the CLI or any host removes `shared` for every host (hosts that still have
-older per-host bindings return to them); re-bind with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and check
-each host's diagnostic to restore a shared Scope. Only the real Scope returned by the Server is cached and used for recall, capture, and
+older per-host bindings return to them); re-bind with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and verify each host with `powercontext scope resolve --integration <host> --cwd <DIR>` (optionally cross-checking host diagnostics); to retire pre-upgrade per-host bindings so they do not return on a later clear, run `powercontext scope binding clear --cwd <DIR> --integration <host>` once per host in the main checkout (not a linked worktree) at the directory and path spelling that host originally bound, then re-bind the main checkout with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`. Only the real Scope returned by the Server is cached and used for recall, capture, and
 tools.
 
 The recall query is the user's text, trimmed, with recognized credentials, such as `api_key=…` assignments, Bearer

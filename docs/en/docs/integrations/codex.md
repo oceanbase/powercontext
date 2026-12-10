@@ -171,7 +171,7 @@ script again without `--bind-scope` to print the Scope resolved for that directo
 `matched_key` (`"explicit"`, `"<integration>:<kind>:<id>"`, or `"default"`). `--clear-scope` removes both the shared
 workspace binding and Codex's legacy workspace binding for that checkout, which also unbinds the checkout for every
 other PowerContext host (hosts that still have older per-host bindings fall back to them); re-bind with
-`powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and check each host's diagnostic to unify them again.
+`powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and verify each host with `powercontext scope resolve --integration <host> --cwd <DIR>` (optionally cross-checking host diagnostics); to retire pre-upgrade per-host bindings so they do not return on a later clear, run `powercontext scope binding clear --cwd <DIR> --integration <host>` once per host in the main checkout (not a linked worktree) at the directory and path spelling that host originally bound, then re-bind the main checkout with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`.
 
 `POWERCONTEXT_CODEX_SCOPE_ID` still takes precedence. A Session that already started keeps the Session binding written
 at startup. A new Session in that Git root uses the workspace binding when no explicit variable and no earlier Session

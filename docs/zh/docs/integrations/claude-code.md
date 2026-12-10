@@ -137,7 +137,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/workspace_scope.py" \
 resolver 只把 workspace 路径哈希用作外部 binding key，不会根据 Git remote 或目录生成 Scope ID。只有确实需要
 主动隔离或共享时，才设置显式 Scope。
 
-workspace 指 Git 根目录，因此这条绑定覆盖 checkout 的子目录，并写入跨宿主的 `shared` workspace 键（解析时优先于任何旧的 `claude-code` workspace 键）。对同一 checkout 绑定一次即可在本机所有 PowerContext 宿主间生效；执行清除会一并移除该共享绑定与 Claude Code 的旧 workspace 绑定，这也会同步解除该 checkout 上其他所有宿主的共享绑定（仍保有升级前旧绑定的宿主将回退至各自旧绑定），如需恢复跨宿主共享请执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` 重新绑定并运行各宿主诊断核对。没有自己 workspace binding 的 linked Git worktree，
+workspace 指 Git 根目录，因此这条绑定覆盖 checkout 的子目录，并写入跨宿主的 `shared` workspace 键（解析时优先于任何旧的 `claude-code` workspace 键）。对同一 checkout 绑定一次即可在本机所有 PowerContext 宿主间生效；执行清除会一并移除该共享绑定与 Claude Code 的旧 workspace 绑定，这也会同步解除该 checkout 上其他所有宿主的共享绑定（仍保有升级前旧绑定的宿主将回退至各自旧绑定），如需恢复跨宿主共享请执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` 重新绑定并用 `powercontext scope resolve --integration <host> --cwd <DIR>` 逐一核对各宿主（也可配合宿主诊断交叉检查）；如需彻底清理升级前的单宿主旧绑定以免后续清除时回退，请在主检出（非 linked worktree）且与该宿主原绑定一致的目录与路径拼写下，按宿主逐个执行 `powercontext scope binding clear --cwd <DIR> --integration <host>`，再在主检出重新执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`。没有自己 workspace binding 的 linked Git worktree，
 会使用其主 checkout 的绑定，所以在这类 worktree 中启动的会话与 checkout 共用同一个 Scope。
 要让 worktree 使用单独的 Scope，在 worktree 内执行绑定；在那里绑定或清除，只会改动该 worktree 自己的绑定。
 

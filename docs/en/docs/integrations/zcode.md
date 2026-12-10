@@ -393,7 +393,7 @@ The Hook selects a Scope through `POWERCONTEXT_ZCODE_SCOPE_ID`, then current ses
 Git-root or workspace path is hashed into an external binding key; the path itself is not a Scope ID. Binding a checkout
 writes the `shared` key so every PowerContext host shares the Scope, while `unbind` removes both the `shared` key and
 ZCode's legacy key (unbinding the checkout for every other host too, so hosts that still have older per-host bindings
-return to them; re-bind with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and check each host's diagnostic
+return to them; re-bind with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and verify each host with `powercontext scope resolve --integration <host> --cwd <DIR>` (optionally cross-checking host diagnostics); to retire pre-upgrade per-host bindings so they do not return on a later clear, run `powercontext scope binding clear --cwd <DIR> --integration <host>` once per host in the main checkout (not a linked worktree) at the directory and path spelling that host originally bound, then re-bind the main checkout with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`
 to restore a shared Scope). A linked Git worktree that has no workspace binding of its own uses its main checkout's binding, so
 a checkout's binding also covers its linked worktrees. Bind inside the worktree to give it a separate Scope; `bind` and
 `unbind` there change only the worktree's own binding. For a remote workspace, set `POWERCONTEXT_ZCODE_REMOTE_WORKSPACE=true` and an existing

@@ -67,8 +67,7 @@ binding, and finally its default Scope. Hermes hashes the workspace path only as
 generate Scope IDs from profiles, users, repositories, or directories. Binding a checkout writes the `shared` workspace
 key so every PowerContext host shares the Scope, while clearing removes both the shared binding and Hermes's legacy
 binding (which also removes the shared binding for every other host, returning hosts that still have older per-host
-bindings to them; re-bind with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and check each host's
-diagnostic to restore a shared Scope). In a linked Git worktree that has no workspace binding of its own, resolution uses the main checkout's
+bindings to them; re-bind with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and verify each host with `powercontext scope resolve --integration <host> --cwd <DIR>` (optionally cross-checking host diagnostics); to retire pre-upgrade per-host bindings so they do not return on a later clear, run `powercontext scope binding clear --cwd <DIR> --integration <host>` once per host in the main checkout (not a linked worktree) at the directory and path spelling that host originally bound, then re-bind the main checkout with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`). In a linked Git worktree that has no workspace binding of its own, resolution uses the main checkout's
 binding; a binding made in the worktree takes precedence, and binding or clearing there changes only the worktree's own
 binding.
 

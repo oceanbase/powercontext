@@ -3238,26 +3238,32 @@ async function diagnoseServer(runtime, cwd, signal, toolCatalog, toolScope) {
 		}
 		return observed("prepare_context", response, prepared.status, prepared.status === "empty" ? "The prepare route returned a valid empty result." : "The prepare route returned valid context; Doctor discarded the content without injecting it.");
 	}) : check("prepare_context", "scope_unavailable", "Not checked because the current Scope could not be resolved.", "Resolve the Scope check first.", "skipped");
-	if (scopeId && checks.scope.state === "ok") if (runtime.config.scopeId) checks.scope.matched_key = "explicit";
+	if (scopeId && checks.scope.state === "ok" && !signal?.aborted) if (runtime.config.scopeId) checks.scope.matched_key = "explicit";
 	else {
 		const workspace = sessionCwd(cwd);
 		if (workspace) {
-			const keySignal = AbortSignal.timeout(1500);
+			const keySignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(1500)]) : AbortSignal.timeout(1500);
 			let keyProbeFailed = false;
-			for (const candidate of await workspaceBindingKeys(workspace)) try {
-				const single = await runtime.client.request("resolve_scope_binding", {
-					explicit_scope_id: void 0,
-					allow_default: false,
-					binding_keys: [candidate]
-				}, keySignal);
-				if (record$1(single.value) && typeof single.value.scope_id === "string" ? single.value.scope_id.trim() : "") {
-					checks.scope.matched_key = `${candidate.integration}:${candidate.kind}:${candidate.external_id}`;
+			for (const candidate of await workspaceBindingKeys(workspace)) {
+				if (keySignal.aborted) {
+					keyProbeFailed = true;
 					break;
 				}
-			} catch (error) {
-				if (error instanceof ServerResponseError && error.statusCode === 404 && error.code === "scope_not_found") continue;
-				keyProbeFailed = true;
-				break;
+				try {
+					const single = await runtime.client.request("resolve_scope_binding", {
+						explicit_scope_id: void 0,
+						allow_default: false,
+						binding_keys: [candidate]
+					}, keySignal);
+					if (record$1(single.value) && typeof single.value.scope_id === "string" ? single.value.scope_id.trim() : "") {
+						checks.scope.matched_key = `${candidate.integration}:${candidate.kind}:${candidate.external_id}`;
+						break;
+					}
+				} catch (error) {
+					if (error instanceof ServerResponseError && error.statusCode === 404 && error.code === "scope_not_found") continue;
+					keyProbeFailed = true;
+					break;
+				}
 			}
 			if (!keyProbeFailed && !checks.scope.matched_key) checks.scope.matched_key = "default";
 		}

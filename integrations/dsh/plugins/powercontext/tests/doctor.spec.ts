@@ -358,6 +358,22 @@ describe('read-only DSH Doctor', () => {
     expect(result.checks.prepare).toMatchObject({ state: 'ok', code: 'ready' })
     expect(JSON.stringify(result)).not.toContain(PRIVATE)
   })
+
+  it('stops optional matched_key probes when cancelled during prepare', async () => {
+    const controller = new AbortController()
+    const h = fixture(async (url, init) => {
+      const pathname = new URL(url).pathname
+      if (pathname.endsWith('/prepare')) {
+        controller.abort()
+        throw init?.signal?.reason ?? new DOMException('Diagnostic cancelled', 'AbortError')
+      }
+      return healthy(pathname)
+    })
+    const result = await h.doctor(controller.signal)
+    expect(result.checks.prepare).toMatchObject({ state: 'failed', code: 'cancelled' })
+    expect(result.checks.scope.matched_key).toBeUndefined()
+    expect(h.calls.filter(c => c.path === '/v1/scope-bindings/resolve')).toHaveLength(1)
+  })
 })
 
 

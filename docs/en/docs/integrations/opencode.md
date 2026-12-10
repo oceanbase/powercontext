@@ -73,7 +73,7 @@ checkout once through `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` or
 applies in OpenCode across subdirectories and symlinks, and in a linked Git worktree that has no workspace binding of
 its own, the main checkout's binding applies. Clearing a checkout binding from the CLI or any host removes `shared` for
 every host (hosts with older pre-upgrade bindings return to them); re-bind with
-`powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and check each host's diagnostic to restore a shared Scope. Set the explicit variable only to an existing Server-owned Scope.
+`powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and verify each host with `powercontext scope resolve --integration <host> --cwd <DIR>` (optionally cross-checking host diagnostics); to retire pre-upgrade per-host bindings so they do not return on a later clear, run `powercontext scope binding clear --cwd <DIR> --integration <host>` once per host in the main checkout (not a linked worktree) at the directory and path spelling that host originally bound, then re-bind the main checkout with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`. Set the explicit variable only to an existing Server-owned Scope.
 
 For a Server using bearer authentication, supply its token while running setup, through the complete header in
 `POWERCONTEXT_OPENCODE_AUTHORIZATION` or the token in `POWERCONTEXT_CLIENT_API_TOKEN`:

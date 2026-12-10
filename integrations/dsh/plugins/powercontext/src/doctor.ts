@@ -386,15 +386,19 @@ export async function diagnoseServer(
         : 'The prepare route returned valid context; Doctor discarded the content without injecting it.')
   }) : check('prepare_context', 'scope_unavailable', 'Not checked because the current Scope could not be resolved.',
     'Resolve the Scope check first.', 'skipped')
-  if (scopeId && checks.scope.state === 'ok') {
+  if (scopeId && checks.scope.state === 'ok' && !signal?.aborted) {
     if (runtime.config.scopeId) {
       checks.scope.matched_key = 'explicit'
     } else {
       const workspace = sessionCwd(cwd)
       if (workspace) {
-        const keySignal = AbortSignal.timeout(1500)
+        const keySignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(1500)]) : AbortSignal.timeout(1500)
         let keyProbeFailed = false
         for (const candidate of await workspaceBindingKeys(workspace)) {
+          if (keySignal.aborted) {
+            keyProbeFailed = true
+            break
+          }
           try {
             const single = await runtime.client.request('resolve_scope_binding', {
               explicit_scope_id: undefined,

@@ -47,7 +47,7 @@ Pi 开始 agent turn 前，package 会以默认 8000-byte 预算调用一次 `PO
 
 package 按 `POWERCONTEXT_PI_SCOPE_ID`、当前 checkout 的跨宿主 `shared` workspace 绑定（真实 Git 根路径，优先于 Pi 旧目录绑定）、Server 默认 Scope 的顺序解析一个由 Server
 管理的 Scope。workspace 路径只会哈希为外部 binding key，不会成为 Scope ID。仅在宿主必须固定到某个已有
-Scope 时设置显式变量。通过 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` 或其他宿主脚本绑定一次 checkout，即可在 Pi 的各子目录与符号链接路径下生效；在没有自己 workspace binding 的 linked Git worktree 中，主 checkout 的绑定同样会自动回退生效。通过 CLI 或任意宿主清除该 checkout 绑定会移除所有宿主共用的 `shared` 绑定（仍保有升级前旧绑定的宿主将回退至各自旧绑定），如需恢复请执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` 重新绑定并运行各宿主诊断核对。
+Scope 时设置显式变量。通过 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` 或其他宿主脚本绑定一次 checkout，即可在 Pi 的各子目录与符号链接路径下生效；在没有自己 workspace binding 的 linked Git worktree 中，主 checkout 的绑定同样会自动回退生效。通过 CLI 或任意宿主清除该 checkout 绑定会移除所有宿主共用的 `shared` 绑定（仍保有升级前旧绑定的宿主将回退至各自旧绑定），如需恢复请执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` 重新绑定并用 `powercontext scope resolve --integration <host> --cwd <DIR>` 逐一核对各宿主（也可配合宿主诊断交叉检查）；如需彻底清理升级前的单宿主旧绑定以免后续清除时回退，请在主检出（非 linked worktree）且与该宿主原绑定一致的目录与路径拼写下，按宿主逐个执行 `powercontext scope binding clear --cwd <DIR> --integration <host>`，再在主检出重新执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`。
 
 启用这些能力后，Pi 已满足仓库定义的 Full 核心接入 profile。
 

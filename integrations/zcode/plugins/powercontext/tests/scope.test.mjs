@@ -27,13 +27,13 @@ import { promisify } from 'node:util'
 
 const plugin = fileURLToPath(new URL('..', import.meta.url))
 
-function run(script, args, env, input) {
+function run(script, args, env, input, cwd) {
   return new Promise((resolve, reject) => {
     const environment = { ...process.env }
     for (const key of Object.keys(environment)) {
       if (key.startsWith('POWERCONTEXT_ZCODE_') || key === 'ZCODE_SESSION_ID') delete environment[key]
     }
-    const child = spawn(process.execPath, [script, ...args], { env: { ...environment, ...env }, stdio: ['pipe', 'pipe', 'pipe'] })
+    const child = spawn(process.execPath, [script, ...args], { cwd, env: { ...environment, ...env }, stdio: ['pipe', 'pipe', 'pipe'] })
     let stdout = '', stderr = ''
     child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk })
     child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
@@ -248,7 +248,8 @@ test('doctor --prepare succeeds on a slow 800 ms Server with no workspace bindin
   const root = await realpath(await mkdtemp(join(tmpdir(), 'pc-zcode-slow-doc-')))
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
   const server = createServer(async (req, res) => {
-    for await (const _chunk of req) { /* drain */ }
+    let raw = ''
+    for await (const chunk of req) raw += chunk
     await delay(800)
     res.setHeader('Content-Type', 'application/json')
     if (req.url === '/health/ready') {
@@ -256,17 +257,25 @@ test('doctor --prepare succeeds on a slow 800 ms Server with no workspace bindin
     } else if (req.url === '/v1/capabilities') {
       res.end(JSON.stringify({}))
     } else if (req.url === '/v1/scope-bindings/resolve') {
-      res.end(JSON.stringify({ scope_id: 'default-scope' }))
+      const body = raw ? JSON.parse(raw) : {}
+      if (body.allow_default === false) {
+        res.statusCode = 404
+        res.end(JSON.stringify({ error: { code: 'scope_not_found', message: 'not bound' } }))
+      } else {
+        res.end(JSON.stringify({ scope_id: 'default-scope' }))
+      }
     } else if (req.url === '/v1/context/prepare') {
       res.end(JSON.stringify({ schema: 'powercontext.prepared-context.v1', status: 'empty', content: null, content_bytes: 0 }))
     } else { res.statusCode = 404; res.end('{}') }
   })
   try {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    const repo = join(root, 'repo')
+    await promisify(execFile)('git', ['init', '-q', repo])
     const installed = join(root, 'plugin')
     await cp(plugin, installed, { recursive: true, filter: path => !path.includes('node_modules') })
     await writeFile(join(installed, 'powercontext.json'), JSON.stringify({ server_url: `http://127.0.0.1:${server.address().port}`, capture_prompts: false }))
-    const result = await run(join(installed, 'scripts', 'doctor.mjs'), ['--prepare'], {})
+    const result = await run(join(installed, 'scripts', 'doctor.mjs'), ['--prepare'], {}, undefined, repo)
     assert.equal(result.code, 0, result.stderr)
     const report = JSON.parse(result.stdout)
     assert.equal(report.checks.scope_probe.status, 'ok')
