@@ -37,6 +37,7 @@ mod ingress;
 mod link;
 mod metrics;
 mod middleware;
+mod models;
 mod otlp;
 mod proxy;
 mod shutdown;
@@ -67,6 +68,8 @@ pub struct AppState {
     pub upstream_responses_api_key: String,
     pub subscription: Option<pc_gateway_auth::SubscriptionAuth>,
     pub api_key: Option<String>,
+    /// Explicit OpenAI-compatible upstream for `GET /gateway/v1/models`.
+    pub(crate) models_upstream: Option<models::ModelsUpstream>,
     /// 是否调 prepare 注入上下文（默认关）。
     pub injection: Injection,
     /// Responses 入口是否注入：默认跟随 injection，
@@ -236,11 +239,16 @@ async fn main() {
         .unwrap_or(("http://127.0.0.1:9000/v1/chat/completions", ""));
     // Compatible mode preserves deployment URLs even with a capable Core.
     // Only explicit required mode uses Core as the ordinary destination source.
-    let upstream_chat = std::env::var("PC_GATEWAY_UPSTREAM_URL_CHAT")
+    let explicit_chat_url = std::env::var("PC_GATEWAY_UPSTREAM_URL_CHAT")
         .or_else(|_| std::env::var("PC_GATEWAY_UPSTREAM_URL"))
-        .unwrap_or_else(|_| default_chat.into());
-    let upstream_responses = std::env::var("PC_GATEWAY_UPSTREAM_URL_RESPONSES")
-        .unwrap_or_else(|_| default_responses.into());
+        .ok();
+    let explicit_responses_url = std::env::var("PC_GATEWAY_UPSTREAM_URL_RESPONSES").ok();
+    let upstream_chat = explicit_chat_url
+        .clone()
+        .unwrap_or_else(|| default_chat.into());
+    let upstream_responses = explicit_responses_url
+        .clone()
+        .unwrap_or_else(|| default_responses.into());
     if let Some(kind) = subscription_kind {
         let valid = (!upstream_responses.is_empty() || !upstream_chat.is_empty())
             && (upstream_responses.is_empty() || kind.validate_target(&upstream_responses).is_ok())
@@ -404,6 +412,39 @@ async fn main() {
             "PC_GATEWAY_PREFIX_EXTRACTION=on is not in effect: with a subscription it needs codex and a Core confirmed as non-enforcing; turns use normal extraction"
         );
     }
+    let upstream_chat_api_key = std::env::var("PC_GATEWAY_UPSTREAM_API_KEY_CHAT")
+        .or_else(|_| std::env::var("PC_GATEWAY_UPSTREAM_API_KEY"))
+        .unwrap_or_default();
+    let upstream_responses_api_key = std::env::var("PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES")
+        .or_else(|_| std::env::var("PC_GATEWAY_UPSTREAM_API_KEY"))
+        .unwrap_or_default();
+    let models_client = {
+        let builder = match &upstream_proxy {
+            Some(Some(proxy)) => reqwest::Client::builder().no_proxy().proxy(proxy.clone()),
+            Some(None) => reqwest::Client::builder().no_proxy(),
+            None => reqwest::Client::builder(),
+        };
+        builder
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .http1_only()
+            .pool_max_idle_per_host(0)
+            .timeout(Duration::from_secs(30))
+            .build()
+            .expect("models HTTP client build")
+    };
+    let models_upstream = (!target_binding_required && subscription_kind.is_none())
+        .then(|| {
+            models::ModelsUpstream::new(
+                explicit_chat_url.as_deref(),
+                explicit_responses_url.as_deref(),
+                &upstream_chat_api_key,
+                &upstream_responses_api_key,
+                models_client,
+            )
+        })
+        .flatten();
+
     let mut http_transport = ReqwestTransport::new(Duration::from_secs(120));
     if let Some(proxy) = upstream_proxy {
         http_transport = http_transport.with_proxy(proxy);
@@ -476,13 +517,10 @@ async fn main() {
         upstream_chat,
         upstream_responses,
         subscription,
-        upstream_chat_api_key: std::env::var("PC_GATEWAY_UPSTREAM_API_KEY_CHAT")
-            .or_else(|_| std::env::var("PC_GATEWAY_UPSTREAM_API_KEY"))
-            .unwrap_or_default(),
-        upstream_responses_api_key: std::env::var("PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES")
-            .or_else(|_| std::env::var("PC_GATEWAY_UPSTREAM_API_KEY"))
-            .unwrap_or_default(),
+        upstream_chat_api_key,
+        upstream_responses_api_key,
         api_key,
+        models_upstream,
         injection: injection_mode(
             std::env::var("PC_GATEWAY_INJECTION").ok().as_deref(),
             std::env::var("PC_GATEWAY_CORE_UDS").is_ok(),
@@ -710,6 +748,9 @@ fn router(state: Arc<AppState>, proxy_state: proxy::ProxyState) -> Router {
         )
         .route("/gateway/v1/responses", post(ingress::responses))
         .route("/gateway/v1/extract", post(ingress::extract))
+        .route("/gateway/v1/models", get(models::list))
+        .route("/v1/models", get(models::list))
+        .route("/models", get(models::list))
         .fallback(proxy::fallback)
         .with_state((state, proxy_state))
 }

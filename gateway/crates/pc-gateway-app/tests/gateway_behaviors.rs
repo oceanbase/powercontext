@@ -18,6 +18,7 @@ use axum::{
     body::Bytes,
     extract::State,
     http::{HeaderMap, Uri},
+    response::IntoResponse,
     routing::post,
     Json, Router,
 };
@@ -76,6 +77,7 @@ struct Peers {
     sent: Mutex<Vec<(HeaderMap, Bytes)>>,
     checks: Mutex<Vec<Value>>,
     check_headers: Mutex<Vec<HeaderMap>>,
+    models_headers: Mutex<Vec<HeaderMap>>,
     send_verdict_overrides: Mutex<VecDeque<Value>>,
     queries: Mutex<Vec<Value>>,
     prepares: Mutex<Vec<Value>>,
@@ -110,6 +112,15 @@ async fn upstream(
         reply.body,
     )
         .into_response()
+}
+
+async fn models(State(peers): State<Arc<Peers>>, headers: HeaderMap) -> axum::response::Response {
+    peers.models_headers.lock().unwrap().push(headers);
+    Json(json!({
+        "object": "list",
+        "data": [{"id": "fixture-model", "object": "model", "created": 1, "owned_by": "fixture"}]
+    }))
+    .into_response()
 }
 
 async fn check(
@@ -364,6 +375,7 @@ impl Gateway {
             )
             .route("/v1/chat/completions", post(upstream))
             .route("/v1/responses", post(upstream))
+            .route("/v1/models", axum::routing::get(models))
             .with_state(peers.clone());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let client = reqwest::Client::builder()
@@ -3099,6 +3111,57 @@ async fn responses_history_references_keep_the_original_recall_path() {
         );
         assert_eq!(main["conversation"], request["conversation"], "{name}");
     }
+}
+
+#[tokio::test]
+async fn models_route_proxies_to_the_configured_upstream_with_its_credential() {
+    let gateway = Gateway::start_with_binding(Vec::new(), None, &[], true, true, false).await;
+    let origin = gateway.base.trim_end_matches("/gateway/v1");
+    for path in ["/gateway/v1/models", "/v1/models", "/models"] {
+        let response = gateway
+            .client
+            .get(format!("{origin}{path}"))
+            .bearer_auth("gateway-test-key")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK, "{path}");
+        assert_eq!(
+            response.headers()["content-type"],
+            "application/json",
+            "{path}"
+        );
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["object"], "list", "{path}");
+        assert_eq!(body["data"][0]["id"], "fixture-model", "{path}");
+    }
+    let requests = gateway.peers.models_headers.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests
+        .iter()
+        .all(|headers| headers["authorization"] == "Bearer provider-test-key"));
+}
+
+#[tokio::test]
+async fn models_route_returns_a_minimal_list_without_a_configured_upstream() {
+    let gateway = Gateway::start_with_env(
+        Vec::new(),
+        None,
+        &[("PC_GATEWAY_UPSTREAM_URL_CHAT", "")],
+        true,
+    )
+    .await;
+    let response = gateway
+        .client
+        .get(format!("{}/models", gateway.base))
+        .bearer_auth("gateway-test-key")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body, json!({"object": "list", "data": []}));
+    assert!(gateway.peers.models_headers.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

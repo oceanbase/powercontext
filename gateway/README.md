@@ -8,6 +8,8 @@ The Gateway is a stable optional component in PowerContext 1.6.0. Its opt-in pre
 
 The Gateway serves `/gateway/v1/chat/completions` and `/gateway/v1/responses`. It checks the final request with Core before sending it, then buffers the response and checks it before releasing content. Clients requesting a stream receive buffered replay after approval, rather than live token delivery. Upstream error statuses are preserved.
 
+`GET /gateway/v1/models` provides OpenAI-compatible model discovery for connectivity probes and client setup; `/v1/models` and `/models` are aliases. When a Chat or Responses upstream is explicitly configured for an API-key upstream, the Gateway proxies the provider's `/models` with that provider credential and preserves its status, body and Content-Type. Otherwise, including required target-binding and subscription deployments, it returns a minimal `{"object":"list","data":[]}` response. The route requires the Gateway API key when one is configured.
+
 Requests with uncertain delivery are not automatically resent. When Core is unreachable, the default is to pause model traffic. `PC_GATEWAY_DEGRADE=passthrough` allows marked passthrough only in deployments where Core protection permits it.
 
 The default upstream uses the same API format as the client. [Subscription adapters](SUBSCRIPTIONS.md) provide channel-specific conversions. The Gateway does not serve the Anthropic Messages API.
