@@ -49,7 +49,7 @@ A scope is a consumption space: a person, group, operational diagnosis, or task 
 
 1. Submit a fixed payload, stable event identity, and target scope list, optionally including perspective and purpose per target.
 2. Durably save the shared Source, then invoke common delivery for each target.
-3. Within one transaction per target, register the delivery record, scope Source reference, journal position, evidence binding, and existing dirty intent.
+3. Within one transaction per target, register the pc_sources shared reference, journal position, evidence binding, and existing dirty intent.
 4. Return the shared ID and per-target delivery results. Delivery means entering the scope journal, not completing model generation.
 5. Existing processing continues according to target configuration. To share with other scopes later, submit only the shared ID and additional targets, without uploading content again.
 
@@ -76,7 +76,7 @@ flowchart LR
     B2 -->|"targets: deliver within request"| B4["NEW | Common delivery function<br/>Register references per scope, deduplicate"]
     B2 -->|"stream_id: background distribution"| B3["NEW | Streams and subscriptions select targets<br/>Durable watermarks resume distribution"]
     B3 --> B4
-    B4 --> B5["ADAPT | Existing Source write boundary accepts references"]
+    B4 --> B5["ADAPT | Existing pc_sources write boundary accepts references"]
     B5 --> B6["EXISTING | Per-scope journal, evidence, and dirty intent"]
     B6 --> B7["EXISTING | Schedule per scope configuration"]
     B7 --> B8["ADAPT | Resolve payload, perspective, and budgeted explicit context<br/>Recheck purge at commit or review"]
@@ -174,7 +174,7 @@ Before each model call, fix its read set: current window, all supporting SourceR
 
 Delivery retries change neither references nor cursors. After an uncommitted processing attempt fails, it may reread currently available context and regenerate, but must not combine old model output with a new read set. A pending Candidate retains its original evidence set; invalidate it before reprocessing when dependencies become invalid. Model output is not promised to be byte-identical on retry. Idempotency protects reference identity, committed artifacts, and original progress-commit contracts.
 
-When supporting context is purged, scopes holding its reference already appear in the payload's consumer reverse index. Reuse the same dirty-intent marking rather than recursively finding consumers along every reference chain. Commit-time revalidation remains the correctness boundary; notifications only schedule work. Purging context does not cascade to the current reply: the current Source remains valid with insufficient context. Regenerate according to evidence sufficiency rather than skipping the current window as purged input. Terminal advancement applies only when the current journal item itself is terminal.
+When supporting context is purged, scopes holding its reference already appear in the pc_sources.shared_source_id consumer reverse index. Reuse the same dirty-intent marking rather than recursively finding consumers along every reference chain. Commit-time revalidation remains the correctness boundary; notifications only schedule work. Purging context does not cascade to the current reply: the current Source remains valid with insufficient context. Regenerate according to evidence sufficiency rather than skipping the current window as purged input. Terminal advancement applies only when the current journal item itself is terminal.
 
 For example, Zhou asks Lin at 10:00 whether the fix can arrive Tuesday, unrelated discussion intervenes, and Lin replies "Yes" at 10:08. Save the messages as Q and A, with A's context_source_id pointing to Q. Even if Q was processed in an earlier window, reading A can supplement Q when the scope already received it and it remains available. Otherwise, infer no Tuesday delivery commitment. A related filter may not match Q; referencing Q from A does not make Q visible automatically. Applications explicitly deliver Q within business visibility rules or use an appropriate all subscription.
 
@@ -192,7 +192,7 @@ Common delivery is unique on `(scope_id, shared_source_id)`. The first success p
 
 Common delivery creates only successfully delivered references, without pending/failed reference records. Request results or subscription state represent failures, reducing reference state branches.
 
-Distributors and request handlers only select targets. Extend the existing Source repository to accept shared references, allocate journal positions, register evidence, and mark dirty intents within the caller's transaction. Commit the delivery record with these writes. Do not split commits through HTTP callbacks or separate transactions. Delivery invokes no model and never modifies family cursors.
+Distributors and request handlers only select targets. Extend the existing Source repository to accept shared references, allocate journal positions, register evidence, and mark dirty intents within the caller's transaction. The pc_sources reference row is the successful delivery record, committed together with evidence bindings, journal head, and dirty intents. Do not split commits through HTTP callbacks or separate transactions. Delivery invokes no model and never modifies family cursors.
 
 ## One-time delivery failures and retries
 
@@ -237,20 +237,74 @@ Terminal context conflicts apply only when a fixed reference already exists, unl
 
 An existing journal may mix direct writes, one-time sharing, and multiple streams. Stream and journal positions are incomparable. After delivery, existing processing intents, startup backlog discovery, and family cursors resume work. Before delivery, applications retry one-time requests and subscription workers recover stream scans.
 
-## Tables
+## Tables and fields
 
-This release adds four tables organized by data responsibility. Both sharing modes use the same payload and delivery tables; stream and subscription tables receive records only when applications use ongoing automatic delivery.
+This release adds three tables. Existing `pc_sources` directly records successful delivery. The following is the proposed field contract; implementation must validate SQL types, identifier lengths, and migration resources.
 
-| Table | Contents and usage |
+### Existing pc_sources: one consumption entry for ordinary Sources and shared references
+
+| Field | Treatment and meaning |
 | --- | --- |
-| `pc_shared_source_payloads` | Shared by both modes: shared ID, event identity, payload, digest, write fingerprint, fixed metadata (including optional context_source_id), active/purged; stream_id and stream_position are both null for direct sharing and both present for subscription sharing |
-| `pc_shared_source_links` | Shared by both modes: scope, shared ID, pinned consumption context, SourceRef, digest, first-delivery origin; subscription revision is null for direct delivery |
-| `pc_shared_source_streams` | Stream ID, fixed producer namespace, head, for continuous acceptance order |
-| `pc_source_subscriptions` | Subscription revision, target, rules/context, acceptance interval, watermark, blocking information, cumulative conflicts and latest conflict, for automatic targeting and distribution recovery |
+| scope_id | Existing consumer scope |
+| source_type, source_id | Existing components of the primary key, identifying SourceRef together with scope_id; shared references use stable server-assigned identities without changing ordinary Source identities |
+| payload | Existing: ordinary Sources retain their content encoding; shared Sources store versioned reference encoding containing only pinned subject_id, purpose, first subscription_id/revision, and related delivery metadata, without payload copies |
+| journal_position | Existing scope ordering, allocated as before |
+| shared_source_id | New nullable column: NULL for ordinary Sources, otherwise references shared payload storage; the sole authoritative shared association, not duplicated inside payload |
 
-`pc_sources` stores versioned reference encoding, one-to-one with delivery records, without payload copies. Reuse journal/head, processing intent, binding cursor, and artifact tables without copies per sharing mode.
+Add uniqueness on `(scope_id, shared_source_id)` for non-null shared references. SQLite/MySQL NULL uniqueness semantics allow multiple existing ordinary Sources. Add a reverse shared_source_id index for consumer lookup and purge scheduling. Encoding and column must agree: ordinary encoding requires null and shared encoding requires non-null, validated at every write and restore boundary. Referenced payloads cannot be physically deleted, only purged.
 
-Shared and delivery identities have unique constraints. Stream positions have a unique `(stream_id, stream_position)` index; revisions retain old ranges with at most one active subscription per stream/scope. A reverse shared-ID index supports purge. Indexed stream scans and pending-subscription queries avoid full-history rescans. Long identity keys use digest indexes with full-value comparison and MySQL byte-budget checks. Delivery, scope deletion, purge, and generation commit use compatible lock ordering, without holding locks across model calls.
+Derive storage_kind from the column and encoding rather than adding another state column. Keep reference material_digest, Definition, and declaration in existing `pc_source_evidence_bindings`, bound to the original SourceRef, rather than duplicating digests in reference payloads. Shared payload storage retains the original material digest for read/commit verification.
+
+### New pc_shared_source_payloads: store payload once
+
+| Field | Meaning |
+| --- | --- |
+| shared_source_id | Primary shared-payload identity |
+| producer_namespace, external_id, version | Jointly unique business idempotency identity |
+| payload | Fixed material and metadata, including optional related_subject_ids/context_source_id; cleared on purge |
+| material_digest | Original material digest, retained after purge for historical evidence |
+| write_fingerprint | Replay fingerprint of fixed write content and stream membership, retained after purge |
+| stream_id, stream_position | Both null or both present; fixed stream membership/position when present, jointly unique |
+| state | active or purged, not copied to every consumer scope |
+
+### New pc_shared_source_streams: continuous origin
+
+| Field | Meaning |
+| --- | --- |
+| stream_id | Primary key supplied by the application |
+| producer_namespace | Fixed accepted producer namespace |
+| head | Latest durable acceptance position, advanced transactionally with payload writes |
+
+### New pc_source_subscriptions: acceptance rules and distribution progress
+
+| Field | Meaning |
+| --- | --- |
+| scope_id, subscription_id, revision | Subscription revision identity; retain historical revisions |
+| stream_id | Referenced stream, immutable subscription binding |
+| rule, subject_id, purpose | all/related, optional subject, and processing purpose, pinned into first-delivery reference encoding |
+| start_after, stop_after | Acceptance interval; null stop_after keeps future reception open |
+| distribution_watermark | Stream position checked/delivered by this revision, not a model-processing cursor |
+| active_key | Nullable constraint key ensuring at most one effective revision per stream/scope |
+| blocked_position, blocked_reason | Nullable current blocking position and stable reason |
+| conflict_count, last_conflict_position, last_conflict_reason | Cumulative terminal conflicts and latest summary, committed atomically with watermark |
+
+### Relationships and delivery transaction
+
+A stream contains multiple shared payloads and can have multiple subscribing scopes. Multiple pc_sources rows can reference one shared payload. Within a scope, at most one row references a given shared payload; that row represents Source identity, successful delivery, and journal position together. Subscriptions only select targets, and both sharing modes write the same pc_sources table. Direct sharing requires no stream or subscription records.
+
+For S1 delivered to A and B, payload storage contains one row; pc_sources contains A→S1 and B→S1 with their respective journal positions; existing evidence bindings refer to these two SourceRefs. There is no separate reference table or pair of one-to-one records to maintain.
+
+The delivery transaction locks target/payload state, checks `(scope_id, shared_source_id)`, and compares normalized consumption context. New delivery inserts pc_sources and evidence bindings, advances journal head, and marks existing dirty intents. Subscription delivery also advances its watermark in that transaction. First-delivery origin is historical metadata; a retry from the other entry mode must not conflict merely because the full encoding differs. Compare pinned perspective and purpose for conflicts and retain the original origin metadata. Missing evidence bindings, digest mismatches, or disagreement between encoding and column are data errors, not existing successes; do not allocate another Source to hide them. A SourceRef primary-key collision with an ordinary Source must fail explicitly rather than overwrite the row.
+
+### Existing persistence and recovery verification
+
+[Table definitions](../../../src/powercontext/builtin/persistence/tables.py) already give pc_sources scope_id/source_type/source_id, payload, and journal_position. [SourceRepository](../../../src/powercontext/builtin/persistence/sources.py) already allocates positions, binds evidence, and marks dirty in one transaction, so reuse that boundary. Current encoding supports only native/observation and duplicate checks compare decoded values. This release must add reference encoding and the deduplication rules above; never treat the reference envelope as content for digests or generation.
+
+[Portable bundle implementation](../../../src/powercontext/builtin/portability/bundle.py) already records Sources, journal heads, evidence bindings, and cursors separately. Source records currently carry only payload/journal_position. Extend field inventories, encoding validation, shared-ID mapping, deduplicated payload collection, and restore insertion, synchronizing database snapshots and native recovery layouts. Backfill old Sources' shared_source_id to NULL without changing their payloads or evidence identities; retain existing evidence history shapes. Old readers and bundles are not already compatible with references.
+
+Restore is not redelivery: validate and establish shared-payload identity mappings first, then restore pc_sources, evidence bindings, journal heads, and cursors while preserving package SourceRef/journal-position relationships. Do not invoke ordinary insertion to allocate new positions or trigger subscription distribution. Handle target-data conflicts explicitly under the existing restore contract rather than silently merging or renumbering. The imported shared_source_id column points to the mapped payload; resolve original logical context_source_id values through import mappings rather than rewriting fixed evidence material while retaining its old digest. Validate relationships, digests, positions, and cursors before enabling processing.
+
+Validate shared-payload existence, indexes, and MySQL byte budgets for long identities. Delivery, purge, scope deletion, and generation commit use compatible lock ordering without locks across model calls.
 
 ## Interfaces
 
@@ -285,11 +339,23 @@ Purge and delivery serialize: delivery committed first subsequently becomes unre
 
 These are required shared-format adaptations, not capabilities of old readers. Purge marks affected existing processing intents in the same transaction. When automatic processing is disabled, original explicit flush/decision paths still recheck without bypassing family settings. Purge cost grows with consumers.
 
-Deleting a scope removes its delivery records, Sources, artifacts, and progress, plus the scope's subscriptions. Retain shared payloads and other consumers, and serialize target-existence checks between delivery and deletion. Before commit, subscription workers also verify that the original subscription revision still exists; cached work cannot recreate a scope or subscription. Delivery committed first is removed with the scope; deletion committed first rejects delivery. Deletion ends delivery idempotency guarantees for that scope lifecycle. If an application explicitly recreates the same scope ID, it must stop retries of old requests rather than treating recreation as retained historical references. Deleting the last consumer does not automatically purge. Stopping subscriptions affects future automatic reception without retracting history. This release has no per-reference revocation; retain shared tombstones and existing stream records without physical deletion endpoints initially.
+Deleting a scope removes its pc_sources rows (including shared references), evidence bindings, artifacts, and progress, plus the scope's subscriptions. Retain shared payloads and other consumers, and serialize target-existence checks between delivery and deletion. Before commit, subscription workers also verify that the original subscription revision still exists; cached work cannot recreate a scope or subscription. Delivery committed first is removed with the scope; deletion committed first rejects delivery. Deletion ends delivery idempotency guarantees for that scope lifecycle. If an application explicitly recreates the same scope ID, it must stop retries of old requests rather than treating recreation as retained historical references. Deleting the last consumer does not automatically purge. Stopping subscriptions affects future automatic reception without retracting history. This release has no per-reference revocation; retain shared tombstones and existing stream records without physical deletion endpoints initially.
+
+## Compatibility boundaries
+
+| Layer | Requirement in this release |
+| --- | --- |
+| Existing data | Backfill shared_source_id to NULL without changing old payloads, SourceRefs, journal positions, or evidence digests |
+| Existing APIs and consumers | Preserve original write semantics; new readers return content consistently for ordinary/shared Sources; validate additive response fields with generated clients and strict response validation |
+| Encoding and extensions | Shared references are a new persistence format. Every supported read, generation, verification, rebuild, and plugin-input path must resolve them consistently. Explicitly reject unsupported paths rather than passing envelopes as content |
+| Upgrade and rollback | Migrate and deploy compatible readers, workers, and recovery tools before enabling writes. Databases with the new format do not support direct rollback to old programs or promised mixed old/new binary operation |
+| Export and recovery | Validate new fields, shared payloads, identity mapping, and evidence together. Reject old export formats unable to retain shared references before exporting rather than producing incomplete packages |
+
+Unchanged old records do not imply old-program compatibility with new records. This release provides no downgrade tool that expands shared references into payload copies. Recover a failed upgrade using matching program and backup versions rather than deleting new columns to restore old semantics.
 
 ## Migration and recovery
 
-The four tables and reference-encoding adaptations enter unpublished migration `000` together, synchronizing SQLite/MySQL, snapshots, and recovery layouts before release freeze. Deploy and validate compatible readers and subscription distribution workers together before enabling shared writes. Old programs cannot connect to databases using incompatible reference encoding.
+The three new tables, pc_sources column, and reference-encoding adaptations enter unpublished migration `000` together, synchronizing SQLite/MySQL, snapshots, and recovery layouts before release freeze. Deploy and validate compatible readers and subscription distribution workers together before enabling shared writes. Old programs cannot connect to databases using incompatible reference encoding.
 
 Full database backups preserve payloads, delivery records, and existing processing progress, along with existing streams, subscription revisions, and watermarks. Recovery does not invent uncommitted one-time targets; applications still retry unconfirmed deliveries.
 
@@ -297,7 +363,7 @@ Portable scope packages stop at delivered data, deduplicating payloads and retai
 
 ## Impact and cost
 
-This release adds four tables, eight endpoints, a common delivery function, a subscription distribution worker, and shared-reference adaptations, including budgeted explicit-reference traversal. Both sharing modes reuse existing continuous processing; model budgets, schedules, review, and processing retries retain family contracts.
+This release adds three new tables and adaptations to pc_sources, eight endpoints, a common delivery function, a subscription distribution worker, and shared-reference adaptations, including budgeted explicit-reference traversal. Both sharing modes reuse existing continuous processing; model budgets, schedules, review, and processing retries retain family contracts.
 
 For payload B, actual consumers K, and reference R, principal evidence storage changes from `K×B` to `B+K×R`, excluding indexes, artifacts, and backups. One-time requests perform O(K) target operations and must bound target counts. Writes specifying stream_id do not wait for fan-out, but background processing may require O(N×S) subscription checks. Short material may save no space, and scopes still invoke models independently.
 
@@ -315,6 +381,8 @@ Accept direct sharing, subscription sharing, and their common consumption path t
 | Traversal retries and Candidates | An uncommitted attempt must regenerate after rereading evidence; pending Candidates pin original inputs; purging supporting context invalidates old inputs without deleting the current reply or incorrectly advancing its window |
 | Insufficient context and purge | Undelivered, late, purged, or over-budget context supports no specific commitment; read failures still retry, and actually used context participates in evidence and purge checks |
 | Duplicate targets and concurrency | Merge matching duplicates and reject conflicting duplicates before all writes; concurrent deliveries create one reference and no duplicate journal position |
+| Compatibility | Migration preserves old identities, content, positions, and evidence; mixed ordinary/shared reads and writes, generated clients, plugin inputs, and export/recovery work; reject unsupported old readers/formats clearly |
+| Reusing pc_sources | Ordinary rows have NULL shared_source_id; multiple ordinary Sources can coexist per scope but a shared ID has one reference; encoding and column agree, and retries duplicate neither evidence nor journal positions |
 | Identity and context | Identical payload identity replays without duplication, different material conflicts, and different perspective/purpose for the same target conflicts |
 | Reused continuous processing | Private and shared Sources use original journals and binding cursors; model failure does not redeliver, and existing scheduling/startup recovery continues |
 | Settings preserved | Delivery works with automatic processing disabled without forcing generation; Profile settings, schedules, and review remain unchanged |
@@ -328,6 +396,15 @@ Accept direct sharing, subscription sharing, and their common consumption path t
 Cover SQLite and deployed OceanBase/SeekDB. Use real workers for processing recovery and real models for attribution; controlled failures validate only failure paths. Report results for both sharing modes and common paths individually, without substituting existing consumption tests for shared-format validation.
 
 # Rationale and alternatives
+
+Retain a separate pc_shared_source_streams table in this release. Existing pc_source_journal_heads is keyed by scope_id and stores only position. Beyond sequence allocation, startup backlog discovery, scope listing, processing state, and portable bundles treat its rows as scope data. Putting stream IDs into scope_id confuses these paths; generalizing the allocator with resource types changes keys, related queries, migrations/recovery, and requires producer namespace storage. Streams and scopes also have different lifecycles: deleting a consumer must not delete its stream.
+
+| Choice | Change scope | Decision for this release |
+| --- | --- | --- |
+| Separate stream table | Add stream identity, producer namespace, head, and recovery while retaining the original scope-head contract | Adopt; changes remain concentrated in shared ingestion and subscription boundaries |
+| Generalize existing heads | Add resource types and stream configuration; adapt write locking, startup scans, scope listing, status/statistics, processing recovery, and package identities | Decline; one fewer table expands changes to existing core consumption |
+
+Reuse SourceRepository's transactional sequence-allocation and cross-database locking approach, but do not pass stream_id directly to a scope-specific allocator. Merging the reference table removed one-to-one duplication with pc_sources; the stream table holds independent origin state rather than duplicate records.
 
 - Shared payloads and delivery records are the common foundation. Streams supply ordering and target configuration for continuous origins without requiring every Source to join one.
 - Bounded per-target commits and caller retries avoid queues and watermarks for occasional sharing. Use subscription sharing for ongoing durable background distribution.
