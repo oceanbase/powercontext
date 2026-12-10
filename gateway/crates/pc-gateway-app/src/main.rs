@@ -37,10 +37,13 @@ mod evidence_body;
 mod evidence_diagnostics;
 mod ingress;
 mod link;
+mod metrics;
 mod middleware;
+mod otlp;
 mod proxy;
 mod shutdown;
 mod steering;
+mod telemetry;
 
 use crate::link::CoreLink;
 use axum::routing::{get, post};
@@ -107,6 +110,7 @@ pub struct AppState {
     /// 单一执行器；线格式渲染器按请求格式传入（同格式进出）。
     pub executor: Arc<Executor<CoreLink, GatewayTransport>>,
     pub evidence: Arc<dyn EvidenceSink>,
+    telemetry: Arc<telemetry::Telemetry>,
     pub chat_profile_name: String,
     pub responses_profile_name: Option<String>,
     pub upstream_chat: String,
@@ -374,7 +378,7 @@ async fn main() {
     // stdout is reserved for body-free evidence JSONL; operational tracing uses stderr.
     let evidence: Arc<dyn EvidenceSink> =
         if matches!(std::env::var("PC_GATEWAY_EVIDENCE").as_deref(), Ok("off")) {
-            tracing::info!("gateway evidence disabled; usage and call coverage unavailable");
+            tracing::info!("gateway evidence disabled; JSONL output is off");
             Arc::new(NoopEvidenceSink)
         } else {
             match JsonEvidenceSink::new(
@@ -488,6 +492,16 @@ async fn main() {
             .then(|| std::env::var_os("CLAUDE_CLI_EXECUTABLE").unwrap_or_else(|| "claude".into())),
     );
 
+    let exporter = otlp::Exporter::from_env().await;
+    let logs = if std::env::var("PC_GATEWAY_EVIDENCE").as_deref() == Ok("off") {
+        None
+    } else {
+        let logs = otlp::LogExporter::from_env().await;
+        if logs.is_none() && std::env::var("PC_GATEWAY_OTLP_LOGS").as_deref() == Ok("on") {
+            tracing::warn!("gateway OTLP evidence exporter unavailable");
+        }
+        logs
+    };
     // v1.6.0 用单一 profile 同时服务 chat/responses；缺省时 Responses 复用 chat profile，
     // 避免升级后 Responses 路由被 501 关闭。
     let chat_profile_name =
@@ -517,6 +531,14 @@ async fn main() {
             .with_context_disambiguation(context_disambiguation && subscription_kind.is_none())
             .with_target_binding(target_binding_required)
             .with_core_enforcement(capabilities.as_ref().is_none_or(|caps| caps.enforcing)),
+        ),
+        telemetry: Arc::new(
+            telemetry::Telemetry::new(evidence.clone(), exporter.clone(), logs.clone())
+                .with_context_disambiguation(context_disambiguation && subscription_kind.is_none())
+                .with_session_evidence(
+                    std::env::var("PC_GATEWAY_SESSION_EVIDENCE").as_deref() == Ok("on")
+                        && std::env::var("PC_GATEWAY_EVIDENCE").as_deref() != Ok("off"),
+                ),
         ),
         evidence,
         chat_profile_name,
@@ -579,6 +601,18 @@ async fn main() {
         deadlines
     })
     .await;
+    tokio::join!(
+        async {
+            if let Some(exporter) = exporter {
+                exporter.shutdown().await;
+            }
+        },
+        async {
+            if let Some(logs) = logs {
+                logs.shutdown().await;
+            }
+        },
+    );
     let totals = executor.turn_counters();
     tracing::info!(
         user_turn = totals.user_turn,
@@ -667,7 +701,7 @@ fn classify_access_probe(
     use pc_gateway_core::GateError;
     let value = match result {
         Ok(value) => value,
-        Err(GateError::GateRejected(404)) => {
+        Err(GateError::GateRejected(rejection)) if rejection.status == 404 => {
             tracing::warn!("Core access principal endpoint is not available (HTTP 404)");
             return TargetBinding::Unavailable;
         }
@@ -675,8 +709,11 @@ fn classify_access_probe(
             tracing::warn!("Core access principal probe unavailable");
             return TargetBinding::Unverified;
         }
-        Err(GateError::GateRejected(status)) => {
-            tracing::warn!("Core access principal probe rejected (HTTP {status})");
+        Err(GateError::GateRejected(rejection)) => {
+            tracing::warn!(
+                "Core access principal probe rejected (HTTP {})",
+                rejection.status
+            );
             return TargetBinding::Unverified;
         }
         Err(GateError::Malformed(_)) => {
@@ -732,7 +769,11 @@ fn subscription_from_env(
 }
 
 fn router(state: Arc<AppState>, proxy_state: proxy::ProxyState) -> Router {
-    Router::new()
+    let mut routes = Router::new().route("/gateway/metrics", get(telemetry::scrape));
+    if !proxy_state.forwards_to_core() {
+        routes = routes.route("/metrics", get(telemetry::scrape));
+    }
+    routes
         .route("/healthz", get(healthz))
         .route(
             "/gateway/v1/chat/completions",
@@ -946,7 +987,7 @@ mod target_binding_tests {
     #[test]
     fn missing_access_endpoint_is_a_confirmed_absence() {
         assert_eq!(
-            classify_access_probe(Err(GateError::GateRejected(404))),
+            classify_access_probe(Err(GateError::GateRejected(404.into()))),
             TargetBinding::Unavailable
         );
     }
@@ -954,9 +995,9 @@ mod target_binding_tests {
     #[test]
     fn failed_discovery_of_an_advertised_capability_is_unverified() {
         for error in [
-            GateError::GateRejected(401),
-            GateError::GateRejected(403),
-            GateError::GateRejected(503),
+            GateError::GateRejected(401.into()),
+            GateError::GateRejected(403.into()),
+            GateError::GateRejected(503.into()),
             GateError::GateUnavailable("Core RPC transport failed".into()),
             GateError::Malformed("decode access principal".into()),
         ] {

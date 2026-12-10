@@ -18,6 +18,7 @@ use std::time::Duration;
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::agent_cli::{self, AgentRun};
 use crate::approvals::{parse_approval, ActionTarget, ApprovalInput};
@@ -29,11 +30,28 @@ use crate::channels::github::WriteOutcome;
 use crate::channels::{FeishuEventStream, FeishuSource, GithubSource};
 use crate::config::Settings;
 use crate::domain::{InboundEvent, IntentMode, Source};
+use crate::feishu_topics::TopicStore;
 use crate::kernel::contracts::DeliveryMessage;
 use crate::keynotes::KeynotesManager;
 use crate::runtime_state::StateStore;
-use crate::store::{AuditEntry, Reserve, Store};
+use crate::store::{AuditEntry, IssueReservation, Reserve, Store};
 use crate::supervisor::Supervisor;
+
+/// How many times a queued reply is tried before it is dropped.
+const MAX_DELIVERY_ATTEMPTS: u32 = 5;
+
+/// What a delivery attempt actually did.
+///
+/// A reply that the installation is not allowed to send is settled, not delivered: retrying it
+/// would never reach the conversation, and calling it a delivery would misreport the state of
+/// the work item to whoever reads the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplyOutcome {
+    /// The reply reached its conversation.
+    Delivered,
+    /// The reply was not allowed to be sent, and will not be tried again.
+    Withheld,
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,6 +87,7 @@ pub struct App {
     supervisor: Arc<Supervisor>,
     github: Option<GithubSource>,
     feishu_source: Option<FeishuSource>,
+    topics: TopicStore,
     /// The last recovery line written to the main log, so an unchanged snapshot is not repeated.
     recovery_signature: Option<String>,
 }
@@ -84,6 +103,22 @@ struct GithubState {
     last_poll: Option<DateTime<Utc>>,
     #[serde(default)]
     tracking_since: Option<DateTime<Utc>>,
+}
+
+/// Resolve on Ctrl-C or, on Unix, SIGTERM. A container or service manager stops the daemon with
+/// SIGTERM, and that must run the same orderly shutdown as an interrupt.
+#[cfg(unix)]
+async fn shutdown_requested(terminate: &mut Option<tokio::signal::unix::Signal>) {
+    let terminate_signal = terminate.as_mut().expect("registered SIGTERM handler");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = terminate_signal.recv() => {}
+    }
+}
+
+#[cfg(not(unix))]
+async fn shutdown_requested(_: &mut Option<()>) {
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 impl App {
@@ -124,6 +159,7 @@ impl App {
             .feishu
             .enabled
             .then(|| FeishuSource::from_settings(&settings));
+        let topics = TopicStore::new(state.root());
         Ok(Self {
             settings,
             state,
@@ -133,6 +169,7 @@ impl App {
             supervisor,
             github,
             feishu_source,
+            topics,
             recovery_signature: None,
         })
     }
@@ -155,6 +192,10 @@ impl App {
 
     pub async fn poll_once(&mut self) -> Result<PollSummary> {
         let _lock = self.state.lock()?;
+        if let Err(error) = self.supervisor.recover_after_restart().await {
+            self.state
+                .append_main_log(&format!("startup recovery failed: {error:#}"))?;
+        }
         if let Err(error) = self.report_recovery() {
             self.state
                 .append_main_log(&format!("recovery report failed: {error:#}"))?;
@@ -260,15 +301,63 @@ impl App {
         let mut delivered = 0;
         for message in messages {
             match self.deliver(&message).await {
-                Ok(()) => {
+                Ok(ReplyOutcome::Delivered) => {
                     self.supervisor.mark_sent(&message.id)?;
+                    // Topic history is a derived cache. A failure to update it must not make an
+                    // already delivered reply pending again or prevent other replies from sending.
+                    if self
+                        .topics
+                        .record_reply(&message.channel, &message.id, &message.text)
+                        .is_err()
+                    {
+                        let _ = self
+                            .state
+                            .append_main_log("could not record delivered topic reply");
+                    }
                     delivered += 1;
+                    self.state.append_main_log(&format!(
+                        "reply {} delivered to {}{}",
+                        message.id,
+                        message.channel.source.as_str(),
+                        message
+                            .work_item_id
+                            .as_ref()
+                            .map(|id| format!(" for work_item {id}"))
+                            .unwrap_or_default()
+                    ))?;
+                }
+                Ok(ReplyOutcome::Withheld) => {
+                    // The reply is settled either way: this installation is not allowed to write
+                    // there, so a retry would never deliver it. It is not a delivery, and the log
+                    // must not claim one.
+                    self.supervisor.mark_sent(&message.id)?;
+                    self.state.append_main_log(&format!(
+                        "reply {} withheld for {}{}",
+                        message.id,
+                        message.channel.source.as_str(),
+                        message
+                            .work_item_id
+                            .as_ref()
+                            .map(|id| format!(" for work_item {id}"))
+                            .unwrap_or_default()
+                    ))?;
                 }
                 Err(error) => {
-                    self.state.append_main_log(&format!(
-                        "reply {} could not be delivered: {error:#}",
-                        message.id
-                    ))?;
+                    let attempts = self.supervisor.record_delivery_failure(&message.id)?;
+                    if attempts >= MAX_DELIVERY_ATTEMPTS {
+                        // A rejected recipient or an empty address will not improve by retrying.
+                        // Stop the loop and keep the failure in the log.
+                        self.supervisor.drop_reply(&message.id)?;
+                        self.state.append_main_log(&format!(
+                            "reply {} dropped after {attempts} failed deliveries: {error:#}",
+                            message.id
+                        ))?;
+                    } else {
+                        self.state.append_main_log(&format!(
+                            "reply {} could not be delivered (attempt {attempts}): {error:#}",
+                            message.id
+                        ))?;
+                    }
                 }
             }
         }
@@ -276,7 +365,7 @@ impl App {
     }
 
     /// Deliver one queued message to the conversation it belongs to.
-    async fn deliver(&self, message: &DeliveryMessage) -> Result<()> {
+    async fn deliver(&self, message: &DeliveryMessage) -> Result<ReplyOutcome> {
         match message.channel.source {
             Source::Github => self.queue_github_comment(message).await,
             Source::Feishu => {
@@ -284,20 +373,39 @@ impl App {
                 FeishuSource::from_settings(&self.settings)
                     .reply(&trigger, &message.text)
                     .await?;
-                Ok(())
+                Ok(ReplyOutcome::Delivered)
             }
         }
     }
 
     /// The message a queued reply answers.
     ///
-    /// The mailbox carries the conversation, not the message that was answered. A reply needs the
-    /// actor as well as the message id, so the work_item's own trigger is used when there is one.
+    /// Find the sender of the message named by the queued reply's channel.
     fn trigger_of(&self, message: &DeliveryMessage) -> InboundEvent {
+        // The queued channel identifies the actual message being answered. It can belong to a
+        // later participant rather than the work item's original requester.
+        if let Some(trigger) = message
+            .channel
+            .message_id
+            .as_deref()
+            .and_then(|id| {
+                self.supervisor
+                    .inbound(&format!("feishu:{id}"))
+                    .ok()
+                    .flatten()
+            })
+            .filter(|trigger| trigger.human && trigger.channel.chat_id == message.channel.chat_id)
+        {
+            return trigger;
+        }
         if let Some(work_item) = message
             .work_item_id
             .as_deref()
             .and_then(|id| self.supervisor.work_item(id))
+            .filter(|work_item| {
+                work_item.trigger.channel.message_id == message.channel.message_id
+                    && work_item.trigger.channel.chat_id == message.channel.chat_id
+            })
         {
             return work_item.trigger;
         }
@@ -320,7 +428,7 @@ impl App {
     ///
     /// A public write is a write: it waits for the approval the installation asks for, exactly as
     /// a comment from the older pipeline did.
-    async fn queue_github_comment(&self, message: &DeliveryMessage) -> Result<()> {
+    async fn queue_github_comment(&self, message: &DeliveryMessage) -> Result<ReplyOutcome> {
         if !matches!(
             self.settings.github.write_mode,
             crate::config::GithubWriteMode::Approved
@@ -329,7 +437,7 @@ impl App {
                 "GitHub reply withheld for {}: github.writeMode is off",
                 message.id
             ))?;
-            return Ok(());
+            return Ok(ReplyOutcome::Withheld);
         }
         let (Some(repository), Some(number)) = (
             message.channel.repository.as_deref(),
@@ -339,7 +447,7 @@ impl App {
                 "GitHub reply withheld for {}: no repository or issue number",
                 message.id
             ))?;
-            return Ok(());
+            return Ok(ReplyOutcome::Withheld);
         };
         let now = Utc::now();
         let key = case_key(&message.channel);
@@ -366,12 +474,12 @@ impl App {
             if existing.content_hash == action.content_hash
                 && existing.case_version == action.case_version
             {
-                return Ok(());
+                return Ok(ReplyOutcome::Delivered);
             }
         }
         self.store.commit_case_and_action(&case, Some(&action))?;
         self.workflow.notify_approval(&action).await;
-        Ok(())
+        Ok(ReplyOutcome::Delivered)
     }
 
     pub async fn run_forever(&mut self) -> Result<()> {
@@ -381,6 +489,10 @@ impl App {
             ));
         }
         let _lock = self.state.lock()?;
+        if let Err(error) = self.supervisor.recover_after_restart().await {
+            self.state
+                .append_main_log(&format!("startup recovery failed: {error:#}"))?;
+        }
         if let Err(error) = self.report_recovery() {
             self.state
                 .append_main_log(&format!("recovery report failed: {error:#}"))?;
@@ -409,15 +521,31 @@ impl App {
             tokio::time::Instant::now() + Duration::from_secs(3600)
         };
         let mut last_prune = tokio::time::Instant::now();
+        // A round now runs in the background; this clock is what makes a reply queued by an
+        // assessment go out without waiting for the rest of the batch.
+        let mut next_delivery = tokio::time::Instant::now();
         // The supervisor's round runs on its own clock. The clock is shorter than the quiet
         // period, so a burst is assessed as soon as its period is over instead of waiting for
         // the next round of a clock as long as the period itself.
         let supervisor_interval =
             Duration::from_secs(self.settings.supervisor.batch_window_seconds.clamp(5, 3600) / 3);
         let mut next_supervisor = tokio::time::Instant::now();
+        #[cfg(unix)]
+        let mut terminate = Some(tokio::signal::unix::signal(
+            tokio::signal::unix::SignalKind::terminate(),
+        )?);
+        #[cfg(not(unix))]
+        let mut terminate = None;
         let result = async {
             loop {
                 let now = tokio::time::Instant::now();
+                if now >= next_delivery {
+                    if let Err(error) = self.deliver_pending().await {
+                        self.state
+                            .append_main_log(&format!("reply delivery failed: {error:#}"))?;
+                    }
+                    next_delivery = tokio::time::Instant::now() + Duration::from_secs(1);
+                }
                 if feishu_stream.is_none() && now >= next_feishu_retry {
                     if let Some(source) = &self.feishu_source {
                         match source.start().await {
@@ -460,10 +588,9 @@ impl App {
                     last_prune = tokio::time::Instant::now();
                 }
                 if now >= next_supervisor {
-                    if let Err(error) = self.supervisor_tick().await {
-                        self.state
-                            .append_main_log(&format!("supervisor round failed: {error:#}"))?;
-                    }
+                    // Never await a round here: triage and implementation take minutes, and the
+                    // Feishu stream, deterministic commands and shutdown must stay responsive.
+                    self.supervisor.start_round();
                     next_supervisor = tokio::time::Instant::now() + supervisor_interval;
                 }
                 let mut sleep_until = last_prune + Duration::from_secs(6 * 3600);
@@ -474,10 +601,11 @@ impl App {
                     sleep_until = sleep_until.min(next_feishu_retry);
                 }
                 sleep_until = sleep_until.min(next_supervisor);
+                sleep_until = sleep_until.min(next_delivery);
                 let mut feishu_ended = false;
                 if let Some(stream) = feishu_stream.as_mut() {
                     tokio::select! {
-                        _ = tokio::signal::ctrl_c() => break,
+                        _ = shutdown_requested(&mut terminate) => break,
                         _ = tokio::time::sleep_until(sleep_until) => {}
                         event = stream.next() => {
                             match event {
@@ -498,7 +626,7 @@ impl App {
                     }
                 } else {
                     tokio::select! {
-                        _ = tokio::signal::ctrl_c() => break,
+                        _ = shutdown_requested(&mut terminate) => break,
                         _ = tokio::time::sleep_until(sleep_until) => {}
                     }
                 }
@@ -516,6 +644,10 @@ impl App {
         if let Some(mut stream) = feishu_stream {
             stream.close().await;
         }
+        if result.is_ok() {
+            self.state
+                .append_main_log("stopped: shutdown signal received")?;
+        }
         result
     }
 
@@ -529,6 +661,7 @@ impl App {
                 AgentRun {
                     prompt: prompt.to_string(),
                     cwd: self.settings.checkout.clone(),
+                    images: Vec::new(),
                     env: self.settings.agent.environment(),
                     model: self.settings.agent.model.clone(),
                     read_only: true,
@@ -574,6 +707,7 @@ impl App {
                 AgentRun {
                     prompt: prompt.to_string(),
                     cwd: record.directory.clone(),
+                    images: Vec::new(),
                     env: self.settings.agent.environment(),
                     model: self.settings.agent.model.clone(),
                     read_only: false,
@@ -585,6 +719,7 @@ impl App {
         // Commit before reporting the failure: a run that failed halfway still owns work worth
         // keeping, and the commit is what makes it reviewable.
         crate::worktree::commit_all(
+            &self.settings.checkout,
             &mut record,
             &self.settings.state_path(),
             "pc-mate: manual run",
@@ -713,7 +848,9 @@ impl App {
         state.own_login = poll.own_login;
         poll.cursors
             .retain(|number, _| !blocked_issues.contains(number));
-        state.cursors.extend(poll.cursors);
+        // The poll carries every open issue's cursor (or the committed value on a `304`), so
+        // replacing the map is also how a closed issue leaves it.
+        state.cursors = poll.cursors;
         if blocked_issues.is_empty() {
             state.last_poll = Some(started);
         }
@@ -726,7 +863,33 @@ impl App {
     }
 
     /// Handle one message. `Ok(true)` means work was done, `Ok(false)` that the event was skipped.
-    async fn process_trigger_result(&mut self, trigger: InboundEvent) -> Result<bool> {
+    async fn process_trigger_result(&mut self, mut trigger: InboundEvent) -> Result<bool> {
+        let topic_followup = trigger
+            .meta
+            .get("topic_followup")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        // Do not even reserve unrelated group messages: the topic must first be addressed to the bot.
+        if topic_followup && !self.topics.is_active(&trigger.channel)? {
+            // A topic may already have been addressed before topic tracking was enabled. Its
+            // original root message is durable, so it can be activated without reading unrelated
+            // conversations from Feishu.
+            let original = match trigger.channel.thread_id.as_deref() {
+                Some(root) => self.supervisor.inbound(&format!("feishu:{root}"))?,
+                None => None,
+            };
+            match original {
+                Some(mut original)
+                    if original.addressed
+                        && original.channel.chat_id == trigger.channel.chat_id
+                        && original.at >= Utc::now() - chrono::Duration::days(30) =>
+                {
+                    original.channel.topic_id = trigger.channel.topic_id.clone();
+                    self.topics.record_inbound(&original)?;
+                }
+                _ => return Ok(false),
+            }
+        }
         // Taking a message in is `Store::reserve` alone. The readable triage mirror is written by a delivery
         // that may then have failed, so treating the mirror as "already handled" would strand a
         // failed reply forever: the reservation, not the file, decides whether work happens.
@@ -734,9 +897,26 @@ impl App {
         if self.claim(&trigger)?.is_none() {
             return Ok(false);
         }
+        if trigger.source == Source::Feishu && !trigger.channel.direct && trigger.addressed {
+            if let (Some(source), Some(message_id)) = (
+                self.feishu_source.clone(),
+                trigger.channel.message_id.clone(),
+            ) {
+                let state = self.state.clone();
+                tokio::spawn(async move {
+                    if source.acknowledge_mention(&message_id).await.is_err() {
+                        let _ = state.append_main_log("Feishu mention reaction failed");
+                    }
+                });
+            }
+        }
         // A confirmation or an approval is a deterministic command and is applied without a model.
         // A model deciding whether a problem is resolved is exactly what RFC 2919 excludes.
-        match self.handle_command(&trigger).await {
+        match if topic_followup {
+            Ok(false)
+        } else {
+            self.handle_command(&trigger).await
+        } {
             Ok(true) => {
                 // The authoritative mark comes first: if the process dies while writing the file
                 // mirror, the event must not be replayed.
@@ -753,7 +933,7 @@ impl App {
         // The approval chat is admitted without a mention so typed approvals work. Anything else
         // written there is private discussion, not a request addressed to the bot: it must not
         // become model input, a case, or a reply.
-        if !trigger.addressed {
+        if !trigger.addressed && !topic_followup {
             self.state
                 .append_main_log(&format!("ignored unaddressed message: {}", trigger.id))?;
             self.store
@@ -778,6 +958,14 @@ impl App {
             self.state.mark_seen(&trigger.id)?;
             return Ok(false);
         }
+        match self.topics.record_inbound(&trigger) {
+            Ok(Some(context)) => trigger.meta["topic_context"] = serde_json::Value::String(context),
+            Ok(None) => {}
+            Err(error) => {
+                self.store.fail(&key, &format!("{error:#}"))?;
+                return Err(error);
+            }
+        }
         // The message is the supervisor's business now. It takes the message in, applies the
         // authority, and works on it in its own time: the reply comes later, from the work_item the
         // assessment opened. The event is complete once the message is stored, because the work
@@ -791,7 +979,7 @@ impl App {
                 self.state.mark_seen(&trigger_id)?;
                 let _ = self.store.record_audit(&AuditEntry {
                     at: Utc::now(),
-                    event: "supervisor.ingressn".to_string(),
+                    event: "supervisor.ingress".to_string(),
                     trigger_id: Some(trigger_id.clone()),
                     actor: Some(actor.clone()),
                     outcome: "taken".to_string(),
@@ -876,6 +1064,12 @@ impl App {
     /// was declined.
     async fn handle_command(&self, trigger: &InboundEvent) -> Result<bool> {
         let text = trigger.command_text();
+        if trigger.source == Source::Feishu {
+            if let Some(request) = crate::issue_request::parse(text) {
+                self.request_issue(trigger, request).await?;
+                return Ok(true);
+            }
+        }
         let command = match (parse_confirmation(text), parse_approval(text)) {
             (Some(attempt), _) => Command::Confirmation(attempt),
             (None, Some(approval)) => Command::Approval(approval),
@@ -901,6 +1095,120 @@ impl App {
             Command::Approval(approval) => self.approve(trigger, approval).await?,
         }
         Ok(true)
+    }
+
+    /// Publish exactly the issue explicitly requested in an authorized group.
+    async fn request_issue(
+        &self,
+        trigger: &InboundEvent,
+        request: std::result::Result<crate::issue_request::IssueRequest, &'static str>,
+    ) -> Result<()> {
+        let english = crate::issue_request::uses_english(trigger.command_text());
+        let permitted = self.settings.github.issue_auto_create
+            && self.settings.triage.enabled
+            && self.settings.triage.mode != IntentMode::Observe
+            && matches!(
+                self.settings.github.write_mode,
+                crate::config::GithubWriteMode::Approved
+            )
+            && !trigger.channel.direct
+            && trigger
+                .meta
+                .get("feishu_group")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            && trigger
+                .channel
+                .chat_id
+                .as_deref()
+                .is_some_and(|chat| self.settings.feishu.is_task_chat(chat))
+            && crate::supervisor::authority::AuthorityGate::new(&self.settings)
+                .allows_feishu_request(trigger);
+        if !permitted {
+            self.reply(
+                trigger,
+                if english {
+                    "Automatic issue creation is not enabled for this group."
+                } else {
+                    "当前群未开放自动创建 Issue，或者自动创建功能尚未启用。"
+                },
+            )
+            .await?;
+            return Ok(());
+        }
+        let request = match request {
+            Ok(request) => request,
+            Err(help) => {
+                self.reply(trigger, help).await?;
+                return Ok(());
+            }
+        };
+        let Some(github) = self.github.as_ref() else {
+            self.reply(
+                trigger,
+                if english {
+                    "GitHub is not enabled, so the issue cannot be created."
+                } else {
+                    "GitHub 未启用，无法创建 Issue。"
+                },
+            )
+            .await?;
+            return Ok(());
+        };
+        let repository = self.settings.github.repository.trim();
+        let mut digest = Sha256::new();
+        for part in [repository, request.title.as_str(), request.body.as_str()] {
+            digest.update((part.len() as u64).to_be_bytes());
+            digest.update(part.as_bytes());
+        }
+        let hash = hex::encode(digest.finalize());
+        let (status, remote_id) = match self.store.reserve_issue(&hash, &trigger.id, Utc::now())? {
+            IssueReservation::Started => {
+                let (status, remote_id) = match github
+                    .create_issue(repository, &request.title, &request.body)
+                    .await
+                {
+                    WriteOutcome::Sent { remote_id } => ("sent", remote_id),
+                    WriteOutcome::Failed { .. } => ("failed", None),
+                    WriteOutcome::Unknown { .. } => ("unknown", None),
+                };
+                self.store
+                    .finish_issue(&hash, status, remote_id.as_deref(), Utc::now())?;
+                let _ = self.store.record_audit(&AuditEntry {
+                    at: Utc::now(),
+                    event: "issue.auto_create".into(),
+                    trigger_id: Some(trigger.id.clone()),
+                    actor: Some(trigger.actor.clone()),
+                    outcome: status.into(),
+                    detail: Some(format!("request={}", &hash[..12])),
+                });
+                (status.to_string(), remote_id)
+            }
+            IssueReservation::Existing { status, remote_id } => (status, remote_id),
+        };
+        let reply = match (status.as_str(), english) {
+            ("sent", true) => format!(
+                "Issue created: {}",
+                remote_id.as_deref().unwrap_or("submitted to GitHub")
+            ),
+            ("sent", false) => format!(
+                "Issue 已创建：{}",
+                remote_id.as_deref().unwrap_or("已提交到 GitHub")
+            ),
+            ("failed", true) => {
+                "Issue creation failed. Check the service, then send a new request.".into()
+            }
+            ("failed", false) => "Issue 创建失败。请检查服务状态后重新发送创建请求。".into(),
+            (_, true) => {
+                "The issue creation result is unknown. I will not retry; please check GitHub first."
+                    .into()
+            }
+            (_, false) => {
+                "Issue 的创建结果暂时无法确认，我不会重复提交；请先到 GitHub 检查。".into()
+            }
+        };
+        self.reply(trigger, &reply).await?;
+        Ok(())
     }
 
     /// Record a resolution. The only path that can set a case to `resolved` (RFC 2919 L216).
@@ -1171,7 +1479,11 @@ impl App {
     }
 
     async fn send_action(&self, action: &crate::approvals::PendingAction) -> WriteOutcome {
-        let github = GithubSource::from_settings(&self.settings);
+        let Some(github) = self.github.as_ref() else {
+            return WriteOutcome::Failed {
+                error: "github is not enabled".into(),
+            };
+        };
         match &action.target {
             ActionTarget::GithubIssue { repository, title } => {
                 github
@@ -1321,6 +1633,108 @@ mod tests {
         calls: Arc<AtomicUsize>,
     }
 
+    struct TopicRunner {
+        prompts: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    struct ReplyRoutingRunner;
+
+    #[derive(Default)]
+    struct ImageRunner {
+        observed: std::sync::Mutex<Vec<(String, Vec<std::path::PathBuf>)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl AgentRunner for ImageRunner {
+        fn name(&self) -> &'static str {
+            "image-test"
+        }
+        async fn available(&self) -> bool {
+            true
+        }
+        async fn run(
+            &self,
+            run: crate::agent_cli::AgentRun,
+            _: &crate::config::AgentConfig,
+        ) -> Result<AgentResult> {
+            for path in &run.images {
+                assert!(std::fs::read(path).unwrap().starts_with(b"\xff\xd8\xff"));
+            }
+            let answer = if run.prompt.contains("# Incoming feedback triage") {
+                r#"{"category":"question","decision":"answer","confidence":0.9,"title":"Image","reply":"Checking"}"#
+            } else {
+                "The screenshot shows a dashboard."
+            };
+            self.observed.lock().unwrap().push((run.prompt, run.images));
+            Ok(AgentResult {
+                ok: true,
+                exit_code: Some(0),
+                final_text: answer.into(),
+                ..AgentResult::default()
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl AgentRunner for ReplyRoutingRunner {
+        fn name(&self) -> &'static str {
+            "reply-routing-test"
+        }
+        async fn available(&self) -> bool {
+            true
+        }
+        async fn run(
+            &self,
+            run: crate::agent_cli::AgentRun,
+            _: &crate::config::AgentConfig,
+        ) -> Result<AgentResult> {
+            let answer = if run.prompt.starts_with("# Incoming feedback triage") {
+                if run.prompt.contains("What about TLS?") {
+                    r#"{"category":"bug_report","decision":"needs_info","confidence":0.5,"reply":"Please provide the version."}"#
+                } else {
+                    r#"{"category":"question","decision":"answer","confidence":0.9,"title":"Deploy","reply":"Checking"}"#
+                }
+            } else {
+                "Read the deployment guide."
+            };
+            Ok(AgentResult {
+                ok: true,
+                exit_code: Some(0),
+                final_text: answer.to_string(),
+                ..AgentResult::default()
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl AgentRunner for TopicRunner {
+        fn name(&self) -> &'static str {
+            "topic-test"
+        }
+        async fn available(&self) -> bool {
+            true
+        }
+        async fn run(
+            &self,
+            run: crate::agent_cli::AgentRun,
+            _agent: &crate::config::AgentConfig,
+        ) -> Result<AgentResult> {
+            assert!(run.read_only);
+            self.prompts.lock().unwrap().push(run.prompt.clone());
+            let answer = if run.prompt.contains("# Incoming feedback triage") {
+                r#"{"category":"question","decision":"answer","confidence":0.9,"title":"Explain TLS","reply":"Checking"}"#
+            } else {
+                "You can enable TLS 🙂"
+            };
+            Ok(AgentResult {
+                ok: true,
+                exit_code: Some(0),
+                final_text: answer.to_string(),
+                ..AgentResult::default()
+            })
+        }
+    }
+
     #[async_trait::async_trait]
     impl AgentRunner for StubRunner {
         fn name(&self) -> &'static str {
@@ -1372,6 +1786,742 @@ mod tests {
             checkout: temp.path().to_path_buf(),
             ..Settings::default()
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn direct_issue_requests_are_scoped_and_duplicate_messages_reuse_the_result() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let cli = temp.path().join("fake-lark");
+        std::fs::write(
+            &cli,
+            r##"#!/bin/sh
+dir=$(/usr/bin/dirname "$0")
+message=$(/usr/bin/basename "$(/usr/bin/dirname "$3")")
+case "$3" in
+  */reply) /bin/cat > "$dir/reply-$message.json" ;;
+  *) /bin/cat > /dev/null ;;
+esac
+printf '%s' '{"code":0}'
+"##,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        // Use the repository's loopback-only test key, never a production credential.
+        let fixture = include_str!("../../tests/fixtures/loopback_test_ca.pem");
+        let (_, key) = fixture
+            .split_once("-----BEGIN RSA PRIVATE KEY-----")
+            .unwrap();
+        let key_path = temp.path().join("test-key.pem");
+        std::fs::write(&key_path, format!("-----BEGIN RSA PRIVATE KEY-----{key}")).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_base = format!("http://{}", listener.local_addr().unwrap());
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut paths = Vec::new();
+            for index in 0..2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(socket.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse::<usize>().unwrap();
+                        }
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                paths.push((first, body));
+                let response = if index == 0 {
+                    serde_json::json!({
+                        "token": "test-installation-token",
+                        "expires_at": (Utc::now() + chrono::Duration::minutes(30)).to_rfc3339(),
+                        "permissions": {"issues":"write", "metadata":"read"},
+                        "repositories": [{"full_name":"example/project"}]
+                    })
+                } else {
+                    serde_json::json!({"html_url":"https://example.test/project/issues/1"})
+                }
+                .to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response.len(),
+                    response
+                )
+                .unwrap();
+            }
+            sent.send(paths).unwrap();
+        });
+
+        let mut settings = settings_in(&temp);
+        settings.feishu.enabled = true;
+        settings.feishu.cli = cli.to_string_lossy().into_owned();
+        settings.feishu.all_group_members = true;
+        settings.feishu.bot_id = "ou_bot".into();
+        settings.feishu.task_chats = vec!["oc_selected".into()];
+        settings.triage.mode = IntentMode::Response;
+        settings.github.enabled = true;
+        settings.github.repository = "example/project".into();
+        settings.github.api_base = api_base;
+        settings.github.app_id = 1;
+        settings.github.installation_id = 1;
+        settings.github.private_key_path = key_path;
+        settings.github.write_mode = crate::config::GithubWriteMode::Approved;
+        settings.github.issue_auto_create = true;
+        let config = settings.feishu.clone();
+        let mut app = App::with_runner(
+            settings,
+            Arc::new(StubRunner {
+                calls: Arc::new(AtomicUsize::new(0)),
+                answer: String::new(),
+            }),
+        )
+        .unwrap();
+        let mut event = serde_json::json!({
+            "chat_id":"oc_other", "chat_type":"group", "message_id":"om_denied",
+            "sender_id":"ou_member", "sender_type":"user", "message_type":"text",
+            "content":"@pc-mate 创建 issue\n标题：登录失败\n内容：登录后报错。",
+            "mentions":[{"id":"ou_bot","name":"pc-mate"}]
+        });
+        let denied = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(denied).await.unwrap());
+        event["message_id"] = serde_json::json!("om_denied_en");
+        event["content"] =
+            serde_json::json!("@pc-mate create issue\nTitle: Failure\nBody: Details");
+        let denied = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(denied).await.unwrap());
+        assert!(
+            std::fs::read_to_string(temp.path().join("reply-om_denied_en.json"))
+                .unwrap()
+                .contains("not enabled")
+        );
+        event["chat_id"] = serde_json::json!("oc_selected");
+        event["message_id"] = serde_json::json!("om_first");
+        event["content"] =
+            serde_json::json!("@pc-mate 创建 issue\n标题：登录失败\n内容：登录后报错。");
+        let first = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(first).await.unwrap());
+        let calls = received.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(calls[0].0.contains("/app/installations/1/access_tokens"));
+        assert!(calls[1].0.contains("/repos/example/project/issues"));
+        let body: serde_json::Value = serde_json::from_slice(&calls[1].1).unwrap();
+        assert_eq!(body["title"], "登录失败");
+        assert_eq!(body["body"], "登录后报错。");
+
+        event["message_id"] = serde_json::json!("om_duplicate");
+        event["sender_id"] = serde_json::json!("ou_another_member");
+        let duplicate = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(duplicate).await.unwrap());
+        let response =
+            std::fs::read_to_string(temp.path().join("reply-om_duplicate.json")).unwrap();
+        assert!(response.contains("https://example.test/project/issues/1"));
+        event["message_id"] = serde_json::json!("om_duplicate_en");
+        event["content"] =
+            serde_json::json!("@pc-mate create issue\nTitle: 登录失败\nBody: 登录后报错。");
+        let duplicate_en = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(duplicate_en).await.unwrap());
+        let response =
+            std::fs::read_to_string(temp.path().join("reply-om_duplicate_en.json")).unwrap();
+        assert!(response.contains("Issue created:"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn topic_images_reach_both_assessment_stages_and_stay_in_their_topic() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let cli = temp.path().join("fake-lark");
+        std::fs::write(
+            &cli,
+            r##"#!/bin/sh
+if [ "$1" = im ]; then
+  id= key= out=
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --message-id) shift; id=$1 ;;
+      --file-key) shift; key=$1 ;;
+      --output) shift; out=$1 ;;
+    esac
+    shift
+  done
+  [ "$id" = om_root ] && [ "$key" = img_root ] || exit 1
+  printf '\377\330\377\340fake' > "$out"
+fi
+printf '%s' '{"code":0,"data":{"message_id":"om_bot"}}'
+"##,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut settings = settings_in(&temp);
+        settings.feishu.enabled = true;
+        settings.feishu.cli = cli.to_string_lossy().into_owned();
+        settings.feishu.all_group_members = true;
+        settings.feishu.topic_followups = true;
+        settings.feishu.bot_id = "ou_bot".into();
+        settings.feishu.allowed = vec!["ou_alice".into()];
+        settings.triage.enabled = true;
+        settings.triage.mode = IntentMode::Response;
+        settings.triage.website_urls.clear();
+        settings.supervisor.batch_window_seconds = 0;
+        settings.keynotes.enabled = false;
+        let config = settings.feishu.clone();
+        let runner = Arc::new(ImageRunner::default());
+        let mut app = App::with_runner(settings, runner.clone()).unwrap();
+        let mut event = serde_json::json!({
+            "chat_id": "oc_group", "chat_type": "group", "thread_id": "omt_topic",
+            "message_id": "om_root", "sender_id": "ou_alice", "sender_type": "user",
+            "message_type": "post", "content": "@pc-mate Review ![Image](img_root)",
+            "mentions": [{"id": "ou_bot", "name": "pc-mate"}]
+        });
+        assert!(app
+            .process_trigger_result(crate::channels::feishu::parse_event(&event, &config).unwrap())
+            .await
+            .unwrap());
+        event["message_id"] = serde_json::json!("om_followup");
+        event["sender_id"] = serde_json::json!("ou_bob");
+        event["root_id"] = serde_json::json!("om_root");
+        event["content"] = serde_json::json!("What does the screenshot show?");
+        event["mentions"] = serde_json::json!([]);
+        assert!(app
+            .process_trigger_result(crate::channels::feishu::parse_event(&event, &config).unwrap())
+            .await
+            .unwrap());
+
+        event["message_id"] = serde_json::json!("om_other");
+        event["root_id"] = serde_json::Value::Null;
+        event["thread_id"] = serde_json::json!("omt_other");
+        event["content"] = serde_json::json!("@pc-mate Unrelated question");
+        event["mentions"] = serde_json::json!([{"id": "ou_bot", "name": "pc-mate"}]);
+        assert!(app
+            .process_trigger_result(crate::channels::feishu::parse_event(&event, &config).unwrap())
+            .await
+            .unwrap());
+
+        for _ in 0..250 {
+            app.supervisor.tick().await.unwrap();
+            if app.supervisor.pending_replies().len() == 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            app.supervisor.pending_replies().len(),
+            3,
+            "observed agent calls: {:?}",
+            runner
+                .observed
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(prompt, paths)| (prompt.lines().next(), paths.len()))
+                .collect::<Vec<_>>()
+        );
+        let observed = runner.observed.lock().unwrap();
+        for needle in [
+            "Review ![Image](img_root)",
+            "What does the screenshot show?",
+        ] {
+            assert!(observed
+                .iter()
+                .any(|(prompt, paths)| prompt.contains(needle)
+                    && prompt.contains("# Incoming feedback triage")
+                    && paths.len() == 1));
+            assert!(observed
+                .iter()
+                .any(|(prompt, paths)| prompt.contains(needle)
+                    && prompt.contains("# Answer a maintenance request")
+                    && paths.len() == 1));
+        }
+        assert!(observed
+            .iter()
+            .any(|(prompt, paths)| prompt.contains("Unrelated question") && paths.is_empty()));
+        assert!(observed
+            .iter()
+            .flat_map(|(_, paths)| paths)
+            .all(|path| !path.exists()));
+    }
+
+    #[tokio::test]
+    async fn topic_followups_share_context_without_accepting_unrelated_groups_or_commands() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_in(&temp);
+        settings.feishu.enabled = true;
+        settings.feishu.all_group_members = true;
+        settings.feishu.topic_followups = true;
+        settings.feishu.bot_id = "ou_bot".into();
+        settings.feishu.allowed = vec!["ou_alice".into()];
+        settings.triage.enabled = true;
+        settings.triage.mode = IntentMode::Response;
+        let config = settings.feishu.clone();
+        let mut app = App::with_runner(
+            settings,
+            Arc::new(StubRunner {
+                calls: Arc::new(AtomicUsize::new(0)),
+                answer: String::new(),
+            }),
+        )
+        .unwrap();
+        let mut event = serde_json::json!({
+            "chat_id": "oc_group", "chat_type": "group", "thread_id": "omt_topic",
+            "message_id": "om_root", "sender_id": "ou_alice", "sender_type": "user",
+            "message_type": "post", "content": "@pc-mate How do I deploy?",
+            "mentions": [{"id": "ou_bot", "name": "pc-mate"}]
+        });
+        let root = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(root.clone()).await.unwrap());
+        app.topics
+            .record_reply(&root.channel, "reply-1", "Read the guide 🙂")
+            .unwrap();
+
+        event["message_id"] = serde_json::json!("om_followup");
+        event["sender_id"] = serde_json::json!("ou_bob");
+        event["root_id"] = serde_json::json!("om_root");
+        event["thread_id"] = serde_json::Value::Null;
+        event["content"] = serde_json::json!("What about TLS?");
+        event["mentions"] = serde_json::json!([]);
+        let followup = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(followup.clone()).await.unwrap());
+        let saved = app.supervisor.inbound(&followup.id).unwrap().unwrap();
+        let context = saved.meta["topic_context"].as_str().unwrap();
+        assert!(context.contains("How do I deploy?"));
+        assert!(context.contains("Read the guide 🙂"));
+        assert!(!context.contains("What about TLS?"));
+        assert!(!app.process_trigger_result(followup).await.unwrap());
+
+        event["message_id"] = serde_json::json!("om_other");
+        event["thread_id"] = serde_json::json!("omt_other");
+        event["root_id"] = serde_json::json!("om_unknown");
+        let unrelated = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(!app.process_trigger_result(unrelated.clone()).await.unwrap());
+        assert!(app.store.status(&unrelated.id).unwrap().is_none());
+
+        event["message_id"] = serde_json::json!("om_command");
+        event["thread_id"] = serde_json::json!("omt_topic");
+        event["root_id"] = serde_json::json!("om_root");
+        event["content"] = serde_json::json!("确认写入 act_1 abc");
+        let command = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(command.clone()).await.unwrap());
+        assert!(
+            app.supervisor.inbound(&command.id).unwrap().is_some(),
+            "unaddressed topic text must not execute a command"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sharing_a_link_after_an_old_image_asks_for_intent_without_starting_work() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_in(&temp);
+        settings.feishu.enabled = true;
+        settings.feishu.cli = "/bin/true".into();
+        settings.feishu.all_group_members = true;
+        settings.feishu.topic_followups = true;
+        settings.feishu.bot_id = "ou_bot".into();
+        settings.feishu.allowed = vec!["ou_alice".into()];
+        settings.triage.enabled = true;
+        settings.triage.mode = IntentMode::Response;
+        settings.triage.website_urls.clear();
+        settings.supervisor.batch_window_seconds = 0;
+        settings.keynotes.enabled = false;
+        let config = settings.feishu.clone();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut app = App::with_runner(
+            settings,
+            Arc::new(StubRunner {
+                calls: calls.clone(),
+                answer: r#"{"category":"feature_request","decision":"implement","plan":"wrong","reply":"Implementing the screenshot"}"#.into(),
+            }),
+        )
+        .unwrap();
+        let mut earlier = InboundEvent::feishu(
+            "oc_group",
+            "om_root",
+            "ou_alice",
+            "看看旧截图 ![Image](img_old)",
+            Utc::now(),
+            false,
+            true,
+            None,
+            None,
+            None,
+        );
+        earlier.channel.topic_id = Some("omt_topic".into());
+        app.topics.record_inbound(&earlier).unwrap();
+        let event = serde_json::json!({
+            "chat_id":"oc_group", "chat_type":"group", "thread_id":"omt_topic",
+            "root_id":"om_root", "message_id":"om_link", "sender_id":"ou_alice",
+            "sender_type":"user", "message_type":"post",
+            "content":"@pc-mate https://github.com/example/project/issues/42",
+            "mentions":[{"id":"ou_bot", "name":"pc-mate"}]
+        });
+        let trigger = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(trigger).await.unwrap());
+        app.supervisor.tick().await.unwrap();
+
+        let pending = app.supervisor.pending_replies();
+        assert_eq!(pending.len(), 1);
+        assert!(pending[0].text.contains("你希望我如何处理这个链接"));
+        assert!(pending[0].work_item_id.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn previously_addressed_topic_can_continue_after_enabling_followups() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_in(&temp);
+        settings.feishu.enabled = true;
+        settings.feishu.all_group_members = true;
+        settings.feishu.bot_id = "ou_bot".into();
+        settings.triage.enabled = true;
+        settings.triage.mode = IntentMode::Response;
+        let runner = || {
+            Arc::new(StubRunner {
+                calls: Arc::new(AtomicUsize::new(0)),
+                answer: String::new(),
+            })
+        };
+        let mut app = App::with_runner(settings.clone(), runner()).unwrap();
+        let mut event = serde_json::json!({
+            "chat_id": "oc_group", "chat_type": "group", "thread_id": "omt_topic",
+            "message_id": "om_root", "sender_id": "ou_alice", "sender_type": "user",
+            "message_type": "post", "content": "@pc-mate How do I deploy?",
+            "mentions": [{"id": "ou_bot", "name": "pc-mate"}]
+        });
+        let root = crate::channels::feishu::parse_event(&event, &settings.feishu).unwrap();
+        assert!(app.process_trigger_result(root).await.unwrap());
+        drop(app);
+        settings.feishu.topic_followups = true;
+        let mut app = App::with_runner(settings.clone(), runner()).unwrap();
+        event["message_id"] = serde_json::json!("om_followup");
+        event["root_id"] = serde_json::json!("om_root");
+        event["sender_id"] = serde_json::json!("ou_bob");
+        event["content"] = serde_json::json!("What about TLS?");
+        event["mentions"] = serde_json::json!([]);
+        let followup = crate::channels::feishu::parse_event(&event, &settings.feishu).unwrap();
+        assert!(app.process_trigger_result(followup.clone()).await.unwrap());
+        assert!(
+            app.supervisor.inbound(&followup.id).unwrap().unwrap().meta["topic_context"]
+                .as_str()
+                .unwrap()
+                .contains("How do I deploy?")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unmentioned_topic_question_reaches_a_read_only_contextual_answer() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_in(&temp);
+        settings.feishu.enabled = true;
+        settings.feishu.all_group_members = true;
+        settings.feishu.topic_followups = true;
+        settings.feishu.bot_id = "ou_bot".into();
+        settings.feishu.allowed = vec!["ou_alice".into()];
+        settings.triage.enabled = true;
+        settings.triage.mode = IntentMode::Response;
+        settings.triage.website_urls.clear();
+        settings.supervisor.batch_window_seconds = 0;
+        settings.keynotes.enabled = false;
+        let config = settings.feishu.clone();
+        let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut app = App::with_runner(
+            settings,
+            Arc::new(TopicRunner {
+                prompts: prompts.clone(),
+            }),
+        )
+        .unwrap();
+        let mut root = InboundEvent::feishu(
+            "oc_group",
+            "om_root",
+            "ou_alice",
+            "How do I deploy?",
+            Utc::now(),
+            false,
+            true,
+            None,
+            None,
+            None,
+        );
+        root.channel.topic_id = Some("omt_topic".into());
+        app.topics.record_inbound(&root).unwrap();
+        app.topics
+            .record_reply(&root.channel, "reply-1", "Use the guide.")
+            .unwrap();
+        let event = serde_json::json!({
+            "chat_id": "oc_group", "chat_type": "group", "thread_id": "omt_topic", "root_id": "om_root",
+            "message_id": "om_followup", "sender_id": "ou_bob", "sender_type": "user",
+            "message_type": "text", "content": "What about TLS?"
+        });
+        let followup = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(followup).await.unwrap());
+        app.supervisor.tick().await.unwrap();
+        for _ in 0..200 {
+            if app
+                .supervisor
+                .pending_replies()
+                .iter()
+                .any(|reply| reply.text.contains("TLS 🙂"))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(app
+            .supervisor
+            .pending_replies()
+            .iter()
+            .any(|reply| reply.text.contains("TLS 🙂")));
+        let prompts = prompts.lock().unwrap();
+        assert!(prompts.len() >= 2);
+        assert!(prompts
+            .iter()
+            .all(|prompt| prompt.contains("How do I deploy?")
+                && prompt.contains("Use the guide.")
+                && prompt.contains("What about TLS?")));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mentions_get_a_nonblocking_reaction_and_topic_replies_mention_the_right_person() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let cli = temp.path().join("fake-lark-cli");
+        std::fs::write(
+            &cli,
+            r##"#!/bin/sh
+dir=$(/usr/bin/dirname "$0")
+message=$(/usr/bin/basename "$(/usr/bin/dirname "$3")")
+case "$3" in
+  */reactions)
+    printf '%s\n' "$message" >> "$dir/reactions.log"
+    /bin/cat > "$dir/reaction-$message.json"
+    /bin/sleep 2
+    /usr/bin/touch "$dir/reaction-finished"
+    ;;
+  */reply) /bin/cat > "$dir/reply-$message.json" ;;
+esac
+printf '%s' '{"code":0}'
+"##,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let mut settings = settings_in(&temp);
+        settings.feishu.enabled = true;
+        settings.feishu.cli = cli.to_string_lossy().into_owned();
+        settings.feishu.all_group_members = true;
+        settings.feishu.topic_followups = true;
+        settings.feishu.bot_id = "ou_bot".into();
+        settings.feishu.allowed = vec!["ou_alice".into()];
+        settings.triage.enabled = true;
+        settings.triage.mode = IntentMode::Response;
+        settings.triage.website_urls.clear();
+        settings.supervisor.batch_window_seconds = 0;
+        settings.keynotes.enabled = false;
+        let config = settings.feishu.clone();
+        let mut app = App::with_runner(settings, Arc::new(ReplyRoutingRunner)).unwrap();
+
+        let mut event = serde_json::json!({
+            "chat_id": "oc_group", "chat_type": "group", "thread_id": "omt_topic",
+            "message_id": "om_alice", "sender_id": "ou_alice", "sender_type": "user",
+            "message_type": "post", "content": "@pc-mate How do I deploy?",
+            "mentions": [{"id": "ou_bot", "name": "pc-mate"}]
+        });
+        let root = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(root.clone()).await.unwrap());
+        assert!(!temp.path().join("reaction-finished").exists());
+        assert!(!app.process_trigger_result(root).await.unwrap());
+
+        event["message_id"] = serde_json::json!("om_bob");
+        event["root_id"] = serde_json::json!("om_alice");
+        event["sender_id"] = serde_json::json!("ou_bob");
+        event["message_type"] = serde_json::json!("text");
+        event["content"] = serde_json::json!("What about TLS?");
+        event["mentions"] = serde_json::json!([]);
+        let followup = crate::channels::feishu::parse_event(&event, &config).unwrap();
+        assert!(app.process_trigger_result(followup.clone()).await.unwrap());
+        app.supervisor.tick().await.unwrap();
+        for _ in 0..200 {
+            if app.supervisor.pending_replies().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let pending = app.supervisor.pending_replies();
+        assert_eq!(pending.len(), 2);
+        let alice_work_item = pending
+            .iter()
+            .find(|message| message.channel.message_id.as_deref() == Some("om_alice"))
+            .and_then(|message| message.work_item_id.clone())
+            .unwrap();
+
+        // A reply addressed to Bob must not inherit Alice from an associated work item.
+        let reply_to_bob = DeliveryMessage {
+            id: "routing-test".into(),
+            channel: followup.channel,
+            text: "Please provide the version.".into(),
+            kind: crate::kernel::contracts::ResponseKind::Response,
+            work_item_id: Some(alice_work_item),
+        };
+        assert_eq!(
+            app.deliver(&reply_to_bob).await.unwrap(),
+            ReplyOutcome::Delivered
+        );
+        assert_eq!(app.deliver_pending().await.unwrap(), 2);
+
+        for (message, user) in [("om_alice", "ou_alice"), ("om_bob", "ou_bob")] {
+            let body: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(temp.path().join(format!("reply-{message}.json")))
+                    .unwrap(),
+            )
+            .unwrap();
+            let content: serde_json::Value =
+                serde_json::from_str(body["content"].as_str().unwrap()).unwrap();
+            assert_eq!(content["zh_cn"]["content"][0][0]["user_id"], user);
+        }
+        for _ in 0..200 {
+            if temp.path().join("reaction-finished").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let reaction: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(temp.path().join("reaction-om_alice.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(reaction["reaction_type"]["emoji_type"], "MeMeMe");
+        assert!(temp.path().join("reaction-finished").exists());
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("reactions.log"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        assert!(!temp.path().join("reaction-om_bob.json").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_mention_reaction_does_not_stop_the_answer() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let cli = temp.path().join("fake-lark-cli");
+        std::fs::write(
+            &cli,
+            "#!/bin/sh\ncase \"$3\" in */reactions) exit 1;; esac\n/bin/cat > /dev/null\nprintf '%s' '{\"code\":0}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut settings = settings_in(&temp);
+        settings.feishu.enabled = true;
+        settings.feishu.cli = cli.to_string_lossy().into_owned();
+        settings.feishu.allowed = vec!["ou_alice".into()];
+        settings.triage.enabled = true;
+        settings.triage.mode = IntentMode::Response;
+        settings.triage.website_urls.clear();
+        settings.supervisor.batch_window_seconds = 0;
+        settings.keynotes.enabled = false;
+        let mut app = App::with_runner(settings, Arc::new(ReplyRoutingRunner)).unwrap();
+        let trigger = InboundEvent::feishu(
+            "oc_group",
+            "om_alice",
+            "ou_alice",
+            "How do I deploy?",
+            Utc::now(),
+            false,
+            true,
+            None,
+            None,
+            None,
+        );
+        assert!(app.process_trigger_result(trigger).await.unwrap());
+        app.supervisor.tick().await.unwrap();
+        for _ in 0..200 {
+            if !app.supervisor.pending_replies().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(app.deliver_pending().await.unwrap(), 1);
+        assert!(app.supervisor.pending_replies().is_empty());
+        let log = app.state.root().join("logs").join("main.log");
+        for _ in 0..100 {
+            if std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .contains("Feishu mention reaction failed")
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("failed reaction was not recorded");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_delivered_reply_is_settled_even_when_topic_history_cannot_be_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_in(&temp);
+        settings.feishu.enabled = true;
+        settings.feishu.cli = "/usr/bin/true".into();
+        settings.feishu.allowed = vec!["ou_alice".into()];
+        settings.feishu.topic_followups = true;
+        settings.triage.mode = IntentMode::Response;
+        settings.supervisor.batch_window_seconds = 0;
+        let topic_dir = settings.state_path().join("feishu-topics");
+        let mut app = App::with_runner(
+            settings,
+            Arc::new(StubRunner {
+                calls: Arc::new(AtomicUsize::new(0)),
+                answer: r#"{"category":"bug_report","decision":"decline","confidence":0.9,"reply":"This request is out of scope."}"#.to_string(),
+            }),
+        )
+        .unwrap();
+        let mut trigger = InboundEvent::feishu(
+            "oc_topic",
+            "om_root",
+            "ou_alice",
+            "Is this issue supported?",
+            Utc::now(),
+            false,
+            true,
+            None,
+            None,
+            None,
+        );
+        trigger.channel.topic_id = Some("omt_topic".into());
+        assert!(app.process_trigger_result(trigger).await.unwrap());
+        app.supervisor.tick().await.unwrap();
+        assert_eq!(app.supervisor.pending_replies().len(), 1);
+
+        let history = std::fs::read_dir(topic_dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        std::fs::write(history, "invalid history").unwrap();
+        assert_eq!(app.deliver_pending().await.unwrap(), 1);
+        assert!(app.supervisor.pending_replies().is_empty());
     }
 
     #[tokio::test]
@@ -1512,6 +2662,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_withheld_github_reply_is_not_logged_as_a_delivery() {
+        // `writeMode: off` means this installation does not write to GitHub. The reply is
+        // settled, but it never arrived, so the log must not claim it did: an operator reading
+        // "delivered to github" would believe the requester was answered.
+        let temp = tempfile::tempdir().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut settings = settings_in(&temp);
+        settings.github.enabled = true;
+        settings.github.allowed = vec!["bob".to_string()];
+        settings.github.write_mode = crate::config::GithubWriteMode::Off;
+        settings.operator.enabled = false;
+        settings.triage.mode = IntentMode::Response;
+        settings.supervisor.batch_window_seconds = 0;
+        let mut app = App::with_runner(
+            settings,
+            Arc::new(StubRunner {
+                calls: calls.clone(),
+                answer: r#"{"category":"bug_report","decision":"decline","confidence":0.2,"reply":"That is not this repository's problem."}"#
+                    .to_string(),
+            }),
+        )
+        .unwrap();
+        let trigger = InboundEvent::github(
+            "oceanbase/powercontext",
+            21,
+            "How do I start?",
+            "body",
+            "bob",
+            Utc::now(),
+            None,
+            "2026-11-30T00:00:00Z",
+            Some(12),
+            Some("how do I start?".to_string()),
+        );
+
+        let processed = app.process_trigger_result(trigger).await.unwrap();
+        assert!(processed, "the message is taken in");
+        app.supervisor_tick().await.unwrap();
+
+        let log = std::fs::read_to_string(temp.path().join("state").join("logs").join("main.log"))
+            .unwrap_or_default();
+        assert!(
+            log.contains("withheld for github"),
+            "the log names the reply as withheld: {log}"
+        );
+        assert!(
+            !log.contains("delivered to github"),
+            "a reply that never arrived is not a delivery: {log}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_reply_that_could_not_be_delivered_is_tried_again() {
         // The shape of a delivery that wrote its readable mirror and then failed to send: a reply
         // that did not go out is still owed, so the mailbox keeps it and the next round tries again.
@@ -1613,6 +2815,50 @@ mod tests {
         let log =
             std::fs::read_to_string(app.state().root().join("logs").join("main.log")).unwrap();
         assert!(log.contains("observe mode: approval"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unlisted_group_member_cannot_approve_an_issue_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_in(&temp);
+        settings.triage.mode = IntentMode::Response;
+        settings.feishu.enabled = true;
+        settings.feishu.all_group_members = true;
+        settings.feishu.allowed = vec!["ou_maintainer".into()];
+        settings.feishu.maintainers = vec!["ou_maintainer".into()];
+        settings.feishu.bot_id = "ou_bot".into();
+        settings.feishu.cli = "/usr/bin/true".into();
+        let mut app = App::new(settings.clone()).unwrap();
+        let case = Case::new("feishu:oc_group", Utc::now());
+        app.store().save_case(&case).unwrap();
+        let action = PendingAction::new(
+            "act_1",
+            &case.id,
+            case.version,
+            crate::approvals::ActionTarget::GithubIssue {
+                repository: "oceanbase/powercontext".into(),
+                title: "Fix startup".into(),
+            },
+            "body",
+            Utc::now(),
+        );
+        app.store().save_action(&action).unwrap();
+        let event = serde_json::json!({
+            "message_id": "om_approval", "sender_id": "ou_member", "sender_type": "user",
+            "chat_id": "oc_group", "chat_type": "group", "message_type": "text",
+            "content": format!("@_user_1 确认写入 {} {}", action.id, action.token()),
+            "mentions": [{"key": "@_user_1", "id": "ou_bot", "name": "PC-Mate"}]
+        });
+        let trigger = crate::channels::feishu::parse_event(&event, &settings.feishu)
+            .expect("the group member's mention is received");
+
+        assert!(app.process_trigger_result(trigger).await.unwrap());
+        assert_eq!(
+            app.store().load_action(&action.id).unwrap().unwrap().status,
+            ActionStatus::Pending,
+            "opening group questions must not grant approval authority"
+        );
     }
 
     #[test]
