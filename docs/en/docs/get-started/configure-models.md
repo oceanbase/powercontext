@@ -69,8 +69,9 @@ stops with `confirmation_required`; a migration ID other than the one `plan` use
 new configuration only after `verify` reports `"state": "ready"`. For interactive confirmation, other backup choices and
 resuming an interrupted `apply`, see [Artifact processing migration](../operate/artifact-processing-migration.md).
 
-A database that stores vectors has no registered Processing configuration switch. `processing-migrate` refuses it, and
-startup keeps the plain refusal.
+A database that stores vectors takes the same switch. Keep the Embedding settings that created its vectors in the
+configuration that every step loads, together with the new Generation settings. A missing or different Embedding
+Profile stops the switch with `embedding_profile_mismatch`. Vectors stored before the switch stay searchable.
 
 ## Use an existing subscription
 

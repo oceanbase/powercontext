@@ -63,7 +63,8 @@ powercontext server processing-migrate --action verify --env-file powercontext.e
 报告 `"state": "ready"` 后再启动新配置。交互式确认、其他备份选项以及中断后恢复 `apply` 的做法，
 见 [后台处理状态迁移](../operate/artifact-processing-migration.md)。
 
-存储向量的数据库没有已注册的 Processing 配置切换：`processing-migrate` 会拒绝它，启动时保持原有报错。
+存储向量的数据库也走同一套切换。每一步加载的配置中，除了新的 Generation 设置，还要保留创建这些向量的 Embedding
+设置；Embedding Profile 缺失或与库中不一致时，切换会以 `embedding_profile_mismatch` 停止。切换前已存储的向量仍可检索。
 
 ## 使用已有订阅
 

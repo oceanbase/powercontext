@@ -299,9 +299,9 @@ powercontext server db-migrate verify --bundle processing --env-file .env \
 中断后重新查看计划，保留原配置、迁移 ID、备份策略和证据目录恢复；原维护窗口和恢复点继续沿用。
 成功后的重试不会再次撤销租约。操作前后都运行完整 Server 校验；配置已匹配时只读返回。
 Processing 和 Atomic Memory 投影维护均在接受操作前校验原迁移证据和已记录 revision 的校验和。
-两者还会读取数据库保存的 embedding profile；即使命令配置遗漏 embedding，也会在生成计划、备份或维护记录前拒绝向量存储。
-Processing 和 Atomic Memory 投影维护均在接受操作前校验原迁移证据和已记录 revision 的校验和。
-两者还会读取数据库保存的 embedding profile；即使命令配置遗漏 embedding，也会在生成计划、备份或维护记录前拒绝向量存储。
+Atomic Memory 投影维护会读取数据库保存的 embedding profile；即使命令配置遗漏 embedding，也会在生成计划、备份或维护记录前拒绝向量存储。
+Processing 配置维护只接受创建这些向量时的 Embedding 设置：profile 缺失或与库中不一致时，会在写入任何内容前以
+`embedding_profile_mismatch` 停止。
 
 ## Atomic Memory 投影维护
 

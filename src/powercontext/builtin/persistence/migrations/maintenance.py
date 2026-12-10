@@ -83,11 +83,7 @@ class ManagedMaintenanceRunner:
         self.bundle.assert_unchanged()
         if connection is None:
             raise MigrationError("migration_required", "Initialize or upgrade the full Server bundle first.")
-        if read_embedding_profile(connection) is not None:
-            raise MigrationError(
-                "unsupported_upgrade_configuration",
-                "This partial maintenance bundle has no registered vector configuration path.",
-            )
+        self._check_vector_profile(connection)
         self._check_previous_maintenance(connection, identity)
         fingerprint, required, completed = self._state(connection, identity)
         evidence = self._journal(identity).read()
@@ -265,6 +261,14 @@ class ManagedMaintenanceRunner:
 
     def _apply_operation(self, connection: Connection, guard) -> None:
         raise NotImplementedError
+
+    def _check_vector_profile(self, connection: Connection) -> None:
+        """Refuse stored vectors unless the operation registers a vector configuration path."""
+        if read_embedding_profile(connection) is not None:
+            raise MigrationError(
+                "unsupported_upgrade_configuration",
+                "This partial maintenance bundle has no registered vector configuration path.",
+            )
 
     def _check_previous_maintenance(self, connection: Connection, identity: BackendIdentity) -> None:
         require_completed_domain_maintenance(self.directory, identity, excluding=self.operation)
