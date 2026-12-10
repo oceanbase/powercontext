@@ -147,8 +147,8 @@ and `RUST_LOG` filtering applies.
 
 ## Terminal and send facts
 
-The optional `route` on call and attempt records identifies the Gateway ingress as `chat` (Chat Completions)
-or `responses` (Responses). Records omit this field when the evidence sink lacks the route.
+The optional `route` on call and attempt records identifies the Gateway ingress as `chat` (Chat Completions),
+`responses` (Responses), or `messages` (Anthropic Messages). Records omit this field when the evidence sink lacks the route.
 
 The `call` record contains `terminal`, `sending`, `attempts`, `upstream_status`, normalized `usage`, optional
 `interruption`, `internal`, `core_status`, `core_error_code`, `core_reason`, and timing fields. `internal` is true when the host marks the request with

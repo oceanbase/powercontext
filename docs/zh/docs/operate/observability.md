@@ -426,7 +426,7 @@ Rust 网关在 `/gateway/metrics` 导出进程级 OpenMetrics，独立运行时�
 通过 UDS 转发到 Core 时，`/metrics` 继续沿用 Server 的认证和指标处理逻辑。
 [参考栈](reference-observability-stack.md)可使用 `job="powercontext-gateway"` 抓取网关指标。
 
-以下网关指标名称以 `powercontext_gateway_` 开头。`route` 标签取值为 `chat_completions` 或 `responses`。
+以下网关指标名称以 `powercontext_gateway_` 开头。`route` 标签取值为 `chat_completions`、`responses` 或 `messages`。
 
 - `calls_total` 按路由、回合类型、执行终态和发送结果统计受管理的模型调用。回合类型包括
   `user_turn`、`tool_continuation`、`assistant_only` 和 `empty`。`outcome` 标签包括 `no_send`（未尝试发送）、

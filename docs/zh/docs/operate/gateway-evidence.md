@@ -130,7 +130,7 @@ reasoning 一类条目以及服务商已在响应内执行完毕的工具为 ass
 
 ## 终态与发送事实
 
-调用和尝试记录中的可选 `route` 表示网关入口，取值为 `chat`（Chat Completions）或 `responses`（Responses）。
+调用和尝试记录中的可选 `route` 表示网关入口，取值为 `chat`（Chat Completions）、`responses`（Responses）或 `messages`（Anthropic Messages）。
 证据 sink 无法识别入口时省略此字段。
 
 `call` 记录包含 `terminal`、`sending`、`attempts`、`upstream_status`、归一化 `usage`、`internal`、

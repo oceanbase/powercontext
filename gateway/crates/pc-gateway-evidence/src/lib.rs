@@ -131,15 +131,17 @@ pub enum Interruption {
 pub enum ClientRoute {
     Chat,
     Responses,
+    Messages,
 }
 
 impl ClientRoute {
-    pub const ALL: [Self; 2] = [Self::Chat, Self::Responses];
+    pub const ALL: [Self; 3] = [Self::Chat, Self::Responses, Self::Messages];
 
     pub const fn metric_label(self) -> &'static str {
         match self {
             Self::Chat => "chat_completions",
             Self::Responses => "responses",
+            Self::Messages => "messages",
         }
     }
 }

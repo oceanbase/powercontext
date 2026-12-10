@@ -25,7 +25,7 @@ use crate::evidence::CallRecorder;
 use crate::lifecycle::Execution;
 use crate::prefix_store::{PrefixEntry, PrefixOutput, PrefixStore};
 use crate::replay_cache::{message_anchor, PreparedBlock, ReplayCache, MAX_REPLAY_MS};
-use crate::transcript::turn_transcript;
+use crate::transcript::{turn_start, turn_transcript};
 use crate::turn::{TurnCounterSnapshot, TurnCounters};
 use crate::turn_message::{is_text_part, last_user_index, text_part};
 
@@ -37,7 +37,9 @@ use pc_gateway_evidence::{
     AttemptEvidence, CallEvidence, CallStage, ClientRoute, EvidenceSink, PrepareResult,
     RecallQueryPath, RecallRewriteResult, StageTimer, UsageMapping,
 };
-use pc_gateway_protocol::{turn_kind, CanonicalRequest, Role, WireRenderer};
+use pc_gateway_protocol::{
+    turn_kind, CanonicalMessage, CanonicalRequest, OutputProtocol, Role, WireRenderer,
+};
 use pc_gateway_transport::{
     AdmittedSend, RawResponse, SendIndeterminateReason, SendOutcome, Transport,
 };
@@ -71,7 +73,7 @@ pub struct ManagedCall {
     /// only when the Core verdict predates target binding (no approved endpoint);
     /// when Core approves an endpoint it wins, and this value is not consulted.
     pub target_url: String,
-    /// A subscription credential may only accompany its own approved destination.
+    /// A destination-specific credential may only accompany its configured endpoint.
     pub credential_target: Option<String>,
     pub headers: Vec<(String, String)>,
     pub degrade_policy: DegradePolicy,
@@ -162,9 +164,11 @@ impl ManagedOutcome {
 }
 
 /// 召回策略：用户回合总是准备；复用证明失效后的重试额外放行一次非用户回合的准备。
+/// `turn_start` 是本轮可注入的起点消息（Anthropic Messages 的纯工具结果不能开启新回合）。
 struct RecallPolicy<'a> {
     kind: TurnKind,
     reprepare: bool,
+    turn_start: Option<usize>,
     rewritten_query: Option<String>,
     query_evidence: Option<&'a dyn EvidenceSink>,
 }
@@ -272,10 +276,9 @@ impl Admission {
             validate_allow(result, CheckPhase::BeforeSend, require_privacy_coverage)?;
         let target_endpoint = match approved_target(result, protocol)? {
             Some(endpoint) => {
-                // A subscription credential may only accompany its declared
-                // destination, so it is asserted against the Core-approved
-                // endpoint. Plain routes pass no credential target: in `bound`
-                // posture Core is the only destination source.
+                // Destination-specific credentials (subscriptions and Messages)
+                // can only accompany their declared endpoint. Core remains the
+                // only destination source in bound posture.
                 if let Some(credential_target) = credential_target {
                     let credential_url = reqwest::Url::parse(credential_target).map_err(|_| {
                         ManagedOutcome::GatePaused("credential_target_mismatch".into())
@@ -500,9 +503,9 @@ where
             control.observation(),
             control.cancellation(),
             "no-upstream-send",
-            match renderer.message_list_key() {
-                "input" => Some(UsageMapping::OpenAiResponses),
-                "messages" => Some(UsageMapping::OpenAiChat),
+            match (renderer.output_protocol(), renderer.message_list_key()) {
+                (OutputProtocol::OpenAiResponses, "input") => Some(UsageMapping::OpenAiResponses),
+                (OutputProtocol::OpenAiChat, "messages") => Some(UsageMapping::OpenAiChat),
                 _ => None,
             },
             call.internal,
@@ -562,17 +565,23 @@ where
             CallPurpose::Disambiguation => (None, 1),
         };
 
+        let protocol = renderer.output_protocol();
+        let start = turn_start(&pristine_request, protocol);
         let conversation = call.conversation_id.clone();
         let replay = conversation
             .as_deref()
             .or(replay_identity)
             .filter(|_| call.inject_context)
-            .and_then(|id| Some((id, message_anchor(&pristine_request)?)));
+            .zip(start)
+            .and_then(|(id, index)| {
+                Some((id, message_anchor(&pristine_request, index, protocol)?))
+            });
         let mut refreshed = false;
         // Core 使已重放的块失效后，本请求需要重新准备一次；`refreshed` 保证每个请求至多刷新一次。
         let mut recall = RecallPolicy {
             kind,
             reprepare: false,
+            turn_start: start,
             rewritten_query: None,
             query_evidence: (self.context_disambiguation
                 && matches!(purpose, CallPurpose::Turn { .. })
@@ -921,8 +930,8 @@ where
                                 turn_transcript(
                                     &pristine_request,
                                     &release_body,
+                                    protocol,
                                     &raw.content_type,
-                                    renderer.message_list_key(),
                                     self.source_tokens,
                                 )
                             })
@@ -941,8 +950,9 @@ where
                             (Some(transcript), Some(_)) => Some(transcript),
                         };
                         if let Some(transcript) = batch {
-                            let digest =
-                                turn_digest(&call, &pristine_request).unwrap_or_else(|| {
+                            let digest = start
+                                .and_then(|index| turn_digest(&call, &pristine_request, index))
+                                .unwrap_or_else(|| {
                                     result
                                         .binding
                                         .as_deref()
@@ -1178,6 +1188,10 @@ where
             );
             return;
         }
+        // Pure tool results and standalone host reminders cannot start a new turn.
+        let Some(index) = policy.turn_start else {
+            return;
+        };
         let prepared = match cached {
             Some(prepared) => {
                 policy.record_query(RecallQueryPath::Replay);
@@ -1185,11 +1199,13 @@ where
                 prepared
             }
             None => {
-                let Some(original) = last_user_text(&call.request) else {
+                let Some(original) = call.request.messages.get(index).and_then(user_text) else {
                     policy.record_query(RecallQueryPath::Bypass);
                     return;
                 };
+                // The auxiliary request/decision formats are supported for Chat and Responses.
                 let decision = if self.context_disambiguation
+                    && renderer.output_protocol() != OutputProtocol::AnthropicMessages
                     && !policy.reprepare
                     && policy.kind == TurnKind::UserTurn
                     && !call.internal
@@ -1266,7 +1282,7 @@ where
             return;
         };
         policy.rewritten_query = rewritten_query;
-        self.inject(call, &block, &binding, renderer.message_list_key());
+        self.inject(call, index, &block, &binding, renderer.message_list_key());
     }
 
     async fn disambiguate<R: WireRenderer>(
@@ -1397,10 +1413,14 @@ where
     }
 
     /// 把准备好的块注入最后一条用户消息，并声明它在渲染后请求体中的位置。
-    fn inject(&self, call: &mut ManagedCall, block: &str, binding: &str, list_key: &str) {
-        let Some(index) = last_user_index(&call.request) else {
-            return;
-        };
+    fn inject(
+        &self,
+        call: &mut ManagedCall,
+        index: usize,
+        block: &str,
+        binding: &str,
+        list_key: &str,
+    ) {
         let Some(message) = call.request.messages.get_mut(index) else {
             return;
         };
@@ -1709,9 +1729,8 @@ fn classify_gate_error(e: GateError) -> String {
     }
 }
 
-fn last_user_text(request: &CanonicalRequest) -> Option<String> {
-    let i = last_user_index(request)?;
-    match request.messages[i].content.as_slice() {
+fn user_text(message: &CanonicalMessage) -> Option<String> {
+    match message.content.as_slice() {
         [serde_json::Value::String(s)] => Some(s.clone()),
         // typed content parts：[{"type":"text"或"input_text","text":"..."},...] → 拼接 text 字段。
         // 这是 Chat 与 Responses 的合法形态；不处理会导致沉淀 user 为空 + 注入被跳过。
@@ -1730,9 +1749,12 @@ fn last_user_text(request: &CanonicalRequest) -> Option<String> {
 /// 一个用户回合的稳定标识：Scope、可信会话 ID 与截至最后一条用户消息的注入前消息。同一回合的重试、重复或并发的
 /// 终止请求得到同一个回合摘要；Source ID 另含规范化记录摘要。没有可信会话时返回 `None`：调用方退回到每次放行
 /// 各自的标识。
-fn turn_digest(call: &ManagedCall, pristine: &CanonicalRequest) -> Option<String> {
+fn turn_digest(
+    call: &ManagedCall,
+    pristine: &CanonicalRequest,
+    last_user: usize,
+) -> Option<String> {
     let conversation = call.conversation_id.as_deref()?;
-    let last_user = last_user_index(pristine)?;
     let messages = serde_json::to_string(&pristine.messages[..=last_user]).ok()?;
     Some(simple_digest(&format!(
         "{}\n{}\n{}\n{messages}",

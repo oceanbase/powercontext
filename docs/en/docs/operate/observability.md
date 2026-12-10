@@ -481,8 +481,8 @@ standalone. With Core forwarding over UDS, `/metrics` continues to use the Serve
 handler. The [reference stack](reference-observability-stack.md) can scrape the Gateway under
 `job="powercontext-gateway"`.
 
-The `powercontext_gateway_` prefix identifies these metric families. The `route` label uses `chat_completions`
-or `responses`.
+The `powercontext_gateway_` prefix identifies these metric families. The `route` label uses `chat_completions`,
+`responses`, or `messages`.
 
 - `calls_total` groups managed model calls by route, turn kind, execution terminal, and send outcome.
   Turn kinds are `user_turn`, `tool_continuation`, `assistant_only`, and `empty`. The `outcome` label uses
