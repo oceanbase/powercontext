@@ -275,7 +275,11 @@ storage_kind 从列与编码派生，不额外存状态列。共享引用的 mat
 | producer_namespace | 流接受的固定来源命名空间 |
 | head | 最新耐久接收位置，与正文写入同事务推进 |
 
-### 新增 pc_source_subscriptions：接收规则与分发进度
+### 新增 pc_shared_source_subscriptions：共享流订阅与分发进度
+
+此表只管理共享 Source 流的订阅：哪些 Scope 按什么规则接收材料，以及分发到哪个流位置。普通 Source 直接写入 Scope、共享 Source 通过 targets 显式交付，都不创建或查询此表来决定加工。订阅不配置 Memory/Profile/Topic 的生成，也不保存它们的加工游标。
+
+普通 Source 与共享引用进入 pc_sources 后，均由已有 Scope journal、调度和 `(scope_id, binding_name)` 游标处理。停止共享流订阅只停止后续自动接收，不停止该 Scope 对已有材料、普通 Source 或其他来源的加工。
 
 | 字段 | 含义 |
 | --- | --- |

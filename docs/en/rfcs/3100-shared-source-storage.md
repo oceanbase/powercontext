@@ -275,7 +275,11 @@ Derive storage_kind from the column and encoding rather than adding another stat
 | producer_namespace | Fixed accepted producer namespace |
 | head | Latest durable acceptance position, advanced transactionally with payload writes |
 
-### New pc_source_subscriptions: acceptance rules and distribution progress
+### New pc_shared_source_subscriptions: shared-stream subscriptions and distribution progress
+
+This table manages only shared Source stream subscriptions: which scopes receive material under which rules, and distribution progress within the stream. Ordinary Sources written directly to scopes and shared Sources explicitly delivered through targets neither create nor consult this table to determine processing. Subscriptions do not configure Memory/Profile/Topic generation or store their processing cursors.
+
+Once ordinary Sources or shared references enter pc_sources, existing scope journals, scheduling, and `(scope_id, binding_name)` cursors process both. Stopping a shared-stream subscription stops future automatic reception, not the scope's processing of existing material, ordinary Sources, or other origins.
 
 | Field | Meaning |
 | --- | --- |
