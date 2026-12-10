@@ -557,8 +557,7 @@ export function RenameSpaceDialog({
   const [summary, setSummary] = useState(scope.summary);
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [conflict, setConflict] = useState(false);
-  const [uncertain, setUncertain] = useState(false);
+  const [needsRefresh, setNeedsRefresh] = useState(false);
   const [refreshedNotice, setRefreshedNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -629,8 +628,7 @@ export function RenameSpaceDialog({
       }
       setWorkingScope(latest);
       setRefreshedGeneration(nextState.active?.generation ?? null);
-      setConflict(false);
-      setUncertain(false);
+      setNeedsRefresh(false);
       setRefreshedNotice(
         zh
           ? `已加载服务端最新版本（v${latest.version}）：名称「${latest.title}」${latest.summary ? `，描述「${latest.summary}」` : ""}。请核对输入后再保存。`
@@ -645,7 +643,7 @@ export function RenameSpaceDialog({
   }
 
   async function save() {
-    if (busy || refreshing || conflict) return;
+    if (busy || refreshing || needsRefresh) return;
     if (!canUpdate) {
       setError(capabilityError);
       return;
@@ -660,7 +658,6 @@ export function RenameSpaceDialog({
     }
     setBusy(true);
     setError(null);
-    setUncertain(false);
     try {
       if (previewScope) {
         await new Promise((resolve) => globalThis.setTimeout(resolve, 140));
@@ -689,11 +686,8 @@ export function RenameSpaceDialog({
       onUpdated(result.scope, result.state);
     } catch (reason: unknown) {
       const code = connectionErrorCode(reason);
-      if (code === "conflict") {
-        setConflict(true);
-      }
-      if (isUncertainDispatchedFailure(reason)) {
-        setUncertain(true);
+      if (code === "conflict" || isUncertainDispatchedFailure(reason)) {
+        setNeedsRefresh(true);
       }
       setError(updateScopeErrorMessage(reason, language));
       if (
@@ -743,7 +737,7 @@ export function RenameSpaceDialog({
                 kind="error"
                 title={error}
                 action={
-                  (conflict || uncertain) && !previewScope ? (
+                  needsRefresh && !previewScope ? (
                     <Button
                       type="button"
                       variant="outline"
@@ -777,7 +771,7 @@ export function RenameSpaceDialog({
                     }
                     onChange={(event) => {
                       setTitle(event.target.value);
-                      if (!conflict) setError(null);
+                      if (!needsRefresh) setError(null);
                     }}
                   />
                 </FieldLabel>
@@ -800,7 +794,7 @@ export function RenameSpaceDialog({
                     }
                     onChange={(event) => {
                       setSummary(event.target.value);
-                      if (!conflict) setError(null);
+                      if (!needsRefresh) setError(null);
                     }}
                   />
                 </FieldLabel>
@@ -826,7 +820,7 @@ export function RenameSpaceDialog({
               type="submit"
               size="sm"
               disabled={
-                busy || refreshing || !canUpdate || conflict || unchanged
+                busy || refreshing || !canUpdate || needsRefresh || unchanged
               }
             >
               {saveLabel}

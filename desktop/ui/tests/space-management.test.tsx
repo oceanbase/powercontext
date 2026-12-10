@@ -462,8 +462,14 @@ test("RenameSpaceDialog uses refreshed generation without parent rerender and of
   await user.type(titleInput, "Confirmed Title");
   await user.click(screen.getByRole("button", { name: "Save changes" }));
 
-  // Uncertain dispatched timeout shows the Refresh button so the user can verify Server state.
   expect((await screen.findByRole("alert")).textContent).toMatch(/uncertain/i);
+  await user.type(titleInput, "{end}{backspace}e");
+  const save = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Save changes",
+  });
+  expect(save.disabled).toBe(true);
+  await user.click(save);
+  expect(desktopApi.updateScope).toHaveBeenCalledTimes(1);
   await user.click(
     screen.getByRole("button", { name: "Refresh latest space" }),
   );
