@@ -16,10 +16,7 @@
 
 import { Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { PageFeedback } from "@/components/ui/feedback";
-import type { CheckReport } from "../generated/ipc";
-import { operationSupported } from "./context";
-import { messages, type Language } from "./messages";
+import type { Language } from "./messages";
 
 const copy = {
   zh: {
@@ -33,27 +30,6 @@ const copy = {
     connect: "Connect service",
   },
 } as const;
-
-export function SpaceSelectionGuide({
-  report,
-  language,
-}: {
-  report: CheckReport;
-  language: Language;
-}) {
-  const canListSpaces = operationSupported(report, "list_scopes");
-  const t = messages[language];
-  return (
-    <PageFeedback
-      kind="empty"
-      title={canListSpaces ? t.chooseSpace : t.spaceSelectionUnavailable}
-    >
-      <p>
-        {canListSpaces ? t.chooseSpaceHint : t.spaceSelectionUnavailableHint}
-      </p>
-    </PageFeedback>
-  );
-}
 
 export function ConnectionRequiredGuide({
   title,

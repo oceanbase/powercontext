@@ -20,17 +20,10 @@ import { PageFeedback } from "@/components/ui/feedback";
 import type { DesktopState } from "../generated/ipc";
 import { desktopApi } from "../shared/ipc";
 import { connectionError } from "./connection-messages";
-import {
-  connectionVerified,
-  operationSupported,
-  refreshConnectionState,
-} from "./context";
+import { operationSupported, refreshConnectionState } from "./context";
 import type { MemorySubmissions } from "./memory-submissions";
 import { messages, type Language } from "./messages";
-import {
-  ConnectionRequiredGuide,
-  SpaceSelectionGuide,
-} from "./ConnectionRequiredGuide";
+import { ConnectionRequiredGuide } from "./ConnectionRequiredGuide";
 import { MemoryWorkspaceContent } from "./MemoryWorkspaceContent";
 import {
   previewDataScopeId,
@@ -147,14 +140,15 @@ export function MemoryWorkspace({
       />
     );
   }
+  if (!active?.scope && operationSupported(active?.report, "list_scopes")) {
+    const t = messages[language];
+    return (
+      <PageFeedback kind="empty" title={t.chooseSpace}>
+        <p>{t.chooseSpaceHint}</p>
+      </PageFeedback>
+    );
+  }
   if (!active?.scope) {
-    if (
-      active &&
-      (operationSupported(active.report, "list_scopes") ||
-        connectionVerified(active.report))
-    ) {
-      return <SpaceSelectionGuide report={active.report} language={language} />;
-    }
     return (
       <ConnectionRequiredGuide
         title={
