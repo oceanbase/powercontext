@@ -1160,28 +1160,17 @@ class KnowledgeBase:
         # Bounded 1-hop intra-scope & intra-collection link expansion.
         if expand_links == 1 and hits:
             max_links = 10
-            for hit in hits:
-                doc_id = hit["document"]["artifact_id"]
-                scope_id = hit["scope_id"]
-                head = heads.get((scope_id, doc_id))
-                if head is None:
-                    continue
-                res_id = head.content["result_id"]
+            document_hits: dict[tuple[str, str, str], list[RetrievalHit]] = {}
+            for hit, key in zip(hits, hit_di_keys, strict=True):
+                document_hits.setdefault(key, []).append(hit)
+            for (scope_id, doc_id, res_id), group in document_hits.items():
+                head = heads[(scope_id, doc_id)]
                 coll_id = head.content.get("collection_id") or ""
                 rel_path = head.content.get("relative_path") or ""
                 related = []
-                out_rows = []
-                after_out = None
-                while len(out_rows) <= max_links:
-                    batch = await self.store.links_out(
-                        scope_id, doc_id, res_id, after_link_id=after_out, limit=max_links + 1
-                    )
-                    out_rows.extend(
-                        row for row in batch if not path_prefix or row["target_path"].startswith(path_prefix)
-                    )
-                    if len(batch) <= max_links:
-                        break
-                    after_out = batch[-1]["link_id"]
+                out_rows = await self.store.links_out(
+                    scope_id, doc_id, res_id, path_prefix=path_prefix, limit=max_links + 1
+                )
                 for lrow in out_rows:
                     if len(related) >= max_links:
                         break
@@ -1208,7 +1197,12 @@ class KnowledgeBase:
                     after_link_id = None
                     while not truncated:
                         in_rows = await self.store.links_in(
-                            scope_id, coll_id, path_hash, after_link_id=after_link_id, limit=max_links + 1
+                            scope_id,
+                            coll_id,
+                            path_hash,
+                            path_prefix=path_prefix,
+                            after_link_id=after_link_id,
+                            limit=max_links + 1,
                         )
                         for lrow in in_rows:
                             src_head = await self._active_head(heads, scope_id, lrow["source_document_id"])
@@ -1233,8 +1227,9 @@ class KnowledgeBase:
                         if len(in_rows) <= max_links:
                             break
                         after_link_id = in_rows[-1]["link_id"]
-                hit["related_links"] = related
-                hit["links_truncated"] = truncated
+                for hit in group:
+                    hit["related_links"] = related
+                    hit["links_truncated"] = truncated
 
         signals = (
             await self._probe_identifier_signals(

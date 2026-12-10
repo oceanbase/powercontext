@@ -36,20 +36,27 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     and_,
+    bindparam,
+    cast,
     event,
     func,
     insert,
+    inspect,
+    literal,
     or_,
     select,
     text,
     tuple_,
     update,
 )
-from sqlalchemy.dialects.mysql import LONGTEXT
+from sqlalchemy.dialects.mysql import BINARY, LONGTEXT
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from pc_knowledge_base.content import extract_identifiers, identifier_token
 from pc_knowledge_base.models import canonical, identity
+
+_LEXICAL_VERSION = 1
+_LEXICAL_UPGRADE_BATCH = 128
 
 metadata = MetaData()
 body_type = Text().with_variant(LONGTEXT(), "mysql").with_variant(LONGTEXT(), "oceanbase")
@@ -112,6 +119,7 @@ doc_index = Table(
     Column("identifiers_json", JSON, nullable=False),
     Column("outline_json", JSON, nullable=False),
     Column("abstract_text", Text, nullable=True),
+    Column("lexical_version", Integer, nullable=False, server_default="0"),
 )
 links = Table(
     "pc_knowledge_base_links",
@@ -138,6 +146,12 @@ def _escape_like(value: str) -> str:
     return value.replace("!", "!!").replace("%", "!%").replace("_", "!_")
 
 
+def _with_document_identifiers(lexical: str, identifiers) -> str:
+    existing = set(lexical.split())
+    missing = [token for token in dict.fromkeys(map(identifier_token, identifiers)) if token not in existing]
+    return " ".join([lexical, *missing]).strip() if missing else lexical
+
+
 def _build_prepare_rows(
     backend,
     scope,
@@ -149,22 +163,14 @@ def _build_prepare_rows(
     doc_index_entry,
     link_entries,
 ):
-    extra_doc_id_tokens = (
-        [identifier_token(ident) for ident in doc_index_entry.get("identifiers_json") or ()]
-        if doc_index_entry is not None
-        else []
-    )
     chunk_rows = []
     search_rows = []
     for ordinal, (block, vector) in enumerate(zip(blocks, vectors, strict=True)):
         row_id = identity(scope, document, result, block["chunk_id"])
         source_for_tokens = index_texts[ordinal] if index_texts is not None else block["text"]
         lexical = tokens(source_for_tokens)
-        if ordinal == 0 and extra_doc_id_tokens:
-            existing_toks = set(lexical.split())
-            missing_id_toks = [tok for tok in extra_doc_id_tokens if tok not in existing_toks]
-            if missing_id_toks:
-                lexical = f"{lexical} {' '.join(missing_id_toks)}".strip()
+        if ordinal == 0 and doc_index_entry:
+            lexical = _with_document_identifiers(lexical, doc_index_entry.get("identifiers_json") or ())
         chunk_rows.append({
             "row_id": row_id,
             "scope_id": scope,
@@ -282,6 +288,88 @@ class Store:
                     except DBAPIError as error:
                         if not error.orig or error.orig.args[0] != 1091:
                             raise
+
+            await self._ensure_lexical_version_column(c)
+        await self._upgrade_lexical_index()
+
+    async def _ensure_lexical_version_column(self, c):
+        def has_version(connection):
+            return any(col["name"] == "lexical_version" for col in inspect(connection).get_columns(doc_index.name))
+
+        if not await c.run_sync(has_version):
+            try:
+                await c.execute(
+                    text("ALTER TABLE pc_knowledge_base_doc_index ADD COLUMN lexical_version INT NOT NULL DEFAULT 0")
+                )
+            except DBAPIError:
+                # A second Server/Worker may have added the same column concurrently.
+                if not await c.run_sync(has_version):
+                    raise
+        await c.execute(
+            text("CREATE INDEX IF NOT EXISTS kb_doc_index_lexical ON pc_knowledge_base_doc_index(lexical_version)")
+        )
+
+    async def _upgrade_lexical_index(self):
+        # Versions with an existing doc_index already contain every document-level
+        # identifier. Reuse that data and the stored lexical text; no parsing or embedding.
+        key = (doc_index.c.scope_id, doc_index.c.document_id, doc_index.c.result_id)
+        pending = (
+            select(*key, doc_index.c.identifiers_json, chunks.c.row_id, chunks.c.tokens)
+            .select_from(
+                doc_index.outerjoin(
+                    chunks,
+                    and_(
+                        chunks.c.scope_id == key[0],
+                        chunks.c.document_id == key[1],
+                        chunks.c.result_id == key[2],
+                        chunks.c.ordinal == 0,
+                    ),
+                )
+            )
+            .where(doc_index.c.lexical_version < _LEXICAL_VERSION)
+            .order_by(*key)
+            .limit(_LEXICAL_UPGRADE_BATCH)
+        )
+        while True:
+            async with self.engine.begin() as c:
+                # Serialize concurrent startup repairs and keep the projection and
+                # its version in a single transaction, including across restarts.
+                if self.backend == "sqlite":
+                    await c.execute(text("BEGIN IMMEDIATE"))
+                rows = (
+                    (await c.execute(pending if self.backend == "sqlite" else pending.with_for_update()))
+                    .mappings()
+                    .all()
+                )
+                if not rows:
+                    return
+                updates = []
+                for row in rows:
+                    if row["row_id"] is not None:
+                        lexical = _with_document_identifiers(row["tokens"], row["identifiers_json"])
+                        if lexical != row["tokens"]:
+                            updates.append({"id": row["row_id"], "tokens": lexical})
+                if updates:
+                    await c.execute(
+                        text("UPDATE pc_knowledge_base_chunks SET tokens=:tokens WHERE row_id=:id"), updates
+                    )
+                    if self.backend == "sqlite":
+                        # FTS5's logical row_id is unindexed. Resolve all physical
+                        # rowids in one pass, then update each posting by primary key.
+                        lookup = text("SELECT row_id, rowid FROM kb_fts WHERE row_id IN :ids").bindparams(
+                            bindparam("ids", expanding=True)
+                        )
+                        fts_ids = dict((await c.execute(lookup, {"ids": [u["id"] for u in updates]})).tuples().all())
+                        await c.execute(
+                            text("UPDATE kb_fts SET tokens=:tokens WHERE rowid=:fts_id"),
+                            [{"fts_id": fts_ids[u["id"]], "tokens": u["tokens"]} for u in updates],
+                        )
+                    else:
+                        await c.execute(text("UPDATE kb_search SET tokens=:tokens WHERE row_id=:id"), updates)
+                batch_keys = [(row["scope_id"], row["document_id"], row["result_id"]) for row in rows]
+                await c.execute(
+                    update(doc_index).where(tuple_(*key).in_(batch_keys)).values(lexical_version=_LEXICAL_VERSION)
+                )
 
     async def one(self, table, **keys):
         async with self.engine.connect() as c:
@@ -413,6 +501,7 @@ class Store:
                             doc_title=doc_index_entry["doc_title"],
                             embedding_profile=doc_index_entry["embedding_profile"],
                             identifiers_json=doc_index_entry["identifiers_json"],
+                            lexical_version=_LEXICAL_VERSION,
                             outline_json=doc_index_entry["outline_json"],
                             abstract_text=doc_index_entry.get("abstract_text"),
                         )
@@ -505,7 +594,12 @@ class Store:
             )
             .exists()
         )
-        stmt = select(chunks.c.row_id).where(chunks.c.scope_id.in_(scopes), ~indexed).limit(1)
+        # Keep the common case's per-chunk existence probe on the covering primary key.
+        incomplete = select(doc_index.c.result_id).where(
+            doc_index.c.lexical_version < _LEXICAL_VERSION, doc_index.c.scope_id.in_(scopes)
+        )
+        missing = select(chunks.c.row_id).where(chunks.c.scope_id.in_(scopes), ~indexed)
+        stmt = incomplete.union_all(missing).limit(1)
         async with self.engine.connect() as c:
             return await c.scalar(stmt) is not None
 
@@ -523,6 +617,14 @@ class Store:
             rows = (await c.execute(stmt)).mappings()
             return {(row["scope_id"], row["document_id"], row["result_id"]): dict(row) for row in rows}
 
+    def _path_prefix_filter(self, column, prefix):
+        # LIKE can use a path index. The second predicate enforces Python's
+        # startswith semantics on SQLite and on case-insensitive SQL tenants.
+        leading = func.substr(column, 1, len(prefix))
+        if self.backend != "sqlite":
+            leading = cast(leading, BINARY)
+        return and_(column.like(f"{_escape_like(prefix)}%", escape="!"), leading == literal(prefix, String))
+
     async def list_doc_index(
         self,
         scope,
@@ -536,9 +638,7 @@ class Store:
     ):
         stmt = select(doc_index).where(doc_index.c.scope_id == scope)
         if prefix:
-            stmt = stmt.where(doc_index.c.relative_path.like(f"{_escape_like(prefix)}%", escape="!"))
-            if self.backend == "sqlite":
-                stmt = stmt.where(func.substr(doc_index.c.relative_path, 1, len(prefix)) == prefix)
+            stmt = stmt.where(self._path_prefix_filter(doc_index.c.relative_path, prefix))
         if collection_id:
             stmt = stmt.where(doc_index.c.collection_id == collection_id)
         if after_path is not None:
@@ -566,6 +666,8 @@ class Store:
             doc_index.c.collection_id == collection_id,
             doc_index.c.relative_path == target_path,
         )
+        if self.backend != "sqlite":
+            stmt = stmt.where(cast(doc_index.c.relative_path, BINARY) == literal(target_path, String))
         async with self.engine.connect() as c:
             return [dict(row) for row in (await c.execute(stmt)).mappings()]
 
@@ -585,24 +687,35 @@ class Store:
         async with self.engine.connect() as c:
             return (await c.execute(out_count)).scalar_one(), (await c.execute(sources)).all()
 
-    async def links_out(self, scope, document, result, *, after_link_id=None, limit=50):
+    async def links_out(self, scope, document, result, *, path_prefix=None, after_link_id=None, limit=50):
         stmt = select(links).where(
             links.c.scope_id == scope,
             links.c.source_document_id == document,
             links.c.result_id == result,
         )
+        if path_prefix:
+            stmt = stmt.where(self._path_prefix_filter(links.c.target_path, path_prefix))
         if after_link_id:
             stmt = stmt.where(links.c.link_id > after_link_id)
         stmt = stmt.order_by(links.c.link_id).limit(limit)
         async with self.engine.connect() as c:
             return [dict(row) for row in (await c.execute(stmt)).mappings()]
 
-    async def links_in(self, scope, collection_id, target_path_hash, *, after_link_id=None, limit=50):
+    async def links_in(self, scope, collection_id, target_path_hash, *, path_prefix=None, after_link_id=None, limit=50):
         stmt = select(links).where(
             links.c.scope_id == scope,
             links.c.collection_id == collection_id,
             links.c.target_path_hash == target_path_hash,
         )
+        if path_prefix:
+            stmt = stmt.join(
+                doc_index,
+                and_(
+                    doc_index.c.scope_id == links.c.scope_id,
+                    doc_index.c.document_id == links.c.source_document_id,
+                    doc_index.c.result_id == links.c.result_id,
+                ),
+            ).where(self._path_prefix_filter(doc_index.c.relative_path, path_prefix))
         if after_link_id:
             stmt = stmt.where(links.c.link_id > after_link_id)
         stmt = stmt.order_by(links.c.link_id).limit(limit)
@@ -667,10 +780,12 @@ class Store:
             if path_prefix:
                 params["path_prefix"] = f"{_escape_like(path_prefix)}%"
                 filter_where += " AND di.relative_path LIKE :path_prefix ESCAPE '!'"
-                if self.backend == "sqlite":
-                    params["path_prefix_raw"] = path_prefix
-                    params["path_prefix_len"] = len(path_prefix)
-                    filter_where += " AND substr(di.relative_path, 1, :path_prefix_len) = :path_prefix_raw"
+                params["path_prefix_raw"] = path_prefix
+                params["path_prefix_len"] = len(path_prefix)
+                leading = "substr(di.relative_path, 1, :path_prefix_len)"
+                if self.backend != "sqlite":
+                    leading = f"CAST({leading} AS BINARY)"
+                filter_where += f" AND {leading} = :path_prefix_raw"
             if collection_id:
                 params["collection_id"] = collection_id
                 filter_where += " AND di.collection_id = :collection_id"

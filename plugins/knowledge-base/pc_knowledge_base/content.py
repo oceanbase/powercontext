@@ -27,7 +27,7 @@ from dataclasses import dataclass, replace
 from importlib.metadata import version
 from inspect import getsource
 from pathlib import Path, PurePosixPath
-from typing import Annotated, TypedDict
+from typing import Annotated, NotRequired, TypedDict
 from urllib.parse import unquote
 from uuid import uuid4
 
@@ -603,6 +603,24 @@ def _split_oversized_row(
     return [(text, idx, total) for idx, text in enumerate(grouped)]
 
 
+class MarkdownLink(TypedDict):
+    anchor: str
+    href: str
+
+
+def _inline_links(tokens) -> Iterator[MarkdownLink]:
+    for i, token in enumerate(tokens):
+        if token.type == "link_open":
+            parts = []
+            j = i + 1
+            while j < len(tokens) and tokens[j].type != "link_close":
+                parts.append(tokens[j].content)
+                j += 1
+            yield {"anchor": "".join(parts).strip(), "href": token.attrGet("href") or ""}
+        if token.children:
+            yield from _inline_links(token.children)
+
+
 class TableChunk(TypedDict):
     text: str
     heading_path: list[str]
@@ -614,6 +632,8 @@ class TableChunk(TypedDict):
     part_index: int
     part_total: int
     synthetic_prefix: bool
+    table_header_links: NotRequired[list[MarkdownLink]]
+    table_body_links: NotRequired[list[MarkdownLink]]
 
 
 def _chunk_table(  # noqa: C901
@@ -630,13 +650,23 @@ def _chunk_table(  # noqa: C901
     if references:
         _COMMONMARK_MD.parse("\n".join(references.values()), environment)
 
+    # Preserve source occurrences before formatting repeats the same header in every
+    # chunk (and before oversized-row formatting truncates or repeats column labels).
+    def cell_links(cells):
+        return [
+            link for cell in cells if "[" in cell for link in _inline_links(_TABLE_MD.parseInline(cell, environment))
+        ]
+
+    header_links = cell_links(table.headers)
+    header_origin = {"table_header_links": header_links} if header_links else {}
+
     def definition_suffix(text):
         if not references:
             return ""
         definitions = required_references(text, environment)
         return "\n\n" + "\n".join(definitions.values()) if definitions else ""
 
-    def oversized_parts(row, row_id, suffix):
+    def oversized_parts(row, row_id, suffix, *, first_slice):
         budget = maximum - len(suffix)
         if budget < 32:
             raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
@@ -646,7 +676,31 @@ def _chunk_table(  # noqa: C901
             line not in "\n".join(text for text, _, _ in resolved).splitlines() for line in suffix.strip().splitlines()
         ):
             raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
-        return resolved
+        if not header_links:
+            return [(text, idx, total, {}) for text, idx, total in resolved]
+        # A long row can split a link across chunks. Its first part remains a
+        # valid row locator; prefer the actual part when the link is intact.
+        row_links = cell_links(row)
+        by_part = [[] for _ in resolved]
+        if row_links:
+            visible = [list(_inline_links(_TABLE_MD.parse(text, environment))) for text, _, _ in resolved]
+            for link in row_links:
+                for idx, links_in_part in enumerate(visible):
+                    if link in links_in_part:
+                        by_part[idx].append(link)
+                        links_in_part.remove(link)
+                        break
+                else:
+                    by_part[0].append(link)
+        return [
+            (
+                text,
+                idx,
+                total,
+                {**(header_origin if first_slice and idx == 0 else {}), "table_body_links": by_part[idx]},
+            )
+            for text, idx, total in resolved
+        ]
 
     if table_row_mode == "per_row":
         for row_idx, row in enumerate(table.rows):
@@ -656,6 +710,7 @@ def _chunk_table(  # noqa: C901
             row_md += suffix
             if len(row_md) <= maximum:
                 yield {
+                    **(header_origin if row_idx == 0 else {}),
                     "text": row_md,
                     "heading_path": list(table.heading_path),
                     "locator": dict(table.locator),
@@ -668,8 +723,9 @@ def _chunk_table(  # noqa: C901
                     "synthetic_prefix": row_idx > 0,
                 }
             else:
-                for text, p_idx, p_total in oversized_parts(row, row_id, suffix):
+                for text, p_idx, p_total, origin in oversized_parts(row, row_id, suffix, first_slice=row_idx == 0):
                     yield {
+                        **origin,
                         "text": text,
                         "heading_path": list(table.heading_path),
                         "locator": dict(table.locator),
@@ -698,6 +754,7 @@ def _chunk_table(  # noqa: C901
         first_row = current_rows[0][0]
         last_row = current_rows[-1][0]
         chunk: TableChunk = {
+            **(header_origin if slice_idx == 0 else {}),
             "text": body + suffix,
             "heading_path": list(table.heading_path),
             "locator": dict(table.locator),
@@ -725,8 +782,9 @@ def _chunk_table(  # noqa: C901
             if flushed is not None:
                 yield flushed
             row_id = f"{table.table_id}:r{row_idx}"
-            for text, p_idx, p_total in oversized_parts(row, row_id, suffix):
+            for text, p_idx, p_total, origin in oversized_parts(row, row_id, suffix, first_slice=row_idx == 0):
                 yield {
+                    **origin,
                     "text": text,
                     "heading_path": list(table.heading_path),
                     "locator": dict(table.locator),
@@ -850,43 +908,61 @@ def build_doc_index(relative_doc_path: str, blocks: list[dict[str, object]]) -> 
     }
 
 
+def _header_occurrences(table_id, links, seen) -> Iterator[MarkdownLink]:
+    for i, link in enumerate(links):
+        key = (table_id, i, link["anchor"], link["href"])
+        if key not in seen:
+            seen.add(key)
+            yield link
+
+
+def _block_links(block, seen_headers) -> Iterator[MarkdownLink]:
+    text = block["text"]
+    table_id = block.get("table_id")
+    if "table_body_links" in block and not block.get("manually_modified"):
+        # Split rows render column labels as ordinary inline text.
+        yield from _header_occurrences(table_id, block.get("table_header_links", ()), seen_headers)
+        yield from block["table_body_links"]
+        return
+    if "](" not in text and "][" not in text and "]:" not in text:
+        return
+    # Normal table chunks preserve thead/tbody, including chunks written by
+    # previous versions. A genuine body link may be identical to a header link.
+    header = None
+    for token in _TABLE_MD.parse(text, {}):
+        if table_id and token.type == "thead_open":
+            header = []
+        elif token.type == "thead_close" and header is not None:
+            yield from _header_occurrences(table_id, header, seen_headers)
+            header = None
+        elif token.children:
+            if header is None:
+                yield from _inline_links(token.children)
+            else:
+                header.extend(_inline_links(token.children))
+
+
 def extract_markdown_links(blocks: list[dict[str, object]], source_path: str) -> list[dict[str, str]]:
     """Extract normalized intra-collection relative links from parsed Markdown chunks."""
     base_dir = posixpath.dirname(source_path)
     results: list[dict[str, str]] = []
-
-    def visit(tokens, chunk_id: str, section_key: str):
-        for i, tok in enumerate(tokens):
-            if tok.type == "link_open":
-                href = tok.attrGet("href") or ""
-                anchor_parts: list[str] = []
-                j = i + 1
-                while j < len(tokens) and tokens[j].type != "link_close":
-                    if tokens[j].content:
-                        anchor_parts.append(tokens[j].content)
-                    j += 1
-                anchor_text = "".join(anchor_parts).strip()
-                norm = _normalize_relative_href(href, base_dir)
-                if norm is not None:
-                    target_path, target_fragment = norm
-                    results.append({
-                        "source_section_key": section_key,
-                        "source_chunk_id": chunk_id,
-                        "anchor_text": anchor_text[:512],
-                        "anchor_identifier": extract_anchor_identifier(anchor_text)[:256],
-                        "target_path": target_path,
-                        "target_path_hash": hashlib.sha256(target_path.encode("utf-8")).hexdigest(),
-                        "target_fragment": target_fragment[:256],
-                    })
-            if tok.children:
-                visit(tok.children, chunk_id, section_key)
-
+    seen_headers = set()
     for block in blocks:
-        text_val = str(block.get("text") or "")
-        if "](" not in text_val and "][" not in text_val and "]:" not in text_val:
-            continue
-        parsed = _TABLE_MD.parse(text_val, {})
-        visit(parsed, str(block.get("chunk_id") or ""), str(block.get("section_key") or "_root#0"))
+        for link in _block_links(block, seen_headers):
+            norm = _normalize_relative_href(link["href"], base_dir)
+            if norm is None:
+                continue
+            target_path, target_fragment = norm
+            anchor = link["anchor"]
+            results.append({
+                "source_section_key": str(block.get("section_key") or "_root#0"),
+                "source_chunk_id": str(block.get("chunk_id") or ""),
+                "anchor_text": anchor[:512],
+                "anchor_identifier": extract_anchor_identifier(anchor)[:256],
+                "target_path": target_path,
+                "target_path_hash": hashlib.sha256(target_path.encode("utf-8")).hexdigest(),
+                "target_fragment": target_fragment[:256],
+            })
     return results
 
 

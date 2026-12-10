@@ -18,6 +18,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
+import os
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -35,10 +38,12 @@ from pc_knowledge_base.content import (
     identifier_token,
     parse,
 )
+from pc_knowledge_base.models import identity
 from pc_knowledge_base.service import KnowledgeBase
 from pc_knowledge_base.store import Store, doc_index
 
-from powercontext.builtin.plugins.storage import SQLitePluginStorage
+from powercontext.builtin.persistence.oceanbase.profile import OceanBaseConfig
+from powercontext.builtin.plugins.storage import SQLitePluginStorage, sql_plugin_storage
 
 
 def test_empty_heading_eliminated_and_table_rows_inherit_headers():
@@ -318,7 +323,7 @@ def test_oversized_table_header_terminates_cleanly():
 
 
 @asynccontextmanager
-async def indexed_library(tmp_path):
+async def indexed_library(tmp_path, storage=None):
     class FakeArtifact:
         def __init__(self, doc_id, rev, content):
             self.ref = SimpleNamespace(
@@ -353,7 +358,8 @@ async def indexed_library(tmp_path):
         async def embed(self, values, query=False):
             return [[1.0, 0.0] for _ in values]
 
-    storage = SQLitePluginStorage(tmp_path / "pag.db")
+    if storage is None:
+        storage = SQLitePluginStorage(tmp_path / "pag.db")
     store = Store(storage, 2)
     await store.initialize()
     await store.add_resource(
@@ -737,28 +743,78 @@ def test_deferred_doc_index_and_alias_path_cache(tmp_path, monkeypatch):
     asyncio.run(scenario())
 
 
-def test_path_prefix_case_sensitivity_consistent_across_surfaces(tmp_path):
+def test_link_expansion_scans_each_revision_once_and_filters_before_pagination(tmp_path, monkeypatch):
     async def scenario():
-        async with indexed_library(tmp_path) as (kb, _, ingest):
-            await ingest("lower", "c", "guide/a.md", "# needle\n\n[upper](../Guide/b.md)")
-            await ingest("upper", "c", "Guide/b.md", "# needle\n\n[lower](../guide/a.md)")
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            sections = [f"## Section {i}\n\nneedle {i}" for i in range(6)]
+            # Seventy out-of-prefix links reproduce seven pages per hit at the old batch size.
+            outside = "\n\n".join(f"[a{i}](../Guide/{i}.md)" for i in range(70))
+            await ingest("center", "c", "guide/center.md", "\n\n".join(sections) + "\n\n" + outside)
+            incoming = "\n\n".join(f"[a{i}](../guide/center.md#{i})" for i in range(38))
+            await ingest("outside", "c", "Guide/other.md", "# Other\n\n" + incoming)
 
-            hits, signals = await kb.search_with_signals(
-                ["s1"],
-                "needle",
-                "fts",
-                10,
-                path_prefix="guide/",
-                expand_links=1,
-                include_identifier_signals=True,
-                expand_document=False,
+            center = (await store.doc_index_by_path("s1", "c", "guide/center.md"))[0]
+            target_hash = hashlib.sha256(b"guide/center.md").hexdigest()
+            assert len(await store.links_out("s1", "center", center["result_id"], limit=100)) == 70
+            assert len(await store.links_in("s1", "c", target_hash, limit=100)) == 38
+            scans = {"out": [], "in": []}
+
+            def track(direction, lookup):
+                async def tracked(*args, **kwargs):
+                    rows = await lookup(*args, **kwargs)
+                    scans[direction].append(len(rows))
+                    return rows
+
+                return tracked
+
+            monkeypatch.setattr(store, "links_out", track("out", store.links_out))
+            monkeypatch.setattr(store, "links_in", track("in", store.links_in))
+            hits, _ = await kb.search_with_signals(["s1"], "needle", "fts", 5, path_prefix="guide/", expand_links=1)
+            assert len(hits) == 5
+            for hit in hits:
+                assert hit["relative_path"] == "guide/center.md"
+                assert hit["related_links"] == []
+                assert not hit["links_truncated"]
+            assert scans == {"out": [0], "in": [0]}
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "oceanbase"])
+def test_path_prefix_case_sensitivity_consistent_across_surfaces(tmp_path, backend):
+    async def scenario():
+        storage = None
+        if backend == "oceanbase":
+            config = json.loads(os.environ.get("POWERCONTEXT_TEST_KB_SQL", "{}"))
+            if config.get("kind") != "oceanbase":
+                pytest.skip("requires a dedicated OceanBase tenant")
+            storage = await sql_plugin_storage(
+                OceanBaseConfig.model_validate(config), None, "kb-path-" + identity(str(tmp_path))[:12]
             )
-            assert [h["relative_path"] for h in hits] == ["guide/a.md"]
-            assert hits[0]["related_links"] == []
-            assert signals == []
-
-            tree = await kb.kb_list_tree(SimpleNamespace(scope_id="s1", query={"prefix": ["guide/"]}))
-            assert [item["relative_path"] for item in tree["items"]] == ["guide/a.md"]
+        async with indexed_library(tmp_path, storage) as (kb, store, ingest):
+            for doc, case, other in [("lower", "guide", "Guide"), ("upper", "Guide", "guide")]:
+                await ingest(doc, "c", f"{case}/a.md", f"# needle\n\n[ok](b.md) [other](../{other}/b.md)")
+                await ingest(doc + "-b", "c", f"{case}/b.md", f"# Info\n\n[ok](a.md) [other](../{other}/a.md)")
+            for doc, case in [("lower", "guide"), ("upper", "Guide")]:
+                path = case + "/"
+                for mode in ["fts", "vector", "hybrid"]:
+                    rows = await store.candidates(["s1"], "needle", [1.0, 0.0], mode, 10, path_prefix=path)
+                    assert rows and {r["document_id"] for r in rows} <= {doc, doc + "-b"}
+                hits, _ = await kb.search_with_signals(["s1"], "needle", "fts", 10, path_prefix=path, expand_links=1)
+                assert [h["relative_path"] for h in hits] == [path + "a.md"]
+                assert [
+                    (link["direction"], link.get("target_path") or link.get("source_path"))
+                    for link in hits[0]["related_links"]
+                ] == [("out", path + "b.md"), ("in", path + "b.md")]
+                assert hits[0]["related_links"][0]["target_revision"] == 1
+                assert not hits[0]["links_truncated"]
+                exact = await store.doc_index_by_path("s1", "c", path + "a.md")
+                assert [row["document_id"] for row in exact] == [doc]
+                path_hash = hashlib.sha256((path + "a.md").encode()).hexdigest()
+                incoming = await store.links_in("s1", "c", path_hash, path_prefix=path)
+                assert [r["source_document_id"] for r in incoming] == [doc + "-b"]
+                tree = await kb.kb_list_tree(SimpleNamespace(scope_id="s1", query={"prefix": [path]}))
+                assert [item["relative_path"] for item in tree["items"]] == [path + "a.md", path + "b.md"]
 
     asyncio.run(scenario())
 

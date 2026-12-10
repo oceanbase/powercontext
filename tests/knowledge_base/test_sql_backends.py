@@ -25,8 +25,9 @@ import pytest
 from sqlalchemy import select, text
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
+from pc_knowledge_base.content import identifier_token
 from pc_knowledge_base.models import identity
-from pc_knowledge_base.store import Store, chunks
+from pc_knowledge_base.store import Store, chunks, tokens
 
 from powercontext.builtin.persistence.oceanbase.profile import OceanBaseConfig
 from powercontext.builtin.persistence.seekdb.profile import SeekDBConfig, SeekDBProfile
@@ -64,7 +65,16 @@ def test_native_indexes_and_plugin_storage_isolation(tmp_path, index_state):
                 "locator": {},
                 "manually_modified": False,
             }
-            await store.prepare("scope", "document", "r1", [block], [[1.0, 0.0]])
+            ident = "db.long_filename_metric_v2"
+            index_entry = {
+                "collection_id": "collection",
+                "relative_path": f"long_directory/{ident}.md",
+                "doc_title": "Backups",
+                "embedding_profile": "test",
+                "identifiers_json": [ident],
+                "outline_json": [],
+            }
+            await store.prepare("scope", "document", "r1", [block], [[1.0, 0.0]], doc_index_entry=index_entry)
             assert len(await store.blocks("scope", "document", "r1")) == 1
             await store.prepare("scope", "document", "r1", [block], [[1.0, 0.0]])
             hits = await store.candidates(["scope"], "backups", [1.0, 0.0], "hybrid", 10)
@@ -75,6 +85,15 @@ def test_native_indexes_and_plugin_storage_isolation(tmp_path, index_state):
             if index_state != "new":
                 # Reproduce an installation created before short tokens were enabled.
                 async with store.engine.begin() as connection:
+                    for stmt in (
+                        "UPDATE kb_search SET tokens=:tokens",
+                        "UPDATE pc_knowledge_base_chunks SET tokens=:tokens",
+                    ):
+                        await connection.execute(text(stmt), {"tokens": tokens(block["text"])})
+                    await connection.execute(text("DROP INDEX kb_doc_index_lexical ON pc_knowledge_base_doc_index"))
+                    await connection.execute(
+                        text("ALTER TABLE pc_knowledge_base_doc_index DROP COLUMN lexical_version")
+                    )
                     await connection.execute(text("DROP INDEX kb_tokens_v2 ON kb_search"))
                     await connection.execute(text("CREATE FULLTEXT INDEX kb_tokens ON kb_search(tokens)"))
                 assert not await store.candidates(["scope"], "发布", [], "fts", 10)
@@ -89,6 +108,8 @@ def test_native_indexes_and_plugin_storage_isolation(tmp_path, index_state):
                 # Exercise concurrent Server/Worker startup on the persisted old projection.
                 await asyncio.gather(store.initialize(), store.initialize())
             await store.initialize()
+            by_identifier = await store.fts_rows_for_token(["scope"], identifier_token(ident), limit=10)
+            assert [row["document_id"] for row in by_identifier] == ["document"]
             for query in ("发布", "备份", "回滚窗口", "发布前必须检查什么", "中", "backups"):
                 hits = await store.candidates(["scope"], query, [], "fts", 10)
                 assert [hit["result_id"] for hit in hits] == ["r1"], query
