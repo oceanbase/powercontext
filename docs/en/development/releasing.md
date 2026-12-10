@@ -384,5 +384,5 @@ No additional PR or cross-repository personal access token is needed for each re
 The existing `DOCKER_USERNAME`, `DOCKER_PASSWORD`, `QUAY_IO_USERNAME` and `QUAY_IO_PASSWORD` organization secrets
 must be accessible to this repository and authorize writes. GHCR uses the workflow's `GITHUB_TOKEN` with
 `packages: write`. No new required repository variable is introduced. See the
-[container publication guide](../../../docker/README.md#build-and-publish-images) for image names, optional namespace
+[container publication guide](https://github.com/oceanbase/powercontext/blob/master/docker/README.md#build-and-publish-images) for image names, optional namespace
 overrides, GHCR access/visibility, artifact retention and recovery from partial publication.

@@ -350,4 +350,4 @@ arm64 上分别进行原生运行测试；随后将同一份通过测试的镜�
 已有组织 Secret `DOCKER_USERNAME`、`DOCKER_PASSWORD`、`QUAY_IO_USERNAME`、`QUAY_IO_PASSWORD`
 需对本仓库可用，且对应账号有目标镜像仓库的写权限。GHCR 使用工作流自带的 `GITHUB_TOKEN` 和
 `packages: write` 权限。没有新增必填的仓库 Variable。镜像全称、可选命名空间配置、GHCR 权限与可见性、
-归档保留期及部分发布失败后的重试方法见[容器发布指南](../../../docker/README.md#build-and-publish-images)。
+归档保留期及部分发布失败后的重试方法见[容器发布指南](https://github.com/oceanbase/powercontext/blob/master/docker/README.md#build-and-publish-images)。
