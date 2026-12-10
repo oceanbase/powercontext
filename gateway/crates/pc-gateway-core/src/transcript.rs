@@ -497,12 +497,19 @@ fn item_steps(item: &Value) -> Vec<Step> {
                 .or_else(|| item.get("type").and_then(Value::as_str))
                 .unwrap_or_default()
                 .to_owned();
-            let excluded: Vec<&str> = CALL_METADATA.iter().chain(CALL_RESULTS).copied().collect();
+            let mut excluded: Vec<&str> =
+                CALL_METADATA.iter().chain(CALL_RESULTS).copied().collect();
+            let mut results = keep_keys(item, CALL_RESULTS);
+            if let (Some("image_generation_call"), Some(data)) =
+                (item["type"].as_str(), item["result"].as_str())
+            {
+                excluded.push("result");
+                results["result"] = omitted_data("image", data).into();
+            }
             let mut steps = vec![Step::ToolCall {
                 name,
                 arguments: fields_text(&drop_keys(item, &excluded)),
             }];
-            let results = keep_keys(item, CALL_RESULTS);
             if results.as_object().is_some_and(|fields| !fields.is_empty()) {
                 steps.push(Step::ToolOutput {
                     output: fields_text(&results),
@@ -594,7 +601,12 @@ fn binary_placeholder(data_url: &str) -> String {
         .and_then(|rest| rest.split([';', ',']).next())
         .filter(|media| !media.is_empty())
         .unwrap_or("binary");
-    format!("[{media} data omitted: {} bytes]", data_url.len())
+    omitted_data(media, data_url)
+}
+
+/// Count bytes of the omitted wire value, including any encoding.
+fn omitted_data(media: &str, data: &str) -> String {
+    format!("[{media} data omitted: {} bytes]", data.len())
 }
 
 /// 字符串或内容块数组中的文本。
@@ -616,6 +628,13 @@ fn parts_text(parts: &[Value]) -> String {
             _ => match part.get("type").and_then(Value::as_str) {
                 Some("text" | "input_text" | "output_text" | "summary_text") => {
                     part.get("text").and_then(Value::as_str).map(str::to_owned)
+                }
+                Some("input_audio") => {
+                    let mut captured = without_binary(part);
+                    if let Some(data) = part["input_audio"]["data"].as_str() {
+                        captured["input_audio"]["data"] = omitted_data("audio", data).into();
+                    }
+                    Some(captured.to_string())
                 }
                 Some(kind) => Some(match first_text(part, &["image_url", "file_url", "url"]) {
                     Some(url) if url.starts_with("data:") => binary_placeholder(&url),
@@ -694,6 +713,65 @@ mod tests {
     fn single(projection: &TurnProjection) -> Value {
         assert_eq!(projection.parts.len(), 1);
         serde_json::from_str(&projection.parts[0]).unwrap()
+    }
+
+    #[test]
+    fn captured_chat_audio_keeps_the_format_and_omits_the_encoded_data() {
+        let mut request = chat_turn(&[]);
+        request.messages[0].content = vec![
+            serde_json::json!({"type": "text", "text": "Transcribe VE9LRU4="}),
+            serde_json::json!({"type": "input_audio", "input_audio": {"format": "wav", "data": "UklGRg=="}}),
+        ];
+        let transcript = single(
+            &turn_transcript(
+                &request,
+                FINAL,
+                "application/json",
+                "messages",
+                MAX_SOURCE_TOKENS,
+            )
+            .unwrap(),
+        );
+        let (prompt, part) = transcript["user"]
+            .as_str()
+            .unwrap()
+            .split_once('\n')
+            .unwrap();
+        assert_eq!(prompt, "Transcribe VE9LRU4=");
+        assert_eq!(
+            serde_json::from_str::<Value>(part).unwrap(),
+            serde_json::json!({"type": "input_audio", "input_audio": {
+                "format": "wav", "data": "[audio data omitted: 8 bytes]"
+            }})
+        );
+        assert_eq!(transcript["assistant"], "done");
+    }
+
+    #[test]
+    fn captured_generated_image_keeps_the_call_and_omits_the_encoded_result() {
+        let response = serde_json::json!({"output": [
+            {"type": "image_generation_call", "status": "completed", "revised_prompt": "one pixel",
+             "result": "iVBORw0KGgo="},
+            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "done"}]}
+        ]});
+        let transcript = single(
+            &turn_transcript(
+                &chat_turn(&[]),
+                &response.to_string(),
+                "application/json",
+                "input",
+                MAX_SOURCE_TOKENS,
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            transcript["steps"],
+            serde_json::json!([
+                {"type": "tool_call", "name": "image_generation_call", "arguments": "one pixel"},
+                {"type": "tool_output", "output": "[image data omitted: 12 bytes]"}
+            ])
+        );
+        assert_eq!(transcript["assistant"], "done");
     }
 
     #[test]
