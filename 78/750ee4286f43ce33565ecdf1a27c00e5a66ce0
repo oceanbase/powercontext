@@ -1,0 +1,14 @@
+tests/e2e/test_knowledge_base.py
+  h_d8db45f291afbe 57
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "78750ee4286f43ce33565ecdf1a27c00e5a66ce0",
+  "prompts": {},
+  "humans": {
+    "h_d8db45f291afbe": {
+      "author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
