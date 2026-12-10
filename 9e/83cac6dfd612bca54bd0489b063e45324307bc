@@ -1,0 +1,19 @@
+desktop/src-tauri/src/connections/compatibility.json
+  s_52cdcb31682ac0::t_96f758ab89fe4a 2193-2213
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "9e83cac6dfd612bca54bd0489b063e45324307bc",
+  "prompts": {},
+  "sessions": {
+    "s_52cdcb31682ac0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23625-e3f3-7df1-9579-27c067e66238",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
