@@ -612,8 +612,10 @@ fn an_intact_ops_installation_is_usable_while_repairs_wait_for_provisioning() {
         .join(provision["bundle_manifest_sha256"].as_str().unwrap());
     fs::write(cache.join("entry.py"), b"damaged").unwrap();
     assert_eq!(host.inspect().bridge_error, Some(OpsBridgeError::Busy));
-    drop(lock);
-    assert_eq!(host.inspect().outcome, OpsOutcome::Succeeded);
+    // End contention explicitly even if a concurrently spawned child still holds a descriptor.
+    lock.unlock().unwrap();
+    let repaired = host.inspect();
+    assert_eq!(repaired.outcome, OpsOutcome::Succeeded, "{repaired:?}");
 }
 
 fn child(
