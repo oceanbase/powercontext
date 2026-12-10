@@ -983,6 +983,10 @@ from powercontext.server.dream_compatibility import (
     require_extended_dream,
 )
 from powercontext.server.metrics import HttpMetricsMiddleware, HttpResponseMetricsMiddleware, http_operations
+from powercontext.server.organization.accounts import OrganizationDirectoryUnavailableError
+from powercontext.server.organization.application import OrganizationError
+from powercontext.server.organization.routes import ROUTES as ORGANIZATION_ROUTES
+from powercontext.server.organization.routes import VALIDATION_OPERATIONS as ORGANIZATION_VALIDATION_OPERATIONS
 from powercontext.server.ownership import (
     ArtifactOwnershipGap,
     CandidateOwnershipGap,
@@ -1453,6 +1457,8 @@ class _StatisticsApplication(Protocol):
         *,
         period: RuntimeStatisticsPeriod,
         include_processing: bool = False,
+        filter_scopes: Callable[[Sequence[DomainScopeDescriptor]], Awaitable[Sequence[DomainScopeDescriptor]]]
+        | None = None,
     ) -> RuntimeStatistics: ...
 
 
@@ -1550,6 +1556,8 @@ def create_app(
     app.state.access_control = access_control
     app.state.authentication_provider = authentication_provider
     app.state.owner_recovery = None
+    app.state.organization = None
+    app.state.organization_access_guard = None
     app.state.access_mode = (
         ("disabled" if access_control is None else access_control.mode) if access_mode is None else access_mode
     )
@@ -1584,6 +1592,10 @@ def create_app(
         errors = (
             [{"type": "context_check_invalid", "loc": ["body"], "msg": "Invalid context check request."}]
             if request.url.path == CHECK_CONTEXT.path
+            else [
+                {"type": "registration_invalid", "loc": ["body"], "msg": "Invalid organization registration request."}
+            ]
+            if request.url.path == "/v1/org-registration"
             else _validation_error_details(error)
         )
         scoped_resource_syntax_error = request.url.path.startswith("/v1/scopes/") and any(
@@ -1593,8 +1605,12 @@ def create_app(
             and item["loc"][0] == "query"
             for item in errors
         )
+        operation_id = getattr(request.scope.get("route"), "operation_id", None)
+        organization_request = operation_id in ORGANIZATION_VALIDATION_OPERATIONS
         return _error_response(
-            status.HTTP_400_BAD_REQUEST if scoped_resource_syntax_error else status.HTTP_422_UNPROCESSABLE_CONTENT,
+            status.HTTP_400_BAD_REQUEST
+            if scoped_resource_syntax_error or organization_request
+            else status.HTTP_422_UNPROCESSABLE_CONTENT,
             code="invalid_request",
             message="The request violates the API contract.",
             details={"errors": errors},
@@ -1607,6 +1623,8 @@ def create_app(
     @app.exception_handler(SourceNotEligibleError)
     @app.exception_handler(PluginCallError)
     @app.exception_handler(SourceCollectionError)
+    @app.exception_handler(OrganizationError)
+    @app.exception_handler(OrganizationDirectoryUnavailableError)
     @app.exception_handler(PowerContextError)
     @app.exception_handler(PersistenceError)
     async def application_error(request: Request, error: Exception) -> JSONResponse:
@@ -1627,6 +1645,8 @@ def create_app(
     if infrastructure_only:
         _add_route(app, GET_LIVENESS, get_liveness)
         return app
+
+    _add_organization_routes(app)
 
     _add_route(app, CREATE_DREAM_RUN, create_dream_run)
     _add_route(app, GET_DREAM_RUN, get_dream_run)
@@ -1869,6 +1889,14 @@ async def access_readiness_checks(state: Any) -> dict[str, str]:
         try:
             async with asyncio.timeout(_SECURITY_PROVIDER_READINESS_TIMEOUT_SECONDS):
                 provider = "ready" if await access.readiness() else "not_ready"
+        except Exception:
+            provider = "not_ready"
+    guard = getattr(state, "organization_access_guard", None)
+    if guard is not None:
+        try:
+            async with asyncio.timeout(_SECURITY_PROVIDER_READINESS_TIMEOUT_SECONDS):
+                if await guard.access_required():
+                    provider = "not_ready"
         except Exception:
             provider = "not_ready"
     authentication: AuthenticationProvider | None = state.authentication_provider
@@ -2498,22 +2526,23 @@ async def list_access_audit(payload: ListAccessAuditRequest, request: Request) -
 
 async def plan_access_ownership(payload: PlanAccessOwnershipRequest, request: Request) -> AccessOwnershipPlan:
     application = _require_application(request)
-    scope_ids = await _migration_scope_ids(payload.scope_ids, request)
     access = request.app.state.access_control
+    context = _access_audit_context(PLAN_ACCESS_OWNERSHIP.operation_id)
     background = None if payload.background_principal is None else _access_principal(payload.background_principal)
     if request.app.state.access_mode == "enforced":
         access = _require_access_control(request)
         await access.require(
             _require_principal(),
             *_binding_administrative_check(None, deployment_id=access.deployment_id),
-            context=_access_audit_context(PLAN_ACCESS_OWNERSHIP.operation_id),
+            context=context,
         )
+    scope_ids = await _migration_scope_ids(payload.scope_ids, request, access=access, context=context)
     plan = await plan_ownership_migration(
         application,
         access,
         scope_ids,
         background_principal=background,
-        context=_access_audit_context(PLAN_ACCESS_OWNERSHIP.operation_id),
+        context=context,
     )
     return AccessOwnershipPlan(
         mode=TransportAccessControlMode(request.app.state.access_mode),
@@ -2542,12 +2571,13 @@ async def apply_access_ownership(payload: ApplyAccessOwnershipRequest, request: 
     if request.app.state.access_mode != "enforced":
         raise AccessUnavailableError("ownership_migration_unavailable")
     access = _require_access_control(request)
-    scope_ids = await _migration_scope_ids(payload.scope_ids, request)
+    context = _access_audit_context(APPLY_ACCESS_OWNERSHIP.operation_id)
     await access.require(
         _require_principal(),
         *_binding_administrative_check(None, deployment_id=access.deployment_id),
-        context=_access_audit_context(APPLY_ACCESS_OWNERSHIP.operation_id),
+        context=context,
     )
+    scope_ids = await _migration_scope_ids(payload.scope_ids, request, access=access, context=context)
     result = await apply_ownership_migration(
         application,
         access,
@@ -2555,7 +2585,7 @@ async def apply_access_ownership(payload: ApplyAccessOwnershipRequest, request: 
         owner=_access_principal(payload.owner),
         dry_run=payload.dry_run,
         owner_recovery=request.app.state.owner_recovery,
-        context=_access_audit_context(APPLY_ACCESS_OWNERSHIP.operation_id),
+        context=context,
     )
     return AccessOwnershipApplyResult(
         dry_run=payload.dry_run,
@@ -2567,15 +2597,27 @@ async def apply_access_ownership(payload: ApplyAccessOwnershipRequest, request: 
 async def _migration_scope_ids(
     requested: Sequence[str | TransportScopeId] | None,
     request: Request,
+    *,
+    access: AccessControlService | None,
+    context: AccessAuditContext,
 ) -> list[str]:
     if requested is None:
-        return [scope.scope_id for scope in await _require_scope_application(request).list()]
-    unique: list[str] = []
-    for value in requested:
-        scope_id = value.root if isinstance(value, TransportScopeId) else str(value)
-        if scope_id not in unique:
-            unique.append(scope_id)
-    return unique
+        scope_ids = [scope.scope_id for scope in await _require_scope_application(request).list()]
+    else:
+        scope_ids = list(
+            dict.fromkeys(value.root if isinstance(value, TransportScopeId) else str(value) for value in requested)
+        )
+    if access is None or access.scope_eligibility is None:
+        return scope_ids
+    managed = await access.scope_eligibility.managed_scope_ids(scope_ids)
+    if not managed:
+        return scope_ids
+    checks = tuple((AccessAction.SCOPE_ADMIN, ResourceRef.scope(scope_id)) for scope_id in managed)
+    decisions = await access.check_batch(_require_principal(), checks, context=context)
+    denied = {scope_id for scope_id, decision in zip(managed, decisions, strict=True) if not decision.allowed}
+    if denied and requested is not None:
+        raise AccessDeniedError
+    return [scope_id for scope_id in scope_ids if scope_id not in denied]
 
 
 def _ownership_gap_item(
@@ -2666,28 +2708,74 @@ async def list_scopes(
     hidden = None if request.external_reference_kind == PLUGIN_SCOPE_REFERENCE_KIND else PLUGIN_SCOPE_REFERENCE_KIND
     if not pagination_requested:
         listed = await scopes.list(exclude_external_reference_kind=hidden)
+        listed = await _visible_organization_scopes(http_request, listed, operation=LIST_SCOPES.operation_id)
         return ScopePage(items=[_scope_descriptor_response(scope) for scope in listed])
 
     principal = current_principal()
     caller = "anonymous" if principal is None else f"{principal.type}:{principal.id}"
-    page = await scopes.discover(
-        DomainScopeDiscovery(
-            query=request.query,
-            query_field=None if request.query_field is None else request.query_field.value,
-            parent_scope_id=request.parent_scope_id,
-            external_reference_kind=request.external_reference_kind,
-            exclude_external_reference_kind=hidden,
-            binding_integration=request.binding_integration,
-            binding_kind=request.binding_kind,
-            limit=request.limit,
-            cursor=request.cursor,
-        ),
-        caller=caller,
+    discovery = DomainScopeDiscovery(
+        query=request.query,
+        query_field=None if request.query_field is None else request.query_field.value,
+        parent_scope_id=request.parent_scope_id,
+        external_reference_kind=request.external_reference_kind,
+        exclude_external_reference_kind=hidden,
+        binding_integration=request.binding_integration,
+        binding_kind=request.binding_kind,
+        limit=request.limit,
+        cursor=request.cursor,
     )
-    return ScopePage(
-        items=[_scope_descriptor_response(scope) for scope in page.items],
-        next_cursor=page.next_cursor,
-    )
+    access = access_control_for_mode(http_request.app.state.access_control, mode=http_request.app.state.access_mode)
+    if access is not None and access.scope_eligibility is not None:
+
+        async def visible(connection, batch):
+            return await _visible_organization_scopes(
+                http_request, batch, operation=LIST_SCOPES.operation_id, access=access.for_read(connection)
+            )
+
+        async with access.defer_decision_audit():
+            page = await scopes.discover(discovery, caller=caller, visible=visible)
+    else:
+        page = await scopes.discover(discovery, caller=caller)
+    return ScopePage(items=[_scope_descriptor_response(scope) for scope in page.items], next_cursor=page.next_cursor)
+
+
+async def _visible_organization_scopes(
+    request: Request,
+    scopes: Sequence[DomainScopeDescriptor],
+    *,
+    operation: str,
+    access: AccessControlService | None = None,
+) -> Sequence[DomainScopeDescriptor]:
+    if access is None:
+        access = access_control_for_mode(request.app.state.access_control, mode=request.app.state.access_mode)
+    if access is None or access.scope_eligibility is None or not scopes:
+        return scopes
+    principal = _require_principal()
+    managed = await access.scope_eligibility.managed_scope_ids(tuple(scope.scope_id for scope in scopes))
+    if not managed:
+        return scopes
+    checks = tuple((AccessAction.SCOPE_READ, ResourceRef.scope(scope_id)) for scope_id in managed)
+    decisions = await access.check_batch(principal, checks, context=_access_audit_context(operation))
+    hidden = {scope_id for scope_id, decision in zip(managed, decisions, strict=True) if not decision.allowed}
+    return tuple(scope for scope in scopes if scope.scope_id not in hidden)
+
+
+def _organization_scope_filter(request: Request, *, operation: str):
+    access = access_control_for_mode(request.app.state.access_control, mode=request.app.state.access_mode)
+    if access is None or access.scope_eligibility is None:
+        return None
+
+    async def filter_scopes(scopes: Sequence[DomainScopeDescriptor]) -> Sequence[DomainScopeDescriptor]:
+        return await _visible_organization_scopes(request, scopes, operation=operation)
+
+    return filter_scopes
+
+
+async def _require_organization_scope_visibility(
+    request: Request, scope: DomainScopeDescriptor, *, operation: str
+) -> None:
+    if not await _visible_organization_scopes(request, (scope,), operation=operation):
+        raise AccessDeniedError
 
 
 async def create_scope(
@@ -2747,44 +2835,60 @@ async def update_scope(
 
 async def get_default_scope(
     scopes: Annotated[ScopeApplication, Depends(_require_scope_application)],
+    http_request: Request,
 ) -> ScopeDescriptor:
     current = await scopes.default_scope()
     if current is None:
         raise ScopeBindingNotFoundError
+    await _require_organization_scope_visibility(http_request, current, operation=GET_DEFAULT_SCOPE.operation_id)
     return _scope_descriptor_response(current)
 
 
 async def set_default_scope(
     request: SetDefaultScopeRequest,
     scopes: Annotated[ScopeApplication, Depends(_require_scope_application)],
+    http_request: Request,
 ) -> ScopeDescriptor:
+    await _require_organization_scope_visibility(
+        http_request, await scopes.get(request.scope_id), operation=SET_DEFAULT_SCOPE.operation_id
+    )
     return _scope_descriptor_response(await scopes.set_default(request.scope_id))
 
 
 async def resolve_scope_selection(
     request: ResolveScopeSelectionRequest,
     scopes: Annotated[ScopeApplication, Depends(_require_scope_application)],
+    http_request: Request,
 ) -> ScopePage:
     selection = _domain_scope_selection(request.selection)
-    return ScopePage(items=[_scope_descriptor_response(scope) for scope in await scopes.resolve_selection(selection)])
+    listed = await _visible_organization_scopes(
+        http_request, await scopes.resolve_selection(selection), operation=RESOLVE_SCOPE_SELECTION.operation_id
+    )
+    return ScopePage(items=[_scope_descriptor_response(scope) for scope in listed])
 
 
 async def resolve_scope_binding(
     request: ResolveScopeBindingRequest,
     scopes: Annotated[ScopeApplication, Depends(_require_scope_application)],
+    http_request: Request,
 ) -> ScopeDescriptor:
     resolved = await scopes.resolve_binding(
         explicit_scope_id=request.explicit_scope_id,
         binding_keys=tuple(_domain_binding_key(key) for key in request.binding_keys),
         allow_default=request.allow_default,
     )
+    await _require_organization_scope_visibility(http_request, resolved, operation=RESOLVE_SCOPE_BINDING.operation_id)
     return _scope_descriptor_response(resolved)
 
 
 async def set_scope_binding(
     request: SetScopeBindingRequest,
     scopes: Annotated[ScopeApplication, Depends(_require_scope_application)],
+    http_request: Request,
 ) -> ScopeBinding:
+    await _require_organization_scope_visibility(
+        http_request, await scopes.get(request.root.scope_id), operation=SET_SCOPE_BINDING.operation_id
+    )
     binding = await scopes.bind(_domain_binding_key(request.root.key), request.root.scope_id)
     return ScopeBinding(
         key=_transport_binding_key(binding.key),
@@ -2893,10 +2997,12 @@ async def get_stats(
     http_request: Request,
 ) -> ScopedStats:
     response.headers["Cache-Control"] = "no-store"
+    scope_filter = _organization_scope_filter(http_request, operation=GET_STATS.operation_id)
     result = await application.statistics.overview(
         _domain_scope_selection(request.selection),
         period=RuntimeStatisticsPeriod(request.period.value),
         **({"include_processing": True} if request.include_processing else {}),
+        **({"filter_scopes": scope_filter} if scope_filter is not None else {}),
     )
     return mapping.statistics_response(result)
 
@@ -2907,7 +3013,11 @@ async def get_handoff_report(
     report: Annotated[HandoffReportApplication, Depends(_require_handoff_report_application)],
     http_request: Request,
 ) -> HandoffReportResponse | Response:
-    result = await report.get_report(_domain_scope_selection(request.selection))
+    scope_filter = _organization_scope_filter(http_request, operation=GET_HANDOFF_REPORT.operation_id)
+    result = await report.get_report(
+        _domain_scope_selection(request.selection),
+        **({"filter_scopes": scope_filter} if scope_filter is not None else {}),
+    )
     selection_digest = cast(str, result.selection_digest)
     report_digest = cast(str, result.report_digest)
     response.headers["Cache-Control"] = "no-store"
@@ -5756,7 +5866,7 @@ def _target_credential(request: Request) -> str:
     return credential
 
 
-def _require_secure_remote_transport(request: Request) -> None:
+def _require_secure_remote_transport(request: Request, *, reason: str = "remote-skill-https") -> None:
     if request.url.scheme.casefold() == "https":
         return
     peer = request.client
@@ -5764,7 +5874,7 @@ def _require_secure_remote_transport(request: Request) -> None:
         return
     if request.app.state.allow_insecure_remote_http:
         return
-    raise InvalidRuntimeRequestError("remote-skill-https")
+    raise InvalidRuntimeRequestError(reason)
 
 
 def _loopback_peer(host: str) -> bool:
@@ -6545,6 +6655,11 @@ def _transport_binding_key(value: DomainScopeBindingKey) -> ScopeBindingKey:
     )
 
 
+def _add_organization_routes(app: FastAPI) -> None:
+    for operation, handler in ORGANIZATION_ROUTES:
+        _add_route(app, operation, handler)
+
+
 def _add_route(
     app: FastAPI,
     operation: Operation[_RequestT, _ResponseT],
@@ -6582,7 +6697,11 @@ def _authorization_dependency(
             mode=request.app.state.access_mode,
         )
         if access is not None:
-            payload = await _authorization_payload(request, operation)
+            # Organization routes with static authority have no request-derived Access target.
+            if requirement.resolver == "static" and operation.operation_id in ORGANIZATION_VALIDATION_OPERATIONS:
+                payload = {}
+            else:
+                payload = await _authorization_payload(request, operation)
             checks = _resolve_access_requirements(requirement, payload, deployment_id=access.deployment_id)
             await _authorize_checks(request, access, checks, operation=operation.operation_id)
 
@@ -7428,9 +7547,13 @@ def _application_log_error(
     response_status: int,
     error: Exception,
 ) -> Exception | None:
-    if _sensitive_operation_error(error) or (
-        operation.operation_id == SEARCH_TOPIC_MEMORY.operation_id
-        and response_status >= status.HTTP_500_INTERNAL_SERVER_ERROR
+    if (
+        isinstance(error, (OrganizationError, OrganizationDirectoryUnavailableError))
+        or _sensitive_operation_error(error)
+        or (
+            operation.operation_id == SEARCH_TOPIC_MEMORY.operation_id
+            and response_status >= status.HTTP_500_INTERNAL_SERVER_ERROR
+        )
     ):
         return None
     return error
@@ -7503,7 +7626,7 @@ def _map_error(error: Exception) -> tuple[int, str, str, dict[str, Any] | None]:
 
     if isinstance(error, PluginCallError):
         return error.status, error.code, error.message, error.details
-    if isinstance(error, SourceCollectionError):
+    if isinstance(error, (SourceCollectionError, OrganizationError, OrganizationDirectoryUnavailableError)):
         return error.status, error.code, error.message, None
     if isinstance(error, DreamError) and error.code == "client_upgrade_required":
         return 426, error.code, "Upgrade to a client supporting Dream contract 2.", {"required_dream_contract": 2}

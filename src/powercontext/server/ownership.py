@@ -169,8 +169,9 @@ async def plan_ownership_migration(
     if background_principal is not None and access is not None:
         # The checked background Principal does not inherit the administrator's groups.
         context = replace(migration_context(PLAN_OPERATION, transport=transport, context=context), subject_groups=())
+        background_access = access.for_background(background_principal)
         for scope_id in selected:
-            decision = await access.check(
+            decision = await background_access.check(
                 background_principal,
                 AccessAction.SCOPE_CONTRIBUTE,
                 ResourceRef.scope(scope_id),
@@ -178,7 +179,7 @@ async def plan_ownership_migration(
             )
             if not decision.allowed and not (
                 decision.reason_code in {"no-matching-binding", "no-matching-policy"}
-                and await access.static_scope_bootstrap_would_grant(
+                and await background_access.static_scope_bootstrap_would_grant(
                     background_principal, AccessAction.SCOPE_CONTRIBUTE, ResourceRef.scope(scope_id)
                 )
             ):
@@ -193,7 +194,7 @@ async def plan_ownership_migration(
             records = application.records.for_scope(scope_id)
             page = await records.query_artifacts("profile", cursor=None, limit=RESOURCE_PAGE_SIZE)
             if any(record.artifact_id == "profile" for record in page.items):
-                profile_decision = await access.check(
+                profile_decision = await background_access.check(
                     background_principal,
                     AccessAction.ARTIFACT_WRITE,
                     ResourceRef.artifact(scope_id, family="profile", artifact_id="profile"),

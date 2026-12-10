@@ -97,6 +97,7 @@ from powercontext.server.app import (
 from powercontext.server.authentication import (
     AuthenticationProvider,
     MultiBearerAuthenticationProvider,
+    OrganizationBearerAuthenticationProvider,
     StaticBearerAuthenticationProvider,
 )
 from powercontext.server.context import current_principal, current_request_id
@@ -111,8 +112,15 @@ from powercontext.server.mapping import MAX_CAPTURE_BATCH_SOURCES
 from powercontext.server.mcp import mount_mcp
 from powercontext.server.metrics import HttpMetricsMiddleware, ServerMetrics, http_operations
 from powercontext.server.middleware import AuthenticationMiddleware
+from powercontext.server.organization.accounts import OrganizationAccountDirectory, RelationalOrganizationAccounts
+from powercontext.server.organization.application import OrganizationApplication, invitation_key_id
+from powercontext.server.organization.storage import OrganizationCatalog
 from powercontext.server.plugins import PluginManager
-from powercontext.server.processing_security import build_host_security, build_worker_security
+from powercontext.server.processing_security import (
+    build_host_security,
+    build_worker_security,
+    processing_lease_admission,
+)
 from powercontext.server.request_id import HttpRequestIdMiddleware
 from powercontext.server.settings import MissingAuthenticationProviderError, ServerSettings
 from powercontext.server.tracing import HttpTracingMiddleware, ServerTracing
@@ -197,6 +205,17 @@ def create_server_app(  # noqa: C901
             authentication_provider=authentication_provider,
         )
     )
+
+    accounts: RelationalOrganizationAccounts | None = None
+
+    def organization_accounts() -> RelationalOrganizationAccounts | None:
+        return accounts
+
+    request_authentication = (
+        None
+        if configured_authentication is None
+        else OrganizationBearerAuthenticationProvider(organization_accounts, configured_authentication)
+    )
     config = BuiltinConfig(
         code=resolved.code,
         runtime=resolved.runtime,
@@ -221,6 +240,7 @@ def create_server_app(  # noqa: C901
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        nonlocal accounts
         _log_lifecycle("server.starting", "PowerContext Server is starting")
         if resolved.allow_insecure_http:
             _log_insecure_remote_http_warning()
@@ -271,6 +291,7 @@ def create_server_app(  # noqa: C901
                 if resolved.access.mode == "enforced" and isinstance(active_access_control, AccessControlService)
                 else None
             )
+            lease_admission = processing_lease_admission(resolved)
             worker_security = build_worker_security(
                 resolved,
                 active_access_control,
@@ -305,17 +326,13 @@ def create_server_app(  # noqa: C901
                     provider_observer=None if metrics is None else metrics.observe_provider,
                     worker_provider_observer=None if metrics is None else metrics.observe_worker_provider,
                     processing_observer=None if metrics is None else metrics.observe_processing,
-                    auto_approval_security=WorkerSecurity(
+                    auto_approval_security=_automatic_reviewer_security(
+                        resolved,
                         active_access_control,
-                        _scheduled_principal(
-                            resolved, legacy_static_principal=static_principal if legacy_static_admin else None
-                        ),
-                    )
-                    if active_access_control is not None
-                    and resolved.access.mode == "enforced"
-                    and (config.runtime.experience_auto_approve_scopes or config.runtime.skill_auto_approve_scopes)
-                    else None,
+                        legacy_static_principal=static_principal if legacy_static_admin else None,
+                    ),
                     worker_security=worker_security,
+                    lease_admission=lease_admission,
                     worker_initializer=logging_bootstrap,
                     worker_entrypoint_wrapper=WorkerTracing(
                         resolved.tracing,
@@ -346,6 +363,14 @@ def create_server_app(  # noqa: C901
                 app.state.owner_recovery = recovery
                 await resources.enter_async_context(recovery.monitor())
             server_id = await _initialize_server_identity(runtime, cursor_secret)
+            app.state.organization, app.state.organization_access_guard = await _organization_application(
+                runtime,
+                active_access_control,
+                authentication=configured_authentication,
+                cursor_secret=cursor_secret,
+                background_principal_id=resolved.access.background_principal_id,
+            )
+            accounts = None if app.state.organization is None else app.state.organization.identities
             records = runtime._records()
             if not isinstance(records, RelationalRecordService):
                 raise TypeError("Plugins require relational record storage")  # noqa: TRY003
@@ -380,6 +405,7 @@ def create_server_app(  # noqa: C901
                     archive=runtime.archive,
                     unregister_merge=None if runtime.artifact_merge is None else runtime.artifact_merge.unregister,
                     dispatch=dispatch_plugins,
+                    lease_admission=lease_admission,
                     inference_config=config.inference,
                     storage_root=powercontext_data_dir() / "plugins",
                     snapshot_root=powercontext_data_dir() / "plugin-versions",
@@ -418,7 +444,7 @@ def create_server_app(  # noqa: C901
             app.state.application = runtime
             app.state.dashboard_runtime = runtime
             app.state.access_control = active_access_control
-            app.state.authentication_provider = configured_authentication
+            app.state.authentication_provider = request_authentication
             capabilities = await _server_capabilities(
                 runtime,
                 # Advertise target resolution only when a bound deployment can
@@ -454,8 +480,10 @@ def create_server_app(  # noqa: C901
                 app.state.dashboard_runtime = None
                 app.state.capability_provider = None
                 app.state.access_control = configured_access_control
-                app.state.authentication_provider = configured_authentication
                 app.state.owner_recovery = None
+                accounts = None
+                app.state.organization = None
+                app.state.organization_access_guard = None
                 app.state.server_info = None
                 app.state.capabilities = Capabilities(
                     source_types=[],
@@ -484,7 +512,7 @@ def create_server_app(  # noqa: C901
         0,
         Middleware(
             AuthenticationMiddleware,
-            provider=configured_authentication,
+            provider=request_authentication,
             dashboard_enabled=resolved.dashboard.enabled,
             authenticate_remote_skill=_authenticate_remote_skill_request,
         ),
@@ -498,7 +526,7 @@ def create_server_app(  # noqa: C901
         handoff_report_enabled=resolved.handoff_report.enabled,
         access_control=configured_access_control,
         access_mode=resolved.access.mode,
-        authentication_provider=configured_authentication,
+        authentication_provider=request_authentication,
         allow_insecure_remote_http=resolved.allow_insecure_http,
         tag_limits=resolved.runtime.tag_limits,
     )
@@ -575,6 +603,54 @@ async def _initialize_server_identity(runtime: BuiltinRuntime, cursor_secret: by
     return server_id
 
 
+async def _organization_application(
+    runtime: BuiltinRuntime,
+    access: AccessControlService | None,
+    *,
+    authentication: AuthenticationProvider | None,
+    cursor_secret: bytes | None,
+    background_principal_id: str | None,
+) -> tuple[OrganizationApplication | None, OrganizationCatalog | None]:
+    if access is not None and access.scope_eligibility is not None:
+        access.scope_eligibility.background_principal_id = background_principal_id
+    catalog = await OrganizationCatalog.open(runtime.primary_database)
+    deployment = None if catalog is None else await catalog.deployment()
+    compatible = (
+        access is not None
+        and access.scope_eligibility is not None
+        and access.supports_write_transaction(runtime.primary_database.engine)
+        and access.supports_read_snapshot(runtime.primary_database.engine)
+    )
+    if deployment is not None and (not compatible or access is None or deployment != access.deployment_id):
+        raise ValueError("Organization database and Server Access configuration disagree")  # noqa: TRY003
+    if not compatible or authentication is None:
+        return None, None if compatible else catalog
+    if access is None or runtime.scopes is None or cursor_secret is None:
+        raise ValueError("Organization management requires persistent colocated Scope and Access storage")  # noqa: TRY003
+    if catalog is not None:
+        stored_key = await catalog.invitation_key_id()
+        if stored_key is not None and stored_key != invitation_key_id(cursor_secret):
+            raise ValueError("Organization replicas must share the invitation signing key")  # noqa: TRY003
+    application = OrganizationApplication(
+        runtime.primary_database,
+        runtime.scopes,
+        access,
+        authentication if isinstance(authentication, OrganizationAccountDirectory) else None,
+        invitation_secret=cursor_secret,
+        credential_in_use=(
+            authentication.uses_bearer_digest
+            if isinstance(authentication, (StaticBearerAuthenticationProvider, MultiBearerAuthenticationProvider))
+            else None
+        ),
+        background_principal_id=background_principal_id,
+    )
+    if isinstance(
+        authentication, StaticBearerAuthenticationProvider
+    ) and await application.identities.account_id_for_token(authentication.bearer_digest):
+        raise ValueError("The deployment Bearer token conflicts with an organization account")  # noqa: TRY003
+    return application, None
+
+
 def _resolve_security_providers(
     settings: ServerSettings,
     *,
@@ -621,12 +697,30 @@ async def _remove_legacy_topic_owners(access: AccessControlService) -> None:
         _log_lifecycle("server.topic_owner_cleanup", f"Removed {removed} legacy topic-memory Artifact owner rows")
 
 
+def _automatic_reviewer_security(
+    settings: ServerSettings,
+    access: AccessControlService | None,
+    *,
+    legacy_static_principal: PrincipalRef | None,
+) -> WorkerSecurity | None:
+    runtime = settings.runtime
+    if (
+        access is None
+        or settings.access.mode != "enforced"
+        or not (runtime.experience_auto_approve_scopes or runtime.skill_auto_approve_scopes)
+    ):
+        return None
+    reviewer = _scheduled_principal(settings, legacy_static_principal=legacy_static_principal)
+    return WorkerSecurity(access.for_background(reviewer), reviewer)
+
+
 def _scheduled_profile_runner(settings, access, *, enabled, legacy_static_principal):
     if settings.access.mode == "disabled" or not enabled:
         return None
     if access is None:
         raise ValueError("Profile scheduling requires an Authorization Provider")  # noqa: TRY003
     principal = _scheduled_principal(settings, legacy_static_principal=legacy_static_principal)
+    access = access.for_background(principal)
 
     async def run(scope_id, high, profiles):
         context = AccessAuditContext(transport="background", operation="flush_profile")

@@ -48,7 +48,7 @@ from powercontext.builtin.dream.bindings import (
     operation_spec,
     operations_for_binding,
 )
-from powercontext.builtin.dream.generation import DreamGenerationInput, DreamGenerator
+from powercontext.builtin.dream.generation import DreamGenerationInput, DreamGenerator, DreamGeneratorFactory
 from powercontext.builtin.dream.models import (
     DREAM_PROMPT_VERSION,
     CreateDreamRunRequest,
@@ -253,7 +253,7 @@ class DreamService:
         async with self._transaction() as connection:
             return await self.repository.list(connection, scope_id, request)
 
-    async def execute(self) -> bool:  # noqa: C901 - fenced admission, fair dispatch, and bounded recovery
+    async def execute(self, *, generator_factory: DreamGeneratorFactory | None = None) -> bool:  # noqa: C901
         """Execute one accepted Run attempt within a Supervisor Scope invocation.
 
         Returning false leaves a non-Dream invocation to the Family processor.
@@ -267,8 +267,8 @@ class DreamService:
         operations = operations_for_binding(work.binding_name)
         if not operations:
             raise ValueError("Dream operation and processing binding do not match")  # noqa: TRY003
-        async with self._transaction() as connection:
-            await self.processing.start(connection)
+        async with self.authorization_context(), self.database.transaction() as connection:
+            intent = await self.processing.start(connection)
             record = await self.repository.next_pending(
                 connection,
                 work.scope_id,
@@ -278,7 +278,6 @@ class DreamService:
             )
             if record is None:
                 return False
-            intent = await self.processing.guard(connection)
             yield_to_sources = (
                 intent.consecutive_dream_attempts >= 4
                 and intent.dirty_generation > intent.clean_generation
@@ -297,6 +296,8 @@ class DreamService:
                 if intent.requested_generation == work.claimed_request_generation:
                     await self.intents.request(connection, work.scope_id, work.binding_name)
                 return False
+            if generator_factory is not None:
+                self.generator = await generator_factory(record.run.budget)
             record = await self.repository.claim(
                 connection, record, model_config_id=None if self.generator is None else self.generator.config_id
             )

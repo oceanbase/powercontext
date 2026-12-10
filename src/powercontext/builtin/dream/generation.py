@@ -14,13 +14,14 @@
 
 """Fixed, tool-free Dream generation with one provider request per attempt."""
 
+from collections.abc import Awaitable, Callable
 from typing import Protocol
 
 from pydantic import BaseModel, Field
 
 from powercontext.builtin.artifacts.profile.models import ProfileDreamPolicy
 from powercontext.builtin.catalog_changes.models import TagDreamTarget
-from powercontext.builtin.dream.models import DreamOperation, DreamPlan
+from powercontext.builtin.dream.models import DreamBudget, DreamOperation, DreamPlan
 from powercontext.builtin.evidence.models import EvidenceProjection
 from powercontext.builtin.inference.budget import EffectiveRequestBudget
 from powercontext.builtin.inference.models import GenerationResult
@@ -99,6 +100,9 @@ class DreamGenerator(Protocol):
     config_id: str
 
     async def generate(self, value: DreamGenerationInput, /) -> GenerationResult[DreamPlan]: ...
+
+
+DreamGeneratorFactory = Callable[[DreamBudget], Awaitable[DreamGenerator | None]]
 
 
 class LLMDreamGenerator:

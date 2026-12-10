@@ -1,5 +1,5 @@
 {
-  "contractSha256": "95b9d3245f0b10db97df57fde8400533b8f3f637bf6970b3d27832c3c02be0d7",
+  "contractSha256": "90558417be0949aa4d9ec81dfa0b7d66eb77a99d85a38c59a71e67874fbd06e9",
   "operations": {
     "get_liveness": {
       "method": "GET",

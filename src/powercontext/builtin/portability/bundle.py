@@ -88,6 +88,11 @@ from powercontext.builtin.persistence.errors import (
     InvalidStoredPayloadError,
     RepositoryNotFoundError,
 )
+from powercontext.builtin.persistence.scope_ownership import (
+    ORGANIZATION_SCOPE_REFERENCE,
+    read_managed_scope_ids,
+    read_scope_owners,
+)
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_HANDLES_TABLE,
     ARTIFACT_HEADS_TABLE,
@@ -125,7 +130,7 @@ from powercontext.builtin.sources.observation_validation import (
 )
 from powercontext.builtin.tags import normalize_tags
 from powercontext.errors import SourceError
-from powercontext.limits import MAX_TARGET_TAGS, MAX_TARGET_TAGS_CEILING
+from powercontext.limits import MAX_SCOPE_ID_LENGTH, MAX_TARGET_TAGS, MAX_TARGET_TAGS_CEILING
 from powercontext.sources import SourceDefinitionManifest, SourceLocator, SourceObservation, SourceRef
 from powercontext.sources.evidence import MemoryEvidenceDeclaration, SourceEvidence
 
@@ -173,6 +178,7 @@ _EXCLUDED_RECORD_CLASSES = (
 
 RecordType = Literal[
     "scope",
+    "scope_organization_owner",
     "scope_context_reference",
     "scope_external_reference",
     "scope_creation_request",
@@ -308,6 +314,7 @@ class _RecordSpec:
 
 _SPECS: dict[RecordType, _RecordSpec] = {
     "scope": _RecordSpec(SCOPES_TABLE, ("scope_id",), ("title", "summary", "parent_scope_id", "version")),
+    "scope_organization_owner": _RecordSpec(None, ("scope_id",), ("org_id", "owner_kind", "owner_id")),
     "scope_context_reference": _RecordSpec(SCOPE_CONTEXT_REFERENCES_TABLE, ("scope_id", "referenced_scope_id"), ()),
     "scope_external_reference": _RecordSpec(
         SCOPE_EXTERNAL_REFERENCES_TABLE,
@@ -671,6 +678,7 @@ class PortableBundleService:
             )
             already_present, conflicts = await self._target_compatibility(
                 source,
+                scopes=inspection.scopes,
                 supported_source_types=configured,
                 total=inspection.record_count,
                 progress=progress,
@@ -739,6 +747,9 @@ class PortableBundleService:
         try:
             with _staged_records(source) as staged:
                 async with self._database.transaction() as connection:
+                    await _verify_scope_ownership(
+                        connection, validation.scopes, _staged_type_records(staged, "scope_organization_owner")
+                    )
                     inserted, existing = await self._write_records(
                         connection, staged, total=validation.record_count, progress=progress
                     )
@@ -828,6 +839,7 @@ class PortableBundleService:
         source: Path,
         /,
         *,
+        scopes: tuple[str, ...],
         supported_source_types: frozenset[str] | None,
         total: int,
         progress: ProgressObserver | None,
@@ -840,9 +852,10 @@ class PortableBundleService:
                 lambda sync_connection: {
                     spec.table.name
                     for spec in _SPECS.values()
-                    if sqlalchemy_inspect(sync_connection).has_table(spec.table.name)
+                    if spec.table is not None and sqlalchemy_inspect(sync_connection).has_table(spec.table.name)
                 }
             )
+            await _verify_scope_ownership(connection, scopes, _indexed_scope_owners(dependency_index))
             checked_types: set[RecordType] = set()
             pending: dict[RecordType, list[_TargetLookup]] = {}
             pending_parameters = pending_bytes = processed = 0
@@ -861,7 +874,8 @@ class PortableBundleService:
                 self._validate_target_content(record, supported_source_types=supported_source_types)
                 spec = _SPECS[record.record_type]
                 table = spec.table
-                if table.name not in existing_tables:
+                if table is None or table.name not in existing_tables:
+                    already_present += int(table is None)
                     processed += 1
                     _report_progress(progress, "target", processed, total)
                     continue
@@ -969,7 +983,10 @@ class PortableBundleService:
             if record_type == "scope":
                 continue
             for records in _staged_batches(staged, record_type):
-                added, skipped = await self._write_batch(connection, record_type, records)
+                if record_type == "scope_organization_owner":
+                    added, skipped = 0, len(records)
+                else:
+                    added, skipped = await self._write_batch(connection, record_type, records)
                 inserted += added
                 existing += skipped
                 processed += len(records)
@@ -1070,6 +1087,10 @@ async def _export_rows(
     connection: AsyncConnection, kind: RecordType, scopes: tuple[str, ...]
 ) -> AsyncIterator[Mapping[str, Any]]:
     spec = _SPECS[kind]
+    if kind == "scope_organization_owner":
+        for scope_id, owner in (await read_scope_owners(connection, scopes)).items():
+            yield {"scope_id": scope_id, **owner}
+        return
     if spec.scope_field is not None:
         predicate = spec.table.c[spec.scope_field].in_(scopes)
         if kind in {"memory_entry_version", "memory_entry_head"}:
@@ -1499,7 +1520,10 @@ def _parse_record(value: object) -> _Record:
     if (
         set(identity) != set(spec.identity)
         or set(payload) != set(fields)
-        or any(type(item) is not spec.table.c[field].type.python_type for field, item in identity.items())
+        or any(
+            type(item) is not (str if spec.table is None else spec.table.c[field].type.python_type)
+            for field, item in identity.items()
+        )
         or not _valid_digest(digest)
     ):
         raise BundleFormatError("record has invalid identity or digest")
@@ -1528,8 +1552,14 @@ def _parse_record(value: object) -> _Record:
 def _validate_record_values(record: _Record, /) -> None:  # noqa: C901 - one versioned schema contract.
     identity = record.identity
     payload = record.payload
+    table = _SPECS[record.record_type].table
     for field, value in {**identity, **payload}.items():
-        column_type = _SPECS[record.record_type].table.c[field].type
+        if table is None:
+            limit = {"scope_id": MAX_SCOPE_ID_LENGTH, "org_id": 64, "owner_kind": 16, "owner_id": 64}[field]
+            if isinstance(value, str) and len(value) > limit:
+                raise BundleFormatError("record string exceeds its portable storage limit")
+            continue
+        column_type = table.c[field].type
         if (
             isinstance(value, str)
             and isinstance(column_type, String)
@@ -1581,6 +1611,10 @@ def _validate_record_values(record: _Record, /) -> None:  # noqa: C901 - one ver
     if kind == "scope":
         strings("title", "summary", "parent_scope_id", nullable=("parent_scope_id",))
         integers("version", positive=True)
+    elif kind == "scope_organization_owner":
+        strings("org_id", "owner_kind", "owner_id")
+        if payload["owner_kind"] not in {"team", "project", "personal"}:
+            raise BundleFormatError("managed Scope has an invalid owner kind")
     elif kind == "scope_context_reference":
         if identity["scope_id"] == identity["referenced_scope_id"]:
             raise BundleFormatError("scope cannot reference itself")
@@ -1915,6 +1949,24 @@ async def _validate_selected_scopes(connection: AsyncConnection, scopes: tuple[s
         raise BundleFormatError("selected scope set omits an Artifact publication source scope")
 
 
+def _indexed_scope_owners(index: sqlite3.Connection) -> Iterator[_Record]:
+    for (document,) in index.execute("SELECT document FROM identities WHERE record_type = 'scope_organization_owner'"):
+        yield _parse_record(json.loads(document))
+
+
+async def _verify_scope_ownership(
+    connection: AsyncConnection, scopes: tuple[str, ...], records: Iterable[_Record], /
+) -> None:
+    """Match portable ownership assertions against the target's authoritative catalog."""
+    expected = {str(record.identity["scope_id"]): record.payload for record in records}
+    actual = await read_scope_owners(connection, scopes)
+    if actual != expected:
+        raise BundleCompatibilityError("target Scope organization ownership must match the bundle")
+    managed = await read_managed_scope_ids(connection, scopes)
+    if any(scope_id not in actual for scope_id in managed):
+        raise BundleCompatibilityError("target managed Scope is missing its organization ownership")
+
+
 def _validate_record_safe(record: _Record, /) -> None:
     """Reject secret-shaped configuration and host paths without echoing content."""
 
@@ -2201,11 +2253,19 @@ def _validate_record_dependencies(  # noqa: C901 - logical record kinds have dis
         raise BundleFormatError("record references missing scope")
     if record.record_type == "scope":
         parent = payload["parent_scope_id"]
-        if parent is not None and not contains("scope", {"scope_id": parent}):
-            raise BundleFormatError("scope references missing parent")
+        if parent is not None:
+            if contains("scope_organization_owner", {"scope_id": scope}):
+                raise BundleFormatError("organization-managed Scopes cannot have a parent")
+            if not contains("scope", {"scope_id": parent}):
+                raise BundleFormatError("scope references missing parent")
     elif record.record_type == "scope_context_reference":
         if not contains("scope", {"scope_id": identity["referenced_scope_id"]}):
             raise BundleFormatError("scope context references missing scope")
+    elif record.record_type == "scope_external_reference":
+        if payload["kind"] == ORGANIZATION_SCOPE_REFERENCE and not contains(
+            "scope_organization_owner", {"scope_id": scope}
+        ):
+            raise BundleFormatError("managed Scope is missing its organization ownership")
     elif record.record_type == "source":
         if not contains("source_journal_head", {"scope_id": scope}):
             raise BundleFormatError("source has no journal head")
@@ -2567,6 +2627,9 @@ def _unique_identities(record: _Record, /) -> Iterator[dict[str, Any]]:
     """Yield physical uniqueness keys not already covered by the logical identity."""
 
     spec = _SPECS[record.record_type]
+    if spec.table is None:
+        yield dict(record.payload)
+        return
     values = {**record.identity, **record.payload}
     constraints = (
         constraint.columns
@@ -2612,7 +2675,7 @@ def _identity_index(source: Path, /) -> Iterator[sqlite3.Connection]:
                         record.record_type,
                         _identity_key(record.identity),
                         _canonical_json(_record_document(record))
-                        if record.record_type in {"candidate_version", "source_definition"}
+                        if record.record_type in {"candidate_version", "source_definition", "scope_organization_owner"}
                         else None,
                     ),
                 )

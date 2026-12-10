@@ -23,7 +23,7 @@ import json
 import secrets
 from base64 import b64decode, urlsafe_b64encode
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass, replace
@@ -46,6 +46,7 @@ from powercontext.builtin.authz.models import (
     DEFAULT_DEPLOYMENT_ID,
     ROLE_ACTIONS,
     ROLE_CHILD_ACTIONS,
+    ROLE_RESOURCE_TYPES,
     AccessAction,
     AccessAuditEvent,
     AccessBinding,
@@ -71,6 +72,8 @@ from powercontext.builtin.authz.profiles import (
 from powercontext.limits import MAX_POLICY_REVISION_LENGTH
 
 if TYPE_CHECKING:
+    from sqlalchemy import Select
+
     from powercontext.builtin.authz.casbin import CasbinAuthorizationProvider
 
 
@@ -630,6 +633,40 @@ def _require_allowed(decision: AccessDecision) -> None:
         raise AccessDeniedError
 
 
+class ScopeEligibility(Protocol):
+    """Additional eligibility for externally managed Scopes."""
+
+    background_principal_id: str | None
+
+    @property
+    def is_bound(self) -> bool: ...
+
+    def with_connection(self, connection: AsyncConnection) -> ScopeEligibility: ...
+
+    def mutation(self) -> AbstractAsyncContextManager[AsyncConnection]: ...
+
+    async def manages(self, scope_id: str | None) -> bool: ...
+
+    async def managed_scope_ids(self, scope_ids: Sequence[str]) -> Sequence[str]: ...
+
+    async def check(
+        self,
+        subject: PrincipalRef,
+        checks: Sequence[tuple[AccessAction, ResourceRef]],
+        *,
+        background: bool = False,
+    ) -> tuple[bool, ...]: ...
+
+    async def validate_grant(
+        self,
+        actor: PrincipalRef,
+        recipient: AccessSubjectRef,
+        resource: ResourceRef,
+        *,
+        role: AccessRole | None = None,
+    ) -> None: ...
+
+
 class AccessControlService:
     """Fail-closed Access orchestration shared by HTTP and MCP transports."""
 
@@ -658,6 +695,8 @@ class AccessControlService:
         self._clock = clock or (lambda: datetime.now(UTC))
         self._cursor_secret = cursor_secret or secrets.token_bytes(32)
         self._static_scope_principal = static_scope_principal
+        self.scope_eligibility: ScopeEligibility | None = None
+        self._background_principal: PrincipalRef | None = None
         self._deferred_decisions: ContextVar[list[AccessAuditEvent] | None] = ContextVar(
             "powercontext_deferred_access_decisions",
             default=None,
@@ -665,6 +704,14 @@ class AccessControlService:
         self._point_batch: ContextVar[_PointDecisionBatch | None] = ContextVar(
             "powercontext_point_decision_batch", default=None
         )
+
+    def for_background(self, principal: PrincipalRef) -> AccessControlService:
+        """Bind organization eligibility to a trusted scheduler's service identity."""
+        if principal.type != "service":
+            return self
+        access = copy(self)
+        access._background_principal = principal
+        return access
 
     @asynccontextmanager
     async def point_decision_batch(
@@ -782,6 +829,8 @@ class AccessControlService:
         bound = copy(self)
         bound.provider = provider
         bound.relationships = bound.audit = repository
+        if self.scope_eligibility is not None:
+            bound.scope_eligibility = self.scope_eligibility.with_connection(connection)
         return bound
 
     def supports_read_snapshot(self, engine: AsyncEngine) -> bool:
@@ -831,7 +880,41 @@ class AccessControlService:
         access.provider = provider.with_repository(repository)
         if self.relationships is provider._repository:
             access.relationships = repository
+        if self.scope_eligibility is not None:
+            access.scope_eligibility = self.scope_eligibility.with_connection(connection)
         return access
+
+    def direct_scope_read_selection(
+        self,
+        connection: AsyncConnection,
+        principal: PrincipalRef,
+        *,
+        context: AccessAuditContext,
+    ) -> Select[tuple[str]] | None:
+        """Project the canonical direct read grants into a caller's relational snapshot."""
+        from powercontext.builtin.authz.repository import select_direct_scope_grants
+        from powercontext.builtin.authz.scope_eligibility import RelationalScopeEligibility
+
+        eligibility = self.scope_eligibility
+        if (
+            type(self) is not AccessControlService
+            or context.subject_groups
+            or type(eligibility) is not RelationalScopeEligibility
+            or eligibility.database.engine.url != connection.engine.url
+            or eligibility._deployment_id not in {None, self.deployment_id}
+            or not self.provider_capabilities.safe_resource_filtering
+            or not self.supports_read_snapshot(connection.engine)
+            or any(AccessAction.SCOPE_READ in actions for actions in ROLE_CHILD_ACTIONS.values())
+        ):
+            return None
+        provider = cast("BuiltinAuthorizationProvider | CasbinAuthorizationProvider", self.provider)
+        roles = tuple(
+            role
+            for role, actions in ROLE_ACTIONS.items()
+            if ROLE_RESOURCE_TYPES[role] is AccessResourceType.SCOPE and AccessAction.SCOPE_READ in actions
+        )
+        # Project eligibility also requires a currently active direct grant.
+        return select_direct_scope_grants(principal, roles, at=max(provider._clock(), datetime.now(UTC)))
 
     async def require_scope_read(self, principal, scope_id: str, *, connection, context: AccessAuditContext):
         return await self.for_read(connection).require(
@@ -840,28 +923,79 @@ class AccessControlService:
 
     async def bootstrap_subject_scope(self, connection, principal, scope_id, *, context):
         """Grant only a newly created ordinary Scope, in the Source transaction."""
+        await self.grant_new_scope(
+            connection,
+            principal,
+            scope_id,
+            role=AccessRole.SCOPE_CONTRIBUTOR,
+            context=context,
+            operation="subject-scope",
+            reason="Subject scope bootstrap",
+        )
+
+    async def grant_new_scope(
+        self,
+        connection: AsyncConnection,
+        principal: PrincipalRef,
+        scope_id: str,
+        *,
+        role: AccessRole,
+        context: AccessAuditContext,
+        operation: str,
+        reason: str,
+        granted_by: PrincipalRef | None = None,
+    ) -> None:
+        """Record a Scope allocator's initial role and audit in the creation transaction."""
         from powercontext.builtin.authz.repository import RelationalAccessRepository
 
         if not isinstance(self.relationships, RelationalAccessRepository):
             raise AccessUnavailableError("transactional_relationships_unavailable")
-        actor = _required_principal(principal)
+        subject = _required_principal(principal)
+        granter = subject if granted_by is None else _required_principal(granted_by)
         repository = self.relationships.with_connection(connection)
         binding = AccessBinding(
             binding_id=str(uuid4()),
-            subject=actor,
+            subject=subject,
             resource=ResourceRef.scope(scope_id),
-            role=AccessRole.SCOPE_CONTRIBUTOR,
-            granted_by=actor,
-            reason="Subject scope bootstrap",
+            role=role,
+            granted_by=granter,
+            reason=reason,
             created_at=self._clock(),
             expires_at=None,
             state=AccessBindingState.ACTIVE,
             version=1,
             policy_revision="pending",
-            idempotency_key=f"subject-scope:{scope_id}",
+            idempotency_key=f"{operation}:{scope_id}",
         )
         created = await repository.create_binding(binding)
-        await self._record_relationship(created, principal=actor, context=context, audit=repository)
+        await self._record_relationship(created, principal=granter, context=context, audit=repository)
+
+    async def revoke_scope_bindings(
+        self,
+        connection: AsyncConnection,
+        actor: PrincipalRef,
+        subject: PrincipalRef,
+        scopes: Select[tuple[str]],
+        *,
+        idempotency_prefix: str,
+        context: AccessAuditContext,
+    ) -> None:
+        from powercontext.builtin.authz.repository import RelationalAccessRepository
+
+        if not isinstance(self.relationships, RelationalAccessRepository):
+            raise AccessUnavailableError("transactional_relationships_unavailable")
+        repository = self.relationships.with_connection(connection)
+        for binding in await repository.active_scope_bindings(subject, scopes):
+            revoked = await repository.revoke_binding(
+                binding.binding_id,
+                expected_version=binding.version,
+                idempotency_key=f"{idempotency_prefix}:{binding.binding_id}",
+                revoked_at=self._clock(),
+                revoked_by=actor,
+            )
+            await self._record_relationship(
+                revoked, principal=actor, context=context, expected_version=binding.version, audit=repository
+            )
 
     async def readiness(self) -> bool:
         """Probe decisions and required stores without granting or caching authority."""
@@ -915,6 +1049,8 @@ class AccessControlService:
         """
         if not self.can_bootstrap_static_scope(principal, action, resource):
             return False
+        if self.scope_eligibility is not None and await self.scope_eligibility.manages(resource.scope_id):
+            return False
         from powercontext.builtin.authz.casbin import CasbinAuthorizationProvider
         from powercontext.builtin.authz.repository import RelationalAccessRepository
 
@@ -947,6 +1083,8 @@ class AccessControlService:
 
         actor = _required_principal(principal)
         if self._static_scope_principal is None or actor != self._static_scope_principal:
+            return
+        if self.scope_eligibility is not None and await self.scope_eligibility.manages(scope_id):
             return
         from powercontext.builtin.authz.repository import RelationalAccessRepository
 
@@ -1015,6 +1153,16 @@ class AccessControlService:
         else:
             decision = await _access_call(self.provider.check(request))
         _validate_provider_decision(decision)
+        if self.scope_eligibility is not None:
+            (eligible,) = await _access_call(
+                self.scope_eligibility.check(
+                    actor,
+                    ((action, resource),),
+                    background=actor == self._background_principal,
+                )
+            )
+            if not eligible:
+                decision = AccessDecision(False, "organization-membership-required", decision.policy_revision)
         if action is not AccessAction.ACCESS_SELF:
             await _access_call(self._record_decision(actor, action, resource, decision, context=context))
         return decision
@@ -1052,6 +1200,20 @@ class AccessControlService:
             raise AccessUnavailableError()
         for decision in decisions:
             _validate_provider_decision(decision)
+        if self.scope_eligibility is not None:
+            eligible = await _access_call(
+                self.scope_eligibility.check(
+                    actor,
+                    checks,
+                    background=actor == self._background_principal,
+                )
+            )
+            decisions = tuple(
+                decision
+                if allowed or not decision.allowed
+                else AccessDecision(False, "organization-membership-required", decision.policy_revision)
+                for decision, allowed in zip(decisions, eligible, strict=True)
+            )
         for (action, resource), decision in zip(checks, decisions, strict=True):
             if action is not AccessAction.ACCESS_SELF:
                 await _access_call(self._record_decision(actor, action, resource, decision, context=context))
@@ -1097,14 +1259,59 @@ class AccessControlService:
         context: AccessAuditContext,
         query_resources: Callable[[AuthorizedResourceFilter], Awaitable[Sequence[ResourceRef]]] | None = None,
     ) -> AuthorizedResourcePage:
-        if not self.provider_capabilities.safe_resource_filtering:
-            raise AccessUnavailableError("safe_resource_filtering_unavailable")
         if limit < 1 or limit > 500:
             raise AccessInvalidRequestError("limit")
-        _validate_resource_list_query(action=action, resource_type=resource_type, family=family)
         actor = _required_principal(principal)
+        resources, policy_revision = await self.discover_resources(
+            actor,
+            action=action,
+            resource_type=resource_type,
+            family=family,
+            context=context,
+            query_resources=query_resources,
+        )
+        ordered_by_key = {resource.key: resource for resource in resources}
+        ordered = tuple(ordered_by_key[key] for key in sorted(ordered_by_key))
+        after_key = self._decode_cursor(
+            cursor,
+            actor=actor,
+            action=action,
+            resource_type=resource_type,
+            family=family,
+            policy_revision=policy_revision,
+        )
+        visible = ordered if after_key is None else tuple(resource for resource in ordered if resource.key > after_key)
+        items = visible[:limit]
+        next_cursor = (
+            self._encode_cursor(
+                items[-1].key,
+                actor=actor,
+                action=action,
+                resource_type=resource_type,
+                family=family,
+                policy_revision=policy_revision,
+            )
+            if len(visible) > len(items)
+            else None
+        )
+        return AuthorizedResourcePage(items=items, total=len(ordered), next_cursor=next_cursor)
+
+    async def discover_resources(
+        self,
+        principal: PrincipalRef,
+        *,
+        action: AccessAction,
+        resource_type: AccessResourceType,
+        family: str | None = None,
+        context: AccessAuditContext,
+        query_resources: Callable[[AuthorizedResourceFilter], Awaitable[Sequence[ResourceRef]]] | None = None,
+    ) -> tuple[tuple[ResourceRef, ...], str | None]:
+        """Resolve visible resources without making per-resource access attempts."""
+        if not self.provider_capabilities.safe_resource_filtering:
+            raise AccessUnavailableError("safe_resource_filtering_unavailable")
+        _validate_resource_list_query(action=action, resource_type=resource_type, family=family)
         request = ResourceSearchRequest(
-            subject=actor,
+            subject=principal,
             action=action,
             resource_type=resource_type,
             family=family,
@@ -1126,33 +1333,18 @@ class AccessControlService:
             if query_resources is None
             else tuple(await _access_call(query_resources(authorized_filter)))
         )
-        if any(not _resource_allowed_by_filter(resource, authorized_filter) for resource in resources):
+        unchecked = set(resources).difference(authorized_filter.exact_resources)
+        if any(
+            not any(_binding_covers(parent, resource) for parent in authorized_filter.parent_constraints)
+            for resource in unchecked
+        ):
             raise AccessUnavailableError("safe_resource_filtering_unavailable")
-        ordered_by_key = {resource.key: resource for resource in resources}
-        ordered = tuple(ordered_by_key[key] for key in sorted(ordered_by_key))
-        after_key = self._decode_cursor(
-            cursor,
-            actor=actor,
-            action=action,
-            resource_type=resource_type,
-            family=family,
-            policy_revision=authorized_filter.policy_revision,
-        )
-        visible = ordered if after_key is None else tuple(resource for resource in ordered if resource.key > after_key)
-        items = visible[:limit]
-        next_cursor = (
-            self._encode_cursor(
-                items[-1].key,
-                actor=actor,
-                action=action,
-                resource_type=resource_type,
-                family=family,
-                policy_revision=authorized_filter.policy_revision,
+        if self.scope_eligibility is not None:
+            eligible = await _access_call(
+                self.scope_eligibility.check(principal, tuple((action, item) for item in resources))
             )
-            if len(visible) > len(items)
-            else None
-        )
-        return AuthorizedResourcePage(items=items, total=len(ordered), next_cursor=next_cursor)
+            resources = tuple(item for item, allowed in zip(resources, eligible, strict=True) if allowed)
+        return resources, authorized_filter.policy_revision
 
     async def list_bindings(
         self,
@@ -1164,7 +1356,10 @@ class AccessControlService:
         if request.limit < 1 or request.limit > 500:
             raise AccessInvalidRequestError("limit")
         actor = _required_principal(principal)
-        checks = _binding_list_checks(request.management_resource, deployment_id=self.deployment_id)
+        resource = request.management_resource
+        checks = await self._scope_management_checks(
+            resource, _binding_list_checks(resource, deployment_id=self.deployment_id)
+        )
         decisions = await self.require_any(actor, checks, context=context)
         policy_revision = next(
             (decision.policy_revision for decision in decisions if decision.allowed),
@@ -1224,9 +1419,8 @@ class AccessControlService:
         if request.resource.type is AccessResourceType.SERVER:
             checks = ((AccessAction.SERVER_ADMIN, request.resource),)
         elif request.resource.type is AccessResourceType.SCOPE:
-            checks = (
-                (AccessAction.SCOPE_ADMIN, request.resource),
-                (AccessAction.SERVER_ADMIN, ResourceRef.server(self.deployment_id)),
+            checks = await self._scope_management_checks(
+                request.resource, _administrative_checks(request.resource, deployment_id=self.deployment_id)
             )
         else:
             raise AccessInvalidRequestError("action-resource")
@@ -1401,6 +1595,17 @@ class AccessControlService:
             raise AccessInvalidRequestError("artifact-identity")
         return await _access_call(self._relationship_reader().get_artifact_owner(resource))
 
+    async def _scope_management_checks(
+        self,
+        resource: ResourceRef,
+        checks: tuple[tuple[AccessAction, ResourceRef], ...],
+    ) -> tuple[tuple[AccessAction, ResourceRef], ...]:
+        policy = self.scope_eligibility
+        if policy is None or not await _access_call(policy.manages(resource.scope_id)):
+            return checks
+        # A target check composes Access policy (including inherited roles) with organization eligibility.
+        return tuple(check for check in checks if check[0] is not AccessAction.SERVER_ADMIN)
+
     async def create_binding(
         self,
         principal: PrincipalRef | None,
@@ -1409,6 +1614,12 @@ class AccessControlService:
         context: AccessAuditContext,
         validate_resource: Callable[[ResourceRef], Awaitable[None]] | None = None,
     ) -> AccessBinding:
+        policy = self.scope_eligibility
+        if policy is not None and not policy.is_bound and await policy.manages(request.resource.scope_id):
+            async with policy.mutation() as connection:
+                return await self.with_connection(connection).create_binding(
+                    principal, request, context=context, validate_resource=validate_resource
+                )
         validate_binding_role(request.resource, request.role, deployment_id=self.deployment_id)
         validate_binding_subject(request.resource, request.role, request.subject.type)
         if isinstance(request.subject, GroupRef) and not self.provider_capabilities.group_subjects:
@@ -1417,11 +1628,13 @@ class AccessControlService:
         if request.expires_at is not None and request.expires_at <= now:
             raise AccessInvalidRequestError("binding-expired")
         actor = _required_principal(principal)
-        await self.require_any(
-            actor,
+        if policy is not None:
+            await policy.validate_grant(actor, request.subject, request.resource, role=request.role)
+        checks = await self._scope_management_checks(
+            request.resource,
             _administrative_checks(request.resource, deployment_id=self.deployment_id),
-            context=context,
         )
+        await self.require_any(actor, checks, context=context)
         if validate_resource is not None:
             await validate_resource(request.resource)
         candidate = AccessBinding(
@@ -1451,20 +1664,35 @@ class AccessControlService:
         idempotency_key: str,
         context: AccessAuditContext,
     ) -> AccessBinding:
+        policy = self.scope_eligibility
         _validate_idempotency_key(idempotency_key)
         actor = _required_principal(principal)
         binding = await _access_call(self._relationship_reader().get_binding(binding_id))
+        if (
+            policy is not None
+            and not policy.is_bound
+            and binding is not None
+            and await policy.manages(binding.resource.scope_id)
+        ):
+            async with policy.mutation() as connection:
+                return await self.with_connection(connection).revoke_binding(
+                    principal,
+                    binding_id,
+                    expected_version=expected_version,
+                    idempotency_key=idempotency_key,
+                    context=context,
+                )
         if binding is None:
             server = ResourceRef.server(self.deployment_id)
             decision = await self.check(actor, AccessAction.SERVER_ADMIN, server, context=context)
             if decision.allowed:
                 raise AccessBindingNotFoundError
             raise AccessDeniedError
-        await self.require_any(
-            actor,
+        checks = await self._scope_management_checks(
+            binding.resource,
             _administrative_checks(binding.resource, deployment_id=self.deployment_id),
-            context=context,
         )
+        await self.require_any(actor, checks, context=context)
         revoked = await _access_call(
             self._relationship_writer().revoke_binding(
                 binding_id,
@@ -1491,8 +1719,17 @@ class AccessControlService:
         *,
         context: AccessAuditContext,
     ) -> BindingReplacement:
+        policy = self.scope_eligibility
         actor = _required_principal(principal)
         current = await _access_call(self._relationship_reader().get_binding(request.binding_id))
+        if (
+            policy is not None
+            and not policy.is_bound
+            and current is not None
+            and await policy.manages(current.resource.scope_id)
+        ):
+            async with policy.mutation() as connection:
+                return await self.with_connection(connection).replace_binding(principal, request, context=context)
         if current is None:
             decision = await self.check(
                 actor,
@@ -1504,15 +1741,17 @@ class AccessControlService:
                 raise AccessBindingNotFoundError
             raise AccessDeniedError
         validate_binding_subject(current.resource, current.role, request.subject.type)
+        if policy is not None:
+            await policy.validate_grant(actor, request.subject, current.resource, role=current.role)
         if isinstance(request.subject, GroupRef) and not self.provider_capabilities.group_subjects:
             raise AccessInvalidRequestError("group-subjects-unavailable")
         if request.expires_at is not None and request.expires_at <= self._clock():
             raise AccessInvalidRequestError("binding-expired")
-        await self.require_any(
-            actor,
+        checks = await self._scope_management_checks(
+            current.resource,
             _administrative_checks(current.resource, deployment_id=self.deployment_id),
-            context=context,
         )
+        await self.require_any(actor, checks, context=context)
         changed = await _access_call(
             self._relationship_writer().replace_binding(
                 request,
@@ -1958,12 +2197,6 @@ def _audit_query_identity(request: AuditSearchRequest) -> dict[str, object]:
     }
 
 
-def _resource_allowed_by_filter(resource: ResourceRef, value: AuthorizedResourceFilter) -> bool:
-    return resource in value.exact_resources or any(
-        _binding_covers(parent, resource) for parent in value.parent_constraints
-    )
-
-
 def _resource_is_parent(resource: ResourceRef, child_type: AccessResourceType) -> bool:
     if resource.type is AccessResourceType.SERVER:
         return child_type is not AccessResourceType.SERVER
@@ -1993,7 +2226,9 @@ def _validate_resource_filter(
             raise AccessUnavailableError("safe_resource_filtering_unavailable")
         validate_action_resource(action, resource, deployment_id=deployment_id)
     for resource in value.parent_constraints:
-        if not _resource_is_parent(resource, resource_type):
+        if not _resource_is_parent(resource, resource_type) or (
+            resource.type is AccessResourceType.SERVER and resource.deployment_id != deployment_id
+        ):
             raise AccessUnavailableError("safe_resource_filtering_unavailable")
 
 

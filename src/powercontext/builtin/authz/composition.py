@@ -31,6 +31,7 @@ from powercontext.builtin.authz.models import (
     ResourceRef,
 )
 from powercontext.builtin.authz.repository import ACCESS_TABLES, RelationalAccessRepository
+from powercontext.builtin.authz.scope_eligibility import RelationalScopeEligibility
 from powercontext.builtin.authz.service import (
     AccessControlService,
     AccessProviderCapabilities,
@@ -66,7 +67,7 @@ async def open_builtin_access_control(
             repository,
             deployment_id=deployment_id,
         )
-        yield AccessControlService(
+        access = AccessControlService(
             provider,
             relationships=repository,
             audit=repository,
@@ -85,6 +86,10 @@ async def open_builtin_access_control(
                 else None
             ),
         )
+        access.scope_eligibility = await RelationalScopeEligibility.open(
+            repository._database, deployment_id=access.deployment_id
+        )
+        yield access
 
 
 @asynccontextmanager
@@ -102,7 +107,7 @@ async def open_casbin_access_control(
             repository,
             deployment_id=deployment_id,
         )
-        yield AccessControlService(
+        access = AccessControlService(
             provider,
             relationships=repository,
             audit=repository,
@@ -115,6 +120,10 @@ async def open_casbin_access_control(
             ),
             static_scope_principal=bootstrap_administrators[0] if len(bootstrap_administrators) == 1 else None,
         )
+        access.scope_eligibility = await RelationalScopeEligibility.open(
+            repository._database, deployment_id=access.deployment_id
+        )
+        yield access
 
 
 @asynccontextmanager

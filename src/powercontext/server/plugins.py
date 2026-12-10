@@ -69,6 +69,7 @@ from powercontext.builtin.runtime.artifact_processing import (
     ArtifactProcessingBinding,
     ArtifactProcessingSupervisor,
     ArtifactProcessingSupervisors,
+    LeaseAdmission,
     SpawnArtifactProcessingWorkerLauncher,
 )
 from powercontext.builtin.runtime.config import DatabaseConfig
@@ -263,6 +264,7 @@ class PluginManager:
         archive: PortableBundleService | None = None,
         unregister_merge: Callable[[str], None] | None = None,
         dispatch: bool = True,
+        lease_admission: LeaseAdmission | None = None,
         inference_config: Any = None,
         storage_root: Path | None = None,
         snapshot_root: Path | None = None,
@@ -281,6 +283,7 @@ class PluginManager:
         self.unregister_merge = unregister_merge
         # API-only instances register families for reads but never dispatch plugin Workers.
         self.dispatch = dispatch
+        self.lease_admission = lease_admission
         self.config = config
         self.supervisor = supervisor
         self.security_builder = security_builder
@@ -733,6 +736,7 @@ class PluginManager:
                     database=self.database,
                     bindings=(),
                     lease_mode="oceanbase" if isinstance(self.config, OceanBaseConfig) else "single-process",
+                    lease_admission=self.lease_admission,
                 )
             )
             self.supervisor = ArtifactProcessingSupervisors((controller,))
