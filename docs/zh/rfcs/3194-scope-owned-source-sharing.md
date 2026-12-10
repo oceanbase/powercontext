@@ -5,7 +5,7 @@ description: "Source 归属正文所属 Scope；其他 Scope 通过引用和订�
 
 - Proposal Name: `scope_owned_source_sharing`
 - Start Date: 2026-12-11
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3194](https://github.com/oceanbase/powercontext/pull/3194)
 - Tracking Issue: [oceanbase/powercontext#3099](https://github.com/oceanbase/powercontext/issues/3099)
 
 # Summary
