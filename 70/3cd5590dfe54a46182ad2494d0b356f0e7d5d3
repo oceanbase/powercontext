@@ -1,0 +1,48 @@
+tests/knowledge_base/test_retrieval_optimization.py
+  s_7f765d4c7223be::t_1768a8301e7566 21-23,41,45-46,326,361-362,746,748-778,780,782-790,795-797,799-807,809-810,812-813,815
+  s_7f765d4c7223be::t_cde493488ac3da 791-794,798,808,811
+  s_7f765d4c7223be::t_31de017d1b529b 814,816-817
+plugins/knowledge-base/pc_knowledge_base/store.py
+  s_7f765d4c7223be::t_8d4d92dcb32a07 45,626,670
+  s_7f765d4c7223be::t_5bf5afb23e2225 39,44,58-60,122,149-154,172-173,292-373,504
+  s_7f765d4c7223be::t_c1311ad9d7242e 40,52,597-602,620-625,641,669,690,696-697,704,710-718,783-788
+  s_7f765d4c7223be::t_03334ad8f92b8e 627
+tests/knowledge_base/test_lexical_upgrade.py
+  s_7f765d4c7223be::t_c5e32e6ef749db 18-25
+  s_7f765d4c7223be::t_dd8332683028d9 1-17,26-102
+plugins/knowledge-base/pc_knowledge_base/service.py
+  s_7f765d4c7223be::t_8677fa7cd4813d 1163-1167,1171-1173,1200-1205,1230-1232
+tests/knowledge_base/test_sql_backends.py
+  s_7f765d4c7223be::t_1768a8301e7566 70-75,88-91,94-96
+  s_7f765d4c7223be::t_7fe25f4fe4e5f1 28,30,68-69,76-77,92-93,111-112
+plugins/knowledge-base/pc_knowledge_base/content.py
+  s_7f765d4c7223be::t_e799b3b35bedf5 30,606-623,635-636,653-662,669,679-703,713,726,728,757,785,787,911-944,949,951-965
+tests/knowledge_base/test_table_header_links.py
+  s_7f765d4c7223be::t_3edef99b40fbcb 1-158
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "703cd5590dfe54a46182ad2494d0b356f0e7d5d3",
+  "prompts": {},
+  "sessions": {
+    "s_7f765d4c7223be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215d1-561d-7c01-b28c-0a90a1cb0428",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
+    }
+  },
+  "trace_turns": {
+    "t_1768a8301e7566": 7,
+    "t_5bf5afb23e2225": 7,
+    "t_7fe25f4fe4e5f1": 7,
+    "t_8677fa7cd4813d": 7,
+    "t_8d4d92dcb32a07": 7,
+    "t_c1311ad9d7242e": 7,
+    "t_c5e32e6ef749db": 7,
+    "t_cde493488ac3da": 7
+  }
+}

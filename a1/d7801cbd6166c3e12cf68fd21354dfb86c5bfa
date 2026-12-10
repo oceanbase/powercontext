@@ -1,0 +1,21 @@
+plugins/knowledge-base/pc_knowledge_base/service.py
+  s_7f765d4c7223be::t_f9e45adfcd2d7a 248-252
+tests/e2e/test_knowledge_base_dashboard.py
+  s_7f765d4c7223be::t_284531be89513b 220-226,251-257
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "a1d7801cbd6166c3e12cf68fd21354dfb86c5bfa",
+  "prompts": {},
+  "sessions": {
+    "s_7f765d4c7223be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215d1-561d-7c01-b28c-0a90a1cb0428",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
+    }
+  }
+}
