@@ -444,6 +444,19 @@ impl Gateway {
         gateway
     }
 
+    async fn metrics(&self) -> String {
+        self.client
+            .get(format!("{}/metrics", self.base.trim_end_matches("/v1")))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+    }
+
     async fn post(&self, route: &str, request: &Value) -> reqwest::Response {
         self.client
             .post(format!("{}/{route}", self.base))
@@ -883,6 +896,17 @@ async fn a_check_rejection_names_core_reason_and_does_not_retry() {
     assert_eq!(payload["reason_codes"], json!(["context-binding-required"]));
     assert!(gateway.peers.sent.lock().unwrap().is_empty());
     assert_eq!(gateway.peers.checks.lock().unwrap().len(), 1);
+    let metrics = gateway.metrics().await;
+    for sample in [
+        r#"powercontext_gateway_calls_total{route="chat_completions",turn_kind="user_turn",terminal="gate_rejected",outcome="no_send"} 1"#,
+        r#"powercontext_gateway_upstream_events_total{event="pre_send_block"} 1"#,
+        r#"powercontext_gateway_blocked_total{reason_class="core_send"} 1"#,
+    ] {
+        assert!(
+            metrics.lines().any(|line| line == sample),
+            "missing {sample}"
+        );
+    }
 
     for status in [401, 403, 408, 409, 413, 429, 500] {
         *gateway.peers.reject_check.lock().unwrap() = Some((
@@ -2663,7 +2687,104 @@ async fn labeled_recall_decisions_reach_prepare_on_both_routes() {
                 );
             }
         }
+        let label = if route == "responses" {
+            "responses"
+        } else {
+            "chat_completions"
+        };
+        let metrics = gateway.metrics().await;
+        for (path, recall) in [("rewritten", true), ("skip", false)] {
+            let expected = cases
+                .iter()
+                .filter(|case| case["category"] != "tool-continuation" && case["recall"] == recall)
+                .count();
+            let sample = format!(
+                r#"powercontext_gateway_recall_queries_total{{route="{label}",path="{path}"}} {expected}"#
+            );
+            assert!(
+                metrics.lines().any(|line| line == sample),
+                "missing {sample}"
+            );
+        }
     }
+}
+
+#[tokio::test]
+async fn recall_metrics_keep_auxiliary_and_client_traffic_separate() {
+    let route = "chat/completions";
+    let original = "SYNTHETIC_ORIGINAL_QUERY";
+    let rewritten = "SYNTHETIC_REWRITTEN_QUERY";
+    let request = json!({"model":"fixture-model","messages":[{"role":"user","content":original}]});
+    let mut decision = decision_reply(route, &json!({"recall":true,"query":rewritten}).to_string());
+    let mut body: Value = serde_json::from_slice(&decision.body).unwrap();
+    body["usage"] = json!({
+        "prompt_tokens":100, "completion_tokens":10, "total_tokens":110,
+        "prompt_tokens_details":{"cached_tokens":25}
+    });
+    decision.body = serde_json::to_vec(&body).unwrap();
+    let gateway = Gateway::start_with_env(
+        vec![decision, decision_reply(route, "Done.")],
+        None,
+        DISAMBIGUATION_ENV,
+        true,
+    )
+    .await;
+    assert_eq!(gateway.post(route, &request).await.status(), 200);
+    assert_eq!(
+        gateway.peers.prepares.lock().unwrap()[0]["query"],
+        rewritten
+    );
+    let metrics = gateway.metrics().await;
+    for (sample, value) in [
+        (
+            r#"recall_aux_calls_total{route="chat_completions",terminal="release_authorized"}"#,
+            1,
+        ),
+        (
+            r#"recall_aux_attempts_total{route="chat_completions",status="200"}"#,
+            1,
+        ),
+        (
+            r#"recall_aux_cache_tokens_total{route="chat_completions",direction="cache_read"}"#,
+            25,
+        ),
+        (
+            r#"recall_aux_cache_tokens_total{route="chat_completions",direction="input"}"#,
+            100,
+        ),
+        (
+            r#"recall_rewrite_total{route="chat_completions",result="rewritten"}"#,
+            1,
+        ),
+        (
+            r#"rewritten_prepare_total{route="chat_completions",result="prepared"}"#,
+            1,
+        ),
+        (
+            r#"rewritten_context_bytes_count{route="chat_completions"}"#,
+            1,
+        ),
+        (
+            r#"recall_aux_duration_ms_count{route="chat_completions"}"#,
+            1,
+        ),
+        (
+            r#"recall_aux_attempt_duration_ms_count{route="chat_completions"}"#,
+            1,
+        ),
+        (
+            r#"upstream_http_responses_total{route="chat_completions",status_class="2xx"}"#,
+            1,
+        ),
+    ] {
+        let expected = format!("powercontext_gateway_{sample} {value}");
+        assert!(
+            metrics.lines().any(|line| line == expected),
+            "missing {expected}"
+        );
+    }
+    assert!(!metrics.contains(original));
+    assert!(!metrics.contains(rewritten));
 }
 
 #[tokio::test]
@@ -2698,6 +2819,8 @@ async fn disambiguation_falls_back_on_denial_invalid_output_and_uncertain_send()
         }
         gateway.peers.stall_next.store(stall, Ordering::SeqCst);
         assert_eq!(gateway.post(route, &request).await.status(), 200);
+        assert!(gateway.metrics().await.lines().any(|line| line
+            == r#"powercontext_gateway_recall_queries_total{route="chat_completions",path="original"} 1"#));
         let prepares = gateway.peers.prepares.lock().unwrap();
         assert_eq!(prepares.len(), 1);
         assert_eq!(prepares[0]["query"], query);
@@ -2800,6 +2923,23 @@ async fn disambiguation_only_runs_once_across_refresh_and_replay() {
         .await
         .unwrap();
     assert_eq!(internal.status(), 200);
+    let metrics = gateway.metrics().await;
+    for (path, expected) in [
+        ("rewritten", 1),
+        ("replay", 1),
+        ("skip", 0),
+        ("original", 0),
+        ("bypass", 0),
+        ("interrupted", 0),
+    ] {
+        let sample = format!(
+            r#"powercontext_gateway_recall_queries_total{{route="chat_completions",path="{path}"}} {expected}"#
+        );
+        assert!(
+            metrics.lines().any(|line| line == sample),
+            "missing {sample}"
+        );
+    }
     let sent = gateway.peers.sent.lock().unwrap();
     assert_eq!(sent.len(), 4);
     let auxiliary: Value = serde_json::from_slice(&sent[0].1).unwrap();
@@ -3171,6 +3311,8 @@ async fn disconnect_during_disambiguation_stops_the_parent_and_keeps_separate_se
     })
     .await
     .unwrap();
+    assert!(gateway.metrics().await.lines().any(|line| line
+        == r#"powercontext_gateway_recall_queries_total{route="chat_completions",path="interrupted"} 1"#));
     let auxiliary = records
         .iter()
         .find(|call| call["internal"] == true)

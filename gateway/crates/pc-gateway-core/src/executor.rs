@@ -36,8 +36,10 @@ use crate::turn_message::{is_text_part, last_user_index, text_part};
 const CONTEXT_REFRESH_REQUIRED: &str = "context-refresh-required";
 use crate::{GateClient, GateError};
 use crate::{LifecycleStopReason, ModelSendState, RequestControl};
-use pc_gateway_evidence::EvidenceSink;
-use pc_gateway_evidence::UsageMapping;
+use pc_gateway_evidence::{
+    AttemptEvidence, CallEvidence, CallStage, ClientRoute, EvidenceSink, PrepareResult,
+    RecallQueryPath, RecallRewriteResult, StageTimer, UsageMapping,
+};
 use pc_gateway_protocol::{turn_kind, CanonicalRequest, Role, WireRenderer};
 use pc_gateway_transport::{
     AdmittedSend, RawResponse, SendIndeterminateReason, SendOutcome, Transport,
@@ -163,10 +165,33 @@ impl ManagedOutcome {
 }
 
 /// 召回策略：用户回合总是准备；复用证明失效后的重试额外放行一次非用户回合的准备。
-struct RecallPolicy {
+struct RecallPolicy<'a> {
     kind: TurnKind,
     reprepare: bool,
     rewritten_query: Option<String>,
+    query_evidence: Option<&'a dyn EvidenceSink>,
+}
+
+impl Drop for RecallPolicy<'_> {
+    fn drop(&mut self) {
+        self.record_query(RecallQueryPath::Interrupted);
+    }
+}
+
+struct AuxiliaryEvidence<'a>(&'a dyn EvidenceSink);
+
+impl EvidenceSink for AuxiliaryEvidence<'_> {
+    fn client_route(&self) -> Option<ClientRoute> {
+        self.0.client_route()
+    }
+
+    fn record_call(&self, evidence: &CallEvidence) {
+        self.0.record_auxiliary_call(evidence);
+    }
+
+    fn record_attempt_evidence(&self, evidence: &AttemptEvidence) {
+        self.0.record_auxiliary_attempt(evidence);
+    }
 }
 
 enum CallPurpose<'a> {
@@ -174,7 +199,13 @@ enum CallPurpose<'a> {
     Disambiguation,
 }
 
-impl RecallPolicy {
+impl RecallPolicy<'_> {
+    fn record_query(&mut self, path: RecallQueryPath) {
+        if let Some(evidence) = self.query_evidence.take() {
+            evidence.record_recall_query(path);
+        }
+    }
+
     fn allows_prepare(&self) -> bool {
         self.kind == TurnKind::UserTurn || self.reprepare
     }
@@ -342,14 +373,30 @@ where
         Ok(())
     }
 
+    fn record_before_send_result(
+        evidence: &dyn EvidenceSink,
+        result: &Result<pc_gateway_types::ContextCheckResult, GateError>,
+    ) {
+        let result = match result.as_ref().map(|response| &response.decision) {
+            Ok(CheckDecision::Allow) => "allow",
+            Ok(CheckDecision::Block) => "block",
+            Ok(CheckDecision::Withhold) => "withhold",
+            Err(_) => "error",
+        };
+        evidence.record_before_send_result(result);
+    }
+
     /// Commit handoff under the same lock used to close admission. Constructing the
     /// transport future is the public transport boundary; no async wait holds the lock.
     async fn send_attempt(
         &self,
         send: AdmittedSend,
+        has_context: bool,
         execution: &mut Execution,
         recording: &mut CallRecorder<'_>,
     ) -> Result<SendOutcome, ManagedOutcome> {
+        let evidence = recording.sink();
+        let timer;
         let work = {
             let _handoff = self
                 .handoff
@@ -365,11 +412,15 @@ where
                 execution.checkpoint()?;
             }
             recording.set_target(&send.target_url);
-            recording.begin_attempt();
+            let (attempt, transport_observation) = recording.begin_attempt();
+            timer = StageTimer::new(evidence, CallStage::Upstream(attempt));
             execution.model_send(ModelSendState::PossiblySent);
-            self.transport.send(send)
+            evidence.record_transport_handoff(attempt, has_context);
+            self.transport.send_observed(send, transport_observation)
         };
-        Ok(work.await)
+        let result = work.await;
+        drop(timer);
+        Ok(result)
     }
 
     /// Apply the deployment/Core input intersection. Increasing configuration
@@ -480,6 +531,9 @@ where
                 model_send: lifecycle.observation().snapshot().model_send,
             },
         };
+        if let ManagedOutcome::Withheld { retryable, .. } = &outcome {
+            evidence.record_withhold(*retryable);
+        }
         recording.finish(&outcome);
         execution.finish(&outcome);
         outcome
@@ -540,11 +594,17 @@ where
             kind,
             reprepare: false,
             rewritten_query: None,
+            query_evidence: (self.context_disambiguation
+                && matches!(purpose, CallPurpose::Turn { .. })
+                && kind == TurnKind::UserTurn
+                && !call.internal)
+                .then_some(evidence),
         };
         let (payload, admission, mut model_payload) = loop {
             if let Err(stop) = execution.checkpoint() {
                 return stop;
             }
+            let enrich = StageTimer::new(evidence, CallStage::Enrich);
             if call.inject_context {
                 self.enrich(
                     &mut call,
@@ -555,7 +615,11 @@ where
                     execution,
                 )
                 .await;
+            } else {
+                recall.record_query(RecallQueryPath::Bypass);
+                evidence.record_prepare(PrepareResult::Skipped);
             }
+            drop(enrich);
 
             if let Err(stop) = execution.checkpoint() {
                 return stop;
@@ -599,7 +663,11 @@ where
             if let Err(stop) = execution.checkpoint() {
                 return stop;
             }
-            let checked = self.gate.check(check).await;
+            let checked = {
+                let _timer = StageTimer::new(evidence, CallStage::BeforeSend);
+                self.gate.check(check).await
+            };
+            Self::record_before_send_result(evidence, &checked);
             if let Err(stop) = execution.checkpoint() {
                 return stop;
             }
@@ -630,9 +698,10 @@ where
                         Err(outcome) => return outcome,
                     },
                     CheckDecision::Block => {
+                        evidence.record_core_block();
                         return ManagedOutcome::Blocked {
                             reason_codes: result.reason_codes,
-                        }
+                        };
                     }
                     // 复用证明的依赖已变化（例如 Agent 改了被引用的代码文件）：丢弃该会话的重放，从注入前的
                     // 请求重新准备一次再送检，不把可恢复的过期交给客户端。每个请求最多刷新一次。
@@ -646,6 +715,7 @@ where
                     {
                         refreshed = true;
                         recall.reprepare = true;
+                        evidence.record_context_refresh();
                         if let Some((conversation, anchor)) = replay {
                             self.replays.forget(&call.scope_id, conversation, anchor);
                         }
@@ -658,6 +728,18 @@ where
                     }
                 },
             };
+            evidence.record_admission(
+                call.prepared_contexts.len(),
+                call.prepared_contexts
+                    .iter()
+                    .map(|context| {
+                        context
+                            .location
+                            .end_byte
+                            .saturating_sub(context.location.start_byte)
+                    })
+                    .fold(0, u64::saturating_add),
+            );
             break (payload, admission, model_payload);
         };
 
@@ -689,7 +771,15 @@ where
                 };
                 let sent_binding = current.binding.clone();
                 let sent_target = send.target_url.clone();
-                let outcome = match self.send_attempt(send, execution, recording).await {
+                let outcome = match self
+                    .send_attempt(
+                        send,
+                        !call.prepared_contexts.is_empty(),
+                        execution,
+                        recording,
+                    )
+                    .await
+                {
                     Ok(outcome) => outcome,
                     Err(stop) => return stop,
                 };
@@ -836,7 +926,11 @@ where
                             payload: model_payload.clone(),
                             prepared_contexts: call.prepared_contexts.clone(),
                         };
-                        let checked = self.gate.check(recheck).await;
+                        let checked = {
+                            let _timer = StageTimer::new(evidence, CallStage::BeforeSend);
+                            self.gate.check(recheck).await
+                        };
+                        Self::record_before_send_result(evidence, &checked);
                         if let Err(stop) = execution.checkpoint() {
                             return stop;
                         }
@@ -855,9 +949,10 @@ where
                                 };
                             }
                             Ok(r) if r.decision == CheckDecision::Block => {
+                                evidence.record_core_block();
                                 return ManagedOutcome::Blocked {
                                     reason_codes: r.reason_codes,
-                                }
+                                };
                             }
                             Ok(r) => return ManagedOutcome::withheld(r.reason_codes),
                             Err(e) => {
@@ -919,7 +1014,10 @@ where
             if let Err(stop) = execution.checkpoint() {
                 return stop;
             }
-            let verdict = self.gate.check(release_check).await;
+            let verdict = {
+                let _timer = StageTimer::new(evidence, CallStage::BeforeRelease);
+                self.gate.check(release_check).await
+            };
             recording.release_decision();
             if let Err(stop) = execution.checkpoint() {
                 return stop;
@@ -1191,7 +1289,7 @@ where
     async fn enrich<R: WireRenderer>(
         &self,
         call: &mut ManagedCall,
-        policy: &mut RecallPolicy,
+        policy: &mut RecallPolicy<'_>,
         replay: Option<(&str, u64)>,
         renderer: &R,
         recording: &mut CallRecorder<'_>,
@@ -1204,6 +1302,7 @@ where
         if cached.is_none() && !policy.allows_prepare() {
             self.turn_counters.record_skipped_prepare();
             recording.prepare_skipped();
+            recording.sink().record_prepare(PrepareResult::Skipped);
             tracing::debug!(
                 turn_kind = policy.kind.as_str(),
                 "skipping prepare for a non-user turn without a replay entry"
@@ -1211,9 +1310,14 @@ where
             return;
         }
         let prepared = match cached {
-            Some(prepared) => prepared,
+            Some(prepared) => {
+                policy.record_query(RecallQueryPath::Replay);
+                recording.sink().record_prepare(PrepareResult::Replay);
+                prepared
+            }
             None => {
                 let Some(original) = last_user_text(&call.request) else {
+                    policy.record_query(RecallQueryPath::Bypass);
                     return;
                 };
                 let decision = if self.context_disambiguation
@@ -1223,7 +1327,7 @@ where
                     && !original.trim().is_empty()
                     && !references_provider_history(&call.request, renderer.message_list_key())
                 {
-                    self.disambiguate(call, renderer, recording.sink(), execution)
+                    self.disambiguate(call, renderer, recording.sink(), execution, &original)
                         .await
                 } else {
                     None
@@ -1233,17 +1337,29 @@ where
                 }
                 let (prepared, expires_at) = match decision {
                     Some(RecallDecision::Skip) => {
+                        policy.record_query(RecallQueryPath::Skip);
                         self.turn_counters.record_skipped_prepare();
                         recording.prepare_skipped();
+                        recording.sink().record_prepare(PrepareResult::Skipped);
                         (None, None)
                     }
                     decision => {
                         if let Some(RecallDecision::Search(query)) = decision {
                             policy.rewritten_query = Some(query);
                         }
+                        let rewritten = policy
+                            .rewritten_query
+                            .as_ref()
+                            .is_some_and(|query| query != &original);
+                        policy.record_query(if rewritten {
+                            RecallQueryPath::Rewritten
+                        } else {
+                            RecallQueryPath::Original
+                        });
                         let query = policy.rewritten_query.clone().unwrap_or(original);
-                        let Some((mut prepared, expires_at)) =
-                            self.prepare_turn(call, query, recording, execution).await
+                        let Some((mut prepared, expires_at)) = self
+                            .prepare_turn(call, query, rewritten, recording, execution)
+                            .await
                         else {
                             return;
                         };
@@ -1290,6 +1406,7 @@ where
         renderer: &R,
         evidence: &dyn EvidenceSink,
         execution: &Execution,
+        original: &str,
     ) -> Option<RecallDecision> {
         let list_key = renderer.message_list_key();
         let auxiliary = ManagedCall {
@@ -1314,20 +1431,34 @@ where
             .auxiliary_control(Duration::from_secs(8));
         // Both calls use the same gate and transport. Box the nested execution
         // so that an internal call can reuse the pipeline without a recursive future.
-        match Box::pin(self.run_call(
+        let timer = StageTimer::new(evidence, CallStage::Disambiguation);
+        let auxiliary_evidence = AuxiliaryEvidence(evidence);
+        let (decision, result) = match Box::pin(self.run_call(
             control,
             auxiliary,
             renderer,
-            evidence,
+            &auxiliary_evidence,
             CallPurpose::Disambiguation,
         ))
         .await
         {
             ManagedOutcome::Released { status, body, .. } if (200..300).contains(&status) => {
-                parse_decision(&body, list_key)
+                let decision = parse_decision(&body, list_key);
+                let result = match &decision {
+                    Some(RecallDecision::Search(query)) if query != original => {
+                        RecallRewriteResult::Rewritten
+                    }
+                    Some(RecallDecision::Search(_)) => RecallRewriteResult::Unchanged,
+                    Some(RecallDecision::Skip) => RecallRewriteResult::Skipped,
+                    None => RecallRewriteResult::InvalidResponse,
+                };
+                (decision, result)
             }
-            _ => None,
-        }
+            _ => (None, RecallRewriteResult::Fallback),
+        };
+        drop(timer);
+        evidence.record_recall_rewrite(result);
+        decision
     }
 
     /// 调用 prepare：失败返回 None（不缓存、不阻塞主请求）；
@@ -1336,12 +1467,15 @@ where
         &self,
         call: &ManagedCall,
         query: String,
+        rewritten: bool,
         recording: &mut CallRecorder<'_>,
         execution: &Execution,
     ) -> Option<(Option<PreparedBlock>, Option<String>)> {
+        let evidence = recording.sink();
         if execution.checkpoint().is_err() {
             return None;
         }
+        let timer = StageTimer::new(evidence, CallStage::Prepare);
         let prepared = self
             .gate
             .prepare(PrepareContextRequest {
@@ -1355,12 +1489,17 @@ where
                 assembly: Some(pc_gateway_types::ContextAssembly::memory_only()),
             })
             .await;
+        drop(timer);
         if execution.checkpoint().is_err() {
             return None;
         }
         let prepared = match prepared {
             Ok(p) => p,
             Err(_) => {
+                evidence.record_prepare(PrepareResult::Failed);
+                if rewritten {
+                    evidence.record_rewritten_prepare(PrepareResult::Failed, 0);
+                }
                 recording.prepare_failed();
                 tracing::warn!("prepare failed; injecting nothing");
                 return None;
@@ -1375,6 +1514,16 @@ where
             }),
             _ => None,
         };
+        let result = if block.is_some() {
+            PrepareResult::Prepared
+        } else {
+            PrepareResult::Empty
+        };
+        evidence.record_prepare(result);
+        if rewritten {
+            let bytes = block.as_ref().map_or(0, |block| block.block.len() as u64);
+            evidence.record_rewritten_prepare(result, bytes);
+        }
         Some((block, expires_at))
     }
 
@@ -1483,7 +1632,7 @@ where
             headers: call.headers.clone(),
             stream: call.request.stream,
         };
-        let outcome = match self.send_attempt(send, execution, recording).await {
+        let outcome = match self.send_attempt(send, false, execution, recording).await {
             Ok(outcome) => outcome,
             Err(stop) => return stop,
         };
@@ -1662,6 +1811,7 @@ fn check_outcome(
             && crate::is_request_rejection(rejection.status)
         {
             recording.gate_rejected(rejection);
+            recording.sink().record_core_block();
             let call_id = recording.call_id().to_owned();
             tracing::warn!(
                 call_id,
@@ -1793,6 +1943,7 @@ mod tests {
         let first = executor
             .send_attempt(
                 send("https://first.example/model"),
+                false,
                 &mut execution,
                 &mut recording,
             )
@@ -1808,6 +1959,7 @@ mod tests {
         let stopped = executor
             .send_attempt(
                 send("https://unattempted.example/model"),
+                false,
                 &mut execution,
                 &mut recording,
             )

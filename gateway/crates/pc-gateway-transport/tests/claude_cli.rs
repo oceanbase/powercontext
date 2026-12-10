@@ -13,8 +13,9 @@
 // limitations under the License.
 #![cfg(unix)]
 
+use pc_gateway_evidence::{UsageEvidence, UsageMapping};
 use pc_gateway_transport::{
-    AdmittedSend, GatewayTransport, ReqwestTransport, SendOutcome, Transport,
+    AdmittedSend, GatewayTransport, ReqwestTransport, SendOutcome, Transport, TransportObservation,
 };
 use serde_json::{json, Value};
 use std::{os::unix::fs::PermissionsExt, path::Path};
@@ -103,7 +104,8 @@ async fn goose_original_usage_and_errors_with_print_mode_adapter() {
             .with_claude(Some(path.into_os_string()));
         let send = admitted();
         let expected = send.payload.clone();
-        let result = transport.send(send).await;
+        let mut observed = TransportObservation::default();
+        let result = transport.send_observed(send, &mut observed).await;
         assert_eq!(std::fs::read(prompt).unwrap(), expected.as_ref());
         let arguments = std::fs::read_to_string(arguments).unwrap();
         assert!(arguments.contains("--tools\n\n"));
@@ -126,6 +128,27 @@ async fn goose_original_usage_and_errors_with_print_mode_adapter() {
                 input.as_u64().unwrap() + output.as_u64().unwrap()
             );
             assert_eq!(body["choices"][0]["finish_reason"], finish_reason);
+            assert_eq!(observed.anthropic_usage.as_ref(), value.get("usage"));
+            assert_eq!(observed.request_body_bytes, None);
+            assert_eq!(observed.http_status, None);
+            let usage = UsageEvidence::from_provider(
+                observed.anthropic_usage.as_ref(),
+                UsageMapping::Anthropic,
+            );
+            let reported = &value["usage"];
+            assert_eq!(
+                usage.cache_read.tokens,
+                reported["cache_read_input_tokens"].as_u64()
+            );
+            assert_eq!(
+                usage.cache_write.tokens,
+                reported["cache_creation_input_tokens"].as_u64()
+            );
+            if usage.cache_read.tokens.is_some() && usage.cache_write.tokens.is_some() {
+                assert_eq!(usage.input.tokens, input.as_u64());
+            } else {
+                assert_eq!(usage.input.tokens, None);
+            }
         } else {
             assert!(matches!(result, SendOutcome::Indeterminate(_)));
         }

@@ -41,6 +41,12 @@ RUN --mount=type=cache,id=powercontext-uv,target=/root/.cache/uv \
 
 FROM python:3.11-slim-bookworm AS runtime
 
+ARG POWERCONTEXT_VERSION
+ARG POWERCONTEXT_SOURCE_REVISION
+LABEL org.opencontainers.image.source="https://github.com/oceanbase/powercontext" \
+      org.opencontainers.image.version="${POWERCONTEXT_VERSION}" \
+      org.opencontainers.image.revision="${POWERCONTEXT_SOURCE_REVISION}"
+
 RUN groupadd --gid 10001 powercontext \
     && useradd --uid 10001 --gid powercontext --home-dir /app --no-create-home --shell /usr/sbin/nologin powercontext \
     && mkdir -p /data \
