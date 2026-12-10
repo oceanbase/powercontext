@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from pc_knowledge_base.parser_contract import ParsedDocument
+
 from evaluation.knowledge_base.__main__ import parse_document, score_parse
 from evaluation.knowledge_base.fixtures import generate
 
@@ -20,6 +22,7 @@ def test_parse_scoring_rejects_text_moved_between_locators():
     files, expected = generate()
     name = "service.md"
     document = parse_document(files[name], name)
+    assert isinstance(document, ParsedDocument)
     heading, paragraph = document.blocks
     misplaced = document.model_copy(
         update={

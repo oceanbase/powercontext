@@ -132,6 +132,7 @@ knowledge-base = [
 ]
 knowledge-base-formats = [
     "defusedxml==0.7.1",
+    "pypdf==7.2.0",
     "pypdfium2==5.15.2",
 ]
 
@@ -264,8 +265,10 @@ extra-paths = [
 
 [tool.ty.src]
 exclude = [
-    # The plugin CI installs optional OCR/model dependencies and checks this directory explicitly.
+    # The plugin CI installs optional parser/OCR dependencies and checks these directories explicitly.
     "plugins/knowledge-base",
+    "tests/knowledge_base",
+    "evaluation/knowledge_base",
     # README asset renderers need Playwright and numpy, installed separately when regenerating images.
     "docs/assets",
     # Optional Jupyter dependencies and notebook state are validated by notebooks-test.

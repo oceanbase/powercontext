@@ -1979,10 +1979,16 @@ jobs:
         run: |
           npm run build --prefix plugins/knowledge-base/frontend
           git diff --exit-code -- plugins/knowledge-base/ui
-      - name: Check plugin types with its optional dependencies
-        run: uv run --no-sync ty check --no-force-exclude plugins/knowledge-base
+      - name: Check plugin, test and evaluation types with optional dependencies
+        run: >-
+          uv run --no-sync ty check --no-force-exclude
+          plugins/knowledge-base tests/knowledge_base evaluation/knowledge_base
       - name: Set up browser for plugin navigation regressions
         uses: ./.github/actions/setup-playwright
+      - name: Install PDF fixture fonts
+        uses: ./.github/actions/install-ubuntu-packages
+        with:
+          packages: fonts-dejavu-core
       - name: Exercise Server, Worker, revision lifecycle and real OCR
         run: |
           uv run --no-sync pytest --basetemp "$RUNNER_TEMP/knowledge-base-e2e" \

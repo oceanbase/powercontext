@@ -1,0 +1,967 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""PDF page sessions using PDFium text/geometry and read-only PDF metadata.
+
+The adapter is intentionally assembled outside the product registry. Worker and
+publication integration consume this same shared session contract.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import math
+import unicodedata
+from contextlib import ExitStack, closing
+from dataclasses import dataclass
+from importlib.metadata import version
+from itertools import pairwise
+from pathlib import Path
+
+from pc_knowledge_base.models import identity
+from pc_knowledge_base.parser_contract import (
+    ContentError,
+    FormatCapability,
+    Geometry,
+    Locator,
+    PageAsset,
+    PageCheckpoint,
+    PageLocator,
+    PageParseResult,
+    PageProcessingReport,
+    PageResultAssembler,
+    ParsedBlock,
+    ParsedDocument,
+    ParseFailure,
+    ParserAdapter,
+    ParserProfile,
+    ParseWarning,
+    PreflightCounts,
+    RasterSize,
+    ResourceLimits,
+    page_coverage,
+)
+
+LIMITS = ResourceLimits(input_bytes=50_000_000, pages=1000, output_bytes=100_000_000)
+CAPABILITY = FormatCapability(format="pdf", extensions=(".pdf",), limits=LIMITS, ocr=True)
+
+
+def pdf_profile() -> ParserProfile:
+    from pypdfium2.version import PDFIUM_INFO
+
+    from pc_knowledge_base.pdf_ocr import profile_config
+
+    ocr_config = profile_config()
+    return ParserProfile(
+        parser="pdfium-rapidocr",
+        version="1",
+        config_digest=identity(
+            LIMITS.model_dump(mode="json"),
+            "page-reports=1;target-dpi=200;edge=2000",
+            Path(__file__).read_bytes().hex(),
+            [(name, version(name)) for name in ("pypdf", "pypdfium2")],
+            str(PDFIUM_INFO),
+            ocr_config,
+            Path(__file__).with_name("pdf_fusion.py").read_bytes().hex(),
+            Path(__file__).with_name("pdf_coverage.py").read_bytes().hex(),
+        ),
+        model_digest=identity(ocr_config["assets"]),
+    )
+
+
+@dataclass(frozen=True)
+class PageGeometry:
+    bounds: tuple[float, float, float, float]
+    rotation: int
+    unit: float
+
+    @property
+    def transform(self):
+        left, bottom, right, top = (v * self.unit for v in self.bounds)
+        width, height = right - left, top - bottom
+        return {
+            0: (1 / width, 0, -left / width, 0, -1 / height, top / height),
+            90: (0, 1 / height, -bottom / height, 1 / width, 0, -left / width),
+            180: (-1 / width, 0, right / width, 0, 1 / height, -bottom / height),
+            270: (0, -1 / height, top / height, -1 / width, 0, right / width),
+        }[self.rotation]
+
+    def canonical(self, x, y):
+        a, b, c, d, e, f = self.transform
+        return a * x * self.unit + b * y * self.unit + c, d * x * self.unit + e * y * self.unit + f
+
+    def locator(self, page, polygon):
+        return PageLocator(
+            page=page,
+            region=Geometry(
+                origin="bottom_left",
+                unit="point",
+                reference_box="crop_box",
+                frame="unrotated_page",
+                bounds=(
+                    self.bounds[0] * self.unit,
+                    self.bounds[1] * self.unit,
+                    self.bounds[2] * self.unit,
+                    self.bounds[3] * self.unit,
+                ),
+                native_to_canonical=self.transform,
+                native_polygon=tuple((x * self.unit, y * self.unit) for x, y in polygon),
+            ),
+        )
+
+    def from_raster(self, polygon, width, height):
+        a, b, c, d, e, f = self.transform
+        determinant = a * e - b * d
+        points = []
+        for x, y in polygon:
+            x, y = x / width - c, y / height - f
+            points.append(((e * x - b * y) / determinant / self.unit, (-d * x + a * y) / determinant / self.unit))
+        return tuple(points)
+
+    def raster_bounds(self, polygon, width, height):
+        points = [self.canonical(x, y) for x, y in polygon]
+        return (
+            max(0, math.floor(min(p[0] for p in points) * width)),
+            max(0, math.floor(min(p[1] for p in points) * height)),
+            min(width, math.ceil(max(p[0] for p in points) * width)),
+            min(height, math.ceil(max(p[1] for p in points) * height)),
+        )
+
+
+@dataclass(frozen=True)
+class TextRegion:
+    text: str
+    box: tuple[float, float, float, float]  # canonical top-left coordinates
+    polygon: tuple[tuple[float, float], ...]  # unrotated canvas coordinates
+
+
+class NativeOcrRequired(ValueError):
+    """Native text exists but cannot establish the visible page transcription."""
+
+
+def _check_native_visibility(obj):
+    import ctypes
+
+    import pypdfium2.raw as raw
+
+    for index in range(raw.FPDFPageObj_CountMarks(obj)):
+        mark = raw.FPDFPageObj_GetMark(obj, index)
+        size = ctypes.c_ulong()
+        if not raw.FPDFPageObjMark_GetName(mark, None, 0, ctypes.byref(size)):
+            raise NativeOcrRequired("Unknown marked text visibility")  # noqa: TRY003
+        if size.value == 6:
+            name = (ctypes.c_ushort * 3)()
+            if not raw.FPDFPageObjMark_GetName(mark, name, 6, ctypes.byref(size)) or tuple(name) == (79, 67, 0):
+                raise NativeOcrRequired("Optional content requires visual verification")  # noqa: TRY003
+    clip = raw.FPDFPageObj_GetClipPath(obj)
+    # This pinned PDFium returns -1 for the empty/default clip object.
+    if clip and raw.FPDFClipPath_CountPaths(clip) > 0:
+        raise NativeOcrRequired("Active text clipping requires visual verification")  # noqa: TRY003
+    mode = raw.FPDFTextObj_GetTextRenderMode(obj)
+    colors = []
+    for color_api in (
+        (raw.FPDFPageObj_GetFillColor,)
+        if mode == 0
+        else (raw.FPDFPageObj_GetStrokeColor,)
+        if mode == 1
+        else (raw.FPDFPageObj_GetFillColor, raw.FPDFPageObj_GetStrokeColor)
+    ):
+        channels = [ctypes.c_uint() for _ in range(4)]
+        if not color_api(obj, *(ctypes.byref(channel) for channel in channels)):
+            raise NativeOcrRequired("Unknown text paint")  # noqa: TRY003
+        colors.append(tuple(channel.value for channel in channels))
+    if (
+        not colors
+        or any(alpha != 255 for _, _, _, alpha in colors)
+        or all(min(red, green, blue) >= 250 for red, green, blue, _ in colors)
+    ):
+        raise NativeOcrRequired("Uncertain text visibility")  # noqa: TRY003
+
+
+def _requires_visual(obj, text_bounds):  # noqa: C901
+    """Only unfilled, axis-aligned rules beside text qualify as decoration."""
+    import ctypes
+
+    import pypdfium2.raw as raw
+
+    if obj.type == raw.FPDF_PAGEOBJ_TEXT:
+        return False
+    if obj.type != raw.FPDF_PAGEOBJ_PATH or not text_bounds:
+        return True
+    fill, stroke = ctypes.c_int(), raw.FPDF_BOOL()
+    if (
+        not raw.FPDFPath_GetDrawMode(obj, ctypes.byref(fill), ctypes.byref(stroke))
+        or fill.value != 0
+        or not stroke.value
+    ):
+        return True
+    count = raw.FPDFPath_CountSegments(obj)
+    if count not in (2, 4, 5):
+        return True
+    matrix = obj.get_matrix()
+    stroke_width = ctypes.c_float()
+    if not raw.FPDFPageObj_GetStrokeWidth(obj, ctypes.byref(stroke_width)):
+        return True
+    padding = stroke_width.value * max(math.hypot(matrix.a, matrix.b), math.hypot(matrix.c, matrix.d))
+    if not math.isfinite(padding) or padding <= 0:
+        return True
+    points = []
+    closed = False
+    for index in range(count):
+        segment = raw.FPDFPath_GetPathSegment(obj, index)
+        x, y = ctypes.c_float(), ctypes.c_float()
+        if (
+            not segment
+            or raw.FPDFPathSegment_GetType(segment) not in (raw.FPDF_SEGMENT_MOVETO, raw.FPDF_SEGMENT_LINETO)
+            or not raw.FPDFPathSegment_GetPoint(segment, ctypes.byref(x), ctypes.byref(y))
+        ):
+            return True
+        points.append(matrix.on_point(x.value, y.value))
+        closed = bool(raw.FPDFPathSegment_GetClose(segment))
+    if any(not all(math.isfinite(value) for value in point) for point in points):
+        return True
+    if closed:
+        points.append(points[0])
+    for (x1, y1), (x2, y2) in pairwise(points):
+        if not (math.isclose(x1, x2, abs_tol=1e-4) or math.isclose(y1, y2, abs_tol=1e-4)):
+            return True
+        # Conservative painted extent covers stroke caps/joins. A border's empty
+        # interior is not painted; test each segment rather than the overall box.
+        left, bottom, right, top = (
+            min(x1, x2) - padding,
+            min(y1, y2) - padding,
+            max(x1, x2) + padding,
+            max(y1, y2) + padding,
+        )
+        if any(
+            left < text_right and right > text_left and bottom < text_top and top > text_bottom
+            for text_left, text_bottom, text_right, text_top in text_bounds
+        ):
+            return True
+    return False
+
+
+def _enclose(regions):
+    return (
+        min(r.box[0] for r in regions),
+        min(r.box[1] for r in regions),
+        max(r.box[2] for r in regions),
+        max(r.box[3] for r in regions),
+    )
+
+
+def _polygon(regions):
+    points = [point for region in regions for point in region.polygon]
+    left, bottom = min(p[0] for p in points), min(p[1] for p in points)
+    right, top = max(p[0] for p in points), max(p[1] for p in points)
+    return ((left, bottom), (right, bottom), (right, top), (left, top))
+
+
+def _reading_order(regions):
+    """Whitespace cuts handle columns without depending on Python's call stack."""
+    pending, result = [regions], []
+    while pending:
+        regions = pending.pop()
+        if len(regions) < 2:
+            result.extend(regions)
+            continue
+        # A full-height vertical gutter separates columns before line/paragraph gaps.
+        ordered = sorted(regions, key=lambda r: r.box[0])
+        edge = ordered[0].box[2]
+        for index, region in enumerate(ordered[1:], 1):
+            if region.box[0] > edge:
+                split = index
+                break
+            edge = max(edge, region.box[2])
+        else:
+            ordered = sorted(regions, key=lambda r: r.box[1])
+            edge, gaps = ordered[0].box[3], []
+            for index, region in enumerate(ordered[1:], 1):
+                if region.box[1] > edge:
+                    gaps.append((region.box[1] - edge, index))
+                edge = max(edge, region.box[3])
+            if not gaps:
+                raise ValueError("Overlapping reading regions")  # noqa: TRY003
+            _, split = max(gaps)
+        pending.extend((ordered[split:], ordered[:split]))
+    return result
+
+
+def _unicode_characters(textpage, *, allow_unreliable=False):
+    import pypdfium2.raw as raw
+
+    index = 0
+    while index < textpage.count_chars():
+        first = index
+        codepoint = raw.FPDFText_GetUnicode(textpage, index)
+        index += 1
+        if 0xD800 <= codepoint <= 0xDBFF and index < textpage.count_chars():
+            low = raw.FPDFText_GetUnicode(textpage, index)
+            if 0xDC00 <= low <= 0xDFFF:
+                codepoint = 0x10000 + ((codepoint - 0xD800) << 10) + low - 0xDC00
+                index += 1
+        if codepoint in (0, 0xFFFD) or codepoint > 0x10FFFF or 0xD800 <= codepoint <= 0xDFFF:
+            if allow_unreliable:
+                yield first, None
+                continue
+            raise NativeOcrRequired("Unusable character mapping")  # noqa: TRY003
+        yield first, chr(codepoint)
+
+
+def _native_characters(page, geometry, *, allow_unreliable=False, text_pixels=None):  # noqa: C901
+    import ctypes
+
+    import pypdfium2.raw as raw
+
+    objects = list(page.get_objects())
+    pixel_bounds = {}
+    if text_pixels is not None:
+        height, width = text_pixels.shape
+        for obj in objects:
+            if obj.type == raw.FPDF_PAGEOBJ_TEXT and raw.FPDFTextObj_GetTextRenderMode(obj) != 3:
+                left, bottom, right, top = obj.get_bounds()
+                polygon = ((left, bottom), (right, bottom), (right, top), (left, top))
+                pixel_bounds[ctypes.cast(obj.raw, ctypes.c_void_p).value] = geometry.raster_bounds(
+                    polygon, width, height
+                )
+    unverified = set()
+    for ordinal, obj in enumerate(objects):
+        if obj.type != raw.FPDF_PAGEOBJ_TEXT:
+            continue
+        left, bottom, right, top = obj.get_bounds()
+        # Form visibility may be inherited from its parent. Overlapping text
+        # cannot borrow another object's pixels as evidence of its own paint.
+        if obj.container is not None or any(
+            other_ordinal != ordinal
+            and (
+                (
+                    allow_unreliable
+                    and other.type == raw.FPDF_PAGEOBJ_TEXT
+                    and raw.FPDFTextObj_GetTextRenderMode(other) != 3
+                )
+                or (other_ordinal > ordinal and _requires_visual(other, [obj.get_bounds()]))
+            )
+            and left < other.get_bounds()[2]
+            and right > other.get_bounds()[0]
+            and bottom < other.get_bounds()[3]
+            and top > other.get_bounds()[1]
+            for other_ordinal, other in enumerate(objects)
+        ):
+            unverified.add(ctypes.cast(obj.raw, ctypes.c_void_p).value)
+    chars = []
+    with closing(page.get_textpage()) as textpage:
+        characters = tuple(_unicode_characters(textpage, allow_unreliable=allow_unreliable))
+        # One damaged mapping invalidates its whole text object. Keeping the
+        # other characters would let a partial native line suppress complete OCR.
+        damaged = set()
+        for index, value in characters:
+            if value is None:
+                obj = textpage.get_textobj(index)
+                if obj is None:
+                    raise NativeOcrRequired("Unknown damaged text object")  # noqa: TRY003
+                damaged.add(ctypes.cast(obj.raw, ctypes.c_void_p).value)
+        unreliable = unverified | damaged
+        for index, value in characters:
+            # PDFium character indices are never Python Unicode string offsets.
+            if value is None or value in ("\t", "\n", "\r"):
+                continue
+            if unicodedata.bidirectional(value) in {"R", "AL", "AN"} or unicodedata.category(value) == "Cc":
+                raise ValueError("Unsupported text direction")  # noqa: TRY003
+            obj = textpage.get_textobj(index)
+            if obj is None and value.isspace():
+                continue
+            try:
+                if (
+                    obj is None
+                    or raw.FPDFTextObj_GetTextRenderMode(obj) not in (0, 1, 2)
+                    or ctypes.cast(obj.raw, ctypes.c_void_p).value in unreliable
+                ):
+                    raise NativeOcrRequired("Unreliable text rendering mode")  # noqa: TRY003, TRY301
+                _check_native_visibility(obj)
+            except NativeOcrRequired:
+                if allow_unreliable:
+                    continue
+                raise
+            if abs(raw.FPDFText_GetCharAngle(textpage, index)) > 0.01:
+                raise ValueError("Unsupported text direction")  # noqa: TRY003
+            left, bottom, right, top = textpage.get_charbox(index, loose=True)
+            if not all(math.isfinite(v) for v in (left, bottom, right, top)):
+                raise ValueError("Invalid text geometry")  # noqa: TRY003
+            bounds = geometry.bounds
+            left, bottom, right, top = (
+                max(left, bounds[0]),
+                max(bottom, bounds[1]),
+                min(right, bounds[2]),
+                min(top, bounds[3]),
+            )
+            if left >= right or bottom >= top:
+                continue
+            polygon = ((left, bottom), (right, bottom), (right, top), (left, top))
+            object_id = ctypes.cast(obj.raw, ctypes.c_void_p).value
+            if text_pixels is not None and not value.isspace():
+                height, width = text_pixels.shape
+                x1, y1, x2, y2 = geometry.raster_bounds(polygon, width, height)
+                shared_pixels = any(
+                    other_id != object_id and x1 < right + 1 and x2 > left - 1 and y1 < bottom + 1 and y2 > top - 1
+                    for other_id, (left, top, right, bottom) in pixel_bounds.items()
+                )
+                if shared_pixels or not text_pixels[y1:y2, x1:x2].any():
+                    unreliable.add(object_id)
+                    continue
+            chars.append((object_id, TextRegion(value, (left, -top, right, -bottom), polygon)))
+    return [region for object_id, region in chars if object_id not in unreliable]
+
+
+def native_regions(page, geometry, *, allow_unreliable=False, text_pixels=None):
+    chars = _native_characters(page, geometry, allow_unreliable=allow_unreliable, text_pixels=text_pixels)
+    # Group only characters with a common baseline, then split distant columns.
+    lines = []
+    for char in sorted(chars, key=lambda r: ((r.box[1] + r.box[3]) / 2, r.box[0])):
+        center = (char.box[1] + char.box[3]) / 2
+        matching = [
+            line
+            for line in lines
+            if abs(center - (line[0].box[1] + line[0].box[3]) / 2)
+            <= min(char.box[3] - char.box[1], line[0].box[3] - line[0].box[1]) * 0.4
+        ]
+        if matching:
+            matching[-1].append(char)
+        else:
+            lines.append([char])
+    regions = []
+    for line in lines:
+        groups = [[]]
+        for char in sorted(line, key=lambda r: r.box[0]):
+            group = groups[-1]
+            height = char.box[3] - char.box[1]
+            if group and char.box[0] - group[-1].box[2] > height * 2:
+                groups.append([])
+            groups[-1].append(char)
+        for group in groups:
+            value = group[0].text
+            for previous, char in pairwise(group):
+                if char.box[0] < previous.box[2] - (char.box[3] - char.box[1]) * 0.6:
+                    raise ValueError("Overlapping text characters")  # noqa: TRY003
+                gap = char.box[0] - previous.box[2]
+                value += (" " if gap > (char.box[3] - char.box[1]) * 0.5 else "") + char.text
+            polygon = _polygon(group)
+            points = [geometry.canonical(x, y) for x, y in polygon]
+            box = (
+                min(p[0] for p in points),
+                min(p[1] for p in points),
+                max(p[0] for p in points),
+                max(p[1] for p in points),
+            )
+            if value.strip():
+                regions.append(TextRegion(value.strip(), box, polygon))
+    return _reading_order(regions)
+
+
+def paragraph_blocks(regions, geometry, page):
+    groups = []
+    for region in regions:
+        previous = groups[-1][-1] if groups else None
+        if (
+            previous is not None
+            and region.box[1] >= previous.box[3]
+            and region.box[1] - previous.box[3] < (previous.box[3] - previous.box[1]) * 1.5
+            and abs(region.box[0] - previous.box[0]) < (previous.box[3] - previous.box[1])
+        ):
+            groups[-1].append(region)
+        else:
+            groups.append([region])
+    return tuple(
+        ParsedBlock(text="\n".join(region.text for region in group), locator=geometry.locator(page, _polygon(group)))
+        for group in groups
+    )
+
+
+def merge_mixed_lines(regions):
+    lines = []
+    for region in sorted(regions, key=lambda r: (r.box[1] + r.box[3], r.box[0])):
+        match = next(
+            (
+                line
+                for line in lines
+                if abs((line[0].box[1] + line[0].box[3] - region.box[1] - region.box[3]) / 2)
+                < min(line[0].box[3] - line[0].box[1], region.box[3] - region.box[1]) * 0.6
+            ),
+            None,
+        )
+        if match is None:
+            lines.append([region])
+        else:
+            match.append(region)
+    merged = []
+    for line in lines:
+        ordered = sorted(line, key=lambda r: r.box[0])
+        groups = [[]]
+        for region in ordered:
+            group = groups[-1]
+            if group and region.box[0] - group[-1].box[2] > (region.box[3] - region.box[1]) * 2:
+                groups.append([])
+            groups[-1].append(region)
+        for group in groups:
+            merged.append(TextRegion(" ".join(r.text for r in group), _enclose(group), _polygon(group)))
+    return _reading_order(merged)
+
+
+class PdfSession:
+    def __init__(self, data, limits, profile, restored_pages=()):
+        self.data, self.limits, self.profile = data, limits, profile
+        self.digest = hashlib.sha256(data).hexdigest()
+        self.document = self.metadata = self.assembly = None
+        self.page_count = None
+        self.restored_pages = restored_pages
+        self.ocr = None
+        self.ready = False
+        self.closed = False
+        self.preflight_error = None
+
+    def fail(self, code, stage="preflight", *, page=None, violation=None):
+        if self.assembly is not None:
+            return self.assembly.failure(code, stage, page=page, violation=violation)
+        return ContentError(
+            code,
+            report=ParseFailure(
+                source_digest=self.digest,
+                profile=self.profile,
+                code=code,
+                stage=stage,
+                failed_page=page,
+                page_count=self.page_count,
+                limit_violation=violation,
+                coverage=page_coverage((), self.page_count),
+            ),
+        )
+
+    def preflight(self) -> PreflightCounts:  # noqa: C901
+        if self.closed:
+            raise self.fail("pdf_invalid")
+        if self.preflight_error is not None:
+            raise self.preflight_error
+        if self.ready:
+            return PreflightCounts(pages=self.page_count)
+        if len(self.data) > self.limits.input_bytes:
+            raise self.fail(
+                "pdf_input_limit",
+                violation={"resource": "input_bytes", "limit": self.limits.input_bytes, "observed": len(self.data)},
+            )
+        try:
+            import pypdfium2 as pdfium
+            from pypdf import PdfReader
+
+            self.metadata = PdfReader(io.BytesIO(self.data), strict=True)
+            if self.metadata.is_encrypted:
+                raise self.fail("pdf_encrypted")  # noqa: TRY301
+            self.document = pdfium.PdfDocument(self.data)
+            form = self.metadata.root_object.get("/AcroForm")
+            if form is not None:
+                from pypdf.generic import BooleanObject, DictionaryObject
+
+                form = form.get_object()
+                if not isinstance(form, DictionaryObject):
+                    raise self.fail("pdf_unsupported_form")  # noqa: TRY301
+                needs_appearance = form.get("/NeedAppearances", BooleanObject(False)).get_object()
+                needs_rendering = self.metadata.root_object.get("/NeedsRendering", BooleanObject(False)).get_object()
+                if (
+                    "/XFA" in form
+                    or not isinstance(needs_appearance, BooleanObject)
+                    or not isinstance(needs_rendering, BooleanObject)
+                    or needs_appearance.value
+                    or needs_rendering.value
+                ):
+                    raise self.fail("pdf_unsupported_form")  # noqa: TRY301
+            if self.document.get_formtype() not in (pdfium.raw.FORMTYPE_NONE, pdfium.raw.FORMTYPE_ACRO_FORM):
+                raise self.fail("pdf_unsupported_form")  # noqa: TRY301
+            self.page_count = len(self.document)
+            if self.page_count > min(self.limits.pages or 1000, 1000):
+                raise self.fail(  # noqa: TRY301
+                    "pdf_page_limit",
+                    violation={
+                        "resource": "pages",
+                        "limit": min(self.limits.pages or 1000, 1000),
+                        "observed": self.page_count,
+                    },
+                )
+            if self.page_count < 1 or len(self.metadata.pages) != self.page_count:
+                raise self.fail("pdf_invalid")  # noqa: TRY301
+            if self.limits.output_bytes is None:
+                raise self.fail("pdf_profile_mismatch")  # noqa: TRY301
+            self.assembly = PageResultAssembler(self.digest, self.profile, self.page_count, self.limits.output_bytes)
+            restored = []
+            seen = set()
+            for checkpoint in self.restored_pages:
+                try:
+                    checkpoint = PageCheckpoint.model_validate(checkpoint.model_dump(mode="json"))
+                except Exception:
+                    raise self.fail("pdf_profile_mismatch") from None
+                result = checkpoint.page_result
+                if (
+                    result.source_digest != self.digest
+                    or result.profile != self.profile
+                    or result.page >= self.page_count
+                    or result.page in seen
+                ):
+                    raise self.fail("pdf_profile_mismatch", page=result.page)  # noqa: TRY301
+                if result.report.method in ("ocr", "mixed") and result.report.raster_size is None:
+                    raise self.fail("pdf_profile_mismatch", page=result.page)  # noqa: TRY301
+                with closing(self.document[result.page]) as page:
+                    geometry = self.geometry(page, result.page)
+                    if result.report.method in ("ocr", "mixed"):
+                        if result.report.raster_size != self.raster_size(page, geometry):
+                            raise self.fail("pdf_profile_mismatch", page=result.page)  # noqa: TRY301
+                    elif result.report.raster_size is not None:
+                        raise self.fail("pdf_profile_mismatch", page=result.page)  # noqa: TRY301
+                    locations: list[tuple[Locator | None, bool]] = [(block.locator, True) for block in result.blocks]
+                    locations.extend((warning.locator, False) for warning in result.report.warnings)
+                    for locator, required in locations:
+                        actual = locator.region if isinstance(locator, PageLocator) else None
+                        if (required and actual is None) or (
+                            actual is not None
+                            and (
+                                actual.reference_box != "crop_box"
+                                or actual.bounds != tuple(v * geometry.unit for v in geometry.bounds)
+                                or actual.native_to_canonical != geometry.transform
+                            )
+                        ):
+                            raise self.fail("pdf_profile_mismatch", page=result.page)  # noqa: TRY301
+                seen.add(result.page)
+                restored.append(result)
+            for result in sorted(restored, key=lambda page: page.page):
+                self.assembly.add(result)
+            self.restored_pages = ()
+            self.ready = True
+            return PreflightCounts(pages=self.page_count)
+        except ContentError as error:
+            self.preflight_error = error
+            raise
+        except ImportError:
+            raise self.fail("pdf_runtime_unavailable") from None
+        except Exception:
+            raise self.fail("pdf_invalid") from None
+
+    def geometry(self, page, index):
+        from pypdf.generic import FloatObject, NumberObject
+
+        if self.metadata is None:
+            raise self.fail("pdf_invalid", "native", page=index)
+        metadata = self.metadata.pages[index]
+        unit = metadata.get("/UserUnit", NumberObject(1)).get_object()
+        if not isinstance(unit, (FloatObject, NumberObject)) or not math.isfinite(float(unit)) or float(unit) <= 0:
+            raise self.fail("pdf_invalid", "native", page=index)
+        for expected, actual in ((metadata.mediabox, page.get_mediabox()), (metadata.cropbox, page.get_cropbox())):
+            if not all(
+                math.isfinite(float(a)) and math.isclose(float(a), b, rel_tol=1e-7, abs_tol=1e-4)
+                for a, b in zip(expected, actual, strict=True)
+            ):
+                raise self.fail("pdf_invalid", "native", page=index)
+        rotation = metadata.rotation
+        if rotation not in (0, 90, 180, 270) or rotation != page.get_rotation():
+            raise self.fail("pdf_invalid", "native", page=index)
+        bounds = page.get_bbox()
+        if not all(math.isfinite(v) for v in bounds) or bounds[0] >= bounds[2] or bounds[1] >= bounds[3]:
+            raise self.fail("pdf_invalid", "native", page=index)
+        return PageGeometry(bounds, rotation, float(unit))
+
+    def parse_page(self, index: int) -> PageParseResult:  # noqa: C901
+        self.preflight()
+        if self.document is None or self.assembly is None:
+            raise self.fail("pdf_invalid", "native", page=index)
+        if index in self.assembly._results:
+            return self.assembly._results[index]
+        try:
+            with ExitStack() as resources:
+                page = resources.enter_context(closing(self.document[index]))
+                geometry = self.geometry(page, index)
+                with closing(page.get_textpage()) as textpage:
+                    native_count = textpage.count_chars()
+                annotations = self.annotations(page, index)
+                if annotations:
+                    # Flatten updates the document, while the loaded page retains its
+                    # old object cache. Reopen this render view; never rewrite source bytes.
+                    page.close()
+                    page = resources.enter_context(closing(self.document[index]))
+                text_bounds = [obj.get_bounds() for obj in page.get_objects(filter=[1])]
+                optional_content = self.metadata is not None and "/OCProperties" in self.metadata.root_object
+                visual = (
+                    any(_requires_visual(obj, text_bounds) for obj in page.get_objects())
+                    or annotations
+                    or optional_content
+                )
+                if visual:
+                    # A painted vector obscuring existing visible text is not a
+                    # reliable native/OCR correspondence, even if OCR finds labels.
+                    objects = list(page.get_objects())
+                    for ordinal, obj in enumerate(objects):
+                        if obj.type != 1:
+                            continue
+                        left, bottom, right, top = obj.get_bounds()
+                        if any(
+                            other.type == 2
+                            and _requires_visual(other, [obj.get_bounds()])
+                            and left < other.get_bounds()[2]
+                            and right > other.get_bounds()[0]
+                            and bottom < other.get_bounds()[3]
+                            and top > other.get_bounds()[1]
+                            for other in objects[ordinal + 1 :]
+                        ):
+                            raise self.fail("pdf_fusion_ambiguous", "fusion", page=index)  # noqa: TRY301
+                    result = self.ocr_page(page, geometry, index, include_native=bool(native_count))
+                    self.assembly.add(result)
+                    return result
+                try:
+                    regions = native_regions(page, geometry)
+                except NativeOcrRequired:
+                    result = self.ocr_page(page, geometry, index, include_native=True)
+                    self.assembly.add(result)
+                    return result
+                blocks = paragraph_blocks(regions, geometry, index)
+                from pc_knowledge_base.pdf_coverage import structural_warnings, unique_warnings
+
+                warnings = unique_warnings(structural_warnings(page, geometry, index, regions))
+                result = PageParseResult(
+                    source_digest=self.digest,
+                    profile=self.profile,
+                    page=index,
+                    blocks=blocks,
+                    report=PageProcessingReport(
+                        page=index,
+                        method="native" if blocks or warnings else "blank",
+                        coverage_state="gap" if warnings else "covered",
+                        warnings=warnings,
+                        asset=PageAsset(source_digest=self.digest, page=index),
+                    ),
+                )
+                self.assembly.add(result)
+                return result
+        except ContentError:
+            raise
+        except Exception:
+            raise self.fail("pdf_layout_ambiguous", "layout", page=index) from None
+
+    def annotations(self, page, index):
+        import pypdfium2.raw as raw
+
+        count = raw.FPDFPage_GetAnnotCount(page)
+        if count < 0:
+            raise self.fail("pdf_render_failed", "render", page=index)
+        visible = False
+        for ordinal in range(count):
+            annotation = raw.FPDFPage_GetAnnot(page, ordinal)
+            if not annotation:
+                raise self.fail("pdf_render_failed", "render", page=index)
+            try:
+                flags = raw.FPDFAnnot_GetFlags(annotation)
+                if flags & (1 | 2 | 32):
+                    continue
+                visible = True
+                # Static widgets need a normal appearance, never synthesized field
+                # values or JS form callbacks. Flatten only the in-memory render view.
+                if (
+                    raw.FPDFAnnot_GetSubtype(annotation) == raw.FPDF_ANNOT_WIDGET
+                    and raw.FPDFAnnot_GetAP(annotation, raw.FPDF_ANNOT_APPEARANCEMODE_NORMAL, None, 0) <= 2
+                ):
+                    raise self.fail("pdf_unsupported_form", "render", page=index)
+            finally:
+                raw.FPDFPage_CloseAnnot(annotation)
+        if visible:
+            status = raw.FPDFPage_Flatten(page, raw.FLAT_NORMALDISPLAY)
+            if status != raw.FLATTEN_SUCCESS:
+                raise self.fail("pdf_unsupported_form", "render", page=index)
+        return visible
+
+    def raster_size(self, page, geometry):
+        width, height = page.get_size()
+        scale = min(200 * geometry.unit / 72, 2000 / max(width, height))
+        while math.ceil(width * scale) > 2000 or math.ceil(height * scale) > 2000:
+            scale = math.nextafter(scale, 0)
+        return RasterSize(width=max(1, math.ceil(width * scale)), height=max(1, math.ceil(height * scale)))
+
+    def render(self, page, geometry, index):
+        import ctypes
+
+        import pypdfium2 as pdfium
+
+        raw = pdfium.raw
+        try:
+            size = self.raster_size(page, geometry)
+            width, height = size.width, size.height
+            pause = raw.IFSDK_PAUSE(version=1)
+            pause.NeedToPauseNow = type(pause.NeedToPauseNow)(lambda _: 1)
+            with closing(pdfium.PdfBitmap.new_native(width, height, raw.FPDFBitmap_BGR)) as bitmap:
+                bitmap.fill_rect((255, 255, 255, 255), 0, 0, width, height)
+                try:
+                    status = raw.FPDF_RenderPageBitmap_Start(
+                        bitmap,
+                        page,
+                        0,
+                        0,
+                        width,
+                        height,
+                        0,
+                        raw.FPDF_ANNOT | raw.FPDF_RENDER_LIMITEDIMAGECACHE,
+                        ctypes.byref(pause),
+                    )
+                    while status == raw.FPDF_RENDER_TOBECONTINUED:
+                        status = raw.FPDF_RenderPage_Continue(page, ctypes.byref(pause))
+                    if status != raw.FPDF_RENDER_DONE:
+                        raise self.fail("pdf_render_failed", "render", page=index)
+                    image = bitmap.to_numpy().copy()
+                    from pc_knowledge_base.pdf_ocr import check_raster
+
+                    check_raster(image)
+                    return image, size
+                finally:
+                    raw.FPDF_RenderPage_Close(page)
+        except ContentError:
+            raise
+        except Exception:
+            raise self.fail("pdf_render_failed", "render", page=index) from None
+
+    def ocr_page(self, page, geometry, index, *, include_native=False):
+        from pc_knowledge_base.pdf_ocr import OcrError, PdfOcr
+
+        image, size = self.render(page, geometry, index)
+        text_pixels = self.text_visibility(page, geometry, index, image)
+        try:
+            native = (
+                native_regions(page, geometry, allow_unreliable=True, text_pixels=text_pixels) if include_native else []
+            )
+        except NativeOcrRequired:
+            native = []
+        try:
+            if self.ocr is None:
+                self.ocr = PdfOcr()
+            facts = self.ocr(image)
+        except OcrError as error:
+            raise self.fail(error.code, "ocr", page=index) from None
+        from pc_knowledge_base.pdf_coverage import structural_warnings, unique_warnings, visual_warnings
+        from pc_knowledge_base.pdf_fusion import fuse_regions
+
+        obligations = visual_warnings(page, geometry, image, facts, native, index, text_pixels=text_pixels)
+        del image, text_pixels
+
+        try:
+            facts, conflicts = fuse_regions(native, facts, geometry, size)
+        except ValueError:
+            raise self.fail("pdf_fusion_ambiguous", "fusion", page=index) from None
+        regions: list[TextRegion] = list(native)
+        warnings = []
+        for fact in facts:
+            polygon = geometry.from_raster(fact.polygon, size.width, size.height)
+            if fact.state != "recognized":
+                warnings.append(
+                    ParseWarning(
+                        code="unreadable_region",
+                        feature="pdf_ocr_" + fact.state,
+                        locator=geometry.locator(index, polygon),
+                    )
+                )
+            else:
+                points = [geometry.canonical(x, y) for x, y in polygon]
+                box = (
+                    min(p[0] for p in points),
+                    min(p[1] for p in points),
+                    max(p[0] for p in points),
+                    max(p[1] for p in points),
+                )
+                regions.append(TextRegion(fact.text, box, polygon))
+        warnings.extend(
+            ParseWarning(
+                code="unreadable_region", feature="pdf_native_ocr_conflict", locator=geometry.locator(index, r.polygon)
+            )
+            for r in conflicts
+        )
+        if not regions:
+            warnings.append(ParseWarning(code="no_text", feature="pdf_ocr_no_text", locator=PageLocator(page=index)))
+        obligations.extend(structural_warnings(page, geometry, index, regions))
+        warnings = unique_warnings([*warnings, *obligations])
+        if len(warnings) > 64:
+            raise self.fail("pdf_output_limit", "ocr", page=index)
+        blocks = paragraph_blocks(merge_mixed_lines(regions), geometry, index)
+        return PageParseResult(
+            source_digest=self.digest,
+            profile=self.profile,
+            page=index,
+            blocks=blocks,
+            report=PageProcessingReport(
+                page=index,
+                method="mixed" if native else "ocr",
+                coverage_state="gap" if warnings else "covered",
+                asset=PageAsset(source_digest=self.digest, page=index),
+                raster_size=size,
+                warnings=tuple(warnings),
+            ),
+        )
+
+    def text_visibility(self, page, geometry, index, image):
+        """Measure text's contribution to the composed page, including clipping/OCG."""
+        import ctypes
+
+        import numpy as np
+        import pypdfium2.raw as raw
+
+        objects = list(page.get_objects(filter=[raw.FPDF_PAGEOBJ_TEXT]))
+        if not objects:
+            return None
+        disabled = []
+        try:
+            for obj in objects:
+                active = raw.FPDF_BOOL()
+                if not raw.FPDFPageObj_GetIsActive(obj, ctypes.byref(active)):
+                    raise self.fail("pdf_render_failed", "render", page=index)
+                if active.value:
+                    if not raw.FPDFPageObj_SetIsActive(obj, False):
+                        raise self.fail("pdf_render_failed", "render", page=index)
+                    disabled.append(obj)
+            background, _ = self.render(page, geometry, index)
+            return np.any(image != background, axis=2)
+        finally:
+            for obj in disabled:
+                if not raw.FPDFPageObj_SetIsActive(obj, True):
+                    raise self.fail("pdf_render_failed", "render", page=index)
+
+    def finalize(self, pages) -> ParsedDocument:
+        self.preflight()
+        if self.assembly is None:
+            raise self.fail("pdf_invalid", "finalize")
+        supplied_count = 0
+        for index, result in enumerate(pages):
+            if (
+                not isinstance(result, PageParseResult)
+                or index >= len(self.assembly.results)
+                or result != self.assembly.results[index]
+            ):
+                raise self.fail("pdf_profile_mismatch", "finalize")
+            supplied_count += 1
+        if supplied_count != self.page_count:
+            raise self.fail("pdf_invalid", "finalize")
+        return self.assembly.finish()
+
+    def close(self) -> None:
+        self.closed = True
+        self.ready = False
+        if self.document is not None:
+            self.document.close()
+            self.document = None
+        self.metadata = None
+        self.ocr = None
+        self.assembly = None
+        self.restored_pages = ()
+        self.data = b""
+
+
+ADAPTER = ParserAdapter(CAPABILITY, pdf_profile, session_factory=PdfSession)
