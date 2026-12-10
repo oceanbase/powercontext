@@ -37,11 +37,14 @@ mod evidence_body;
 mod evidence_diagnostics;
 mod ingress;
 mod link;
+mod metrics;
 mod middleware;
+mod otlp;
 mod proxy;
 mod readiness;
 mod shutdown;
 mod steering;
+mod telemetry;
 
 use crate::link::CoreLink;
 use axum::routing::{get, post};
@@ -59,6 +62,7 @@ pub struct AppState {
     /// 单一执行器；线格式渲染器按请求格式传入（同格式进出）。
     pub executor: Arc<Executor<CoreLink, GatewayTransport>>,
     pub evidence: Arc<dyn EvidenceSink>,
+    telemetry: Arc<telemetry::Telemetry>,
     pub chat_profile_name: String,
     pub responses_profile_name: Option<String>,
     pub upstream_chat: String,
@@ -192,7 +196,7 @@ async fn main() {
 
     // stdout is reserved for body-free evidence JSONL; operational tracing uses stderr.
     let evidence: Arc<dyn EvidenceSink> = if !config.evidence {
-        tracing::info!("gateway evidence disabled; usage and call coverage unavailable");
+        tracing::info!("gateway evidence disabled; JSONL output is off");
         Arc::new(NoopEvidenceSink)
     } else {
         match JsonEvidenceSink::new(
@@ -329,6 +333,16 @@ async fn main() {
         None => core_link,
     };
 
+    let exporter = otlp::Exporter::from_env().await;
+    let logs = if !config.evidence {
+        None
+    } else {
+        let logs = otlp::LogExporter::from_env().await;
+        if logs.is_none() && std::env::var("PC_GATEWAY_OTLP_LOGS").as_deref() == Ok("on") {
+            tracing::warn!("gateway OTLP evidence exporter unavailable");
+        }
+        logs
+    };
     // Both modes retain identity binding; only required mode resolves destinations.
     let core_link = core_link.with_target_resolution(target_posture == TargetPosture::Bound);
 
@@ -347,6 +361,16 @@ async fn main() {
                 )
                 .with_target_binding(config.target_binding_required)
                 .with_core_enforcement(capabilities.is_none_or(|caps| caps.enforcing)),
+        ),
+        telemetry: Arc::new(
+            telemetry::Telemetry::new(evidence.clone(), exporter.clone(), logs.clone())
+                .with_context_disambiguation(
+                    config.context_disambiguation && subscription_kind.is_none(),
+                )
+                .with_session_evidence(
+                    std::env::var("PC_GATEWAY_SESSION_EVIDENCE").as_deref() == Ok("on")
+                        && config.evidence,
+                ),
         ),
         evidence,
         chat_profile_name: config.upstream_profile,
@@ -406,6 +430,18 @@ async fn main() {
         deadlines
     })
     .await;
+    tokio::join!(
+        async {
+            if let Some(exporter) = exporter {
+                exporter.shutdown().await;
+            }
+        },
+        async {
+            if let Some(logs) = logs {
+                logs.shutdown().await;
+            }
+        },
+    );
     let totals = executor.turn_counters();
     tracing::info!(
         user_turn = totals.user_turn,
@@ -419,7 +455,11 @@ async fn main() {
 }
 
 fn router(state: Arc<AppState>, proxy_state: proxy::ProxyState, readiness: Readiness) -> Router {
-    Router::new()
+    let mut routes = Router::new().route("/gateway/metrics", get(telemetry::scrape));
+    if !proxy_state.forwards_to_core() {
+        routes = routes.route("/metrics", get(telemetry::scrape));
+    }
+    routes
         .route("/healthz", get(healthz))
         .route("/readyz", get(move || async move { readiness.response() }))
         .route(

@@ -44,6 +44,10 @@ struct ProxyInner {
 }
 
 impl ProxyState {
+    pub(crate) fn forwards_to_core(&self) -> bool {
+        self.inner.is_some()
+    }
+
     pub fn from_config(socket: Option<&Path>, max_body_bytes: usize) -> Self {
         let inner = socket.map(|socket| {
             let client = Client::builder(TokioExecutor::new()).build(UnixConnector {
