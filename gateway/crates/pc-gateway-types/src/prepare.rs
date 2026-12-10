@@ -259,6 +259,10 @@ fn is_prepared_recall_parsed(value: &Value) -> bool {
 }
 
 fn is_prepared_recall_object(fields: &Map<String, Value>) -> bool {
+    // An MCP failure is tool evidence even when it contains prepared context.
+    if fields.get("isError").and_then(Value::as_bool) == Some(true) {
+        return false;
+    }
     if is_prepared_context_payload(fields) {
         return true;
     }
