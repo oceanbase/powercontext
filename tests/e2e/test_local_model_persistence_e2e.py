@@ -198,7 +198,7 @@ class _RealServerAdapter(FakeAdapter):
     def __init__(self, tmp_path: Path) -> None:
         super().__init__(tmp_path)
         self.process: subprocess.Popen[bytes] | None = None
-        self.log_path = tmp_path / "live-server.log"
+        self.log_path = tmp_path / "server.log"
 
     def start(self, *, reload_definition: bool) -> None:
         self.events.append(f"start:{reload_definition}")
@@ -341,17 +341,20 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
     provider_state = _LiveProviderState()
     provider_server, provider_url = _start_live_provider(provider_state)
 
+    # The three workspaces exercise independent configurations sequentially on one loopback endpoint.
+    port = _unused_port()
+
     # Workspace A: Model-free live Server -> Basic Memory works -> #2618 offline migration gate preserves state.
     modelfree_target, modelfree_adapter, modelfree_ops, _modelfree_data, _env_a, modelfree_url = _build_live_workspace(
-        tmp_path, "live-modelfree", _unused_port()
+        tmp_path, "live-modelfree", port
     )
     # Workspace B: Fresh uninitialized DB configured with generation -> online model updates -> failure rollback -> readback.
     gen_target, gen_adapter, gen_ops, gen_data, _env_b, gen_url = _build_live_workspace(
-        tmp_path, "live-generation", _unused_port(), start_immediately=False
+        tmp_path, "live-generation", port, start_immediately=False
     )
     # Workspace C: Fresh uninitialized DB configured independently with embedding ONLY -> real vector search -> readback.
     emb_target, emb_adapter, emb_ops, emb_data, _env_c, emb_url = _build_live_workspace(
-        tmp_path, "live-embedding", _unused_port(), start_immediately=False
+        tmp_path, "live-embedding", port, start_immediately=False
     )
 
     try:
@@ -399,6 +402,8 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
             )
             assert still_works.status_code == 200 and len(still_works.json()["results"]) == 1
 
+        modelfree_adapter.stop()
+
         # --- Workspace B (AC 1 & AC 2 - Generation): verify -> apply -> start -> real generation request -> update -> readback ---
         gen_check = gen_ops.handle(
             _request(
@@ -424,7 +429,8 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
             "secrets": {"generation_api_key": provider_state.generation_key},
         })
         assert gen_apply["outcome"] == "succeeded", gen_apply
-        assert gen_ops.handle(_apply_request(_plan(gen_ops, "start"), "start-gen-b"))["outcome"] == "succeeded"
+        gen_start = gen_ops.handle(_apply_request(_plan(gen_ops, "start"), "start-gen-b"))
+        assert gen_start["outcome"] == "succeeded", gen_start
 
         with httpx.Client(base_url=gen_url, trust_env=False, timeout=15.0) as client:
             assert client.get("/v1/capabilities").json()["memory_extraction"] is True
@@ -475,6 +481,8 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
         assert gen_reopened["models"]["generation"]["model"] == "qwen-max"
         assert gen_reopened["models"]["embedding"]["configured"] is False
 
+        gen_adapter.stop()
+
         # --- Workspace C (AC 1 & AC 2 - Independent Embedding): configure -> start -> real vector search -> readback ---
         emb_check = emb_ops.handle(
             _request(
@@ -502,7 +510,8 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
             "secrets": {"embedding_api_key": provider_state.embedding_key},
         })
         assert emb_apply["outcome"] == "succeeded", emb_apply
-        assert emb_ops.handle(_apply_request(_plan(emb_ops, "start"), "start-emb-c"))["outcome"] == "succeeded"
+        emb_start = emb_ops.handle(_apply_request(_plan(emb_ops, "start"), "start-emb-c"))
+        assert emb_start["outcome"] == "succeeded", emb_start
 
         with httpx.Client(base_url=emb_url, trust_env=False, timeout=15.0) as client:
             caps_c = client.get("/v1/capabilities").json()
