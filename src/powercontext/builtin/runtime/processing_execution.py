@@ -24,16 +24,23 @@ from collections.abc import Awaitable, Callable
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from powercontext.builtin.authz.errors import AccessDeniedError
 from powercontext.builtin.persistence.processing_intents import (
     ArtifactProcessingIntentRepository,
     StoredArtifactProcessingIntent,
 )
+from powercontext.builtin.persistence.scope_ownership import read_managed_scope_ids
 from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
 
 
 class InvocationAlreadyHandled(Exception):
     """A duplicate invocation must finish without selecting any new input."""
+
+
+async def require_unmanaged_scope(connection: AsyncConnection, scope_id: str) -> None:
+    if await read_managed_scope_ids(connection, (scope_id,)):
+        raise AccessDeniedError
 
 
 class ScopeInvocation:
@@ -61,13 +68,16 @@ class ScopeInvocation:
             raise ValueError("processor invocation has no accepted request")  # noqa: TRY003
         if intent.handled_generation >= work.claimed_request_generation:
             raise InvocationAlreadyHandled
-        if self.authorize_transaction is not None:
+        if self.authorize_transaction is None:
+            await require_unmanaged_scope(connection, work.scope_id)
+        else:
             await self.authorize_transaction(connection)
         return intent
 
-    async def start(self, connection: AsyncConnection) -> None:
+    async def start(self, connection: AsyncConnection) -> StoredArtifactProcessingIntent:
         intent = await self.guard(connection)
         self.dirty_generation = intent.dirty_generation
+        return intent
 
     async def complete(self, connection: AsyncConnection, *, remaining_work: bool, dream: bool = False) -> None:
         await self.guard(connection)

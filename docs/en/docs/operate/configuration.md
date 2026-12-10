@@ -230,6 +230,9 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_QUEUE_CAPACITY` | `256` | Queued model-usage records per Runtime, excluding its in-flight batch; further records are dropped with a diagnostic |
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_WRITE_TIMEOUT_SECONDS` | `1` | Total write budget per usage batch; only provably unapplied attempts may retry within it |
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_FLUSH_TIMEOUT_SECONDS` | `0.5` | Bounded wait for already-accepted local usage at statistics reads and explicit flush boundaries; ordinary requests do not wait |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_TOKEN_QUEUE_CAPACITY` | `256` | Queued recall-token jobs per Runtime, excluding its in-flight job; further jobs are dropped with a diagnostic |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_TOKEN_WRITE_TIMEOUT_SECONDS` | `1` | Total write budget per recall-token job; recall-token evidence reads have a separate budget of the same duration; only provably unapplied writes may retry within it |
+| `POWERCONTEXT_SERVER_RUNTIME_RECALL_TOKEN_FLUSH_TIMEOUT_SECONDS` | `0.5` | Bounded wait for already-accepted local recall-token jobs at statistics reads; ordinary requests do not wait |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL` | unset | Pydantic AI model used by configured extraction, generation, Handoff, and reranking operations |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL` | provider default | Custom generation provider base URL |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS` | `{}` | JSON object of static generation client headers; values are secrets |
@@ -239,6 +242,12 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_STREAMING` | `disabled` | When `auto`, only generation models whose provider prefix is `anthropic`, `openai`, `openai-chat`, or `openai-responses` use a streamed request aggregated locally into one complete response. Other prefixes stay on non-streaming requests. `disabled` keeps every model on non-streaming requests |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_STREAM_IDLE_TIMEOUT_SECONDS` | `60` | Maximum idle seconds while aggregating a streamed request: while the stream opens and waits for its first model event, and between model events (text, thinking, or tool-call parts). Provider heartbeat frames do not reset this timer; a longer gap fails as a timeout |
 | `POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL_CONTEXT_WINDOW_TOKENS` | `125000` | Total generation-model context window used to budget Topic processing |
+| `POWERCONTEXT_SERVER_INFERENCE_GENERATION_REQUEST_BUDGET` | `{}` | JSON object for the deployment generation budget: `context_semantics` (`joint_window` or `separate_limits`), `input_tokens_limit`, `output_tokens_limit`, `output_reserve_tokens`, `safety_margin_ratio`, `safety_margin_tokens`, `estimator_id`, and `estimator_version`. Unset derives a 125000-token window, a 4096-token output reserve, and a 5% safety margin; the context window is declared by `GENERATION_MODEL_CONTEXT_WINDOW_TOKENS` |
+| `POWERCONTEXT_SERVER_INFERENCE_GENERATION_OPERATION_BUDGETS` | `{}` | JSON object of per-operation generation allowances; keys must be registered operations (`atomic_memory.extract`, `atomic_memory.reconcile`, `experience.incubate`, `experience.generate`, `handoff.generate`, `memory.rerank`, `memory.write-gate`, `profile.generate`, `prompt_demonstrations`, `skill.generate`, `topic_memory.<stage>`). Each entry accepts `input_tokens_limit`, `output_tokens_limit`, `max_requests`, and `timeout_seconds`; values can only narrow the deployment ceiling, and widening fails at startup |
+| `POWERCONTEXT_SERVER_INFERENCE_DECISION_CONTEXT_WINDOW_TOKENS` | unset | Context window (positive integer) of a separate decision endpoint. Must be declared together with `DECISION_REQUEST_BUDGET` and requires `DECISION_MODEL` |
+| `POWERCONTEXT_SERVER_INFERENCE_DECISION_REQUEST_BUDGET` | unset | Capacity JSON object for a separate decision endpoint, same fields as `GENERATION_REQUEST_BUDGET`; when set, `memory.write-gate` admits against that capacity |
+| `POWERCONTEXT_SERVER_INFERENCE_RERANK_CONTEXT_WINDOW_TOKENS` | unset | Context window (positive integer) of a separate rerank endpoint. Must be declared together with `RERANK_REQUEST_BUDGET` and requires `RERANK_MODEL` |
+| `POWERCONTEXT_SERVER_INFERENCE_RERANK_REQUEST_BUDGET` | unset | Capacity JSON object for a separate rerank endpoint; when set, `memory.rerank`'s demonstration generation admits against that capacity |
 | `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` | unset | Base URL of a gateway on the same host; extracts Atomic Memory for a single gateway turn over its cached prefix and falls back to normal extraction. Requires `GENERATION_MODEL`. See [Memory extraction over the cached prefix](deploy-server.md#memory-extraction-over-the-cached-prefix) |
 | `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_CACHED_INPUT_RATIO` | `0.1` | Price of a cached input token relative to an uncached one for the agent's target, greater than 0 and at most 1; the prefix is reused only when it is estimated to cost less than normal extraction |
 | `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS` | `{}` | JSON object of static headers for the gateway, such as its `Authorization` key; values are secrets |
@@ -252,6 +261,10 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_NORMALIZATION` | `unit` | Vector normalization: `unit` or `none` |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_TIMEOUT_SECONDS` | `30` | Timeout in seconds for one embedding request |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_BATCH_SIZE` | `10` | Maximum texts sent in one embedding request |
+| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_TEXT_LIMIT` | unset | Estimated token ceiling for one text; exceeding it rejects before any request is sent |
+| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_BATCH_LIMIT` | unset | Estimated token ceiling for one whole embedding batch, independent of the per-text ceiling |
+| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_BATCH_ITEMS_LIMIT` | unset | Item ceiling for one embedding batch, independent of the token ceilings |
+| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_ESTIMATOR` | `character:weighted` | Estimator identity used for embedding budgets; unknown identities fail at startup |
 | `POWERCONTEXT_SERVER_INFERENCE_RERANK_MODEL` | generation model | Optional dedicated Pydantic AI model for LLM reranking |
 | `POWERCONTEXT_SERVER_INFERENCE_RERANK_BASE_URL` | inherited/provider default | Custom LLM reranker provider base URL |
 | `POWERCONTEXT_SERVER_INFERENCE_RERANK_HEADERS` | `{}` | JSON object of static LLM reranker client headers; values are secrets |
@@ -582,11 +595,20 @@ inspection and download, exact import, usage recording, and external Skill scan/
 
 Experience incubation has its own Supervisor binding and persisted Source cursor. Each invocation inspects a
 finite window controlled by `SOURCE_WINDOW_LIMIT` and exposes only Content Sources whose metadata contains
-`"kind": "task-outcome"` to the model. It creates pending Experience Candidates in the Review Inbox; it does not
-approve them, place them in PreparedContext, create a managed Skill, export it to an Agent target, or execute anything.
-Memory and Experience keep independent scheduling intervals, Worker quotas, and business cursors. Unsetting an interval
-stops new automatic admission for that Family while preserving accepted work.
-See [Create and review an Experience](../workflows/create-and-review-experience.md) for setup and verification steps.
+`"kind": "task-outcome"` to the model. Memory and Experience use independent scheduling intervals, Worker quotas and cursors. Unsetting an interval stops new admission and preserves accepted work.
+
+### Automatic approval by Scope
+
+Each setting lists the exact Scope IDs eligible for one family. Both lists default to empty. Before enabling automatic approval, update clients that read candidates or generation results to support the approval identity and the `approved` generation status. Replace the example ID with an existing Scope ID, apply the same settings to all API and background processes, and restart them.
+
+```dotenv
+POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_AUTO_APPROVE_SCOPES='["SCOPE_ID"]'
+POWERCONTEXT_SERVER_RUNTIME_SKILL_AUTO_APPROVE_SCOPES='["SCOPE_ID"]'
+```
+
+The Experience setting covers new Experience from explicit generation and scheduled incubation. The Skill setting covers new Skills generated from approved Experience. The service applies the existing approval checks, publishes in the candidate creation transaction, and records `auto_approved_by`. Enabling a setting accepts publication without human review or independent validation of effectiveness. Skill export, installation and execution remain explicit operations.
+
+With enforced access, approval uses the existing background principal (or the static identity in a local static administrator deployment). It needs Scope review and evidence read access. Candidates stay pending when the principal lacks permission or ownership cannot be confirmed in the same transaction. Existing pending candidates, replacements, manual proposals, Dream proposals, imports and Skills generated directly from Sources stay on their explicit review paths.
 
 ### Agent Skill targets
 

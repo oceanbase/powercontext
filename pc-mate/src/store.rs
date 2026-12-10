@@ -21,7 +21,7 @@
 //!
 //! An event is reserved *before* its side effects and marked done *after* them. A row left in
 //! `reserved` by a crash is retried once its reservation goes stale; a row in `done` is never retried,
-//! so a redelivery cannot produce a second reply or a second ticket.
+//! so a redelivery cannot produce a second reply or a second work_item.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -31,8 +31,8 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
+use crate::approvals::{ActionStatus, PendingAction};
 use crate::case::{Case, CaseState, Confirmation, FactKind, LinkedFact};
-use crate::outbox::{ActionStatus, PendingAction};
 
 /// How long a reservation may stand before another attempt may take it over. Long enough to cover a
 /// model run, short enough that a crashed event is not stuck for hours.
@@ -140,6 +140,16 @@ CREATE TABLE IF NOT EXISTS pending_actions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_actions_case ON pending_actions (case_id, status);
+
+-- Direct issue requests reserve their content hash before any GitHub request leaves. A crash
+-- while sending remains indeterminate, so a redelivery must not publish a second issue.
+CREATE TABLE IF NOT EXISTS automatic_issues (
+    request_hash TEXT PRIMARY KEY,
+    trigger_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('sending', 'sent', 'failed', 'unknown')),
+    remote_id TEXT,
+    updated_at TEXT NOT NULL
+);
 "#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,7 +186,7 @@ impl EventStatus {
 pub enum Reserve {
     /// The caller owns the event and must run the side effects.
     Granted { attempt: u32 },
-    /// Someone already did this. Running it again would duplicate a reply or a ticket.
+    /// Someone already did this. Running it again would duplicate a reply or a work_item.
     AlreadyDone,
     /// Another worker holds an unexpired reservation.
     InFlight,
@@ -197,11 +207,76 @@ pub struct AuditEntry {
     pub detail: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IssueReservation {
+    Started,
+    Existing {
+        status: String,
+        remote_id: Option<String>,
+    },
+}
+
 pub struct Store {
     conn: Mutex<Connection>,
 }
 
 impl Store {
+    /// Reserve a direct issue before sending it. An indeterminate write is never retried; a
+    /// definite failure may be retried only when a person sends a new request.
+    pub fn reserve_issue(
+        &self,
+        hash: &str,
+        trigger_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<IssueReservation> {
+        let mut conn = self.lock()?;
+        let transaction = conn.transaction()?;
+        let inserted = transaction.execute(
+            "INSERT OR IGNORE INTO automatic_issues (request_hash,trigger_id,status,updated_at) VALUES (?1,?2,'sending',?3)",
+            params![hash, trigger_id, now.to_rfc3339()],
+        )?;
+        let retried = if inserted == 0 {
+            transaction.execute(
+                "UPDATE automatic_issues SET trigger_id=?2,status='sending',remote_id=NULL,updated_at=?3 WHERE request_hash=?1 AND status='failed' AND trigger_id!=?2",
+                params![hash, trigger_id, now.to_rfc3339()],
+            )?
+        } else {
+            0
+        };
+        let result = if inserted == 1 || retried == 1 {
+            IssueReservation::Started
+        } else {
+            let (status, remote_id) = transaction.query_row(
+                "SELECT status,remote_id FROM automatic_issues WHERE request_hash=?1",
+                params![hash],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            IssueReservation::Existing { status, remote_id }
+        };
+        transaction.commit()?;
+        Ok(result)
+    }
+
+    /// Settle the one attempt that owns the reservation.
+    pub fn finish_issue(
+        &self,
+        hash: &str,
+        status: &str,
+        remote_id: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            matches!(status, "sent" | "failed" | "unknown"),
+            "invalid issue result"
+        );
+        let changed = self.lock()?.execute(
+            "UPDATE automatic_issues SET status=?2,remote_id=?3,updated_at=?4 WHERE request_hash=?1 AND status='sending'",
+            params![hash, status, remote_id, now.to_rfc3339()],
+        )?;
+        anyhow::ensure!(changed == 1, "issue reservation is not sending");
+        Ok(())
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path
             .parent()
@@ -963,6 +1038,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn direct_issue_reservations_do_not_repeat_a_sent_or_uncertain_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let store = Store::open(&path).unwrap();
+        let now = Utc::now();
+        assert_eq!(
+            store.reserve_issue("a", "event-1", now).unwrap(),
+            IssueReservation::Started
+        );
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.reserve_issue("a", "event-2", now).unwrap(),
+            IssueReservation::Existing {
+                status: "sending".into(),
+                remote_id: None,
+            }
+        );
+        store.finish_issue("a", "unknown", None, now).unwrap();
+        assert_eq!(
+            store.reserve_issue("a", "event-3", now).unwrap(),
+            IssueReservation::Existing {
+                status: "unknown".into(),
+                remote_id: None,
+            }
+        );
+        assert_eq!(
+            store.reserve_issue("b", "event-4", now).unwrap(),
+            IssueReservation::Started
+        );
+        store
+            .finish_issue("b", "sent", Some("https://example.test/issues/1"), now)
+            .unwrap();
+        assert_eq!(
+            store.reserve_issue("b", "event-5", now).unwrap(),
+            IssueReservation::Existing {
+                status: "sent".into(),
+                remote_id: Some("https://example.test/issues/1".into()),
+            }
+        );
+        assert_eq!(
+            store.reserve_issue("c", "event-6", now).unwrap(),
+            IssueReservation::Started
+        );
+        store.finish_issue("c", "failed", None, now).unwrap();
+        assert!(matches!(
+            store.reserve_issue("c", "event-6", now).unwrap(),
+            IssueReservation::Existing { .. }
+        ));
+        assert_eq!(
+            store.reserve_issue("c", "event-7", now).unwrap(),
+            IssueReservation::Started
+        );
+    }
+
+    #[test]
     fn a_reserved_event_is_not_reserved_twice() {
         let store = Store::open_in_memory().unwrap();
         assert_eq!(
@@ -1152,7 +1283,7 @@ mod tests {
 
     #[test]
     fn a_case_and_its_pending_action_are_written_together() {
-        use crate::outbox::{ActionTarget, PendingAction};
+        use crate::approvals::{ActionTarget, PendingAction};
         let store = Store::open_in_memory().unwrap();
         let now = Utc::now();
         let case = Case::new("github:oceanbase/powercontext#42", now);
@@ -1188,7 +1319,7 @@ mod tests {
 
     #[test]
     fn only_unfinished_actions_are_reported_after_a_restart() {
-        use crate::outbox::{ActionTarget, PendingAction};
+        use crate::approvals::{ActionTarget, PendingAction};
         let store = Store::open_in_memory().unwrap();
         let now = Utc::now();
         let target = ActionTarget::GithubIssue {
@@ -1217,7 +1348,7 @@ mod tests {
             .into_iter()
             .map(|action| action.id)
             .collect();
-        // A sent action is finished. An unknown outcome and an unapproved one both need attention.
+        // A sent action is finished. An unknown outcome and an unapproved one both need pending_question.
         assert_eq!(
             open,
             vec!["act_pending".to_string(), "act_unknown".to_string()]
@@ -1226,7 +1357,7 @@ mod tests {
 
     #[test]
     fn resolving_a_case_retires_its_unpublished_actions_and_keeps_what_was_sent() {
-        use crate::outbox::{ActionStatus, ActionTarget, PendingAction};
+        use crate::approvals::{ActionStatus, ActionTarget, PendingAction};
         let store = Store::open_in_memory().unwrap();
         let now = Utc::now();
         let target = ActionTarget::GithubIssue {

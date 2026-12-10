@@ -171,6 +171,226 @@ function writeFailureConfirmation(error) {
 //#endregion
 //#region src/operations.generated.ts
 const OPERATIONS = {
+	bootstrap_organization: {
+		method: "POST",
+		path: "/v1/org-bootstrap",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	register_organization_account: {
+		method: "POST",
+		path: "/v1/org-registration",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	get_organization: {
+		method: "GET",
+		path: "/v1/orgs/{slug}",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["slug"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	edit_organization: {
+		method: "POST",
+		path: "/v1/orgs/{slug}/edit",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["slug"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	list_organization_members: {
+		method: "GET",
+		path: "/v1/orgs/{slug}/members",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["slug"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	list_organization_member_kinds: {
+		method: "GET",
+		path: "/v1/orgs/{slug}/member-kinds",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["slug"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	invite_organization_member: {
+		method: "POST",
+		path: "/v1/orgs/{slug}/members/invite",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["slug"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	edit_organization_member: {
+		method: "POST",
+		path: "/v1/orgs/{slug}/members/{member_id}/edit",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["slug", "member_id"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	remove_organization_member: {
+		method: "DELETE",
+		path: "/v1/orgs/{slug}/members/{member_id}",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["slug", "member_id"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	list_my_organizations: {
+		method: "GET",
+		path: "/v1/my/orgs",
+		location: null,
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	get_my_organization_session: {
+		method: "GET",
+		path: "/v1/my/org-session",
+		location: null,
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	rotate_organization_account_token: {
+		method: "PUT",
+		path: "/v1/my/account-token",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	list_my_organization_requests: {
+		method: "GET",
+		path: "/v1/my/org-membership-requests",
+		location: null,
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	accept_organization_request: {
+		method: "POST",
+		path: "/v1/my/org-membership-requests/{slug}/accept",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["slug"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	reject_organization_request: {
+		method: "POST",
+		path: "/v1/my/org-membership-requests/{slug}/reject",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["slug"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	list_organization_teams: {
+		method: "GET",
+		path: "/v1/orgs/{slug}/teams",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["slug"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	create_organization_team: {
+		method: "POST",
+		path: "/v1/orgs/{slug}/teams",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["slug"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [201],
+		emptyStatuses: []
+	},
+	assign_organization_team: {
+		method: "PUT",
+		path: "/v1/orgs/{slug}/members/{member_id}/team",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["slug", "member_id"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	list_organization_projects: {
+		method: "GET",
+		path: "/v1/orgs/{slug}/projects",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["slug"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	create_organization_project: {
+		method: "POST",
+		path: "/v1/orgs/{slug}/projects",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["slug"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [201],
+		emptyStatuses: []
+	},
 	get_recall_manifest: {
 		method: "POST",
 		path: "/v1/recall/manifest",
@@ -2596,25 +2816,6 @@ function validatePreparedContext(response, path = "/v1/context/prepare", maxByte
 		content_bytes: contentBytes
 	};
 }
-const MAX_QUERY_CHARACTERS = 8192;
-const MAX_QUERY_BYTES = 8192;
-/**
-* Reduce a prompt to the recall query. A prompt within both bounds is sent as submitted, trimmed.
-* A longer prompt keeps its most recent text, which holds the turn in hand, cut between characters
-* so that the query fits both bounds and splits no character.
-*/
-function boundedRecallQuery(prompt) {
-	const characters = Array.from(prompt.trim());
-	let start = characters.length;
-	let bytes = 0;
-	while (start > 0 && characters.length - start < MAX_QUERY_CHARACTERS) {
-		const size = Buffer.byteLength(characters[start - 1], "utf8");
-		if (bytes + size > MAX_QUERY_BYTES) break;
-		bytes += size;
-		start -= 1;
-	}
-	return characters.slice(start).join("").trim();
-}
 
 //#endregion
 //#region src/doctor.ts
@@ -3754,6 +3955,27 @@ async function handlePcCommand(rawInput, runtime, cwd, signal, sessionId, getToo
 			text: JSON.stringify(report, null, 2)
 		};
 	}
+	if (command === "route") {
+		if (tokens[1] !== "remove" || tokens.length > 2) return {
+			kind: "error",
+			text: "Usage: /pc route remove"
+		};
+		try {
+			if (!await runtime.removeGatewayRoute?.()) return {
+				kind: "error",
+				text: "This host has no settings service. Remove the powercontext-gateway provider from the profile patch by hand."
+			};
+		} catch {
+			return {
+				kind: "error",
+				text: "The powercontext-gateway model route could not be removed from the profile."
+			};
+		}
+		return {
+			kind: "success",
+			text: "Removed the powercontext-gateway model route from this profile. While the plugin stays installed with a gateway address configured, it registers the route again at the next start."
+		};
+	}
 	if (command === "search") {
 		const query = tokens.slice(1).join(" ");
 		if (!query) return {
@@ -3797,9 +4019,187 @@ function registerCommands(ctx, runtime) {
 	requireService(ctx, "commands").register({
 		name: "pc",
 		description: "PowerContext status, search, review, and diagnostics",
-		input: { hint: "doctor | capabilities | search <query> | remember <text> | flush | review | stats | skills scan" },
+		input: { hint: "doctor | capabilities | search <query> | remember <text> | flush | review | stats | skills scan | route remove" },
 		handler: async (invocation) => handlePcCommand(invocation.rawInput, runtime, invocation.agent.session.header.cwd, invocation.signal, invocation.agent.session.header.id, () => ctx.get("tools"), invocation.agent)
 	});
+}
+
+//#endregion
+//#region src/gateway-route.ts
+/** The provider route whose model requests go through the PowerContext gateway. */
+const GATEWAY_PROVIDER = "powercontext-gateway";
+/** Profile entry of DSH's built-in adapter; its `providers` map declares gateway routes. */
+const PI_AI_ENTRY = "llm-pi-ai";
+const MCP_TOOL_PREFIX$1 = "mcp__powercontext__";
+/**
+* Credential the route names when the gateway needs no key. DSH's adapter refuses a provider without an API key
+* before it sends anything, so an unauthenticated local gateway still gets a nonempty value.
+*/
+const UNAUTHENTICATED_KEY_ENV = "POWERCONTEXT_DSH_GATEWAY_UNAUTHENTICATED";
+const UNAUTHENTICATED_KEY = "unauthenticated";
+function positiveInteger(value, field, id) {
+	if (value === void 0) return void 0;
+	if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) throw new Error(`gateway.models: ${field} of ${JSON.stringify(id)} must be a positive integer`);
+	return value;
+}
+function gatewayModel(value) {
+	if (!value || typeof value !== "object") return void 0;
+	const { id, contextWindow, maxTokens } = value;
+	if (typeof id !== "string" || !id.trim()) return void 0;
+	const name$1 = id.trim();
+	const window = positiveInteger(contextWindow, "contextWindow", name$1);
+	const limit = positiveInteger(maxTokens, "maxTokens", name$1);
+	return {
+		id: name$1,
+		...window === void 0 ? {} : { contextWindow: window },
+		...limit === void 0 ? {} : { maxTokens: limit }
+	};
+}
+/** The environment names models as a comma-separated list of ids or as a JSON array of model entries. */
+function environmentModels(raw, configured) {
+	if (raw.startsWith("[")) {
+		let parsed;
+		try {
+			parsed = JSON.parse(raw);
+		} catch {
+			parsed = void 0;
+		}
+		if (!Array.isArray(parsed)) throw new Error("POWERCONTEXT_DSH_GATEWAY_MODELS must be a list of ids or a JSON array");
+		return parsed.map(gatewayModel).filter((model) => model !== void 0);
+	}
+	const known = new Map(configured.map((model) => [model.id, model]));
+	return raw.split(",").map((id) => id.trim()).filter(Boolean).map((id) => known.get(id) ?? { id });
+}
+function envText(env, name$1) {
+	const value = env[name$1]?.trim();
+	return value ? value : void 0;
+}
+function resolveGatewayRoute(configured, env = process.env) {
+	const baseUrl = envText(env, "POWERCONTEXT_DSH_GATEWAY_URL") ?? configured?.baseUrl?.trim();
+	if (!baseUrl) return void 0;
+	let url;
+	try {
+		url = new URL(baseUrl);
+	} catch {
+		url = void 0;
+	}
+	if (!url || url.protocol !== "http:" && url.protocol !== "https:") throw new Error("gateway.baseUrl must be an http or https URL");
+	const api = envText(env, "POWERCONTEXT_DSH_GATEWAY_API") ?? configured?.api ?? "openai-responses";
+	if (api !== "openai-responses" && api !== "openai-completions") throw new Error("gateway.api must be openai-responses or openai-completions");
+	const declared = (Array.isArray(configured?.models) ? configured.models : []).map(gatewayModel).filter((model) => model !== void 0);
+	const named = envText(env, "POWERCONTEXT_DSH_GATEWAY_MODELS");
+	const models = named ? environmentModels(named, declared) : declared;
+	if (models.length === 0) throw new Error("gateway.models must name at least one model");
+	return {
+		baseUrl,
+		api,
+		apiKeyEnv: envText(env, "POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV") ?? configured?.apiKeyEnv,
+		models
+	};
+}
+/**
+* The provider declaration that DSH's built-in adapter reads for the route. `existing` is the model list the
+* profile already holds for the route: a limit set there stays unless the route configuration gives its own.
+*/
+function gatewayProviderProfile(route, existing = []) {
+	const kept = /* @__PURE__ */ new Map();
+	for (const entry of existing) try {
+		const model = gatewayModel(entry);
+		if (model) kept.set(model.id, model);
+	} catch {}
+	return {
+		displayName: "PowerContext gateway",
+		api: route.api,
+		baseURL: route.baseUrl,
+		apiKeyEnv: route.apiKeyEnv ?? UNAUTHENTICATED_KEY_ENV,
+		models: route.models.map((model) => ({
+			...kept.get(model.id),
+			...model
+		})),
+		...route.api === "openai-responses" ? { compat: { supportsStrictMode: true } } : {}
+	};
+}
+/** The models the profile currently declares for the route; empty when they cannot be read. */
+function existingRouteModels(settings) {
+	try {
+		const models = (((settings.describe?.().find((descriptor) => String(descriptor.ns) === PI_AI_ENTRY))?.value)?.providers)?.[GATEWAY_PROVIDER]?.models;
+		return Array.isArray(models) ? models : [];
+	} catch {
+		return [];
+	}
+}
+/**
+* Declare the gateway as a provider route of the built-in adapter, so the model selector offers its models.
+* The settings service merges the route into the profile's own layer and keeps the user's other routes.
+* A host without that service, such as a headless profile, keeps whatever its patch declares.
+*/
+function registerGatewayRoute(ctx, route, log) {
+	const inject$1 = ctx.inject.bind(ctx);
+	if (!route.apiKeyEnv) ctx.inject(["credentials"], (child) => {
+		(async () => {
+			if (await child.credentials.resolve(UNAUTHENTICATED_KEY_ENV) === void 0) await child.credentials.set(UNAUTHENTICATED_KEY_ENV, UNAUTHENTICATED_KEY);
+		})().catch((error) => log({
+			event: "gateway_route_credential",
+			outcome: "failed",
+			message: error instanceof Error ? error.message : String(error)
+		}));
+	});
+	inject$1(["settings"], (child) => {
+		const profile = gatewayProviderProfile(route, existingRouteModels(child.settings));
+		child.settings.update(PI_AI_ENTRY, { providers: { [GATEWAY_PROVIDER]: profile } }).then(() => log({
+			event: "gateway_route",
+			outcome: "ok"
+		}), (error) => log({
+			event: "gateway_route",
+			outcome: "failed",
+			message: error instanceof Error ? error.message : String(error)
+		}));
+	});
+}
+/**
+* Remove the route from the profile. DSH has no hook that runs when a plugin is removed, so the route would
+* otherwise stay in the model selector. Returns false when the host has no settings service to edit.
+*/
+async function removeGatewayRoute(ctx) {
+	const settings = ctx.get("settings");
+	if (typeof settings?.mutate !== "function") return false;
+	await settings.mutate(PI_AI_ENTRY, [{
+		op: "unset",
+		path: ["providers", GATEWAY_PROVIDER]
+	}]);
+	return true;
+}
+/** Sessions are remembered up to this count; an evicted session is treated as direct until its next step. */
+const MAX_TRACKED_SESSIONS = 1024;
+/**
+* Track which sessions run on the gateway route. The gateway recalls and captures by itself, so the plugin's own
+* memory paths stand down for those sessions; the MCP tools are hidden because they address a memory the gateway
+* already maintains.
+*
+* A restriction belongs to the Agent's own context and outlives the plugin instance that placed it. `effect`
+* registers each one with the plugin's lifecycle, so disposing the plugin, as a configuration reload does,
+* restores the tools of every Agent that is still alive.
+*/
+function createGatewaySessions(effect) {
+	const routed = /* @__PURE__ */ new Set();
+	const hidden = /* @__PURE__ */ new WeakMap();
+	return {
+		update(agent, onGateway) {
+			const sessionId = agent.session.header.id;
+			routed.delete(sessionId);
+			if (onGateway) {
+				routed.add(sessionId);
+				if (routed.size > MAX_TRACKED_SESSIONS) routed.delete(routed.values().next().value);
+			}
+			hidden.get(agent)?.();
+			hidden.delete(agent);
+			const tools = agent.ctx?.tools;
+			if (!onGateway || !tools) return;
+			const names = tools.definitions().map((definition) => definition.name).filter((name$1) => name$1.startsWith(MCP_TOOL_PREFIX$1));
+			if (names.length > 0) hidden.set(agent, effect(() => tools.restrict({ deny: new Set(names) })));
+		},
+		onGateway: (sessionId) => routed.has(sessionId)
+	};
 }
 
 //#endregion
@@ -3867,6 +4267,7 @@ function resolveConfig(config = {}, env = process.env) {
 	const transport = resolveTransport("dsh", env, config.baseUrl, config.allowInsecureHttp, DEFAULTS.baseUrl);
 	if (config.updateChannel !== void 0 && config.updateChannel !== "stable" && config.updateChannel !== "preview") throw new Error("updateChannel must be stable or preview");
 	if (config.updateHold !== void 0 && typeof config.updateHold !== "boolean") throw new Error("updateHold must be a boolean");
+	if (config.gatewayProvider !== void 0 && typeof config.gatewayProvider !== "string") throw new Error("gatewayProvider must be a string");
 	const maxBytes = config.maxBytes ?? DEFAULTS.maxBytes;
 	if (maxBytes < 512 || maxBytes > 32768) throw new Error("maxBytes must be between 512 and 32768");
 	return {
@@ -3884,12 +4285,14 @@ function resolveConfig(config = {}, env = process.env) {
 		requestTimeoutMs: config.requestTimeoutMs ?? DEFAULTS.requestTimeoutMs,
 		maxBytes,
 		promptRecall: envBoolean(env, "POWERCONTEXT_DSH_PROMPT_RECALL") ?? config.promptRecall ?? DEFAULTS.promptRecall,
+		gatewayProvider: envString(env, "POWERCONTEXT_DSH_GATEWAY_PROVIDER") ?? optionalText(config.gatewayProvider),
 		capturePrompts: envBoolean(env, "POWERCONTEXT_DSH_CAPTURE_PROMPTS") ?? config.capturePrompts ?? DEFAULTS.capturePrompts,
 		flushOnCapture: envBoolean(env, "POWERCONTEXT_DSH_FLUSH_ON_CAPTURE") ?? config.flushOnCapture ?? DEFAULTS.flushOnCapture,
 		flushMaxCalls: config.flushMaxCalls ?? DEFAULTS.flushMaxCalls,
 		ownerLocal: ownerLocal(env, config.ownerLocal),
 		updateChannel: config.updateChannel,
-		updateHold: config.updateHold
+		updateHold: config.updateHold,
+		gateway: resolveGatewayRoute(config.gateway, env)
 	};
 }
 
@@ -4302,6 +4705,28 @@ async function captureUserPrompt(input) {
 }
 
 //#endregion
+//#region src/recall-query.ts
+const MAX_QUERY_CHARACTERS = 8192;
+const MAX_QUERY_BYTES = 8192;
+/**
+* Reduce a prompt to the recall query. A prompt within both bounds is sent as submitted, trimmed.
+* A longer prompt keeps its most recent text, which holds the turn in hand, cut between characters
+* so that the query fits both bounds and splits no character.
+*/
+function boundedRecallQuery(prompt) {
+	const characters = Array.from(prompt.trim());
+	let start = characters.length;
+	let bytes = 0;
+	while (start > 0 && characters.length - start < MAX_QUERY_CHARACTERS) {
+		const size = Buffer.byteLength(characters[start - 1] ?? "", "utf8");
+		if (bytes + size > MAX_QUERY_BYTES) break;
+		bytes += size;
+		start -= 1;
+	}
+	return characters.slice(start).join("").trim();
+}
+
+//#endregion
 //#region src/recall.ts
 function messageText(message) {
 	if (!message || typeof message !== "object") return "";
@@ -4599,11 +5024,15 @@ complete the request. Identify the failed operation and safe returned reason wit
 saved/restored context. Continue ordinary work and avoid repeated failed calls.
 Use the installed powercontext-project-context Skill and its references when workflow detail is needed and the Skill
 is available. Loading a Skill is not required before every response.`;
-function registerGuidance(ctx) {
+/**
+* The guidance describes the MCP tools and the plugin's automatic hooks. A step whose model is `withoutProvider`
+* has neither, so its system prompt omits the section; DSH assembles the prompt per step with that step's model.
+*/
+function registerGuidance(ctx, withoutProvider) {
 	requireService(ctx, "systemPrompt").section({
 		name: "tool:powercontext",
 		order: 120,
-		text: GUIDANCE
+		text: withoutProvider === void 0 ? GUIDANCE : (context) => context.modelSelection?.provider === withoutProvider ? "" : GUIDANCE
 	});
 }
 
@@ -4613,7 +5042,7 @@ function registerGuidance(ctx) {
 const COMPANION_MEMORY_SERVICE = "powercontextCompanionMemory";
 const COMPANION_MEMORY_PROTOCOL = "powercontext.companion-memory.v1";
 /** Keep the running client's credentials and transport policy inside the host plugin. */
-function registerCompanionMemory(ctx, runtime) {
+function registerCompanionMemory(ctx, runtime, preparedElsewhere) {
 	if (typeof ctx.provide !== "function" || typeof ctx.effect !== "function") return;
 	const lifetime = new AbortController();
 	const cwdFor = (sessionId) => {
@@ -4638,6 +5067,7 @@ function registerCompanionMemory(ctx, runtime) {
 			};
 			const run = async () => {
 				signal.throwIfAborted();
+				if (preparedElsewhere?.(request$2.sessionId)) return unavailable;
 				const cwd = cwdFor(request$2.sessionId);
 				if (!cwd) return {
 					status: "unavailable",
@@ -5781,6 +6211,7 @@ function createRuntime(ctx, config) {
 		client,
 		config: resolved,
 		resolveScope: (cwd, signal, allowDefault) => resolveScopeId(client, cwd, resolved.scopeId, signal, allowDefault),
+		removeGatewayRoute: () => removeGatewayRoute(ctx),
 		log: (event) => {
 			const line = JSON.stringify({
 				component: "powercontext.dsh",
@@ -5796,6 +6227,7 @@ function createRuntime(ctx, config) {
 }
 function createSessionScopeResolver(runtime) {
 	const cache = /* @__PURE__ */ new Map();
+	const promptScopes = /* @__PURE__ */ new Map();
 	const keyFor = (sessionId, cwd) => sessionId ? `session:${sessionId}` : `cwd:${cwd ?? ""}`;
 	const resolve$1 = async (request$2, refresh) => {
 		const key$1 = keyFor(request$2.sessionId, request$2.cwd);
@@ -5810,8 +6242,30 @@ function createSessionScopeResolver(runtime) {
 		return scopeId;
 	};
 	return {
-		forPreStep: (request$2) => resolve$1(request$2, true),
+		forPrompt: (sessionId) => async (request$2) => {
+			const attempt = (promptScopes.get(sessionId)?.attempt ?? 0) + 1;
+			promptScopes.set(sessionId, {
+				scopeId: void 0,
+				attempt
+			});
+			const scopeId = await resolve$1(request$2, true);
+			if (promptScopes.get(sessionId)?.attempt === attempt) promptScopes.set(sessionId, {
+				scopeId,
+				attempt
+			});
+			return scopeId;
+		},
 		forTool: (request$2) => resolve$1(request$2, false),
+		forGateway: (sessionId) => {
+			if (!sessionId) return {
+				scopeId: void 0,
+				attempt: 0
+			};
+			return promptScopes.get(sessionId) ?? {
+				scopeId: void 0,
+				attempt: 0
+			};
+		},
 		current: (sessionId, cwd) => {
 			const cached = cache.get(keyFor(sessionId, cwd));
 			return cached && cached.cwd === cwd ? cached.scopeId : void 0;
@@ -5840,8 +6294,14 @@ function registerScopeRoutingContext(ctx, currentScope) {
 		}
 	});
 }
-function registerRecall(ctx, runtime, createUserMessage, resolveSessionScope) {
+function registerRecall(ctx, runtime, createUserMessage, resolvePromptScope, sessions) {
+	if (sessions) ctx.on("agent/created", ((payload) => {
+		sessions.update(payload.agent, payload.agent.model?.current()?.provider === GATEWAY_PROVIDER);
+	}));
 	ctx.on("agent/pre-step", (async (payload, next) => {
+		const onGateway = sessions !== void 0 && payload.modelSelection?.provider === GATEWAY_PROVIDER;
+		sessions?.update(payload.agent, onGateway);
+		const resolveSessionScope = resolvePromptScope(payload.agent.session.header.id);
 		return runRecallPreStep({
 			messages: payload.messages,
 			next,
@@ -5850,7 +6310,11 @@ function registerRecall(ctx, runtime, createUserMessage, resolveSessionScope) {
 			turnId: String(payload.turn),
 			signal: payload.signal,
 			client: runtime.client,
-			config: runtime.config,
+			config: onGateway ? {
+				...runtime.config,
+				promptRecall: false,
+				capturePrompts: false
+			} : runtime.config,
 			resolveScope: (cwd, signal) => resolveSessionScope({
 				sessionId: payload.agent.session.header.id,
 				cwd,
@@ -5891,20 +6355,49 @@ function registerRecall(ctx, runtime, createUserMessage, resolveSessionScope) {
 }
 /** The gateway prepares once per user message and captures turns per conversation named by this header. */
 const CONVERSATION_HEADER = "X-PowerContext-Conversation-ID";
-const CONVERSATION_ID = /^[\x21-\x7e]{1,256}$/;
+const HEADER_VALUE = /^[\x21-\x7e]{1,256}$/;
 /** With the value `internal`, the gateway neither prepares, injects nor captures the request as a turn. */
 const TURN_HEADER = "X-PowerContext-Turn";
+/** Selects the Scope in which the gateway prepares, checks and captures a request, instead of its default Scope. */
+const SCOPE_HEADER = "X-PowerContext-Scope-ID";
+const GATEWAY_SCOPE_ID = /^[\x21-\x2b\x2d-\x7e]{1,256}$/;
 /**
 * Name the gateway conversation on each model request of a session's agent loop. DSH marks its other model
 * requests, such as compaction, session titles and auto review, with a `purpose`; they are not turns of the
 * conversation, so they are marked internal instead. The hook is synchronous and must not throw.
+*
+* A request to a gateway-bound provider, internal ones included, also carries the Scope that the session's latest
+* prompt resolved in its pre-step. When that prompt resolved no Scope, resolved one whose ID the gateway does not
+* accept, or cannot be identified, the request is marked internal instead, so the gateway neither prepares nor
+* captures it in its default Scope.
 */
-function registerGatewayHeaders(ctx) {
+function registerGatewayHeaders(ctx, runtime, options) {
+	const reported = /* @__PURE__ */ new Map();
 	ctx.on("llm-pi-ai/request-headers", ((request$2, _headers, next) => {
 		const result = next();
+		const bound = options.gatewayBound(request$2.provider);
+		if (!options.everyProvider && !bound) return result;
 		const conversation = request$2.sessionId;
-		if (request$2.purpose !== void 0) result.set(TURN_HEADER, "internal");
-		else if (typeof conversation === "string" && CONVERSATION_ID.test(conversation)) result.set(CONVERSATION_HEADER, conversation);
+		let internal = request$2.purpose !== void 0;
+		if (bound) {
+			const sessionId = typeof conversation === "string" ? conversation : "";
+			const resolved = options.promptScope(sessionId);
+			if (resolved.scopeId !== void 0 && GATEWAY_SCOPE_ID.test(resolved.scopeId)) result.set(SCOPE_HEADER, resolved.scopeId);
+			else {
+				internal = true;
+				if (reported.get(sessionId) !== resolved.attempt) {
+					reported.set(sessionId, resolved.attempt);
+					const reason = resolved.scopeId === void 0 ? "scope_unresolved" : "scope_id_unsupported";
+					logSafely(runtime.log, {
+						event: "gateway_scope",
+						outcome: "skipped",
+						reason
+					});
+				}
+			}
+		}
+		if (internal) result.set(TURN_HEADER, "internal");
+		else if (typeof conversation === "string" && HEADER_VALUE.test(conversation)) result.set(CONVERSATION_HEADER, conversation);
 		return result;
 	}));
 }
@@ -5930,14 +6423,21 @@ async function apply(ctx, config) {
 	const sessionScope = createSessionScopeResolver(runtime);
 	registerMcpPolicy(ctx, sessionScope.forTool, runtime.config.authorization);
 	registerSkill(ctx);
-	registerGuidance(ctx);
-	registerRecall(ctx, runtime, llmMod.createUserMessage, sessionScope.forPreStep);
-	if (!runtime.config.promptRecall) {
-		registerGatewayHeaders(ctx);
-		registerScopeRoutingContext(ctx, sessionScope.current);
-	}
+	const route = runtime.config.gateway;
+	const sessions = route ? createGatewaySessions((execute) => ctx.effect(execute)) : void 0;
+	registerGuidance(ctx, route ? GATEWAY_PROVIDER : void 0);
+	registerRecall(ctx, runtime, llmMod.createUserMessage, sessionScope.forPrompt, sessions);
+	const gatewayProvider = runtime.config.promptRecall ? void 0 : runtime.config.gatewayProvider;
+	const gatewayBound = (provider) => route !== void 0 && provider === GATEWAY_PROVIDER || gatewayProvider !== void 0 && provider === gatewayProvider;
+	if (!runtime.config.promptRecall || route) registerGatewayHeaders(ctx, runtime, {
+		everyProvider: !runtime.config.promptRecall,
+		gatewayBound,
+		promptScope: sessionScope.forGateway
+	});
+	if (!runtime.config.promptRecall) registerScopeRoutingContext(ctx, sessionScope.current);
+	if (route) registerGatewayRoute(ctx, route, runtime.log);
 	registerCommands(ctx, runtime);
-	if (runtime.config.promptRecall) registerCompanionMemory(ctx, runtime);
+	if (runtime.config.promptRecall) registerCompanionMemory(ctx, runtime, sessions?.onGateway);
 	registerStatusBridge(ctx, runtime);
 	registerUpdateBridge(ctx, runtime);
 	await registerMcp(ctx, runtime.config);

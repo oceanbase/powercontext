@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -22,8 +24,8 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::config::Settings;
-use crate::model::short_hash;
-use crate::state::{atomic_write, read_json};
+use crate::domain::short_hash;
+use crate::runtime_state::{atomic_write, read_json};
 use crate::util::truncate_chars;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,7 +48,13 @@ pub struct SiteCache {
     urls: Vec<String>,
     refresh_after: Duration,
     max_chars: usize,
+    /// URLs whose last refresh failed, and the moment they may be tried again. A dead site must
+    /// not cost every assessment its full fetch timeout.
+    retry_after: Arc<Mutex<BTreeMap<String, DateTime<Utc>>>>,
 }
+
+/// How long a failed site refresh is left alone. The cached text, if any, is used meanwhile.
+const FAILURE_BACKOFF_SECONDS: i64 = 300;
 
 impl SiteCache {
     pub fn from_settings(settings: &Settings) -> Self {
@@ -55,6 +63,7 @@ impl SiteCache {
             urls: settings.triage.website_urls.clone(),
             refresh_after: Duration::from_secs(settings.triage.website_refresh_hours.max(1) * 3600),
             max_chars: settings.triage.website_max_chars,
+            retry_after: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -64,6 +73,7 @@ impl SiteCache {
             urls,
             refresh_after,
             max_chars,
+            retry_after: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -79,9 +89,27 @@ impl SiteCache {
                 .as_ref()
                 .map(|page| age(page.fetched_at) > self.refresh_after)
                 .unwrap_or(true);
-            let page = if force_refresh || stale {
+            let backing_off = !force_refresh
+                && self
+                    .retry_after
+                    .lock()
+                    .ok()
+                    .and_then(|retry| retry.get(url).copied())
+                    .is_some_and(|until| until > Utc::now());
+            let page = if backing_off {
+                if cached.is_some() {
+                    context.stale = true;
+                }
+                context.warnings.push(format!(
+                    "official site refresh for {url} is backing off after a failure; using cached text if present"
+                ));
+                cached
+            } else if force_refresh || stale {
                 match fetch_page(url).await {
                     Ok(text) => {
+                        if let Ok(mut retry) = self.retry_after.lock() {
+                            retry.remove(url);
+                        }
                         let page = CachedPage {
                             url: url.clone(),
                             fetched_at: Utc::now(),
@@ -95,6 +123,12 @@ impl SiteCache {
                         Some(page)
                     }
                     Err(error) => {
+                        if let Ok(mut retry) = self.retry_after.lock() {
+                            retry.insert(
+                                url.clone(),
+                                Utc::now() + chrono::Duration::seconds(FAILURE_BACKOFF_SECONDS),
+                            );
+                        }
                         if let Some(page) = cached {
                             context.stale = true;
                             context.warnings.push(format!(
@@ -289,5 +323,50 @@ mod tests {
         let first = cache_file_for(dir, "https://example.com");
         let second = cache_file_for(dir, "https://example.com");
         assert_eq!(first, second);
+    }
+
+    #[tokio::test]
+    async fn a_site_that_failed_is_not_fetched_again_during_the_backoff() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&attempts);
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((socket, _)) = listener.accept().await else {
+                    break;
+                };
+                counter.fetch_add(1, Ordering::SeqCst);
+                // Closing without a response makes the request fail without a long timeout.
+                drop(socket);
+            }
+        });
+
+        let temp = tempfile::tempdir().unwrap();
+        let site = SiteCache::new(
+            temp.path().to_path_buf(),
+            vec![format!("http://{address}/")],
+            Duration::from_secs(1),
+            10_000,
+        );
+        let first = site.context(false).await;
+        assert!(!first.warnings.is_empty(), "the first fetch failed");
+        let second = site.context(false).await;
+        assert!(
+            second
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("backing off")),
+            "the second call must report the backoff: {:?}",
+            second.warnings
+        );
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            1,
+            "the failed URL must not be fetched again inside the backoff window"
+        );
+        server.abort();
     }
 }

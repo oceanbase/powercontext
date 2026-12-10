@@ -7,7 +7,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
     "info": {
         "title": "PowerContext API",
         "description": "Remote PowerContext transport. Runtime behavior is reported by /v1/capabilities.",
-        "version": "1.6.1",
+        "version": "1.6.2",
     },
     "paths": {
         "/v1/org-bootstrap": {
@@ -1103,17 +1103,64 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             "get": {
                 "tags": ["health"],
                 "summary": "Get deployment readiness",
+                "description": "The Runtime, database, and enabled "
+                "authentication and access providers must be "
+                "ready for API traffic. When these checks "
+                "pass, a failed configured inference check or "
+                "a degraded local Artifact Processing "
+                "Supervisor yields HTTP 200 with status "
+                "degraded. Each artifact_processing.<family> "
+                "check reports local processing details. Among "
+                "the processing checks, only "
+                "artifact_processing_supervisor affects "
+                "readiness. HTTP admission can reject a "
+                "request before readiness is evaluated, "
+                "returning a server_overloaded error without "
+                "readiness checks.",
                 "operationId": "get_readiness",
                 "responses": {
                     "200": {
-                        "description": "Required Server bindings are ready; optional capabilities may be degraded.",
+                        "description": "The Server can accept traffic. The status is ready or degraded.",
                         "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
                         "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReadinessResponse"}}},
                     },
                     "503": {
-                        "description": "Required Server bindings are not ready.",
-                        "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
-                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReadinessResponse"}}},
+                        "description": "A required check failed "
+                        "(status not_ready), or "
+                        "HTTP admission rejected "
+                        "the request before "
+                        "evaluating readiness "
+                        "(error code "
+                        "server_overloaded).",
+                        "headers": {
+                            "X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"},
+                            "Retry-After": {
+                                "description": "Seconds "
+                                "to "
+                                "wait "
+                                "before "
+                                "retrying "
+                                "when "
+                                "HTTP "
+                                "admission "
+                                "rejects "
+                                "a "
+                                "request "
+                                "at "
+                                "capacity.",
+                                "schema": {"type": "integer", "minimum": 0.0},
+                            },
+                        },
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "oneOf": [
+                                        {"$ref": "#/components/schemas/ReadinessResponse"},
+                                        {"$ref": "#/components/schemas/ErrorResponse"},
+                                    ]
+                                }
+                            }
+                        },
                     },
                 },
                 "security": [],
@@ -4600,19 +4647,14 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             "post": {
                 "tags": ["experience"],
                 "summary": "Generate an Experience Candidate",
-                "description": "Use the configured model and "
-                "caller-selected exact evidence; "
-                "persist only a schema-valid "
-                "pending Candidate. Generate a "
-                "proposed PowerContext Experience "
-                "from exact evidence only when the "
-                "user requests generation. The "
-                "result is a candidate for human "
-                "review, not an approved, "
-                "published, or executable artifact. "
-                "Inspect and report its actual "
-                "status; never approve it "
-                "automatically.",
+                "description": "Generate an Experience Candidate "
+                "from caller-selected exact "
+                "evidence when the user requests "
+                "generation. Report its actual "
+                "status. The Scope's automatic "
+                "approval policy may publish a new "
+                "Experience. A pending Candidate "
+                "requires explicit review.",
                 "operationId": "generate_experience",
                 "requestBody": {
                     "content": {
@@ -4622,7 +4664,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 },
                 "responses": {
                     "200": {
-                        "description": "A pending Candidate or an explicit semantic no-op.",
+                        "description": "A pending or automatically approved Candidate, or an explicit semantic no-op.",
                         "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
                         "content": {
                             "application/json": {"schema": {"$ref": "#/components/schemas/GeneratedCandidateResponse"}}
@@ -4717,17 +4759,14 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             "post": {
                 "tags": ["skill"],
                 "summary": "Generate a managed Skill Candidate",
-                "description": "Use the configured model with an "
-                "explicit provenance shape; persist only "
-                "a schema-valid pending Candidate. "
-                "Generate a proposed PowerContext Skill "
-                "from exact evidence only when "
-                "requested. The returned candidate "
-                "requires human review; generation does "
-                "not approve, install, publish, or "
-                "execute the Skill. Report the actual "
-                "candidate status and preserve the "
-                "current host approval boundary.",
+                "description": "Generate a Skill Candidate from exact "
+                "evidence when requested. Report its "
+                "actual status. The Scope's automatic "
+                "approval policy may publish a new Skill "
+                "derived from Experience. A pending "
+                "Candidate requires explicit review. "
+                "Export, installation and execution "
+                "remain explicit operations.",
                 "operationId": "generate_skill",
                 "requestBody": {
                     "content": {"application/json": {"schema": {"$ref": "#/components/schemas/GenerateSkillRequest"}}},
@@ -4735,7 +4774,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 },
                 "responses": {
                     "200": {
-                        "description": "A pending Candidate or an explicit semantic no-op.",
+                        "description": "A pending or automatically approved Candidate, or an explicit semantic no-op.",
                         "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
                         "content": {
                             "application/json": {"schema": {"$ref": "#/components/schemas/GeneratedCandidateResponse"}}
@@ -6366,6 +6405,23 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "current "
                 "head. "
                 "Replacing "
+                "merged "
+                "or "
+                "retired "
+                "Atomic "
+                "Memory "
+                "returns "
+                "409 "
+                "invalid_memory_state "
+                "even "
+                "when "
+                "If-Match "
+                "matches "
+                "the "
+                "current "
+                "content "
+                "revision. "
+                "Replacing "
                 "a "
                 "Prompt "
                 "requires "
@@ -6534,6 +6590,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "401": {"$ref": "#/components/responses/Unauthorized"},
                     "403": {"$ref": "#/components/responses/Forbidden"},
                     "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
                     "412": {"$ref": "#/components/responses/PreconditionFailed"},
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "428": {"$ref": "#/components/responses/PreconditionRequired"},
@@ -9278,6 +9335,22 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             },
             "Candidate": {
                 "properties": {
+                    "auto_approved_by": {
+                        "type": "string",
+                        "description": "Identity "
+                        "that "
+                        "automatically "
+                        "approved "
+                        "this "
+                        "version "
+                        "under "
+                        "its "
+                        "Scope "
+                        "and "
+                        "family "
+                        "configuration.",
+                        "nullable": True,
+                    },
                     "audit": {"$ref": "#/components/schemas/CandidateAudit", "nullable": True},
                     "permissions": {
                         "$ref": "#/components/schemas/CandidatePermissions",
@@ -15379,7 +15452,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "type": "object",
                 "required": ["scope_id", "origin", "source_refs", "artifact_refs"],
             },
-            "GeneratedCandidateStatus": {"type": "string", "enum": ["pending", "no_op"]},
+            "GeneratedCandidateStatus": {"type": "string", "enum": ["pending", "approved", "no_op"]},
             "GeneratedCandidateResponse": {
                 "properties": {
                     "status": {"$ref": "#/components/schemas/GeneratedCandidateStatus"},

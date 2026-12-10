@@ -1,6 +1,6 @@
 # PowerContext Desktop preview
 
-Internal Windows and macOS preview for [#1654](https://github.com/oceanbase/powercontext/issues/1654), following RFC #1455. It provides a packaged Tauri 2 shell with Home, Memories, Services & Agents, and bilingual Settings with light, dark, and system themes. Connection profiles, explicit activation, identity/readiness checks and exact Scope selection are implemented. Shared note saving, bounded FTS search and exact-version reading are implemented; release qualification remains open.
+Internal Windows, macOS, and optional Ubuntu 24.04 Linux preview for [#1654](https://github.com/oceanbase/powercontext/issues/1654), following RFC #1455. It provides a packaged Tauri 2 shell with Home, Memories, Services & Agents, and bilingual Settings with light, dark, and system themes. Connection profiles, explicit activation, identity/readiness checks and exact Scope selection are implemented. Shared note saving, bounded FTS search and exact-version reading are implemented; release qualification remains open.
 
 See [中文说明](README.zh.md) and the [security boundary](SECURITY.md). This is not a supported or signed release, and does not close #1654 or #1428.
 
@@ -26,9 +26,25 @@ Uninstall Desktop through Windows **Installed apps**. Uninstallation does not ma
 
 Repeated launches activate the existing window for this channel. Profile storage is exclusively owned until the application exits, preventing concurrent instances from overwriting saved connections. Late save completions cannot clear the unsaved-input warning of a new editor or Scope.
 
+## Run the installed Linux preview
+
+The Linux package is an optional Ubuntu 24.04 qualification target. It is intended for an actual GNOME login session on Wayland or X11, not Xvfb or a browser-only test. The package uses the current user's desktop session and does not install a system-level systemd unit. The acceptance harness uses `sudo -n` only for temporary package installation and removal; it must not replace an existing Desktop installation.
+
+From the repository root, run the installed UI partial acceptance after building or obtaining one Debian package:
+
+```sh
+uv run --locked python desktop/tests/installed_linux_ui.py \
+  --package "desktop/src-tauri/target/release/bundle/deb/PowerContext Desktop_0.1.0_amd64.deb" \
+  --session-type wayland \
+  --version 0.1.0 \
+  --output build/linux-installed-ui-wayland.json
+```
+
+Use `--session-type x11` in an X11 GNOME login. To exercise an upgrade, pass an earlier locally built Beta package with `--previous-package`; without it, the report explicitly records that upgrade was not tested. The harness seeds a real saved connection profile and an independent SQLite Server record, checks their supported reads before and after the upgrade, launches the installed Tauri application through `tauri-driver` and the selected `WebKitWebDriver`, captures evidence outside the temporary fixture directory, then removes the package and checks persistence again. To exercise connection, exact Scope selection, and memory save/search/exact read in the normal installed product, supply `--product-server-wheel` with a wheel whose digest and current API contract match a bundled product compatibility profile. The harness rejects mismatched wheels before installation. With an explicitly built `ci-fixtures` test package matching the qualified Server wheel, `--exercise-fixture-workflow` can test the same journey, but that is fixture evidence only: a normal release package does not embed that disposable profile. Do not click the window while the harness is running. This is not full #2111 qualification: packaged clipboard paste-back, observation views, personal setup, accessibility and layout checks remain open. A partial report must not be used to close #2111.
+
 ## Build on Windows
 
-Use Windows 11 x64, Visual Studio C++ Build Tools with a Windows SDK, Node **24.14.1**, pnpm **11.13.1**, Rust **1.95.0 MSVC**, **JDK 11 or newer with `java` available on `PATH`**, and WebView2. `desktop/.mise.toml`, `rust-toolchain.toml`, `pnpm-lock.yaml` and `src-tauri/Cargo.lock` pin the tools and dependencies independently of Python and the website.
+Use Windows 11 x64, Visual Studio C++ Build Tools with a Windows SDK, Node **24.14.1**, pnpm **11.13.1**, Rust **1.95.0 MSVC**, **JDK 11 or newer with `java` available on `PATH`**, and Evergreen WebView2. The frontend's Windows build target is Edge 111, corresponding to the Chromium 111 baseline of Tailwind CSS v4. `desktop/.mise.toml`, `rust-toolchain.toml`, `pnpm-lock.yaml` and `src-tauri/Cargo.lock` pin the tools and dependencies independently of Python and the website.
 
 The OpenAPI Generator used by `generate` and `generate:check` runs on Java. On the first run, `openapi-generator-cli` may download the pinned generator JAR from Maven Central, so the first generation or drift check requires network access. Subsequent runs can reuse the downloaded JAR.
 
@@ -63,11 +79,13 @@ The unsigned installer is for internal verification. If WebView2 is absent, its 
 
 Choose **Connect an existing service** on Home or in **Services & Agents**. Enter the service address and choose its authentication mode. Use HTTPS for remote services and a literal loopback address for local HTTP. Choose a [verified compatibility profile](src-tauri/src/connections/compatibility.json) that matches the Server deployment. Bearer credentials can stay in the system vault or be limited to the current session.
 
+For a new HTTPS connection to a service that uses a private CA, open **Advanced settings** and paste the PEM CA certificate from your administrator. Desktop trusts the certificate alongside system certificates for this connection and still verifies the hostname. Leave the field empty to use the system trust store alone.
+
 Confirm the connection, then use the space menu in the top bar to select an authorized space. The Desktop application verifies the target and credentials before enabling qualified operations.
 
 ## Save, search, and read a memory
 
-In **Memories**, choose **Record memory** and review the service and space before saving. Enter a keyword to search the selected space. The service returns at most ten matches. Open a result to read the exact version it names. If a save has an unknown outcome, search the original space to check whether it was recorded before trying again.
+In **Memories**, choose **Record memory** and review the service and space before saving. Enter a keyword to search the selected space. The service returns at most ten matches. Open a result to read the exact version it names. Use **Copy content** to copy its text and **Memory sources** to see any attached references. Expand **Revision details** and choose **Copy citation** to copy the artifact family, ID, and revision as JSON. If a save has an unknown outcome, search the original space to check whether it was recorded before trying again.
 
 ## Explicit readiness and connection identity
 
@@ -148,7 +166,11 @@ With a matching client contract, `sqlite-atomic-112db11e-v1` and `sqlite-atomic-
 
 ## Build on macOS
 
-Use macOS 12 or later, Xcode Command Line Tools (`xcode-select --install`), Node **24.14.1**,
+The Desktop app requires macOS 15.0 or later. Its frontend targets the
+[Safari 18 WebKit generation](https://webkit.org/blog/15865/webkit-features-in-safari-18-0/) included in
+macOS 15.0, which meets [Tailwind CSS v4's Safari 16.4 baseline](https://tailwindcss.com/docs/compatibility#browser-support).
+
+For development, use macOS 15.0 or later, Xcode Command Line Tools (`xcode-select --install`), Node **24.14.1**,
 pnpm **11.13.1**, Rust **1.95.0**, and **JDK 11 or newer with `java` available on `PATH`**.
 Build on the target architecture (Apple Silicon or Intel).
 
@@ -174,3 +196,5 @@ in the app first if their credentials must also be deleted.
 Builds are unsigned internal previews. Developer ID signing, notarization, clean-machine Gatekeeper,
 accessibility, actual IME input and installed-app Keychain prompts require separate qualification.
 The macOS CI jobs test Apple Silicon and Intel builds; their existence is not evidence of a passed run.
+See the [macOS qualification procedure](../docs/en/development/desktop-delivery-plan.md#macos-internal-preview)
+for installed checks on the minimum version under [#2109](https://github.com/oceanbase/powercontext/issues/2109).

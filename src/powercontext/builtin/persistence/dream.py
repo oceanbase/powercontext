@@ -18,10 +18,11 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import and_, func, insert, or_, select, update
+from sqlalchemy import Text, and_, cast, func, insert, or_, select, update
+from sqlalchemy.dialects.mysql import CHAR
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from powercontext.builtin.dream.bindings import binding_for_request
+from powercontext.builtin.dream.bindings import FAMILY_DREAM_BINDINGS, binding_for_request, operations_for_binding
 from powercontext.builtin.dream.models import (
     CreateDreamRunRequest,
     DreamError,
@@ -186,6 +187,37 @@ class DreamRepository:
             )
         )
         return int(value or 0)
+
+    async def has_pending(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        binding: str,
+        *,
+        through_generation: int | None = None,
+    ) -> bool:
+        operations = operations_for_binding(binding)
+        if not operations:
+            return False
+        matching = RUNS.c.operation.in_(tuple(op for op in operations if op != "revise_tags"))
+        tag_families = tuple(family for family, owner in FAMILY_DREAM_BINDINGS.items() if owner == binding)
+        if tag_families:
+            # Only Tag requests use a dynamic Family. Project that field without loading the request.
+            mysql = connection.dialect.name == "mysql"
+            encoding = CHAR(charset="utf8mb4") if mysql else Text()
+            family = func.json_extract(cast(RUNS.c.payload, encoding), "$.request.tag_target.target.family")
+            if mysql:
+                family = func.json_unquote(family)
+            matching = or_(matching, and_(RUNS.c.operation == "revise_tags", family.in_(tag_families)))
+        statement = select(RUNS.c.run_id).where(
+            RUNS.c.scope_id == scope_id,
+            RUNS.c.operation.in_(operations),
+            RUNS.c.status.in_(("queued", "running")),
+            matching,
+        )
+        if through_generation is not None:
+            statement = statement.where(RUNS.c.request_generation <= through_generation)
+        return await connection.scalar(statement.limit(1)) is not None
 
     async def next_pending(
         self,

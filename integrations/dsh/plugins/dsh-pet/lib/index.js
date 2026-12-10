@@ -102,6 +102,226 @@ var ServerResponseError = class extends ClientError {
 //#endregion
 //#region src/operations.generated.ts
 const OPERATIONS = {
+	bootstrap_organization: {
+		method: "POST",
+		path: "/v1/org-bootstrap",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	register_organization_account: {
+		method: "POST",
+		path: "/v1/org-registration",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	get_organization: {
+		method: "GET",
+		path: "/v1/orgs/{slug}",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["slug"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	edit_organization: {
+		method: "POST",
+		path: "/v1/orgs/{slug}/edit",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["slug"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	list_organization_members: {
+		method: "GET",
+		path: "/v1/orgs/{slug}/members",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["slug"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	list_organization_member_kinds: {
+		method: "GET",
+		path: "/v1/orgs/{slug}/member-kinds",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["slug"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	invite_organization_member: {
+		method: "POST",
+		path: "/v1/orgs/{slug}/members/invite",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["slug"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	edit_organization_member: {
+		method: "POST",
+		path: "/v1/orgs/{slug}/members/{member_id}/edit",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["slug", "member_id"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	remove_organization_member: {
+		method: "DELETE",
+		path: "/v1/orgs/{slug}/members/{member_id}",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["slug", "member_id"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	list_my_organizations: {
+		method: "GET",
+		path: "/v1/my/orgs",
+		location: null,
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	get_my_organization_session: {
+		method: "GET",
+		path: "/v1/my/org-session",
+		location: null,
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	rotate_organization_account_token: {
+		method: "PUT",
+		path: "/v1/my/account-token",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	list_my_organization_requests: {
+		method: "GET",
+		path: "/v1/my/org-membership-requests",
+		location: null,
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	accept_organization_request: {
+		method: "POST",
+		path: "/v1/my/org-membership-requests/{slug}/accept",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["slug"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	reject_organization_request: {
+		method: "POST",
+		path: "/v1/my/org-membership-requests/{slug}/reject",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["slug"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	list_organization_teams: {
+		method: "GET",
+		path: "/v1/orgs/{slug}/teams",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["slug"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	create_organization_team: {
+		method: "POST",
+		path: "/v1/orgs/{slug}/teams",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["slug"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [201],
+		emptyStatuses: []
+	},
+	assign_organization_team: {
+		method: "PUT",
+		path: "/v1/orgs/{slug}/members/{member_id}/team",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["slug", "member_id"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [204],
+		emptyStatuses: [204]
+	},
+	list_organization_projects: {
+		method: "GET",
+		path: "/v1/orgs/{slug}/projects",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["slug"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	create_organization_project: {
+		method: "POST",
+		path: "/v1/orgs/{slug}/projects",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["slug"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [201],
+		emptyStatuses: []
+	},
 	get_recall_manifest: {
 		method: "POST",
 		path: "/v1/recall/manifest",
@@ -2204,7 +2424,7 @@ var PowerContextClient = class {
 };
 
 //#endregion
-//#region src/prepared-context.ts
+//#region src/recall-query.ts
 const MAX_QUERY_CHARACTERS = 8192;
 const MAX_QUERY_BYTES = 8192;
 /**
@@ -2217,7 +2437,7 @@ function boundedRecallQuery(prompt) {
 	let start = characters.length;
 	let bytes = 0;
 	while (start > 0 && characters.length - start < MAX_QUERY_CHARACTERS) {
-		const size = Buffer.byteLength(characters[start - 1], "utf8");
+		const size = Buffer.byteLength(characters[start - 1] ?? "", "utf8");
 		if (bytes + size > MAX_QUERY_BYTES) break;
 		bytes += size;
 		start -= 1;

@@ -20,7 +20,7 @@ CI 的目标是让每次变更获得必要的验证，避免重复和过时的�
 
 根据下方表格选择资源池，再按工作负载调整测试命令和依赖输入。保留完整的 setup、安装和保存步骤：即使缓存命中，也要实际安装依赖并执行测试。Rust 示例展示如何复用已有验收工作流；新增 Gateway 用例时，扩展该工作流中的检查。新增 Rust job 时，依次使用 `setup-rust-toolchain`、`setup-rust-cache` 和 `setup-cargo-mirror`，构建后保存 Cargo 快照。工具链 setup 会核对所需组件是否已安装；选定的 Cargo 镜像配置供后续 Cargo 子进程使用，并保留已有自定义配置。官方回退只用于依赖下载，不重跑失败测试。Cargo 缓存快照本身不会重定向新的下载路径，此类路径应按下方缓存说明单独验证。
 
-内部缓存和镜像配置由 runner 提供。贡献者，包括 fork PR 作者，无需在 job 中填写服务地址或基础设施凭据。新依赖版本必须能在缓存未命中时正常安装，不要给每个 job 增加人工预热。被测行为是冷安装或首次启动时，要保留这些测试的冷启动语义。
+内部缓存和镜像配置由 runner 提供。贡献者，包括 fork PR 作者，无需在 job 中填写服务地址或基础设施凭据。新依赖版本必须能在缓存未命中时正常安装，不要给每个 job 增加人工预热。被测行为是冷安装或首次启动时，要保留这些测试的冷启动语义。新增下载源或客户端时，对照[自动下载覆盖范围](#automatic-download-coverage)，该节也说明了如何申请基础设施支持。
 
 检查实际执行任务的 `runs-on`、每个矩阵结果，以及被调用工作流的 runner 输入。选择器或调用方使用内部 runner，不代表后续任务也在内部。动态矩阵来源必须纳入 runner 校验，不能因为新表达式或生成器的结果无法确定就直接放行。使用外部 Linux runner 的例外，需要在 [runner 策略](https://github.com/oceanbase/powercontext/blob/master/.github/ci-runners.toml)中注明具体 job/target、所需能力和验证依据。
 
@@ -36,7 +36,7 @@ make ci-runners-check
 
 ## 入口和执行顺序
 
-面向 `master` 的普通 PR 和 `master` push 只启动 `Main`。其中 `CI preflight` 任务只检出一次仓库，在同一 runner 上分别执行范围检测、许可证、质量和 API 合约检查，再将完整变更范围传给现有可复用工作流。被调用工作流复用结果，不再分别分配 runner 检测变更；直接手动运行子工作流时仍自行检测范围。Desktop 的 `codex/desktop-preview` 分支和各工作流手动诊断入口仍可独立运行。
+面向 `master` 的普通 PR 和 `master` push 只启动 `Main`。其中 `CI preflight` 任务只检出一次仓库，在同一 runner 上分别执行范围检测、许可证检查、升级政策与持久化摘要验证、其余质量检查和 API 合约检查，再将完整变更范围传给现有可复用工作流。被调用工作流复用结果，不再分别分配 runner 检测变更；直接手动运行子工作流时仍自行检测范围。Desktop 的 `codex/desktop-preview` 分支和各工作流手动诊断入口仍可独立运行。
 
 Preflight 和 Docker 镜像构建使用 blobless checkout 保留全部提交和 tag：当前文件完整检出，历史文件内容在检查需要时再获取。历史依赖读取失败时，应选择当前事件允许的全部 CI 范围，不能将失败当成空依赖声明。迁移基线所需内容无法取得时，检查仍会失败。依赖缓存本身不缓存 Git 历史传输。
 
@@ -54,7 +54,7 @@ flowchart TD
   U --> R
 ```
 
-前置检查失败后，不展开后续测试和重型任务；Python 测试失败后，不展开依赖它们的后端、升级、平台和宿主任务。网站和文档检查可以在前置检查成功后与 Python 测试并行。失败保留在最终状态中，不因跳过后续任务而变绿。四项前置检查合并为一个任务，每次常规验证减少两次 runner 分配，许可证和质量检查之间也无需再次排队；每项检查仍有独立的步骤结果和日志。
+前置检查失败后，不展开后续测试和重型任务；Python 测试失败后，不展开依赖它们的后端、升级、平台和宿主任务。网站和文档检查可以在前置检查成功后与 Python 测试并行。失败保留在最终状态中，不因跳过后续任务而变绿。前置检查合并为一个任务，每次常规验证减少两次 runner 分配，许可证和质量检查之间也无需再次排队；每项检查仍有独立的步骤结果和日志。
 
 草稿 PR 不分配自动 CI runner。标记为 ready 时验证完整 PR；转回 draft 会取消旧运行。每个 PR 只保留最新一次自动运行。定时、push、手动入口使用不同的并发组，避免手动诊断取消主干或每日验证。并发组中的取消机制用于淘汰同一变更的旧运行，不作为跨 PR 的资源队列。
 
@@ -74,15 +74,49 @@ flowchart TD
 
 已有的 `ubuntu-*` 配置是历史状态，不是例外理由。仍使用 hosted 标签、却没有记录具体平台要求的 Linux 任务属于迁移缺口。`knowledge-base` 使用内部 standard 池，并通过共享缓存 helper 恢复 Python、npm 和浏览器下载；每个新 runner 仍会检查并安装浏览器系统依赖。托管资源候选构建的 `linux-x86_64` 目标也使用内部 standard 池，Windows 和 macOS 目标保留原有托管 runner。Ubuntu 软件包使用阿里云镜像，保留原有 Ubuntu 签名密钥、发行版和组件；依赖安装失败时恢复官方源重试。也要检查可复用工作流内部的 `runs-on`：`workflow_call` 不会继承调用方的 runner，只有被调用工作流明确声明时，才能使用对应的 runner 输入。OS 矩阵只调整 Linux 项，保留原生 macOS/Windows 项。
 
-复用 `setup-python-env`、`setup-uv`、`cache-npm`、`cache-pnpm` 等共用 action，以及完整的恢复、安装和保存步骤。只改标签或单独调用 `setup-uv`、缓存 helper，不会包装后续安装命令：普通 Python 安装使用 `setup-python-env`，npm/pnpm 安装使用 `PC_CI_NODE_INSTALLER` 提供的安装器。保留共用的 Python 阿里云镜像、npm/pnpm npmmirror 镜像、镜像直连、内部缓存和官方源回退，不改变锁定版本和哈希。不能假设这些 helper 会重定向或缓存所有工具 URL、浏览器下载和安装后脚本的网络请求；此类路径应分别验证。
+复用 `setup-python-env`、`setup-uv`、`cache-npm`、`cache-pnpm` 等共用 action，以及完整的恢复、安装和保存步骤。只改标签或单独调用 `setup-uv`、缓存 helper，不会包装后续安装命令：普通 Python 安装使用 `setup-python-env`，npm/pnpm 安装使用 `PC_CI_NODE_INSTALLER` 提供的安装器。保留共用的 Python 阿里云镜像、npm/pnpm npmmirror 镜像、镜像直连、内部缓存和官方源回退，不改变锁定版本和哈希。Pod 也会将原始命令和安装后脚本中的受支持下载接入下述透明下载缓存。helper 仍负责安装、重试或回退及快照行为；网络缓存不会替代这些步骤，也不覆盖任意 URL。
 
 Ubuntu 构建依赖使用 `install-ubuntu-packages`。它将 archive 和 security 仓库接到已配置的软件包缓存；未配置缓存时使用阿里云镜像，同时保留 suite、component、签名密钥、软件包版本和无关仓库。安装结束后恢复原有源和代理配置；镜像安装失败时，使用原有源重试。
 
 固定版本的工具链和组件使用 `setup-rust-toolchain`，Cargo 缓存恢复后使用 `setup-cargo-mirror`。Cargo helper 让后续构建子进程沿用选定的 registry，保留现有自定义配置，镜像失败时只对依赖下载使用官方源回退。
 
-Docker 构建使用 `setup-buildx`。BuildKit 运行在另一个容器中，需要单独配置守护进程的代理和 registry mirror；只传 Dockerfile 构建参数，无法覆盖 frontend 和基础镜像下载。helper 复用 runner 提供的容器可达代理及已配置镜像源。镜像工作流按架构将构建层存入已有内部 S3 缓存；未配置该服务时，不使用持久构建层缓存。除非 registry 运行了按需回源缓存，否则只能提供实际存储的镜像，不能认为一次公网 pull 成功就已填充共享存储。
+Docker 构建使用 `setup-buildx`。helper 复用 runner 提供的配置；内部基础设施还会自动准备标准 `docker-container` BuildKit builder，包括 registry mirror 和受支持 `RUN` 下载所需的证书信任。只传 Dockerfile 代理参数不等于完成这套接入。显式指定的自定义镜像或 runtime 配置会保留，需要单独验证。镜像工作流按架构将构建层存入已有内部 S3 缓存；未配置该服务时，不使用持久构建层缓存。构建层缓存、已有的镜像存储 registry 和公共 Docker Hub 按需回源缓存是不同的存储。
 
 新提交或新依赖版本在缓存未命中时也必须正常启动，不应给每个 job 增加人工预热。冷安装和首次启动验收要保留冷启动语义，不能用已缓存的工具或无关依赖绕过被测行为。已有 helper 的细节见下方依赖缓存存储章节。
+
+<a id="automatic-download-coverage"></a>
+
+### 自动下载覆盖范围
+
+内部 `light`、`python`、`standard` 三个池提供 Pod 级 HTTP(S) 出口路由。任务保留正常的固定版本下载地址和命令，由基础设施选择共享存储、受支持的国内镜像或出口代理。受支持的客户端即使不使用代理环境变量，也能通过透明路由接入。缓存按 HTTP 主机、路径和请求语义识别，不仅凭文件扩展名或 TCP 流量特征判断。请求能访问外网，不代表已经命中缓存。
+
+这套能力覆盖 runner 进程、通过配套 daemon/socket 创建的一次性 Docker 容器，以及使用 `docker-container` driver 的标准 OCI BuildKit `RUN` 步骤。基础设施提供标准证书信任和默认镜像配置，受支持的路径不需要 job 自建代理、安装 CA 或预热。BuildKit 的信任材料在执行时挂载，不写入镜像层。保留共用 setup helper 和已有网络、信任配置。独立的内层 Docker daemon、远程 builder、自定义 runtime 或 truststore、证书固定，以及 BuildKit `RUN` 内的 JVM，需要单独接入，不能默认继承这些能力。产出镜像时使用 BuildKit：对注入过信任材料的执行容器运行 `docker commit`，可能将运行时信任文件带入镜像。
+
+下表列出支持的 URL 类型，不表示对应主机上的所有请求都缓存：
+
+| 下载内容 | 自动处理方式 |
+| --- | --- |
+| `files.pythonhosted.org/packages/` 及受支持阿里云路径中的 PyPI 文件；PyPI simple 索引 | 包文件缓存，优先直连阿里云并保留官方回退；索引按选定源重新校验。 |
+| `registry.npmjs.org` / `registry.npmmirror.com` 的 npm/pnpm tarball 和包元数据 | tarball 优先直连 npmmirror 并保留官方回退；元数据按选定源重新校验。不缓存任意 registry API。 |
+| Cargo `.crate` 文件、crates.io sparse 索引及 Rust 分发归档 | crate 文件和固定日期或版本的 Rust 归档优先直连 rsproxy，并保留官方回退。sparse 索引和可变 channel 元数据重新校验；不默认覆盖自定义 registry。 |
+| Debian/Ubuntu 官方 archive、security 路径及受支持的阿里云对应路径 | `pool/` 包文件和 `by-hash/` 对象优先通过阿里云缓存并保留官方回退；发行版索引重新校验。第三方 APT 仓库需要单独支持。 |
+| 固定日期的 Python standalone 发行物；Node 精确版本归档及校验和、签名文件 | 通过对应的 npmmirror 二进制镜像缓存，保留官方回退。Node 版本索引和 `latest*` 路径重新校验。 |
+| Playwright 编号浏览器或工具构建 ZIP；Chrome for Testing 固定版本 ZIP | 缓存受支持的 Playwright CDN 路径，包括 `builds/cft/`，以及 Google 的 `chrome-for-testing-public/` bucket。其他 Google bucket 和任意浏览器地址不在覆盖范围内。 |
+| `download.docker.com/linux/static/` 的 Docker CLI 静态归档 | 固定版本归档从官方源下载并缓存；`docker-latest` 路径重新校验。 |
+| GitHub/codeload 中以完整 40 位提交 SHA 定位的源码归档 | 按需缓存；匹配的 tar 归档复用 Action 归档服务。ZIP 等其他表示保留独立标识。不缓存 Git clone/fetch 或 GitHub API 调用。 |
+| GitHub tag/branch 源码归档及 release 下载、asset 地址 | 重新校验原始源；仅有 release tag 不能证明内容不可变。 |
+| 通过配套 Docker/BuildKit mirror 进行的匿名公共 Docker Hub pull | 缓存并校验 manifest/blob 摘要，tag 重新校验。私有 pull、其他 registry 和 worker 的 kubelet/containerd 镜像拉取不在这套自动 mirror 覆盖范围内。 |
+
+对可缓存的同一不可变对象及相同响应表示，并发冷请求共用一次成功填充；对象保留期间，后续任务和 Pod 直接复用。受支持的新版本或新提交会按需填充。不同响应表示、失败或未完成的填充、对象删除，以及不允许共享的响应，可能需要再次回源。可变索引、tag 和 channel 会重新校验，确保仍能发现更新。元数据保留调用者选定的源，不会悄悄把官方索引替换成另一份镜像索引。版本、哈希、软件包签名和客户端校验保持不变。
+
+这是下载缓存，与依赖快照、已安装环境和构建层缓存分开。未知主机或路径、Go module 和 Maven 下载、带认证或 Cookie 的请求、Git 传输、GitHub artifact 及普通 API 流量，不保证自动对象缓存。UDP、QUIC 或 HTTP/3 能连通，也不代表存在 HTTP 对象缓存。原生 macOS/Windows 和其他 GitHub 托管任务沿用原有配置。
+
+新增 CI 时：
+
+1. 选择已有内部池，复制对应示例的共用 setup、安装和保存步骤。保留固定版本及完整性校验，对上述受支持路径使用正常下载命令。工作流不需要服务地址、基础设施凭据或人工预热。
+2. 确认每项下载发生在 runner、Docker 容器还是 BuildKit `RUN` 中。保留配套 daemon/socket、标准信任和镜像配置。软件包源受支持，不代表新的自定义客户端或 builder 也已覆盖。
+3. 新增下载路径时，在全新内部 runner 中验证未缓存的版本或提交，再从另一个 runner 复用。能读取响应头时，`X-CI-Cache` 会报告 `miss`、`coalesced`、`hit`、`revalidated`、`bypass` 或 `fallback`；同时保留实际安装和哈希校验结果。工具不显示这些响应头时，请基础设施维护者确认路径。下载命中不能跳过冷安装或首次启动测试中的实际安装。
+4. 下载源、URL 形式、协议或客户端不在支持列表内，或者无法确认是否覆盖时，**在 PR 中提及 @frf12，或开 issue 并提及 @frf12**。提供不含凭据或签名查询参数的公开源地址、固定版本及哈希、下载命令、runner 池、执行环境，以及相关 job 或日志链接，由基础设施维护者统一增加支持并验证。不要用 job 自建代理或预热步骤、关闭 TLS 校验、迁往外部 Linux runner，或增加任意并发限制来绕过缺口。
 
 <a id="hosted-linux-exceptions"></a>
 
@@ -190,7 +224,7 @@ Main 的 preflight 已检查全仓库的 lint 和格式；其 harness 验证运�
 
 ## 依赖缓存存储
 
-Harbor 任务容器有独立的文件系统；在 runner 中恢复依赖快照，不会填充内层的 apt、pip 或 uv 缓存。内部 runner 可通过 `PC_CI_PACKAGE_CACHE_ENDPOINT` 配置共享的[软件包下载服务](https://github.com/oceanbase/powercontext/blob/master/deploy/ci-package-cache/README.md)。Harness 将此地址经 Compose 传入，为 Debian 仓库和 Python 索引提供缓存。新容器仍从空的客户端缓存开始执行真实安装。服务将完整软件包持久保存，同一文件的并发未命中共用一次下载，并由服务负责镜像到官方源的回退。可变的软件包索引通过上游 ETag 或 Last-Modified 校验版本，未变化时复用本地内容，变化后重新获取，新增版本仍可发现；软件包哈希和 Debian 签名元数据保持不变。此覆盖范围限于已配置的仓库路径，不包括任意下载或已安装环境。
+Harbor 任务容器有独立的文件系统；在 runner 中恢复依赖快照，不会填充内层的 apt、pip 或 uv 缓存。内部 runner 可通过 `PC_CI_PACKAGE_CACHE_ENDPOINT` 配置共享的[软件包下载服务](https://github.com/oceanbase/powercontext/blob/master/deploy/ci-package-cache/README.md)。Harness 将此地址经 Compose 传入，为 Debian 仓库和 Python 索引提供缓存。新容器仍从空的客户端缓存开始执行真实安装。服务将完整软件包持久保存，同一文件的并发未命中共用一次下载，并由服务负责镜像到官方源的回退。可变的软件包索引通过上游 ETag 或 Last-Modified 校验版本，未变化时复用本地内容，变化后重新获取，新增版本仍可发现；软件包哈希和 Debian 签名元数据保持不变。这些显式 helper 路径继续受支持，并与[自动下载覆盖范围](#automatic-download-coverage)中的透明路由共用对象存储。服务缓存受支持的下载，不缓存已安装环境或任意 URL。
 
 自托管 Linux runner 提供 `PC_CI_CACHE_ENDPOINT` 时，共用缓存 action 会选择兼容 S3 的后端。以下配置由 runner Pod 提供，工作流文件不包含服务地址或凭据。
 
@@ -216,7 +250,7 @@ Linux 候选验收需要真实的 systemd 用户管理器。`ci_native_user_mana
 
 内部 Linux 镜像可以在 `/opt/powercontext-ci-tools` 下预装固定版本的 `license-eye` 可执行文件和 `skill-up`。工作流复用匹配的已安装工具，工具不存在时保留原有下载或构建路径。Helm 同样复用符合要求的已安装版本。
 
-Docker 镜像缓存与依赖快照分开配置。Runner 可以通过 `PC_CI_OCEANBASE_435_IMAGE` 和 `PC_CI_OCEANBASE_442_IMAGE` 使用对应固定版本 OceanBase 镜像的内部副本，也可以通过 `PC_CI_DOCKER_REGISTRY_MIRROR` 为嵌套 E2E daemon 指定 Docker Hub 镜像缓存；runner 外层 daemon 需要单独配置镜像缓存。嵌套 harness 也可以直接接收 `POWERCONTEXT_E2E_DOCKER_REGISTRY_MIRROR`。未配置这些变量时，沿用原有公共镜像地址和 daemon 行为。应逐个预热镜像，核对复制后的平台摘要，再将 runner 切换到内部副本。
+Docker 镜像缓存与依赖快照分开配置。Runner 可以通过 `PC_CI_OCEANBASE_435_IMAGE` 和 `PC_CI_OCEANBASE_442_IMAGE` 使用对应固定版本 OceanBase 镜像的内部副本，也可以通过 `PC_CI_DOCKER_REGISTRY_MIRROR` 为嵌套 E2E daemon 指定 Docker Hub 镜像缓存；runner 外层 daemon 需要单独配置镜像缓存。嵌套 harness 也可以直接接收 `POWERCONTEXT_E2E_DOCKER_REGISTRY_MIRROR`。未配置这些变量时，沿用原有公共镜像地址和 daemon 行为。配置显式存储的镜像副本时，应核对其平台摘要。普通受支持的公共 Docker Hub pull 会按需使用基础设施回源缓存，新 job 不需要镜像预热步骤。独立的内层 daemon 仍需单独配置并验证镜像路径。
 
 内部 mise 缓存还会单独保存启动所需的二进制、版本记录和签名校验文件，并在已安装工具恢复后恢复该快照，避免旧工具快照覆盖这些文件。固定版本的上游 action 仍会在本地校验二进制、安装项目工具并导出环境。已安装工具精确命中时，仍可保存尚未命中的启动快照；显式指定 mise 版本时使用独立的启动缓存键。只发布文件齐全的启动快照；校验文件缺失时仅跳过缓存写入，不使已成功的工具安装失败。
 
@@ -260,7 +294,7 @@ GitHub 语义参见 [concurrency](https://docs.github.com/en/actions/how-tos/wri
 
 `CI result` 依赖 Main 的全部根任务：任何失败或取消都会阻断；被选中范围对应的根任务必须成功，意外 skipped 或缺失同样阻断。仅由范围选择或数据库执行时间策略明确排除的任务允许跳过。夜间运行意外跳过原生前置任务仍会阻断门禁。
 
-`Upgrade release gate` 只在前置检查成功且明确未选择升级时接受 skipped。选中的升级必须成功：PR/push 要求 SQLite，夜间要求完整矩阵。旧运行被取消后，汇总门禁不会再分配 runner；任务内部的必要清理和诊断仍保留 `always()`。升级发布继续检查全矩阵和证据文件，不能用 CI 路径判定替代发布验收。
+`Upgrade release gate` 在前置检查成功后运行。只有在范围检测明确未选择升级时，它才接受验收任务跳过。选中的升级必须成功：PR/push 要求 SQLite，夜间要求完整矩阵。旧运行被取消后，汇总门禁不会再分配 runner；任务内部的必要清理和诊断仍保留 `always()`。升级发布继续检查全矩阵和证据文件，不能用 CI 路径判定替代发布验收。
 
 升级证据收集在普通 case 失败后仍执行，缺失或失败的证据无法通过；整个运行被取消后停止。Harness Acceptance 显式检查 validate 成功及取消状态，跳过重复的子流程范围检测不会连带跳过 SQLite/OceanBase 验收矩阵。
 
@@ -281,6 +315,8 @@ python3 scripts/ci_queue_report.py --repo oceanbase/powercontext \
 2. 如只剩被取消运行的汇总任务，核对父运行和 PR head 后清理旧运行；新工作流的取消条件用于防止重现。
 3. 区分排队和正在运行的 job，也区分资源声明与实际占用。内部任务检查 Pod Pending 原因、节点容量和扩容失败；hosted 任务检查组织容量和预算。缩小矩阵不能替代容量排障。
 4. 确定耗时发生在依赖下载、进程或服务启动，还是测试执行阶段。保留日志、浏览器 trace 和截图，Linux 失败优先在版本和运行配置对齐的内部 Pod 或 VM 复现，不靠反复外部重跑碰运气等绿。只有实测行为支持新的时间预算时才调整超时；保留行为断言，确定性缺陷先修复再重跑。
+
+启用 `pytest_ci_diagnostics` 时，失败的 setup、call 和 teardown 报告包含阶段墙钟耗时、进程 CPU 时间，以及第二代 GC 的起止时间、线程 CPU 时间和回收数量。这些标量记录保存在 `failures.jsonl` 中；通过的阶段不额外输出事件。观察器不改变 GC 阈值、调度或截止时间。长暂停需要与失败操作的时间线对应，不能单凭它认定 GC 是原因。Dashboard 处理状态片段的警告另外区分读取期限到期、API 读取错误和其他 `TimeoutError`。
 
 部署后连续观察至少一个完整工作日及一次每日完整验证：记录 ready PR 到基础检查完成、选中任务 job 级排队 p50/p95、实际 runner 分钟、取消但已消耗的分钟、每个 OS 的占用与失败重跑率。建议目标是基础检查 p95 小于 5 分钟、常规 PR 开始测试的等待 p95 小于 10 分钟；目标需要容量与运行数据验证，不是代码修改后的保证。
 
