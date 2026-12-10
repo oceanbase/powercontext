@@ -91,7 +91,7 @@ multi-node design, and this RFC solves them together with the queue.
 | queue | The channel between the master node and worker nodes. It may lose and duplicate messages |
 | claim | The record a worker node writes on the intent row to state "this Scope is being processed by me" |
 | failure report | The facts of the most recent failure, written on the intent row by a worker node |
-| scan interval | The time between two scans by the master node. Today it is fixed at 1 second |
+| scan interval | The time between two scans by the master node. The existing implementation fixes it at 1 second; this RFC makes it configurable, with a default of 1 second |
 | pop interval | The time between two pops from the queue by an idle worker node |
 | schedule interval | The automatic check period configured for each artifact type (interval or cron). Its meaning is unchanged |
 
@@ -460,10 +460,12 @@ With the memory queue, a change of master node is handled by these rules:
 - **A new term clears claims.** When its term starts, the master node clears all claims of the artifact types it is
   responsible for, so interrupted invocations can be put again immediately.
 - **A process that succeeds itself does not clear.** When a node loses the term and takes it back with no other node
-  holding it in between, the claims on the rows all belong to its own Worker processes that are still running, and
-  they are not cleared. The decision is based on the Lease row read when the term is acquired: its holder and
-  generation are still the values this process left from its previous term. The holder identity is regenerated every
-  time the process starts, so a restarted process always clears.
+  holding it in between, the claims on the rows usually belong to its own Worker processes that are still running,
+  and they are not cleared. A few may belong to invocations that an earlier master node started before it noticed
+  losing its term; those claims are valid too, and if that node has crashed they wait for expiry. The decision is
+  based on the Lease row read when the term is acquired: its holder and generation are still the values this process
+  left from its previous term. The holder identity is regenerated every time the process starts, so a restarted
+  process always clears.
 - **A node that lost the term only drains its local queue.** It stops scanning and putting, pops the messages in its
   local queue and drops them, and neither cancels Worker processes nor releases claims.
 
@@ -569,6 +571,13 @@ the marker and claim columns.
 - An old Worker process that resumes after a takeover cannot advance progress, publish, or acknowledge.
 - After terminating a worker node during execution, emptying the queue, or interrupting the queue connection,
   accepted work eventually completes, completed state is not repeated, and other Scopes keep advancing.
+- With the memory queue: a node that loses the term does not cancel its Worker processes; those whose claims the new
+  term cleared cannot advance progress, publish, or acknowledge, and those whose claims are still valid complete
+  normally. When the same process loses the term and takes it back with no other node holding it in between, running
+  invocations complete normally. After a process restart, or when another node held the term in between, the claims
+  of the previous term are cleared.
+- While idle with no artifact type at its schedule time, the master node executes no write transaction; once a
+  schedule time arrives, the automatic scan starts within one scan interval.
 - The three queue implementations pass the same contract tests. Results of real multi-node acceptance and of
   in-process doubles are reported separately.
 - A reproducible multi-Scope workload runs with one and with several worker nodes and reports work distribution,
