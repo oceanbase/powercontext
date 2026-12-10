@@ -32,15 +32,17 @@ from powercontext.builtin.artifacts.atomic_memory.extraction import (
     AtomicMemoryExtractionInput,
     project_atomic_memory_evidence,
 )
+from powercontext.builtin.artifacts.atomic_memory.processing import AtomicMemoryInputBudgetError
 from powercontext.builtin.artifacts.prompt import Prompt, PromptContent, PromptRegistry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
 from powercontext.builtin.artifacts.prompt.service import PromptService
-from powercontext.builtin.inference.errors import InferenceBudgetExceededError, InferencePrivacyError
+from powercontext.builtin.inference.errors import InferencePrivacyError
 from powercontext.builtin.inference.input_encoding import decode_input
 from powercontext.builtin.inference.models import InferenceUsage
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig, PrivacyPolicy, UpstreamProfile
 from powercontext.builtin.inference.usage import bind_usage_reporter, collect_input_encodings
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.processing_diagnostics import diagnostics_of
 from powercontext.builtin.runtime import composition
 from powercontext.builtin.runtime.atomic_memory_input import ATOMIC_MEMORY_INPUT_SCHEMA
 from powercontext.builtin.runtime.config import BuiltinConfig, InferenceConfig, RuntimeConfig
@@ -195,8 +197,11 @@ def test_stage_budget_uses_the_exact_input_sent_and_rejects_uncompressed_overflo
 
                 with collect_input_encodings() as reports:
                     if mode == "off":
-                        with pytest.raises(InferenceBudgetExceededError, match=r"atomic_memory\.extract"):
+                        with pytest.raises(AtomicMemoryInputBudgetError) as rejected:
                             await context.triggers.flush(limit=3)
+                        diagnostics = diagnostics_of(rejected.value)
+                        assert diagnostics is not None
+                        assert diagnostics.failure_location == "atomic_memory.extract"
                         assert (await context.triggers.cursor()).sequence == 0
                         assert prompts == reports == []
                     else:
@@ -471,7 +476,7 @@ def test_operation_budget_shrinks_the_window_without_skipping_sources(monkeypatc
                 scope = await contexts.get("bounded-operation")
                 for index in range(3):
                     await scope.sources.capture(ContentCapture(source_id=f"s-{index}", content="Fact " + "X" * 8000))
-                with pytest.raises(InferenceBudgetExceededError):
+                with pytest.raises(AtomicMemoryInputBudgetError):
                     await scope.triggers.flush(limit=3)
                 assert (await scope.triggers.cursor()).sequence == 0
                 first = await scope.triggers.flush(limit=3)

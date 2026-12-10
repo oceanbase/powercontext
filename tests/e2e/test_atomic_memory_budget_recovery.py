@@ -47,7 +47,11 @@ from powercontext.builtin.persistence.tables import MEMORY_WORK_BLOCKS_TABLE
 from powercontext.builtin.processing_diagnostics import diagnostics_of
 from powercontext.builtin.processing_status import ProcessingStatusApplication
 from powercontext.builtin.runtime import BuiltinConfig, CaptureSource, RuntimeConfig, open_builtin_runtime
-from powercontext.builtin.runtime.config import GenerationRequestBudgetConfig, InferenceConfig
+from powercontext.builtin.runtime.config import (
+    GenerationOperationBudgetConfig,
+    GenerationRequestBudgetConfig,
+    InferenceConfig,
+)
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingBlockedError
 from powercontext.builtin.scope import ScopeDraft
 from powercontext.builtin.triggers import SOURCE_WINDOW_TRIGGER_NAME
@@ -611,7 +615,10 @@ def test_retry_rejects_an_eligibility_change_at_the_commit_boundary(recovery_con
     asyncio.run(scenario())
 
 
-def test_spawned_supervisor_blocks_before_provider_calls_and_admits_other_scopes_after_restart(tmp_path, monkeypatch):
+@pytest.mark.parametrize("budget_boundary", ["source_preview", "serialized_request"])
+def test_spawned_supervisor_blocks_before_provider_calls_and_admits_other_scopes_after_restart(
+    tmp_path, monkeypatch, budget_boundary
+):
     import threading
     from collections import Counter
 
@@ -640,6 +647,11 @@ def test_spawned_supervisor_blocks_before_provider_calls_and_admits_other_scopes
         inference=InferenceConfig(
             generation_model="openai-chat:gpt-4o-mini",
             generation_base_url=AnyHttpUrl(f"http://127.0.0.1:{server.server_port}/v1"),
+            generation_operation_budgets={
+                "atomic_memory.extract": GenerationOperationBudgetConfig(input_tokens_limit=2000)
+            }
+            if budget_boundary == "serialized_request"
+            else {},
         ),
         runtime=RuntimeConfig(
             artifact_processing_families=("memory",),
@@ -654,7 +666,12 @@ def test_spawned_supervisor_blocks_before_provider_calls_and_admits_other_scopes
         async with open_builtin_runtime(config) as runtime:
             assert runtime.atomic_memory is not None
             scope = await _scope(runtime, "oversized")
-            await _oversized(runtime, scope)
+            if budget_boundary == "serialized_request":
+                await runtime.sources.for_scope(scope).capture(
+                    CaptureSource(source_id="oversized", content="X" * 2000, metadata={})
+                )
+            else:
+                await _oversized(runtime, scope)
             supervisor = runtime.artifact_processing_supervisor
             assert supervisor is not None
             await _wait(

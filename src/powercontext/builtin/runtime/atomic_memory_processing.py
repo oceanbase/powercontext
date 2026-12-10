@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 import math
 from base64 import urlsafe_b64encode
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import sha256
@@ -269,7 +269,7 @@ class AtomicMemorySourceWindowProcessor:
                 raise AtomicMemoryRecoveryUnavailableError
             async with self._bind_processing_prompts(scope_id):
                 value = await self._extraction_input(scope_id, eligible)
-                self._require_budget(self.pipeline, value, "atomic_memory.extract")
+                await self._check_extraction_budget(self.pipeline, value)
                 async with self.application.database.transaction() as connection:
                     await lock_memory_frontier(connection, scope_id)
                     await self.application.security.authorize(connection, scope_id, context, "read")
@@ -332,6 +332,63 @@ class AtomicMemorySourceWindowProcessor:
             ]),
             scope_id=scope_id,
         )
+
+    @contextmanager
+    def _extraction_budget_errors(self, value, preview):
+        """Retain Source-input identity while recording the actual request's rejection facts."""
+        try:
+            yield
+        except InferenceBudgetExceededError as error:
+            decision = error.decision
+            if (
+                error.requests_sent != 0
+                or decision.operation != "atomic_memory.extract"
+                or decision.phase != "initial_dispatch"
+                or decision.dimension not in {"input_tokens", "context_tokens"}
+            ):
+                raise
+            estimate = (
+                decision.estimated_value
+                if error.request_estimate is None
+                else error.request_estimate.estimated_input_tokens
+            )
+            # A separately limited provider may report input plus reserved output.
+            # Persist input-only quantities, as promised by the recovery contract.
+            budget = decision.limit_value - (decision.estimated_value - estimate)
+            if budget <= 0:
+                raise
+            fingerprint = sha256(preview.encode("utf-8")).hexdigest()
+            raise attach_diagnostics(
+                AtomicMemoryInputBudgetError(fingerprint),
+                ProcessingDiagnostics(
+                    stage=ProcessingStage.BUSINESS_VALIDATION,
+                    reason=ProcessingFailureReason.CONTEXT_OVERFLOW,
+                    input_item_count=len(value.evidence),
+                    estimated_input_tokens=estimate,
+                    effective_budget=budget,
+                    token_estimator_id=decision.estimator_id,
+                    failure_location="atomic_memory.extract",
+                ),
+            ) from error
+
+    async def _check_extraction_budget(self, pipeline, value):
+        preview = self._require_budget(pipeline, value, "atomic_memory.extract")
+        with self._extraction_budget_errors(value, preview):
+            if self.config.processing_mode == "one_pass":
+                conversation, evidence = self._one_pass_request(pipeline, value)
+                if conversation.fits(evidence):
+                    if pipeline.conversation_budget_check is not None:
+                        await pipeline.conversation_budget_check(
+                            ConversationTurn(
+                                instructions=conversation.instructions,
+                                message=evidence,
+                                check=parse_one_pass_entries,
+                                metadata=conversation.metadata,
+                            )
+                        )
+                    return
+            if pipeline.extraction_budget_check is not None:
+                await pipeline.extraction_budget_check(value)
 
     @staticmethod
     def _blocked_error(block):
@@ -666,7 +723,7 @@ class AtomicMemorySourceWindowProcessor:
             return workset, ()
         extraction_input = await self._extraction_input(scope_id, eligible)
         evidence = extraction_input.evidence
-        self._require_budget(pipeline, extraction_input, "atomic_memory.extract")
+        extraction_preview = self._require_budget(pipeline, extraction_input, "atomic_memory.extract")
         extraction_prompt = current_prompt("atomic_memory.extract")
         prompt_refs = (
             () if extraction_prompt is None or extraction_prompt.artifact is None else (extraction_prompt.artifact,)
@@ -678,7 +735,13 @@ class AtomicMemorySourceWindowProcessor:
         )
         if self.config.processing_mode == "one_pass":
             prepared = await self._prepare_one_pass(
-                scope_id, eligible, pipeline, context, extraction_input, local_policy=local_policy
+                scope_id,
+                eligible,
+                pipeline,
+                context,
+                extraction_input,
+                local_policy=local_policy,
+                extraction_preview=extraction_preview,
             )
             if prepared is not None:
                 return prepared
@@ -688,7 +751,8 @@ class AtomicMemorySourceWindowProcessor:
             eligible,
             prompt_refs,
         )
-        candidates = await pipeline.extract(extraction_input)
+        with self._extraction_budget_errors(extraction_input, extraction_preview):
+            candidates = await pipeline.extract(extraction_input)
         await self._authorize_model_input(scope_id, context, eligible, prompt_refs)
         admitted_prompts = {(ref.family, ref.artifact_id, ref.revision) for ref in prompt_refs}
         for ref in prompt_refs:
@@ -822,22 +886,14 @@ class AtomicMemorySourceWindowProcessor:
             artifacts.update(refs)
         return workset, tuple(artifacts.values())
 
-    async def _prepare_one_pass(self, scope_id, eligible, pipeline, context, extraction_input, *, local_policy):
-        """Prepare the window in one conversation, or return ``None`` when its input exceeds the budget.
-
-        The caller then prepares the window per candidate, which compares within the same budget in smaller batches.
-        """
+    def _one_pass_request(self, pipeline, extraction_input, *, prefixed=False):
+        """Build the same first conversation request for execution and recovery preflight."""
         if pipeline.conversation is None:
             raise InferenceUnavailableError(
                 "atomic-memory-generation", "One-pass processing requires a conversation generator"
             )
         extraction_prompt = current_prompt("atomic_memory.extract")
         reconciliation_prompt = current_prompt("atomic_memory.reconcile")
-        prompt_refs = tuple(
-            prompt.artifact
-            for prompt in (extraction_prompt, reconciliation_prompt)
-            if prompt is not None and prompt.artifact is not None
-        )
         extraction_rules = (
             pipeline.extraction_instructions if extraction_prompt is None else extraction_prompt.compiled_instructions
         )
@@ -861,27 +917,50 @@ class AtomicMemorySourceWindowProcessor:
             if pipeline.input_renderer is None
             else pipeline.input_renderer(extraction_input)
         )
+        if prefixed:
+            conversation = replace(
+                conversation,
+                generator=pipeline.prefixed_conversation,
+                instructions=one_pass_instructions(extraction_rules, guidance, evidence_in_prefix=True),
+                start=(prefix_start(extraction_input, conversation.estimate(evidence)),),
+                reconciler=None,
+            )
+            evidence = source_records(extraction_input.evidence)
+        return conversation, evidence
+
+    async def _prepare_one_pass(
+        self, scope_id, eligible, pipeline, context, extraction_input, *, local_policy, extraction_preview
+    ):
+        """Prepare one conversation, falling back to per-candidate comparison when necessary."""
+        conversation, evidence = self._one_pass_request(pipeline, extraction_input)
+        reconciliation_prompt = current_prompt("atomic_memory.reconcile")
+        prompt_refs = tuple(
+            prompt.artifact
+            for prompt in (current_prompt("atomic_memory.extract"), reconciliation_prompt)
+            if prompt is not None and prompt.artifact is not None
+        )
         if not conversation.fits(evidence):
             _log_one_pass("fallback", conversation, "entries_input_over_budget", conversation.estimate(evidence))
             return None
 
         async def converse(conversation: _OnePassConversation, first: str):
             return await self._converse_one_pass(
-                scope_id, eligible, context, conversation, first, extraction_input, prompt_refs, local_policy
+                scope_id,
+                eligible,
+                context,
+                conversation,
+                first,
+                extraction_input,
+                prompt_refs,
+                local_policy,
+                extraction_preview,
             )
 
         if pipeline.prefixed_conversation is not None and prefix_handle(extraction_input) is not None:
             # The agent's conversation already holds the evidence, so the first message only lists the Sources.
             try:
-                prefixed = _OnePassConversation(
-                    pipeline,
-                    pipeline.prefixed_conversation,
-                    one_pass_instructions(extraction_rules, guidance, evidence_in_prefix=True),
-                    metadata,
-                    self.config.input_tokens_limit,
-                    (prefix_start(extraction_input, conversation.estimate(evidence)),),
-                )
-                prepared = await converse(prefixed, source_records(extraction_input.evidence))
+                prefixed, first = self._one_pass_request(pipeline, extraction_input, prefixed=True)
+                prepared = await converse(prefixed, first)
             except PrefixedExtractionUnavailable as error:
                 reason = error.reason
             except InvalidInferenceOutputError as error:
@@ -899,12 +978,22 @@ class AtomicMemorySourceWindowProcessor:
         return await converse(conversation, evidence)
 
     async def _converse_one_pass(
-        self, scope_id, eligible, context, conversation, first, extraction_input, prompt_refs, local_policy
+        self,
+        scope_id,
+        eligible,
+        context,
+        conversation,
+        first,
+        extraction_input,
+        prompt_refs,
+        local_policy,
+        extraction_preview,
     ):
         """Run the steps of one conversation whose first message is ``first``; ``None`` when step 2 is over budget."""
         workset = AtomicMemoryWindowWorkset()
         await self._authorize_model_input(scope_id, context, eligible, prompt_refs)
-        entries = await conversation.turn(first, parse_one_pass_entries)
+        with self._extraction_budget_errors(extraction_input, extraction_preview):
+            entries = await conversation.turn(first, parse_one_pass_entries)
         await self._authorize_model_input(scope_id, context, eligible, prompt_refs)
 
         async def recall(query: str) -> tuple[str, ...]:
@@ -1430,7 +1519,7 @@ class AtomicMemorySourceWindowProcessor:
             estimated = pipeline.estimator.estimate(rendered)
         limit = self._input_limit(pipeline, key)
         if estimated <= limit:
-            return
+            return rendered
         if key == "atomic_memory.extract":
             # The local extraction preflight owns its durable rejection snapshot,
             # including when the operation request budget is the tighter limit.

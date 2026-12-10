@@ -1897,6 +1897,14 @@ async def _generation_pipelines(
                 max_requests=settings.generation_max_requests,
             ),
         )
+        memory_conversation = PydanticAIConversationGenerator(
+            model=generation_model,
+            limits=settings.generation_limits("atomic_memory.extract"),
+            model_settings=generation_request_settings,
+            name="atomic_memory_one_pass",
+            budget=settings.generation_budget("atomic_memory.extract"),
+            operation="atomic_memory.extract",
+        )
         generated_memory = AtomicMemoryGenerationPipeline(
             extractor=UsageReportingStructuredGenerator(memory_generator),
             reconciler=UsageReportingStructuredGenerator(memory_reconciler),
@@ -1908,16 +1916,9 @@ async def _generation_pipelines(
             },
             prefixed=prefixed,
             prefixed_conversation=prefixed_conversation,
-            conversation=UsageReportingStructuredGenerator(
-                PydanticAIConversationGenerator(
-                    model=generation_model,
-                    limits=settings.generation_limits("atomic_memory.extract"),
-                    model_settings=generation_request_settings,
-                    name="atomic_memory_one_pass",
-                    budget=settings.generation_budget("atomic_memory.extract"),
-                    operation="atomic_memory.extract",
-                )
-            ),
+            conversation=UsageReportingStructuredGenerator(memory_conversation),
+            extraction_budget_check=memory_generator.check_budget,
+            conversation_budget_check=memory_conversation.check_budget,
             reconciliation_conversation=UsageReportingStructuredGenerator(
                 PydanticAIConversationGenerator(
                     model=generation_model,

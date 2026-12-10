@@ -17,6 +17,11 @@ Multiple journal positions can still reduce their persisted window. At a window 
 `atomic_memory.extract` budget rejection becomes a durable `input_budget_exceeded` block. The cursor position,
 Source material and processing intent remain intact. No extraction request is sent and no partial Memory is published.
 
+This also covers the first serialized SDK request when the Source preview fits but provider templates or output schemas
+make the assembled input exceed its request budget. Only `initial_dispatch` input/context refusals for
+`atomic_memory.extract` with zero requests sent and a positive executable input allowance enter this recovery path. Output limits, output-correction retries,
+continuations, reconcile requests and provider failures retain their existing behavior.
+
 This policy applies to the automatic Source-window extraction path, including explicit flush of that path.
 Reconcile budget rejections, including those at the minimum comparison unit, retain their existing reduction and retry behavior;
 durable reconcile recovery is outside this contract. Provider errors, output validation and timeouts retain their own recovery behavior. A Source block does not prohibit
@@ -33,8 +38,13 @@ output or credentials. `input_fingerprint` is the complete extraction budget inp
 extraction snapshot; it is not an equality condition between rejected and retried inputs. Correcting prompts or rendering
 configuration may change the complete input. Retry checks the current complete input against the budget and retains the
 original rejection digest. The digest is recomputable when the Source, prompt, renderer and dependencies are unchanged
-and rendering is deterministic. Estimation and rejection hashing consume the same rendered string; the digest never replaces
+and rendering is deterministic. Source-preview estimation and rejection hashing consume the same rendered string; the digest never replaces
 the block identity, frontier or cursor-generation checks. Reconcile failures carry no extraction fingerprint.
+The digest always describes extraction instructions plus rendered Source evidence, not the serialized provider request.
+For a serialized-request rejection, the recorded estimate, budget and estimator identify that request's admission decision;
+they can differ from the Source-preview estimate. No request body or provider-request digest is persisted or used for matching.
+If admission compares input plus reserved output against a joint ceiling, persisted estimates and budgets exclude the
+output reserve so both retain their input-token meaning.
 An active marker and a unique frontier key admit one current block. Only retry acceptance changes the marker and writes
 its acceptance time and processing request generation. Accepted receipts have no automatic expiry, including after
 successful processing or disabling generation. Successful work creates no recovery record.
@@ -61,6 +71,13 @@ that still cannot fit returns HTTP 409 and retains the block. A blocked Source t
 returns HTTP 409 `atomic_memory_block_source_ineligible` with its block ID and Source reference, and leaves the block
 untouched. Source-read authorization runs on the original window before eligibility is judged, so a retry without read
 access fails with an authorization error and never reveals the Source reference. Generation unavailability returns 503.
+
+For the built-in SDK pipeline, preflight also assembles the current first extraction request and runs the same admission
+check used during generation. Successful admission stops before entering the HTTP transport or launching a model CLI;
+it produces no provider request, model output or billed usage. One-pass processing checks its current first conversation
+request, or the per-candidate request when selection falls back. Prefix optimizations qualify their ordinary fallback;
+preflight does not call the external prefix provider. Injected pipelines can supply extraction/conversation budget-check
+callbacks with the same zero-send contract; without those callbacks their recovery preflight retains the Source-preview check.
 
 After successful preflight, one transaction locks the frontier, rereads the receipt and cursor generation, rechecks Source
 access and eligibility, fences the cursor generation, requests pending processing and its intent, and records acceptance. Concurrent
@@ -157,6 +174,9 @@ Verify persisted oversized evidence, zero generation at rejection, unchanged Sou
 recovery, metadata-only admission, actual spawned Worker propagation, repeat scheduling and restart, unrelated Scope
 progress, authorization, exact lookup, insufficient-budget refusal, concurrent recovery, cancellation rollback and
 accepted-ID replay after processing or disabling generation.
+Cover a Source preview that fits while the serialized request does not: retain its block across restart, reject an
+uncorrected retry without sending, and accept an idempotent corrected retry that subsequently publishes. Check that
+request preflight is task-local and that a budget rejection after a provider response is not turned into an unsent block.
 
 SQLite and real embedded seekDB with a local scripted provider establish local handling. seekDB checks cover durable
 blocking, Runtime reopen, concurrent recovery, cancellation rollback, isolation of old receipts from new blocks, and

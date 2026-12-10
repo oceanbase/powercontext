@@ -2505,5 +2505,68 @@
       "remember_memory",
       "search_memory"
     ]
+  },
+  {
+    "id": "sqlite-early-release-6857412e-v1",
+    "serverCommit": "6857412e8192da74fcb96eb0b034aad2d8daab13",
+    "contractSha256": "4c4c26cd78c047375e211e824836d8d445e3b2a64ba39739192f0aa9227c40ee",
+    "artifactSha256": "3f569b816cbce4f74a2dc3edc5509ac54db895df31d2fb63e17426dbd22daa91",
+    "operations": [
+      "get_access_principal",
+      "get_artifact_revision",
+      "get_capabilities",
+      "get_connection_identity",
+      "get_default_scope",
+      "get_liveness",
+      "get_readiness",
+      "get_scope",
+      "get_server_info",
+      "get_stats",
+      "list_scopes",
+      "remember_memory",
+      "search_memory"
+    ]
+  },
+  {
+    "id": "sqlite-atomic-budget-4f2c8549-v1",
+    "serverCommit": "working-tree-sha256:4f2c85493dcfbb8e99ea5dead43662038e632a1173c3be6442161107a8d5296a",
+    "contractSha256": "67d2f6e9ea28b0bab0b79c3f638d9e374e6ce163c82e457ce1a65e84639ad46e",
+    "artifactSha256": "ea4cef0bc3bc783f8b9e9c9891701c46046e920d7db4fd01a5124c147d8082ae",
+    "operations": [
+      "get_access_principal",
+      "get_artifact_revision",
+      "get_capabilities",
+      "get_connection_identity",
+      "get_default_scope",
+      "get_liveness",
+      "get_readiness",
+      "get_scope",
+      "get_server_info",
+      "get_stats",
+      "list_scopes",
+      "remember_memory",
+      "search_memory"
+    ]
+  },
+  {
+    "id": "sqlite-atomic-request-43bf5854-v1",
+    "serverCommit": "working-tree-sha256:43bf5854a05f52f34afc09ea80e56dc3bfd5e59849f369cb77dd9312651aef5a",
+    "contractSha256": "67d2f6e9ea28b0bab0b79c3f638d9e374e6ce163c82e457ce1a65e84639ad46e",
+    "artifactSha256": "43776910aad2b365c6e964589c53ef1236e29cc0bf79d127d244123717a5350d",
+    "operations": [
+      "get_access_principal",
+      "get_artifact_revision",
+      "get_capabilities",
+      "get_connection_identity",
+      "get_default_scope",
+      "get_liveness",
+      "get_readiness",
+      "get_scope",
+      "get_server_info",
+      "get_stats",
+      "list_scopes",
+      "remember_memory",
+      "search_memory"
+    ]
   }
 ]

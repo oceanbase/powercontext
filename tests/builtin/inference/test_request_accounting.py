@@ -125,6 +125,44 @@ def _generator(
     )
 
 
+def test_budget_preflight_assembles_the_request_without_sending_or_poisoning_execution() -> None:
+    async def scenario() -> None:
+        provider = _Provider()
+        try:
+            generator = _generator(provider, _budget(10_000))
+            await generator.check_budget(Input(payload="evidence"))
+            assert provider.calls == []
+            # The task-local preflight must not suppress a concurrent real generation.
+            checked, generated = await asyncio.gather(
+                generator.check_budget(Input(payload="other evidence")),
+                generator.generate(Input(payload="evidence")),
+            )
+            assert checked is None
+            assert generated.output.answer == "ok"
+            assert len(provider.calls) == 1
+        finally:
+            await provider.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_budget_preflight_rejects_the_actual_request_without_sending() -> None:
+    async def scenario() -> None:
+        provider = _Provider()
+        try:
+            generator = _generator(provider, _budget(10))
+            with pytest.raises(InferenceBudgetExceededError) as rejected:
+                await generator.check_budget(Input(payload="evidence"))
+            assert rejected.value.requests_sent == 0
+            assert rejected.value.decision.phase == "initial_dispatch"
+            assert rejected.value.decision.estimated_value > 10
+            assert provider.calls == []
+        finally:
+            await provider.aclose()
+
+    asyncio.run(scenario())
+
+
 def test_rejected_request_never_reaches_the_provider() -> None:
     async def scenario() -> None:
         provider = _Provider()
