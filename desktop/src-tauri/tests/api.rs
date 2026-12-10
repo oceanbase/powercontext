@@ -202,6 +202,45 @@ async fn readiness_failure_is_a_fact_and_write_failure_keeps_dispatch_uncertaint
 }
 
 #[tokio::test]
+async fn readiness_distinguishes_admission_overload_from_invalid_response() {
+    let (api, request) = fixture(
+        503,
+        r#"{"error":{"code":"server_overloaded","message":"synthetic overload","details":null}}"#,
+    )
+    .await;
+    assert_eq!(api.readiness().await.err().unwrap().code, SafeError::Server);
+    request.await.unwrap();
+    let (api, request) = fixture(
+        503,
+        r#"{"error":{"code":"runtime_not_ready","message":"synthetic not ready","details":null}}"#,
+    )
+    .await;
+    assert_eq!(
+        api.readiness().await.err().unwrap().code,
+        SafeError::RuntimeNotReady
+    );
+    request.await.unwrap();
+    let (api, request) = fixture(503, r#"{"error":{"code":"server_overloaded"}}"#).await;
+    assert_eq!(
+        api.readiness().await.err().unwrap().code,
+        SafeError::InvalidResponse
+    );
+    request.await.unwrap();
+    let (api, request) = fixture(503, r#"{"error":{"message":"missing code"}}"#).await;
+    assert_eq!(
+        api.readiness().await.err().unwrap().code,
+        SafeError::InvalidResponse
+    );
+    request.await.unwrap();
+    let (api, request) = fixture(503, r#"{"status":"unexpected"}"#).await;
+    assert_eq!(
+        api.readiness().await.err().unwrap().code,
+        SafeError::InvalidResponse
+    );
+    request.await.unwrap();
+}
+
+#[tokio::test]
 async fn request_observations_keep_http_status_and_exclude_private_response_and_request_data() {
     let observations = SessionObservations::default();
     let (api, task) = fixture(
@@ -494,14 +533,22 @@ async fn replace_atomic_memory_sends_if_match_and_validates_incremented_revision
     let mut updated = atomic_revision();
     updated["revision"] = serde_json::json!(8);
     updated["content"]["text"] = serde_json::json!("revised immutable text");
+    updated["content"]["description"] = serde_json::json!("Custom label");
     let (api, request) = fixture(200, updated.to_string()).await;
     let reference = atomic_reference();
     let detail = api
-        .replace_atomic_memory("scope/中文?x", &reference, "note", "revised immutable text")
+        .replace_atomic_memory(
+            "scope/中文?x",
+            &reference,
+            "note",
+            "revised immutable text",
+            Some("Custom label"),
+        )
         .await
         .unwrap();
     assert_eq!(detail.artifact.revision, 8);
     assert_eq!(detail.text, "revised immutable text");
+    assert_eq!(detail.description.as_deref(), Some("Custom label"));
     let raw = request.await.unwrap();
     assert!(raw.starts_with(
         "PUT /proxy/%E4%B8%AD%E6%96%87/v1/scopes/scope%2F%E4%B8%AD%E6%96%87%3Fx/artifacts/atomic-memory/atomic%2F%3Fx "
@@ -519,7 +566,8 @@ async fn replace_atomic_memory_sends_if_match_and_validates_incremented_revision
             "content": {
                 "schema": "powercontext.atomic-memory.v1",
                 "kind": "note",
-                "text": "revised immutable text"
+                "text": "revised immutable text",
+                "description": "Custom label"
             }
         })
     );
@@ -532,7 +580,7 @@ async fn replace_atomic_memory_sends_if_match_and_validates_incremented_revision
     ] {
         let (api, request) = fixture(status, r#"{"detail":"private"}"#).await;
         let error = api
-            .replace_atomic_memory("scope/中文?x", &reference, "note", "revised")
+            .replace_atomic_memory("scope/中文?x", &reference, "note", "revised", None)
             .await
             .err()
             .unwrap();
@@ -544,7 +592,7 @@ async fn replace_atomic_memory_sends_if_match_and_validates_incremented_revision
     // Returning a non-incremented revision keeps dispatch uncertainty.
     let (api, request) = fixture(200, atomic_revision().to_string()).await;
     let error = api
-        .replace_atomic_memory("scope/中文?x", &reference, "note", "revised")
+        .replace_atomic_memory("scope/中文?x", &reference, "note", "revised", None)
         .await
         .err()
         .unwrap();

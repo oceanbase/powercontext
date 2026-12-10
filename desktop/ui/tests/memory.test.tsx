@@ -1187,6 +1187,7 @@ test("edits a loaded Atomic Memory, protects unsaved drafts, and syncs list and 
       artifact: original,
       kind: "preference",
       text: "Original memory wording",
+      description: "A custom catalog label",
       source_refs: [],
     });
   const replace = vi
@@ -1262,6 +1263,7 @@ test("edits a loaded Atomic Memory, protects unsaved drafts, and syncs list and 
     original,
     "preference",
     "Corrected memory wording",
+    "A custom catalog label",
   );
   expect(await screen.findByText("Memory updated")).toBeTruthy();
   expect(screen.queryByRole("dialog")).toBeNull();

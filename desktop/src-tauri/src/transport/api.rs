@@ -72,6 +72,9 @@ pub struct AtomicMemoryDetail {
     pub artifact: ArtifactReference,
     pub kind: String,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
     pub source_refs: Vec<SourceTypeReference>,
 }
 
@@ -397,8 +400,17 @@ impl ServerApi {
                 }
                 bytes.extend_from_slice(&chunk);
             }
-            serde_json::from_slice(&bytes)
-                .map_err(|_| failure(SafeError::InvalidResponse, request_id))
+            match serde_json::from_slice(&bytes) {
+                Ok(value) => Ok(value),
+                // Readiness treats 503 as a fact, but admission can also reject with
+                // an ErrorResponse before readiness is evaluated. Distinguish that
+                // contract-valid error from a malformed 503 payload.
+                Err(_) if status == 503 && allow_not_ready => Err(failure(
+                    error_response_code(&bytes).unwrap_or(SafeError::InvalidResponse),
+                    request_id,
+                )),
+                Err(_) => Err(failure(SafeError::InvalidResponse, request_id)),
+            }
         }
         .await;
         observation.finish(&result);
@@ -680,6 +692,7 @@ impl ServerApi {
         artifact: &ArtifactReference,
         kind: &str,
         text: &str,
+        description: Option<&str>,
     ) -> Result<AtomicMemoryDetail, ApiFailure> {
         validate_scope(scope)?;
         validate_atomic_reference(artifact)?;
@@ -690,7 +703,7 @@ impl ServerApi {
                 schema: Some(AtomicMemoryContentSchema::PowercontextAtomicMemoryV1),
                 kind: kind.to_owned(),
                 text: text.to_owned(),
-                description: None,
+                description: description.map(|value| Some(value.to_owned())),
             },
         };
         let body = serde_json::to_value(request)
@@ -823,6 +836,11 @@ fn parse_atomic_detail(
         },
         kind: kind.into(),
         text: text.into(),
+        description: match result.content.get("description") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(value)) => Some(value.clone()),
+            _ => return Err(SafeError::InvalidResponse),
+        },
         source_refs: result.sources,
     })
 }
@@ -902,15 +920,28 @@ async fn server_error_code(response: &mut reqwest::Response) -> SafeError {
         }
         bytes.extend_from_slice(&chunk);
     }
-    match serde_json::from_slice::<serde_json::Value>(&bytes)
+    server_error_code_from_body(&bytes).unwrap_or(SafeError::Server)
+}
+
+fn server_error_code_from_body(bytes: &[u8]) -> Option<SafeError> {
+    serde_json::from_slice::<serde_json::Value>(bytes)
         .ok()
         .as_ref()
         .and_then(|v| v.get("error"))
         .and_then(|v| v.get("code"))
         .and_then(|v| v.as_str())
-    {
-        Some("authentication_unavailable") => SafeError::AuthenticationUnavailable,
-        Some("runtime_not_ready") => SafeError::RuntimeNotReady,
+        .map(project_server_error_code)
+}
+
+fn error_response_code(bytes: &[u8]) -> Option<SafeError> {
+    let response: ErrorResponse = serde_json::from_slice(bytes).ok()?;
+    Some(project_server_error_code(&response.error.code))
+}
+
+fn project_server_error_code(code: &str) -> SafeError {
+    match code {
+        "authentication_unavailable" => SafeError::AuthenticationUnavailable,
+        "runtime_not_ready" => SafeError::RuntimeNotReady,
         _ => SafeError::Server,
     }
 }

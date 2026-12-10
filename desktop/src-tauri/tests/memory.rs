@@ -889,7 +889,7 @@ async fn replace_atomic_memory_enforces_if_match_conflict_permission_unknown_and
     assert_eq!(
         fixture
             .manager
-            .replace_atomic_memory(generation - 1, &artifact, "note", "updated body")
+            .replace_atomic_memory(generation - 1, &artifact, "note", "updated body", None)
             .await
             .err()
             .unwrap()
@@ -907,7 +907,7 @@ async fn replace_atomic_memory_enforces_if_match_conflict_permission_unknown_and
         fixture.replace_status.store(status, Ordering::Relaxed);
         let outcome = fixture
             .manager
-            .replace_atomic_memory(generation, &artifact, "note", "updated body")
+            .replace_atomic_memory(generation, &artifact, "note", "updated body", None)
             .await
             .unwrap();
         assert_eq!(outcome.record.status, WriteStatus::Failed);
@@ -920,7 +920,7 @@ async fn replace_atomic_memory_enforces_if_match_conflict_permission_unknown_and
     let before = fixture.replace_requests.lock().unwrap().len();
     let unknown = fixture
         .manager
-        .replace_atomic_memory(generation, &artifact, "note", "private updated body")
+        .replace_atomic_memory(generation, &artifact, "note", "private updated body", None)
         .await
         .unwrap();
     assert_eq!(unknown.record.status, WriteStatus::Unknown);
@@ -937,7 +937,7 @@ async fn replace_atomic_memory_enforces_if_match_conflict_permission_unknown_and
     fixture.manager.observations().reset().unwrap();
     let succeeded = fixture
         .manager
-        .replace_atomic_memory(generation, &artifact, "note", "clean revision 3")
+        .replace_atomic_memory(generation, &artifact, "note", "clean revision 3", None)
         .await
         .unwrap();
     assert_eq!(succeeded.record.status, WriteStatus::Succeeded);
@@ -968,7 +968,13 @@ async fn replace_atomic_memory_enforces_if_match_conflict_permission_unknown_and
     let artifact_clone = artifact.clone();
     let in_flight = tokio::spawn(async move {
         manager
-            .replace_atomic_memory(generation, &artifact_clone, "note", "late private body")
+            .replace_atomic_memory(
+                generation,
+                &artifact_clone,
+                "note",
+                "late private body",
+                None,
+            )
             .await
     });
     tokio::time::timeout(

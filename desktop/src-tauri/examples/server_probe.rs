@@ -351,15 +351,49 @@ async fn run() {
             .any(|s| s == op)
     }) {
         let mutation_keyword = format!("mutate{}", uuid::Uuid::new_v4().simple());
-        let created = manager
-            .remember(generation, &format!("{mutation_keyword} initial body"))
+        let custom_description = "A custom catalog label";
+        let mut builder = reqwest::Client::builder().no_proxy();
+        if let Some(pem) = &fixture.ca_pem {
+            builder = builder
+                .add_root_certificate(reqwest::Certificate::from_pem(pem.as_bytes()).unwrap());
+        }
+        let client = builder.build().unwrap();
+        let post = |path: &str| {
+            let request = client.post(format!("{}{path}", fixture.endpoint));
+            match raw["token"].as_str() {
+                Some(token) => request.bearer_auth(token),
+                None => request,
+            }
+        };
+        let created: powercontext_desktop::transport::wire::MemoryMutationResponse = post(
+            "/v1/memory/remember",
+        )
+        .json(&serde_json::json!({
+            "scope_id": fixture.scope_id, "kind": "note",
+            "text": format!("{mutation_keyword} initial body"), "description": custom_description
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        let original = manager
+            .atomic_memory_entry(generation, &created.records[0].artifact)
             .await
             .unwrap();
-        assert_eq!(created.record.status, WriteStatus::Succeeded);
-        let original = &created.result.unwrap().records[0];
+        assert_eq!(original.description.as_deref(), Some(custom_description));
         let edited_text = format!("{mutation_keyword} revised body");
         let replaced = manager
-            .replace_atomic_memory(generation, &original.artifact, &original.kind, &edited_text)
+            .replace_atomic_memory(
+                generation,
+                &original.artifact,
+                &original.kind,
+                &edited_text,
+                original.description.as_deref(),
+            )
             .await
             .unwrap();
         assert_eq!(replaced.record.status, WriteStatus::Succeeded);
@@ -371,6 +405,24 @@ async fn run() {
             .await
             .unwrap();
         assert_eq!(readback.text, edited_text);
+        assert_eq!(readback.description.as_deref(), Some(custom_description));
+        let search: serde_json::Value = post(&format!(
+            "/v1/scopes/{}/artifacts/atomic-memory/search",
+            fixture.scope_id
+        ))
+        .json(&serde_json::json!({"query": mutation_keyword, "mode": "text"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        let hit = &search["results"][0];
+        assert_eq!(hit["artifact_id"], revised.artifact.artifact_id);
+        assert_eq!(hit["revision"], revised.artifact.revision);
+        assert_eq!(hit["content"]["description"], custom_description);
         // Stale If-Match against the superseded revision must fail with Conflict.
         let stale_replace = manager
             .replace_atomic_memory(
@@ -378,6 +430,7 @@ async fn run() {
                 &original.artifact,
                 &original.kind,
                 "stale write",
+                original.description.as_deref(),
             )
             .await
             .unwrap();

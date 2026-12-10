@@ -20,6 +20,7 @@ pub mod credentials;
 mod desktop_preferences;
 pub mod error;
 pub mod ipc;
+pub mod local_models;
 pub mod native_menu;
 pub mod ops_bridge;
 pub mod session_observations;
@@ -72,6 +73,10 @@ pub fn run() {
             commands::ops_operation_status,
             commands::ops_cancel,
             commands::ops_resume,
+            commands::ops_local_model_status,
+            commands::ops_check_local_model,
+            commands::ops_save_local_model_config,
+            commands::ops_check_agent_model_config,
             commands::remember_memory,
             commands::search_memory,
             commands::atomic_memory_entry,
@@ -123,6 +128,16 @@ pub fn run() {
                     std::io::Error::other("Desktop profile storage is already in use").into(),
                 );
             }
+            let local_models = app
+                .path()
+                .app_data_dir()
+                .map_err(|_| error::SafeError::Storage)
+                .and_then(|dir| {
+                    local_models::LocalModelStore::open(
+                        dir.join("local-models.json"),
+                        std::sync::Arc::new(credentials::NativeVault),
+                    )
+                });
             let observations = manager
                 .as_ref()
                 .map(|manager| manager.observations().clone())
@@ -134,6 +149,7 @@ pub fn run() {
             );
             app.manage(observations.clone());
             app.manage(commands::HostState { manager });
+            app.manage(commands::LocalModelState(local_models));
             app.manage(
                 ops_bridge::OpsHost::new(app.path().resource_dir().ok(), local_data, home)
                     .with_observations(observations),

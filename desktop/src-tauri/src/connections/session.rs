@@ -1466,10 +1466,12 @@ impl ConnectionManager {
         artifact: &ArtifactReference,
         kind: &str,
         text: &str,
+        description: Option<&str>,
     ) -> Result<AtomicMemoryEditOutcome, ApiFailure> {
         let artifact = artifact.clone();
         let kind = kind.to_owned();
         let text = text.to_owned();
+        let description = description.map(str::to_owned);
         if let Err(code) = crate::transport::validate_atomic_reference(&artifact)
             .and_then(|()| crate::transport::validate_kind(&kind))
             .and_then(|()| crate::transport::validate_text(&text))
@@ -1487,8 +1489,14 @@ impl ConnectionManager {
                 generation,
                 ObservedOperation::ReplaceArtifact,
                 move |api, scope_id| async move {
-                    api.replace_atomic_memory(&scope_id, &artifact, &kind, &text)
-                        .await
+                    api.replace_atomic_memory(
+                        &scope_id,
+                        &artifact,
+                        &kind,
+                        &text,
+                        description.as_deref(),
+                    )
+                    .await
                 },
                 |detail| vec![detail.artifact.clone()],
             )

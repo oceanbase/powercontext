@@ -1666,6 +1666,7 @@ export function MemoryWorkspaceContent({
         editing.entry.artifact,
         editing.entry.kind,
         editDraft,
+        editing.entry.description,
       );
       finish?.(outcome.record);
       if (!mountedRef.current) return;

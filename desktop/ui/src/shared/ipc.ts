@@ -81,12 +81,14 @@ export const desktopApi = {
     artifact: ArtifactReference,
     kind: string,
     text: string,
+    description?: string,
   ) =>
     invoke<AtomicMemoryEditOutcome>("replace_atomic_memory", {
       generation,
       artifact,
       kind,
       text,
+      description,
     }),
   forgetAtomicMemory: (
     generation: number,
