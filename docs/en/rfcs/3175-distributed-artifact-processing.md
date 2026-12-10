@@ -530,7 +530,7 @@ claims nor validates claims.
 
 | Data | Origin | Where |
 |---|---|---|
-| State of one Scope | The claim and failure report on the intent row | The status API, and the Dashboard processing-status page that reads it; any node can answer |
+| State of one Scope | The claim and failure report on the intent row | The status API and the Dashboard pages that read it, and the per-Scope processing observations of `POST /v1/stats`; any node that runs background processing can answer |
 | Number of Scopes with unfinished requests, number of Scopes with unprocessed content | Counted on the two new indexes at the existing 30-second observation cadence, with a cap on the count | `/metrics` of the master node |
 | Queue length | `size` | `/metrics` of the master node |
 | Number of Scopes in progress, in backoff, and blocked | Observations from the master node's scans; not guaranteed to be complete | `/metrics` of the master node |
@@ -540,6 +540,16 @@ claims nor validates claims.
 The Dashboard does not show deployment-wide counts; they are exposed through `/metrics` only. The Dashboard's
 extraction diagnostics read this node's most recent success and failure times; with several worker nodes they reflect
 the invocations executed by the node serving the page, not the whole deployment.
+
+The state of one Scope is decided by its own intent row alone, and the per-Scope processing observations returned by
+`POST /v1/stats` use the same rules as the status API. Two externally visible behaviors change; the fields and enums
+of both APIs stay the same:
+
+- The reason `waiting_capacity` is no longer produced. Capacity belongs to the artifact type, not to one Scope; to
+  see whether processing is falling behind, read the queue length and each node's Worker usage. A queued Scope always
+  returns `waiting_dispatch`.
+- For a Scope with unprocessed content and no request, `executor.state` in the status API changes from `idle` to
+  `dirty`; its reason stays `idle`.
 
 Deployment-wide counts are emitted by the master node only and are not counted once per replica. New fields follow
 the existing observability conventions, and execution identities do not enter metric labels.
