@@ -239,7 +239,7 @@ flowchart TD
     D -- Yes --> S[Skip]
     D -- No --> E{Failure report still within backoff?}
     E -- Yes --> S
-    E -- No --> F{Domain block check reports a block?}
+    E -- No --> F{Block report not yet due for recheck?}
     F -- Yes --> S
     F -- No --> P[put]
 ```
@@ -251,7 +251,7 @@ What each condition reads and what it guarantees:
 | Queue not full | `size` | The queue is bounded; the master node does no useless scans when consumption falls behind |
 | Unexpired claim | `claim_token` and `claim_expires_at` on the row | A Scope being processed is not put again |
 | Backoff | `last_report` on the row | A repeatedly failing Scope is retried at intervals and does not occupy Worker budget |
-| Domain block | The block check registered by the artifact type (Section 7 of RFC 1515) | A Scope that needs manual handling does not enter the queue |
+| Domain block | `last_report` on the row (`category = blocked`) | A Scope confirmed as blocked does not enter the queue before its recheck time |
 
 Whether a Scope is "already in the queue but not yet popped" is not decided by the master node; the deduplication in
 `put` handles it. The master node keeps no record of "recently put" Scopes.
@@ -289,11 +289,16 @@ renewal fails, at most one renewal period later (one third of the Lease duration
 itself is unchanged. Extra messages that the old master node puts during this time are corrected by queue
 deduplication and claims.
 
-Only the request scan, block checks, and the queue length query run at every scan interval. Request scans and block
-checks are read-only. They do not validate the Lease term and do not rely on transactional
-consistency. When a scan reads stale data, or an old master node that lost its term keeps putting, the only
+Only the request scan and the queue length query run at every scan interval. The request scan is read-only. It does
+not validate the Lease term and does not rely on transactional consistency. When a scan reads stale data, or an old master node that lost its term keeps putting, the only
 consequence is a few extra or missing messages. Queue deduplication, claims, and the version comparison correct that,
 exactly as they correct duplicates produced by the queue itself.
+
+The master node does not call the block check registered by an artifact type (Section 7 of RFC 1515); it only reads
+block reports already confirmed on the row. A block check may save domain records, and it assumes that the Scope has
+no executor at that moment. After the master node reads "no claim", another node may already have claimed the Scope
+and started executing, so the state read by a scan cannot establish that assumption. The check is run by the worker
+node that holds the claim; see Section 4.
 
 ## 4. Worker node: consumption
 
@@ -310,8 +315,18 @@ flowchart TD
     V -- Yes --> F{Invocation admission filter passes?}
     F -- No --> X
     F -- Yes --> G[Write the claim and commit]
-    G --> H[Start the Worker process]
+    G --> K{Block check reports a block?}
+    K -- Yes --> R[Write a blocked report and clear the claim]
+    K -- No --> H[Start the Worker process]
 ```
+
+When the artifact type registers a block check, the worker node runs it after the claim commits and before it starts
+the Worker process. The check and the claim validation share one transaction: the check first takes the locks it
+needs in the artifact type's own order, and the transaction then locks the intent row and confirms that the claim
+still belongs to this invocation; if it does not, the whole transaction rolls back. Holding the claim guarantees that
+no other valid executor exists, which is what allows the check to save a condition such as an exhausted budget as a
+block record. When the check reports a block, the same transaction writes a report with `category = blocked` and
+clears the claim, and no Worker process starts. An artifact type without a block check starts right after the claim.
 
 What a claim writes: `claim_token` is the newly generated `worker_id` of this invocation; `claim_expires_at` is the
 current database time plus the artifact type's Worker timeout and a 60-second margin. The `requested_generation` at
@@ -364,6 +379,12 @@ the durable acknowledgement as in RFC 1515; a missing acknowledgement is treated
 `last_report` in one short transaction that validates `claim_token`, and increments `report_generation`. If the claim
 no longer belongs to it, it writes nothing.
 
+- A failure-settlement callback registered by the artifact type (for example, Topic Memory recording the end time and
+  error code of an attempt) runs inside this transaction under the same claim validation: the callback first takes
+  its locks in the artifact type's own order and writes, and the transaction then locks the intent row and validates
+  the claim. If the claim does not belong to this invocation, the callback's writes roll back with everything else.
+  The callback never writes after the claim is released, so it cannot modify a new attempt that a successor has
+  already started.
 - When this transaction itself fails, the worker node retries; if it still fails, the claim is kept until it expires
   and is not cleared on its own. Clearing the claim without writing the report would let a failed Scope bypass
   backoff.
@@ -388,7 +409,7 @@ The structure of `last_report` is fixed:
 | Field | Meaning |
 |---|---|
 | `version` | Structure version |
-| `category` | `failure` (an actual failure, including timeouts and a missing durable acknowledgement) or `blocked` (a domain block the processor found while running) |
+| `category` | `failure` (an actual failure, including timeouts and a missing durable acknowledgement) or `blocked` (a domain block found by the block check before starting or by the processor while running) |
 | `failures` | Number of consecutive actual failures. Only `failure` increments it |
 | `failed_at` | Database time |
 | `request_generation` | The request generation acknowledged by the invocation that wrote the report |
@@ -407,34 +428,53 @@ The backoff policy exists only on the master node, which computes it from `last_
 | `category` | Handling by the master node |
 |---|---|
 | `failure` | Exponential backoff by `failures` from `failed_at`: starting at 30 seconds, capped at 30 minutes, with jitter derived deterministically from the Scope and the failure count |
-| `blocked` | Wait 5 minutes as in Section 7 of RFC 1515 and then run the block check again; recheck early when `requested_generation` is greater than the report's `request_generation` |
+| `blocked` | Wait 5 minutes as in Section 7 of RFC 1515 and then put the Scope again, so that the worker node holding the claim runs the block check again; put early when `requested_generation` is greater than the report's `request_generation` |
 
 - The failure count and failure time are stored on the row, so backoff stays in effect across leadership changes and
   restarts.
 - Retries have no count limit and failed input is not skipped automatically, as in RFC 1515.
-- Blocks have two origins. A block reported by a worker node is stored in `last_report` on the row, and its recheck
-  time is computed from `failed_at`. A block that the master node finds itself before putting is kept only in its
-  memory, bounded, and is checked again after a leadership change.
-- A blocked Scope does not enter the queue directly when its recheck time arrives. The block check runs again, and the
-  Scope is put only if it passes. A block is lifted through the disposition defined by the artifact type (for example,
-  the administrator retry of Topic Memory). For an artifact type that registers no block check, the Scope is put again
-  directly when the recheck time arrives.
+- A block is stored in one place only: `last_report` on the row. A worker node writes it, either from the block check
+  before starting (Section 4) or from what the processor finds while running. The master node keeps no block records
+  of its own, and nothing needs rechecking after a leadership change.
+- A Scope whose recheck time has arrived enters the queue again. The worker node that claims it runs the block check
+  again; if the Scope is still blocked, the report is rewritten and no Worker process starts. A block is lifted
+  through the disposition defined by the artifact type (for example, the administrator retry of Topic Memory).
 
 ## 8. Topic Memory
 
 The Topic Memory processor validates the Supervisor term directly and stores the term identity on its work-budget
 records. This RFC makes the minimum replacement:
 
-- Its 7 term validations become claim validations at the same positions.
+- Its 7 term validations become claim validations, placed according to the lock order of Section 5. The existing term
+  validations sit at the start of their transactions, and some of those transactions then lock the Source head before
+  the intent row. A claim validation locks the intent row, so it goes after the locks the transaction already takes
+  and does not keep the position of the term validation. The intent row lock is held until commit, so the second
+  validation at the end of a transaction is no longer needed.
 - The schema of the work-budget table (`pc_topic_memory_work_budgets`) is unchanged. When an attempt starts, the
   `holder_id` column, which used to hold the term holder, holds the claim token instead, and the other two term
   columns are left null.
 - The two places that read these columns (the processing-status query and block recovery) used to compare them with
-  the Lease row. They compare with the claim on the intent row instead: `holder_id` equal to `claim_token` with an
-  unexpired claim means the attempt is still running.
+  the Lease row. They compare with the claim on the intent row instead: `holder_id` equal to `claim_token` means the
+  attempt is still in progress. The comparison looks at the token only, not at whether the claim has expired, in line
+  with Section 5: an executor whose claim has expired but has not been overwritten may still commit, so it still
+  counts as in progress.
+- Its registered block check is run by the worker node holding the claim, as in Section 4, and its failure-settlement
+  callback runs in the claim-validating transaction, as in Section 6.
 
-Without these three changes a worker node has no term to write, and the recovery logic would judge a running attempt
-as interrupted and create a block record.
+Without these changes a worker node has no term to write, and the recovery logic would judge a running attempt as
+interrupted and create a block record.
+
+The meaning of `blocked` is unchanged: the attempt has ended, and its late result cannot be published. A block record
+is saved in two cases only, and in both the commits of the earlier executor are certain to fail:
+
+| Saved by | Condition | Why the earlier executor cannot publish |
+|---|---|---|
+| The worker node holding the claim (block check before starting) | It holds the claim | Its claim was overwritten by this claim |
+| The status query and block recovery | `holder_id` on the budget row differs from `claim_token` on the intent row, or the row has no claim | Its claim was released or overwritten |
+
+While a claim has expired but has not been overwritten, the Scope shows as pending rather than blocked. The master
+node puts a Scope with an expired claim again in its next scan, and the worker node that takes over overwrites the
+claim and runs the block check, so this period is bounded.
 
 Its work budget, blocking, and administrator retry (RFC 2018) are domain rules unique to this artifact type and are
 not changed here. Migrating it to the invocation helper shared by other processors is separate follow-up work.
@@ -586,6 +626,10 @@ the marker and claim columns.
   normally. When the same process loses the term and takes it back with no other node holding it in between, running
   invocations complete normally. After a process restart, or when another node held the term in between, the claims
   of the previous term are cleared.
+- While the last attempt within the Topic Memory budget is executing on another node, neither the master node's scan
+  nor the status query nor block recovery saves it as a block; the same holds while its claim has expired but has not
+  been overwritten. After the attempt is taken over, the earlier executor cannot publish, and the failure-settlement
+  callback does not modify the successor's attempt record.
 - While idle with no artifact type at its schedule time, the master node executes no write transaction; once a
   schedule time arrives, the automatic scan starts within one scan interval.
 - The three queue implementations pass the same contract tests. Results of real multi-node acceptance and of
