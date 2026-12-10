@@ -456,6 +456,8 @@ export const diagnosticsMessages: Record<Language, DiagnosticsMessages> = {
     opsActions: {
       inspect: "检查",
       config_validate: "验证配置",
+      model_status: "查看模型状态",
+      model_check: "检查模型连接",
       preflight: "预检",
       apply: "应用",
       resume: "恢复",
@@ -696,6 +698,8 @@ export const diagnosticsMessages: Record<Language, DiagnosticsMessages> = {
     opsActions: {
       inspect: "Inspect",
       config_validate: "Validate configuration",
+      model_status: "View model status",
+      model_check: "Check model connection",
       preflight: "Preflight",
       apply: "Apply",
       resume: "Resume",

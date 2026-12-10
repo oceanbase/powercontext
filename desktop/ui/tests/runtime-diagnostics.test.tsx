@@ -29,6 +29,8 @@ import type {
   DesktopState,
   HealthResponse,
   OpsInspectionReply,
+  OpsLocalModelStatusReply,
+  OpsReferences,
   ReadinessStatus,
   RuntimeCapabilities,
   RuntimeFact,
@@ -759,6 +761,14 @@ describe("Runtime status & session diagnostics", () => {
       switch (command) {
         case "desktop_state":
           return desktopState;
+        case "ops_references":
+          return {
+            bindingAvailable: false,
+            loginStartChoice: false,
+            operations: [],
+          } satisfies OpsReferences;
+        case "ops_local_model_status":
+          return { outcome: "succeeded" } satisfies OpsLocalModelStatusReply;
         case "get_stats":
           return {
             selection: { mode: "exact", scope_ids: ["scope-alpha"] },
