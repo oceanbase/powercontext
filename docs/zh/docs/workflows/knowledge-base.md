@@ -16,11 +16,14 @@ Dashboard 文档操作使用框架 `client.artifacts` 桥接。
 
 从仓库检出目录执行。以下命令创建独立本地实例、安装可选模型／OCR 依赖，并仅监听本机。
 首次向量调用下载固定版本的公开模型；离线部署前应准备模型缓存。Server 与 Worker 必须使用相同的 Python 环境、插件代码和本地数据目录。
+插件通过 `.pluginignore` 把 `frontend/` 排除在发现、指纹和运行时快照之外。可以按下面的命令 staging 整个
+`plugins/knowledge-base/`，开发时也可以把 `POWERCONTEXT_SERVER_PLUGINS_DIR` 直接指向 checkout 的 `plugins/`；
+部署时应从干净检出复制，或复制时排除 `node_modules`。
 
 ```bash
 uv sync --locked --extra knowledge-base --extra server --extra cli
-mkdir -p "$PWD/.powercontext/kb-demo/plugins"
-cp -R plugins/knowledge-base "$PWD/.powercontext/kb-demo/plugins/knowledge-base"
+mkdir -p "$PWD/.powercontext/kb-demo/plugins/knowledge-base"
+cp -R plugins/knowledge-base/. "$PWD/.powercontext/kb-demo/plugins/knowledge-base/"
 export POWERCONTEXT_KB_DATA_DIR="$PWD/.powercontext/kb-demo/data"
 export POWERCONTEXT_KB_IMPORT_ROOTS="$PWD/docs"
 export POWERCONTEXT_SERVER_PLUGINS_DIR="$PWD/.powercontext/kb-demo/plugins"

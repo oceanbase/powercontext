@@ -26,7 +26,9 @@ use axum::{
 };
 use pc_gateway_auth::Subscription;
 use pc_gateway_core::{DegradePolicy, Executor, HttpGateClient};
-use pc_gateway_transport::{AdmittedSend, GatewayTransport, RawResponse, SendOutcome, Transport};
+use pc_gateway_transport::{
+    AdmittedSend, GatewayTransport, RawResponse, SendOutcome, Transport, TransportObservation,
+};
 use serde_json::{json, Value};
 use std::{
     future::IntoFuture,
@@ -47,6 +49,17 @@ impl Transport for ChannelTransport {
         match self {
             Self::Native(native) => native.send(send).await,
             Self::Synthetic(fixture) => fixture.send(send).await,
+        }
+    }
+
+    async fn send_observed(
+        &self,
+        send: AdmittedSend,
+        observation: &mut TransportObservation,
+    ) -> SendOutcome {
+        match self {
+            Self::Native(native) => native.send_observed(send, observation).await,
+            Self::Synthetic(fixture) => fixture.send_observed(send, observation).await,
         }
     }
 
@@ -289,9 +302,15 @@ async fn run_mixed_gateway_fixture(active: usize) {
             })
         })
         .collect();
+    let evidence = Arc::new(pc_gateway_evidence::NoopEvidenceSink);
     let state = AppState {
+        telemetry: Arc::new(crate::telemetry::Telemetry::new(
+            evidence.clone(),
+            None,
+            None,
+        )),
         channels: crate::channels::ChannelRegistry::new(channels, None).unwrap(),
-        evidence: Arc::new(pc_gateway_evidence::NoopEvidenceSink),
+        evidence,
         api_key: None,
         injection: crate::Injection::Off,
         inject_responses: false,

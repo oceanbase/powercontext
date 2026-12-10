@@ -19,7 +19,9 @@ use pc_gateway_core::{
     LifecycleStopReason, ManagedCall, ManagedOutcome, ModelSendState, RequestControl,
     TurnCounterSnapshot,
 };
-use pc_gateway_evidence::{BufferedEvidenceSink, NoopEvidenceSink};
+use pc_gateway_evidence::{
+    BufferedEvidenceSink, CallEvidence, EvidenceSink, NoopEvidenceSink, PrepareResult,
+};
 use pc_gateway_protocol::{
     CanonicalMessage, CanonicalRequest, OutputLimits, RenderedPayload, Role, WireRenderer,
 };
@@ -2451,7 +2453,7 @@ async fn release_allow_with_incomplete_coverage_pauses() {
 async fn core_rejection_never_sends() {
     // Core 明确拒绝时没有准入，不得发送。
     let (executor, renderer, transport, _gate) = harness(
-        vec![Err(GateError::GateRejected(403))],
+        vec![Err(GateError::GateRejected(403.into()))],
         vec![raw_response()],
         2,
     );
@@ -3003,6 +3005,46 @@ async fn evidence_records_the_turn_kind_for_chat_and_responses_requests() {
         .map(|call| call.prepare_skipped)
         .collect();
     assert_eq!(skipped, vec![false, true, true, true, true]);
+}
+
+#[tokio::test]
+async fn cold_tool_continuation_records_one_prepare_skip() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct PrepareEvidence {
+        calls: BufferedEvidenceSink,
+        skipped: AtomicUsize,
+    }
+
+    impl EvidenceSink for PrepareEvidence {
+        fn record_call(&self, call: &CallEvidence) {
+            self.calls.record_call(call);
+        }
+
+        fn record_prepare(&self, result: PrepareResult) {
+            if matches!(result, PrepareResult::Skipped) {
+                self.skipped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    let (executor, renderer, _transport, gate) = harness(allow_runs(1), vec![raw_response()], 2);
+    let evidence = PrepareEvidence::default();
+    let mut continuation = tool_loop_call("hello", 1, false);
+    continuation.conversation_id = Some("cold-tool-turn".into());
+    executor
+        .run(
+            request_control(),
+            continuation,
+            &RendererRef(renderer.clone()),
+            &evidence,
+        )
+        .await;
+
+    assert!(gate.prepare_queries.lock().unwrap().is_empty());
+    assert!(evidence.calls.calls()[0].prepare_skipped);
+    assert_eq!(evidence.skipped.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]
@@ -3846,7 +3888,7 @@ async fn a_capture_conflict_is_recorded_without_blocking_release() {
     let (executor, renderer, _transport, gate) =
         harness(allow_runs(1), vec![chat_final_response("done again")], 2);
     // Core 对同一 Source ID 的不同内容返回 409 source_conflict。
-    *gate.capture_error.lock().unwrap() = Some(GateError::GateRejected(409));
+    *gate.capture_error.lock().unwrap() = Some(GateError::GateRejected(409.into()));
     let evidence = BufferedEvidenceSink::new();
     let mut c = tool_loop_call("fix the bug", 1, false);
     c.inject_context = false;
@@ -5324,7 +5366,7 @@ async fn degraded_send_carries_no_injected_memory() {
 async fn gate_rejected_does_not_degrade() {
     // P2：Core 可达但返回 401/403/422（明确拒绝）→ 不降级（不是"不可达"）。
     let (executor, renderer, transport, _gate) = harness(
-        vec![Err(GateError::GateRejected(403))],
+        vec![Err(GateError::GateRejected(403.into()))],
         vec![raw_response()],
         2,
     );

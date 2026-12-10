@@ -435,6 +435,44 @@ async fn explicit_selection_and_model_routing_stay_on_the_chosen_channel() {
 }
 
 #[tokio::test]
+async fn named_channels_report_upstream_observations_in_one_gateway_scrape() {
+    let gateway = Gateway::start().await;
+    let responses = tokio::join!(
+        gateway.chat(&[], "alpha/shared"),
+        gateway.response(&[], "beta/shared"),
+    );
+    for response in [responses.0, responses.1] {
+        response.error_for_status().unwrap().bytes().await.unwrap();
+    }
+
+    let metrics = gateway
+        .client
+        .get(format!(
+            "{}/metrics",
+            gateway.base.strip_suffix("/v1").unwrap()
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    for sample in [
+        r#"powercontext_gateway_upstream_http_responses_total{route="chat_completions",status_class="2xx"} 1"#,
+        r#"powercontext_gateway_upstream_http_responses_total{route="responses",status_class="2xx"} 1"#,
+        "powercontext_gateway_request_body_bytes_count 2",
+        "powercontext_gateway_response_complete_ms_count 2",
+    ] {
+        assert!(
+            metrics.lines().any(|line| line == sample),
+            "missing {sample}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn default_prefix_is_literal_unless_the_channel_is_explicitly_configured() {
     let legacy = Gateway::start_with_channels(false, TestChannels::Legacy).await;
     let response = legacy.chat(&[], "default/foo").await;
