@@ -134,7 +134,6 @@ type DiagnosticsMessages = {
   entryDescription: string;
   backToSettings: string;
   pageTitle: string;
-  pageSubtitle: string;
   previewUnavailableTitle: string;
   previewUnavailableBody: string;
   connectedServerHeading: string;
@@ -294,14 +293,12 @@ export const diagnosticsMessages: Record<Language, DiagnosticsMessages> = {
       "查看当前服务的运行状态、本机服务信息及本次会话的安全诊断摘要",
     backToSettings: "返回设置",
     pageTitle: "运行状态与会话诊断",
-    pageSubtitle:
-      "分别展示当前连接 Server 的运行观察、本机服务只读事实，以及本次 Desktop 会话的安全诊断摘要。",
     previewUnavailableTitle: "实时运行状态与会话诊断需要在原生 Desktop 中使用",
     previewUnavailableBody:
       "当前处于浏览器预览模式，无法连接原生宿主读取运行观察或会话摘要。",
     connectedServerHeading: "当前连接的 Server",
     connectedServerIntro:
-      "显示当前选中 Server（本机或远程）的只读快照。打开此页与手动刷新仅读取存活与能力观察，不会自动触发就绪探测。",
+      "显示当前选中 Server（本机或远程）的只读快照。展开此项与手动刷新仅读取存活与能力观察，不会自动触发就绪探测。",
     contextSwitching: "正在切换连接或 Scope…",
     disconnectedTitle: "尚未连接 Server",
     disconnectedBody:
@@ -527,15 +524,13 @@ export const diagnosticsMessages: Record<Language, DiagnosticsMessages> = {
       "Inspect connected service status, read-only local service facts, and this session's safe diagnostic summary",
     backToSettings: "Back to Settings",
     pageTitle: "Runtime status & session diagnostics",
-    pageSubtitle:
-      "Separates connected-Server observations, read-only local service facts, and this Desktop session's redacted diagnostic summary.",
     previewUnavailableTitle:
       "Live runtime status and session diagnostics require the native Desktop host",
     previewUnavailableBody:
       "Browser preview mode cannot invoke native runtime observations or session summaries.",
     connectedServerHeading: "Connected Server",
     connectedServerIntro:
-      "Read-only snapshots of the currently selected local or remote Server. Opening this view and refreshing collect only liveness and capabilities, never probing models.",
+      "Read-only snapshots of the currently selected local or remote Server. Opening this section and refreshing collect only liveness and capabilities, never probing models.",
     contextSwitching: "Updating connection or Scope…",
     disconnectedTitle: "No Server connected",
     disconnectedBody:

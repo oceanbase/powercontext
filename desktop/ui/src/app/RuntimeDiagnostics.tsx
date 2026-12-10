@@ -37,6 +37,12 @@ import type {
 } from "../generated/ipc";
 import { desktopApi } from "../shared/ipc";
 import { opsApi } from "../shared/ops";
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -354,7 +360,7 @@ function ConnectedServerSection({
         return;
       }
       inFlight.current = true;
-      if (trigger) triggerRef.current = trigger;
+      triggerRef.current = trigger ?? null;
       cancelRequested.current = false;
       const request = ++requestSeq.current;
       setRunning(action);
@@ -432,6 +438,12 @@ function ConnectedServerSection({
     };
   }, [contextPending, generation, runAction]);
 
+  useEffect(() => {
+    if (cancelled && document.activeElement === document.body) {
+      (triggerRef.current ?? refreshButtonRef.current)?.focus();
+    }
+  }, [cancelled]);
+
   function cancel() {
     if (
       generation === undefined ||
@@ -442,8 +454,6 @@ function ConnectedServerSection({
     }
     cancelRequested.current = true;
     setCancelling(true);
-    const target = triggerRef.current ?? refreshButtonRef.current;
-    target?.focus();
     void desktopApi.cancelRuntime(generation).catch(() => {});
   }
 
@@ -575,15 +585,9 @@ function ConnectedServerSection({
   }
 
   return (
-    <section
-      className="settings-section"
-      aria-labelledby="diagnostics-server-heading"
-    >
+    <div className="settings-section">
       <div className="diagnostics-section-header">
-        <div>
-          <h3 id="diagnostics-server-heading">{t.connectedServerHeading}</h3>
-          <p className="diagnostics-note">{t.connectedServerIntro}</p>
-        </div>
+        <p className="diagnostics-note">{t.connectedServerIntro}</p>
         {generation !== undefined && !contextPending && (
           <div className="diagnostics-actions">
             <Button
@@ -617,7 +621,7 @@ function ConnectedServerSection({
       <div className="settings-panel diagnostics-panel">
         {renderServerBody()}
       </div>
-    </section>
+    </div>
   );
 }
 
@@ -682,15 +686,9 @@ function LocalServiceSection({
     (result !== null && (result.reply.outcome !== "succeeded" || !components));
 
   return (
-    <section
-      className="settings-section"
-      aria-labelledby="diagnostics-local-heading"
-    >
+    <div className="settings-section">
       <div className="diagnostics-section-header">
-        <div>
-          <h3 id="diagnostics-local-heading">{t.localServiceHeading}</h3>
-          <p className="diagnostics-note">{t.localServiceSource}</p>
-        </div>
+        <p className="diagnostics-note">{t.localServiceSource}</p>
         <div className="diagnostics-actions">
           <Button
             type="button"
@@ -761,7 +759,7 @@ function LocalServiceSection({
           </div>
         )}
       </div>
-    </section>
+    </div>
   );
 }
 
@@ -1361,15 +1359,9 @@ function SessionDiagnosticsSection({ language }: { language: Language }) {
   }
 
   return (
-    <section
-      className="settings-section"
-      aria-labelledby="diagnostics-session-heading"
-    >
+    <div className="settings-section">
       <div className="diagnostics-section-header">
-        <div>
-          <h3 id="diagnostics-session-heading">{t.sessionHeading}</h3>
-          <p className="diagnostics-note">{t.sessionScope}</p>
-        </div>
+        <p className="diagnostics-note">{t.sessionScope}</p>
         <div className="diagnostics-actions">
           <Button
             type="button"
@@ -1430,7 +1422,7 @@ function SessionDiagnosticsSection({ language }: { language: Language }) {
         />
       )}
       {confirmation}
-    </section>
+    </div>
   );
 }
 
@@ -1476,7 +1468,6 @@ export function RuntimeDiagnostics({
         <h2 ref={headingRef} tabIndex={-1}>
           {t.pageTitle}
         </h2>
-        <p className="diagnostics-note">{t.pageSubtitle}</p>
       </header>
 
       {preview ? (
@@ -1484,23 +1475,44 @@ export function RuntimeDiagnostics({
           <p>{t.previewUnavailableBody}</p>
         </PageFeedback>
       ) : (
-        <>
-          <ConnectedServerSection
-            key={`server-${contextKey}`}
-            active={active}
-            contextPending={contextPending}
-            language={language}
-            onManageServices={onManageServices}
-          />
-          <LocalServiceSection
-            language={language}
-            onManageServices={onManageServices}
-          />
-          <SessionDiagnosticsSection
-            key={`session-${contextKey}`}
-            language={language}
-          />
-        </>
+        <Accordion type="single" collapsible>
+          <AccordionItem value="server">
+            <AccordionTrigger className="gap-2 py-3 font-medium">
+              {t.connectedServerHeading}
+            </AccordionTrigger>
+            <AccordionContent>
+              <ConnectedServerSection
+                key={`server-${contextKey}`}
+                active={active}
+                contextPending={contextPending}
+                language={language}
+                onManageServices={onManageServices}
+              />
+            </AccordionContent>
+          </AccordionItem>
+          <AccordionItem value="local">
+            <AccordionTrigger className="gap-2 py-3 font-medium">
+              {t.localServiceHeading}
+            </AccordionTrigger>
+            <AccordionContent>
+              <LocalServiceSection
+                language={language}
+                onManageServices={onManageServices}
+              />
+            </AccordionContent>
+          </AccordionItem>
+          <AccordionItem value="session">
+            <AccordionTrigger className="gap-2 py-3 font-medium">
+              {t.sessionHeading}
+            </AccordionTrigger>
+            <AccordionContent>
+              <SessionDiagnosticsSection
+                key={`session-${contextKey}`}
+                language={language}
+              />
+            </AccordionContent>
+          </AccordionItem>
+        </Accordion>
       )}
     </div>
   );

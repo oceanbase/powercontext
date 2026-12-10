@@ -247,8 +247,12 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+async function openSection(name: string) {
+  await userEvent.click(screen.getByRole("button", { name }));
+}
+
 describe("Runtime status & session diagnostics", () => {
-  test("opening diagnostics from Settings loads passive runtime, local facts, and session summary without probing readiness", async () => {
+  test("opening diagnostics from Settings loads only the selected section without probing readiness", async () => {
     const user = userEvent.setup();
     vi.mocked(invoke).mockImplementation(async (command) => {
       switch (command) {
@@ -286,20 +290,20 @@ describe("Runtime status & session diagnostics", () => {
         name: "Runtime status & session diagnostics",
       }),
     ).toBeTruthy();
+    expect(invoke).not.toHaveBeenCalled();
+    await openSection("Connected Server");
     expect(await screen.findByText("API process responded")).toBeTruthy();
     expect(screen.getByText("Automatic / Full text / Hybrid")).toBeTruthy();
     expect(
       screen.getByText(/Process-level facts do not represent/),
     ).toBeTruthy();
     expect(screen.getByText("Model timed out")).toBeTruthy();
-    expect(screen.getByText("Owned by PowerContext")).toBeTruthy();
-    expect(screen.getByText("op-uuid-0001")).toBeTruthy();
 
     const calledCommands = vi.mocked(invoke).mock.calls.map(([cmd]) => cmd);
     expect(calledCommands).toContain("observe_runtime_liveness");
     expect(calledCommands).toContain("observe_runtime_capabilities");
-    expect(calledCommands).toContain("ops_inspect");
-    expect(calledCommands).toContain("session_summary");
+    expect(calledCommands).not.toContain("ops_inspect");
+    expect(calledCommands).not.toContain("session_summary");
     expect(calledCommands).not.toContain("probe_runtime_readiness");
     expect(calledCommands).not.toContain("probe_readiness");
 
@@ -322,6 +326,12 @@ describe("Runtime status & session diagnostics", () => {
             cmd === "probe_runtime_readiness" || cmd === "probe_readiness",
         ),
     ).toBe(false);
+
+    await openSection("Local service (read-only)");
+    expect(await screen.findByText("Owned by PowerContext")).toBeTruthy();
+    await openSection("This session");
+    expect(await screen.findByText("op-uuid-0001")).toBeTruthy();
+    expect(screen.queryByText("Owned by PowerContext")).toBeNull();
 
     // Back returns to Settings and restores focus to the entry button.
     await user.click(screen.getByRole("button", { name: "Back to Settings" }));
@@ -376,6 +386,7 @@ describe("Runtime status & session diagnostics", () => {
       />,
     );
 
+    await openSection("Connected Server");
     await screen.findByText("API process responded");
 
     const checkBtn = screen.getByRole("button", { name: "Check readiness" });
@@ -425,7 +436,9 @@ describe("Runtime status & session diagnostics", () => {
       />,
     );
 
+    await openSection("Connected Server");
     expect(await screen.findByText("No Server connected")).toBeTruthy();
+    await openSection("Local service (read-only)");
     expect(await screen.findByText("Owned by PowerContext")).toBeTruthy();
     expect(screen.getByText("Responding")).toBeTruthy();
 
@@ -458,13 +471,15 @@ describe("Runtime status & session diagnostics", () => {
 
     render(<RuntimeDiagnostics active={null} language="en" />);
 
+    await openSection("Local service (read-only)");
     expect(
       await screen.findByText(
         "Local service inspection is unavailable or incomplete",
       ),
     ).toBeTruthy();
     // Session summary still renders cleanly.
-    expect(screen.getByText("op-uuid-0001")).toBeTruthy();
+    await openSection("This session");
+    expect(await screen.findByText("op-uuid-0001")).toBeTruthy();
   });
 
   test("handles 403 observation permission denial independently without breaking liveness, local service facts, or session summary", async () => {
@@ -491,6 +506,7 @@ describe("Runtime status & session diagnostics", () => {
 
     render(<RuntimeDiagnostics active={makeActiveView()} language="en" />);
 
+    await openSection("Connected Server");
     expect(await screen.findByText("API process responded")).toBeTruthy();
     expect(
       await screen.findByText("Server observation access was denied (403)"),
@@ -500,7 +516,9 @@ describe("Runtime status & session diagnostics", () => {
         /Server observation permission is independent of Memory/,
       ),
     ).toBeTruthy();
-    expect(screen.getByText("Owned by PowerContext")).toBeTruthy();
+    await openSection("Local service (read-only)");
+    expect(await screen.findByText("Owned by PowerContext")).toBeTruthy();
+    await openSection("This session");
     const userOpsRegion = screen.getByRole("region", {
       name: "User operations (native boundary)",
     });
@@ -550,6 +568,7 @@ describe("Runtime status & session diagnostics", () => {
 
     render(<RuntimeDiagnostics active={null} language="en" />);
 
+    await openSection("This session");
     // Incomplete coverage warning when evicted/dropped > 0.
     expect(
       await screen.findByText("Observation coverage is incomplete"),
@@ -671,6 +690,7 @@ describe("Runtime status & session diagnostics", () => {
       />,
     );
 
+    await openSection("Connected Server");
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("observe_runtime_liveness", {
         generation: 1,
@@ -825,6 +845,7 @@ describe("Runtime status & session diagnostics", () => {
     expect(
       await screen.findByRole("heading", { name: "运行状态与会话诊断" }),
     ).toBeTruthy();
+    await openSection("当前连接的 Server");
     expect(await screen.findByText("API 进程有响应")).toBeTruthy();
     expect(screen.getByRole("button", { name: "检查就绪状态" })).toBeTruthy();
     expect(
@@ -869,6 +890,7 @@ describe("Runtime status & session diagnostics", () => {
       />,
     );
 
+    await openSection("Connected Server");
     expect(
       await screen.findByText(
         "Readiness probing is not qualified for this connection.",
@@ -877,15 +899,6 @@ describe("Runtime status & session diagnostics", () => {
     expect(
       screen.queryByRole("button", { name: "Check readiness" }),
     ).toBeNull();
-    expect(
-      await screen.findByText("This summary version cannot be displayed"),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole<HTMLButtonElement>("button", {
-        name: "Preview diagnostics",
-      }).disabled,
-    ).toBe(true);
-
     const cancelButton = screen.getByRole("button", { name: "Cancel request" });
     await user.click(cancelButton);
     expect(invoke).toHaveBeenCalledWith("cancel_runtime_reads", {
@@ -906,6 +919,18 @@ describe("Runtime status & session diagnostics", () => {
     expect(
       await screen.findByText("Server observation request cancelled."),
     ).toBeTruthy();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Refresh runtime status" }),
+    );
+    await openSection("This session");
+    expect(
+      await screen.findByText("This summary version cannot be displayed"),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: "Preview diagnostics",
+      }).disabled,
+    ).toBe(true);
   });
 
   test("guards runtimeLabel against prototype keys and renders non-ok liveness status honestly", async () => {
@@ -933,6 +958,7 @@ describe("Runtime status & session diagnostics", () => {
 
     render(<RuntimeDiagnostics active={makeActiveView()} language="en" />);
 
+    await openSection("Connected Server");
     expect(await screen.findByText("Degraded")).toBeTruthy();
     expect(screen.queryByText("API process responded")).toBeNull();
   });

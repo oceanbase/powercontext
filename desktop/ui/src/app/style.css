@@ -2443,12 +2443,6 @@ dd {
   justify-content: space-between;
   gap: var(--pc-space-4);
 }
-.diagnostics-section-header h3 {
-  margin: 0 0 var(--pc-space-1);
-  font-size: var(--pc-text-lg);
-  font-weight: 500;
-  line-height: var(--pc-leading-section-title);
-}
 .diagnostics-actions {
   display: flex;
   flex-wrap: wrap;
