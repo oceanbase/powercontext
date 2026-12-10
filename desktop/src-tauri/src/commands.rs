@@ -111,8 +111,11 @@ pub async fn retry_connection<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     state: tauri::State<'_, HostState>,
     generation: u32,
+    recheck_active: Option<bool>,
 ) -> Result<DesktopState, ApiFailure> {
-    manager(&window, &state)?.retry_connection(generation).await
+    manager(&window, &state)?
+        .retry_connection(generation, recheck_active.unwrap_or(false))
+        .await
 }
 
 #[tauri::command]

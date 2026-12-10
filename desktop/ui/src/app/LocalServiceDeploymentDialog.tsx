@@ -30,6 +30,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import type {
+  OpsCancelInput,
   OpsOperation,
   OpsOperationReference,
   OpsOperationReply,
@@ -57,7 +58,8 @@ type Recovery = {
   restoreScope?: RestoreScope;
 };
 
-type RepairedService = { restoreScope?: RestoreScope };
+type Continuation = { restoreScope?: RestoreScope; afterRepair?: boolean };
+type CancellationStatus = "requesting" | "requested" | "unconfirmed";
 
 type Phase =
   | { kind: "intro" }
@@ -66,14 +68,20 @@ type Phase =
       kind: "review";
       plan: OpsPlanApproval;
       resume: boolean;
-      repaired?: RepairedService;
+      continuation?: Continuation;
     }
-  | { kind: "running"; stage?: OpsServicePhase }
+  | {
+      kind: "running";
+      stage?: OpsServicePhase;
+      cancelTarget?: OpsCancelInput;
+      cancellation?: CancellationStatus;
+    }
   | { kind: "connecting" }
   | { kind: "restoring" }
   | { kind: "connect" }
   | { kind: "connect_error"; error: unknown }
   | { kind: "operation_error"; code: string }
+  | { kind: "cancelled" }
   | { kind: "recover"; recovery: Recovery }
   | { kind: "complete"; restoreFailed?: boolean };
 
@@ -103,6 +111,11 @@ const copy = {
     readyToConnect: "服务正在运行。验证后打开默认记忆空间。",
     repaired: "服务已修复。确认后启动服务。",
     cancel: "取消",
+    cancelInstall: "取消安装",
+    cancelling: "正在请求取消…",
+    cancellationRequested: "已请求取消，正在等待安装结果。",
+    cancellationUnconfirmed: "暂未确认取消请求。你可以重试，或等待安装结果。",
+    cancelled: "安装已取消",
     success: "服务操作已完成",
     restoring: "正在重新打开原记忆空间…",
     restoreFailed: "原记忆空间暂未恢复。",
@@ -183,6 +196,13 @@ const copy = {
       "The service is running. Verify it to open the default memory space.",
     repaired: "The service was repaired. Confirm to start it.",
     cancel: "Cancel",
+    cancelInstall: "Cancel installation",
+    cancelling: "Requesting cancellation…",
+    cancellationRequested:
+      "Cancellation requested. Waiting for the installation result.",
+    cancellationUnconfirmed:
+      "Cancellation could not be confirmed. Try again or wait for the installation result.",
+    cancelled: "Installation cancelled",
     success: "Service operation complete",
     restoring: "Reopening the previous memory space…",
     restoreFailed: "Could not reopen the previous memory space.",
@@ -280,7 +300,10 @@ export function LocalServiceDeploymentDialog({
   connectionPending: boolean;
   getGeneration: () => number | undefined;
   captureRestartRecovery?: (endpoint: string) => RestoreScope | undefined;
-  connect: (generation: number, startupOperationId?: string) => Promise<void>;
+  connect: (
+    generation: number,
+    startupOperationId?: string,
+  ) => Promise<boolean>;
   onVerified: () => void;
   returnFocus?: () => HTMLElement | null;
   onServiceChanged: () => void;
@@ -336,7 +359,7 @@ export function LocalServiceDeploymentDialog({
   function showPlan(
     reply: OpsPreflightReply,
     resume = false,
-    repaired?: RepairedService,
+    continuation?: Continuation,
   ) {
     if (!mounted.current) return;
     if (reply.outcome === "succeeded" && reply.approval) {
@@ -344,15 +367,18 @@ export function LocalServiceDeploymentDialog({
         kind: "review",
         plan: reply.approval,
         resume,
-        repaired,
+        continuation,
       });
     } else {
       fail(outcomeCode(reply));
     }
   }
 
-  async function prepare(input: OpsPreflightInput, repaired?: RepairedService) {
-    showPlan(await opsApi.preflight(input), !!input.resume, repaired);
+  async function prepare(
+    input: OpsPreflightInput,
+    continuation?: Continuation,
+  ) {
+    showPlan(await opsApi.preflight(input), !!input.resume, continuation);
   }
 
   async function continueAfterRepair(restoreScope?: RestoreScope) {
@@ -380,7 +406,10 @@ export function LocalServiceDeploymentDialog({
       else await completeOperation(restoreScope);
       return;
     }
-    await prepare({ operation: "start", options: {} }, { restoreScope });
+    await prepare(
+      { operation: "start", options: {} },
+      { restoreScope, afterRepair: true },
+    );
   }
 
   async function verify(
@@ -393,9 +422,10 @@ export function LocalServiceDeploymentDialog({
     }
     setPhase({ kind: "connecting" });
     try {
-      await connect(expectedGeneration, startupOperationId);
+      const connected = await connect(expectedGeneration, startupOperationId);
       if (!mounted.current) return;
-      if (visible.current) onVerified();
+      if (!connected) setPhase({ kind: "connect" });
+      else if (visible.current) onVerified();
       else setPhase({ kind: "complete" });
     } catch (error) {
       if (mounted.current) setPhase({ kind: "connect_error", error });
@@ -481,14 +511,17 @@ export function LocalServiceDeploymentDialog({
     try {
       const { reference, reply } = recovery;
       if (resume && canResume(reply) && reply.status) {
-        await prepare({
-          operation: reference.operation,
-          options: reference.options,
-          resume: {
-            operationId: reference.operationId,
-            expectedAttempt: reply.status.attempt,
+        await prepare(
+          {
+            operation: reference.operation,
+            options: reference.options,
+            resume: {
+              operationId: reference.operationId,
+              expectedAttempt: reply.status.attempt,
+            },
           },
-        });
+          { restoreScope: recovery.restoreScope },
+        );
       } else {
         const result = await checkPrevious(reference, recovery.restoreScope);
         if (!mounted.current || result === "unresolved") return;
@@ -519,21 +552,42 @@ export function LocalServiceDeploymentDialog({
     if (mounted.current) setPhase({ kind: "complete", restoreFailed });
   }
 
+  async function cancelInstallation(target: OpsCancelInput) {
+    function report(cancellation: CancellationStatus) {
+      setPhase((current) =>
+        current.kind === "running" && current.cancelTarget === target
+          ? { ...current, cancellation }
+          : current,
+      );
+    }
+    report("requesting");
+    try {
+      const reply = await opsApi.cancel(target);
+      report(
+        reply.status?.cancelRequested || reply.outcome === "cancelled"
+          ? "requested"
+          : "unconfirmed",
+      );
+    } catch {
+      report("unconfirmed");
+    }
+  }
+
   async function apply(
     plan: OpsPlanApproval,
     resume: boolean,
-    repaired?: RepairedService,
+    continuation?: Continuation,
   ) {
     const generation = getGeneration();
     const mayInterruptService =
       plan.operation === "restart" ||
       plan.operation === "repair" ||
       (plan.operation === "config_apply" && plan.effects.mayStart);
-    const restoreScope =
-      repaired?.restoreScope ??
-      (mayInterruptService && plan.target.endpoint
+    const restoreScope = continuation
+      ? continuation.restoreScope
+      : mayInterruptService && plan.target.endpoint
         ? captureRestartRecovery?.(plan.target.endpoint)
-        : undefined);
+        : undefined;
     setPhase({ kind: "running" });
     let unlisten: (() => void) | undefined;
     try {
@@ -541,7 +595,18 @@ export function LocalServiceDeploymentDialog({
         if (mounted.current && event.approvalId === plan.approvalId) {
           setPhase((current) =>
             current.kind === "running"
-              ? { kind: "running", stage: event.phase ?? undefined }
+              ? {
+                  ...current,
+                  stage: event.phase ?? undefined,
+                  cancelTarget:
+                    current.cancelTarget ??
+                    (plan.operation === "install" && event.accepted
+                      ? {
+                          operationId: event.operationId,
+                          attempt: event.attempt,
+                        }
+                      : undefined),
+                }
               : current,
           );
         }
@@ -563,6 +628,11 @@ export function LocalServiceDeploymentDialog({
               : undefined,
           );
         else setPhase({ kind: "connect" });
+      } else if (
+        plan.operation === "install" &&
+        reply.outcome === "cancelled"
+      ) {
+        setPhase({ kind: "cancelled" });
       } else if (reply.outcome === "rejected") {
         fail(outcomeCode(reply));
       } else {
@@ -587,6 +657,8 @@ export function LocalServiceDeploymentDialog({
   }
 
   const plan = phase.kind === "review" ? phase.plan : null;
+  const cancelTarget =
+    phase.kind === "running" ? phase.cancelTarget : undefined;
   const operation = plan?.operation ?? (setup ? "install" : action.operation);
   const title = t.operation[setup ? "install" : action.operation];
   const failureCode = phase.kind === "operation_error" ? phase.code : null;
@@ -646,7 +718,9 @@ export function LocalServiceDeploymentDialog({
             )}
           {plan && (
             <>
-              {phase.kind === "review" && phase.repaired && <p>{t.repaired}</p>}
+              {phase.kind === "review" && phase.continuation?.afterRepair && (
+                <p>{t.repaired}</p>
+              )}
               <dl className="grid gap-2">
                 {[
                   [t.version, plan.target.packageVersion],
@@ -711,6 +785,16 @@ export function LocalServiceDeploymentDialog({
               <p>{failureCode}</p>
             </PageFeedback>
           )}
+          {phase.kind === "cancelled" && <p role="status">{t.cancelled}</p>}
+          {phase.kind === "running" && phase.cancellation && (
+            <p role="status">
+              {phase.cancellation === "requesting"
+                ? t.cancelling
+                : phase.cancellation === "requested"
+                  ? t.cancellationRequested
+                  : t.cancellationUnconfirmed}
+            </p>
+          )}
           {phase.kind === "recover" && (
             <PageFeedback compact kind="error" title={t.recovery}>
               <p>
@@ -729,6 +813,17 @@ export function LocalServiceDeploymentDialog({
                 ? t.cancel
                 : t.close}
           </Button>
+          {phase.kind === "running" &&
+            cancelTarget &&
+            phase.cancellation !== "requested" && (
+              <Button
+                variant="outline"
+                disabled={phase.cancellation === "requesting"}
+                onClick={() => void cancelInstallation(cancelTarget)}
+              >
+                {t.cancelInstall}
+              </Button>
+            )}
           {reviewButton && (
             <Button
               disabled={disabledByConnection || !validPort}
@@ -745,7 +840,7 @@ export function LocalServiceDeploymentDialog({
               disabled={disabledByConnection}
               onClick={() => {
                 if (phase.kind === "review")
-                  void apply(plan, phase.resume, phase.repaired);
+                  void apply(plan, phase.resume, phase.continuation);
               }}
             >
               {t.operation[operation]}

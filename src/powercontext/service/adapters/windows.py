@@ -55,6 +55,8 @@ _METADATA_PREFIX = "X-PowerContext-Metadata: "
 _DESCRIPTION = "Managed by PowerContext."
 _RESTART_INTERVAL = "PT1M"
 _RESTART_COUNT = "3"
+_TASK_PRIORITY = "6"
+_LEGACY_TASK_PRIORITY = "7"
 _COMMAND_TIMEOUT_SECONDS = 30
 _TASK_TIMEOUT_SECONDS = 10.0
 _MAX_TASK_XML_BYTES = 1024 * 1024
@@ -125,7 +127,11 @@ class WindowsTaskSchedulerAdapter:
         try:
             root = _parse_xml(content)
             definition = _definition_from_task(root)
-            expected = self.render(definition)
+            priority = _text(_child(root, "Settings"), "Priority")
+            # Older managed tasks differ only in their scheduling priority.
+            expected = self._render(
+                definition, _LEGACY_TASK_PRIORITY if priority == _LEGACY_TASK_PRIORITY else _TASK_PRIORITY
+            )
         except (ET.ParseError, TypeError, ValueError, ServiceError) as error:
             return NativeRegistration(RegistrationState.INVALID, content=content, detail=str(error))
         if (
@@ -171,6 +177,9 @@ class WindowsTaskSchedulerAdapter:
         return ManagerRegistration(ManagerOwnershipState.OWNED, definition=definition)
 
     def render(self, definition: ServiceDefinition) -> bytes:
+        return self._render(definition, _TASK_PRIORITY)
+
+    def _render(self, definition: ServiceDefinition, priority: str) -> bytes:
         account, sid = self._user_identity()
         root = ET.Element(_tag("Task"), {"version": "1.3"})
 
@@ -204,7 +213,7 @@ class WindowsTaskSchedulerAdapter:
             ("ExecutionTimeLimit", "PT0S"),
             ("UseUnifiedSchedulingEngine", "true"),
             # Desktop waits for this service. Use normal CPU and I/O scheduling.
-            ("Priority", "6"),
+            ("Priority", priority),
         ):
             ET.SubElement(settings, _tag(name)).text = value
         restart = ET.SubElement(settings, _tag("RestartOnFailure"))

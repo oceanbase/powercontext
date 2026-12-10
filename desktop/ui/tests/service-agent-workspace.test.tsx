@@ -471,6 +471,73 @@ test("edits only a remote connection name and credential", async () => {
   expect(screen.queryByText("团队远程服务")).toBeNull();
 });
 
+test.each(["service button", "saved connection menu"])(
+  "re-registers an existing installation from the %s",
+  async (entry) => {
+    const local = {
+      ...state.profiles[0],
+      name: "Saved local service",
+      endpoint: "http://127.0.0.1:8000",
+      authentication: "unauthenticated_loopback" as const,
+      credentialState: "not_required" as const,
+    };
+    const inspect = vi.spyOn(opsApi, "inspect").mockResolvedValue({
+      outcome: "succeeded",
+      components: {
+        support: "supported",
+        resourceId: "installed-runtime",
+        installationId: "existing-installation",
+        registration: "not_installed",
+        managerOwnership: "not_loaded",
+        resources: "present",
+        configuration: "valid",
+        endpoint: local.endpoint,
+      },
+    });
+    const references = vi.spyOn(opsApi, "references").mockResolvedValue({
+      bindingAvailable: true,
+      loginStartChoice: false,
+      operations: [],
+    });
+    const deploy = vi.fn();
+    const operation = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <ServiceAgentWorkspace
+        state={
+          entry === "service button" ? state : { ...state, profiles: [local] }
+        }
+        language="en"
+        onState={vi.fn()}
+        onOpenExistingServer={vi.fn()}
+        onDeployLocal={deploy}
+        onServiceOperation={operation}
+      />,
+    );
+    if (entry === "service button") {
+      await user.click(
+        await screen.findByRole("button", { name: "Register service" }),
+      );
+    } else {
+      const panel = await screen.findByRole("region", { name: local.name });
+      await within(panel).findByText("Unregistered");
+      await user.click(
+        within(panel).getByRole("button", { name: "More actions" }),
+      );
+      await user.click(
+        screen.getByRole("menuitem", { name: "Register service" }),
+      );
+    }
+    expect(operation).toHaveBeenCalledExactlyOnceWith({
+      kind: "operation",
+      operation: "register",
+    });
+    expect(deploy).not.toHaveBeenCalled();
+    inspect.mockRestore();
+    references.mockRestore();
+  },
+);
+
 test("adds edit and status checks before restart in the local service menu", async () => {
   const user = userEvent.setup();
   render(

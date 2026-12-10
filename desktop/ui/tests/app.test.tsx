@@ -153,6 +153,74 @@ async function enterMemory(
   }) as HTMLButtonElement;
 }
 
+test("preserves a draft written while the local installation runs in the background", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  const user = userEvent.setup();
+  vi.mocked(desktopApi.state).mockResolvedValue(connected);
+  vi.spyOn(opsApi, "inspect").mockResolvedValue({ outcome: "succeeded" });
+  vi.spyOn(opsApi, "references").mockResolvedValue({
+    bindingAvailable: true,
+    loginStartChoice: false,
+    operations: [],
+  });
+  vi.spyOn(opsApi, "preflight").mockResolvedValue({
+    outcome: "succeeded",
+    approval: {
+      approvalId: "install-approval",
+      planId: "install-plan",
+      operation: "install",
+      options: { httpPort: 8000 },
+      target: {
+        targetId: "local-target",
+        pythonExecutable: "/fixture/bin/python",
+        packageVersion: "1.0.0",
+        envFile: "/fixture/service.env",
+        startOnLogin: false,
+      },
+      effects: { mayStart: true, preservesData: true },
+    },
+  });
+  vi.spyOn(managedOps, "subscribeOpsProgress").mockResolvedValue(vi.fn());
+  let finishInstall!: (reply: Awaited<ReturnType<typeof opsApi.apply>>) => void;
+  vi.spyOn(opsApi, "apply").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finishInstall = resolve;
+      }),
+  );
+  const connect = vi.spyOn(opsApi, "connect").mockResolvedValue(connected);
+  render(
+    <TooltipProvider>
+      <App />
+    </TooltipProvider>,
+  );
+
+  await user.click(
+    await screen.findByRole("button", { name: "Services & Agents" }),
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "Install service" }),
+  );
+  await user.click(screen.getByRole("button", { name: "Review plan" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Install PowerContext service" }),
+  );
+  await user.click(
+    screen.getByRole("button", { name: "Continue in background" }),
+  );
+  await user.click(screen.getByRole("button", { name: "Memories" }));
+  await enterMemory(user, "Retain my draft");
+  await act(async () =>
+    finishInstall({ operationId: "installed", outcome: "succeeded" }),
+  );
+  expect(connect).not.toHaveBeenCalled();
+  expect(
+    screen.getByRole<HTMLInputElement>("textbox", { name: "Memory content" })
+      .value,
+  ).toBe("Retain my draft");
+});
+
 test.each([
   {
     operation: "restart",
@@ -161,6 +229,12 @@ test.each([
     recovery: "succeeded",
   },
   { operation: "restart", selected: true, mayStart: true, recovery: "failed" },
+  {
+    operation: "restart",
+    selected: true,
+    mayStart: true,
+    recovery: "scope-denied",
+  },
   { operation: "restart", selected: false, mayStart: true, recovery: "unused" },
   { operation: "stop", selected: true, mayStart: false, recovery: "unused" },
   {
@@ -193,7 +267,11 @@ test.each([
     vi.mocked(desktopApi.retryConnection).mockResolvedValue({
       ...connected,
       generation: 3,
-      active: { ...connected.active!, generation: 3 },
+      active: {
+        ...connected.active!,
+        generation: 3,
+        scope: recovery === "scope-denied" ? null : connected.active!.scope,
+      },
     });
     if (recovery === "failed")
       vi.mocked(desktopApi.retryConnection).mockRejectedValue({
@@ -292,11 +370,14 @@ test.each([
     if (recovery === "unused") {
       expect(desktopApi.retryConnection).not.toHaveBeenCalled();
     } else {
-      expect(desktopApi.retryConnection).toHaveBeenCalledExactlyOnceWith(1);
+      expect(desktopApi.retryConnection).toHaveBeenCalledExactlyOnceWith(
+        1,
+        true,
+      );
     }
     expect(
       !!screen.queryByText(/Could not reopen the previous memory space/),
-    ).toBe(recovery === "failed");
+    ).toBe(recovery === "failed" || recovery === "scope-denied");
     await user.click(screen.getByRole("button", { name: "Close dialog" }));
     if (recovery === "succeeded") {
       await user.click(screen.getByRole("button", { name: "Home" }));
