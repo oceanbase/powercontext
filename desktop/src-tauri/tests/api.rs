@@ -105,6 +105,35 @@ async fn memory_inventory_sends_the_scope_filter_and_opaque_cursor() {
 }
 
 #[tokio::test]
+async fn memory_inventory_distinguishes_rejected_cursors_from_other_bad_requests() {
+    for (status, body, expected) in [
+        (
+            400,
+            r#"{"error":{"code":"invalid_cursor","message":"cursor rejected"}}"#,
+            SafeError::CursorExpired,
+        ),
+        (
+            410,
+            r#"{"error":{"code":"cursor_expired","message":"cursor expired"}}"#,
+            SafeError::CursorExpired,
+        ),
+        (
+            400,
+            r#"{"error":{"code":"invalid_request","message":"invalid cursor"}}"#,
+            SafeError::InvalidInput,
+        ),
+    ] {
+        let (api, request) = fixture(status, body).await;
+        let error = api
+            .list_atomic_memories("scope", None, Some("rejected-cursor"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, expected);
+        request.await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn memory_inventory_rejects_a_record_outside_the_requested_lifecycle() {
     let (api, request) = fixture(
         200,

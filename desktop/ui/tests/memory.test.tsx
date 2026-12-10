@@ -1176,6 +1176,61 @@ test("browses and pages existing memory without a search, keeping exact detail a
   expect(invoke).not.toHaveBeenCalledWith("search_memory", expect.anything());
 });
 
+test("retries a transient inventory failure and starts over when the cursor is rejected", async () => {
+  const active = connectedState.active!;
+  const state: DesktopState = {
+    ...connectedState,
+    active: {
+      ...active,
+      report: {
+        ...active.report,
+        supportedOperations: ["list_atomic_memories"],
+      },
+    },
+  };
+  const first: AtomicMemoryRecord = {
+    artifact: { family: "atomic-memory", artifact_id: "first", revision: 1 },
+    kind: "note",
+    text: "Original first page",
+    state: "active",
+    state_version: 1,
+    merged_into_id: null,
+  };
+  const refreshed: AtomicMemoryRecord = {
+    ...first,
+    artifact: { ...first.artifact, artifact_id: "fresh" },
+    text: "New first page",
+  };
+  const list = vi
+    .spyOn(desktopApi, "listMemories")
+    .mockResolvedValueOnce({ items: [first], next_cursor: "old-cursor" })
+    .mockRejectedValueOnce({ code: "network" })
+    .mockRejectedValueOnce({ code: "cursor_expired" })
+    .mockResolvedValueOnce({ items: [refreshed], next_cursor: null });
+
+  const user = userEvent.setup();
+  render(
+    <TooltipProvider>
+      <MemoryWorkspace state={state} language="en" />
+    </TooltipProvider>,
+  );
+  await screen.findByRole("button", { name: first.text });
+  await user.click(screen.getByRole("button", { name: "Load more memories" }));
+  await screen.findByRole("alert");
+  await user.click(screen.getByRole("button", { name: "Load more memories" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Start from the first page" }),
+  );
+  await screen.findByRole("button", { name: refreshed.text });
+  expect(screen.queryByRole("button", { name: first.text })).toBeNull();
+  expect(list.mock.calls.map(([, , cursor]) => cursor)).toEqual([
+    null,
+    "old-cursor",
+    "old-cursor",
+    null,
+  ]);
+});
+
 test("hides old pages after changing the status filter and clears results when scope access is denied", async () => {
   const { active } = connectedState;
   const state: DesktopState = {

@@ -314,6 +314,12 @@ impl ServerApi {
                     404 => SafeError::NotFound,
                     409 => SafeError::Conflict,
                     410 => SafeError::CursorExpired,
+                    400 if operation == ObservedOperation::ListAtomicMemories => {
+                        match read_error_code(&mut response).await.as_deref() {
+                            Some("invalid_cursor") => SafeError::CursorExpired,
+                            _ => SafeError::InvalidInput,
+                        }
+                    }
                     400 | 422 => SafeError::InvalidInput,
                     503 => server_error_code(&mut response).await,
                     500..=599 => SafeError::Server,
@@ -742,23 +748,26 @@ fn invalid_received() -> ApiFailure {
 }
 
 async fn server_error_code(response: &mut reqwest::Response) -> SafeError {
-    // Project only allowlisted machine codes, never error messages or details.
-    let mut bytes = Vec::new();
-    while let Ok(Some(chunk)) = response.chunk().await {
-        if bytes.len() + chunk.len() > 8192 {
-            return SafeError::Server;
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    match serde_json::from_slice::<serde_json::Value>(&bytes)
-        .ok()
-        .as_ref()
-        .and_then(|v| v.get("error"))
-        .and_then(|v| v.get("code"))
-        .and_then(|v| v.as_str())
-    {
+    match read_error_code(response).await.as_deref() {
         Some("authentication_unavailable") => SafeError::AuthenticationUnavailable,
         Some("runtime_not_ready") => SafeError::RuntimeNotReady,
         _ => SafeError::Server,
     }
+}
+
+async fn read_error_code(response: &mut reqwest::Response) -> Option<String> {
+    // Inspect only the machine code without exposing response messages or details.
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len() + chunk.len() > 8192 {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let envelope: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    envelope
+        .get("error")?
+        .get("code")?
+        .as_str()
+        .map(str::to_owned)
 }
