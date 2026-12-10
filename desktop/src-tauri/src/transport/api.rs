@@ -338,8 +338,17 @@ impl ServerApi {
                 }
                 bytes.extend_from_slice(&chunk);
             }
-            serde_json::from_slice(&bytes)
-                .map_err(|_| failure(SafeError::InvalidResponse, request_id))
+            match serde_json::from_slice(&bytes) {
+                Ok(value) => Ok(value),
+                // Readiness treats 503 as a fact, but admission can also reject with
+                // an ErrorResponse before readiness is evaluated. Distinguish that
+                // contract-valid error from a malformed 503 payload.
+                Err(_) if status == 503 && allow_not_ready => Err(failure(
+                    error_response_code(&bytes).unwrap_or(SafeError::InvalidResponse),
+                    request_id,
+                )),
+                Err(_) => Err(failure(SafeError::InvalidResponse, request_id)),
+            }
         }
         .await;
         observation.finish(&result);
@@ -689,15 +698,28 @@ async fn server_error_code(response: &mut reqwest::Response) -> SafeError {
         }
         bytes.extend_from_slice(&chunk);
     }
-    match serde_json::from_slice::<serde_json::Value>(&bytes)
+    server_error_code_from_body(&bytes).unwrap_or(SafeError::Server)
+}
+
+fn server_error_code_from_body(bytes: &[u8]) -> Option<SafeError> {
+    serde_json::from_slice::<serde_json::Value>(bytes)
         .ok()
         .as_ref()
         .and_then(|v| v.get("error"))
         .and_then(|v| v.get("code"))
         .and_then(|v| v.as_str())
-    {
-        Some("authentication_unavailable") => SafeError::AuthenticationUnavailable,
-        Some("runtime_not_ready") => SafeError::RuntimeNotReady,
+        .map(project_server_error_code)
+}
+
+fn error_response_code(bytes: &[u8]) -> Option<SafeError> {
+    let response: ErrorResponse = serde_json::from_slice(bytes).ok()?;
+    Some(project_server_error_code(&response.error.code))
+}
+
+fn project_server_error_code(code: &str) -> SafeError {
+    match code {
+        "authentication_unavailable" => SafeError::AuthenticationUnavailable,
+        "runtime_not_ready" => SafeError::RuntimeNotReady,
         _ => SafeError::Server,
     }
 }

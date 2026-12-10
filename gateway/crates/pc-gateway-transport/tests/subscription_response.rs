@@ -55,6 +55,7 @@ async fn send(body: String, content_type: Option<&str>) -> SendOutcome {
     let result = ReqwestTransport::default()
         .with_subscription_responses_sse(true)
         .send(AdmittedSend {
+            live: None,
             binding: "admission".into(),
             payload: bytes::Bytes::from_static(b"{}"),
             target_url: format!("http://{address}/responses"),
