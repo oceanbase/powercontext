@@ -19,7 +19,7 @@ use axum::{
     Json, Router,
 };
 use serde_json::{json, Value};
-use std::io::{BufRead, Read};
+use std::io::BufRead;
 use std::process::{Child, Command, Stdio};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -30,7 +30,11 @@ use std::time::Duration;
 // First-event usage and the only content delta share a leading-BOM event.
 const BOM_SSE_RESPONSE: &str = "\u{feff}data: {\"choices\":[{\"delta\":{\"content\":\"SYNTHETIC_RESPONSE_SECRET\"}}],\"usage\":{\"prompt_tokens\":101,\"completion_tokens\":13,\"prompt_tokens_details\":{\"cached_tokens\":61}}}\r\n\r\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: [DONE]\r\n\r\n";
 
-struct Gateway(Child);
+#[path = "support/gateway_process.rs"]
+mod gateway_process;
+use gateway_process::GatewayFiles;
+
+struct Gateway(Child, GatewayFiles);
 impl Drop for Gateway {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -38,7 +42,9 @@ impl Drop for Gateway {
     }
 }
 
-async fn evidence_fixture() -> (String, tokio::task::JoinHandle<()>) {
+async fn evidence_fixture() -> (String, Arc<Mutex<Vec<usize>>>, tokio::task::JoinHandle<()>) {
+    let captured_sizes = Arc::new(Mutex::new(Vec::new()));
+    let sizes = captured_sizes.clone();
     let fixture = Router::new()
         .route("/v1/capabilities", get(|| async { Json(json!({"context_protection": {
             "check_versions": ["powercontext.context-check.v1"], "payload_versions": ["powercontext.model-json-payload.v1"], "enforcing":true,
@@ -51,7 +57,9 @@ async fn evidence_fixture() -> (String, tokio::task::JoinHandle<()>) {
             "reason_codes":[], "coverage":{"profile":"text-and-tools.v1", "complete":true},
             "policy_version":"fixture", "valid_until":"2999-01-01T00:00:00Z", "binding":"fixture-binding"
         })) }))
-        .route("/v1/chat/completions", post(|Json(request): Json<Value>| async move {
+        .route("/v1/chat/completions", post(move |body: axum::body::Bytes| async move {
+            sizes.lock().unwrap().push(body.len());
+            let request: Value = serde_json::from_slice(&body).unwrap();
             if request["stream"] == true {
                 ([("content-type", "Text/Event-Stream; charset=utf-8")], BOM_SSE_RESPONSE).into_response()
             } else {
@@ -70,17 +78,15 @@ async fn evidence_fixture() -> (String, tokio::task::JoinHandle<()>) {
     let fixture_task = tokio::spawn(async move {
         axum::serve(listener, fixture).await.unwrap();
     });
-    (base, fixture_task)
+    (base, captured_sizes, fixture_task)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn production_jsonl_and_explicit_noop_keep_real_requests_usable() {
-    let (base, fixture_task) = evidence_fixture().await;
+    let (base, captured_sizes, fixture_task) = evidence_fixture().await;
     let client = reqwest::Client::new();
     for disabled in [false, true] {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = port.local_addr().unwrap();
-        drop(port);
+        let files = GatewayFiles::new();
         let mut command = Command::new(env!("CARGO_BIN_EXE_pc-gateway"));
         for (key, _) in std::env::vars_os() {
             if key.to_string_lossy().starts_with("PC_GATEWAY_") {
@@ -89,23 +95,22 @@ async fn production_jsonl_and_explicit_noop_keep_real_requests_usable() {
         }
         command
             .env("PC_GATEWAY_CORE_BASE", &base)
-            .env("PC_GATEWAY_LISTEN", address.to_string())
             .env(
                 "PC_GATEWAY_UPSTREAM_URL",
                 format!("{base}/v1/chat/completions"),
             )
             .env("PC_GATEWAY_API_KEY", "SYNTHETIC_GATEWAY_KEY")
+            .env("PC_GATEWAY_SESSION_EVIDENCE", "on")
             .env("PC_GATEWAY_UPSTREAM_API_KEY", "SYNTHETIC_PROVIDER_KEY")
             .env("PC_GATEWAY_INJECTION", "SYNTHETIC_INVALID_INJECTION_VALUE")
             .env("RUST_LOG", "info")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stdout(Stdio::piped());
         if disabled {
             command.env("PC_GATEWAY_EVIDENCE", "off");
         }
-        let mut gateway = Gateway(command.spawn().unwrap());
+        files.configure(&mut command);
+        let mut gateway = Gateway(command.spawn().unwrap(), files);
         let stdout = gateway.0.stdout.take().unwrap();
-        let mut stderr = gateway.0.stderr.take().unwrap();
         let lines = Arc::new(AtomicUsize::new(0));
         let read_lines = lines.clone();
         let output = std::thread::spawn(move || {
@@ -118,32 +123,33 @@ async fn production_jsonl_and_explicit_noop_keep_real_requests_usable() {
                 })
                 .collect::<Vec<_>>()
         });
-        let errors = std::thread::spawn(move || {
-            let mut text = String::new();
-            stderr.read_to_string(&mut text).unwrap();
-            text
-        });
-        let url = format!("http://{address}");
-        tokio::time::timeout(Duration::from_secs(10), async {
+        let address = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                if client.get(format!("{url}/healthz")).send().await.is_ok() {
-                    break;
+                if let Some(address) = gateway.1.bound_address(&mut gateway.0) {
+                    if client
+                        .get(format!("http://{address}/healthz"))
+                        .send()
+                        .await
+                        .is_ok()
+                    {
+                        gateway.1.assert_running(&mut gateway.0);
+                        break address;
+                    }
                 }
-                assert!(
-                    gateway.0.try_wait().unwrap().is_none(),
-                    "Gateway exited during startup"
-                );
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .unwrap();
+        .unwrap_or_else(|_| panic!("Gateway startup timed out:\n{}", gateway.1.read_log()));
+        let url = format!("http://{address}");
         let count = if disabled { 100 } else { 1000 };
         for i in 0..count {
             let stream = i % 2 == 1;
             let response = client.post(format!("{url}/gateway/v1/chat/completions"))
                 .bearer_auth("SYNTHETIC_GATEWAY_KEY")
                 .header("x-powercontext-request-id", "SYNTHETIC_REQUEST_SECRET")
+                .header("x-powercontext-conversation-id", "SYNTHETIC_SESSION_SECRET")
+                .header("x-powercontext-scope-id", if i % 4 < 2 { "scope-a" } else { "scope-b" })
                 .json(&json!({"model":"SYNTHETIC_MODEL", "messages":[{"role":"user", "content":"SYNTHETIC_PROMPT_SECRET"}], "stream":stream}))
                 .send().await.unwrap();
             assert_eq!(response.status(), 200);
@@ -172,9 +178,10 @@ async fn production_jsonl_and_explicit_noop_keep_real_requests_usable() {
             .await
             .unwrap();
         }
-        drop(gateway);
+        gateway.0.kill().unwrap();
+        gateway.0.wait().unwrap();
         let output = output.join().unwrap();
-        let errors = errors.join().unwrap();
+        let errors = gateway.1.read_log();
         assert!(!errors.contains("SYNTHETIC_"));
         if disabled {
             assert!(output.is_empty());
@@ -184,9 +191,31 @@ async fn production_jsonl_and_explicit_noop_keep_real_requests_usable() {
             assert_eq!(output.len(), count * 6);
             let mut call_ids = std::collections::BTreeSet::new();
             let mut content_ids = std::collections::BTreeSet::new();
+            let mut attempts = Vec::new();
+            let mut sessions = std::collections::BTreeSet::new();
+            let mut correlated = std::collections::BTreeMap::new();
             for line in output {
                 assert!(!line.contains("SYNTHETIC_"));
                 let record: Value = serde_json::from_str(&line).unwrap();
+                let evidence = &record["evidence"];
+                let session = evidence["session_fingerprint"].as_str().unwrap();
+                assert_eq!(session.len(), 16);
+                sessions.insert(session.to_owned());
+                let call_id = evidence["call_id"].as_str().unwrap().to_owned();
+                assert_eq!(
+                    correlated
+                        .entry(call_id)
+                        .or_insert_with(|| session.to_owned()),
+                    session
+                );
+                if record["event"] == "attempt" {
+                    attempts.push(evidence["request_body_bytes"].as_u64().unwrap() as usize);
+                    assert_eq!(evidence["http_status"], 200);
+                    assert!(
+                        evidence["response_complete_ms"].as_u64().unwrap()
+                            >= evidence["response_first_byte_ms"].as_u64().unwrap()
+                    );
+                }
                 assert_eq!(record["loss"]["dropped"], 0);
                 if record["event"] == "delivery"
                     && record["evidence"]["boundary"] == "first_model_content"
@@ -211,6 +240,8 @@ async fn production_jsonl_and_explicit_noop_keep_real_requests_usable() {
             }
             assert_eq!(call_ids.len(), count);
             assert_eq!(content_ids, call_ids);
+            assert_eq!(sessions.len(), 2);
+            assert_eq!(attempts, *captured_sizes.lock().unwrap());
         }
     }
     fixture_task.abort();
@@ -244,56 +275,46 @@ fn rejected_startup_does_not_expose_uds_or_steering_paths() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn total_evidence_loss_is_reported_on_stderr_without_blocking_requests() {
-    let (base, fixture_task) = evidence_fixture().await;
+    let (base, _, fixture_task) = evidence_fixture().await;
     let client = reqwest::Client::new();
     for closed_stdout in [true, false] {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = port.local_addr().unwrap();
-        drop(port);
-        let mut gateway = Gateway(
-            Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
-                .env_clear()
-                .env("PC_GATEWAY_CORE_BASE", &base)
-                .env("PC_GATEWAY_LISTEN", address.to_string())
-                .env(
-                    "PC_GATEWAY_UPSTREAM_URL",
-                    format!("{base}/v1/chat/completions"),
-                )
-                .env("PC_GATEWAY_UPSTREAM_API_KEY", "SYNTHETIC_PROVIDER_KEY")
-                .env("RUST_LOG", "info")
-                .env("NO_COLOR", "1")
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        );
+        let files = GatewayFiles::new();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pc-gateway"));
+        command
+            .env_clear()
+            .env("PC_GATEWAY_CORE_BASE", &base)
+            .env(
+                "PC_GATEWAY_UPSTREAM_URL",
+                format!("{base}/v1/chat/completions"),
+            )
+            .env("PC_GATEWAY_UPSTREAM_API_KEY", "SYNTHETIC_PROVIDER_KEY")
+            .stdout(Stdio::piped());
+        files.configure(&mut command);
+        let mut gateway = Gateway(command.spawn().unwrap(), files);
         let mut stdout = gateway.0.stdout.take();
         if closed_stdout {
             drop(stdout.take());
         }
         // Leave an open stdout pipe unread to force a blocked writer and queue overflow.
-        let stderr = gateway.0.stderr.take().unwrap();
-        let errors = Arc::new(Mutex::new(String::new()));
-        let captured = errors.clone();
-        let reader = std::thread::spawn(move || {
-            for line in std::io::BufReader::new(stderr).lines() {
-                let mut text = captured.lock().unwrap();
-                text.push_str(&line.unwrap());
-                text.push('\n');
-            }
-        });
-        let url = format!("http://{address}");
-        tokio::time::timeout(Duration::from_secs(10), async {
+        let address = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                if client.get(format!("{url}/healthz")).send().await.is_ok() {
-                    break;
+                if let Some(address) = gateway.1.bound_address(&mut gateway.0) {
+                    if client
+                        .get(format!("http://{address}/healthz"))
+                        .send()
+                        .await
+                        .is_ok()
+                    {
+                        gateway.1.assert_running(&mut gateway.0);
+                        break address;
+                    }
                 }
-                assert!(gateway.0.try_wait().unwrap().is_none());
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .unwrap();
+        .unwrap_or_else(|_| panic!("Gateway startup timed out:\n{}", gateway.1.read_log()));
+        let url = format!("http://{address}");
         let count = if closed_stdout { 10 } else { 500 };
         for _ in 0..count {
             let response = tokio::time::timeout(Duration::from_secs(3),
@@ -313,7 +334,7 @@ async fn total_evidence_loss_is_reported_on_stderr_without_blocking_requests() {
         };
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                let text = errors.lock().unwrap().clone();
+                let text = gateway.1.read_log();
                 if text.contains(event) && text.contains("gateway evidence loss summary") {
                     break;
                 }
@@ -323,7 +344,7 @@ async fn total_evidence_loss_is_reported_on_stderr_without_blocking_requests() {
         .await
         .unwrap();
         {
-            let text = errors.lock().unwrap();
+            let text = gateway.1.read_log();
             assert_eq!(text.matches(event).count(), 1);
             assert!(!text.contains("SYNTHETIC_"));
             let summary = text
@@ -355,16 +376,16 @@ async fn total_evidence_loss_is_reported_on_stderr_without_blocking_requests() {
         }
         if !closed_stdout {
             // No new requests and no stdout recovery: the independent summary still recurs.
-            let previous = errors
-                .lock()
-                .unwrap()
+            let previous = gateway
+                .1
+                .read_log()
                 .matches("gateway evidence loss summary")
                 .count();
             tokio::time::timeout(Duration::from_secs(35), async {
                 loop {
-                    if errors
-                        .lock()
-                        .unwrap()
+                    if gateway
+                        .1
+                        .read_log()
                         .matches("gateway evidence loss summary")
                         .count()
                         > previous
@@ -376,7 +397,7 @@ async fn total_evidence_loss_is_reported_on_stderr_without_blocking_requests() {
             })
             .await
             .unwrap();
-            assert_eq!(errors.lock().unwrap().matches(event).count(), 1);
+            assert_eq!(gateway.1.read_log().matches(event).count(), 1);
             // Retire the unread pipe; requests remain usable after the write fails as well.
             drop(stdout.take());
             let response = tokio::time::timeout(
@@ -391,9 +412,9 @@ async fn total_evidence_loss_is_reported_on_stderr_without_blocking_requests() {
             .unwrap();
             assert_eq!(response.status(), 200);
         }
-        drop(gateway);
-        reader.join().unwrap();
-        let text = errors.lock().unwrap();
+        gateway.0.kill().unwrap();
+        gateway.0.wait().unwrap();
+        let text = gateway.1.read_log();
         assert!(!text.contains("SYNTHETIC_"));
         assert!(!text.contains("Broken pipe"));
     }

@@ -2227,6 +2227,12 @@ class ContextCheckResult(BaseModel):
             min_length=1,
         ),
     ] = None
+    early_release: Annotated[
+        StrictBool | None,
+        Field(
+            description="Present and true only on a before_send allow issued while protection is disabled. The executor may forward the response of this request to its caller while it arrives. The completed response still requires before_release with this request's binding."
+        ),
+    ] = None
     target_endpoint: Annotated[
         StrictStr | None,
         Field(
@@ -3249,6 +3255,7 @@ class SkillGenerationOrigin(StrEnum):
 
 class GeneratedCandidateStatus(StrEnum):
     PENDING = "pending"
+    APPROVED = "approved"
     NO_OP = "no_op"
 
 
@@ -6854,6 +6861,12 @@ class Candidate(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    auto_approved_by: Annotated[
+        StrictStr | None,
+        Field(
+            description="Identity that automatically approved this version under its Scope and family configuration."
+        ),
+    ] = Field(default=None, exclude_if=lambda value: value is None)
     audit: CandidateAudit | None = None
     permissions: Annotated[
         CandidatePermissions | None,

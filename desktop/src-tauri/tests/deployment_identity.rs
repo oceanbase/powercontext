@@ -35,6 +35,7 @@ use tokio::{
 };
 
 const LEGACY_PROFILE_ID: &str = "synthetic-authenticated-legacy-fixture";
+const LEGACY_SCOPE_ID: &str = " Team workspace 2026 ";
 
 struct State {
     discovery: (u16, Value),
@@ -42,10 +43,12 @@ struct State {
     readiness_status: u16,
     capabilities: (u16, Value),
     principal: Option<String>,
+    scope_a_status: u16,
     pause: Option<String>,
     requests: Vec<String>,
     lose_write_response: bool,
     reject_write: bool,
+    restrict_scopes: bool,
 }
 struct Fixture {
     manager: Arc<ConnectionManager>,
@@ -102,10 +105,12 @@ impl Fixture {
             readiness_status: 200,
             capabilities: (403, json!({})),
             principal: authenticated.then(|| "same-principal".into()),
+            scope_a_status: 200,
             pause: None,
             requests: vec![],
             lose_write_response: false,
             reject_write: false,
+            restrict_scopes: false,
         }));
         let started = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
@@ -171,6 +176,20 @@ impl Fixture {
                                 "access_mode":if state.principal.is_some() {"enforced"} else {"disabled"}}}),
                             ),
                             "/v1/capabilities" => state.capabilities.clone(),
+                            path if state.restrict_scopes
+                                && (matches!(path, "/v1/scopes/default" | "/v1/scopes/scope-b")
+                                    || path.starts_with("/v1/scopes?")) =>
+                            {
+                                (403, json!({"error":{"code":"forbidden"}}))
+                            }
+                            "/v1/scopes/%20Team%20workspace%202026%20" if state.restrict_scopes => {
+                                let mut selected = scope();
+                                selected["scope_id"] = json!(LEGACY_SCOPE_ID);
+                                (200, selected)
+                            }
+                            "/v1/scopes/scope-a" if state.scope_a_status != 200 => {
+                                (state.scope_a_status, json!({}))
+                            }
                             "/v1/scopes/default" | "/v1/scopes/scope-a" => (200, scope()),
                             "/v1/scopes/scope-b" => {
                                 let mut selected = scope();
@@ -703,11 +722,20 @@ async fn retry_reopens_the_original_scope_after_an_outage() {
     let failed = fixture.manager.search_memory(generation, "query").await;
     assert_eq!(failed.err().unwrap().code, SafeError::Server);
     fixture.assert_disconnected(generation);
+    assert_eq!(
+        fixture.manager.state().unwrap().retry_generation,
+        Some(generation)
+    );
     let still_down = fixture.manager.retry_connection(generation).await;
     assert_eq!(still_down.err().unwrap().code, SafeError::Server);
+    assert_eq!(
+        fixture.manager.state().unwrap().retry_generation,
+        Some(generation)
+    );
 
     fixture.state.lock().unwrap().identity_response = None;
     let restored = fixture.manager.retry_connection(generation).await.unwrap();
+    assert_eq!(restored.retry_generation, None);
     let active = restored.active.unwrap();
     assert_eq!(active.connection_id, fixture.id);
     assert_eq!(active.scope.unwrap().scope_id, "scope-b");
@@ -721,6 +749,67 @@ async fn retry_reopens_the_original_scope_after_an_outage() {
 }
 
 #[tokio::test]
+async fn retry_keeps_the_verified_service_when_the_original_scope_is_unavailable() {
+    for status in [403, 404] {
+        let fixture = Fixture::new(true).await;
+        let generation = fixture.select().await;
+        fixture.state.lock().unwrap().identity_response = Some((502, json!({})));
+        let failed = fixture.manager.search_memory(generation, "query").await;
+        assert_eq!(failed.err().unwrap().code, SafeError::Server);
+        let interrupted = fixture.manager.state().unwrap();
+        assert_eq!(interrupted.retry_generation, Some(generation));
+
+        {
+            let mut state = fixture.state.lock().unwrap();
+            state.identity_response = None;
+            state.scope_a_status = status;
+        }
+        let restored = fixture.manager.retry_connection(generation).await.unwrap();
+        assert!(restored.generation > interrupted.generation);
+        assert_eq!(restored.retry_generation, None);
+        let active = restored.active.unwrap();
+        assert_eq!(active.connection_id, fixture.id);
+        assert!(active.report.compatibility_verified);
+        assert!(active.scope.is_none());
+        let selected = fixture
+            .manager
+            .select_scope(restored.generation, "scope-b")
+            .await
+            .unwrap();
+        assert_eq!(selected.active.unwrap().scope.unwrap().scope_id, "scope-b");
+    }
+}
+
+#[tokio::test]
+async fn retry_rechecks_the_service_after_the_original_scope_denies_access() {
+    let fixture = Fixture::new(true).await;
+    let generation = fixture.select().await;
+    fixture.state.lock().unwrap().identity_response = Some((502, json!({})));
+    let failed = fixture.manager.search_memory(generation, "query").await;
+    assert_eq!(failed.err().unwrap().code, SafeError::Server);
+    let interrupted = fixture.manager.state().unwrap();
+    {
+        let mut state = fixture.state.lock().unwrap();
+        state.identity_response = None;
+        state.scope_a_status = 403;
+        state.pause = Some("/v1/scopes/scope-a".into());
+    }
+
+    let manager = fixture.manager.clone();
+    let retry = tokio::spawn(async move { manager.retry_connection(generation).await });
+    fixture.entered().await;
+    fixture.replace();
+    fixture.release.notify_one();
+    let result = timeout(Duration::from_secs(5), retry)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.err().unwrap().code, SafeError::StaleContext);
+    fixture.assert_disconnected(interrupted.generation);
+    assert_eq!(fixture.manager.state().unwrap().retry_generation, None);
+}
+
+#[tokio::test]
 async fn retry_never_reopens_a_scope_on_a_replacement_service() {
     let fixture = Fixture::new(true).await;
     let generation = fixture.select().await;
@@ -730,9 +819,12 @@ async fn retry_never_reopens_a_scope_on_a_replacement_service() {
 
     fixture.state.lock().unwrap().identity_response = None;
     fixture.replace();
+    let interrupted = fixture.manager.state().unwrap();
+    assert_eq!(interrupted.retry_generation, Some(generation));
     let retry = fixture.manager.retry_connection(generation).await;
     assert_eq!(retry.err().unwrap().code, SafeError::StaleContext);
-    fixture.assert_disconnected(generation);
+    fixture.assert_disconnected(interrupted.generation);
+    assert_eq!(fixture.manager.state().unwrap().retry_generation, None);
 }
 
 #[tokio::test]
@@ -1330,6 +1422,58 @@ fn runtime_capabilities() -> Value {
             }
         }
     })
+}
+
+#[tokio::test]
+async fn an_authenticated_user_without_scope_listing_can_select_an_authorized_exact_scope() {
+    let fixture = Fixture::new(true).await;
+    fixture.state.lock().unwrap().restrict_scopes = true;
+    let state = fixture.manager.check(&fixture.id, true).await.unwrap();
+    let active = state.active.unwrap();
+    assert!(active.scope.is_none());
+    assert_eq!(
+        active.report.capabilities.error.unwrap().code,
+        SafeError::Forbidden
+    );
+    let generation = active.generation;
+    let listing = fixture.manager.scopes(generation, "", None).await;
+    assert_eq!(listing.err().unwrap().code, SafeError::Forbidden);
+    let default_scope = fixture.manager.default_scope(generation).await;
+    assert_eq!(default_scope.err().unwrap().code, SafeError::Forbidden);
+
+    let selected = fixture
+        .manager
+        .select_scope(generation, LEGACY_SCOPE_ID)
+        .await
+        .unwrap();
+    assert_eq!(
+        selected.active.unwrap().scope.unwrap().scope_id,
+        LEGACY_SCOPE_ID
+    );
+    let denied = fixture
+        .manager
+        .select_scope(selected.generation, "scope-b")
+        .await;
+    assert_eq!(denied.err().unwrap().code, SafeError::Forbidden);
+    assert_eq!(
+        fixture
+            .manager
+            .state()
+            .unwrap()
+            .active
+            .unwrap()
+            .scope
+            .unwrap()
+            .scope_id,
+        LEGACY_SCOPE_ID
+    );
+    assert!(
+        fixture
+            .manager
+            .search_memory(selected.generation, "fixture")
+            .await
+            .is_ok()
+    );
 }
 
 #[tokio::test]

@@ -19,15 +19,18 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import {
   ArrowDown,
   ArrowUp,
   ChevronRight,
   CircleCheck,
+  Info,
   Maximize2,
   Minimize2,
   ListFilter,
@@ -63,7 +66,8 @@ import {
 import { ActionNotification } from "@/components/ui/action-notification";
 import { PageFeedback } from "@/components/ui/feedback";
 import { ErrorFeedback } from "./ErrorFeedback";
-import { connectionErrorCode } from "./connection-messages";
+import { connectionErrorCode, connectionMessages } from "./connection-messages";
+import { useConfirmation } from "./useConfirmation";
 import { connectionPrincipal } from "./context";
 import type { MemorySubmissions } from "./memory-submissions";
 import { desktopApi } from "../shared/ipc";
@@ -73,6 +77,19 @@ import type {
   AtomicMemoryDetail,
   DesktopState,
 } from "../generated/ipc";
+
+// Keep aligned with the compact list-detail layout in style.css.
+const compactMemoryQuery = "(max-width: 900px)";
+
+function subscribeToCompactLayout(onChange: () => void) {
+  const media = window.matchMedia?.(compactMemoryQuery);
+  media?.addEventListener("change", onChange);
+  return () => media?.removeEventListener("change", onChange);
+}
+
+function isCompactLayout() {
+  return window.matchMedia?.(compactMemoryQuery).matches ?? false;
+}
 
 type MemoryState = "active" | "stopped";
 type MemorySource = "automatic" | "manual";
@@ -173,7 +190,8 @@ const copy = {
     cancel: "取消",
     closeEntry: "关闭记忆录入",
     save: "保存到当前空间",
-    saved: "已保存到当前空间",
+    saved: (count: number) => `已保存 ${count} 条记忆到当前空间`,
+    noNewRecords: "保存请求已完成，未创建新记忆",
     searchPrompt: "输入关键词搜索当前空间的记忆",
     searching: "正在搜索记忆…",
     reading: "正在读取记忆…",
@@ -244,7 +262,9 @@ const copy = {
     cancel: "Cancel",
     closeEntry: "Close memory entry",
     save: "Save to current space",
-    saved: "Saved to the current space",
+    saved: (count: number) =>
+      `Saved ${count} ${count === 1 ? "memory" : "memories"} to the current space`,
+    noNewRecords: "Save completed without creating a new memory",
     searchPrompt: "Enter a keyword to search this space",
     searching: "Searching memories…",
     reading: "Reading memory…",
@@ -727,6 +747,7 @@ export function MemoryWorkspaceContent({
   nativeContext,
   onState,
   submissions,
+  onDraftChange,
 }: {
   language: Language;
   scopeTitle: string;
@@ -737,8 +758,10 @@ export function MemoryWorkspaceContent({
   nativeContext?: ActiveView;
   onState?: (state: DesktopState) => void;
   submissions?: MemorySubmissions;
+  onDraftChange?: (dirty: boolean) => void;
 }) {
   const t = copy[language];
+  const { confirm, confirmation } = useConfirmation(language);
   const [memoriesByScope, setMemoriesByScope] = useState<
     Record<string, MemoryItem[]>
   >(() => ({ [scopeId]: buildPreviewMemories(language, initialCount) }));
@@ -751,6 +774,11 @@ export function MemoryWorkspaceContent({
   const [detailsExpanded, setDetailsExpanded] = useState(false);
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
+  const hasDraft = draft.length > 0;
+  useLayoutEffect(() => {
+    onDraftChange?.(hasDraft);
+    return () => onDraftChange?.(false);
+  }, [hasDraft, onDraftChange]);
   const [addSubmitted, setAddSubmitted] = useState(false);
   const [showBackToTop, setShowBackToTop] = useState(false);
   const [stateNotification, setStateNotification] =
@@ -759,7 +787,10 @@ export function MemoryWorkspaceContent({
   const native = generation !== undefined;
   const operations = nativeContext?.report.supportedOperations;
   const [contextBlocked, setContextBlocked] = useState(false);
+  const [readAccessDenied, setReadAccessDenied] = useState(false);
+  // Search errors belong to their query. This is the feedback for a detail read.
   const [readAccessError, setReadAccessError] = useState<unknown>(null);
+  const [searchRetry, setSearchRetry] = useState(0);
   // Responses started before access was denied cannot restore private results.
   const readAccessVersion = useRef(0);
   const canSearch =
@@ -770,6 +801,8 @@ export function MemoryWorkspaceContent({
   const canSave =
     !native || (!contextBlocked && operations?.includes("remember_memory"));
   const searchTerm = query.trim();
+  const searchTermRef = useRef(searchTerm);
+  searchTermRef.current = searchTerm;
   const [search, setSearch] = useState<{
     term: string;
     items: NativeMemoryItem[];
@@ -781,30 +814,52 @@ export function MemoryWorkspaceContent({
   >();
   const [savedItems, setSavedItems] = useState<NativeMemoryItem[]>([]);
   const [saving, setSaving] = useState(false);
-  const [savedNotice, setSavedNotice] = useState(false);
+  const [savedCount, setSavedCount] = useState<number | null>(null);
   const [saveError, setSaveError] = useState<unknown>(null);
   const writePending = submissions?.drafts.some(
     (submission) => submission.phase === "pending",
   );
-  const retryBlocked = submissions?.drafts.some(
-    (submission) =>
-      submission.text.trim() === draft.trim() &&
-      !submission.acknowledged &&
-      (submission.phase === "unknown" || submission.phase === "unconfirmed"),
-  );
+  const activeTarget = nativeContext
+    ? {
+        connectionId: nativeContext.connectionId,
+        endpoint: serviceEndpoint,
+        serverId:
+          nativeContext.report.connectionIdentity?.value?.server_id ??
+          nativeContext.report.discovery?.server?.server_id ??
+          null,
+        principal: connectionPrincipal(nativeContext.report) ?? null,
+        generation: nativeContext.generation,
+        scopeId,
+      }
+    : null;
+  const retryBlocked = activeTarget
+    ? submissions?.blocksRetry(activeTarget, draft)
+    : false;
   const workspaceRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const selectedTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const detailScrollRef = useRef<HTMLElement | null>(null);
+  const restoreDetailFocus = useRef(false);
+  const listRef = useRef<HTMLElement>(null);
+  const detailPanelRef = useRef<HTMLElement>(null);
+  const detailHeadingRef = useRef<HTMLHeadingElement>(null);
+  const detailToggleRef = useRef<HTMLButtonElement>(null);
+  const suppressToggleTooltip = useRef(false);
+  const detailBodyRef = useRef<HTMLDivElement>(null);
+  const detailMainRef = useRef<HTMLDivElement>(null);
+  const detailPropertiesRef = useRef<HTMLElement>(null);
+  const compactLayout = useSyncExternalStore(
+    subscribeToCompactLayout,
+    isCompactLayout,
+  );
 
   const clearPrivateResults = useCallback(() => {
     readAccessVersion.current++;
     setSavedItems([]);
-    setSearch((previous) => (previous?.error ? previous : undefined));
+    setSearch(undefined);
+    setReadAccessError(null);
     setDetail(undefined);
     setSelectedId(null);
     setDetailsExpanded(false);
-    setSavedNotice(false);
   }, []);
 
   const refreshAfterFailure = useCallback(
@@ -818,6 +873,7 @@ export function MemoryWorkspaceContent({
       ) {
         setContextBlocked(true);
         clearPrivateResults();
+        setSavedCount(null);
       }
       if (onState) {
         void desktopApi.state().then(
@@ -840,14 +896,18 @@ export function MemoryWorkspaceContent({
   );
 
   const refreshAfterReadFailure = useCallback(
-    (error: unknown, current: boolean, access: number) => {
-      if (access !== readAccessVersion.current) return;
+    (error: unknown, current: boolean) => {
       const code = connectionErrorCode(error);
-      if (code === "forbidden" || code === "unauthorized") {
+      const denied = code === "forbidden" || code === "unauthorized";
+      if (denied) {
         clearPrivateResults();
-        setReadAccessError(error);
+        setReadAccessDenied(true);
+        // A superseded read can invalidate an in-flight search. Start it again
+        // using the new access version without reporting the old read's error.
+        if (!current) setSearchRetry((attempt) => attempt + 1);
       }
       refreshAfterFailure(error, current);
+      return denied;
     },
     [clearPrivateResults, refreshAfterFailure],
   );
@@ -860,6 +920,7 @@ export function MemoryWorkspaceContent({
       void desktopApi.search(generation, searchTerm).then(
         ({ hits }) => {
           if (current && access === readAccessVersion.current) {
+            setReadAccessDenied(false);
             setReadAccessError(null);
             setSearch({
               term: searchTerm,
@@ -870,9 +931,9 @@ export function MemoryWorkspaceContent({
           }
         },
         (error: unknown) => {
-          if (current && access === readAccessVersion.current)
-            setSearch({ term: searchTerm, items: [], error });
-          refreshAfterReadFailure(error, current, access);
+          if (access !== readAccessVersion.current) return;
+          refreshAfterReadFailure(error, current);
+          if (current) setSearch({ term: searchTerm, items: [], error });
         },
       );
     }, 250);
@@ -880,7 +941,7 @@ export function MemoryWorkspaceContent({
       current = false;
       window.clearTimeout(timer);
     };
-  }, [canSearch, generation, refreshAfterReadFailure, searchTerm]);
+  }, [canSearch, generation, refreshAfterReadFailure, searchRetry, searchTerm]);
 
   useEffect(() => {
     setMemoriesByScope((current) =>
@@ -892,6 +953,7 @@ export function MemoryWorkspaceContent({
           },
     );
     setQuery("");
+    setSearch(undefined);
     setStatus("active");
     setSource("all");
     setSort("created");
@@ -935,7 +997,7 @@ export function MemoryWorkspaceContent({
 
   const visible = useMemo(() => {
     if (native) {
-      if (contextBlocked || readAccessError != null) return [];
+      if (contextBlocked || readAccessDenied) return [];
       if (!searchTerm) return savedItems;
       return search?.term === searchTerm ? search.items : [];
     }
@@ -957,7 +1019,7 @@ export function MemoryWorkspaceContent({
     memories,
     native,
     query,
-    readAccessError,
+    readAccessDenied,
     savedItems,
     search,
     searchTerm,
@@ -974,6 +1036,49 @@ export function MemoryWorkspaceContent({
   const selectedIndex = visible.findIndex((item) => item.id === selectedId);
   const currentDetail =
     canRead && detail?.item === selected ? detail : undefined;
+  const detailOpen = !!selected;
+  const standaloneDetails = detailOpen && (compactLayout || detailsExpanded);
+  const splitScroll = detailsExpanded && !compactLayout;
+
+  useLayoutEffect(() => {
+    if (!standaloneDetails || adding) return;
+    detailPanelRef.current?.scrollIntoView({ block: "nearest" });
+    const focused = document.activeElement;
+    if (focused === document.body || listRef.current?.contains(focused))
+      detailHeadingRef.current?.focus({ preventScroll: true });
+  }, [adding, standaloneDetails]);
+
+  useLayoutEffect(() => {
+    const focused = document.activeElement;
+    const body = detailBodyRef.current;
+    const main = detailMainRef.current;
+    const properties = detailPropertiesRef.current;
+    if (!focused || !body?.contains(focused)) return;
+
+    if (splitScroll && focused === body) {
+      main?.focus({ preventScroll: true });
+    } else if (!splitScroll && (focused === main || focused === properties)) {
+      body.focus({ preventScroll: true });
+    } else {
+      focused.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, [splitScroll]);
+
+  useLayoutEffect(() => {
+    if (detailOpen) return;
+    const trigger = selectedTriggerRef.current;
+    selectedTriggerRef.current = null;
+    if (!restoreDetailFocus.current) return;
+    restoreDetailFocus.current = false;
+    if (trigger?.isConnected && !trigger.disabled) trigger.focus();
+    else headingRef.current?.focus();
+  }, [detailOpen]);
+
+  useLayoutEffect(() => {
+    for (const region of [detailBodyRef, detailMainRef, detailPropertiesRef]) {
+      if (region.current) region.current.scrollTop = 0;
+    }
+  }, [selectedId]);
 
   useEffect(() => {
     setDetail(undefined);
@@ -992,9 +1097,13 @@ export function MemoryWorkspaceContent({
           setDetail({ item: selected, entry });
       },
       (error: unknown) => {
-        if (current && access === readAccessVersion.current)
-          setDetail({ item: selected, error });
-        refreshAfterReadFailure(error, current, access);
+        if (access !== readAccessVersion.current) return;
+        if (current) setDetail({ item: selected, error });
+        if (
+          refreshAfterReadFailure(error, current) &&
+          (current || !searchTermRef.current)
+        )
+          setReadAccessError(error);
       },
     );
     return () => {
@@ -1009,40 +1118,58 @@ export function MemoryWorkspaceContent({
     }
   }, [selectedId, selectedIndex]);
 
+  const closeDetails = useCallback(() => {
+    restoreDetailFocus.current = true;
+    setSelectedId(null);
+    setDetailsExpanded(false);
+  }, []);
+
+  const focusDetailToggle = useCallback(() => {
+    const button = detailToggleRef.current;
+    if (!button || document.activeElement === button) return;
+    suppressToggleTooltip.current = true;
+    try {
+      button.focus({ preventScroll: true });
+    } finally {
+      suppressToggleTooltip.current = false;
+    }
+  }, []);
+
   useEffect(() => {
-    if (!selectedId) return;
+    if (!detailOpen || adding) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
-      if (detailsExpanded) {
+      if (detailsExpanded && !compactLayout) {
         setDetailsExpanded(false);
+        focusDetailToggle();
       } else {
-        setSelectedId(null);
-        window.requestAnimationFrame(() => selectedTriggerRef.current?.focus());
+        closeDetails();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [detailsExpanded, selectedId]);
+  }, [
+    adding,
+    closeDetails,
+    compactLayout,
+    detailOpen,
+    detailsExpanded,
+    focusDetailToggle,
+  ]);
 
   function selectMemory(id: string, trigger?: HTMLButtonElement) {
     if (trigger) selectedTriggerRef.current = trigger;
     setSelectedId(id);
-    window.requestAnimationFrame(() =>
-      detailScrollRef.current?.scrollTo?.(0, 0),
-    );
   }
 
   function selectRelative(offset: -1 | 1) {
-    const next = visible[selectedIndex + offset];
+    const nextIndex = selectedIndex + offset;
+    const next = visible[nextIndex];
     if (!next) return;
+    // The current navigation button becomes disabled at the end of the list.
+    if (!visible[nextIndex + offset]) focusDetailToggle();
     selectMemory(next.id);
-  }
-
-  function closeDetails() {
-    setSelectedId(null);
-    setDetailsExpanded(false);
-    window.requestAnimationFrame(() => selectedTriggerRef.current?.focus());
   }
 
   function toggleState(item: MemoryItem) {
@@ -1056,43 +1183,51 @@ export function MemoryWorkspaceContent({
   }
 
   function closeEntry() {
-    setAdding(false);
     setDraft("");
+    setAdding(false);
     setAddSubmitted(false);
     setSaveError(null);
+  }
+
+  function updateQuery(value: string) {
+    if (value.trim() !== searchTerm) {
+      setSearch(undefined);
+      setReadAccessError(null);
+    }
+    setQuery(value);
+  }
+
+  async function requestCloseEntry() {
+    if (
+      saving ||
+      (hasDraft && !(await confirm(connectionMessages[language].discard)))
+    )
+      return;
+    closeEntry();
   }
 
   async function addMemory() {
     setAddSubmitted(true);
     const text = draft.trim();
     if (!text || !canSave || saving || writePending || retryBlocked) return;
-    if (nativeContext) {
+    if (activeTarget) {
       if (new TextEncoder().encode(draft).length > 8192) {
         setSaveError({ code: "invalid_input" });
         return;
       }
       const finish = submissions?.begin(
         draft,
-        {
-          connectionId: nativeContext.connectionId,
-          endpoint: serviceEndpoint,
-          serverId:
-            nativeContext.report.connectionIdentity?.value?.server_id ??
-            nativeContext.report.discovery?.server?.server_id ??
-            null,
-          principal: connectionPrincipal(nativeContext.report) ?? null,
-          generation: nativeContext.generation,
-          scopeId,
-        },
+        activeTarget,
         serviceName,
         scopeTitle,
       );
       setSaving(true);
       setSaveError(null);
+      setSavedCount(null);
       const access = readAccessVersion.current;
       try {
         const outcome = await desktopApi.remember(
-          nativeContext.generation,
+          activeTarget.generation,
           draft,
         );
         finish?.(outcome.record);
@@ -1114,8 +1249,14 @@ export function MemoryWorkspaceContent({
           closeEntry();
           return;
         }
-        if (access === readAccessVersion.current && readAccessError == null) {
-          const recorded = outcome.result.records.map((record) =>
+        const { changed, records } = outcome.result;
+        const createdCount = changed ? records.length : 0;
+        if (
+          createdCount > 0 &&
+          access === readAccessVersion.current &&
+          !readAccessDenied
+        ) {
+          const recorded = records.map((record) =>
             nativeMemoryItem(record.artifact, record.text),
           );
           setSavedItems((current) => [
@@ -1125,9 +1266,10 @@ export function MemoryWorkspaceContent({
             ),
           ]);
           setQuery("");
-          setSelectedId(canRead ? (recorded[0]?.id ?? null) : null);
+          setSearch(undefined);
+          setSelectedId(canRead ? recorded[0].id : null);
         }
-        setSavedNotice(true);
+        setSavedCount(createdCount);
         closeEntry();
       } catch (error) {
         const dispatched =
@@ -1184,7 +1326,7 @@ export function MemoryWorkspaceContent({
               adornment="leading"
               disabled={!canSearch}
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => updateQuery(event.target.value)}
               placeholder={t.search}
             />
           </label>
@@ -1241,10 +1383,15 @@ export function MemoryWorkspaceContent({
 
       <div
         className="memory-workspace-content"
-        data-detail-open={!!selected}
+        data-detail-open={detailOpen}
         data-detail-expanded={detailsExpanded}
       >
-        <section className="memory-list" aria-label={t.title}>
+        <section
+          ref={listRef}
+          className="memory-list"
+          aria-label={t.title}
+          inert={standaloneDetails}
+        >
           {readAccessError != null ? (
             <ErrorFeedback error={readAccessError} language={language} />
           ) : native &&
@@ -1308,13 +1455,15 @@ export function MemoryWorkspaceContent({
 
         {selected && (
           <aside
-            ref={detailScrollRef}
+            ref={detailPanelRef}
             className="memory-detail"
             aria-label={t.details}
           >
             <header className="memory-detail-header">
               <div className="memory-detail-heading">
-                <h3>{t.details}</h3>
+                <h3 ref={detailHeadingRef} tabIndex={-1}>
+                  {t.details}
+                </h3>
               </div>
               <div className="memory-detail-actions">
                 {detailsExpanded && (
@@ -1360,46 +1509,38 @@ export function MemoryWorkspaceContent({
                     </Tooltip>
                   </>
                 )}
-                {!detailsExpanded && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        className="memory-detail-icon-button"
-                        aria-label={t.expand}
-                        onClick={() => setDetailsExpanded(true)}
-                      >
-                        <Maximize2
-                          className="memory-detail-expand-icon"
-                          aria-hidden="true"
-                        />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{t.expand}</TooltipContent>
-                  </Tooltip>
-                )}
-                {detailsExpanded && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        className="memory-detail-icon-button"
-                        aria-label={t.collapse}
-                        onClick={() => setDetailsExpanded(false)}
-                      >
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      ref={detailToggleRef}
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      className="memory-detail-icon-button"
+                      aria-label={detailsExpanded ? t.collapse : t.expand}
+                      onFocus={(event) => {
+                        if (suppressToggleTooltip.current)
+                          event.preventDefault();
+                      }}
+                      onClick={() => setDetailsExpanded(!detailsExpanded)}
+                    >
+                      {detailsExpanded ? (
                         <Minimize2
                           className="memory-detail-collapse-icon"
                           aria-hidden="true"
                         />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>{t.collapse}</TooltipContent>
-                  </Tooltip>
-                )}
+                      ) : (
+                        <Maximize2
+                          className="memory-detail-expand-icon"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {detailsExpanded ? t.collapse : t.expand}
+                  </TooltipContent>
+                </Tooltip>
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <Button
@@ -1419,10 +1560,17 @@ export function MemoryWorkspaceContent({
             </header>
 
             <div
+              ref={detailBodyRef}
               className="memory-detail-body"
               data-preview-details={!!previewSelection}
+              // Keep focus until the layout effect can move it to the active scroller.
+              tabIndex={splitScroll ? -1 : 0}
             >
-              <div className="memory-detail-main memory-detail-scroll-region">
+              <div
+                ref={detailMainRef}
+                className="memory-detail-main memory-detail-scroll-region"
+                tabIndex={splitScroll ? 0 : -1}
+              >
                 {currentDetail && "entry" in currentDetail ? (
                   <NativeMemoryDetail
                     entry={currentDetail.entry}
@@ -1461,7 +1609,11 @@ export function MemoryWorkspaceContent({
               </div>
 
               {previewSelection && (
-                <aside className="memory-detail-properties memory-detail-scroll-region">
+                <aside
+                  ref={detailPropertiesRef}
+                  className="memory-detail-properties memory-detail-scroll-region"
+                  tabIndex={splitScroll ? 0 : -1}
+                >
                   <h4>{t.basicInfo}</h4>
                   <dl>
                     <div>
@@ -1525,13 +1677,13 @@ export function MemoryWorkspaceContent({
           tone="success"
         />
       )}
-      {savedNotice && (
+      {savedCount !== null && (
         <ActionNotification
-          icon={<CircleCheck />}
-          title={t.saved}
+          icon={savedCount > 0 ? <CircleCheck /> : <Info />}
+          title={savedCount > 0 ? t.saved(savedCount) : t.noNewRecords}
           closeLabel={t.closeNotification}
-          onClose={() => setSavedNotice(false)}
-          tone="success"
+          onClose={() => setSavedCount(null)}
+          tone={savedCount > 0 ? "success" : "default"}
         />
       )}
 
@@ -1539,7 +1691,7 @@ export function MemoryWorkspaceContent({
         <Dialog
           open
           onOpenChange={(open) => {
-            if (!open && !saving) closeEntry();
+            if (!open) void requestCloseEntry();
           }}
         >
           <DialogContent>
@@ -1610,7 +1762,7 @@ export function MemoryWorkspaceContent({
                   variant="outline"
                   type="button"
                   disabled={saving}
-                  onClick={closeEntry}
+                  onClick={() => void requestCloseEntry()}
                 >
                   {t.cancel}
                 </Button>
@@ -1625,6 +1777,8 @@ export function MemoryWorkspaceContent({
           </DialogContent>
         </Dialog>
       )}
+
+      {confirmation}
 
       {showBackToTop && (
         <Tooltip>

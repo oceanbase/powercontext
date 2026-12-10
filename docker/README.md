@@ -11,7 +11,9 @@ docker build \
   .
 ```
 
-Run the Server with persistent SQLite and scheduler data:
+The image includes `pylibseekdb==1.4.0.post2` and defaults to embedded seekdb. The dependency is pinned to this exact
+version, so rebuilding the image does not automatically pick up a newer seekdb release. Run the Server with persistent
+database and scheduler data:
 
 ```bash
 docker run --rm \
@@ -34,6 +36,55 @@ requests share one refresh. Checks use the Runtime's credentials and never expos
 another database or inference provider with the same `POWERCONTEXT_SERVER_*` environment variables used by a regular
 Server installation.
 
+With the image's default `POWERCONTEXT_HOME=/data`, embedded seekdb stores its data in `/data/seekdb`. Mount `/data`
+as a persistent volume so both the database and scheduler state survive container replacement. A regular Python
+installation still defaults to SQLite; the seekdb default applies to this image.
+
+### Use a bind mount or a fixed mount path
+
+The image runs as UID/GID `10001:10001`. Docker initializes a fresh named volume at `/data` from the image's
+directory. A bind mount exposes an existing host directory with its own permissions. On a Linux host, prepare a
+dedicated directory for the container user. On platforms with user namespace remapping, grant access to the
+corresponding mapped IDs.
+
+```bash
+sudo install -d -m 0750 -o 10001 -g 10001 /srv/powercontext-state
+docker run --rm \
+  --name powercontext-server \
+  --publish 127.0.0.1:8000:8000 \
+  --mount type=bind,source=/srv/powercontext-state,target=/state \
+  --env POWERCONTEXT_HOME=/state \
+  powercontext-server:local
+```
+
+If your platform mounts a persistent volume at a fixed path, set `POWERCONTEXT_HOME` to that writable path.
+The default seekdb location is `$POWERCONTEXT_HOME/seekdb`. If you already set
+`POWERCONTEXT_SERVER_DATABASE_PATH`, keep it pointed at the existing database through its mounted path.
+Moving a mount or changing the database path does not migrate the stored data.
+
+A permission error for `seekdb.pc-migration.lock` points to the parent of the configured seekdb path.
+A permission error for `cursor-signing.key.lock` points to the PowerContext state directory. The container
+user needs write access to both directories.
+
+### Keep an existing SQLite database
+
+When upgrading a deployment that uses SQLite, explicitly set `POWERCONTEXT_SERVER_DATABASE_KIND=sqlite` and reuse
+its data volume and any existing `POWERCONTEXT_SERVER_DATABASE_URL` override:
+
+```bash
+docker run --rm \
+  --name powercontext-server \
+  --publish 127.0.0.1:8000:8000 \
+  --volume powercontext-data:/data \
+  --env POWERCONTEXT_SERVER_DATABASE_KIND=sqlite \
+  powercontext-server:local
+```
+
+Without a URL override, this uses `/data/powercontext.db`. Selecting seekdb opens a separate database and does not
+migrate existing SQLite records. To use embedded seekdb, remove any `POWERCONTEXT_SERVER_DATABASE_URL` setting;
+SQLAlchemy URLs are not valid for this backend. See [database setup](../docs/en/docs/get-started/install-and-run.md)
+for other backend settings.
+
 ## Network exposure
 
 PowerContext refuses to start an unauthenticated Server on a non-loopback address unless
@@ -45,10 +96,14 @@ TLS-terminating proxy and enable enforced Access Control with
 `POWERCONTEXT_SERVER_ACCESS_MODE=enforced` and `POWERCONTEXT_SERVER_AUTH_TOKEN=...`; in enforced mode the
 opt-in is no longer required.
 
-The `Build Docker image` GitHub workflow builds downloadable Linux amd64 and arm64 image archives for pull requests,
-changes merged to `master`, and manual runs. Publishing a GitHub Release pushes a multi-platform image to Docker Hub.
-Repository configuration must provide `DOCKER_USERNAME` and `DOCKER_PASSWORD` secrets plus a `DOCKER_PUSH_BASE`
-variable such as `oceanbase`; Release tags must use `vX.Y.Z` or `X.Y.Z` semantic versioning.
+The manually triggered `Build Docker image` GitHub workflow builds downloadable Linux amd64 and arm64 image
+archives. It does not publish images to a container registry.
+
+The image's OCI labels record the source repository, PowerContext package version, and source commit.
+For a local build from a known snapshot, add `--build-arg POWERCONTEXT_SOURCE_REVISION=<full-git-sha>`
+alongside the version build argument. If you omit the revision argument, the label is empty.
+After loading or retagging the image, read these values with
+`docker image inspect --format '{{json .Config.Labels}}' <image>`.
 
 ## Optional observability
 

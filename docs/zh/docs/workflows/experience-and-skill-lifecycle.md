@@ -6,7 +6,7 @@ description: 了解证据如何变成经过审核的 Experience 和托管 Skill 
 # Experience 与 Skill 生命周期
 
 Experience 和 managed Skill 使用同一个审核边界。证据支撑 proposal，审核者检查一个精确 Candidate version，批准后
-创建不可变的 Artifact Revision。Generation 返回 pending 内容，批准需要单独调用操作。审核者可以是有权限的 Agent，
+创建不可变的 Artifact Revision。默认生成待审候选。管理员可为指定 Scope 开启普通生成的自动审批，详见[配置](../operate/configuration.md)。审核者可以是有权限的 Agent，
 也可以是提案人自己。需要人工审核时，应[分离提交与审核权限](review-candidates.md#分离-agent-提交与审核)。
 
 ## 先有证据
@@ -37,7 +37,7 @@ Candidate 不是 Artifact Revision：
 
 Experience 包含 situation、action、observed outcome 和 reusable lesson。使用模型生成时必须配置 generation inference。
 已经拥有完整类型化内容的人或 integration 可以通过 HTTP 或 Python `propose_experience` operation 提交，不需要模型。
-两条路径都只会创建 pending Candidate。
+手工提案始终进入 Review Inbox。
 
 批准后，当前 Experience head 可以在同一 scope 内参与 `PreparedContext` 召回。是否被选中仍取决于 query 和共享输出预算。
 Pending、rejected Candidate 以及历史 Experience Revision 都不会进入召回。
