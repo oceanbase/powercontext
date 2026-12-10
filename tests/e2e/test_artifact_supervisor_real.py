@@ -24,10 +24,43 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from tests.e2e.artifact_supervisor_real import ACCEPTED_WORK_TIMEOUT_SECONDS
+from tests.e2e.server_startup import SERVER_STARTUP_TIMEOUT_SECONDS
 from tests.e2e.topic_memory_product.common import FakeInference, start_loopback_server
+
+# The CLI prepares storage/runtime before processing and closes them afterward.
+# Let its own work deadline report failure before the parent kills the process.
+ACCEPTANCE_PROCESS_TIMEOUT_SECONDS = ACCEPTED_WORK_TIMEOUT_SECONDS + 2 * SERVER_STARTUP_TIMEOUT_SECONDS
+
+
+def _run_acceptance(command: list[str], directory: Path, *, resume: bool = False) -> subprocess.CompletedProcess[str]:
+    log = directory / "logs" / ("supervisor-resume.log" if resume else "supervisor-initial.log")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        result = subprocess.run(
+            [*command, "--resume"] if resume else command,
+            cwd=directory,
+            capture_output=True,
+            text=True,
+            timeout=ACCEPTANCE_PROCESS_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        # TimeoutExpired can carry bytes even when text=True. Retain the full
+        # report (including worker recovery evidence) rather than pytest's
+        # abbreviated repr of the subprocess stdout buffer.
+        output = "".join(
+            part.decode(errors="replace") if isinstance(part, bytes) else part or ""
+            for part in (error.stdout, error.stderr)
+        )
+        log.write_text(output, encoding="utf-8")
+        pytest.fail(f"Supervisor process exceeded {ACCEPTANCE_PROCESS_TIMEOUT_SECONDS:g}s\n{output}")
+    log.write_text(result.stdout + result.stderr, encoding="utf-8")
+    return result
 
 
 def _source_family_output(schema: str, request: dict[str, Any]) -> dict[str, Any]:
@@ -120,6 +153,8 @@ def test_supervisor_acceptance_retrieves_scope_owned_topics(tmp_path, monkeypatc
         str(env_file),
         "--output",
         str(directory),
+        "--diagnostics-interval-seconds",
+        "30",
     ]
     try:
         env_file.write_text(
@@ -131,14 +166,7 @@ def test_supervisor_acceptance_retrieves_scope_owned_topics(tmp_path, monkeypatc
             "POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_DIMENSION=4\n",
             encoding="utf-8",
         )
-        process = subprocess.run(
-            command,
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-            timeout=90,
-            check=False,
-        )
+        process = _run_acceptance(command, tmp_path)
         assert process.returncode == 0, f"{process.stdout}\n{process.stderr}"
         report = json.loads((directory / "report.json").read_text(encoding="utf-8"))
         assert report["artifact_counts"]["topic-memory"] >= 1
@@ -160,14 +188,7 @@ def test_supervisor_acceptance_retrieves_scope_owned_topics(tmp_path, monkeypatc
                 """
             )
             assert changed.rowcount == 1
-        rejected = subprocess.run(
-            [*command, "--resume"],
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-            timeout=90,
-            check=False,
-        )
+        rejected = _run_acceptance(command, tmp_path, resume=True)
         assert rejected.returncode == 1, f"{rejected.stdout}\n{rejected.stderr}"
         failure = json.loads((directory / "report.json").read_text(encoding="utf-8"))
         assert failure["status"] == "FAIL"

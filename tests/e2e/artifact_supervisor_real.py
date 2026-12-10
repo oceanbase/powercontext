@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import faulthandler
 import json
 import logging
 import tempfile
@@ -67,6 +68,8 @@ from powercontext.builtin.runtime.relational import RelationalContexts
 from powercontext.builtin.scope import ScopeDraft
 from powercontext.server.configuration import server_settings_context
 from powercontext.server.settings import ServerSettings
+
+ACCEPTED_WORK_TIMEOUT_SECONDS = 660
 
 # This acceptance covers Source-driven processors; Dream has its own explicit-request acceptance.
 BINDINGS = {
@@ -447,7 +450,7 @@ async def run_acceptance(  # noqa: C901 - one bounded end-to-end acceptance life
             supervisor = runtime.artifact_processing_supervisor
             if supervisor is None:
                 raise failed("supervisor-not-registered")
-            deadline = asyncio.get_running_loop().time() + 660
+            deadline = asyncio.get_running_loop().time() + ACCEPTED_WORK_TIMEOUT_SECONDS
             while True:
                 async with contexts.database.transaction() as connection:
                     rows = [
@@ -664,8 +667,17 @@ def main() -> int:
         "--automatic-profile", action="store_true", help="Verify Profile Policy filtering across two real cron fires."
     )
     parser.add_argument("--generation-timeout-seconds", type=float)
+    parser.add_argument(
+        "--diagnostics-interval-seconds", type=float, help="Periodically dump process stacks to stderr."
+    )
     parser.add_argument("--oceanbase-url-env", default="POWERCONTEXT_TEST_OCEANBASE_URL")
     args = parser.parse_args()
+    if args.diagnostics_interval_seconds is not None:
+        if args.diagnostics_interval_seconds <= 0:
+            parser.error("--diagnostics-interval-seconds must be positive")
+        # Keep this active through interpreter exit: a completed report does not
+        # prove that process finalizers and inherited output writers have closed.
+        faulthandler.dump_traceback_later(args.diagnostics_interval_seconds, repeat=True)
     report: dict[str, Any]
     try:
         with server_settings_context(env_file=args.env_file) as settings:

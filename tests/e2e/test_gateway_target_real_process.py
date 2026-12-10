@@ -35,6 +35,7 @@ from powercontext.builtin.authz.composition import open_builtin_access_control
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig, UpstreamProfile
 from powercontext.builtin.runtime import InferenceConfig
 from powercontext.server.factory import create_server_app
+from tests.e2e.server_startup import SERVER_STARTUP_TIMEOUT_SECONDS
 from tests.e2e.server_storage import prepare_server_database
 from tests.e2e.test_context_protection_transports import _ADMIN, _Authentication, _create_scope, _settings
 
@@ -73,7 +74,7 @@ def _free_port() -> int:
 @pytest.mark.anyio
 @pytest.mark.parametrize("route", ["chat/completions", "responses"])
 @pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory", "enforcing"])
-async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_path, route, mode):  # noqa: C901
+async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_path, route, mode):
     received_a: list[bytes] = []
     received_b: list[bytes] = []
 
@@ -170,11 +171,7 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
             headers={"Authorization": "Bearer transport-admin"},
             trust_env=False,
         ) as client:
-            for _ in range(100):
-                if core.started:
-                    break
-                await asyncio.sleep(0.05)
-            assert core.started
+            await _wait_for_core_startup(core, core_task)
             scope = await _create_scope(client, "gateway-real-target")
             for role in ("scope.viewer", "gateway.user"):
                 grant = await client.post(
@@ -299,6 +296,32 @@ async def test_real_gateway_sends_only_to_core_approved_a_and_never_to_b(tmp_pat
 
 
 _LISTEN_TIMEOUT_SECONDS = 5.0
+
+
+async def _wait_for_core_startup(core: uvicorn.Server, task: asyncio.Task[None]) -> None:
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    while not core.started:
+        if task.done():
+            # Surface task exceptions immediately. A completed task without an
+            # exception cannot become ready either.
+            await task
+            lifespan = getattr(core, "lifespan", None)
+            pytest.fail(
+                f"Core exited before listening after {loop.time() - started:.3f}s; "
+                f"lifespan_startup_failed={getattr(lifespan, 'startup_failed', None)}; "
+                f"lifespan_should_exit={getattr(lifespan, 'should_exit', None)}"
+            )
+        # Core validates managed storage and opens the runtime before listening.
+        # Use the shared Server setup budget, independently of Gateway readiness.
+        if loop.time() - started >= SERVER_STARTUP_TIMEOUT_SECONDS:
+            lifespan = getattr(core, "lifespan", None)
+            pytest.fail(
+                f"Core still starting after {SERVER_STARTUP_TIMEOUT_SECONDS:g}s; task_done={task.done()}; "
+                f"lifespan_startup_failed={getattr(lifespan, 'startup_failed', None)}; "
+                f"lifespan_should_exit={getattr(lifespan, 'should_exit', None)}"
+            )
+        await asyncio.sleep(0.05)
 
 
 async def _wait_until_listening(process, port):
@@ -453,12 +476,7 @@ async def test_legacy_real_core_keeps_model_routes_and_uds_forwarding(tmp_path, 
         core_task = asyncio.create_task(core.serve())
         process: asyncio.subprocess.Process | None = None
         try:
-            deadline = asyncio.get_running_loop().time() + _LISTEN_TIMEOUT_SECONDS
-            while not core.started and asyncio.get_running_loop().time() < deadline:
-                if core_task.done():
-                    await core_task
-                await asyncio.sleep(0.05)
-            assert core.started
+            await _wait_for_core_startup(core, core_task)
             async with httpx.AsyncClient(
                 transport=httpx.AsyncHTTPTransport(uds=uds),
                 base_url="http://core",

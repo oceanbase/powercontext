@@ -1,0 +1,5 @@
+{
+  "statements": [
+    "ALTER TABLE pc_source_collect_targets ADD COLUMN completion_reported BOOLEAN DEFAULT '0' NOT NULL"
+  ]
+}

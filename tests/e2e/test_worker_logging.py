@@ -663,7 +663,14 @@ def test_supervisor_logs_isolate_request_identity_and_preserve_child_cancellatio
     failure = next(record for record in records if record.get("event") == "artifact_processing.failed")
     child_output = capfd.readouterr()
     child_records = _json_records(child_output.out)
-    child = next(record for record in child_records if record.get("event") == "artifact_processing.worker.failed")
+    child = next(
+        (record for record in child_records if record.get("event") == "artifact_processing.worker.failed"), None
+    )
+    assert child is not None, {
+        "supervisor_failure": failure,
+        "child_stdout": child_output.out,
+        "child_stderr": child_output.err,
+    }
     assert failure["worker_id"] == child["worker_id"]
     assert failure["outcome"] == child["outcome"] == outcome
     assert failure["error_category"] == child["error_category"] == category

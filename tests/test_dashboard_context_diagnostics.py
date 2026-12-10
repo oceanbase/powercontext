@@ -76,7 +76,29 @@ def test_history_opens_separate_detail_and_returns_to_same_filters(dashboard, mo
         },
     )
     assert saved.status_code == 200
-    prepared = prepare(dashboard, scope)
+    from powercontext.server import context_diagnostics
+
+    # Navigation starts from a retained record. HTTP diagnostic writes are
+    # deliberately best-effort and time-bounded, exercised in the capture tests.
+    # Capture this actual prepare's evidence, then commit its fixture explicitly.
+    pending = []
+    original_sink = context_diagnostics.diagnostic_sink
+
+    def retain_fixture(application):
+        persist = original_sink(application)
+        assert persist is not None
+
+        async def retain(record):
+            pending.append((persist, record))
+
+        return retain
+
+    with monkeypatch.context() as patch:
+        patch.setattr(context_diagnostics, "diagnostic_sink", retain_fixture)
+        prepared = prepare(dashboard, scope)
+    assert len(pending) == 1
+    persist, record = pending[0]
+    dashboard.portal.call(persist, record)
     ref = prepared["receipt"]["selected"][0]["artifact_address"]["artifact"]
     artifact = f"/v1/scopes/{scope}/artifacts/atomic-memory/{ref['artifact_id']}"
     current = dashboard.get(artifact)
