@@ -24,6 +24,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from itertools import islice
 from typing import Any, Generic, TypeVar, cast
 from uuid import uuid4
 
@@ -83,13 +84,13 @@ from powercontext.builtin.artifacts.topic_memory.relatedness import (
 from powercontext.builtin.artifacts.topic_memory.search import bounded_topic_memory_query
 from powercontext.builtin.inference import (
     EmbeddingModel,
-    EmbeddingResult,
+    EmbeddingVector,
     GenerationResult,
     InvalidInferenceOutputError,
     StructuredGenerator,
     TokenEstimator,
     character_token_estimator,
-    embed_query,
+    embed_unique,
 )
 from powercontext.builtin.inference.errors import InferenceBudgetExceededError
 from powercontext.builtin.inference.usage import bind_usage_reporter
@@ -524,7 +525,7 @@ class TopicMemoryProcessor:
         )
         self._publisher = publisher
         self._embedding_model = embedding_model
-        self._document_vectors: ContextVar[dict[tuple[str, str], tuple[float, ...]] | None] = ContextVar(
+        self._document_vectors: ContextVar[dict[str, EmbeddingVector] | None] = ContextVar(
             "topic_memory_document_vectors", default=None
         )
         self._usage_reporter = usage_reporter
@@ -696,55 +697,36 @@ class TopicMemoryProcessor:
         self._local_requests = requests_after
         self._local_tokens = tokens_after
 
-    async def _embed(self, texts: tuple[str, ...]):
-        model = self._embedding_model
-        if model is None:
-            raise attach_diagnostics(
-                TopicMemoryGenerationError("embedding_unavailable"),
-                ProcessingDiagnostics(
-                    stage=ProcessingStage.EMBEDDING,
-                    reason=ProcessingFailureReason.CONFIGURATION,
-                    failure_location="topic-memory-embed",
-                ),
-            )
-        cached = self._document_vectors.get()
-        if cached is None:
-            cached = {}
-        profile = model.profile.model_dump_json()
-        pending = tuple(dict.fromkeys(text for text in texts if (profile, text) not in cached))
-        # At most one provider request per text (the adapter may batch them).
-        if pending:
-            await self._reserve(
-                requests=len(pending), tokens=max(1, sum(self._stages.estimator.estimate(text) for text in pending))
-            )
-            result = await model.embed(pending)
-            if len(result.vectors) != len(pending):
-                raise attach_diagnostics(
-                    InvalidInferenceOutputError("topic-memory.index", "requires one vector per input"),
+    async def _embed_documents(
+        self, model: EmbeddingModel, groups: Sequence[tuple[str, ...]], purpose: ModelUsagePurpose
+    ) -> tuple[tuple[EmbeddingVector, ...], ...]:
+        cache = self._document_vectors.get()
+        seen = set() if cache is None else set(cache)
+        requests = tokens = 0
+        for texts in groups:
+            pending = set(texts).difference(seen)
+            if pending:
+                # Preserve the per-topic token floor and the per-text request ceiling.
+                requests += len(pending)
+                tokens += max(1, sum(self._stages.estimator.estimate(text) for text in pending))
+                seen.update(pending)
+        with self._usage(purpose, embedding=True):
+            if requests:
+                await self._reserve(requests=requests, tokens=tokens)
+            try:
+                result = await embed_unique(model, tuple(text for texts in groups for text in texts), cache=cache)
+            except InvalidInferenceOutputError as error:
+                attach_diagnostics(
+                    error,
                     ProcessingDiagnostics(
                         stage=ProcessingStage.EMBEDDING,
                         reason=ProcessingFailureReason.INVALID_OUTPUT,
                         failure_location="topic-memory-index",
                     ),
                 )
-            cached.update(((profile, text), vector) for text, vector in zip(pending, result.vectors, strict=True))
-        return EmbeddingResult(vectors=tuple(cached[profile, text] for text in texts))
-
-    async def _embed_query(self, texts: tuple[str, ...]):
-        if self._embedding_model is None:
-            raise attach_diagnostics(
-                TopicMemoryGenerationError("embedding_unavailable"),
-                ProcessingDiagnostics(
-                    stage=ProcessingStage.EMBEDDING,
-                    reason=ProcessingFailureReason.CONFIGURATION,
-                    failure_location="topic-memory-embed-query",
-                ),
-            )
-        # At most one provider request per text (the adapter may batch them).
-        await self._reserve(
-            requests=max(1, len(texts)), tokens=max(1, sum(self._stages.estimator.estimate(text) for text in texts))
-        )
-        return await embed_query(self._embedding_model, texts)
+                raise
+        vectors = iter(result.vectors)
+        return tuple(tuple(islice(vectors, len(texts))) for texts in groups)
 
     async def _read_window(self, assignment: TopicMemoryWindowAssignment) -> tuple[StoredSource, ...]:
         if assignment.source_through - assignment.source_after > MAX_TOPIC_MEMORY_WINDOW_SOURCES:
@@ -989,13 +971,26 @@ class TopicMemoryProcessor:
     ]:
         ranked: dict[tuple[str, int], tuple[float, int, TopicMemorySearchHit]] = {}
         hits_by_probe: list[tuple[TopicMemorySearchHit, ...]] = []
-        for probe_index, probe in enumerate(probes):
-            raw = " ".join(value.strip() for value in (probe.query, *probe.keywords) if value.strip())
+        raw_queries = tuple(
+            " ".join(value.strip() for value in (probe.query, *probe.keywords) if value.strip()) for probe in probes
+        )
+        semantic_queries = tuple(raw[:MAX_TOPIC_MEMORY_QUERY_LENGTH].strip() for raw in raw_queries if raw)
+        vectors: dict[str, EmbeddingVector] = {}
+        if self._embedding_model is not None and semantic_queries:
+            with self._usage(ModelUsagePurpose.TOPIC_MEMORY_RECALL, embedding=True):
+                # Charge every probe conservatively, including duplicates and unused provider slots.
+                await self._reserve(
+                    requests=len(semantic_queries),
+                    tokens=sum(max(1, self._stages.estimator.estimate(query)) for query in semantic_queries),
+                )
+                embedded = await embed_unique(self._embedding_model, semantic_queries, query=True)
+            vectors = dict(zip(semantic_queries, embedded.vectors, strict=True))
+        for probe_index, raw in enumerate(raw_queries):
             result = (
                 await self._search(
                     scope_id,
                     bounded_topic_memory_query(raw),
-                    semantic_query=raw[:MAX_TOPIC_MEMORY_QUERY_LENGTH].strip(),
+                    query_vector=vectors.get(raw[:MAX_TOPIC_MEMORY_QUERY_LENGTH].strip()),
                 )
                 if raw
                 else ()
@@ -1053,15 +1048,9 @@ class TopicMemoryProcessor:
         scope_id: str,
         query: str,
         *,
-        semantic_query: str | None = None,
+        query_vector: EmbeddingVector | None = None,
     ) -> tuple[TopicMemorySearchHit, ...]:
-        query_vector = None
-        profile = None
-        if self._embedding_model is not None:
-            with self._usage(ModelUsagePurpose.TOPIC_MEMORY_RECALL, embedding=True):
-                embedded = await self._embed_query((query if semantic_query is None else semantic_query,))
-            query_vector = embedded.vectors[0]
-            profile = self._embedding_model.profile
+        profile = None if self._embedding_model is None else self._embedding_model.profile
         async with self._database.transaction(consistent_snapshot=True) as connection:
             result = await self._topics.search(
                 connection,
@@ -1204,12 +1193,18 @@ class TopicMemoryProcessor:
         searches: list[tuple[TopicMemorySearchHit, ...]] = []
         vectors: list[tuple[float, ...] | None] = []
         signatures = tuple(topic_memory_lexical_signature(proposal.content) for proposal in proposals)
+        create_vectors = iter(
+            await self._signature_vectors(
+                tuple(proposal.content for proposal in proposals if proposal.candidate_id is None)
+            )
+        )
         for proposal, signature in zip(proposals, signatures, strict=True):
             if proposal.candidate_id is not None:
                 searches.append(())
                 vectors.append(None)
                 continue
-            hits, vector = await self._related_candidates(scope_id, proposal, signature)
+            vector = next(create_vectors)
+            hits = await self._related_candidates(scope_id, proposal.content, signature, vector)
             if not hits and vector is None:
                 searches.append(())
                 vectors.append(None)
@@ -1313,16 +1308,14 @@ class TopicMemoryProcessor:
     async def _related_candidates(
         self,
         scope_id: str,
-        proposal: TopicMemoryProposal,
+        content: TopicMemoryContent,
         signature: str,
-    ) -> tuple[tuple[TopicMemorySearchHit, ...], tuple[float, ...] | None]:
-        vector = await self._signature_vector(proposal.content)
+        vector: EmbeddingVector | None,
+    ) -> tuple[TopicMemorySearchHit, ...]:
         if not signature and vector is None:
-            return (), None
+            return ()
         profile = None if self._embedding_model is None else self._embedding_model.profile
-        query = (
-            signature or f"{proposal.content.title}\n{proposal.content.summary}"[:MAX_TOPIC_MEMORY_QUERY_LENGTH].strip()
-        )
+        query = signature or f"{content.title}\n{content.summary}"[:MAX_TOPIC_MEMORY_QUERY_LENGTH].strip()
         mode: TopicMemorySearchMode = "fts" if vector is None else "hybrid" if signature else "vector"
         async with self._database.transaction(consistent_snapshot=True) as connection:
             result = await self._topics.search(
@@ -1334,19 +1327,21 @@ class TopicMemoryProcessor:
                 query_vector=vector,
                 embedding_profile=profile,
             )
-        return result.hits, vector
+        return result.hits
 
-    async def _signature_vector(self, content: TopicMemoryContent) -> tuple[float, ...] | None:
-        if self._embedding_model is None:
-            return None
-        chunks = chunk_topic_memory_detail(content.detail)
-        texts = (f"{content.title}\n{content.summary}", *(chunk.text for chunk in chunks))
-        with self._usage(ModelUsagePurpose.TOPIC_MEMORY_RECALL, embedding=True):
-            vectors = (await self._embed(tuple(texts))).vectors
-        return topic_memory_vector_centroid(
-            vectors[0],
-            tuple((len(chunk.text), vector) for chunk, vector in zip(chunks, vectors[1:], strict=True)),
-            topic_length=len(texts[0]),
+    async def _signature_vectors(self, contents: tuple[TopicMemoryContent, ...]) -> tuple[EmbeddingVector | None, ...]:
+        model = self._embedding_model
+        if model is None:
+            return (None,) * len(contents)
+        groups = tuple(_topic_embedding_texts(content) for content in contents)
+        embeddings = await self._embed_documents(model, groups, ModelUsagePurpose.TOPIC_MEMORY_RECALL)
+        return tuple(
+            topic_memory_vector_centroid(
+                vectors[0],
+                tuple((len(text), vector) for text, vector in zip(texts[1:], vectors[1:], strict=True)),
+                topic_length=len(texts[0]),
+            )
+            for texts, vectors in zip(groups, embeddings, strict=True)
         )
 
     async def _prepare_operations(
@@ -1356,7 +1351,7 @@ class TopicMemoryProcessor:
         candidates: Mapping[str, PublishedTopicMemory],
         evidence: Mapping[str, StoredSource],
     ) -> tuple[PreparedTopicMemoryOperation, ...]:
-        operations: list[PreparedTopicMemoryOperation] = []
+        drafts: list[tuple[str, str, TopicMemory | None, TopicMemoryDraft]] = []
         used_targets: set[str] = set()
         for proposal in proposals:
             proposal_id = proposal.proposal_id
@@ -1382,30 +1377,33 @@ class TopicMemoryProcessor:
                 sources=source_refs,
                 artifacts=artifact_lineage + self._used_prompt_refs(),
             )
-            projection = await self._projection(content)
-            operations.append(
-                PreparedTopicMemoryOperation(
-                    proposal_id=proposal_id,
-                    artifact_id=artifact_id,
-                    current=current,
-                    draft=draft,
-                    projection=projection,
-                )
+            drafts.append((proposal_id, artifact_id, current, draft))
+        projections = await self._projections(tuple(draft.content for _, _, _, draft in drafts))
+        return tuple(
+            PreparedTopicMemoryOperation(
+                proposal_id=proposal_id,
+                artifact_id=artifact_id,
+                current=current,
+                draft=draft,
+                projection=projection,
             )
-        return tuple(operations)
+            for (proposal_id, artifact_id, current, draft), projection in zip(drafts, projections, strict=True)
+        )
 
-    async def _projection(self, content: TopicMemoryContent) -> TopicMemoryProjection:
-        if self._embedding_model is None:
-            return prepare_topic_memory_projection(content)
-        chunks = chunk_topic_memory_detail(content.detail)
-        texts = (f"{content.title}\n{content.summary}", *(chunk.text for chunk in chunks))
-        with self._usage(ModelUsagePurpose.TOPIC_MEMORY_INDEXING, embedding=True):
-            vectors = (await self._embed(tuple(texts))).vectors
-        return prepare_topic_memory_projection(
-            content,
-            topic_embedding=vectors[0],
-            chunk_embeddings=tuple(vectors[1:]),
-            embedding_profile=self._embedding_model.profile,
+    async def _projections(self, contents: tuple[TopicMemoryContent, ...]) -> tuple[TopicMemoryProjection, ...]:
+        model = self._embedding_model
+        if model is None:
+            return tuple(prepare_topic_memory_projection(content) for content in contents)
+        groups = tuple(_topic_embedding_texts(content) for content in contents)
+        embeddings = await self._embed_documents(model, groups, ModelUsagePurpose.TOPIC_MEMORY_INDEXING)
+        return tuple(
+            prepare_topic_memory_projection(
+                content,
+                topic_embedding=vectors[0],
+                chunk_embeddings=vectors[1:],
+                embedding_profile=model.profile,
+            )
+            for content, vectors in zip(contents, embeddings, strict=True)
         )
 
     def _validate_probes(
@@ -1634,6 +1632,10 @@ def _require_bounded_source_payload(payload: object) -> None:
             pending.append((iter(value), depth + 1))
         if characters > MAX_TOPIC_MEMORY_SOURCE_CHARACTERS:
             raise TopicMemoryGenerationError("source_complexity_limit")
+
+
+def _topic_embedding_texts(content: TopicMemoryContent) -> tuple[str, ...]:
+    return (f"{content.title}\n{content.summary}", *(chunk.text for chunk in chunk_topic_memory_detail(content.detail)))
 
 
 def _evidence_id(index: int) -> str:

@@ -1823,3 +1823,21 @@ def test_embedding_rejects_even_empty_input_overrides_without_a_budget(input_ove
         assert rejected.value.code == "embedding-input-override"
 
     asyncio.run(scenario())
+
+
+def test_embedding_adapter_slices_batches_within_batch_token_limit() -> None:
+    from powercontext.builtin.inference.budget import EmbeddingBudget
+
+    async def scenario():
+        recording = RecordingEmbeddingModel()
+        adapter = PydanticAIEmbeddingModel(
+            embedder=Embedder(recording),
+            profile=TEST_PROFILE,
+            batch_size=10,
+            budget=EmbeddingBudget(max_input_tokens_per_text=4, max_input_tokens_per_batch=6),
+        )
+        result = await adapter.embed(("abcdefgh", "abcdefgh", "abcdefgh", "abcdefgh"))
+        assert len(result.vectors) == 4
+        assert [len(call) for call in recording.calls] == [3, 1]
+
+    asyncio.run(scenario())

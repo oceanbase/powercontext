@@ -95,10 +95,12 @@ does not add a generic recovery state machine.
 
 ## Independent embedding limits
 
-Both embedding adapters check per-text tokens, per-batch tokens, and per-batch item counts. Undeclared dimensions remain
-unbounded; generation context settings do not protect embeddings. Existing contiguous `embedding_batch_size` batching is
-retained. All planned batches are checked before the first send. Oversized batches are rejected; individual texts are not
-split and vector count, order, and profile stay unchanged. This is not token-adaptive batching.
+Both embedding adapters check per-text and per-batch token limits before sending. Undeclared token dimensions remain
+unbounded; generation context settings do not protect embeddings. `embedding_batch_size` caps the number of texts per
+request, and when `embedding_input_tokens_per_batch_limit` is set the adapter partitions contiguous inputs so each
+request fits both ceilings. Every input text is checked before the first send: individual texts that exceed either the
+per-text limit or the per-batch token limit are rejected immediately without splitting the text or sending partial
+batches, and vector count, order, and profile stay unchanged.
 
 Embedding `extra_body.input` overrides are unsupported, including null or empty values. Configuration rejects them,
 and injected Pydantic AI embedders check their effective model and Embedder settings before the first batch is sent,
@@ -149,7 +151,7 @@ resolver as Runtime.
 
 Embedding (independent limits; unset means unbounded):
 
-- items per batch: not set
+- batch size (items): 10
 - input tokens per text: not set
 - input tokens per batch: not set
 - estimator: `character:weighted@1`

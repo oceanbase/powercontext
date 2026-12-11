@@ -381,33 +381,46 @@ def test_embedding_budget_rejects_one_oversized_text_before_dispatch() -> None:
     assert calls == []
 
 
-def test_embedding_budget_keeps_batch_limit_separate_from_item_limit() -> None:
+def test_embedding_budget_slices_batches_within_batch_token_limit() -> None:
     calls: list[dict[str, Any]] = []
 
     async def scenario() -> None:
         async with httpx2.AsyncClient(transport=httpx2.MockTransport(_recording_client([], calls))) as client:
             model = _model(
                 http_client=client,
+                batch_size=10,
                 budget=EmbeddingBudget(max_input_tokens_per_text=4, max_input_tokens_per_batch=6),
             )
+            # Each 8-char ASCII text estimates as 2 tokens, so 4 texts slice into [3, 1].
+            result = await model.embed(("abcdefgh", "abcdefgh", "abcdefgh", "abcdefgh"))
+            assert len(result.vectors) == 4
+            assert [len(call["texts"]) for call in calls] == [3, 1]
+
+            calls.clear()
+            batch_limited = _model(
+                http_client=client,
+                batch_size=10,
+                budget=EmbeddingBudget(max_input_tokens_per_batch=3),
+            )
             with pytest.raises(InferenceBudgetExceededError) as rejected:
-                await model.embed(("abcdefgh", "abcdefgh", "abcdefgh", "abcdefgh"))
+                await batch_limited.embed(("ok", "x" * 16))
             assert rejected.value.decision.dimension == "embedding_batch_tokens"
 
     asyncio.run(scenario())
     assert calls == []
 
 
-def test_embedding_budget_limits_the_item_count_independently() -> None:
+def test_embedding_batch_size_slices_item_count() -> None:
+    calls: list[dict[str, Any]] = []
+
     async def scenario() -> None:
-        async with httpx2.AsyncClient(transport=httpx2.MockTransport(_recording_client([], []))) as client:
-            model = _model(http_client=client, batch_size=10, budget=EmbeddingBudget(max_batch_items=1))
-            with pytest.raises(InferenceBudgetExceededError) as rejected:
-                await model.embed(("alpha", "beta"))
-            assert rejected.value.decision.dimension == "embedding_batch_items"
-            assert rejected.value.decision.unit == "items"
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(_recording_client([], calls))) as client:
+            model = _model(http_client=client, batch_size=1, budget=EmbeddingBudget())
+            result = await model.embed(("alpha", "beta"))
+            assert len(result.vectors) == 2
 
     asyncio.run(scenario())
+    assert [call["texts"] for call in calls] == [["alpha"], ["beta"]]
 
 
 def test_embedding_budget_without_limits_keeps_the_baseline_dispatch() -> None:

@@ -74,7 +74,7 @@ def render_matrix(config: InferenceConfig | None = None) -> str:
         "",
         "Embedding (independent limits; unset means unbounded):",
         "",
-        f"- items per batch: {_optional(embedding.max_batch_items)}",
+        f"- batch size (items): {resolved.embedding_batch_size}",
         f"- input tokens per text: {_optional(embedding.max_input_tokens_per_text)}",
         f"- input tokens per batch: {_optional(embedding.max_input_tokens_per_batch)}",
         f"- estimator: `{embedding.estimator.estimator_id}@{embedding.estimator.version}`",

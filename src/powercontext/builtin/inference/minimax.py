@@ -35,7 +35,7 @@ import httpx2
 
 from powercontext.builtin.artifacts.memory.canonical import canonical_embedding
 from powercontext.builtin.artifacts.memory.models import EmbeddingProfile
-from powercontext.builtin.inference.budget import EmbeddingBudget, validate_embedding_batches
+from powercontext.builtin.inference.budget import EmbeddingBudget, plan_embedding_batches
 from powercontext.builtin.inference.errors import (
     InferenceConfigurationError,
     InferenceError,
@@ -154,13 +154,11 @@ class MiniMaxEmbeddingModel:
             return result
 
     async def _embed_batches(self, texts: tuple[str, ...], *, embedding_type: str) -> EmbeddingResult:
-        if self._budget is not None and self._budget.has_limits:
-            validate_embedding_batches(self._budget, texts, self._batch_size)
+        batches = plan_embedding_batches(self._budget, texts, self._batch_size)
         vectors: list[tuple[float, ...]] = []
         requests = 0
         input_tokens: int | None = 0
-        for start in range(0, len(texts), self._batch_size):
-            batch = texts[start : start + self._batch_size]
+        for batch in batches:
             try:
                 rows, tokens = await self._embed_one(batch, embedding_type=embedding_type)
                 requests += 1
