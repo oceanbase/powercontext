@@ -2,6 +2,7 @@
 title: OpenClaw
 description: Install the PowerContext memory plugin for OpenClaw and control recall, capture, scope, and durable memory writes.
 status: community
+icon: openclaw
 ---
 
 # OpenClaw
@@ -101,6 +102,11 @@ The plugin exposes five memory tools: `powercontext_memory_search`, `powercontex
 `powercontext_memory_store`, `powercontext_memory_revise`, and `powercontext_memory_retire`. The mutating tools
 require the model to call them explicitly; OpenClaw controls side-effecting tool execution.
 
+`powercontext_memory_get` returns excerpt text and a continuation position when more content is available.
+If a line exceeds the excerpt budget, reuse the same `path` and `from` and pass `nextOffset` as `offset`.
+This offset counts UTF-16 code units within the starting line. Join chunks of the same line directly.
+When the tool returns `nextFrom`, use it as `from`, omit `offset`, and join the excerpts with a newline.
+
 ### Pre-compaction checkpoint
 
 The plugin implements **best-effort** pre-compaction checkpointing on OpenClaw's public `before_compaction` event.
@@ -183,6 +189,23 @@ Do not put credentials in the endpoint. The CLI and plugin reject non-loopback H
 set `POWERCONTEXT_OPENCLAW_ALLOW_INSECURE_HTTP=true` (or the plugin's `allowInsecureHttp` setting). HTTPS certificate
 validation stays enabled. See [Connect to a remote Server](../operate/connect-remote-server.md) for setup and saved consent.
 
+### Trust a private CA for the plugin
+
+When a private CA signs the Server certificate and that CA is not in the Gateway's default trust store, point the
+plugin at a PEM CA bundle:
+
+```bash
+openclaw config set plugins.entries.memory-powercontext.config.caFile /etc/powercontext/private-ca.pem
+openclaw gateway restart
+```
+
+`caFile` adds the bundle to Node.js default roots for this plugin's HTTPS PowerContext requests only. It does not
+change the Gateway process trust store, other plugins, or plain HTTP requests. Leave it unset to keep Node.js default
+certificate validation. The file must contain PEM certificates and be readable by the Gateway process; an unreadable
+file, a certificate that the CA did not sign, and a hostname mismatch still fail the request and are reported as
+PowerContext request errors. Use `NODE_EXTRA_CA_CERTS` instead only when every request in the Gateway process should
+trust that CA.
+
 ## Leave prompt-time context to the gateway
 
 This section is about the PowerContext gateway (`pc-gateway`), which sits between OpenClaw and its model provider. It is
@@ -191,7 +214,7 @@ not OpenClaw's own Gateway, the service that runs OpenClaw's agents and restarts
 When OpenClaw sends its model requests through the PowerContext gateway, the gateway prepares and injects context for
 each model request and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards
 and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP 422 and
-the gateway returns HTTP 503 `gate_paused`. The plugin's recall adds such a block to each prompt, so turn recall off,
+the Gateway returns a non-retryable HTTP 400 `gate_rejected` with `reason_codes: ["context-binding-required"]`. The plugin's recall adds such a block to each prompt, so turn recall off,
 and turn capture off because the gateway captures the turns instead. Then restart OpenClaw's Gateway:
 
 ```bash

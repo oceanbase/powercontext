@@ -2,18 +2,18 @@
 title: Pydantic AI
 description: 了解当前 Pydantic AI 适配器 API 和安装状态。
 status: community
+icon: pydantic-ai
 ---
 
 # Pydantic AI
 
 `community` · `experimental`
 
-适配器将 Pydantic AI Agent 连接到运行中的 PowerContext Server，提供 Memory 工具、自动上下文准备与可选事件采集。
-其 API 与行为仍为试验性。
+`powercontext-pydantic-ai` 将 Pydantic AI Agent 连接到独立运行的 PowerContext Server，提供 Memory 工具、自动上下文准备与可选事件采集。当前处于实验阶段，API 与行为后续仍可能调整。
 
 ## 从源码安装
 
-在应用环境中添加相同 ref 的 Client 和适配器。以下示例使用 OpenAI：
+在应用环境中安装同一分支或 tag 的 Client 与适配器（以下示例使用 OpenAI）：
 
 ```bash
 uv add "powercontext[client] @ git+https://github.com/oceanbase/powercontext.git@master"
@@ -21,15 +21,11 @@ uv add "powercontext-pydantic-ai @ git+https://github.com/oceanbase/powercontext
 uv add "pydantic-ai-slim[openai]>=2.29,<3"
 ```
 
-按[安装与运行](../get-started/install-and-run.md)从同一 ref 启动独立 Server。
-适配器要求 `powercontext[client]>=0.0.3`；这些示例使用匹配的当前源码。
-使用其他 Provider 时，替换 `openai` extra 和模型字符串。
+按[安装与运行](../get-started/install-and-run.md)从同一 ref 启动独立 Server。适配器要求 `powercontext[client]>=0.0.3`；若使用其他模型供应商，请替换 `openai` extra 与模型标识字符串。
 
-## 挂载预览 Capability
+## 挂载 Capability 或 Toolset
 
-下面的示例使用 OpenAI。使用其他 Provider 时，请安装匹配的 `pydantic-ai-slim` Provider extra，并修改模型字符串。
-
-把 Capability 加到 Agent：
+将 `PowerContext` Capability 添加到 Agent，即可同时启用自动上下文准备、可选事件采集与 Memory 工具：
 
 ```python
 from pydantic_ai import Agent
@@ -41,13 +37,13 @@ agent = Agent(
 )
 ```
 
-该 Capability 提供 `powercontext_search`、`powercontext_remember` 和 `powercontext_context`。它还会从最新文本
-User Prompt 请求 `prepare_context`，并在一个 run 内最多前置一次不可信证据块。即使新 run 复用旧 message
-history，也会重新准备 Context。query 是去掉首尾空白的该 prompt，识别到的凭据按
-[自动 prompt 隐私策略](index.md#自动-prompt-隐私策略)替换为 `[REDACTED]`。超过 8192 个字符或 8192 个 UTF-8 字节的
-prompt 改用最近的文本召回，先取末尾 8192 个字符，再截到末尾 8192 字节。
+该 Capability 提供 3 个工具，并在每次 run 开始时自动执行一次上下文准备：
 
-如果只需要工具，不需要自动准备与采集，可以只挂载 Toolset：
+- **显式工具**：`powercontext_search`、`powercontext_remember` 和 `powercontext_context`。
+- **自动准备**：根据最新文本 User Prompt 调用 `prepare_context`，最多前置一次不可信历史证据块；即使复用旧 `message_history`，新 run 也会重新准备。
+- **查询脱敏与截断**：去除首尾空白后，识别出的凭据按[自动 prompt 隐私策略](index.md#自动-prompt-隐私策略)替换为 `[REDACTED]`；超过 8192 个字符或 8192 个 UTF-8 字节时截取末尾文本（先取末尾 8192 个字符，再截断至末尾 8192 字节）。
+
+如果只需向模型提供显式工具，不需要自动上下文准备与事件采集，可仅挂载 Toolset：
 
 ```python
 from pydantic_ai import Agent
@@ -56,7 +52,7 @@ from powercontext_pydantic_ai import PowerContextToolset
 agent = Agent("openai:gpt-5.2", toolsets=[PowerContextToolset()])
 ```
 
-## 设置环境变量
+## 设置环境变量与 Scope
 
 ```bash
 export POWERCONTEXT_PYDANTIC_AI_BASE_URL=http://127.0.0.1:8000
@@ -75,15 +71,13 @@ export POWERCONTEXT_PYDANTIC_AI_TOKEN=opaque-server-token
 | `POWERCONTEXT_PYDANTIC_AI_CAPTURE_CHECKPOINT_EVERY` | `5` | 每 `1` 至 `100` 个成功事件 Flush |
 | `POWERCONTEXT_PYDANTIC_AI_CAPTURE_MAX_BYTES` | `8192` | 每个事件 `512` 至 `32768` UTF-8 字节 |
 
-Codex 与 Claude Code 插件的相关设置接收完整 authorization 值，而本适配器只接收裸 Token。不要带
-`Bearer `，也不要传完整 `Authorization` Header；公共 Client 会补上 scheme。
+与 Codex 和 Claude Code 插件接收完整 Authorization 值不同，本适配器只接收裸 Token（不要带 `Bearer ` 前缀或完整 Header，公共 Client 会自动补全认证头）。
 
-环回 HTTP 默认可用；非环回 HTTP 需要通过上表环境变量或 `PowerContextSettings(allow_insecure_http=True)`
-显式同意。HTTPS 证书校验仍然启用。通用环境变量和绑定地址的持久化同意见
-[连接远程 Server](../operate/connect-remote-server.md)。框架适配器没有对应的 setup 安装命令。
+环回 HTTP 默认可用；非环回 HTTP 需通过上表环境变量或 `PowerContextSettings(allow_insecure_http=True)` 启用，HTTPS 证书校验始终开启。
 
-`PowerContext` 与 `PowerContextToolset` 都接受 `PowerContextSettings`、稳定的 `id`（默认 `powercontext`），
-以及固定或回调形式的 `scope_id`：
+远程连接配置见[连接远程 Server](../operate/connect-remote-server.md)（框架适配器不提供 `powercontext setup`）。
+
+`PowerContext` 与 `PowerContextToolset` 均支持传入 `PowerContextSettings`、稳定 `id`（默认 `powercontext`），以及静态或回调形式的 `scope_id`：
 
 ```python
 from pydantic_ai import RunContext
@@ -99,36 +93,31 @@ def tenant_scope(ctx: RunContext[dict[str, str]]) -> str:
 capability = PowerContext(settings=settings, scope_id=tenant_scope)
 ```
 
-回调在每个 Agent run 内只执行一次。Scope 优先级是构造器字符串或回调，其次是环境变量 `SCOPE_ID`。适配器在每个
-run 内只把该显式 ID（未配置时为 `None`）发送给 `resolve_scope_binding` 一次，并在该 run 的 Recall、Capture、
-Flush 和工具调用中复用 Server 返回的 Scope ID。显式 ID 必须对应 Server 中已有的 Scope；未配置时选择 Server
-默认 Scope。适配器不会读取 cwd、Git 元数据或路径来创建 Scope ID。
+Scope 解析规则如下（回调在每个 Agent run 内仅执行一次）：
 
-## 决定是否采集事件
+- **优先级**：构造器字符串或回调 > 环境变量 `POWERCONTEXT_PYDANTIC_AI_SCOPE_ID` > Server 默认 Scope。
+- **run 内复用**：每个 run 调用一次 `resolve_scope_binding`，并在该 run 的 Recall、Capture、Flush 与工具调用中复用返回的 Scope ID，不会从当前目录、Git 元数据或文件路径推导。
 
-Capture 默认关闭。只有在允许把初始用户文本、可见模型文本和工具调用、已完成的工具参数与结果发送到指定 scope
-时，才设置 `POWERCONTEXT_PYDANTIC_AI_CAPTURE_EVENTS=true`。Thinking/reasoning 内容不会采集。含可识别凭据的用户
-prompt 不会采集，见[自动 prompt 隐私策略](index.md#自动-prompt-隐私策略)。事件会清洗敏感键、
-已知环境凭证和 Codex 凭证，按配置的字节上限渲染，并使用
-`powercontext.pydantic-ai-capture-event/v1` schema。
+## 事件采集与故障处理
 
-每次成功 Capture 都会推进 run-local Source position。达到配置数量时执行 checkpoint Flush，`after_run` 会 Flush
-剩余 Source；并发工具结果在 run-local lock 下获得唯一序号。Recall、Capture 和 Flush 遇到 Server 故障时 fail-open；
-显式工具失败则转换为 `ModelRetry`。HTTP 401 或 403 首次出现时只记录一条不含凭证的配置告警。
+事件采集默认关闭。仅当允许将初始用户文本、可见模型输出、工具调用及参数结果发送至目标 Scope 时，才将 `POWERCONTEXT_PYDANTIC_AI_CAPTURE_EVENTS` 设为 `true`（thinking/reasoning 内容不会采集）。
 
-凭证清洗不能保证普通项目内容不敏感，请同时保护 Server、scope、数据库和日志。
+- **凭据清洗与过滤**：含可识别凭据的用户 prompt 跳过采集（见[自动 prompt 隐私策略](index.md#自动-prompt-隐私策略)）；其余事件按敏感键、已知环境凭据与 Codex 凭据清洗，并按字节上限以 `powercontext.pydantic-ai-capture-event/v1` schema 写入。请同时做好 Server、Scope、数据库与日志的访问控制。
+- **检查点与 Flush**：每次成功采集推进 run-local Source position，达到阈值时执行 checkpoint Flush，run 结束时由 `after_run` 刷新剩余事件；并发工具结果在本地锁下分配唯一序号。
+- **降级与告警**：Recall、Capture 与 Flush 遇 Server 故障时自动降级放行，显式工具调用失败转为 `ModelRetry`。首次出现 HTTP 401 或 403 时仅记录一条不含凭据的配置告警。
 
 ## 把提示词时上下文交给 gateway
 
-Agent 的模型请求经过 PowerContext gateway 时，gateway 为每次模型调用准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，
-gateway 也会采集这一轮。Core 检查 gateway 转发的每个请求，拒绝不是 gateway 注入的 prepared-context 块，
-在每种隐私模式下都是如此：Core 返回 HTTP 422，gateway 返回 HTTP 503 `gate_paused`。本适配器有两处会产生这样的块：
+当 Agent 的模型请求经过 PowerContext gateway 时，由 gateway 为每次模型调用准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 会自动采集已完成轮次。
 
-- `PowerContext` Capability 在每次运行中添加一个。请改用 `PowerContextToolset`，由 gateway 采集各轮。
-- `powercontext_context` 的工具结果带有一个，Core 会拒绝把它返回给模型的请求。
-  构造工具集时请设置 `include_context_tool=False`，这样既不提供这个工具，也会从工具集说明中去掉它的那一行。
+Core 在所有隐私模式下都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块（Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`）。本适配器有两处会产生该块：
 
-`openai:` 模型字符串本身就会选择 Responses 模型；要让它指向 gateway 的 `/gateway/v1`，请显式构造：
+Core 会校验经过 gateway 的每个请求，拒绝非 gateway 注入的 `prepared-context` 块（在所有隐私模式下均返回 HTTP 422，gateway 对客户端返回 HTTP 503 `gate_paused`）。经过 gateway 时需做两处调整：
+
+- 改用 `PowerContextToolset` 替代 `PowerContext` Capability，避免 Capability 在每次运行时注入上下文块。
+- 构造 Toolset 时传入 `include_context_tool=False`，移除 `powercontext_context` 工具及其说明，防止其结果留存在消息历史中触发拦截。
+
+`openai:` 简写字符串默认选择 Responses 模型；指向 gateway 的 `/gateway/v1` 时请显式构造 Provider：
 
 ```python
 import os
@@ -157,54 +146,23 @@ result = await agent.run(
 )
 ```
 
-`PC_GATEWAY_KEY` 保存 gateway 的 `PC_GATEWAY_API_KEY` 值。`X-PowerContext-Conversation-ID` 请求头标识会话：
-每个会话使用一个稳定的 ID，长度为 1～256
-个可见 ASCII 字符；不要让所有会话共用一个 ID。组合部署（`PC_GATEWAY_CORE_UDS`）
-在一个会话中每条用户消息准备一次，并把结果重放给本次运行的工具循环步骤。没有会话请求头时，它根据请求的历史开头推导会话：
-除非设置 `openai_previous_response_id` 或 `openai_conversation_id`，Pydantic AI 每次请求都发送完整的消息历史；
-以 system 消息和一条用户 prompt 开头的历史即可推导。会话请求头仍能区分开头相同的会话，
-并为采集和前缀提取提供在 gateway 重启后保持不变的会话标识；推导出的 ID 仅在当前 gateway 进程内用于重放准备结果。
-独立运行的 gateway（`PC_GATEWAY_CORE_BASE`）只有设置 `PC_GATEWAY_INJECTION=on` 才会注入。
-见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)。
+> [!NOTE]
+> 切换至 gateway 时请使用全新的消息历史。此前经 `PowerContext` Capability 或 `powercontext_context` 生成的历史会包含被拒绝的上下文块；经过 gateway 运行后的历史则可直接复用。
 
-`X-PowerContext-Scope-ID` 选择 gateway 准备和采集该会话所用的 Scope，Core 也在这个 Scope 中检查会话的每个请求。
-请传入 Toolset 为本次运行解析的 Scope，使工具搜索和写入的正是 gateway 召回的 Memory；
-同一会话的每次运行都应使用相同的 Scope。
-未发送该请求头时，gateway 使用 `PC_GATEWAY_DEFAULT_SCOPE`。
-任何能调用 gateway 的客户端，都能选择 gateway 的 Core 凭据可访问的任何 Scope。
-见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
+### 请求头、路由与环境配置
 
-开始经过 gateway 时请使用新的消息历史。使用 Capability 的运行会把召回内容作为 system prompt part 保留在历史中；
-模型调用过 `powercontext_context` 的历史会保留该结果。Core 会拒绝带有其中任何一种的请求。经过 gateway 的运行，
-其历史不含注入的上下文，可以传给下一次运行。
+- **鉴权与会话标识**：`PC_GATEWAY_KEY` 填写 gateway 的 `PC_GATEWAY_API_KEY`。`X-PowerContext-Conversation-ID` 应为每个会话提供稳定 ID（长度 1～256 个可见 ASCII 字符，切勿所有会话共用同一 ID）。组合部署（`PC_GATEWAY_CORE_UDS`）在同一会话中每条用户消息仅准备一次，并在后续工具循环中复用结果；未携带会话头时，若请求包含完整历史（以 system 消息与一条用户 prompt 开头，Pydantic AI 在未设置 `openai_previous_response_id` 或 `openai_conversation_id` 时默认发送完整历史），gateway 可从历史前缀推导会话用于当前进程内重放。使用显式会话头可区分同前缀会话并在 gateway 重启后保持连续性。独立部署的 gateway（`PC_GATEWAY_CORE_BASE`）须设置 `PC_GATEWAY_INJECTION=on` 才会注入。见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)。
+- **Scope 选择**：`X-PowerContext-Scope-ID` 指定 gateway 准备与采集使用的 Scope；请传入 Toolset 解析出的 Scope，确保工具检索写入与 gateway 召回落在同一 Scope，并在同一会话内保持一致。未携带该请求头时使用 `PC_GATEWAY_DEFAULT_SCOPE`。任何可访问 gateway 的客户端均可选择 gateway 凭据有权访问的任意 Scope，见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
+- **使用 Responses 路由**：建议使用 `OpenAIResponsesModel` 走 Responses 路由，gateway 会以非流式请求上游模型，完成检查与采集后再向流式客户端重放流式事件；使用 `openai-chat:` 走 Chat Completions 路由时，`enforcing` 模式的 Core 会拒绝流式运行（`run_stream`）并返回 HTTP 400（非 enforcing 模式下原样放行流式响应，并在 `PC_GATEWAY_SEDIMENT=on` 时采集完成轮次）。
+- **Core 与 gateway 环境**：
+  - 除非所有请求均满足 enforcing 规则（包含 `store: false` 与不超过预算的输出上限），请将 Core 运行在非 enforcing 隐私模式（`disabled`、`shadow` 或 `advisory`），否则 gateway 返回 HTTP 400。gateway 在启动时读取 Core 模式，变更模式后需重启 gateway。
+  - 无论处于何种隐私模式，Core 均需为 `PC_GATEWAY_UPSTREAM_PROFILE`（默认 `default`）配置受支持目标，否则 Core 以 `target_unsupported` 拒绝请求（gateway 返回 HTTP 400）。见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)。
+  - 将 `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 和 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商的 Responses 端点和密钥，并设置 `PC_GATEWAY_SEDIMENT=on`。
+  - Core 启用鉴权时，将 `PC_GATEWAY_CORE_TOKEN` 设为服务身份，在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应 Server 资源上授予 `server.observer`，并在 `PC_GATEWAY_DEFAULT_SCOPE` 及所有通过 `X-PowerContext-Scope-ID` 选择的 Scope 上授予 `scope.contributor`（包含 `scope.read`；由于启用了采集，仅 `scope.viewer` 权限不足）。见[网关认证边界](../operate/deploy-server.md#网关认证边界)。
+  - 将 `PC_GATEWAY_DEFAULT_SCOPE` 设为未携带 `X-PowerContext-Scope-ID` 时使用的默认 Scope；若应用不传该请求头，请将其设为 Toolset 解析的 Scope。
 
-请使用 Responses 路由。在这个路由上，gateway 以非流式方式调用模型，采集通过检查的响应，
-并以流式重放给发送流式请求的客户端。`openai-chat:` 模型使用 Chat Completions 路由，在那里，enforcing 模式的 Core
-会暂缓流式运行（`run_stream`），gateway 返回 HTTP 400。非 enforcing 模式下，gateway 原样放行流式响应；
-设置 `PC_GATEWAY_SEDIMENT=on` 后，还会从中采集完成的一轮。
+## 与 MCP 备选方案及功能范围比较
 
-配置 Core 和 gateway 时还需要：
+通过原生 MCP 连接 PowerContext 无需安装额外适配器包，但仅提供显式工具调用，不包含自动 `prepare_context`、轨迹采集或 run 结束 Flush 能力。
 
-- 除非每个请求都满足 enforcing 规则，否则请让 Core 运行在非 enforcing 隐私模式（`disabled`、`shadow` 或 `advisory`）：
-  enforcing 模式的 Core 会暂缓没有 `store: false`、或没有不超过目标 token 预算的输出上限的 Responses 请求，gateway 返回
-  HTTP 400。gateway 在启动时发现 Core 的模式，修改模式后请重启 gateway。
-- 任何隐私模式下，Core 都需要为 `PC_GATEWAY_UPSTREAM_PROFILE` 指定的 profile（未设置时为 `default`）配置目标。
-  没有目标时，Core 以 `target_unsupported` 暂缓每个请求，gateway 返回 HTTP 400。
-  见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)。
-- 把 `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 和 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为供应商的 Responses 端点和密钥，
-  并设置 `PC_GATEWAY_SEDIMENT=on`。
-- Core 启用鉴权时，把 `PC_GATEWAY_CORE_TOKEN` 设为经过认证的服务身份。请在
-  `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应的 Server 资源上授予它 `server.observer`，
-  并在 `PC_GATEWAY_DEFAULT_SCOPE` 以及每个通过 `X-PowerContext-Scope-ID` 选择的 Scope 上授予
-  `scope.contributor`（包含 `scope.read`）。本指南会启用采集，因此请使用 `scope.contributor` 而不是 `scope.viewer`。
-  见[网关认证边界](../operate/deploy-server.md#网关认证边界)。
-- 把 `PC_GATEWAY_DEFAULT_SCOPE` 设为不带 `X-PowerContext-Scope-ID` 的请求所用的 Scope。应用不发送该请求头时，
-  请把它设为 Toolset 解析的 Scope，使工具搜索和写入的正是 gateway 召回的 Memory。
-
-## 与 MCP 备选方案比较
-
-连接 PowerContext MCP 不需要额外适配器包，但对 Pydantic AI 来说能力较低。MCP 提供显式工具，不会自动调用
-`prepare_context`，也不会采集轨迹或在 checkpoint/run 结束时 Flush。
-
-预览版只支持普通 Pydantic AI run；Temporal、DBOS、Prefect 等 durable execution 尚未验证。Handoff、Candidate
-Review、Experience 与 Skill operation 不在本适配器范围内。
+当前实验版支持标准的 Pydantic AI run，暂不支持 Temporal、DBOS、Prefect 等 durable execution 框架；Handoff、Candidate Review、Experience 与 Skill 操作也不在本适配器范围内。

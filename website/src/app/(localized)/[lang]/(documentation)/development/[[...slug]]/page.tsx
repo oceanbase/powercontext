@@ -17,7 +17,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { DocsBody, DocsPage } from 'fumadocs-ui/layouts/docs/page';
-import { createPageLink, getMDXComponents } from '@/components/mdx';
+import { createPageLink, createPageTitle, getMDXComponents } from '@/components/mdx';
 import { isLanguage, languages } from '@/lib/i18n';
 import { source } from '@/lib/source';
 import { contentMetadata } from '@/lib/content-seo';
@@ -42,7 +42,7 @@ export default async function DevelopmentPage({ params }: PageProps) {
     <DocsPage full={page.data.full} toc={page.data.toc} {...pageActionOptions(page)}>
       <ContentPageActions page={page} />
       <DocsBody>
-        <MDX components={getMDXComponents({ a: createPageLink(page) })} />
+        <MDX components={getMDXComponents({ a: createPageLink(page), h1: createPageTitle(page) })} />
       </DocsBody>
     </DocsPage>
   );

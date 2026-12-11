@@ -128,6 +128,7 @@ Docker 构建使用 `setup-buildx`。helper 复用 runner 提供的配置；内�
 | --- | --- |
 | `release.yml` / `npm-publish` | [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/) 支持指定的托管 runner，不支持自建 runner。这个例外仅适用于 npm 发布，不包含构建或其他发布任务。 |
 | `gateway-distribution.yml` / `native` / `aarch64-unknown-linux-gnu` | 任务要原生执行 ARM64 发行物并验证其 glibc 基线。内部资源池当前提供 x86-64 节点，交叉编译不能代替 ARM64 执行验收。 |
+| `build-docker.yml` / `build` / `arm64` | 在原生 ARM64 上执行内嵌 SeekDB 启动、HTTP 写入和卷持久化验收；当前内部资源池提供 x86-64 worker。 |
 | `native-service.yml` / `linux-systemd-user` | [原生生命周期验收](https://github.com/oceanbase/powercontext/blob/master/tests/native/test_personal_service_lifecycle.py) 使用 logind、`loginctl` linger 和系统总线。Runner Pod 没有作为 PID 1 的 systemd，也没有系统总线。候选构建 helper 提供的是用于 bundle 验收的用户总线，不包含这套宿主会话生命周期。 |
 
 例外不扩展到同一文件中的其他 job 或 target。内部环境具备所需能力后，应在那里通过真实验收，并移除对应例外。普通发布任务不会仅因属于发布工作流就必须使用外部 runner。
@@ -315,6 +316,8 @@ python3 scripts/ci_queue_report.py --repo oceanbase/powercontext \
 2. 如只剩被取消运行的汇总任务，核对父运行和 PR head 后清理旧运行；新工作流的取消条件用于防止重现。
 3. 区分排队和正在运行的 job，也区分资源声明与实际占用。内部任务检查 Pod Pending 原因、节点容量和扩容失败；hosted 任务检查组织容量和预算。缩小矩阵不能替代容量排障。
 4. 确定耗时发生在依赖下载、进程或服务启动，还是测试执行阶段。保留日志、浏览器 trace 和截图，Linux 失败优先在版本和运行配置对齐的内部 Pod 或 VM 复现，不靠反复外部重跑碰运气等绿。只有实测行为支持新的时间预算时才调整超时；保留行为断言，确定性缺陷先修复再重跑。
+
+启用 `pytest_ci_diagnostics` 时，失败的 setup、call 和 teardown 报告包含阶段墙钟耗时、进程 CPU 时间，以及第二代 GC 的起止时间、线程 CPU 时间和回收数量。这些标量记录保存在 `failures.jsonl` 中；通过的阶段不额外输出事件。观察器不改变 GC 阈值、调度或截止时间。长暂停需要与失败操作的时间线对应，不能单凭它认定 GC 是原因。Dashboard 处理状态片段的警告另外区分读取期限到期、API 读取错误和其他 `TimeoutError`。
 
 部署后连续观察至少一个完整工作日及一次每日完整验证：记录 ready PR 到基础检查完成、选中任务 job 级排队 p50/p95、实际 runner 分钟、取消但已消耗的分钟、每个 OS 的占用与失败重跑率。建议目标是基础检查 p95 小于 5 分钟、常规 PR 开始测试的等待 p95 小于 10 分钟；目标需要容量与运行数据验证，不是代码修改后的保证。
 
