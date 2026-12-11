@@ -613,3 +613,48 @@ test("CreateSpaceDialog preserves preview-only duplicate-title validation", asyn
   expect(desktopApi.scopes).not.toHaveBeenCalled();
   expect(desktopApi.createScope).not.toHaveBeenCalled();
 });
+
+test("an expired parent cursor reloads page one, retains the chosen parent and follows the new cursor", async () => {
+  const user = userEvent.setup();
+  const state = connectedState();
+  const scope = state.active!.scope!;
+  const item = (title: string) => ({ ...scope, scope_id: title, title });
+  vi.mocked(desktopApi.scopes)
+    .mockResolvedValueOnce({
+      items: [item("Chosen"), item("Old")],
+      next_cursor: "expired",
+    })
+    .mockRejectedValueOnce({ code: "cursor_expired" })
+    .mockResolvedValueOnce({ items: [item("Fresh")], next_cursor: "new" })
+    .mockResolvedValueOnce({ items: [item("Last")], next_cursor: null });
+  render(
+    <CreateSpaceDialog
+      language="en"
+      state={state}
+      preview={false}
+      onClose={vi.fn()}
+      onCreated={vi.fn()}
+      returnFocus={() => null}
+    />,
+  );
+  const select = screen.getByRole<HTMLSelectElement>("combobox", {
+    name: "Parent space (optional)",
+  });
+  await user.selectOptions(
+    select,
+    await screen.findByRole("option", { name: "Chosen" }),
+  );
+  await user.click(
+    screen.getByRole("button", { name: "Load more parent spaces" }),
+  );
+  expect(await screen.findByRole("option", { name: "Fresh" })).toBeTruthy();
+  expect(screen.queryByRole("option", { name: "Old" })).toBeNull();
+  expect(select.value).toBe("Chosen");
+  await user.click(
+    screen.getByRole("button", { name: "Load more parent spaces" }),
+  );
+  expect(await screen.findByRole("option", { name: "Last" })).toBeTruthy();
+  expect(
+    vi.mocked(desktopApi.scopes).mock.calls.map(([, , cursor]) => cursor),
+  ).toEqual([null, "expired", null, "new"]);
+});

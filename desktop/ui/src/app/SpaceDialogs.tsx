@@ -239,6 +239,14 @@ function ParentSpaceField({
       },
       (error: unknown) => {
         if (!current) return;
+        if (
+          request.cursor !== null &&
+          connectionErrorCode(error) === "cursor_expired"
+        ) {
+          setNextCursor(null);
+          setRequest({ cursor: null });
+          return;
+        }
         setLoadError({ reason: error });
         setLoading(false);
       },
@@ -252,7 +260,11 @@ function ParentSpaceField({
     preview ? previewScopes(language) : items,
     activeScope,
   );
-  if (!choices.length && !loadError && !nextCursor) return null;
+  const selectedOutsidePage =
+    value !== NO_PARENT_VALUE &&
+    !choices.some((choice) => choice.scope_id === value);
+  if (!choices.length && !selectedOutsidePage && !loadError && !nextCursor)
+    return null;
   return (
     <>
       <Field>
@@ -270,6 +282,9 @@ function ParentSpaceField({
             <SelectItem value={NO_PARENT_VALUE}>
               {zh ? "无（顶层独立空间）" : "None (top-level space)"}
             </SelectItem>
+            {selectedOutsidePage && (
+              <SelectItem value={value}>{value}</SelectItem>
+            )}
             {choices.map((candidate) => (
               <SelectItem key={candidate.scope_id} value={candidate.scope_id}>
                 {candidate.title}
