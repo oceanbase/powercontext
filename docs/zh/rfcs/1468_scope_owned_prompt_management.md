@@ -584,6 +584,7 @@ demonstrations。Server 在响应前校验并规范化 model output。它只会�
 | Custom 写入或生成建议的目标组件被禁用或不支持自定义 | `422`，code 为 `prompt_customization_unavailable` |
 | replacement 的历史 content 与部署 Definition 不兼容 | `422`，code 为 `prompt_definition_incompatible`；head 不变 |
 | 实际组件或 Definition 无法执行已有 custom head | `503`，code 为 `prompt_customization_unavailable` 或 `prompt_definition_incompatible` |
+| 覆盖范围内的操作所绑定的部署条目已缺失 | `503`，code 为 `system_prompt_entry_missing` |
 | Handoff generation receipt 无效或属于其他 Scope | `422`，code 为 `invalid_handoff_generation` |
 | pagination cursor 无效或过期 | 已有 `400` 或 `410` cursor semantics |
 | demonstration generation 需要的 inference provider 不可用 | `503 Service Unavailable` |
@@ -815,16 +816,20 @@ Prompt Artifact 继续使用 `powercontext.prompt.v1`。Custom 写入、审查�
 
 ## 解析与失败行为
 
-对每个覆盖的 key，先编译 Server 持有的固定指令，再加入实际生效的默认指导。部署方的配置只替换该 key 的默认指导。
-Auto 直接使用这部分内容，Custom 按现有编译规则追加 Scope 指令和类型化示例。证据处理、身份规则、隐私指令和各阶段契约
-保留在 Server 的固定指令中。代码强制执行的校验和权限独立于提示词正文。逐候选处理、one-pass 处理和带前缀的处理遵循相同边界。
-拆分 `atomic_memory.extract` 和 `atomic_memory.reconcile` 共用的指令常量时，保证未绑定 Scope 的编译结果一致。
+Scope 已绑定且条目为当前 key 配置了指导时，先编译 Server 持有的固定指令，再加入条目中的指导。
+Auto 直接使用这部分内容，Custom 按现有编译规则追加 Scope 指令和类型化示例。未绑定时，Auto 和 Custom 维持原有编译结果。
+已配置的条目省略某个 key 时，该 key 按未绑定处理，Trace 和 Prompt 读取视图也报告相应的选择。
+Dashboard 说明已绑定时 Custom 追加到部署指导之后，未绑定时 Topic Memory 和 Profile 的 Custom 仍会替换内置指导。
 
-未绑定的 Scope 继续使用现有解析规则。若 Scope 绑定的条目已从部署配置中移除，覆盖范围内的操作在发出模型请求前返回带稳定错误码的错误。
-恢复该条目或显式清除绑定后可恢复操作。具体错误码，以及条目存在但未配置某个 key 时的行为，留待设计审查确定。
+证据处理、身份规则、隐私指令和各阶段契约保留在 Server 的固定指令中。代码强制执行的校验和权限独立于提示词正文。
+逐候选处理、one-pass 处理和带前缀的处理遵循相同边界。拆分 `atomic_memory.extract` 和 `atomic_memory.reconcile` 共用的指令常量时，
+保证未绑定 Scope 的编译结果一致。
+
+绑定条目缺失时，覆盖范围内的操作在发出模型请求前返回 `503`，错误码为 `system_prompt_entry_missing`。
+处理诊断将其归为配置错误。恢复条目或显式清除绑定后可恢复操作。Runtime 组装时拒绝没有对应受支持 Definition 的条目 key。
 
 在第一次模型请求之前，随生效的 Prompt 一并冻结选中的条目 ID 和版本。Trace 和 Prompt 读取视图报告实际使用的条目 ID 和版本。
-Trace 和读取响应均省略部署方编写的正文。
+Trace 和读取响应均省略部署方编写的正文。同一部署下的所有 worker 必须使用相同的条目、条目版本、Definition、内置版本和编译器版本。
 
 ## 验收条件
 

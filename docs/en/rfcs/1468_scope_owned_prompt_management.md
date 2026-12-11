@@ -615,6 +615,7 @@ the configured inference request budget; an incomplete or invalid result fails t
 | Custom write or suggestion generation targets a disabled or unsupported component | `422` with `prompt_customization_unavailable` |
 | Historical content is incompatible with the deployed Definition during replacement | `422` with `prompt_definition_incompatible`; no head change |
 | Existing custom head cannot be honored by the effective component or Definition | `503` with `prompt_customization_unavailable` or `prompt_definition_incompatible` |
+| A covered operation uses an assignment whose deployment entry is missing | `503` with `system_prompt_entry_missing` |
 | Handoff generation receipt is invalid or belongs to another Scope | `422` with `invalid_handoff_generation` |
 | Invalid or expired pagination cursor | existing `400` or `410` cursor semantics |
 | Required inference provider is unavailable for demonstration generation | `503 Service Unavailable` |
@@ -870,22 +871,26 @@ The assignment's storage, concurrency control, and management API remain design 
 
 ## Resolution and failure behavior
 
-For each covered key, compile the Server-owned invariants followed by the effective default guidance. A configured
-override replaces only the default guidance for that key. Auto uses that base directly. Custom appends the
-Scope's instructions and typed demonstrations to it, using the existing compilation rules. Keep evidence handling,
-identity rules, privacy instructions, and stage contracts in the Server-owned invariants. Preserve code-enforced
-validation and permissions independently of text. The same boundaries apply across per-candidate, one-pass, and
-prefixed processing. Split the shared instruction constants for `atomic_memory.extract` and
-`atomic_memory.reconcile` without changing the resulting instructions for unassigned Scopes.
+For an assigned Scope, a covered key with guidance in the entry compiles the Server-owned invariants followed by
+that guidance. Auto uses this base directly. Custom appends the Scope's instructions and typed demonstrations
+using the existing compilation rules. Without an assignment, Auto and Custom compile exactly as before. A key
+omitted from a configured entry uses the same unassigned resolution and reports that selection in traces and the
+Prompt read view. The Dashboard explains that bound Custom guidance is appended and unassigned Custom guidance
+continues to replace the built-in guidance for Topic Memory and Profile.
 
-An unassigned Scope follows the existing resolution rules. If the Scope is assigned to an entry that is no longer
-configured, resolution of a covered operation returns a stable, coded error before model dispatch. Restoring the
-entry or explicitly clearing the assignment restores operation. The exact error code and the behavior for a
-configured entry with an omitted key remain design questions for review.
+Keep evidence handling, identity rules, privacy instructions, and stage contracts in the Server-owned invariants.
+Preserve code-enforced validation and permissions independently of text. The same boundaries apply across
+per-candidate, one-pass, and prefixed processing. Split the shared instruction constants for
+`atomic_memory.extract` and `atomic_memory.reconcile` while preserving the resulting instructions for unassigned Scopes.
+
+An assignment to a missing entry causes covered operations to return `503` with `system_prompt_entry_missing`
+before model dispatch. Processing diagnostics classify this as a configuration failure. Restoring the entry or
+clearing the assignment restores operation. Runtime composition rejects entry keys without a supported Definition.
 
 Freeze the selected entry ID and version with the effective Prompt before the first model request. Traces and the
 Prompt read view report the entry ID and version actually used. Keep the deployment-authored text out of traces
-and read responses.
+and read responses. All workers serving one deployment must use the same entries and entry versions, along with
+the same Definitions, built-in versions, and compiler versions.
 
 ## Acceptance criteria
 
