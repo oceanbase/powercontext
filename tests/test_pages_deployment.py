@@ -29,6 +29,7 @@ def test_pages_retry_selects_only_current_artifact(workflow_name):
     steps = workflow["jobs"]["deploy-website"]["steps"]
     upload = next(step for step in steps if step.get("uses", "").startswith("actions/upload-pages-artifact@"))
     deploy = next(step for step in steps if step.get("uses", "").startswith("actions/deploy-pages@"))
+
     def render(value, context):
         return re.sub(r"\$\{\{\s*github\.(\w+)\s*\}\}", lambda match: context[match[1]], value)
 
