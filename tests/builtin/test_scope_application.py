@@ -20,10 +20,11 @@ import re
 from contextlib import AsyncExitStack
 
 import pytest
+from sqlalchemy import event, insert
 from sqlalchemy.exc import IntegrityError
 
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
-from powercontext.builtin.persistence.tables import BUILTIN_TABLES
+from powercontext.builtin.persistence.tables import BUILTIN_TABLES, SCOPES_TABLE
 from powercontext.builtin.scope import (
     ScopeApplication,
     ScopeBindingKey,
@@ -418,6 +419,45 @@ def test_subtree_selection_loads_only_matching_descendants_in_breadth_first_orde
             with pytest.raises(ScopeNotFoundError):
                 await scopes.resolve_selection(ScopeSelection(mode="subtree", root_scope_id="scp_missing"))
             assert repository.loaded == []
+
+    asyncio.run(scenario())
+
+
+def test_deep_sqlite_subtree_does_not_repeat_parent_table_reads() -> None:
+    async def scenario() -> None:
+        chain = tuple(f"scp_{index:026d}" for index in range(128))
+        async with SQLiteProfile.open(SQLiteConfig(), tables=BUILTIN_TABLES) as profile:
+            async with profile.database.transaction() as connection:
+                await connection.execute(
+                    insert(SCOPES_TABLE),
+                    [
+                        {
+                            "scope_id": scope_id,
+                            "parent_scope_id": chain[index - 1] if index else None,
+                            "title": scope_id,
+                            "summary": "",
+                            "scope_id_search": scope_id,
+                            "title_search": scope_id,
+                            "summary_search": "",
+                            "version": 1,
+                        }
+                        for index, scope_id in enumerate(chain)
+                    ],
+                )
+            reads = 0
+
+            def count_scope_reads(_connection, _cursor, statement, _params, _context, _executemany):
+                nonlocal reads
+                if "FROM PC_SCOPES" in statement.upper():
+                    reads += 1
+
+            event.listen(profile.database.engine.sync_engine, "before_cursor_execute", count_scope_reads)
+            scopes = await ScopeApplication(profile.database).resolve_selection(
+                ScopeSelection(mode="subtree", root_scope_id=chain[0])
+            )
+            assert tuple(scope.scope_id for scope in scopes) == chain
+            # Allow several statements for setup and projection; the read budget must not grow with depth.
+            assert reads <= 8
 
     asyncio.run(scenario())
 

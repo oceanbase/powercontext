@@ -114,6 +114,19 @@ def _children_query():
     )
 
 
+async def _sqlite_parent_links(connection: AsyncConnection) -> dict[str, list[str]]:
+    """Read only parent links in one pass because SQLite has no parent index."""
+    rows = await connection.execute(
+        select(SCOPES_TABLE.c.scope_id, SCOPES_TABLE.c.parent_scope_id)
+        .where(SCOPES_TABLE.c.parent_scope_id.is_not(None))
+        .order_by(SCOPES_TABLE.c.scope_id)
+    )
+    children: dict[str, list[str]] = defaultdict(list)
+    for scope_id, parent_scope_id in rows:
+        children[str(parent_scope_id)].append(str(scope_id))
+    return children
+
+
 class ScopeRepository:
     async def get(self, connection: AsyncConnection, scope_id: str, /) -> ScopeDescriptor | None:
         scopes = await self.get_many(connection, (scope_id,))
@@ -150,13 +163,16 @@ class ScopeRepository:
         ordered = [str(root)]
         pending = [str(root)]
         visited = {str(root)}
+        sqlite = connection.dialect.name == "sqlite"
+        children = await _sqlite_parent_links(connection) if sqlite else defaultdict(list)
         while pending:
-            children: dict[str, list[str]] = defaultdict(list)
-            for offset in range(0, len(pending), SELECTION_BATCH_SIZE):
-                parents = pending[offset : offset + SELECTION_BATCH_SIZE]
-                rows = (await connection.execute(_children_query(), {"parent_scope_ids": parents})).mappings()
-                for row in rows:
-                    children[str(row["parent_scope_id"])].append(str(row["scope_id"]))
+            if not sqlite:
+                children.clear()
+                for offset in range(0, len(pending), SELECTION_BATCH_SIZE):
+                    parents = pending[offset : offset + SELECTION_BATCH_SIZE]
+                    rows = await connection.execute(_children_query(), {"parent_scope_ids": parents})
+                    for scope_id, parent_scope_id in rows:
+                        children[str(parent_scope_id)].append(str(scope_id))
             next_pending: list[str] = []
             for parent_scope_id in pending:
                 for child_scope_id in children.get(parent_scope_id, ()):
