@@ -299,6 +299,30 @@ def test_preformatted_markers_avoid_literal_fixed_length_candidates():
     assert blocks[1].text == "```\nactual code\n```"
 
 
+def test_code_dominated_article_keeps_content_selection_and_heading():
+    code = "\n".join(f"# install step {i}\nmake build TARGET=target_{i}" for i in range(30))
+    navigation = "".join(f'<a href="/n/{i}">Menu {i}</a>' for i in range(10))
+    source = (
+        f"<html><body><nav>{navigation}</nav><article><h1>Deployment guide</h1><pre>{code}</pre></article></body></html>"
+    ).encode()
+    blocks = parse_html(source)
+    assert [block.locator.block for block in blocks] == ["heading", "code"]
+    assert blocks[-1].heading_path == ("Deployment guide",)
+    assert blocks[-1].text == f"```\n{code}\n```"
+    assert not any("Menu" in block.text for block in blocks)
+
+
+def test_literal_marker_pairs_created_by_inline_markup_are_not_restored():
+    literal = "pckbpre00000000_0pckbstart literal pckbpre00000000_0pckbend"
+    source = (
+        b"<html><body><article><p>pckb<span>pre00000000_0pckbstart literal pckb</span>pre00000000_0pckbend</p>"
+        b"<pre>actual code</pre></article></body></html>"
+    )
+    blocks = parse_html(source)
+    assert blocks[0].text == literal
+    assert blocks[1].text == "```\nactual code\n```"
+
+
 def test_transformed_html_is_bounded_before_extraction(monkeypatch):
     monkeypatch.setattr(content, "MAX_HTML_BYTES", 1024)
     source = b"<html><body><article><p>" + b"&" * 700 + b"</p><pre>code</pre></article></body></html>"

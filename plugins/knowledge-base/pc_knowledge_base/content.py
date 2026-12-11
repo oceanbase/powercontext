@@ -362,13 +362,14 @@ def _remove_invisible(root):
 
 
 def mask_preformatted(data):
-    """Replace each `<pre>` body with an indexed token before extraction.
+    """Bracket each `<pre>` body with bounded provenance markers before extraction.
 
     Extraction flattens the `<pre>` wrapper, so a short block becomes indistinguishable from
-    inline code. The token keeps the identity with the node that survives extraction: the code
+    inline code. The markers keep the identity with the node that survives extraction: the code
     that reaches the output still carries its own index, while a `<pre>` outside the extracted
     content contributes nothing. That association is what a text comparison cannot provide — a
-    page footer can repeat an inline command without it becoming a code block.
+    page footer can repeat an inline command without it becoming a code block. Keeping the full
+    visible body between the markers preserves the text density used to select the main content.
 
     Decoding goes through the extractor's own loader so a document without a charset declaration
     keeps its detected encoding. The prefix is chosen absent from the source, so literal text that
@@ -394,14 +395,14 @@ def mask_preformatted(data):
     source = _html_source(root)
     # There are fewer distinct candidates in a bounded document than in the 32-bit namespace.
     # A missing fixed-width prefix exists among the first len(used) + 1 candidates.
-    used = {int(value, 16) for value in re.findall(r"pckbpre([0-9a-f]{8})_", source)}
+    used = {int(value, 16) for value in re.findall(r"pckbpre([0-9a-f]{8})_", source + "".join(root.itertext()))}
     slot = next(index for index in range(len(used) + 1) if index not in used)
     prefix = f"pckbpre{slot:08x}_"
-    for index, (element, _) in enumerate(markers):
+    for index, (element, body) in enumerate(markers):
         for child in list(element):
             element.remove(child)
-        element.text = f"{prefix}{index}pckbend"
-    pattern = re.compile(rf"{re.escape(prefix)}([0-9]{{1,9}})pckbend")
+        element.text = f"{prefix}{index}pckbstart\n{body}\n{prefix}{index}pckbend"
+    pattern = re.compile(rf"{re.escape(prefix)}([0-9]{{1,9}})pckbstart.*?{re.escape(prefix)}\1pckbend", re.S)
     return _html_source(root), tuple(texts), pattern
 
 
@@ -561,7 +562,10 @@ def html_blocks(xml_text, preformatted=(), pattern=None):
         if block is None or not block.text.strip():
             continue
         if preformatted and pattern is not None and pattern.search(block.text):
-            text, prose = unmask_preformatted(block.text, preformatted, pattern)
+            # A long body may be recognized as code by the extractor. Restore its raw text,
+            # before the generic mapper's outer fence, so the provenance fence is added once.
+            masked = _render(element, block.locator.block != "code").strip()
+            text, prose = unmask_preformatted(masked, preformatted, pattern)
             block = block.model_copy(update={"text": text})
             if not block.text:
                 continue
