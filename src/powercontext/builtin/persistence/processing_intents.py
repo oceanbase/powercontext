@@ -321,13 +321,18 @@ class ArtifactProcessingIntentRepository:
         )
         if upper_sequence is not None:
             _require_nonnegative("upper_sequence", upper_sequence)
-            statement = statement.where(table.c.pending_sequence <= upper_sequence)
         if requested_only:
             statement = statement.where(table.c.is_requested == true())
         if dirty_only:
             statement = statement.where(table.c.is_dirty == true())
         rows = (await connection.execute(statement.order_by(table.c.pending_sequence).limit(limit))).mappings()
-        return tuple(StoredArtifactProcessingIntent.model_validate(dict(row)) for row in rows)
+        intents = tuple(StoredArtifactProcessingIntent.model_validate(dict(row)) for row in rows)
+        if upper_sequence is None:
+            return intents
+        # The upper bound is applied to the ordered page, not in SQL. Without statistics SQLite rates the
+        # marker index and the (binding_name, pending_sequence) index equally once the sequence is bounded
+        # on both sides, and with the latter it reads every row of the binding.
+        return tuple(intent for intent in intents if intent.pending_sequence <= upper_sequence)
 
     async def max_sequence(self, connection: AsyncConnection, binding_name: str, /) -> int:
         _require_identifier("binding_name", binding_name, MAX_BINDING_NAME_LENGTH)

@@ -16,9 +16,10 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
-from sqlalchemy import insert, select
+from sqlalchemy import event, insert, select
 from sqlalchemy.exc import IntegrityError
 
 from powercontext.builtin.persistence.errors import (
@@ -94,6 +95,44 @@ def test_late_requests_and_dirty_survive_partial_and_duplicate_acknowledgement()
             with pytest.raises(InvalidRepositoryArgumentError):
                 await intents.acknowledge(connection, "a", BINDING, 3)
             assert partial.pending_sequence == first.pending_sequence
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("requested_only", "upper_sequence", "index"),
+    [
+        (True, None, "ix_pc_processing_intent_requested"),
+        (False, 10, "ix_pc_processing_intent_dirty"),
+    ],
+)
+def test_sqlite_discovery_scan_reads_through_the_marker_index(
+    requested_only: bool, upper_sequence: int | None, index: str
+) -> None:
+    async def scenario() -> None:
+        intents = ArtifactProcessingIntentRepository()
+        executed: list[tuple[str, Any]] = []
+
+        def record(_connection, _cursor, statement, parameters, _context, _many) -> None:
+            executed.append((statement, parameters))
+
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile,
+            profile.database.transaction() as connection,
+        ):
+            event.listen(connection.sync_connection, "before_cursor_execute", record)
+            await intents.scan(
+                connection,
+                BINDING,
+                after_sequence=1,
+                requested_only=requested_only,
+                dirty_only=not requested_only,
+                upper_sequence=upper_sequence,
+            )
+            event.remove(connection.sync_connection, "before_cursor_execute", record)
+            statement, parameters = executed[-1]
+            plan = (await connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters)).all()
+            assert [index in row[3] for row in plan] == [True], plan
 
     asyncio.run(scenario())
 
