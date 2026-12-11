@@ -45,6 +45,7 @@ pub fn compatibility_profile() -> CompatibilityProfile {
         contract_sha256: contract["contractSha256"].as_str().unwrap().into(),
         artifact_sha256: format!("{:x}", Sha256::digest(include_bytes!("mod.rs"))),
         authenticated_clients: Default::default(),
+        loopback_clients: Default::default(),
         operations: contract["operations"]
             .as_object()
             .unwrap()

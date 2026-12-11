@@ -78,6 +78,7 @@ pub fn run() {
             commands::ops_save_local_model_config,
             commands::ops_check_agent_model_config,
             commands::remember_memory,
+            commands::list_atomic_memories,
             commands::search_memory,
             commands::atomic_memory_entry,
             commands::cancel_memory_reads,
