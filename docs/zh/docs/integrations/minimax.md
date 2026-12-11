@@ -1,30 +1,90 @@
 ---
 status: community
 title: MiniMax Code
-description: 安装 MiniMax 原生插件，区分包发现、Server 访问与宿主实际连接。
+description: 为 MiniMax Desktop 市场插件配置 PowerContext 连接，或使用 CLI 管理本地插件。
 ---
 
 # MiniMax Code
 
 `community` · 实验性
 
-PowerContext 安装 MiniMax 原生插件，包含 `powercontext-project-context` Skill 和 streamable HTTP MCP 连接。MCP 会话由 MiniMax 管理。插件不负责启动 Server，也不会自动采集全部对话。
+PowerContext 插件提供 `powercontext-project-context` Skill 和 MCP 连接。MCP 会话由 MiniMax 管理。插件不负责启动 Server，也不会自动采集全部对话。桌面用户可以从市场安装插件，再在应用中添加个人 MCP 连接；本地 CLI 安装在下文单独说明。
 
 ## 前提与版本
 
-需要 Python 3.11+、PowerContext CLI 和运行中的 PowerContext Server。CLI、Server 和插件应来自同一仓库 revision。使用发布版本时，通过 `--ref` 指定与 Server 匹配的仓库 tag；插件 manifest 版本独立于 Python 包版本。远程 ref 沿用现有分支和标签约定；安装指定 commit 时，先在本地检出，再使用 `--source`。
+先启动 [PowerContext Server](../get-started/install-and-run.md)，并确认 MiniMax 已经能正常进行模型对话。下面以同一台电脑上的 `http://127.0.0.1:8000` 为例。连接远程 Server 时，改用实际的 HTTPS 地址，并在末尾加上 `/mcp`。
 
-原生测试覆盖官方 npm CLI `@minimax-ai/code` 的 0.6.9 和 0.7.2，环境为 Linux x86_64、Node.js 22.23.3。这两个版本的仅插件 MCP 路径均尚未通过可靠性验收：宿主可能报告插件已连接，但模型无法获取工具，包括通过 `tool_search` 发现工具。升级至 0.7.2，或 setup、doctor 通过，都不能排除这一限制。桌面端发现和其他平台需要单独验收。具体命令、诊断产物和证据边界见[验收记录](https://github.com/oceanbase/powercontext/blob/master/integrations/minimax/acceptance.md)。
+如果 Server 开启了认证，准备好它的访问令牌。个人服务的安装摘要会指出环境文件路径，令牌保存在其中的 `POWERCONTEXT_SERVER_AUTH_TOKEN`；详见[个人 Server 配置](../operate/deploy-server.md)。这里使用的是 Server 令牌，不是模型服务的 API key。不要把令牌放进聊天消息或截图。若未开启认证，请将请求头留空。
 
-已验证的官方 0.7.2 安装流程同时保留 setup 创建的已启用私有 `powercontext` MCP 条目和完整插件：通过私有连接提供 MCP 工具，并保留插件 Skill。在官方 npm 版本中删除或禁用私有条目后，会依赖尚未通过验收的仅插件路径。setup 会保留既有禁用偏好；如果选择使用这条已验证路径，请在 `mcp.json` 中显式启用该私有条目，再运行 `powercontext config agent minimax` 并重启 MiniMax。
+本次桌面验证使用 macOS、MiniMax Desktop 3.1.23、市场插件 0.2.1 和 PowerContext Server 1.6.1。插件 manifest 版本独立于 Server 版本。其他桌面版本和平台需要各自验证；下文的 Linux CLI 验收属于另一组结果。
 
 ## 使用插件市场
 
-PowerContext 也可从 MiniMax 插件市场获取。先启动兼容版本的 PowerContext Server，在市场中启用 PowerContext，再在 MiniMax Code 消息中用 `@` 选择它。让它保存一条项目决定并返回保存的引用，然后在新会话中搜索这条决定。插件默认连接 `http://127.0.0.1:8000/mcp`，不会启动 Server。[MiniMax 使用示例](https://powercontext.oceanbase.io/zh/blog/building-durable-project-context/)展示了这些步骤。
+配图使用 MiniMax 的中文界面；切换语言后，菜单名称会相应变化。
 
-市场上架不扩大上面记录的版本和平台验收范围。尤其是官方 CLI 0.7.2 已验收的路径，会在插件之外保留已启用的私有 MCP 连接。连接受保护或远程 Server 时，按下文的连接配置步骤操作，并核对实际工具结果。已有市场安装与受管理的本地安装应分别处理；替换已有本地包前，先按升级与恢复章节操作。
+### 1. 安装并启用 PowerContext
+
+打开 MiniMax Desktop 的插件市场，搜索 **PowerContext** 并安装。到已安装插件列表中确认它已启用。保持这个市场插件启用，才能使用它提供的 Skill。
+
+![MiniMax Desktop 管理页中已启用的 PowerContext 插件](../../../assets/integrations/minimax/market-plugin.png)
+
+### 2. 添加个人 MCP 连接
+
+打开**插件·技能 → 管理 → MCP → 添加服务器**，选择**表单**。如果列表中已经有 `powercontext` 连接，打开它的省略号菜单，选择**编辑**，不要重复添加。
+
+| 字段 | 填写内容 |
+| --- | --- |
+| Server 名称 | `powercontext` |
+| 传输方式 | `Streamable HTTP` |
+| URL | `http://127.0.0.1:8000/mcp` |
+| 启用 | 开启 |
+
+![MiniMax MCP 表单中的名称、Streamable HTTP 传输类型和 Server URL](../../../assets/integrations/minimax/mcp-connection-form.png)
+
+如果 Server 开启了认证，在同一表单中向下滚动，展开**高级选项 → 请求头**，点击**添加请求头**：
+
+| 字段 | 填写内容 |
+| --- | --- |
+| 键 | `Authorization` |
+| 值 | `Bearer <PowerContext 服务访问令牌>` |
+
+将占位文字替换为实际令牌，保留前面的 `Bearer` 和其后的空格。使用这个 Bearer 请求头时，OAuth 字段留空。值输入框可以隐藏内容，截图时请保持隐藏。点击**添加服务器**或**保存更改**保存连接。表单会保存个人 MCP 配置，不需要手工编辑 `mcp.json`。
+
+![MCP 高级选项中的 Authorization 请求头，值已隐藏](../../../assets/integrations/minimax/mcp-auth-form.png)
+
+图中使用的是已隐藏的示例值，实际配置时请填写自己的 Server 令牌。
+
+### 3. 测试连接并实际调用工具
+
+在 MCP 列表中打开 `powercontext` 条目的省略号菜单，点击**测试连接**。测试成功说明 MiniMax 能连接服务并获取工具。
+
+![在 MiniMax Desktop 中测试个人 PowerContext MCP 连接](../../../assets/integrations/minimax/test-connection.png)
+
+然后发起对话，必要时用 `@` 选择 PowerContext，并发送：
+
+> 请使用已配置的 PowerContext MCP 连接调用 `list_scopes`，列出可用的 Scope。不要创建或修改任何内容；如果调用失败，请报告实际错误。
+
+检查 MiniMax 是否展示了真实的工具调用及返回结果。新 Server 返回空的 Scope 列表也可以是成功响应；模型仅口头表示“已连接”不能代替工具结果。确认可用后，可以按 [MiniMax 使用示例](https://powercontext.oceanbase.io/zh/blog/building-durable-project-context/)保存和检索项目决定。
+
+在上述版本组合中，个人连接获取了 63 个工具，通过了界面的**测试连接**，也完成了真实的 `list_scopes` 和 `continue_handoff` 调用。具体验证范围和未验证项见[验收记录](https://github.com/oceanbase/powercontext/blob/master/integrations/minimax/acceptance.md#desktop-marketplace-acceptance)。
+
+### 官方插件仍然报告 401 时
+
+市场插件 0.2.1 声明了本地 MCP 地址，但没有 Authorization 请求头。Desktop 3.1.23 会分别加载这条连接和个人 MCP 连接：添加个人条目不会覆盖官方连接。因此，官方连接访问受保护 Server 时可能返回 `401`，同时个人连接仍可用，市场插件的 Skill 也仍然可用。
+
+请测试个人条目，并检查它的真实工具结果。如果 MiniMax 暴露了多组 PowerContext 工具，以当前工具清单中可用个人连接的命名空间为准；名称和数字后缀并不固定。如果个人连接也返回 `401`，检查它的 URL 和 Server 令牌。
+
+不要修改市场插件的缓存，也不要把凭据写进分发包。市场插件通过 MiniMax 管理更新。下文的 `setup` 和 `config agent minimax` 同步操作管理的是 `plugins/powercontext` 下的本地安装，不会更新市场插件包。
 
 ## 安装与选择目标
+
+本节及下文的 CLI 配置、升级和诊断章节适用于 `powercontext setup minimax` 管理的本地安装。上面的桌面市场流程不需要执行这些命令。
+
+需要 Python 3.11+ 和 PowerContext CLI。CLI、Server 和本地插件应来自同一仓库 revision。使用发布版本时，通过 `--ref` 指定与 Server 匹配的仓库 tag。远程 ref 沿用现有分支和标签约定；安装指定 commit 时，先在本地检出，再使用 `--source`。
+
+原生 CLI 测试覆盖官方 npm `@minimax-ai/code` 的 0.6.9 和 0.7.2，环境为 Linux x86_64、Node.js 22.23.3。这两个版本的仅插件 MCP 路径均尚未通过可靠性验收：宿主可能报告插件已连接，但模型无法获取工具，包括通过 `tool_search` 发现工具。升级至 0.7.2，或 setup、doctor 通过，都不能排除这一限制。这些 CLI 结果不能用于判定 Desktop 3.1.23 的行为。具体命令、诊断产物和证据边界见[验收记录](https://github.com/oceanbase/powercontext/blob/master/integrations/minimax/acceptance.md)。
+
+已验证的官方 CLI 0.7.2 安装流程同时保留 setup 创建的已启用私有 `powercontext` MCP 条目和完整本地插件：通过私有连接提供 MCP 工具，并保留插件 Skill。在这些官方 npm 版本中删除或禁用私有条目后，会依赖尚未通过验收的仅插件路径。setup 会保留既有禁用偏好；如果选择使用这条已验证路径，请在 `mcp.json` 中显式启用该私有条目，再运行 `powercontext config agent minimax` 并重启 MiniMax。
 
 ```bash
 powercontext setup minimax
@@ -73,7 +133,7 @@ powercontext setup minimax --source /path/to/powercontext \
 
 ## 配置受保护或远程 Server
 
-setup 默认连接本地 Server，或保留原生 MCP 配置中的现有 endpoint。切换连接时使用：
+本地 setup 默认连接本地 Server，或保留原生 MCP 配置中的现有 endpoint。切换连接时使用：
 
 ```bash
 powercontext setup minimax --source /path/to/powercontext \
@@ -101,7 +161,9 @@ MiniMax 独立暴露私有连接和插件内连接，工具名可能分别包含
 - `server_liveness` / `server_readiness`：所选 Server 可访问并报告就绪状态。
 - `server_access`：CLI 使用生效的原生 header 访问 Server info，不代表 MiniMax 已连接或调用工具。
 
-缺少 CLI 时，复制的文件会报告为已安装，原生验证为降级，整体退出码非零。桌面安装需要安装受支持 CLI，或通过 `--minimax-command` 提供现有可执行启动程序；仅复制文件不等于桌面端验收。doctor 不安装包、不改写配置、不启用插件，也不初始化真实数据目录。原生 CLI 只在私有临时快照内维护运行记录，完成后删除快照。验证需要临时空间保存插件及用于读取启用状态的原生数据库/WAL 副本；不会把无关会话和 provider 状态导入诊断运行时。不支持的原生状态格式会明确报错。首次 setup 之前，使用原生启动程序进行诊断时应提供 `--minimax-data-dir` 或目录环境变量；doctor 不会通过启动真实家目录中的宿主来探测目标。
+这些检查面向本地安装，原生验证需要 `mcode`，或通过 `--minimax-command` 提供可执行启动程序。缺少 CLI 时，复制的文件会报告为已安装，原生验证为降级，整体退出码非零。缺少 CLI 或本地 `plugins/powercontext` 目录，不代表桌面市场安装失败；请使用桌面界面的连接测试和真实工具调用验证。
+
+doctor 不安装包、不改写配置、不启用插件，也不初始化真实数据目录。原生 CLI 只在私有临时快照内维护运行记录，完成后删除快照。验证需要临时空间保存插件及用于读取启用状态的原生数据库/WAL 副本；不会把无关会话和 provider 状态导入诊断运行时。不支持的原生状态格式会明确报错。首次 setup 之前，使用原生启动程序进行诊断时应提供 `--minimax-data-dir` 或目录环境变量；doctor 不会通过启动真实家目录中的宿主来探测目标。
 
 在 `/plugins` 中按 `Ctrl+R` 刷新 Local 列表，或使用同一数据目录重启 MiniMax。升级保留用户禁用状态。需要启用时，为所选启动程序设置目标 `MINIMAX_DATA_DIR`，执行 `plugin enable powercontext@local --json`，然后重新运行 doctor。修改已经使用过的连接后，应重启 MiniMax。宿主中的实际 MCP 工具结果需要与 CLI 检查分开验证。
 
