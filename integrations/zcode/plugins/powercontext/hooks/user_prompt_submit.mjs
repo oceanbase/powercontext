@@ -23,7 +23,8 @@ import { failureCode, HOOK_BUDGET_MS, request } from '../shared/transport.mjs'
 import { scrubSecrets } from '../shared/prompt-privacy.mjs'
 import { boundedRecallQuery } from '../shared/recall-query.mjs'
 
-const SETTINGS = loadSettings()
+let SETTINGS, SETTINGS_ERROR
+try { SETTINGS = loadSettings() } catch (error) { SETTINGS_ERROR = error }
 const MAX_SOURCE_CHARACTERS = 200_000
 
 function diagnostic(stage, code) {
@@ -45,6 +46,12 @@ function sourceId(input, scopeId, prompt) {
 async function run(input) {
   const event = input.hookEventName ?? input.hook_event_name
   if (event !== 'UserPromptSubmit' || typeof input.prompt !== 'string' || !input.prompt.trim()) return
+  if (SETTINGS_ERROR) {
+    // Rejected settings send no request and record no observation; the prompt continues without context.
+    diagnostic('settings', failureCode(SETTINGS_ERROR))
+    await emit({ hookSpecificOutput: { hookEventName: event, additionalContext: '' } })
+    return
+  }
   const budgetSignal = AbortSignal.timeout(HOOK_BUDGET_MS)
   let observation
   const observe = async (name, result, scope) => {

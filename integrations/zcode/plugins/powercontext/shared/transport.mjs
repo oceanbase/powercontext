@@ -86,7 +86,7 @@ export async function request(settings, method, path, body, budgetSignal) {
 
 export function failureCode(error) {
   const message = error instanceof Error ? error.message : ''
-  const localCodes = ['invalid_server_url', 'invalid_input', 'session_conflict', 'invalid_session', 'remote_binding_disabled',
+  const localCodes = ['invalid_settings', 'invalid_server_url', 'invalid_input', 'session_conflict', 'invalid_session', 'remote_binding_disabled',
     'scope_unresolved', 'invalid_arguments', 'binding_not_confirmed']
   if (localCodes.includes(message)) return message
   if (message === 'unscoped') return 'scope_unresolved'

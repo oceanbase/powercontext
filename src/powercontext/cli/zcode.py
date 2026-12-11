@@ -290,12 +290,17 @@ class ZCodeInstaller:
         capture = self.capture_prompts if self.capture_prompts is not None else previous.get("capture_prompts", True)
         boundary = self.boundary_flush
         if boundary is None:
-            value = (setup_environment() | dict(os.environ)).get("POWERCONTEXT_ZCODE_BOUNDARY_FLUSH")
-            boundary = (
-                value.lower() not in {"0", "false", "no", "off"}
-                if value is not None
-                else previous.get("boundary_flush", False)
-            )
+            value = (setup_environment() | dict(os.environ)).get("POWERCONTEXT_ZCODE_BOUNDARY_FLUSH", "")
+            # Parsed as the plugin parses it: an empty value is unset, an unrecognized one is rejected.
+            normalized = value.strip().lower()
+            if not normalized:
+                boundary = previous.get("boundary_flush", False)
+            elif normalized in {"1", "true", "yes", "on"}:
+                boundary = True
+            elif normalized in {"0", "false", "no", "off"}:
+                boundary = False
+            else:
+                raise SetupError("POWERCONTEXT_ZCODE_BOUNDARY_FLUSH must be a boolean")  # noqa: TRY003
         mcp = _read_config(destination / ".mcp.json")
         server = mcp["mcpServers"]["powercontext"]
         headers = server.setdefault("headers", {})
