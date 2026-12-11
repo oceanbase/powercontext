@@ -43,7 +43,8 @@ uv run --no-sync powercontext server run --host 127.0.0.1 --port 8765
 | 创建／重命名空间、创建知识库、修改处理配置 | `server.admin` | 管理级配置操作 |
 | 导入文档 | Scope `contribute` | 浏览器上传或本地目录导入 |
 | 检索与读取配置 | Scope `read` | 单库或跨库检索 |
-| 编辑、遗忘、替换已有文档（重传／重试／重解析） | 对应文档的 Artifact `write` | 同时校验版本前置条件 |
+| 编辑、遗忘已有文档 | 对应文档的 Artifact `write` | 同时校验版本前置条件 |
+| 替换已有文档（新上传、重试或重解析） | Scope `contribute`，以及该文档的 Artifact `write` | 路由先要求 `scope.contribute`，接受请求时再要求该文档的 `artifact.write` |
 
 插件页面无法访问会话凭据；Dashboard 桥接仅转发已声明的插件路由及本插件 family 操作，并保留调用者身份与版本前置条件。重放已接受的请求时，沿用原先固定的版本基准和回执。
 

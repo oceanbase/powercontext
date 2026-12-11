@@ -413,6 +413,7 @@ dsh web
 
 - **插件侧**：不再发起准备请求，不添加快照消息，也不再注册[只读桌宠记忆服务](#只读桌宠记忆服务)。插件仍解析 Scope 并写入运行时上下文（`<system-reminder>` 仅在首轮及策略变更时发送）；MCP 工具、`/pc` 与侧栏诊断照常工作，`/pc` 中 `prepare` 与 `injection` 显示 `skipped: recall_disabled`。
 - **请求头透传**：在常规 agent 循环请求中发送 `X-PowerContext-Conversation-ID`（配合组合部署 `PC_GATEWAY_CORE_UDS` 实现跨重启连续性与前缀提取），并为压缩、会话标题和 auto review 标记 `X-PowerContext-Turn: internal`（gateway 跳过注入与采集，仅过 Core 检查；DSH 会将该头发送给所选任意 provider）。见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)。
+- **Gateway Provider**：`POWERCONTEXT_DSH_GATEWAY_PROVIDER` 以 `providers` 下的键指定指向 gateway 的 `llm-pi-ai` provider。关闭召回后，插件会为该 provider 的每个请求（含压缩、会话标题与 auto review 请求）附带 `X-PowerContext-Scope-ID`（在每条提示词首个模型请求前解析一次并沿用于整条提示词，binding 变更自下一条提示词生效）；其他 provider 不带该头（[模型路由](#按会话选择-gateway模型路由)除外）。若 Scope 未解析、ID 无法由请求头携带或请求无法匹配已解析的提示词，请求将改为附带 `X-PowerContext-Turn: internal`（不带 Scope/会话请求头），gateway 跳过准备、注入与采集（不落入 `PC_GATEWAY_DEFAULT_SCOPE`），仅由 Core 在 `PC_GATEWAY_DEFAULT_SCOPE` 中检查；插件会记录 `gateway_scope` 诊断（`scope_unresolved` 或 `scope_id_unsupported`），自身采集与 MCP 工具仍使用该 Scope。详见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
 
 > [!IMPORTANT]
 > 修改设置后请重启 DSH 并开启新会话。旧会话留存的快照属于用户消息，gateway 仅从工具结果或 Responses `developer` 消息中剔除插件块，无法自动清除历史快照。
@@ -421,7 +422,14 @@ dsh web
 
 以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway 并配置以下变量：
 
-- **Gateway Provider Scope 透传**：`POWERCONTEXT_DSH_GATEWAY_PROVIDER` 以 `providers` 下的键指定指向 gateway 的 `llm-pi-ai` provider。关闭召回后，插件会为该 provider 的每个请求（含压缩、会话标题与 auto review 请求）附带 `X-PowerContext-Scope-ID`（在每条提示词首个模型请求前解析一次并沿用于整条提示词，binding 变更自下一条提示词生效）；其他 provider 不带该头（[模型路由](#按会话选择-gateway模型路由)除外）。若 Scope 未解析、ID 无法由请求头携带或请求无法匹配已解析的提示词，请求将改为附带 `X-PowerContext-Turn: internal`（不带 Scope/会话请求头），gateway 跳过准备、注入与采集（不落入 `PC_GATEWAY_DEFAULT_SCOPE`），仅由 Core 在 `PC_GATEWAY_DEFAULT_SCOPE` 中检查；插件会记录 `gateway_scope` 诊断（`scope_unresolved` 或 `scope_id_unsupported`），自身采集与 MCP 工具仍使用该 Scope。详见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
+- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 与 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES`：设为目标 `endpoint` 与供应商密钥（未配置 URL 时 Responses 路由返回 HTTP 501 `responses_route_disabled`）。
+- `PC_GATEWAY_API_KEY`：设为 DSH 通过 `apiKeyEnv` 发送的密钥（监听非环回地址时必填）。
+- `PC_GATEWAY_CORE_TOKEN`：Core 启用鉴权时设为服务身份，在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应 Server 资源上授予 `server.observer`，并在 `PC_GATEWAY_DEFAULT_SCOPE` 及每个通过 `X-PowerContext-Scope-ID` 选择的目标 Scope 上授予 `scope.contributor`（包含 `scope.read`；开启采集时须使用 `scope.contributor` 而非 `scope.viewer`）。
+- `PC_GATEWAY_SEDIMENT=on`：由 gateway 采集完成轮次。
+- `PC_GATEWAY_DEFAULT_SCOPE`：设为不带 Scope 请求头的请求所用的 Scope（未启用模型路由且未设置 `POWERCONTEXT_DSH_GATEWAY_PROVIDER` 时，设为插件为该工作区解析的 Scope）。
+
+> [!NOTE]
+> gateway 密钥本身不限制客户端选择 Scope，任何可访问 gateway 的客户端均可使用凭据有权访问的任意 Scope。Core 启用鉴权时，请在 DSH 进入新工作区前先在对应 Scope 上授予上述角色。请求大小上限与鉴权细节见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)与[网关认证边界](../operate/deploy-server.md#网关认证边界)。
 
 ### 按会话选择 gateway：模型路由
 
@@ -461,19 +469,6 @@ dsh web
 - DSH 在单步前置钩子之前确定该步工具集，会话中途切换模型后的第一步可能仍沿用切换前的工具可见性。
 - 插件召回过上下文的会话不能切换到这条路由（原因同上文），请新建会话。
 - DSH 没有插件卸载钩子。移除插件前请先在会话中运行 `/pc route remove`，否则 `powercontext-gateway` 会留在模型选择器中；只要插件仍然安装并配置了 gateway 地址，下次启动时会重新登记这条路由。
-
-### 配置 gateway
-
-以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway 并配置以下变量：
-
-- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 与 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES`：设为目标 `endpoint` 与供应商密钥（未配置 URL 时 Responses 路由返回 HTTP 501 `responses_route_disabled`）。
-- `PC_GATEWAY_API_KEY`：设为 DSH 通过 `apiKeyEnv` 发送的密钥（监听非环回地址时必填）。
-- `PC_GATEWAY_CORE_TOKEN`：Core 启用鉴权时设为服务身份，在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应 Server 资源上授予 `server.observer`，并在 `PC_GATEWAY_DEFAULT_SCOPE` 及每个通过 `X-PowerContext-Scope-ID` 选择的目标 Scope 上授予 `scope.contributor`（包含 `scope.read`；开启采集时须使用 `scope.contributor` 而非 `scope.viewer`）。
-- `PC_GATEWAY_SEDIMENT=on`：由 gateway 采集完成轮次。
-- `PC_GATEWAY_DEFAULT_SCOPE`：设为不带 Scope 请求头的请求所用的 Scope（未启用模型路由且未设置 `POWERCONTEXT_DSH_GATEWAY_PROVIDER` 时，设为插件为该工作区解析的 Scope）。
-
-> [!NOTE]
-> gateway 密钥本身不限制客户端选择 Scope，任何可访问 gateway 的客户端均可使用凭据有权访问的任意 Scope。Core 启用鉴权时，请在 DSH 进入新工作区前先在对应 Scope 上授予上述角色。请求大小上限与鉴权细节见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)与[网关认证边界](../operate/deploy-server.md#网关认证边界)。
 
 ## 连接启用鉴权的本地 Server
 

@@ -123,10 +123,6 @@ powercontext --server-url http://127.0.0.1:9000 ready
 - **HTTP 503 (`not_ready`)**：排查 `checks.runtime`、`checks.database`、`checks.authentication_provider` 与 `checks.access_provider`。
 - **HTTP 200 (`degraded`)**：排查已配置的 `inference.*` 与 `checks.artifact_processing_supervisor`（通过 `checks["artifact_processing.<family>"]` 定位受影响的 family；Supervisor 降级仅延迟新 Artifact 生成，不影响读取已发布 Artifact，且失去领导权进入 standby 后顶层状态可恢复 `ready`）。若 HTTP 过载、Runtime 未绑定或探测异常导致响应缺少 `checks.artifact_processing_supervisor`，应记为未观测并保留 API 的 503 告警。
 
-- **liveness 失败**：进程未响应健康检查，后续不再检查 readiness。
-- **HTTP 503 (`not_ready`)**：Runtime 或数据库不可用。
-- **HTTP 200 (`degraded`)**：已配置的推理服务异常，但数据库读写仍可用。
-
 由于 `degraded` 状态下 `powercontext ready` 仍可能返回退出码 `0`，自动化部署脚本应解析 JSON 输出中的顶层 `status` 字段（或直接使用 `powercontext doctor --json`，非完整 `ok` 时退出码非零）：
 
 ```bash
