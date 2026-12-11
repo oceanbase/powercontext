@@ -328,12 +328,16 @@ docker build \
 `POWERCONTEXT_VERSION`，再构建镜像。
 
 ```bash
-: "${POWERCONTEXT_VERSION:?请将 POWERCONTEXT_VERSION 设置为导出前记录的包版本。}"
-docker build \
-  --file docker/Dockerfile \
-  --build-arg "POWERCONTEXT_VERSION=${POWERCONTEXT_VERSION}" \
-  --tag powercontext-server:local \
-  .
+if [ -n "${POWERCONTEXT_VERSION:-}" ]; then
+  docker build \
+    --file docker/Dockerfile \
+    --build-arg "POWERCONTEXT_VERSION=${POWERCONTEXT_VERSION}" \
+    --tag powercontext-server:local \
+    .
+else
+  printf '%s\n' '请将 POWERCONTEXT_VERSION 设置为导出前记录的包版本。' >&2
+  false
+fi
 ```
 
 ### 运行镜像

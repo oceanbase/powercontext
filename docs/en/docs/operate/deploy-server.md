@@ -350,12 +350,16 @@ and record the package version with the Hatchling command above. After extractin
 as `POWERCONTEXT_VERSION` and run the following from the archive root containing `docker/Dockerfile`.
 
 ```bash
-: "${POWERCONTEXT_VERSION:?Set POWERCONTEXT_VERSION to the package version recorded before export.}"
-docker build \
-  --file docker/Dockerfile \
-  --build-arg "POWERCONTEXT_VERSION=${POWERCONTEXT_VERSION}" \
-  --tag powercontext-server:local \
-  .
+if [ -n "${POWERCONTEXT_VERSION:-}" ]; then
+  docker build \
+    --file docker/Dockerfile \
+    --build-arg "POWERCONTEXT_VERSION=${POWERCONTEXT_VERSION}" \
+    --tag powercontext-server:local \
+    .
+else
+  printf '%s\n' 'Set POWERCONTEXT_VERSION to the package version recorded before export.' >&2
+  false
+fi
 ```
 
 ### Run the image
