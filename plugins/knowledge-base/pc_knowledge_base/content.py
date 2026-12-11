@@ -440,7 +440,7 @@ def unmask_preformatted(text, texts, pattern):
         if surrounding:
             if restored and not restored.endswith("\n"):
                 restored += "\n"
-            restored += surrounding
+            restored += _markdown_literal(surrounding)
             prose = True
     return restored.strip(), prose
 
@@ -450,6 +450,13 @@ def _fenced_code(text, language):
     longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
     fence = "`" * max(3, longest + 1)
     return f"{fence}{language.strip()}\n{text}\n{fence}"
+
+
+def _markdown_literal(text):
+    """Serialize extracted prose as literal text for the shared Markdown reader."""
+    text = re.sub(r"([\\`*_~\[\]&#<>])", r"\\\1", text)
+    text = re.sub(r"(?m)^([ \t]*)([-+=])", r"\1\\\2", text)
+    return re.sub(r"(?m)^([ \t]*)([0-9]+)([.)])(?=\s)", r"\1\2\\\3", text)
 
 
 def _render(element, collapse):
@@ -571,6 +578,8 @@ def html_blocks(xml_text, preformatted=(), pattern=None):
                 continue
             if block.locator.block == "quote" and not prose:
                 block = block.model_copy(update={"locator": block.locator.model_copy(update={"block": "code"})})
+        elif block.locator.block != "code":
+            block = block.model_copy(update={"text": _markdown_literal(block.text)})
         blocks.append(block.model_copy(update={"heading_path": tuple(title for _, title in headings)}))
         covered.add(element)
     return tuple(blocks)
@@ -735,6 +744,7 @@ _HTML_ADAPTER_SOURCE = tuple(
             _preformatted_body,
             unmask_preformatted,
             _fenced_code,
+            _markdown_literal,
             _heading_level,
             _append_inline,
         ),

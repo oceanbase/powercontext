@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 from lxml import etree
+from markdown_it import MarkdownIt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
 import pc_knowledge_base.content as content
@@ -279,7 +280,7 @@ def test_masking_prefix_avoids_every_literal_candidate():
     blocks = parse_html(
         b"<html><body><article><p>pckbpre0pckbend pckbpre_0pckbend stay.</p><pre>code</pre></article></body></html>"
     )
-    assert "pckbpre0pckbend pckbpre_0pckbend" in blocks[0].text
+    assert MarkdownIt("commonmark").render(blocks[0].text) == "<p>pckbpre0pckbend pckbpre_0pckbend stay.</p>\n"
 
 
 def test_preformatted_markers_do_not_multiply_an_uploaded_underscore_run():
@@ -295,7 +296,7 @@ def test_preformatted_markers_avoid_literal_fixed_length_candidates():
         b"<html><body><article><p>pckbpre00000000_ pckbpre00000001_</p><pre>actual code</pre></article></body></html>"
     )
     blocks = parse_html(source)
-    assert "pckbpre00000000_ pckbpre00000001_" in blocks[0].text
+    assert MarkdownIt("commonmark").render(blocks[0].text) == "<p>pckbpre00000000_ pckbpre00000001_</p>\n"
     assert blocks[1].text == "```\nactual code\n```"
 
 
@@ -312,6 +313,30 @@ def test_code_dominated_article_keeps_content_selection_and_heading():
     assert not any("Menu" in block.text for block in blocks)
 
 
+@pytest.mark.parametrize(
+    ("body", "rendered"),
+    [
+        ("Write &amp;copy; or &lt;img src=x&gt; literally.", "Write &amp;copy; or &lt;img src=x&gt; literally."),
+        ("*stars* _underscores_ [label](url) `ticks`", "*stars* _underscores_ [label](url) `ticks`"),
+        ("# comment", "# comment"),
+        ("1. item", "1. item"),
+    ],
+)
+def test_html_prose_keeps_its_literal_meaning_in_markdown(body, rendered):
+    source = f"<html><body><article><p>{body}</p></article></body></html>".encode()
+    chunk = parse(source, "guide.html", {"max_chars": 12000, "overlap": 0})[0]
+    assert MarkdownIt("commonmark").render(chunk["text"]) == f"<p>{rendered}</p>\n"
+
+
+def test_literal_prose_beside_code_is_escaped_without_escaping_the_code():
+    source = b"<html><body><article><blockquote><p>*literal*</p><pre>&amp;copy; &lt;img&gt;</pre></blockquote></article></body></html>"
+    chunk = parse(source, "guide.html", {"max_chars": 12000, "overlap": 0})[0]
+    assert (
+        MarkdownIt("commonmark").render(chunk["text"])
+        == "<p>*literal*</p>\n<pre><code>&amp;copy; &lt;img&gt;\n</code></pre>\n"
+    )
+
+
 def test_literal_marker_pairs_created_by_inline_markup_are_not_restored():
     literal = "pckbpre00000000_0pckbstart literal pckbpre00000000_0pckbend"
     source = (
@@ -319,7 +344,7 @@ def test_literal_marker_pairs_created_by_inline_markup_are_not_restored():
         b"<pre>actual code</pre></article></body></html>"
     )
     blocks = parse_html(source)
-    assert blocks[0].text == literal
+    assert MarkdownIt("commonmark").render(blocks[0].text) == f"<p>{literal}</p>\n"
     assert blocks[1].text == "```\nactual code\n```"
 
 
