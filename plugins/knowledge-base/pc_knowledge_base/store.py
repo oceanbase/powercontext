@@ -252,6 +252,11 @@ class Store:
             await c.run_sync(metadata.create_all)
             if self.backend == "sqlite":
                 await c.execute(text("CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5(row_id UNINDEXED, tokens)"))
+                # Global FTS joins check the scope of every match before LIMIT. Keep
+                # that lookup in the index, away from chunk bodies and embeddings.
+                await c.execute(
+                    text("CREATE INDEX IF NOT EXISTS kb_chunk_row_scope ON pc_knowledge_base_chunks(row_id,scope_id)")
+                )
                 await c.execute(
                     text(
                         "CREATE INDEX IF NOT EXISTS kb_doc_index_path "

@@ -29,7 +29,7 @@ from types import SimpleNamespace
 
 import pytest
 from markdown_it import MarkdownIt
-from sqlalchemy import insert
+from sqlalchemy import insert, text
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
 from pc_knowledge_base.content import (
@@ -41,7 +41,7 @@ from pc_knowledge_base.content import (
 )
 from pc_knowledge_base.models import identity
 from pc_knowledge_base.service import KnowledgeBase
-from pc_knowledge_base.store import Store, doc_index
+from pc_knowledge_base.store import Store, _sqlite_ranked_fts, doc_index
 
 from powercontext.builtin.persistence.oceanbase.profile import OceanBaseConfig
 from powercontext.builtin.plugins.storage import SQLitePluginStorage, sql_plugin_storage
@@ -1129,3 +1129,31 @@ def test_alias_ranking_is_stable_across_worker_hash_seeds(tmp_path):
         )
         rankings.append(json.loads(output))
     assert rankings[0] == rankings[1] == rankings[2]
+
+
+def test_sqlite_scoped_fts_upgrade_covers_lookup_and_preserves_rank(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (_, store, ingest):
+            for doc in ("one", "two", "three"):
+                await ingest(doc, "c", f"{doc}.md", "# Guide\n\nshared phrase")
+            async with store.engine.begin() as conn:
+                await conn.execute(text("DROP INDEX kb_chunk_row_scope"))
+
+            async def ranked(scopes):
+                rows = await store.candidates(scopes, "shared", [], "fts", 2)
+                return [(r["chunk_id"], r["score"]) for r in rows]
+
+            original = await ranked(["s1"])
+            assert len(original) == 2
+            await store.initialize()
+            await store.initialize()
+            assert await ranked(["s1"]) == original
+            assert await ranked(["other"]) == []
+            async with store.engine.connect() as conn:
+                stmt = _sqlite_ranked_fts(":scope", "", "", pinned=False)
+                plan = await conn.execute(
+                    text("EXPLAIN QUERY PLAN " + stmt), {"query": "shared", "scope": "s1", "limit": 2}
+                )
+                assert any("COVERING INDEX kb_chunk_row_scope" in row[-1] for row in plan)
+
+    asyncio.run(scenario())
