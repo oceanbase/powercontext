@@ -501,19 +501,18 @@ def test_markdown_line_locators_are_unchanged():
     assert all("source_locator" not in chunk["locator"] for chunk in chunks)
 
 
-def test_html_chunk_offsets_slice_the_text_the_api_returns():
-    source = (
-        b"<html><body><article><h1>Deploy</h1>"
-        b"<p>Install the package and restart the service before verification.</p>"
-        b"<p>Check the health endpoint after the restart completes.</p>"
-        b"</article></body></html>"
-    )
-    chunks = parse(source, "guide.html", {"max_chars": 100, "overlap": 0})
+def test_html_chunk_offsets_locate_slices_in_the_rendered_block_before_splitting():
+    paragraph = "Check the health endpoint after the restart completes. " * 12
+    source = f"<html><body><article><p>{paragraph}</p></article></body></html>".encode()
+    document = content.parse_document(source, "guide.html")
+    assert len(document.blocks) == 1
+    chunks = content.chunk_document(document, {"max_chars": 100, "overlap": 20}, structured=False)
     assert len(chunks) > 1
+    assert chunks[1]["locator"]["block_char_start"] > 0
     for chunk in chunks:
         start = chunk["locator"]["block_char_start"]
         end = chunk["locator"]["block_char_end"]
-        assert chunk["text"][start:end] == chunk["text"].split("\n\n[", 1)[0]
+        assert document.blocks[0].text[start:end] == chunk["text"]
 
 
 def test_markdown_line_range_locates_the_chunk_in_the_stored_document():

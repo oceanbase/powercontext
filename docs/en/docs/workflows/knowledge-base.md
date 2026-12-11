@@ -99,15 +99,17 @@ footers and emits structured blocks for headings, paragraphs, lists, tables, cod
 node it was mapped from.
 HTML blocks publish `source_locator` next to `locator`: `kind` is `markup`, `path` is the node the block was mapped
 from, and `block` names its kind. `block`, `language`, `rows` and `columns` describe the whole chunk only while it still maps
-to one node; packing clears them when it no longer does. No character span over the source document is published:
-`block_char_start` and `block_char_end` are offsets into the chunk text the API returns. The node path is replayable
+to one node; packing clears them when it no longer does.
+
+`block_char_start` and `block_char_end` are zero-based, half-open offsets into the rendered block after packing and before splitting. For a long prose block, `rendered_block[start:end]` gives the chunk text. When a long code block is split, the offsets select its code payload; each returned fragment adds its own opening and closing fences within `max_chars`. These added fences are outside the locator range. The offsets do not address the original HTML or the returned chunk string.
+
+The node path is replayable
 because the parse result stays bound to the recorded `parser_profile`, which digests the trafilatura version, the
 extraction output settings and the mapping source, so changing any of them requires an explicit reprocess before the
 document is republished. Prepared Context
 carries only the block kind. Markdown keeps `line_start` and `line_end` over the stored file, and Prepared Context
 projects them into its bounded `source_locator`.
-Markdown and HTML use heading-aware block packing, OCR text keeps its reading order, and all three
-formats then share bounded sentence/line splits. Default limits are 360 characters and 40-character overlap; complete embedding input is checked against the tokenizer limit.
+Markdown and HTML use heading-aware block packing, and OCR text keeps its reading order. Splitting prefers sentence and line boundaries within the configured length. HTML also preserves complete code fences in every fragment and keeps Markdown escapes intact at prose boundaries. Default limits are 360 characters and 40-character overlap; complete embedding input is checked against the tokenizer limit.
 Markdown HTML blocks, including HTML tables, retain their literal content and source lines in chunks.
 
 If the Dashboard cannot read a file before its first upload, select the file again. Once an upload has been sent without a definitive receipt, it stays unconfirmed even if a retry cannot read the file. Retry those files in the open import dialog to reuse their original bytes and idempotency keys. Files with definitive receipts are skipped.
