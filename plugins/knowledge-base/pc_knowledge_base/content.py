@@ -344,6 +344,22 @@ def _preformatted_body(element):  # noqa: C901 - keep whitespace handling in one
     return "".join(parts)
 
 
+def _remove_invisible(root):
+    """Remove whole invisible subtrees before selecting content, keeping their visible tails."""
+    for element in root.xpath("descendant-or-self::*[@hidden or self::script or self::style or self::template]"):
+        parent = element.getparent()
+        if parent is None:
+            element.clear(keep_tail=True)
+            continue
+        if element.tail:
+            previous = element.getprevious()
+            if previous is None:
+                parent.text = (parent.text or "") + element.tail
+            else:
+                previous.tail = (previous.tail or "") + element.tail
+        parent.remove(element)
+
+
 def mask_preformatted(data):
     """Replace each `<pre>` body with an indexed token before extraction.
 
@@ -360,11 +376,12 @@ def mask_preformatted(data):
     root = load_html(data)
     if root is None:
         return data, (), None
+    _remove_invisible(root)
     # A `<pre>` that carries no code text of its own only wraps structured children, which the
     # extractor reads on its own. Masking it would replace that content with an empty fenced block.
     bodies = [(element, _preformatted_body(element)) for element in root.iter("pre")]
     if not bodies:
-        return data, (), None
+        return etree.tostring(root, encoding="unicode", method="html"), (), None
     for element, body in bodies:
         if not body.strip():
             # Do not let fallback extraction recover content the renderer deliberately omitted.
@@ -696,6 +713,7 @@ _HTML_ADAPTER_SOURCE = tuple(
             _render,
             _table_text,
             mask_preformatted,
+            _remove_invisible,
             _preformatted_body,
             unmask_preformatted,
             _fenced_code,

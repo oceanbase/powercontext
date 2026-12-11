@@ -504,6 +504,21 @@ def test_invisible_preformatted_bodies_leave_no_code_chunk(preformatted):
     assert [chunk["text"] for chunk in chunks] == ["Visible text.\n\nAfter."]
 
 
+@pytest.mark.parametrize(
+    "container", ["<div hidden>{}</div>", "<section hidden><div>{}</div></section>", "<template>{}</template>"]
+)
+def test_preformatted_code_inside_invisible_ancestors_is_not_published(container):
+    hidden = container.format("<pre>HIDDEN_ANCESTOR_2832</pre>")
+    source = (
+        f"<html><body><article><p>Visible introduction.</p>{hidden}<p>Visible tail.</p>"
+        "<pre>make test</pre></article></body></html>"
+    ).encode()
+    text = "\n\n".join(chunk["text"] for chunk in parse(source, "guide.html", {"max_chars": 12000, "overlap": 0}))
+    assert "HIDDEN_ANCESTOR_2832" not in text
+    assert "Visible introduction." in text and "Visible tail." in text
+    assert "```\nmake test\n```" in text
+
+
 def test_mixed_quote_keeps_the_quote_kind_around_preformatted_code():
     blocks = parse_html(
         b"<html><body><article><blockquote><p>Note this.</p><pre>make test</pre>"
