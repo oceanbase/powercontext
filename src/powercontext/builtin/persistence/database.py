@@ -20,14 +20,15 @@ import asyncio
 import time
 from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
-from sqlite3 import SQLITE_INTERRUPT
+from sqlite3 import SQLITE_AUTH, SQLITE_INTERRUPT, SQLITE_PERM, SQLITE_READONLY
 from typing import Any
 
 from aiosqlite import Connection as SQLiteConnection
 from aiosqlite import Cursor as SQLiteCursor
-from sqlalchemy.exc import OperationalError, PendingRollbackError
+from sqlalchemy.exc import DBAPIError, OperationalError, PendingRollbackError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from powercontext.builtin.persistence.bootstrap import mysql_error_code
 from powercontext.builtin.persistence.errors import DatabaseClosedError, PersistenceError
 
 # Repositories that read a whole Scope selection in one statement chunk it to stay
@@ -508,10 +509,25 @@ async def _mysql_model_usage_transaction(connection: AsyncConnection, deadline: 
             await connection.invalidate()
 
 
-def is_transaction_contention(error: OperationalError) -> bool:
+def is_transaction_contention(error: DBAPIError) -> bool:
     """Recognize only rollback-safe SQLite busy and MySQL transaction conflicts."""
     original = error.orig
     sqlite_code = getattr(original, "sqlite_errorcode", None)
     if isinstance(sqlite_code, int) and sqlite_code & 0xFF in {5, 6}:
         return True
-    return bool(original is not None and original.args and original.args[0] in {1205, 1213})
+    return mysql_error_code(error) in {1205, 1213}
+
+
+def storage_error_code(error: DBAPIError) -> str | None:
+    """Recognize driver evidence without parsing SQL, parameters or exception text."""
+    if is_transaction_contention(error):
+        return "storage_lock_contention"
+    code = mysql_error_code(error)
+    sqlite_code = getattr(error.orig, "sqlite_errorcode", None)
+    if code in {1044, 1045, 1142, 1143, 1227} or (
+        isinstance(sqlite_code, int) and sqlite_code & 0xFF in {SQLITE_AUTH, SQLITE_PERM, SQLITE_READONLY}
+    ):
+        return "database_access_denied"
+    if error.connection_invalidated or code in {2002, 2003, 2006, 2013, 2055}:
+        return "storage_connection_unavailable"
+    return None

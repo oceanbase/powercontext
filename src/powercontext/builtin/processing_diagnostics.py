@@ -358,6 +358,30 @@ def safe_log_fields(diagnostics: ProcessingDiagnostics | None) -> dict[str, str 
         return {}
 
 
+MIGRATION_FAILURE_CODES = frozenset({
+    "storage_lock_contention",
+    "storage_connection_unavailable",
+    "database_access_denied",
+    "target_identity_unavailable",
+    "domain_validation_failed",
+    "projection_verification_failed",
+})
+
+
+def processing_exception_code(error: BaseException) -> str:
+    """Normalize live exceptions to the same allowlist used for worker reports."""
+    from powercontext.builtin.persistence.database import storage_error_code
+    from powercontext.builtin.persistence.migrations.models import MigrationError
+
+    if isinstance(error, MigrationError):
+        code = error.code
+    elif isinstance(error, DBAPIError):
+        code = storage_error_code(error)
+    else:
+        code = getattr(error, "error_code", None)
+    return processing_error_code(type(error), code if isinstance(code, str) else "")
+
+
 def processing_error_code(exception_type: type[BaseException] | str, error_code: str = "") -> str:
     """Expose only known categories, never exception messages or custom codes."""
 
@@ -369,6 +393,7 @@ def processing_error_code(exception_type: type[BaseException] | str, error_code:
         "InferenceUnavailableError": "model_unavailable",
         "InvalidInferenceOutputError": "invalid_model_output",
         "AccessDeniedError": "access_denied",
+        "DatabaseAccessError": "database_access_denied",
         "AccessIdentityRequiredError": "access_identity_required",
         "AccessUnavailableError": "access_unavailable",
     }
@@ -378,6 +403,7 @@ def processing_error_code(exception_type: type[BaseException] | str, error_code:
             return known_codes[name]
     if error_code in {
         *known_codes.values(),
+        *MIGRATION_FAILURE_CODES,
         "worker_timeout",
         "worker_crash",
         "invalid_worker_result",
@@ -439,7 +465,7 @@ async def observe_processing_failure(
         with suppress(Exception):
             diagnostics = safe_classify_processing_error(error)
             fields = safe_log_fields(diagnostics)
-            code = processing_error_code(type(error))
+            code = processing_exception_code(error)
             reason = diagnostics.reason if diagnostics is not None else None
             if allow_processing_failure_log(family, operation, code, reason):
                 log_safely(

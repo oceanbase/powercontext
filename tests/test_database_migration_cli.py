@@ -19,15 +19,19 @@ import json
 import os
 import socket
 import sqlite3
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from typing import Literal
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
+from pymysql.err import OperationalError as MySQLError
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import create_async_engine
 from typer.testing import CliRunner
 
+from powercontext.builtin.persistence.migrations import connections
 from powercontext.builtin.persistence.migrations.connections import BackendIdentity, MaintenanceConnections
 from powercontext.builtin.persistence.migrations.deployment import production_bundle
 from powercontext.builtin.persistence.migrations.models import MigrationError, MigrationResult
@@ -774,3 +778,50 @@ def test_legacy_seekdb_refusal_is_the_documented_blocked_json(tmp_path, monkeypa
     assert payload["state"] == "blocked"
     assert payload["error"] == "explicit_database_required"
     assert "Traceback" not in result.output
+
+
+def test_sqlite_inspection_identifies_a_locked_database(tmp_path, monkeypatch):
+    database, command = _configure(tmp_path, monkeypatch, existing=True)
+    with closing(sqlite3.connect(database)) as writer:
+        writer.execute("BEGIN EXCLUSIVE")
+        result = _invoke(command, "verify", tmp_path)
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.output)["error"] == "storage_lock_contention"
+    assert str(database) not in result.output
+
+
+@pytest.mark.parametrize(
+    ("phase", "code", "expected"),
+    [
+        ("connect", 2003, "storage_connection_unavailable"),
+        ("connect", 1045, "database_access_denied"),
+        ("identity", 2013, "storage_connection_unavailable"),
+        ("identity", 1142, "target_identity_unavailable"),
+    ],
+)
+def test_oceanbase_inspection_reports_safe_connection_and_identity_errors(tmp_path, monkeypatch, phase, code, expected):
+    _, command = _configure(tmp_path, monkeypatch)
+    sentinel = "private-database-password"
+    (tmp_path / "deployment.env").write_text(
+        "POWERCONTEXT_SERVER_DATABASE_KIND=oceanbase\n"
+        f"POWERCONTEXT_SERVER_DATABASE_URL=mysql+aoceanbase://operator:{sentinel}@private-host:2881/pc_probe?charset=utf8mb4\n"
+    )
+    error = OperationalError("private SQL", None, MySQLError(code, sentinel))
+
+    @asynccontextmanager
+    async def connect():
+        if phase == "connect":
+            raise error
+        sync = Mock()
+        sync.exec_driver_sql.side_effect = error
+        connection = AsyncMock()
+        connection.run_sync.side_effect = lambda operation: operation(sync)
+        yield connection
+
+    monkeypatch.setattr(
+        connections, "create_async_engine", lambda *_args, **_kwargs: Mock(connect=connect, dispose=AsyncMock())
+    )
+    result = _invoke(command, "verify", tmp_path, "--evidence-dir", str(tmp_path), "--lock-coordination", "single-host")
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.output)["error"] == expected
+    assert all(value not in result.output for value in (sentinel, "private-host", "private SQL", str(tmp_path)))
