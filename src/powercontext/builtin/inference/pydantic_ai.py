@@ -36,7 +36,7 @@ from powercontext.builtin.artifacts.prompt.service import current_prompt
 from powercontext.builtin.inference.budget import (
     EffectiveRequestBudget,
     EmbeddingBudget,
-    validate_embedding_batches,
+    plan_embedding_batches,
 )
 from powercontext.builtin.inference.errors import (
     InferenceBudgetExceededError,
@@ -814,9 +814,7 @@ class PydanticAIEmbeddingModel:
 
         with self._provider_observations.operation():
             try:
-                result = await asyncio.wait_for(
-                    self._embed_batches(texts, input_type=input_type), timeout=self._limits.timeout_seconds
-                )
+                result = await self._embed_batches(texts, input_type=input_type)
             except asyncio.CancelledError:
                 raise
             except InvalidInferenceOutputError:
@@ -848,15 +846,16 @@ class PydanticAIEmbeddingModel:
         extra_body = (settings or {}).get("extra_body")
         if isinstance(extra_body, Mapping) and "input" in extra_body:
             raise PydanticAIConfigurationError("embedding-input-override")
-        if self._budget is not None and self._budget.has_limits:
-            validate_embedding_batches(self._budget, texts, self._batch_size)
+        batches = plan_embedding_batches(self._budget, texts, self._batch_size)
         vectors: list[tuple[float, ...]] = []
         usage = InferenceUsage(requests=0)
-        for start in range(0, len(texts), self._batch_size):
-            batch = texts[start : start + self._batch_size]
+        for batch in batches:
             try:
                 with collect_approved_usage() as raw_usage:
-                    result = await self._embedder.embed(batch, input_type=input_type)
+                    result = await asyncio.wait_for(
+                        self._embedder.embed(batch, input_type=input_type),
+                        timeout=self._limits.timeout_seconds,
+                    )
                 batch_usage = (
                     approved_usage(raw_usage)
                     if raw_usage

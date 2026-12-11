@@ -82,7 +82,9 @@ if TYPE_CHECKING:
 
 
 class AtomicMemoryProjections(Protocol):
-    async def prepare(self, content: AtomicMemoryContent) -> PreparedAtomicMemoryProjection: ...
+    async def prepare_many(
+        self, contents: Sequence[AtomicMemoryContent]
+    ) -> tuple[PreparedAtomicMemoryProjection, ...]: ...
     def validate_prepared(self, prepared: PreparedAtomicMemoryProjection) -> None: ...
     async def publish(
         self,
@@ -277,7 +279,11 @@ class AtomicMemoryMergeAdapter:
         return AtomicMemoryDraft(content=content, sources=lineage.sources, artifacts=lineage.artifacts)
 
     async def prepare(self, content: AtomicMemoryContent) -> PreparedAtomicMemoryProjection:
-        return await self.projections.prepare(content)
+        (prepared,) = await self.prepare_many((content,))
+        return prepared
+
+    async def prepare_many(self, contents: Sequence[AtomicMemoryContent]) -> tuple[PreparedAtomicMemoryProjection, ...]:
+        return await self.projections.prepare_many(contents)
 
     def validate_prepared(self, prepared: PreparedAtomicMemoryProjection) -> None:
         self.projections.validate_prepared(prepared)
@@ -343,7 +349,11 @@ class _AtomicMemoryMergeService(ArtifactMergeService):
         return results
 
     @override
-    async def prepare_change(self, plan: ArtifactMergePlan) -> PreparedArtifactMerge:
+    async def prepare_many(self, plans: Sequence[ArtifactMergePlan]) -> tuple[PreparedArtifactMerge, ...]:
+        return await super().prepare_many(tuple(self._with_descriptions(plan) for plan in plans))
+
+    @staticmethod
+    def _with_descriptions(plan: ArtifactMergePlan) -> ArtifactMergePlan:
         # Persist the description with the final normalized body before preparing its projection.
         if plan.operation in {"change", "merge"}:
             writes = []
@@ -357,7 +367,7 @@ class _AtomicMemoryMergeService(ArtifactMergeService):
                     draft = draft.model_copy(update={"content": content})
                 writes.append(replace(write, draft=draft))
             plan = replace(plan, writes=tuple(writes))
-        return await super().prepare_change(plan)
+        return plan
 
     @override
     async def commit_window(
@@ -614,6 +624,12 @@ class AtomicMemoryService:
     async def prepare_change(self, plan: AtomicMemoryPlan) -> PreparedAtomicMemory:
         prepared = await self.shared.prepare_change(_common_plan(plan))
         return PreparedAtomicMemory(plan=_atomic_plan(prepared.plan), projections=prepared.projections)
+
+    async def prepare_many(self, plans: Sequence[AtomicMemoryPlan]) -> tuple[PreparedAtomicMemory, ...]:
+        prepared = await self.shared.prepare_many(tuple(_common_plan(plan) for plan in plans))
+        return tuple(
+            PreparedAtomicMemory(plan=_atomic_plan(item.plan), projections=item.projections) for item in prepared
+        )
 
     prepare_merge = prepare_change
     prepare_forget = prepare_change
