@@ -88,6 +88,9 @@ pub struct ManagedCall {
     /// The host marked this request as a non-turn (`X-PowerContext-Turn: internal`).
     pub internal: bool,
     pub prepared_contexts: Vec<PreparedContextLocation>,
+    /// 调用方能在响应到达时接收它的出口。只有 Core 对这次请求许可提前交付时才会用到；用到时，返回的
+    /// [`ManagedOutcome`] 说明放行记录与沉淀的结果，响应正文已经从这个出口交付。
+    pub live: Option<pc_gateway_transport::LiveOutput>,
 }
 
 /// 执行结果。
@@ -283,6 +286,8 @@ struct Admission {
     /// 截止时间（Unix 毫秒）。解析失败 = 0 = 立即过期（fail-closed，
     /// 不能因无法解析就当作没有截止时间照常发送）。
     valid_until_ms: u64,
+    /// Core 许可在响应到达时就把它交给调用方。
+    early_release: bool,
 }
 
 impl Admission {
@@ -330,6 +335,7 @@ impl Admission {
             binding,
             target_endpoint,
             valid_until_ms,
+            early_release: false,
         })
     }
 }
@@ -487,6 +493,11 @@ where
     pub fn with_core_enforcement(mut self, enforcing: bool) -> Self {
         self.require_privacy_coverage = enforcing;
         self
+    }
+
+    /// Core 的许可只在本进程确认 Core 不强制检查响应时生效：强制模式下任何内容都要先过 before_release。
+    fn early_release(&self, result: &ContextCheckResult) -> bool {
+        result.early_release && !self.require_privacy_coverage
     }
 
     /// 进程内累计的回合类型判定与跳过准备次数。
@@ -727,7 +738,10 @@ where
                         self.require_privacy_coverage,
                         self.require_target_binding,
                     ) {
-                        Ok(admission) => admission,
+                        Ok(admission) => Admission {
+                            early_release: self.early_release(&result),
+                            ..admission
+                        },
                         Err(outcome) => return outcome,
                     },
                     CheckDecision::Block => {
@@ -777,6 +791,11 @@ where
         };
 
         // P1-4：发送阶段。每次尝试前验有效期；确定性失败后重新走 check 拿新准入。
+        // 响应出口只活到发送阶段结束：它销毁后调用方的响应随即结束，放行记录与沉淀在那之后完成。
+        let live = call.live.take().filter(|_| call.request.stream);
+        if let Some(live) = &live {
+            recording.live(live.progress());
+        }
         let raw = {
             let mut current = admission;
             let mut attempt: u32 = 0;
@@ -790,7 +809,9 @@ where
                 if now_ms() >= current.valid_until_ms {
                     return ManagedOutcome::AdmissionExpired;
                 }
+                // 提前交付的许可属于这一次准入；重试拿到的新准入各自决定。
                 let send = AdmittedSend {
+                    live: live.clone().filter(|_| current.early_release),
                     binding: current.binding.clone(),
                     payload: payload.bytes.clone(),
                     target_url: current
@@ -866,7 +887,10 @@ where
                                     self.require_privacy_coverage,
                                     self.require_target_binding,
                                 ) {
-                                    Ok(admission) => admission,
+                                    Ok(admission) => Admission {
+                                        early_release: self.early_release(&r),
+                                        ..admission
+                                    },
                                     Err(outcome) => return outcome,
                                 };
                             }
@@ -886,6 +910,7 @@ where
             }
         };
 
+        drop(live);
         // 释放阶段。
         if let Err(stop) = execution.checkpoint() {
             return stop;
@@ -1097,6 +1122,7 @@ where
                     CheckDecision::Block => {
                         self.transport
                             .cancel(&AdmittedSend {
+                                live: None,
                                 binding: String::new(),
                                 payload: bytes::Bytes::new(),
                                 target_url: String::new(),
@@ -1331,6 +1357,7 @@ where
     ) -> Option<RecallDecision> {
         let list_key = renderer.message_list_key();
         let auxiliary = ManagedCall {
+            live: None,
             scope_id: call.scope_id.clone(),
             target_profile: call.target_profile.clone(),
             request: auxiliary_request(&call.request, list_key),
@@ -1551,6 +1578,7 @@ where
             };
         }
         let send = AdmittedSend {
+            live: None,
             binding: "degraded-passthrough".into(),
             payload: payload.bytes,
             target_url: call.target_url.clone(),
@@ -1868,6 +1896,7 @@ mod tests {
         );
         let mut execution = control.start();
         let send = |target: &str| AdmittedSend {
+            live: None,
             binding: "approved-binding".into(),
             payload: bytes::Bytes::from_static(b"request"),
             target_url: target.into(),

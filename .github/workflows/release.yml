@@ -375,3 +375,20 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+
+  publish-docker:
+    needs: [resolve-release, release-verify, gateway-release-verify]
+    if: >-
+      github.repository == 'oceanbase/powercontext' &&
+      needs.resolve-release.outputs.prerelease == 'false' &&
+      inputs.skip_upgrade_acceptance != true
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-docker.yml
+    secrets: inherit
+    with:
+      release_tag: ${{ needs.resolve-release.outputs.tag }}
+      source_revision: ${{ needs.resolve-release.outputs.source_sha }}
+      publish: true
+      latest: false

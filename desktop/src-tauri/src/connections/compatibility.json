@@ -2379,5 +2379,130 @@
       "remember_memory",
       "search_memory"
     ]
+  },
+  {
+    "id": "sqlite-early-release-6857412e-v1",
+    "serverCommit": "6857412e8192da74fcb96eb0b034aad2d8daab13",
+    "contractSha256": "4c4c26cd78c047375e211e824836d8d445e3b2a64ba39739192f0aa9227c40ee",
+    "artifactSha256": "3f569b816cbce4f74a2dc3edc5509ac54db895df31d2fb63e17426dbd22daa91",
+    "operations": [
+      "get_access_principal",
+      "get_artifact_revision",
+      "get_capabilities",
+      "get_connection_identity",
+      "get_default_scope",
+      "get_liveness",
+      "get_readiness",
+      "get_scope",
+      "get_server_info",
+      "get_stats",
+      "list_scopes",
+      "remember_memory",
+      "search_memory"
+    ]
+  },
+  {
+    "id": "sqlite-pypi-1-6-1-25f300ad-v1",
+    "serverCommit": "25f300ad0f87fe2e2c7d1a500f1dddce042dc9b3",
+    "contractSha256": "f545466b7ed713a1d088e5f27023a1fbbf517cc3318a440be6968239ef2147c3",
+    "artifactSha256": "7c9e114dfb96082172cceb8c4005bf3b2ad05d39e9327ca360fcace979e533fa",
+    "operations": [
+      "get_access_principal",
+      "get_artifact_revision",
+      "get_capabilities",
+      "get_connection_identity",
+      "get_default_scope",
+      "get_liveness",
+      "get_readiness",
+      "get_scope",
+      "get_server_info",
+      "get_stats",
+      "list_atomic_memories",
+      "list_scopes",
+      "remember_memory",
+      "search_memory"
+    ],
+    "authenticatedClients": [
+      "179a2d669c75611c23b19401e5f9f65a387bbd9a73518d23622c2fcd1dd7bf24",
+      "4c4c26cd78c047375e211e824836d8d445e3b2a64ba39739192f0aa9227c40ee",
+      "95b9d3245f0b10db97df57fde8400533b8f3f637bf6970b3d27832c3c02be0d7"
+    ],
+    "loopbackClients": [
+      "179a2d669c75611c23b19401e5f9f65a387bbd9a73518d23622c2fcd1dd7bf24",
+      "4c4c26cd78c047375e211e824836d8d445e3b2a64ba39739192f0aa9227c40ee",
+      "95b9d3245f0b10db97df57fde8400533b8f3f637bf6970b3d27832c3c02be0d7"
+    ]
+  },
+  {
+    "id": "sqlite-memory-inventory-33d5bd32-v1",
+    "serverCommit": "33d5bd32e85cb43f093f503a104e9997a8d4b954",
+    "contractSha256": "95b9d3245f0b10db97df57fde8400533b8f3f637bf6970b3d27832c3c02be0d7",
+    "artifactSha256": "339947b9815aad2ae7783d2c0af53962ef780f35781dd454407243ac39b6a1ac",
+    "operations": [
+      "get_access_principal",
+      "get_artifact_revision",
+      "get_capabilities",
+      "get_connection_identity",
+      "get_default_scope",
+      "get_liveness",
+      "get_readiness",
+      "get_scope",
+      "get_server_info",
+      "get_stats",
+      "list_atomic_memories",
+      "list_scopes",
+      "remember_memory",
+      "search_memory"
+    ],
+    "authenticatedClients": [
+      "4c4c26cd78c047375e211e824836d8d445e3b2a64ba39739192f0aa9227c40ee"
+    ],
+    "loopbackClients": [
+      "4c4c26cd78c047375e211e824836d8d445e3b2a64ba39739192f0aa9227c40ee"
+    ]
+  },
+  {
+    "id": "sqlite-memory-inventory-9169c032-v1",
+    "serverCommit": "9169c032febd01be06fe4f3dfb863eb3c51040f6",
+    "contractSha256": "4c4c26cd78c047375e211e824836d8d445e3b2a64ba39739192f0aa9227c40ee",
+    "artifactSha256": "dd07389b290fc7d418e1b88652cd9333c62bb432a85e8453eec95e3eedba0f99",
+    "operations": [
+      "get_access_principal",
+      "get_artifact_revision",
+      "get_capabilities",
+      "get_connection_identity",
+      "get_default_scope",
+      "get_liveness",
+      "get_readiness",
+      "get_scope",
+      "get_server_info",
+      "get_stats",
+      "list_atomic_memories",
+      "list_scopes",
+      "remember_memory",
+      "search_memory"
+    ]
+  },
+  {
+    "id": "sqlite-merged-e9e55b60-v1",
+    "serverCommit": "e9e55b604c372501ed2d6f7431fd8b73489d0ace",
+    "contractSha256": "aab2044f59e742b948403f3bbb917312745186f73c41e9475b028ef99d97c8da",
+    "artifactSha256": "a0b1d46f54408e7ab26d4b2a0c1a7148537c2ecb272206548f576eee3ec765d2",
+    "operations": [
+      "get_access_principal",
+      "get_artifact_revision",
+      "get_capabilities",
+      "get_connection_identity",
+      "get_default_scope",
+      "get_liveness",
+      "get_readiness",
+      "get_scope",
+      "get_server_info",
+      "get_stats",
+      "list_atomic_memories",
+      "list_scopes",
+      "remember_memory",
+      "search_memory"
+    ]
   }
 ]

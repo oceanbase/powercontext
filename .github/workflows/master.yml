@@ -1946,12 +1946,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 1
           persist-credentials: false
       - uses: ./.github/actions/setup-python-env
         id: python-env
         with:
           python-version: '3.12'
-          sync-args: '--extra knowledge-base --group knowledge-base-tests'
+          sync-args: '--extra knowledge-base --extra knowledge-base-formats --group knowledge-base-tests'
           save-cache: 'false'
       - name: Save plugin Python downloads
         if: steps.python-env.outputs.cache-hit != 'true'
@@ -1979,13 +1980,14 @@ jobs:
         run: |
           npm run build --prefix plugins/knowledge-base/frontend
           git diff --exit-code -- plugins/knowledge-base/ui
+          rm -rf plugins/knowledge-base/frontend/node_modules
       - name: Check plugin types with its optional dependencies
         run: uv run --no-sync ty check --no-force-exclude plugins/knowledge-base
       - name: Set up browser for plugin navigation regressions
         uses: ./.github/actions/setup-playwright
       - name: Exercise Server, Worker, revision lifecycle and real OCR
         run: |
-          uv run --no-sync pytest --basetemp "$RUNNER_TEMP/knowledge-base-e2e" \
+          uv run --no-sync pytest -n auto --basetemp "$RUNNER_TEMP/knowledge-base-e2e" \
             tests/knowledge_base tests/e2e/test_knowledge_base*.py tests/e2e/test_plugin_pages.py
       - name: Upload browser failure diagnostics
         if: failure()

@@ -19,7 +19,7 @@ use pc_gateway_evidence::{
     Sending, Terminal, UsageEvidence, UsageMapping,
 };
 use pc_gateway_transport::{
-    NotSentReason, RawResponse, SendIndeterminateReason, TransportObservation,
+    LiveProgress, NotSentReason, RawResponse, SendIndeterminateReason, TransportObservation,
 };
 use std::time::Instant;
 
@@ -29,6 +29,7 @@ pub(crate) struct CallRecorder<'a> {
     cancellation: RequestCancellation,
     call: CallEvidence,
     attempt: Option<(AttemptEvidence, Instant)>,
+    live: Option<LiveProgress>,
     transport: TransportObservation,
 }
 
@@ -57,6 +58,7 @@ impl<'a> CallRecorder<'a> {
             cancellation,
             call,
             attempt: None,
+            live: None,
             transport: TransportObservation::default(),
         }
     }
@@ -194,6 +196,10 @@ impl<'a> CallRecorder<'a> {
     pub(crate) fn prepare_failed(&mut self) {
         self.sink.record_not_sent(0, "prepare_failed");
     }
+    /// 这次调用的响应出口；销毁时据此记录是否提前交付过内容，执行中途被丢弃时也一样。
+    pub(crate) fn live(&mut self, progress: LiveProgress) {
+        self.live = Some(progress);
+    }
     pub(crate) fn authorized(&mut self) {
         self.call.release_authorized_ms = Some(self.observation.elapsed_ms());
     }
@@ -222,6 +228,7 @@ impl Drop for CallRecorder<'_> {
                 Interruption::FutureDropped
             });
         }
+        self.call.early_release = self.live.as_ref().is_some_and(LiveProgress::forwarded);
         self.call.duration_ms = self.observation.elapsed_ms();
         self.sink.record_call(&self.call);
     }
