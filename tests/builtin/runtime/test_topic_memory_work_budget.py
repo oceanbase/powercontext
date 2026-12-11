@@ -870,3 +870,61 @@ def test_single_request_admission_rejection_does_not_reset_the_work_ledger():
             await manager.__aexit__(None, None, None)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("allowance", [4, 5])
+def test_history_batch_reserves_every_probe_before_embedding_and_keeps_cancelled_charge(monkeypatch, allowance):
+    from powercontext.builtin.artifacts.memory import EmbeddingProfile
+    from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryProbe
+    from powercontext.builtin.persistence import topic_memory_budget
+
+    async def scenario():
+        manager, profile, _, topics = await _repositories()
+        calls = []
+        try:
+            sources, assignment = await _capture(profile)
+            assignment = replace(assignment, source_through=2, wave_target=2)
+            monkeypatch.setattr(topic_memory_budget, "MAX_TOPIC_MEMORY_WORK_REQUESTS", allowance)
+            probes = (
+                TopicMemoryProbe(query="first probe", evidence_ids=("evidence-0001",)),
+                TopicMemoryProbe(query="second probe", evidence_ids=("evidence-0002",)),
+                TopicMemoryProbe(query="first probe", evidence_ids=("evidence-0002",)),
+            )
+
+            class CancelledEmbedding:
+                profile = EmbeddingProfile(profile_id="test", model="test", dimension=2)
+
+                async def embed(self, texts, /):
+                    pytest.fail("history must use query embeddings")
+
+                async def embed_query(self, texts, /):
+                    calls.append((texts, await _row(profile)))
+                    raise asyncio.CancelledError
+
+            stages = _stages(probe=TopicMemoryProbeOutput(probes=probes), global_output=None)
+            processor = TopicMemoryProcessor(
+                database=profile.database,
+                sources=sources,
+                topics=topics,
+                stages=stages,
+                embedding_model=CancelledEmbedding(),
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
+            )
+            if allowance == 4:
+                with pytest.raises(TopicMemoryGenerationError, match="window_provider_budget_exceeded"):
+                    await processor.process(assignment)
+                assert calls == []
+                assert (await _row(profile))["requests"] == 2
+            else:
+                with pytest.raises(asyncio.CancelledError):
+                    await processor.process(assignment)
+                [(texts, reserved)] = calls
+                assert texts == ("first probe", "second probe")
+                assert reserved["requests"] == 5
+                assert reserved["tokens"] == 250_000 + sum(stages.estimator.estimate(probe.query) for probe in probes)
+                assert await _row(profile) == reserved
+            await _assert_unpublished(profile, topics)
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())

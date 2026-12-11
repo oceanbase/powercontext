@@ -481,7 +481,6 @@ class InferenceConfig(BaseModel):
     embedding_batch_size: int = Field(default=10, ge=1)
     embedding_input_tokens_per_text_limit: _OptionalPositiveCount = None
     embedding_input_tokens_per_batch_limit: _OptionalPositiveCount = None
-    embedding_batch_items_limit: _OptionalPositiveCount = None
     embedding_estimator: str = "character:weighted"
     rerank_model: str | None = None
     rerank_base_url: AnyHttpUrl | None = None
@@ -507,6 +506,16 @@ class InferenceConfig(BaseModel):
         if operation in {"atomic_memory.extract", "atomic_memory.reconcile"}:
             return self.atomic_memory_input_encoding
         return "off"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_retired_embedding_batch_items_limit(cls, data: object) -> object:
+        if isinstance(data, Mapping) and "embedding_batch_items_limit" in data:
+            raise ValueError(  # noqa: TRY003
+                "embedding_batch_items_limit was removed; set embedding_batch_size "
+                "(POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_BATCH_SIZE) instead"
+            )
+        return data
 
     @model_validator(mode="after")
     def _validate_generation_budgets(self) -> Self:
@@ -686,7 +695,6 @@ class InferenceConfig(BaseModel):
         return EmbeddingBudget(
             max_input_tokens_per_text=self.embedding_input_tokens_per_text_limit,
             max_input_tokens_per_batch=self.embedding_input_tokens_per_batch_limit,
-            max_batch_items=self.embedding_batch_items_limit,
             estimator=estimator.profile,
         )
 

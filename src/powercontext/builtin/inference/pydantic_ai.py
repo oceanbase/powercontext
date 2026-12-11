@@ -36,7 +36,7 @@ from powercontext.builtin.artifacts.prompt.service import current_prompt
 from powercontext.builtin.inference.budget import (
     EffectiveRequestBudget,
     EmbeddingBudget,
-    validate_embedding_batches,
+    plan_embedding_batches,
 )
 from powercontext.builtin.inference.errors import (
     InferenceBudgetExceededError,
@@ -834,12 +834,10 @@ class PydanticAIEmbeddingModel:
         extra_body = (settings or {}).get("extra_body")
         if isinstance(extra_body, Mapping) and "input" in extra_body:
             raise PydanticAIConfigurationError("embedding-input-override")
-        if self._budget is not None and self._budget.has_limits:
-            validate_embedding_batches(self._budget, texts, self._batch_size)
+        batches = plan_embedding_batches(self._budget, texts, self._batch_size)
         vectors: list[tuple[float, ...]] = []
         usage = InferenceUsage(requests=0)
-        for start in range(0, len(texts), self._batch_size):
-            batch = texts[start : start + self._batch_size]
+        for batch in batches:
             try:
                 with collect_approved_usage() as raw_usage:
                     result = await self._embedder.embed(batch, input_type=input_type)

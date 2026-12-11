@@ -66,6 +66,7 @@ from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
     AtomicMemoryWorkingItem,
     RedundantAtomicMemoryRevisionError,
 )
+from powercontext.builtin.artifacts.memory import EmbeddingProfile
 from powercontext.builtin.artifacts.memory.canonical import canonical_embedding
 from powercontext.builtin.artifacts.memory.protocols import (
     MemoryWriteGate,
@@ -81,7 +82,7 @@ from powercontext.builtin.inference import (
     InferenceTimeoutError,
     InferenceUnavailableError,
     InvalidInferenceOutputError,
-    embed_query,
+    embed_unique,
 )
 from powercontext.builtin.inference.budget import AdmissionDecision
 from powercontext.builtin.inference.errors import InferenceBudgetExceededError
@@ -384,7 +385,7 @@ class AtomicMemorySourceWindowProcessor:
                             source_read_set=source_read_set,
                         )
                     plans.append(plan)
-        prepared = tuple([await application.service.prepare_change(plan) for plan in plans])
+        prepared = await application.service.prepare_many(plans)
         decision, observation = await self._assess_write_gate(scope_id, workset, prepared)
         return prepared, decision, observation
 
@@ -554,6 +555,14 @@ class AtomicMemorySourceWindowProcessor:
                 sorted(by_id[identifier].journal_position for identifier in candidate.evidence_ids)
             ),
         )
+        requests = (
+            await self._related_requests(
+                tuple(candidate.text for candidate in candidates),
+                filters=await self._related_filters(scope_id, context, local_policy=local_policy),
+            )
+            if candidates
+            else ()
+        )
         # Built-in extraction decides which candidates are worth keeping, with the whole window in view. With nothing to
         # compare, built-in reconciliation could only ask that again from the candidate's own evidence, so the candidate
         # is kept as extracted. Its unworthy noop is a second opinion only where it compares related items.
@@ -563,7 +572,7 @@ class AtomicMemorySourceWindowProcessor:
             for prompt in (extraction_prompt, current_prompt("atomic_memory.reconcile"))
         )
         window_vectors: dict[str, tuple[float, ...]] = {}
-        for ordinal, candidate in enumerate(candidates):
+        for ordinal, (candidate, request) in enumerate(zip(candidates, requests, strict=True)):
             selected = tuple(by_id[identifier] for identifier in dict.fromkeys(candidate.evidence_ids))
             key = workset.add(
                 AtomicMemoryWorkingItem(
@@ -578,8 +587,10 @@ class AtomicMemorySourceWindowProcessor:
                     changed=True,
                 )
             )
-            related_request = await self._related_request_for(
-                scope_id, candidate.text, context, local_policy=local_policy
+            related_request = (
+                request
+                if ordinal == 0 or local_policy
+                else await self._with_related_filters(scope_id, request, context, local_policy=local_policy)
             )
             prior = await self._window_comparisons(
                 workset, key, related_request, window_vectors, related_only=skip_unrelated
@@ -931,15 +942,20 @@ class AtomicMemorySourceWindowProcessor:
         return recalled
 
     async def _related_request_for(self, scope_id, query, context, *, local_policy):
+        filters = await self._related_filters(scope_id, context, local_policy=local_policy)
+        (request,) = await self._related_requests((query,), filters=filters)
+        return request
+
+    async def _related_filters(self, scope_id, context, *, local_policy) -> AtomicMemoryIndexFilter:
         application = self.application
+        # Local policy already checked Scope and rechecks its revision before admitting bodies.
         if local_policy or context is None or (context.access is None and context.trusted_local):
-            # Trusted local work needs no policy read. Local policy already checked
-            # Scope and rechecks its revision before admitting retrieved bodies.
-            filters = AtomicMemoryIndexFilter()
-        else:
-            async with application.database.transaction() as connection:
-                filters = await application.security.filters(connection, scope_id, context)
-        return await self._related_request(query, filters)
+            return AtomicMemoryIndexFilter()
+        async with application.database.transaction() as connection:
+            return await application.security.filters(connection, scope_id, context)
+
+    async def _with_related_filters(self, scope_id, request: AtomicMemoryRelatedRequest, context, *, local_policy):
+        return replace(request, filters=await self._related_filters(scope_id, context, local_policy=local_policy))
 
     async def _recall_related_items(
         self, scope_id, context, workset, compare_page, *, request, local_policy=False, limit=None
@@ -1042,55 +1058,64 @@ class AtomicMemorySourceWindowProcessor:
         if model is None or profile is None or model.profile != profile:
             raise AtomicMemoryIndexError("embedding-profile", "Related-memory vector profile is unavailable")
         inputs = tuple(
-            dict.fromkeys(
-                value
-                for item in items
-                if (value := atomic_memory_embedding_input(item.content.kind, item.content.text)) not in vectors
-            )
+            text
+            for item in items
+            if (text := atomic_memory_embedding_input(item.content.kind, item.content.text)) not in vectors
         )
-        if not inputs:
-            return
-        result = await model.embed(inputs)
-        if len(result.vectors) != len(inputs):
-            raise AtomicMemoryIndexError("embedding-result", "Related window items require one vector each")
-        for value, vector in zip(inputs, result.vectors, strict=True):
-            vectors[value] = canonical_embedding(
-                vector, dimension=profile.dimension, normalization=profile.normalization
-            )
+        try:
+            result = await embed_unique(model, inputs)
+        except InvalidInferenceOutputError as error:
+            raise AtomicMemoryIndexError("embedding-result", "Related window items require one vector each") from error
+        vectors.update({
+            text: canonical_embedding(vector, dimension=profile.dimension, normalization=profile.normalization)
+            for text, vector in zip(inputs, result.vectors, strict=True)
+        })
 
-    async def _related_request(self, query, filters):
+    async def _related_requests(
+        self, queries: tuple[str, ...], *, filters: AtomicMemoryIndexFilter
+    ) -> tuple[AtomicMemoryRelatedRequest, ...]:
+        if not queries:
+            return ()
         application = self.application
         mode = self.config.related_mode
         profile = application.index.capabilities.embedding_profile
         if mode == "auto":
             mode = "fts" if profile is None else "hybrid"
-        vector = None
+        vectors: tuple[tuple[float, ...] | None, ...] = (None,) * len(queries)
         if mode in {"vector", "hybrid"}:
             try:
-                vector = await self._query_vector(query)
+                vectors = await self._related_vectors(queries, profile)
             except (AtomicMemoryIndexError, InferenceUnavailableError, InferenceTimeoutError):
                 if not self.config.related_fts_fallback:
                     raise
                 mode = "fts"
-        return AtomicMemoryRelatedRequest(
-            query,
-            filters,
-            mode=mode,
-            query_vector=vector,
-            embedding_profile=profile,
-            max_distance=self.config.related_max_distance,
-            page_size=self.config.related_page_size,
+        return tuple(
+            AtomicMemoryRelatedRequest(
+                query,
+                filters,
+                mode=mode,
+                query_vector=vector,
+                embedding_profile=profile,
+                max_distance=self.config.related_max_distance,
+                page_size=self.config.related_page_size,
+            )
+            for query, vector in zip(queries, vectors, strict=True)
         )
 
-    async def _query_vector(self, query):
-        profile = self.application.index.capabilities.embedding_profile
+    async def _related_vectors(
+        self, queries: tuple[str, ...], profile: EmbeddingProfile | None
+    ) -> tuple[tuple[float, ...], ...]:
         model = self.application.embedding_model
         if model is None or profile is None or model.profile != profile:
             raise AtomicMemoryIndexError("embedding-profile", "Related-memory vector profile is unavailable")
-        result = await embed_query(model, (query,))
-        if len(result.vectors) != 1:
-            raise AtomicMemoryIndexError("embedding-result", "Related query requires one vector")
-        return canonical_embedding(result.vectors[0], dimension=profile.dimension, normalization=profile.normalization)
+        try:
+            result = await embed_unique(model, queries, query=True)
+        except InvalidInferenceOutputError as error:
+            raise AtomicMemoryIndexError("embedding-result", "Each related query requires one vector") from error
+        return tuple(
+            canonical_embedding(vector, dimension=profile.dimension, normalization=profile.normalization)
+            for vector in result.vectors
+        )
 
     async def _authorize_comparison_basis(self, scope_id, context, items):
         """Recheck one model batch's exact published basis and write authority."""
