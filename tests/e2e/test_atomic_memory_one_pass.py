@@ -78,12 +78,14 @@ def _run(
     *,
     mode: Literal["per_candidate", "one_pass"] = "one_pass",
     input_tokens_limit: int = 24_000,
+    reconciliation_conversation: _Conversation | None = None,
 ) -> None:
     pipeline = AtomicMemoryGenerationPipeline(
         extractor=_RevisionExtractor(),
         reconciler=_IndependentMemoryReconciler(),
         estimator=character_token_estimator(),
         conversation=conversation,
+        reconciliation_conversation=reconciliation_conversation,
     )
     config = BuiltinConfig(
         database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'one-pass.db'}"),
@@ -319,6 +321,47 @@ def test_reply_in_another_shape_is_rejected_instead_of_read_as_no_operation(tmp_
         assert (await memory.list()).items == ()
 
     _run(tmp_path, conversation, scenario)
+
+
+def test_step_two_must_return_an_operation_for_every_listed_entry(tmp_path: Path) -> None:
+    def process(path: Path, entries: dict[str, Any], operations: dict[str, Any]):
+        outcome: list[Any] = []
+
+        async def scenario(contexts, memory) -> None:
+            await contexts.records.capture_source(SCOPE, "content", "first", f"{BUDGET_100} {OWNER}", {})
+            try:
+                outcome.append((await contexts.process_memory(SCOPE, 1)).current_cursor)
+            except InvalidInferenceOutputError as error:
+                outcome.append(error)
+            outcome.append(await _texts(memory))
+
+        path.mkdir()
+        _run(path, _Conversation(entries, operations), scenario)
+        return outcome
+
+    # Two listed memories and no operation: dropping them silently would consume the window.
+    rejected, texts = process(tmp_path / "none", _facts("rollout budget", "rollout owner"), {"operations": []})
+    assert isinstance(rejected, InvalidInferenceOutputError) and rejected.operation == "atomic-memory-one-pass"
+    assert texts == set()
+
+    # One operation for two entries leaves one listed memory undecided.
+    one = {"operations": [_write("create", BUDGET_100)]}
+    rejected, texts = process(tmp_path / "fewer", _facts("rollout budget", "rollout owner"), one)
+    assert isinstance(rejected, InvalidInferenceOutputError) and rejected.operation == "atomic-memory-one-pass"
+    assert texts == set()
+
+    # Declining an entry with a noop without target still counts as its decision.
+    declined = {
+        "operations": [
+            _write("create", BUDGET_100),
+            {"action": "noop", "target_ids": [], "reason": "The owner is not worth keeping."},
+        ]
+    }
+    assert process(tmp_path / "declined", _facts("rollout budget", "rollout owner"), declined) == [1, {BUDGET_100}]
+
+    # Entries repeating a query are one entry, and a step 1 without entries needs no operation.
+    assert process(tmp_path / "repeated", _facts("rollout budget", "rollout budget"), one) == [1, {BUDGET_100}]
+    assert process(tmp_path / "empty", _facts(), {"operations": []}) == [1, set()]
 
 
 def _input_estimate(turn: ConversationTurn[Any]) -> int:
@@ -566,3 +609,20 @@ def test_default_mode_never_starts_a_conversation(tmp_path: Path) -> None:
         assert conversation.turns == []
 
     _run(tmp_path, conversation, scenario, mode="per_candidate")
+
+
+def test_reconciliation_can_use_its_own_generator_without_resetting_history(tmp_path: Path) -> None:
+    extraction = _Conversation(_facts("rollout budget"))
+    reconciliation = _Conversation({"operations": [_write("create", BUDGET_100)]})
+
+    async def scenario(contexts, memory):
+        await contexts.records.capture_source(SCOPE, "content", "first", BUDGET_100, {})
+        assert (await contexts.process_memory(SCOPE, 1)).current_cursor == 1
+        assert await _texts(memory) == {BUDGET_100}
+
+    _run(tmp_path, extraction, scenario, reconciliation_conversation=reconciliation)
+    assert len(extraction.turns) == len(reconciliation.turns) == 1
+    first, second = extraction.turns[0], reconciliation.turns[0]
+    assert second.instructions == first.instructions
+    assert second.history[0] == first.message
+    assert isinstance(second.history[1], str) and "rollout budget" in second.history[1]

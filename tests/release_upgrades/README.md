@@ -6,9 +6,9 @@ embedded seekDB Code configurations. Missing full migration integration (#2154) 
 
 ## Reviewed sources and current target
 
-The declared target release is **1.6.0**. Public migration output maps the two source baselines to
+The declared target release is **1.6.2**. Public migration output maps the two source baselines to
 `v1_3_0_000` / `v1_4_0_000` and the shared steps to `v1_4_1_001`–`v1_4_1_006`, followed by
-`v1_5_0_001`–`000`. The suite checks the first three `v1_4_1_*` display names while retaining
+`v1_5_0_001`–`v1_5_0_006`. The suite checks the first three `v1_4_1_*` display names while retaining
 the original revision IDs in execution and recovery evidence.
 
 The `automatic_sources` policy uses `strategy: "fixed-version"` and `source_version: "1.3.0"`.
@@ -76,8 +76,8 @@ PR and publication CI use the same reusable workflow, `upgrade-release.yml`:
    distribution snapshot can reach PyPI or GitHub Release assets. `upgrade-required` still blocks publication.
 
 Main and Release automatically require all 12 configurations, including embedded seekDB `full-server-code`
-and `full-server-vector-code`. The project requires `pylibseekdb>=1.4.0.post2,<2`, and `uv.lock` pins
-`1.4.0.post2`, which contains the recovered-transaction lock fix from seekdb#1499.
+and `full-server-vector-code`. The project requires exactly `pylibseekdb==1.4.0.post2`, and `uv.lock` pins
+the same version, which contains the recovered-transaction lock fix from seekdb#1499.
 Both `full` (the default) and `automatic` select the complete matrix.
 
 For focused diagnostics, Actions → Main → Run workflow still accepts `upgrade_selection=seekdb-code`
@@ -96,7 +96,10 @@ owned-descendant cleanup remain unchanged. Wall time depends on the slowest case
 not the sum of twelve cases. This increases concurrent runner use and does not promise a fixed speedup.
 
 The runner creates separate source/target environments, installs the exact published source package and the built
-target wheel, pins both seekDB environments to the `pylibseekdb` version in the checkout's `uv.lock`, verifies their versions, then executes the reviewed suite in an isolated working directory. Repository
+target wheel. Historical source environments apply `compatibility-constraints.txt` for known upstream dependency
+incompatibilities that cannot be corrected in already-published wheel metadata; the source artifact and hash remain
+unchanged. The current Server wheel declares its compatible dependency range in package metadata. The runner
+pins both seekDB environments to the `pylibseekdb` version in the checkout's `uv.lock`, verifies their versions, then executes the reviewed suite in an isolated working directory. Repository
 pytest configuration and deployment environment variables are excluded. The suite must exercise those installed
 processes, not import the current checkout's runtime in place of either version. Use `-I` when invoking their Python.
 

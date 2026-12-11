@@ -2,6 +2,7 @@
 title: Codex
 description: Connect Codex to PowerContext for automatic context recall, prompt capture, and explicit Memory and Handoff operations.
 status: official
+icon: codex
 ---
 
 # Codex
@@ -66,6 +67,10 @@ and, when prompted, grant trust. `SessionStart` resolves the Session Scope and o
 traffic goes through the gateway, turn prompt-time recall off so the gateway prepares context; see
 [Leave prompt-time context to the gateway](#leave-prompt-time-context-to-the-gateway). The plugin also
 uses `PreToolUse` for MCP Scope binding. Loading the plugin or discovering MCP tools does not prove that these hooks ran.
+
+With recall or capture enabled and a resolved Scope, `UserPromptSubmit` also gives Codex per-turn guidance.
+When a task is actually complete or explicitly interrupted, Codex can call the MCP tool `record_task_outcome` if available.
+Intermediate turns, `Stop`, and session end leave the task outcome open on their own.
 
 If trust was skipped or denied, inspect the PowerContext entries in `/hooks` and follow the host's available controls
 to enable or trust them. Follow any instruction to open a new session; check the hooks again before retrying capture.
@@ -166,7 +171,10 @@ Scope, and it does not derive a `scope_id` from the path, remote, or branch. Run
 
 `POWERCONTEXT_CODEX_SCOPE_ID` still takes precedence. A Session that already started keeps the Session binding written
 at startup. A new Session in that Git root uses the workspace binding when no explicit variable and no earlier Session
-binding apply. The MCP `set_scope_binding` tool changes only the current Session and does not replace this command.
+binding apply. A linked Git worktree that has no workspace binding of its own uses its main checkout's binding, so a
+checkout's binding also covers its linked worktrees. Bind inside the worktree to give it a separate Scope; binding and
+clearing there change only the worktree's own binding. `powercontext session import` follows the same rule while the
+recorded worktree still exists. The MCP `set_scope_binding` tool changes only the current Session and does not replace this command.
 
 The Hook calls `POST /v1/context/prepare` once before Codex analyzes the prompt. It requests an 8000-byte total budget,
 strictly validates `powercontext.prepared-context.v1`, and injects the returned content unchanged. The recall query is
@@ -234,9 +242,11 @@ Work Contracts, Handoffs, acknowledgements, Task Outcomes and candidate review, 
 
 For example, ask Codex to “generate an Experience candidate from these exact Source references” or “list the approved
 Skills in this Scope.” Generation requires the corresponding Server model configuration; caller-authored proposals
-do not. Generated and proposed content enters review as a pending candidate. A `no_op` result means no candidate was
-created. Only an explicit review decision produces an approved Artifact; reading or importing does not install or
-execute a Skill.
+do not. By default, generated candidates enter review as `pending`. A Scope can enable automatic approval separately
+for new Experience and for new Skills derived from approved Experience. For `approved`, read the exact
+`candidate.result_artifact` revision. For `pending`, report the candidate ID and version for review. A `no_op`
+result means no candidate was created. Manual proposals and external Skill imports enter review as pending
+candidates. Skill installation and execution require separate actions.
 
 External Skill discovery uses configured roots on the **Server host**. Configure `POWERCONTEXT_SERVER_EXTERNAL_SKILLS`
 for custom roots and host identity; see [Agent Skill targets](../workflows/configure-agent-skill-targets.md).
@@ -397,8 +407,8 @@ codex
 You can continue an existing thread after changing these settings. When the gateway omits replayed context, it logs
 `PowerContext plugin prepared context omitted by the gateway.`
 
-With recall off, `UserPromptSubmit` sends no preparation request and adds no context. It still captures prompts while
-`POWERCONTEXT_CODEX_CAPTURE_PROMPTS` is `true`; with both off, it sends no request. The Session binding, bootstrap
+With recall off, `UserPromptSubmit` sends no preparation request. It adds task-outcome guidance when prompt capture is enabled and Scope resolution succeeds. It still captures prompts while
+`POWERCONTEXT_CODEX_CAPTURE_PROMPTS` is `true`; with both off, it sends no request and adds no prompt-hook guidance. The Gateway's default steering does not supply this task-outcome guidance. The Session binding, bootstrap
 context, MCP tools, and diagnostics keep their own settings.
 
 ### Configure the gateway
@@ -412,9 +422,10 @@ default. Set:
 - `PC_GATEWAY_API_KEY` to the key that Codex sends as `PC_GATEWAY_KEY`. A non-loopback listener requires it.
 - `PC_GATEWAY_CORE_TOKEN` when Core enforces authentication.
 - `PC_GATEWAY_SEDIMENT=on`, so that the gateway captures each completed turn as a Source.
-- `PC_GATEWAY_DEFAULT_SCOPE` to the Scope this plugin resolves for the workspace. Running `scope_binding.py` without
+- `PC_GATEWAY_DEFAULT_SCOPE` to the fallback Scope. To use the Scope this plugin resolves for the workspace,
+  run `scope_binding.py` without
   `--bind-scope`, as described in [Hand off the current work in one turn](#hand-off-the-current-work-in-one-turn),
-  prints that Scope.
+  to print that Scope.
 
 The gateway reads these settings at startup. For its authentication and injection settings, see
 [Deploy the Server](../operate/deploy-server.md#gateway-authentication-boundaries). A model request body through the
@@ -423,8 +434,9 @@ gateway is limited to at most 1 MiB, so a long thread can be refused before it i
 
 With recall off, prompt-time context comes only from the gateway, with two differences:
 
-- The gateway prepares and captures every conversation in the one Scope set by `PC_GATEWAY_DEFAULT_SCOPE`, not in
-  the Scope this plugin resolves for each Session or workspace.
+- The gateway prepares and captures in the Scope selected by `X-PowerContext-Scope-ID` and uses the fallback Scope
+  when the header is absent. The plugin's Session and workspace bindings are independent. See
+  [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
 - The gateway does not send the bootstrap receipt, so Memory already injected by
   [Session bootstrap context](#opt-in-to-session-bootstrap-context) can appear again in the gateway's context.
 
@@ -550,6 +562,18 @@ Desktop apps do not inherit changes made inside an already running terminal. On 
 the current user's environment, but an already running Desktop instance must still be restarted. Run `powercontext
 doctor codex`, then check Hook capture and MCP separately. An MCP connected status does not prove Source capture.
 Complete the [Source, topic evolution, and cross-session recall check](../get-started/quickstart.md#4-verify-memory-in-your-selected-mode).
+
+## Remove the plugin
+
+```bash
+powercontext setup codex --remove
+```
+
+This removes the plugin with `codex plugin remove`, along with its marketplace when that marketplace offers only
+PowerContext and no other installed plugin uses it. It also deletes the stored credential and the saved Codex
+connection, and on Windows the `POWERCONTEXT_CODEX_AUTHORIZATION` value that setup wrote for Codex Desktop. If the Codex
+CLI is not on `PATH`, the plugin and its marketplace stay, and removal prints the command that removes the plugin. See
+[CLI](../develop/interfaces.md#cli) for what removal keeps.
 
 ## Environment variables
 

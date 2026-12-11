@@ -15,8 +15,9 @@
 //! 模型入口：OpenAI 兼容 `/gateway/v1/chat/completions`。
 //! 客户端只改 Base URL 与 API Key 即接入（PR #2199 产品形态）。
 
+use crate::codex_task_outcome_guidance::CODEX_TASK_OUTCOME_GUIDANCE;
 use crate::evidence_body::FirstContentOffset;
-use crate::{proxy::SharedProxy, AppState, Injection};
+use crate::{proxy::SharedProxy, AppState, Injection, TargetPosture};
 use axum::body::Bytes;
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -225,6 +226,10 @@ pub async fn extract(
     if let Some(rejected) = unauthorized(&state, &headers) {
         return rejected;
     }
+    let scope_id = match request_scope(&headers, &state.default_scope) {
+        Ok(scope_id) => scope_id,
+        Err(error) => return error.into_response(),
+    };
     if request.instruction.trim().is_empty()
         || request.instruction.len() > MAX_EXTRACT_INSTRUCTION_BYTES
     {
@@ -240,20 +245,26 @@ pub async fn extract(
     if !valid_continuation(&request.continuation) {
         return error(StatusCode::BAD_REQUEST, "invalid_continuation");
     }
-    let Some(prefix) = state.executor.prefix(&request.handle, &state.default_scope) else {
+    let Some(prefix) = state.executor.prefix(&request.handle, scope_id) else {
         return error(StatusCode::NOT_FOUND, "prefix_unavailable");
     };
-    if prefix.target_profile != state.upstream_profile {
+    let (format, profile, target_protocol) = match &prefix.response_output {
+        PrefixOutput::Chat(_) => (Format::Chat, &state.chat_profile_name, "openai-chat"),
+        PrefixOutput::Responses(_) => {
+            let Some(profile) = state.responses_profile_name.as_ref() else {
+                return error(StatusCode::NOT_IMPLEMENTED, "responses_route_disabled");
+            };
+            (Format::Responses, profile, "openai-responses")
+        }
+    };
+    if prefix.target_profile != *profile {
         return error(StatusCode::CONFLICT, "target_mismatch");
     }
-    let (format, canonical) = match &prefix.response_output {
-        PrefixOutput::Chat(text) => (Format::Chat, prefixed_chat_request(&prefix, text, &request)),
-        PrefixOutput::Responses(_) => (
-            Format::Responses,
-            prefixed_request(&prefix, &request)
-                .and_then(|body| serde_json::from_value::<OpenAiResponsesRequest>(body).ok())
-                .and_then(|parsed| to_canonical_responses(parsed).ok()),
-        ),
+    let canonical = match &prefix.response_output {
+        PrefixOutput::Chat(text) => prefixed_chat_request(&prefix, text, &request),
+        PrefixOutput::Responses(_) => prefixed_request(&prefix, &request)
+            .and_then(|body| serde_json::from_value::<OpenAiResponsesRequest>(body).ok())
+            .and_then(|parsed| to_canonical_responses(parsed).ok()),
     };
     let Some(canonical) = canonical else {
         return error(StatusCode::INTERNAL_SERVER_ERROR, "prefix_invalid");
@@ -262,17 +273,28 @@ pub async fn extract(
         return subscription_auth_failed();
     };
     let call = ManagedCall {
-        scope_id: state.default_scope.clone(),
-        target_profile: state.upstream_profile.clone(),
-        request: canonical,
-        target_url: channel.target_url,
-        headers: channel.headers,
+        live: None,
         degrade_policy: pc_gateway_core::DegradePolicy::Pause,
+        scope_id: scope_id.to_owned(),
+        target_profile: profile.clone(),
+        request: canonical,
+        target_protocol: target_protocol.into(),
+        target_url: if state.target_posture == TargetPosture::Compatible {
+            channel.target_url.clone()
+        } else {
+            String::new()
+        },
+        credential_target: state
+            .subscription
+            .as_ref()
+            .map(|_| channel.target_url.clone()),
+        headers: channel.headers,
         inject_context: false,
         include_code: false,
         capture_prefix: false,
         conversation_id: Some(prefix.conversation_id.clone()),
         sediment: false,
+        internal: false,
         prepared_contexts: prefix.prepared_contexts.clone(),
     };
     // 期限从连接开始接收请求时起算，读取请求体的时间也在其中。
@@ -448,7 +470,11 @@ async fn ingress_common(
     req: Request,
     format: Format,
 ) -> Response {
-    let control = match req.extensions().get::<crate::connection::ModelConnection>() {
+    let owner = req
+        .extensions()
+        .get::<crate::connection::ModelConnection>()
+        .cloned();
+    let control = match &owner {
         Some(owner) => owner.take_control(),
         None => RequestControl::new(
             tokio::time::Instant::now() + std::time::Duration::from_secs(180),
@@ -462,8 +488,25 @@ async fn ingress_common(
     let lifecycle = control.lifecycle();
     let observation = control.observation();
     let cancellation = control.cancellation();
+    let telemetry = state.telemetry.call(
+        state.evidence.clone(),
+        &headers,
+        match format {
+            Format::Chat => pc_gateway_evidence::ClientRoute::Chat,
+            Format::Responses => pc_gateway_evidence::ClientRoute::Responses,
+        },
+        observation.call_id(),
+    );
     let mut response = match lifecycle
-        .run(ingress_model(state.clone(), headers, req, format, control))
+        .run(ingress_model(
+            state.clone(),
+            headers,
+            req,
+            format,
+            control,
+            owner,
+            &telemetry,
+        ))
         .await
     {
         Ok(response) => response,
@@ -476,17 +519,23 @@ async fn ingress_common(
         ),
     };
     if response.extensions().get::<ModelContent>().is_some() {
-        let first_content = response
-            .extensions()
-            .get::<FirstContentOffset>()
-            .and_then(|offset| offset.0);
+        let first_content = if response.extensions().get::<LiveContent>().is_some() {
+            crate::evidence_body::FirstContent::Arriving(protocol)
+        } else {
+            crate::evidence_body::FirstContent::At(
+                response
+                    .extensions()
+                    .get::<FirstContentOffset>()
+                    .and_then(|offset| offset.0),
+            )
+        };
         let (parts, body) = response.into_parts();
         response = Response::from_parts(
             parts,
             crate::evidence_body::EvidenceBody::wrap(
                 body,
                 observation.clone(),
-                state.evidence.clone(),
+                telemetry,
                 first_content,
             ),
         );
@@ -507,10 +556,31 @@ async fn ingress_model(
     req: Request,
     format: Format,
     control: RequestControl,
+    owner: Option<crate::connection::ModelConnection>,
+    shared_telemetry: &Arc<crate::telemetry::ModelCall>,
 ) -> Response {
+    let telemetry: &crate::telemetry::ModelCall = shared_telemetry;
     if let Some(rejected) = unauthorized(&state, &headers) {
         return rejected;
     }
+    let scope_id = match request_scope(&headers, &state.default_scope) {
+        Ok(scope_id) => scope_id,
+        Err(error) => return error.into_response(),
+    };
+
+    let internal = match internal_turn(&headers) {
+        Ok(value) => value,
+        Err(()) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "invalid_turn_header",
+                    "detail": "X-PowerContext-Turn only accepts internal"
+                })),
+            )
+                .into_response();
+        }
+    };
 
     if state.max_body_bytes == 0 {
         return respond(
@@ -556,6 +626,8 @@ async fn ingress_model(
             },
         );
     }
+    use pc_gateway_evidence::{CallStage, StageTimer};
+    let classify = StageTimer::new(telemetry, CallStage::Classify);
     let mut client_stream = false;
     let canonical = match format {
         Format::Chat => {
@@ -580,8 +652,10 @@ async fn ingress_model(
             }
             match to_canonical_chat(chat) {
                 Ok(mut canonical) => {
-                    if let Some(text) = &state.steering {
-                        crate::steering::insert_chat(&mut canonical.messages, text);
+                    if !internal {
+                        if let Some(text) = &state.steering {
+                            crate::steering::insert_chat(&mut canonical.messages, text);
+                        }
                     }
                     canonical
                 }
@@ -611,8 +685,10 @@ async fn ingress_model(
             if omit_responses_plugin_context(&mut r.input) {
                 tracing::warn!("{OMITTED_PLUGIN_CONTEXT}");
             }
-            if let Some(text) = &state.steering {
-                crate::steering::insert(&mut r.input, text);
+            if !internal {
+                if let Some(text) = &state.steering {
+                    crate::steering::insert(&mut r.input, text);
+                }
             }
             match to_canonical_responses(r) {
                 Ok(c) => c,
@@ -626,9 +702,27 @@ async fn ingress_model(
             }
         }
     };
+    drop(classify);
     // P1 review：未配置的上游禁用路由（不默认到任何第三方）。
-    if (matches!(format, Format::Responses) && state.upstream_responses.is_empty())
-        || (matches!(format, Format::Chat) && state.upstream_chat.is_empty())
+    let target_profile = match format {
+        Format::Chat => state.chat_profile_name.clone(),
+        Format::Responses => match &state.responses_profile_name {
+            Some(profile) => profile.clone(),
+            None => {
+                return (
+                    StatusCode::NOT_IMPLEMENTED,
+                    Json(serde_json::json!({
+                        "error": "responses_route_disabled",
+                        "hint": "set PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES to enable this route"
+                    })),
+                )
+                    .into_response()
+            }
+        },
+    };
+    if (state.target_posture == TargetPosture::Compatible || state.subscription.is_some())
+        && ((matches!(format, Format::Responses) && state.upstream_responses.is_empty())
+            || (matches!(format, Format::Chat) && state.upstream_chat.is_empty()))
     {
         return (
             StatusCode::NOT_IMPLEMENTED,
@@ -664,11 +758,7 @@ async fn ingress_model(
         )
             .into_response();
     }
-    let Ok(UpstreamChannel {
-        target_url,
-        renderer,
-        headers: upstream_headers,
-    }) = upstream_channel(
+    let Ok(channel) = upstream_channel(
         &state,
         &format,
         // 只有 Codex 订阅端点用到它；其他上游不为它解析请求体。
@@ -682,46 +772,73 @@ async fn ingress_model(
         return subscription_auth_failed();
     };
 
-    let conversation = header_conversation_id(&headers, &format);
-    let injection = if subscription_kind == Some(pc_gateway_auth::Subscription::Gemini) {
+    let conversation = if internal {
+        None
+    } else {
+        header_conversation_id(&headers, &format)
+    };
+    let injection = if internal || subscription_kind == Some(pc_gateway_auth::Subscription::Gemini)
+    {
         Injection::Off
     } else {
         state.injection
     };
-    let injection_enabled = injects(&format, injection, state.inject_responses, true);
+    let injection_enabled = !internal && injects(&format, injection, state.inject_responses, true);
     let history_id = if injection_enabled && conversation.is_none() {
         history_conversation_id(&canonical, &format)
     } else {
         None
     };
-    let inject_context = injects(
-        &format,
-        injection,
-        state.inject_responses,
-        conversation.is_some() || history_id.is_some(),
-    );
+    let inject_context = !internal
+        && injects(
+            &format,
+            injection,
+            state.inject_responses,
+            conversation.is_some() || history_id.is_some(),
+        );
     if injection_enabled && !inject_context {
         tracing::warn!("context injection skipped: no conversation identity");
     }
-    let call = ManagedCall {
-        scope_id: state.default_scope.clone(),
-        target_profile: state.upstream_profile.clone(),
-        request: canonical,
-        target_url,
-        headers: upstream_headers,
-        // P1-3：降级资格由启动时 capabilities 查询决定，环境变量只是运维申请。
-        degrade_policy: if state.degradation_allowed
+    if let Some(conversation_id) = &conversation {
+        telemetry.bind_session(scope_id, conversation_id);
+    }
+    let mut call = ManagedCall {
+        live: None,
+        degrade_policy: if state.target_posture == TargetPosture::Compatible
+            && state.degradation_allowed
             && subscription_kind != Some(pc_gateway_auth::Subscription::Claude)
         {
             state.degrade
         } else {
             pc_gateway_core::DegradePolicy::Pause
         },
+        scope_id: scope_id.to_owned(),
+        target_profile,
+        request: canonical,
+        target_protocol: match format {
+            Format::Chat if subscription_kind == Some(pc_gateway_auth::Subscription::Gemini) => {
+                "google-codeassist-chat".into()
+            }
+            Format::Chat => "openai-chat".into(),
+            Format::Responses => "openai-responses".into(),
+        },
+        target_url: if state.target_posture == TargetPosture::Compatible {
+            channel.target_url.clone()
+        } else {
+            String::new()
+        },
+        credential_target: state
+            .subscription
+            .as_ref()
+            .map(|_| channel.target_url.clone()),
+        headers: channel.headers,
         inject_context,
         include_code: state.inject_code,
-        capture_prefix: state.prefix_extraction,
+        capture_prefix: state.prefix_extraction && !internal,
         conversation_id: conversation,
-        sediment: state.sediment,
+        // An internal request is not a turn: it never prepares, replays or captures context.
+        sediment: state.sediment && !internal,
+        internal,
         prepared_contexts: Vec::new(),
     };
 
@@ -737,13 +854,56 @@ async fn ingress_model(
             },
         );
     }
+    // A streamed Chat reply that reaches the client unchanged can be forwarded while it arrives, when
+    // Core permits it for this request. The connection driver owns that execution: it ends the response
+    // with the upstream body and completes the release record and capture afterwards.
+    if let Some(owner) = owner.filter(|_| {
+        call.request.stream && matches!(format, Format::Chat) && subscription_kind.is_none()
+    }) {
+        let (output, mut reply) = pc_gateway_transport::LiveOutput::channel();
+        call.live = Some(output);
+        let (finished, outcome) = tokio::sync::oneshot::channel();
+        let execution = state.clone();
+        // The execution outlives this request future, so it holds the call's telemetry itself.
+        let telemetry = shared_telemetry.clone();
+        owner.own(async move {
+            let outcome = execution
+                .executor
+                .run_with_replay_identity(
+                    control,
+                    call,
+                    &channel.renderer,
+                    telemetry.as_ref(),
+                    history_id.as_deref(),
+                )
+                .await;
+            let _ = finished.send(outcome);
+        });
+        return match reply.next().await {
+            Some(first) => live_response(owner, reply, first),
+            // Nothing was forwarded: the complete outcome decides the response, as on every other call.
+            None => match outcome.await {
+                Ok(outcome) => respond(outcome, OutputProtocol::OpenAiChat),
+                Err(_) => respond(
+                    ManagedOutcome::Stopped {
+                        reason: lifecycle
+                            .checkpoint()
+                            .err()
+                            .unwrap_or(pc_gateway_core::LifecycleStopReason::RequestCancelled),
+                        model_send: lifecycle.observation().snapshot().model_send,
+                    },
+                    OutputProtocol::OpenAiChat,
+                ),
+            },
+        };
+    }
     let outcome = state
         .executor
         .run_with_replay_identity(
             control,
             call,
-            &renderer,
-            state.evidence.as_ref(),
+            &channel.renderer,
+            telemetry,
             history_id.as_deref(),
         )
         .await;
@@ -757,6 +917,132 @@ async fn ingress_model(
             Format::Responses => OutputProtocol::OpenAiResponses,
         },
     )
+}
+
+/// 边到达边交付的 Chat SSE 响应。正文在上游正文结束时结束；上游中途停止时以错误结束，连接随之中断，
+/// 客户端不会把残缺的流当成完整回复。
+fn live_response(
+    owner: crate::connection::ModelConnection,
+    reply: pc_gateway_transport::LiveResponse,
+    first: bytes::Bytes,
+) -> Response {
+    let content_type = header::HeaderValue::from_str(reply.content_type().unwrap_or_default())
+        .unwrap_or(header::HeaderValue::from_static("text/event-stream"));
+    let mut response = (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, content_type)],
+        axum::body::Body::new(LiveBody {
+            first: Some(first),
+            reply,
+            end: Default::default(),
+            owner,
+            ended: false,
+        }),
+    )
+        .into_response();
+    response.extensions_mut().insert(ModelContent);
+    response.extensions_mut().insert(LiveContent);
+    response
+}
+
+/// Marks a response whose body is forwarded while it arrives, so its first model content is located
+/// in the frames as they pass.
+#[derive(Clone, Copy)]
+pub(crate) struct LiveContent;
+
+struct LiveBody {
+    first: Option<bytes::Bytes>,
+    reply: pc_gateway_transport::LiveResponse,
+    end: ChatStreamEnd,
+    owner: crate::connection::ModelConnection,
+    ended: bool,
+}
+
+/// Finds the `[DONE]` event of a Chat Completions stream in the bytes as they pass. It keeps the
+/// start of the current line only, so an event of any size costs it nothing.
+#[derive(Default)]
+struct ChatStreamEnd {
+    line: Vec<u8>,
+    long_line: bool,
+    done: bool,
+    other_data: bool,
+}
+
+impl ChatStreamEnd {
+    /// Longer than `data: [DONE]` with a carriage return; a longer line is not the marker.
+    const LINE: usize = 16;
+
+    /// True once a complete event whose data is exactly `[DONE]` has passed.
+    fn passed(&mut self, chunk: &[u8]) -> bool {
+        let mut passed = false;
+        for &byte in chunk {
+            if byte != b'\n' {
+                if self.line.len() < Self::LINE {
+                    self.line.push(byte);
+                } else {
+                    self.long_line = true;
+                }
+                continue;
+            }
+            let line = self.line.strip_suffix(b"\r").unwrap_or(&self.line);
+            if line.is_empty() && !self.long_line {
+                passed |= self.done && !self.other_data;
+                self.done = false;
+                self.other_data = false;
+            } else if let Some(data) = line.strip_prefix(b"data:") {
+                // A second data line joins the first, so the event's data is no longer the marker alone.
+                let marker = data.strip_prefix(b" ").unwrap_or(data) == b"[DONE]";
+                if marker && !self.long_line && !self.done {
+                    self.done = true;
+                } else {
+                    self.other_data = true;
+                }
+            } else if line == b"data" {
+                self.other_data = true;
+            }
+            // Comments and other fields, of any length, are not data.
+            self.line.clear();
+            self.long_line = false;
+        }
+        passed
+    }
+}
+
+impl http_body::Body for LiveBody {
+    type Data = bytes::Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<bytes::Bytes>, Self::Error>>> {
+        use std::task::Poll;
+        if self.ended {
+            return Poll::Ready(None);
+        }
+        let chunk = match self.first.take() {
+            Some(first) => Some(first),
+            None => match self.reply.poll_next(cx) {
+                Poll::Ready(chunk) => chunk,
+                Poll::Pending => return Poll::Pending,
+            },
+        };
+        let Some(chunk) = chunk else {
+            self.ended = true;
+            if !self.reply.complete() {
+                return Poll::Ready(Some(Err(std::io::Error::other(
+                    "upstream response ended before completion",
+                ))));
+            }
+            self.owner.reply_complete();
+            return Poll::Ready(None);
+        };
+        // A client may close as soon as it reads the protocol end; from here on that is not a cancellation.
+        if self.end.passed(&chunk) {
+            self.owner.reply_complete();
+        }
+        Poll::Ready(Some(Ok(http_body::Frame::data(chunk))))
+    }
 }
 
 /// 流式 Responses 客户端：把放行（或允许降级直通）后的完整响应重放为 Responses SSE 事件。
@@ -1016,6 +1302,28 @@ fn injects(format: &Format, injection: Injection, responses: bool, has_conversat
     enabled && (matches!(format, Format::Chat) || responses)
 }
 
+/// Returns `Ok(true)` for the internal marker, `Ok(false)` when absent, and `Err(())` for any
+/// other present value so an empty, garbled, repeated or misspelled marker cannot silently turn a
+/// non-turn request back into one.
+fn internal_turn(headers: &HeaderMap) -> Result<bool, ()> {
+    let mut values = headers.get_all(TURN_HEADER).iter();
+    let Some(value) = values.next() else {
+        return Ok(false);
+    };
+    if values.next().is_some() {
+        return Err(());
+    }
+    let value = value.to_str().map_err(|_| ())?;
+    if !valid_id(value) {
+        return Err(());
+    }
+    if value.eq_ignore_ascii_case("internal") {
+        Ok(true)
+    } else {
+        Err(())
+    }
+}
+
 /// 请求所属的会话，决定准备结果在哪些请求之间重放。依次取：
 /// - 宿主提供的 `X-PowerContext-Conversation-ID`（RFC 2199），优先于各客户端的原生头；
 /// - Claude Code 的 `x-claude-code-session-id`：主代理与子代理共享它，子代理的请求另带
@@ -1110,6 +1418,26 @@ fn valid_id(value: &str) -> bool {
     !value.is_empty() && value.len() <= 256 && value.bytes().all(|b| b.is_ascii_graphic())
 }
 
+/// Select the Scope once for the request. Reject ambiguous or invalid explicit selections.
+fn request_scope<'a>(
+    headers: &'a HeaderMap,
+    default_scope: &'a str,
+) -> Result<&'a str, (StatusCode, Json<serde_json::Value>)> {
+    let mut values = headers.get_all(SCOPE_ID_HEADER).into_iter();
+    let Some(value) = values.next() else {
+        return Ok(default_scope);
+    };
+    if let Ok(scope_id) = value.to_str() {
+        if valid_id(scope_id) && !scope_id.contains(',') && values.next().is_none() {
+            return Ok(scope_id);
+        }
+    }
+    Err((
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({ "error": "invalid_scope_id" })),
+    ))
+}
+
 /// 请求带给上游的会话标识：请求的 `session-id` 头；没有时取请求体的 `prompt_cache_key`。Codex 给两者填同一个值，
 /// 不发这个头的 agent 往往仍带后者。值的规则与会话头相同，不合规则时按没有处理。
 fn upstream_session(headers: &HeaderMap, body: &[u8]) -> Option<String> {
@@ -1126,7 +1454,9 @@ fn upstream_session(headers: &HeaderMap, body: &[u8]) -> Option<String> {
         .filter(|key| valid_id(key))
 }
 
+const SCOPE_ID_HEADER: &str = "x-powercontext-scope-id";
 const CONVERSATION_ID_HEADER: &str = "x-powercontext-conversation-id";
+const TURN_HEADER: &str = "x-powercontext-turn";
 const CLAUDE_CODE_SESSION_HEADER: &str = "x-claude-code-session-id";
 const CLAUDE_CODE_AGENT_HEADER: &str = "x-claude-code-agent-id";
 const OPENCODE_SESSION_HEADER: &str = "x-opencode-session-id";
@@ -1293,40 +1623,75 @@ fn omit_prepared_tool_output(output: &mut Value, text_kind: &str) -> bool {
     false
 }
 
+// Keep arbitrary developer text and malformed envelopes subject to Core's check.
+fn is_codex_prepared_hook_context(text: &str) -> bool {
+    let envelope = text
+        .strip_prefix(CODEX_TASK_OUTCOME_GUIDANCE)
+        .and_then(|rest| rest.strip_prefix("\n\n"))
+        .unwrap_or(text);
+    is_prepared_plugin_text(envelope)
+}
+
+fn is_responses_developer_message(item: &Value) -> bool {
+    item["role"].as_str() == Some("developer")
+        && item
+            .get("type")
+            .is_none_or(|kind| kind.as_str() == Some("message"))
+}
+
+fn is_codex_guidance_only(content: &Value) -> bool {
+    content.as_str() == Some(CODEX_TASK_OUTCOME_GUIDANCE)
+        || matches!(
+            content.as_array().map(Vec::as_slice),
+            Some([part]) if part["type"].as_str() == Some("input_text")
+                && part["text"].as_str() == Some(CODEX_TASK_OUTCOME_GUIDANCE)
+        )
+}
+
 fn omit_responses_plugin_context(input: &mut Vec<Value>) -> bool {
-    let mut omitted = false;
+    // Codex appends a standalone developer message for each hook result and replays it.
+    // Drop older bare copies without removing the newest instruction or editing mixed messages.
+    let mut guidance_remaining = input
+        .iter()
+        .filter(|item| {
+            is_responses_developer_message(item) && is_codex_guidance_only(&item["content"])
+        })
+        .count();
+    let mut omitted_prepared_context = false;
     input.retain_mut(|item| {
         if item["type"].as_str() == Some("function_call_output") && item["call_id"].is_string() {
             if let Some(output) = item.get_mut("output") {
-                omitted |= omit_prepared_tool_output(output, "input_text");
+                omitted_prepared_context |= omit_prepared_tool_output(output, "input_text");
             }
-        } else if item["role"].as_str() == Some("developer")
-            && item
-                .get("type")
-                .is_none_or(|kind| kind.as_str() == Some("message"))
-        {
+        } else if is_responses_developer_message(item) {
+            if guidance_remaining > 1 && is_codex_guidance_only(&item["content"]) {
+                guidance_remaining -= 1;
+                return false;
+            }
             if item["content"]
                 .as_str()
-                .is_some_and(is_prepared_plugin_text)
+                .is_some_and(is_codex_prepared_hook_context)
             {
-                omitted = true;
+                omitted_prepared_context = true;
                 return false;
             }
             if let Some(parts) = item.get_mut("content").and_then(Value::as_array_mut) {
                 let count = parts.len();
                 parts.retain(|part| {
                     part["type"].as_str() != Some("input_text")
-                        || !part["text"].as_str().is_some_and(is_prepared_plugin_text)
+                        || !part["text"]
+                            .as_str()
+                            .is_some_and(is_codex_prepared_hook_context)
                 });
                 if parts.len() != count {
-                    omitted = true;
+                    omitted_prepared_context = true;
                     return !parts.is_empty();
                 }
             }
         }
         true
     });
-    omitted
+    omitted_prepared_context
 }
 
 fn to_canonical_chat(chat: OpenAiChatRequest) -> Result<CanonicalRequest, String> {
@@ -1568,6 +1933,16 @@ fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
             Json(serde_json::json!({ "decision": "gate_paused", "detail": msg })),
         )
             .into_response(),
+        ManagedOutcome::GateRejected {
+            code, reason_codes, ..
+        } => {
+            let mut payload =
+                serde_json::json!({ "decision": "gate_rejected", "reason_codes": reason_codes });
+            if let Some(code) = code {
+                payload["code"] = serde_json::Value::String(code);
+            }
+            (StatusCode::BAD_REQUEST, Json(payload)).into_response()
+        }
     };
     response
         .extensions_mut()
@@ -1591,11 +1966,48 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct Receivers {
         pub admissions: std::sync::atomic::AtomicUsize,
+        checks: std::sync::Mutex<Vec<serde_json::Value>>,
+        upstream_requests: std::sync::Mutex<Vec<Bytes>>,
+        refuse_send: std::sync::atomic::AtomicBool,
         pub sends: std::sync::atomic::AtomicUsize,
         pub response_bytes: std::sync::atomic::AtomicUsize,
         pub blocked_phase: std::sync::atomic::AtomicUsize,
         pub entered: tokio::sync::Notify,
         pub release: tokio::sync::Notify,
+    }
+
+    #[test]
+    fn the_end_of_a_chat_stream_is_its_done_event_however_the_bytes_are_split() {
+        let passes = |chunks: &[&[u8]]| {
+            let mut end = ChatStreamEnd::default();
+            chunks.iter().filter(|chunk| end.passed(chunk)).count() > 0
+        };
+        assert!(passes(&[b"data: {\"a\":1}\n\ndata: [DONE]\n\n"]));
+        assert!(passes(&[
+            b"data: {\"a\":1}\r\n\r\nda",
+            b"ta:[DO",
+            b"NE]\r\n",
+            b"\r\n"
+        ]));
+        let long = [b"data: ".as_slice(), &vec![b'x'; 4096], b"\n\n"].concat();
+        assert!(passes(&[&long, b"data: [DONE]\n\n"]));
+        // The event is not over until its blank line, and `[DONE]` inside other data is content.
+        assert!(!passes(&[b"data: [DONE]\n"]));
+        assert!(!passes(&[
+            b"data: {\"content\":\"\\n\\ndata: [DONE]\\n\\n\"}\n\n"
+        ]));
+        assert!(!passes(&[b"data: [DONE]\ndata: more\n\n"]));
+        assert!(!passes(&[b"data: [DONE]\ndata: [DONE]\n\n"]));
+        assert!(!passes(&[b"data: [DONE]\ndata\n\n"]));
+        assert!(!passes(&[b"data: [DONE] and a long remainder\n\n"]));
+        // Comments and other fields of any length do not change the event's data.
+        assert!(passes(&[
+            b": a sufficiently long heartbeat comment\ndata: [DONE]\n\n"
+        ]));
+        assert!(passes(&[
+            b"event: done\nid: 0123456789abcdef0123\ndata: [DONE]\nretry: 1\n\n"
+        ]));
+        assert!(!passes(&[&long[..long.len() - 2], b"\ndata: [DONE]\n\n"]));
     }
 
     #[tokio::test]
@@ -1653,14 +2065,44 @@ pub(crate) mod tests {
     async fn lifecycle_router_with_evidence(
         evidence: Arc<dyn pc_gateway_evidence::EvidenceSink>,
     ) -> (axum::Router, tokio::task::JoinHandle<()>, Arc<Receivers>) {
+        lifecycle_router_with_options(evidence, None, None, None).await
+    }
+
+    async fn lifecycle_router_with_telemetry(
+        evidence: Arc<dyn pc_gateway_evidence::EvidenceSink>,
+        exporter: Option<crate::otlp::Exporter>,
+    ) -> (axum::Router, tokio::task::JoinHandle<()>, Arc<Receivers>) {
+        lifecycle_router_with_options(evidence, exporter, None, None).await
+    }
+
+    async fn lifecycle_router_with_steering(
+        evidence: Arc<dyn pc_gateway_evidence::EvidenceSink>,
+        steering: Option<String>,
+    ) -> (axum::Router, tokio::task::JoinHandle<()>, Arc<Receivers>) {
+        lifecycle_router_with_options(evidence, None, None, steering).await
+    }
+
+    async fn lifecycle_router_with_options(
+        evidence: Arc<dyn pc_gateway_evidence::EvidenceSink>,
+        exporter: Option<crate::otlp::Exporter>,
+        logs: Option<crate::otlp::LogExporter>,
+        steering: Option<String>,
+    ) -> (axum::Router, tokio::task::JoinHandle<()>, Arc<Receivers>) {
         use axum::routing::post;
         use pc_gateway_core::{Executor, HttpGateClient};
         use pc_gateway_types::{CheckPhase, ContextCheckRequest};
         let received = Arc::new(Receivers::default());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let target_base = base.clone();
         let mock = axum::Router::new()
             .route(
                 "/v1/context/check",
-                post(|State(received): State<Arc<Receivers>>, Json(request): Json<ContextCheckRequest>| async move {
+                post(move |State(received): State<Arc<Receivers>>, Json(request): Json<ContextCheckRequest>| {
+                    let target_base = target_base.clone();
+                    async move {
+                    received.checks.lock().unwrap().push(serde_json::to_value(&request).unwrap());
+                    let responses = matches!(&request, ContextCheckRequest::BeforeSend { target_profile, .. } if target_profile == "test-responses");
                     let phase = match request {
                         ContextCheckRequest::BeforeSend { .. } => CheckPhase::BeforeSend,
                         ContextCheckRequest::BeforeRelease { .. } => CheckPhase::BeforeRelease,
@@ -1673,21 +2115,43 @@ pub(crate) mod tests {
                         received.entered.notify_one();
                         std::future::pending::<()>().await;
                     }
-                    Json(serde_json::json!({
+                    let refused = phase == CheckPhase::BeforeSend
+                        && received.refuse_send.load(std::sync::atomic::Ordering::SeqCst);
+                    let mut verdict = serde_json::json!({
                         "schema": pc_gateway_types::CONTEXT_CHECK_SCHEMA,
                         "phase": phase,
-                        "decision": "allow",
-                        "reason_codes": [],
+                        "decision": if refused { "block" } else { "allow" },
+                        "reason_codes": if refused { vec!["forbidden_value"] } else { vec![] },
                         "coverage": {"profile": "text-and-tools.v1", "complete": true},
                         "policy_version": "test",
-                        "valid_until": "2999-01-01T00:00:00Z",
-                        "binding": "test-binding"
-                    }))
+                        "valid_until": "2999-01-01T00:00:00Z"
+                    });
+                    if !refused {
+                        verdict["binding"] = serde_json::json!("test-binding");
+                        verdict["target_endpoint"] = serde_json::json!(
+                            if phase == CheckPhase::BeforeSend {
+                                Some(format!(
+                                    "{target_base}{}",
+                                    if responses { "/v1/responses" } else { "/v1/chat/completions" }
+                                ))
+                            } else {
+                                None::<String>
+                            }
+                        );
+                        verdict["target_protocol"] = serde_json::json!(
+                            if responses { "openai-responses" } else { "openai-chat" }
+                        );
+                    }
+                    Json(verdict)
+                    }
+
                 }),
             )
             .route(
                 "/v1/chat/completions",
-                post(|State(received): State<Arc<Receivers>>, Json(request): Json<serde_json::Value>| async move {
+                post(|State(received): State<Arc<Receivers>>, body: Bytes| async move {
+                    let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    received.upstream_requests.lock().unwrap().push(body);
                     received.sends.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     if received.blocked_phase.load(std::sync::atomic::Ordering::SeqCst) == 3 {
                         received.entered.notify_one();
@@ -1723,8 +2187,6 @@ pub(crate) mod tests {
                 }),
             );
         let mock = mock.with_state(received.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
         let state = Arc::new(AppState {
             executor: Arc::new(Executor::new(
@@ -1736,23 +2198,30 @@ pub(crate) mod tests {
                 ),
                 std::num::NonZeroU32::new(2).unwrap(),
             )),
+            telemetry: Arc::new(crate::telemetry::Telemetry::new(
+                evidence.clone(),
+                exporter,
+                logs,
+            )),
             evidence,
-            upstream_profile: "test".into(),
-            upstream_chat: format!("{base}/v1/chat/completions"),
-            upstream_responses: format!("{base}/v1/responses"),
+            chat_profile_name: "test".into(),
+            responses_profile_name: Some("test-responses".into()),
+            upstream_chat: String::new(),
+            upstream_responses: String::new(),
             upstream_chat_api_key: "SYNTHETIC_SENSITIVE_CREDENTIAL".into(),
             upstream_responses_api_key: String::new(),
             subscription: None,
             api_key: Some("gateway-key".into()),
-            degrade: pc_gateway_core::DegradePolicy::Pause,
             injection: Injection::Off,
             inject_responses: false,
             inject_code: false,
             sediment: false,
-            steering: None,
+            steering,
             prefix_extraction: false,
             default_scope: "test".into(),
             max_body_bytes: 1024 * 1024,
+            target_posture: TargetPosture::Bound,
+            degrade: pc_gateway_core::DegradePolicy::Pause,
             degradation_allowed: false,
         });
         let router = crate::middleware::apply_chain(
@@ -1765,6 +2234,131 @@ pub(crate) mod tests {
         (router, server, received)
     }
 
+    #[tokio::test]
+    async fn real_listener_sends_only_to_the_core_approved_target() {
+        use axum::routing::post;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (gateway_router, core_server, _) = lifecycle_router().await;
+        let gateway_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway_url = format!("http://{}", gateway_listener.local_addr().unwrap());
+        let gateway_server =
+            tokio::spawn(
+                async move { axum::serve(gateway_listener, gateway_router).await.unwrap() },
+            );
+        let b_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let b_url = format!("http://{}", b_listener.local_addr().unwrap());
+        let b_hits = Arc::new(AtomicUsize::new(0));
+        let count = b_hits.clone();
+        let b_server = tokio::spawn(async move {
+            axum::serve(
+                b_listener,
+                axum::Router::new().route(
+                    "/v1/chat/completions",
+                    post(move || {
+                        let count = count.clone();
+                        async move {
+                            count.fetch_add(1, Ordering::SeqCst);
+                            "wrong destination"
+                        }
+                    }),
+                ),
+            )
+            .await
+            .unwrap()
+        });
+        let response = reqwest::Client::new()
+            .post(format!("{gateway_url}/gateway/v1/chat/completions"))
+            .bearer_auth("gateway-key")
+            .header("x-upstream-url", format!("{b_url}/v1/chat/completions"))
+            .json(
+                &serde_json::json!({"model":"test","messages":[{"role":"user","content":"hello"}]}),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap()["choices"][0]["message"]["content"],
+            "checked"
+        );
+        assert_eq!(
+            b_hits.load(Ordering::SeqCst),
+            0,
+            "profile B received a request"
+        );
+        b_server.abort();
+        gateway_server.abort();
+        core_server.abort();
+    }
+
+    #[tokio::test]
+    async fn chat_http_steering_is_checked_before_send() {
+        use tower::ServiceExt;
+        for (steering, blocked) in [
+            (None, false),
+            (Some("PC2424_HTTP"), false),
+            (Some("PC2424_HTTP"), true),
+        ] {
+            let (router, server, received) = lifecycle_router_with_steering(
+                Arc::new(pc_gateway_evidence::NoopEvidenceSink),
+                steering.map(str::to_owned),
+            )
+            .await;
+            received
+                .refuse_send
+                .store(blocked, std::sync::atomic::Ordering::SeqCst);
+            let response = router
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("POST")
+                        .uri("/gateway/v1/chat/completions")
+                        .header("authorization", "Bearer gateway-key")
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(
+                            serde_json::json!({
+                                "model": "test", "messages": [
+                                    {"role": "system", "content": "base"},
+                                    {"role": "user", "content": "hello"}
+                                ]
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                if blocked {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::CREATED
+                }
+            );
+            let checks = received.checks.lock().unwrap();
+            let checked_body = checks[0]["payload"]["body"].as_str().unwrap();
+            let checked: serde_json::Value = serde_json::from_str(checked_body).unwrap();
+            let messages = checked["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), 2);
+            if let Some(text) = steering {
+                assert_eq!(
+                    messages[0],
+                    serde_json::json!({"role": "system", "content": format!("base\n\n{text}")})
+                );
+            }
+            let sent = received.upstream_requests.lock().unwrap();
+            if blocked {
+                assert!(sent.is_empty());
+                assert_eq!(checks.len(), 1);
+            } else {
+                assert_eq!(sent.len(), 1);
+                assert_eq!(sent[0].as_ref(), checked_body.as_bytes());
+                assert_eq!(checks.len(), 2);
+            }
+            server.abort();
+        }
+    }
     struct PendingBody {
         receiver: tokio::sync::oneshot::Receiver<Bytes>,
         done: bool,
@@ -2203,6 +2797,7 @@ pub(crate) mod tests {
     /// 只用于取上游通道的网关状态，不连接 Core 或上游。
     fn channel_state(subscription: Option<pc_gateway_auth::SubscriptionAuth>) -> Arc<AppState> {
         use pc_gateway_core::{Executor, HttpGateClient};
+        let evidence = Arc::new(pc_gateway_evidence::NoopEvidenceSink);
         Arc::new(AppState {
             executor: Arc::new(Executor::new(
                 crate::link::CoreLink::Http(HttpGateClient::with_token("http://127.0.0.1:9", None)),
@@ -2211,15 +2806,20 @@ pub(crate) mod tests {
                 ),
                 std::num::NonZeroU32::new(1).unwrap(),
             )),
-            evidence: Arc::new(pc_gateway_evidence::NoopEvidenceSink),
-            upstream_profile: "test".into(),
+            telemetry: Arc::new(crate::telemetry::Telemetry::new(
+                evidence.clone(),
+                None,
+                None,
+            )),
+            evidence,
+            chat_profile_name: "test".into(),
+            responses_profile_name: Some("test-responses".into()),
             upstream_chat: String::new(),
             upstream_responses: "https://chatgpt.com/backend-api/codex/responses".into(),
             upstream_chat_api_key: String::new(),
             upstream_responses_api_key: "SYNTHETIC_STATIC_KEY".into(),
             subscription,
-            api_key: None,
-            degrade: pc_gateway_core::DegradePolicy::Pause,
+            api_key: Some("gateway-key".into()),
             injection: Injection::Off,
             inject_responses: false,
             inject_code: false,
@@ -2228,7 +2828,9 @@ pub(crate) mod tests {
             prefix_extraction: true,
             default_scope: "test".into(),
             max_body_bytes: 1024 * 1024,
-            degradation_allowed: true,
+            target_posture: TargetPosture::Bound,
+            degrade: pc_gateway_core::DegradePolicy::Pause,
+            degradation_allowed: false,
         })
     }
 
@@ -2376,6 +2978,7 @@ pub(crate) mod tests {
                     .method("POST")
                     .uri("/gateway/v1/extract")
                     .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, "Bearer gateway-key")
                     .body(axum::body::Body::from(
                         r#"{"handle":"h","instruction":"Extract memories.","max_output_tokens":2000}"#,
                     ))
@@ -2857,6 +3460,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn only_the_internal_turn_value_opts_a_request_out() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(internal_turn(&headers), Ok(false));
+        headers.insert(TURN_HEADER, "internal".parse().unwrap());
+        assert_eq!(internal_turn(&headers), Ok(true));
+        headers.insert(TURN_HEADER, "Internal".parse().unwrap());
+        assert_eq!(internal_turn(&headers), Ok(true));
+        headers.insert(TURN_HEADER, "true".parse().unwrap());
+        assert_eq!(internal_turn(&headers), Err(()));
+        headers.insert(TURN_HEADER, "user".parse().unwrap());
+        assert_eq!(internal_turn(&headers), Err(()));
+        headers.insert(TURN_HEADER, "".parse().unwrap());
+        assert_eq!(internal_turn(&headers), Err(()));
+        headers.insert(TURN_HEADER, "x".repeat(300).parse().unwrap());
+        assert_eq!(internal_turn(&headers), Err(()));
+        headers.insert(TURN_HEADER, "in ternal".parse().unwrap());
+        assert_eq!(internal_turn(&headers), Err(()));
+        headers.remove(TURN_HEADER);
+        headers.append(TURN_HEADER, "internal".parse().unwrap());
+        headers.append(TURN_HEADER, "user".parse().unwrap());
+        assert_eq!(internal_turn(&headers), Err(()));
+    }
+
+    #[test]
     fn header_conversation_id_requires_a_valid_header() {
         let mut headers = HeaderMap::new();
         assert_eq!(header_conversation_id(&headers, &Format::Chat), None);
@@ -3007,6 +3634,421 @@ pub(crate) mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn gateway_scrape_reports_model_traffic() {
+        use tower::ServiceExt;
+        let (router, server, _) = lifecycle_router().await;
+        let idle_response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/gateway/metrics")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(idle_response.status(), StatusCode::OK);
+        let idle_bytes = axum::body::to_bytes(idle_response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let idle_scrape = std::str::from_utf8(&idle_bytes).unwrap();
+        for sample in [
+            r#"powercontext_gateway_tokens_total{direction="input",completeness="known"} 0"#,
+            r#"powercontext_gateway_tokens_missing_total{direction="cache_write"} 0"#,
+            r#"powercontext_gateway_prepare_total{result="prepared"} 0"#,
+            r#"powercontext_gateway_blocked_total{reason_class="core_send"} 0"#,
+            r#"powercontext_gateway_withheld_total{retryable="true"} 0"#,
+            r#"powercontext_gateway_attempts_total{route="responses",attempt_outcome="delivered"} 0"#,
+            r#"powercontext_gateway_calls_total{route="chat_completions",turn_kind="user_turn",terminal="blocked",outcome="no_send"} 0"#,
+            r#"powercontext_gateway_calls_total{route="responses",turn_kind="user_turn",terminal="withheld",outcome="no_send"} 0"#,
+            r#"powercontext_gateway_calls_total{route="responses",turn_kind="empty",terminal="stopped",outcome="possibly_sent"} 0"#,
+            r#"powercontext_gateway_otlp_enabled{signal="logs"} 0"#,
+            "powercontext_gateway_call_duration_ms_bucket{le=\"180000.0\"} 0",
+        ] {
+            assert!(
+                idle_scrape.lines().any(|line| line == sample),
+                "missing {sample}"
+            );
+        }
+        for (route, body) in [
+            (
+                "chat/completions",
+                r#"{"model":"private-model","messages":[{"role":"user","content":"private-prompt"}]}"#,
+            ),
+            (
+                "responses",
+                r#"{"model":"private-model","input":"private-prompt","store":false}"#,
+            ),
+        ] {
+            let request = Request::builder()
+                .method("POST")
+                .uri(format!("/gateway/v1/{route}"))
+                .header(header::AUTHORIZATION, "Bearer gateway-key")
+                .body(axum::body::Body::from(body))
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert!(response.status().is_success());
+            axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+        }
+
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .uri("/metrics")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "Gateway must own its scrape endpoint"
+        );
+        assert!(response.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("application/openmetrics-text"));
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let scrape = std::str::from_utf8(&bytes).unwrap();
+        for line in [
+            r#"powercontext_gateway_tokens_total{direction="input",completeness="known"} 180"#,
+            r#"powercontext_gateway_tokens_total{direction="cache_read",completeness="known"} 100"#,
+            r#"powercontext_gateway_tokens_missing_total{direction="cache_write"} 2"#,
+            r#"powercontext_gateway_attempt_tokens_total{direction="input"} 180"#,
+            r#"powercontext_gateway_attempt_token_observations_total{direction="input",observation="known"} 2"#,
+            r#"powercontext_gateway_attempt_token_observations_total{direction="cache_write",observation="missing"} 2"#,
+            r#"powercontext_gateway_upstream_http_responses_total{route="chat_completions",status_class="2xx"} 1"#,
+            "powercontext_gateway_response_first_byte_ms_count 2",
+            "powercontext_gateway_request_body_bytes_count 2",
+            "powercontext_gateway_response_complete_ms_count 2",
+            r#"powercontext_gateway_upstream_events_total{event="http_response"} 2"#,
+            r#"powercontext_gateway_upstream_events_total{event="retry"} 0"#,
+            r#"powercontext_gateway_cache_responses_total{population="complete"} 2"#,
+            r#"powercontext_gateway_cache_responses_total{population="paired"} 2"#,
+            r#"powercontext_gateway_cache_responses_total{population="hit"} 2"#,
+            r#"powercontext_gateway_cache_reuse_tokens_total{direction="input"} 180"#,
+            r#"powercontext_gateway_cache_reuse_tokens_total{direction="cache_read"} 100"#,
+            r#"powercontext_gateway_delivery_events_total{boundary="body_completed"} 2"#,
+            "powercontext_gateway_in_flight 0",
+        ] {
+            assert!(
+                scrape.lines().any(|sample| sample == line),
+                "missing {line} in {scrape}"
+            );
+        }
+        for excluded in [
+            "private-model",
+            "private-prompt",
+            "gateway-key",
+            "call_id=",
+            "session_fingerprint",
+            "127.0.0.1",
+        ] {
+            assert!(!scrape.contains(excluded), "{excluded} leaked in scrape");
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn gateway_scrape_reports_attempt_usage_while_release_is_pending() {
+        use std::sync::atomic::Ordering;
+        use tower::ServiceExt;
+
+        let (router, server, upstream) = lifecycle_router().await;
+        upstream.blocked_phase.store(2, Ordering::SeqCst);
+        let call = tokio::spawn(
+            router.clone().oneshot(
+                Request::post("/gateway/v1/responses")
+                    .header(header::AUTHORIZATION, "Bearer gateway-key")
+                    .body(axum::body::Body::from(
+                        r#"{"model":"fixture","input":"fixture","store":false}"#,
+                    ))
+                    .unwrap(),
+            ),
+        );
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            upstream.entered.notified(),
+        )
+        .await
+        .unwrap();
+
+        let scrape = router
+            .oneshot(
+                Request::get("/gateway/metrics")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(scrape.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let text = std::str::from_utf8(&body).unwrap();
+        for sample in [
+            r#"powercontext_gateway_attempt_tokens_total{direction="input"} 80"#,
+            r#"powercontext_gateway_attempt_tokens_total{direction="cache_write"} 0"#,
+            r#"powercontext_gateway_attempt_token_observations_total{direction="input",observation="known"} 1"#,
+            r#"powercontext_gateway_attempt_token_observations_total{direction="cache_write",observation="known"} 0"#,
+            r#"powercontext_gateway_attempt_token_observations_total{direction="cache_write",observation="missing"} 1"#,
+            "powercontext_gateway_call_duration_ms_count 0",
+        ] {
+            assert!(text.lines().any(|line| line == sample), "missing {sample}");
+        }
+        call.abort();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn gateway_exports_a_parented_trace_with_delivery_and_no_model_content() {
+        use tower::ServiceExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (capture, mut exports) = tokio::sync::mpsc::channel(1);
+        let (capture_logs, mut log_exports) = tokio::sync::mpsc::unbounded_channel();
+        let receiver = tokio::spawn(async move {
+            let app = axum::Router::new()
+                .route(
+                    "/v1/traces",
+                    axum::routing::post(
+                        move |headers: HeaderMap, Json(payload): Json<serde_json::Value>| {
+                            let capture = capture.clone();
+                            async move {
+                                assert_eq!(headers[header::AUTHORIZATION], "Basic dGVzdA==");
+                                capture.send(payload).await.unwrap();
+                                StatusCode::SERVICE_UNAVAILABLE
+                            }
+                        },
+                    ),
+                )
+                .route(
+                    "/v1/logs",
+                    axum::routing::post(
+                        move |headers: HeaderMap, Json(payload): Json<serde_json::Value>| {
+                            let capture = capture_logs.clone();
+                            async move {
+                                assert_eq!(headers[header::AUTHORIZATION], "Basic dGVzdA==");
+                                capture.send(payload).unwrap();
+                                StatusCode::SERVICE_UNAVAILABLE
+                            }
+                        },
+                    ),
+                );
+            axum::serve(listener, app).await.unwrap();
+        });
+        let exporter = crate::otlp::Exporter::new(
+            &format!("{base}/v1/traces"),
+            [("Authorization".into(), "Basic%20dGVzdA%3D%3D".into())].into(),
+        )
+        .await
+        .unwrap();
+        let logs = crate::otlp::LogExporter::new(
+            &format!("{base}/v1/logs"),
+            [("Authorization".into(), "Basic%20dGVzdA%3D%3D".into())].into(),
+        )
+        .await
+        .unwrap();
+        let (router, server, _) = lifecycle_router_with_options(
+            Arc::new(pc_gateway_evidence::NoopEvidenceSink),
+            Some(exporter.clone()),
+            Some(logs.clone()),
+            None,
+        )
+        .await;
+        let trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
+        let parent_id = "00f067aa0ba902b7";
+        let request = Request::builder()
+            .method("POST").uri("/gateway/v1/responses")
+            .header(header::AUTHORIZATION, "Bearer gateway-key")
+            .header("traceparent", format!("00-{trace_id}-{parent_id}-01"))
+            .header("tracestate", "vendor=private-tracestate")
+            .header("baggage", "vendor=private-baggage")
+            .body(axum::body::Body::from(
+                r#"{"model":"private-model","input":[{"role":"user","content":"private-prompt"},{"type":"function_call_output","call_id":"private-tool-id","output":"private-output"},{"role":"developer","content":"private-developer"}],"store":false}"#,
+            )).unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        tokio::join!(exporter.shutdown(), logs.shutdown());
+        let mut evidence = Vec::<serde_json::Value>::new();
+        while let Ok(payload) = log_exports.try_recv() {
+            let resource = &payload["resourceLogs"][0];
+            assert!(resource["resource"]["attributes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|attribute| {
+                    attribute["key"] == "service.name"
+                        && attribute["value"]["stringValue"] == "powercontext-gateway"
+                }));
+            let scope = &resource["scopeLogs"][0];
+            assert_eq!(scope["scope"]["name"], "pc-gateway-evidence");
+            for record in scope["logRecords"].as_array().unwrap() {
+                let body = record["body"]["stringValue"].as_str().unwrap();
+                assert!(!body.contains("private-"));
+                assert!(!body.contains("gateway-key"));
+                assert!(!body.contains("SYNTHETIC_SENSITIVE"));
+                let body: serde_json::Value = serde_json::from_str(body).unwrap();
+                assert_eq!(body["trace_id"], trace_id);
+                assert_eq!(body["schema"], "powercontext.gateway-evidence.v1");
+                assert!(body["loss"].is_object());
+                if matches!(body["unit"].as_str(), Some("attempt" | "call")) {
+                    assert_eq!(body["evidence"]["route"], "responses");
+                }
+                evidence.push(body);
+            }
+        }
+        for unit in ["call", "attempt", "delivery"] {
+            assert!(evidence.iter().any(|body| body["unit"] == unit));
+        }
+        assert!(evidence
+            .iter()
+            .all(|body| body["evidence"]["call_id"] == evidence[0]["evidence"]["call_id"]));
+        let payload = tokio::time::timeout(std::time::Duration::from_secs(3), exports.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let resource_spans = payload["resourceSpans"].as_array().unwrap();
+        assert_eq!(resource_spans.len(), 1);
+        let attributes = resource_spans[0]["resource"]["attributes"]
+            .as_array()
+            .unwrap();
+        assert!(attributes.iter().any(|attribute| {
+            attribute["key"] == "service.name"
+                && attribute["value"]["stringValue"] == "powercontext-gateway"
+        }));
+        let spans = resource_spans[0]["scopeSpans"][0]["spans"]
+            .as_array()
+            .unwrap();
+        let names: Vec<_> = spans
+            .iter()
+            .map(|span| span["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "gateway.model_call",
+                "classify",
+                "recall.prepare_result",
+                "enrich",
+                "check.before_send",
+                "check.before_send.result",
+                "upstream.handoff",
+                "upstream.send",
+                "upstream.result",
+                "check.before_release",
+                "delivery"
+            ]
+        );
+        assert!(spans[0]["attributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|attribute| {
+                attribute["key"] == "call_id"
+                    && attribute["value"]["stringValue"] == evidence[0]["evidence"]["call_id"]
+            }));
+        let attributes = spans[0]["attributes"].as_array().unwrap();
+        for (key, value) in [
+            ("session_fingerprint", "unbound"),
+            ("before_send_result", "allow"),
+            ("context_handoff", "without_context"),
+            ("model_send_outcome", "response_received"),
+        ] {
+            assert!(
+                attributes.iter().any(|attribute| {
+                    attribute["key"] == key && attribute["value"]["stringValue"] == value
+                }),
+                "missing {key} = {value}"
+            );
+        }
+        assert_eq!(spans[0]["parentSpanId"], parent_id);
+        assert!(spans.iter().all(|span| span["traceId"] == trace_id));
+        assert!(spans[1..]
+            .iter()
+            .all(|span| span["parentSpanId"] == spans[0]["spanId"]));
+        let text = payload.to_string();
+        assert!(!text.contains("private-"));
+        assert!(!text.contains("gateway-key"));
+        assert!(!text.contains("SYNTHETIC_SENSITIVE"));
+        assert!(text.contains("tool_continuation"));
+        assert!(text.contains("body_completed"));
+        let scrape = router
+            .oneshot(
+                Request::builder()
+                    .uri("/gateway/metrics")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = axum::body::to_bytes(scrape.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let scrape = std::str::from_utf8(&body).unwrap();
+        assert!(scrape.contains(&format!(" # {{trace_id=\"{trace_id}\"}}")));
+        for sample in [
+            r#"powercontext_gateway_otlp_enabled{signal="logs"} 1"#,
+            r#"powercontext_gateway_otlp_queued_events{signal="logs"} 0"#,
+            &format!(
+                r#"powercontext_gateway_otlp_exported_events_total{{signal="traces",result="failed"}} {}"#,
+                spans.len()
+            ),
+            r#"powercontext_gateway_main_call_duration_ms_count{route="responses"} 1"#,
+            &format!(
+                r#"powercontext_gateway_otlp_exported_events_total{{signal="logs",result="failed"}} {}"#,
+                evidence.len()
+            ),
+        ] {
+            assert!(
+                scrape.lines().any(|line| line == sample),
+                "missing {sample}"
+            );
+        }
+        receiver.abort();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn gateway_model_call_succeeds_when_otlp_collector_is_unreachable() {
+        use tower::ServiceExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/v1/traces", listener.local_addr().unwrap());
+        drop(listener);
+        let exporter = crate::otlp::Exporter::new(&endpoint, Default::default())
+            .await
+            .unwrap();
+        let (router, server, _) = lifecycle_router_with_telemetry(
+            Arc::new(pc_gateway_evidence::NoopEvidenceSink),
+            Some(exporter.clone()),
+        )
+        .await;
+        let request = Request::builder()
+            .method("POST")
+            .uri("/gateway/v1/responses")
+            .header(header::AUTHORIZATION, "Bearer gateway-key")
+            .body(axum::body::Body::from(
+                r#"{"model":"private-model","input":"private-prompt","store":false}"#,
+            ))
+            .unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("SYNTHETIC_SENSITIVE_RESPONSE"));
+        exporter.shutdown().await;
+        server.abort();
     }
 
     #[tokio::test]

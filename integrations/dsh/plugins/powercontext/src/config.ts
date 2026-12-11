@@ -14,10 +14,8 @@
  * limitations under the License.
  */
 
-import { normalizeServerUrl, resolveTransport } from './transport.ts'
-import { readFileSync, statSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { resolveGatewayRoute, type GatewayRouteConfig } from './gateway-route.ts'
+import { resolveTransport, storedAuthorization } from './transport.ts'
 
 export interface PluginConfig {
   contextAssembly?: Record<string, unknown>
@@ -28,6 +26,10 @@ export interface PluginConfig {
   timeoutMs?: number
   requestTimeoutMs?: number
   maxBytes?: number
+  /** Prepare and inject context before each model step; turn off when a gateway does this. */
+  promptRecall?: boolean
+  /** The `llm-pi-ai` provider behind the gateway; while recall is off, its requests carry the Scope header. */
+  gatewayProvider?: string
   capturePrompts?: boolean
   flushOnCapture?: boolean
   flushMaxCalls?: number
@@ -35,6 +37,8 @@ export interface PluginConfig {
   ownerLocal?: boolean
   updateChannel?: 'stable' | 'preview'
   updateHold?: boolean
+  /** Offer the PowerContext gateway as a model route; its sessions leave recall, capture and tools to the gateway. */
+  gateway?: GatewayRouteConfig
 }
 
 export interface ResolvedConfig {
@@ -47,6 +51,9 @@ export interface ResolvedConfig {
   timeoutMs: number
   requestTimeoutMs: number
   maxBytes: number
+  promptRecall: boolean
+  /** The `llm-pi-ai` provider behind the gateway; while recall is off, its requests carry the Scope header. */
+  gatewayProvider?: string
   capturePrompts: boolean
   flushOnCapture: boolean
   flushMaxCalls: number
@@ -54,6 +61,7 @@ export interface ResolvedConfig {
   ownerLocal?: boolean
   updateChannel?: 'stable' | 'preview'
   updateHold?: boolean
+  gateway?: GatewayRouteConfig
 }
 
 export type ConfigSource = 'environment' | 'plugin' | 'saved' | 'default'
@@ -67,6 +75,7 @@ const DEFAULTS: ResolvedConfig = {
   timeoutMs: 4000,
   requestTimeoutMs: 3000,
   maxBytes: 8000,
+  promptRecall: true,
   capturePrompts: true,
   flushOnCapture: false,
   flushMaxCalls: 4,
@@ -113,25 +122,6 @@ function ownerLocal(env: NodeJS.ProcessEnv, configured: boolean | undefined): bo
   return value
 }
 
-export function storedAuthorization(env: NodeJS.ProcessEnv, baseUrl: string): string | undefined {
-  const configuredHome = env.DSH_HOME
-  const root = configuredHome?.trim() ? configuredHome : join(homedir(), '.dsh')
-  const path = join(root, 'powercontext', 'credentials.json')
-  try {
-    if (process.platform !== 'win32' && (statSync(path).mode & 0o077) !== 0) return undefined
-    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
-    const payload = parsed as Record<string, unknown>
-    if (payload.version !== 1 || typeof payload.server_url !== 'string'
-      || normalizeServerUrl(payload.server_url, true) !== baseUrl) return undefined
-    if (typeof payload.authorization !== 'string') return undefined
-    const authorization = payload.authorization
-    return /^Bearer [^\s]+$/.test(authorization) ? authorization : undefined
-  } catch {
-    return undefined
-  }
-}
-
 export function resolveConfig(
   config: PluginConfig = {},
   env: NodeJS.ProcessEnv = process.env,
@@ -142,6 +132,9 @@ export function resolveConfig(
   }
   if (config.updateHold !== undefined && typeof config.updateHold !== 'boolean') {
     throw new Error('updateHold must be a boolean')
+  }
+  if (config.gatewayProvider !== undefined && typeof config.gatewayProvider !== 'string') {
+    throw new Error('gatewayProvider must be a string')
   }
   const maxBytes = config.maxBytes ?? DEFAULTS.maxBytes
   if (maxBytes < 512 || maxBytes > 32768) {
@@ -159,16 +152,19 @@ export function resolveConfig(
     authorization:
       envString(env, 'POWERCONTEXT_DSH_AUTHORIZATION') ??
       optionalText(config.authorization) ??
-      storedAuthorization(env, transport.baseUrl!),
+      storedAuthorization('dsh', env, transport.baseUrl!),
     scopeId: envString(env, 'POWERCONTEXT_DSH_SCOPE_ID') ?? optionalText(config.scopeId),
     timeoutMs: config.timeoutMs ?? DEFAULTS.timeoutMs,
     requestTimeoutMs: config.requestTimeoutMs ?? DEFAULTS.requestTimeoutMs,
     maxBytes,
+    promptRecall: envBoolean(env, 'POWERCONTEXT_DSH_PROMPT_RECALL') ?? config.promptRecall ?? DEFAULTS.promptRecall,
+    gatewayProvider: envString(env, 'POWERCONTEXT_DSH_GATEWAY_PROVIDER') ?? optionalText(config.gatewayProvider),
     capturePrompts: envBoolean(env, 'POWERCONTEXT_DSH_CAPTURE_PROMPTS') ?? config.capturePrompts ?? DEFAULTS.capturePrompts,
     flushOnCapture: envBoolean(env, 'POWERCONTEXT_DSH_FLUSH_ON_CAPTURE') ?? config.flushOnCapture ?? DEFAULTS.flushOnCapture,
     flushMaxCalls: config.flushMaxCalls ?? DEFAULTS.flushMaxCalls,
     ownerLocal: ownerLocal(env, config.ownerLocal),
     updateChannel: config.updateChannel,
     updateHold: config.updateHold,
+    gateway: resolveGatewayRoute(config.gateway, env),
   }
 }

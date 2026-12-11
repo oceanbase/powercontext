@@ -300,6 +300,30 @@ split with `str.split()` under `reference-word-bins-v1 (1-2, 3-8, 9+)` (LoCoMo-P
 [LoCoMo Table 2](https://arxiv.org/html/2611.09807v1#S5.T2), so per-bin scores are not directly comparable), while
 the overall end-to-end denominator includes unobserved planned cases.
 
+Each summary group also includes `outcome_cells`, with nine fixed integer counts:
+`refused_{correct,partial,wrong,unscored}`, `answered_{correct,partial,wrong,unscored}`, and `no_answer`.
+For string answers, `refused_*` means the existing phrase heuristic matched and `answered_*` means it did not;
+the suffix follows the existing status and category rules for accepted scores. Mixed answers can match the
+heuristic, and semantic refusals can be missed. Empty strings count as `answered_*`. Missing or non-string
+answers enter `no_answer`, even if the record has an accepted score; this cell merges their scoring differences.
+The nine cells sum to `observed_count`, the eight string-answer cells sum to `generated_answer_count`, and the
+four `refused_*` cells sum to `abstention_count`. Unobserved planned cases stay outside the nine cells.
+The two `*_unscored` cells contain no accepted score, including invalid partial scores in binary categories.
+
+The Markdown **Refusal outcomes** table shows Overall and the Adversarial and Cognitive groups when present.
+Existing zero-sample groups display zeros; use the Scores rows for their sample counts. Overall covers all
+categories, so the other two columns are subsets rather than an exhaustive partition. Reference-shape and
+Comparable four groups retain their Scores rows and receive the same JSON accounting without extra refusal-table
+columns. Old summaries without any `outcome_cells` remain renderable without this section; replay saved
+observations to generate it rather than inferring joint counts from old marginals or treating missing counts as zero.
+
+Joint accounting improves report inspectability; it does not certify evidence sufficiency or refusal appropriateness.
+Scores retain their category rubric and saved judge protocol semantics. Under the current Cognitive claim-projection
+and support-validation protocol, empty candidate claims cannot support a valid correct judgment, while phrase-matched
+mixed answers can still receive correct judgments. Older protocols retain their own semantics. No frequency claim
+or cross-category refusal appropriateness rate follows from the table. The phrase policy, existing scores and
+failure accounting remain unchanged, and replay requires no new model calls.
+
 Outputs default to `evaluation/memory/locomo_plus/results/<run-id>/`:
 
 - `run.json`: immutable run identity, selection, model configuration, harness fingerprint, and execution settings.

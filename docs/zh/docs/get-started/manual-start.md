@@ -15,17 +15,19 @@ description: 不使用配置向导，手动配置并启动 PowerContext Server�
 
 快速启动使用配置向导：
 
-```text
-config init → 生成 .env → 启动 Server → 创建 Scope → 连接 Agent
+```mermaid
+flowchart LR
+  A["config init"] --> B["生成 .env"] --> C["启动 Server"] --> D["创建 Scope"] --> E["连接 Agent"]
 ```
 
 手动启动不运行 config init，而是自己准备环境变量或配置文件：
 
-```text
-手动写配置 → validate → server run → 检查 Server → 创建 Scope → 绑定 Agent
+```mermaid
+flowchart LR
+  A["手动写配置"] --> B["validate"] --> C["server run"] --> D["检查 Server"] --> E["创建 Scope"] --> F["绑定 Agent"]
 ```
 
-手动启动不是从源码编译 PowerContext，而是不依赖配置向导，自己决定 Server 的运行参数。
+手动启动使用相同的发行包，区别在于跳过 `powercontext config init`，直接通过环境文件指定 Server 运行参数。
 
 ## 前置条件
 
@@ -49,7 +51,7 @@ source "$HOME/.local/bin/env"
 安装 PowerContext CLI 和本地 Server：
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.6.0"
+uv tool install --force "powercontext[cli,server]==1.6.2"
 powercontext --version
 powercontext --help
 ```
@@ -179,7 +181,7 @@ Scope 是项目上下文数据的隔离空间，用于隔离 Source、Memory、T
 ```bash
 cd ~/powercontext-manual
 POWERCONTEXT_CLIENT_SERVER_URL=http://127.0.0.1:18080 \
-uv run --with "powercontext[client]==1.6.0" python - <<'PY'
+uv run --with "powercontext[client]==1.6.2" python - <<'PY'
 import asyncio
 import os
 from powercontext.client import PowerContextClient
@@ -214,7 +216,7 @@ export POWERCONTEXT_CODEX_SCOPE_ID=替换为Server返回的真实scope_id
 
 ```bash
 powercontext setup codex \
-  --ref powercontext-v1.6.0 \
+  --ref powercontext-v1.6.2 \
   --server-url http://127.0.0.1:18080
 powercontext doctor codex
 ```
@@ -247,7 +249,7 @@ Aurora 项目使用 uv 管理 Python 依赖，配置文件使用 .env；第一�
 
 ## 能力边界
 
-本页没有配置 Generation 和 Embedding 模型，因此可以验证显式 Memory、全文搜索和跨会话召回，但不能期待自动 Memory 提取、Topic Memory、Experience 或 Skill 自动生成。需要这些能力时，请参考[模型配置](configure-models.md)。
+本页配置未启用 Generation 和 Embedding 模型，仅用于验证显式 Memory、全文搜索与跨会话召回。如需启用自动 Memory 提取、Topic Memory、Experience 或 Skill 自动生成，请参考[模型配置](configure-models.md)。
 
 ## 常见问题
 
@@ -259,7 +261,7 @@ Aurora 项目使用 uv 管理 Python 依赖，配置文件使用 .env；第一�
 
 通常是 Server 开启了认证但客户端没有 Token。确认 manual.env 中的 POWERCONTEXT_SERVER_ACCESS_MODE=disabled，并使用 env -i 避免继承旧环境变量。
 
-### 检查到了 8000 而不是 18080
+### 命令行默认连接了 8000 端口
 
 检查时显式设置客户端地址：
 

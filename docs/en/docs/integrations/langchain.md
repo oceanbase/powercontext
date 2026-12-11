@@ -2,6 +2,7 @@
 title: LangChain
 description: Add bounded PowerContext recall and completed-turn Source capture to a LangChain agent.
 status: community
+icon: langchain
 ---
 
 # LangChain
@@ -127,12 +128,12 @@ or the prompt. The token remains in Client configuration and never enters agent 
 When the application sends its model requests through the PowerContext gateway, the gateway prepares and injects context
 for each model call and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway
 forwards and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP
-422 and the gateway returns HTTP 503 `gate_paused`. The middleware adds such a block to each model call, so leave
+422 and the Gateway returns a non-retryable HTTP 400 `gate_rejected` with `reason_codes: ["context-binding-required"]`. The middleware adds such a block to each model call, so leave
 `PowerContextMiddleware` out of an agent whose model goes through the gateway. The gateway captures the turns instead.
 The middleware never stores recalled context in agent state, so an existing thread can continue behind the gateway.
 
-The application owns the model client. Point it at the gateway's Responses route, and name the conversation in an
-`X-PowerContext-Conversation-ID` header:
+The application owns the model client. Point it at the gateway's Responses route, name the conversation in an
+`X-PowerContext-Conversation-ID` header, and select the Scope in an `X-PowerContext-Scope-ID` header:
 
 ```python
 import os
@@ -141,24 +142,36 @@ from langchain.agents import create_agent
 from langchain_openai import ChatOpenAI
 
 
-def gateway_agent(thread_id: str):
+def gateway_agent(thread_id: str, scope_id: str):
     model = ChatOpenAI(
         model="approved-model",
         base_url="http://127.0.0.1:8787/gateway/v1",
         api_key=os.environ["PC_GATEWAY_KEY"],
         use_responses_api=True,
-        default_headers={"X-PowerContext-Conversation-ID": thread_id},
+        default_headers={
+            "X-PowerContext-Conversation-ID": thread_id,
+            "X-PowerContext-Scope-ID": scope_id,
+        },
     )
     return create_agent(model, tools=application_tools)
 ```
 
 `PC_GATEWAY_KEY` holds the gateway's `PC_GATEWAY_API_KEY` value. Use one stable ID per conversation, such as the
 checkpointer's thread ID, of 1 to 256 visible ASCII characters; never one ID for every conversation. A combined
-deployment (`PC_GATEWAY_CORE_UDS`) injects by default only into requests that carry this header or another recognized
-session header. It then prepares once per user message and replays that context to the tool-loop steps of the message.
-An application that cannot send the header needs `PC_GATEWAY_INJECTION=on`, which prepares each request separately; a
-standalone gateway (`PC_GATEWAY_CORE_BASE`) injects only with that setting. See [Gateway context
+deployment (`PC_GATEWAY_CORE_UDS`) prepares once per user message of a conversation and replays that context to the
+tool-loop steps of the message. Without the conversation header, it infers the conversation from the opening of the
+request: `ChatOpenAI` sends the thread's full history on every call unless `use_previous_response_id=True`, and a
+history that opens with system messages and a user message qualifies. The conversation header still keeps apart
+conversations that open the same way, and gives capture and prefix extraction a conversation identity that stays the
+same across gateway restarts; an inferred ID is local to the gateway process and serves only preparation replay. A
+standalone gateway (`PC_GATEWAY_CORE_BASE`) injects only with `PC_GATEWAY_INJECTION=on`. See [Gateway context
 injection](../operate/deploy-server.md#gateway-context-injection).
+
+`X-PowerContext-Scope-ID` selects the Scope in which the gateway prepares and captures the conversation, and Core
+checks each of its requests in that Scope. Pass the Scope the middleware used for the thread, so that the gateway
+recalls the Memory captured before, and send the same Scope on every request of a conversation. Without the header,
+the gateway uses `PC_GATEWAY_DEFAULT_SCOPE`. Any client that can call the gateway can select any Scope that the
+gateway's Core credential can access; see [Gateway request Scope](../operate/deploy-server.md#gateway-request-scope).
 
 Use the Responses route (`use_responses_api=True`). There the gateway calls the model without streaming, captures the
 checked response, and replays it as a stream to a client that streams. On the Chat Completions route, an enforcing Core
@@ -175,9 +188,58 @@ Configure Core and the gateway as well:
   mode. Without one, Core withholds each request with `target_unsupported` and the gateway returns HTTP 400. See
   [Configure a supported target](../operate/inference-protection.md#configure-a-supported-target).
 - Set `PC_GATEWAY_UPSTREAM_URL_RESPONSES` and `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` to the provider's Responses
-  endpoint and key, `PC_GATEWAY_SEDIMENT=on`, and `PC_GATEWAY_CORE_TOKEN` when Core enforces authentication.
-- The gateway prepares and captures every conversation in the one Scope that `PC_GATEWAY_DEFAULT_SCOPE` names. Set it to
-  the Scope the middleware used, so that the gateway recalls the Memory captured before.
+  endpoint and key, and set `PC_GATEWAY_SEDIMENT=on`.
+- When Core enforces authentication, set `PC_GATEWAY_CORE_TOKEN` to an authenticated service identity. Grant it
+  `server.observer` on the Server resource for `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID` (default `powercontext`),
+  and `scope.contributor` (which includes `scope.read`) on `PC_GATEWAY_DEFAULT_SCOPE` and on every Scope
+  that requests select with `X-PowerContext-Scope-ID`. Because this guide enables capture, use `scope.contributor`
+  rather than `scope.viewer`. See
+  [Gateway authentication boundaries](../operate/deploy-server.md#gateway-authentication-boundaries).
+- Set `PC_GATEWAY_DEFAULT_SCOPE` to the Scope for requests without `X-PowerContext-Scope-ID`. If the application does
+  not send the header, set it to the Scope the middleware used, so that the gateway recalls the Memory captured before.
+
+## Bind the Server's MCP tools on the Responses API
+
+`PowerContextMiddleware` does not register the Server's MCP tools. An application that binds them itself to
+`ChatOpenAI(use_responses_api=True)` must send them as non-strict function tools. By default LangChain leaves
+`strict` out of every function tool. The Responses API applies strict mode to a function tool that omits the field,
+and a request that carries the full PowerContext catalog can then fail: the provider answers HTTP 500, or HTTP 200
+with a stream that ends in `response.failed`, and the model returns no answer.
+
+`mcp_tool_definitions` turns the tools into function tool definitions that set `strict: false` and keep each input
+schema unchanged. It accepts the tools an MCP client's `list_tools()` returns for the Server's `/mcp/` endpoint, and
+LangChain tools built from them. Bind the definitions next to the application's own tools, which stay as they are:
+
+```python
+from langchain_openai import ChatOpenAI
+from powercontext_langchain import mcp_tool_definitions
+
+model = ChatOpenAI(model="gpt-4.1-mini", use_responses_api=True)
+bound = model.bind_tools([*mcp_tool_definitions(mcp_tools), *application_tools])
+```
+
+`create_agent` binds its tools itself. Pass the executable MCP tools to the agent as usual and add
+`McpToolDefinitionsMiddleware` with the same tools. For each model call it replaces those tools, by name, with their
+non-strict definitions; the agent still executes the tools it was created with:
+
+```python
+from langchain.agents import create_agent
+from powercontext_langchain import McpToolDefinitionsMiddleware
+
+agent = create_agent(
+    model,
+    tools=[*mcp_tools, *application_tools],
+    middleware=[McpToolDefinitionsMiddleware(mcp_tools)],
+)
+```
+
+Neither helper changes the application's other tools or their `strict` settings, and neither rewrites a schema to fit
+strict mode. They are independent of `PowerContextMiddleware` and of the tools of the
+[LangGraph adapter](langgraph.md).
+
+[`integrations/langchain/examples/bind_mcp_tools.py`](https://github.com/oceanbase/powercontext/blob/master/integrations/langchain/examples/bind_mcp_tools.py)
+is a runnable version of the first form that lists the catalog from a running Server and executes the MCP tools the
+model calls.
 
 ## Failure behavior
 

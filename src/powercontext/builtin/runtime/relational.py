@@ -24,7 +24,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
 from sqlalchemy import func, select
@@ -211,7 +211,7 @@ from powercontext.builtin.runtime.protocols import (
     RuntimeTracing,
     TraceAttribute,
 )
-from powercontext.builtin.runtime.recall import RelationalRecallTokenEstimator
+from powercontext.builtin.runtime.recall import RecallTokenRecorder, RelationalRecallTokenEstimator
 from powercontext.builtin.runtime.recurrence import RelationalRecurrenceLedger
 from powercontext.builtin.runtime.skill_search import SkillArtifactSearcher
 from powercontext.builtin.runtime.statistics import RelationalScopedStatistics
@@ -254,6 +254,7 @@ from powercontext.errors import (
     SourceDefinitionNotFoundError,
     SourceNotFoundError,
 )
+from powercontext.limits import MAX_QUERY_TAG_LABELS, MAX_TARGET_TAGS
 from powercontext.sources import (
     TEXT_EVIDENCE_PROJECTION_KEY,
     ConnectorBinding,
@@ -270,6 +271,7 @@ logger = logging.getLogger(__name__)
 
 
 if TYPE_CHECKING:
+    from powercontext.builtin.authz.worker import WorkerSecurity
     from powercontext.builtin.runtime.processing_execution import ScopeInvocation
 
 
@@ -343,9 +345,13 @@ class _ScopedServices:
     topic_writer: TopicMemoryManagementWriter
     handoff_writer: HandoffManagementWriter
     model_usage: _ModelUsageRecorder
+    recall_accounting: RecallTokenRecorder
     atomic_memory_processor: AtomicMemorySourceWindowProcessor
     atomic_memory_service: AtomicMemoryService
     statistics_write_timeout_seconds: float
+    auto_approve_experience: bool
+    auto_approve_skill: bool
+    approval_security: WorkerSecurity | None
 
     def generation_sources(self) -> GenerationSourceAccess:
         return GenerationSourceAccess(self.repositories.sources)
@@ -409,14 +415,60 @@ class _ScopedServices:
             evidence=self.evidence(),
         )
 
+    async def approve_generated(self, connection: AsyncConnection, candidate: Candidate[Any]) -> Candidate[Any]:
+        from powercontext.builtin.authz.errors import AccessDeniedError, AccessUnavailableError
+        from powercontext.builtin.evidence.models import EvidenceResolutionError
+        from powercontext.builtin.persistence.candidates import store_candidate_provenance
+        from powercontext.builtin.review.errors import InvalidCandidateError
+
+        eligible = (
+            self.auto_approve_experience
+            if candidate.family == "experience"
+            else (
+                candidate.family == "skill"
+                and self.auto_approve_skill
+                and any(ref.family == "experience" for ref in candidate.artifacts)
+            )
+        )
+        if not eligible or candidate.target is not None:
+            return candidate
+        security = self.approval_security
+        audit_context = nullcontext()
+        if security is not None:
+            if not security.access.supports_write_transaction(connection.engine):
+                return candidate
+            # Flush the decision on the current transaction after the approval savepoint closes.
+            audit_context = security.access.with_connection(connection).defer_decision_audit()
+        async with audit_context:
+            try:
+                async with connection.begin_nested():
+                    review = self.review(connection)
+                    actor = "runtime"
+                    owner = None
+                    if security is not None:
+                        owner, authorize = await security.automatic_reviewer(connection, self.scope_id, candidate)
+                        review.configure_authorization(authorize, nullcontext)
+                        actor = f"{security.principal.type}:{security.principal.id}"
+                    approved = await review.approve(candidate.candidate_id, candidate.version)
+                    if security is not None and owner is not None:
+                        await security.record_approved_owner(connection, self.scope_id, approved, owner)
+                    approved = approved.model_copy(update={"auto_approved_by": actor})
+                    await store_candidate_provenance(connection, self.scope_id, approved)
+                    return approved
+            except (AccessDeniedError, AccessUnavailableError, InvalidCandidateError, EvidenceResolutionError):
+                return candidate
+
     def generation(self) -> ReviewedGenerationService:
+        review = self.review()
+        if self.auto_approve_experience or self.auto_approve_skill:
+            review.approve_generated = self.approve_generated
         return ReviewedGenerationService(
             prompt_context=ScopedPrompts(self.prompts, self.scope_id),
             database=self.database,
             scope_id=self.scope_id,
             sources=self.generation_sources(),
             artifacts=self.repositories.artifacts,
-            review=self.review(),
+            review=review,
             experience_generator=self.experience_generator,
             skill_generator=self.skill_generator,
         )
@@ -464,19 +516,8 @@ class _ScopedServices:
             artifacts=self.repositories.artifacts,
             token_estimator=None if self.token_estimator is None else self.token_estimator.profile,
             model_usage=self.model_usage,
+            recall_accounting=self.recall_accounting,
             write_timeout_seconds=self.statistics_write_timeout_seconds,
-        )
-
-    def recall_tokens(self) -> RelationalRecallTokenEstimator | None:
-        if self.token_estimator is None:
-            return None
-
-        return RelationalRecallTokenEstimator(
-            database=self.database,
-            scope_id=self.scope_id,
-            sources=self.repositories.sources,
-            artifacts=self.repositories.artifacts,
-            estimator=self.token_estimator,
         )
 
 
@@ -517,6 +558,8 @@ class RelationalContexts:
         memory_write_gate: MemoryWriteGate | None = None,
         decision_observation_retention_days: int | None = None,
         memory_rerank_candidate_limit: int = 30,
+        tag_max_per_artifact: int = MAX_TARGET_TAGS,
+        tag_max_query_labels: int = MAX_QUERY_TAG_LABELS,
         recall_channel_weights: RecallChannelWeights = DEFAULT_RECALL_CHANNEL_WEIGHTS,
         id_factory: IdFactory | None = None,
         handoff_artifact_id: str = "handoff",
@@ -532,8 +575,13 @@ class RelationalContexts:
         model_usage_queue_capacity: int = 256,
         model_usage_write_timeout_seconds: float = 1.0,
         model_usage_flush_timeout_seconds: float = 0.5,
+        recall_token_queue_capacity: int = 256,
+        recall_token_write_timeout_seconds: float = 1.0,
+        recall_token_flush_timeout_seconds: float = 0.5,
     ) -> None:
         self.database = database
+        self._tag_max_per_artifact = tag_max_per_artifact
+        self._tag_max_query_labels = tag_max_query_labels
         self.scopes = ScopeApplication(database, cursor_secret=cursor_secret)
         self.source_registry = source_registry or BUILTIN_SOURCE_REGISTRY
         self.topic_memory_index = NoTopicMemoryIndex() if topic_memory_index is None else topic_memory_index
@@ -581,6 +629,8 @@ class RelationalContexts:
             id_factory=id_factory,
             preview_signer=preview_signer,
             restore_retry_budget=atomic_memory_restore_retry_budget,
+            tag_limit=tag_max_per_artifact,
+            tag_query_limit=tag_max_query_labels,
         )
         topic_memory_repository = TopicMemoryRepository(
             artifacts=artifact_repository,
@@ -615,6 +665,7 @@ class RelationalContexts:
             artifact_content_decoder=artifact_repository.decode_content,
             candidate_decoder=self.repositories.candidates.decode_candidate,
             source_decoder=source_repository.decode_source,
+            tag_limit=self._tag_max_per_artifact,
         )
         self.list_skills = SkillArtifactSearcher(database, self.repositories.artifacts, self.experience_index)
         self._model_usage = _ModelUsageRecorder(
@@ -625,7 +676,20 @@ class RelationalContexts:
             write_timeout_seconds=model_usage_write_timeout_seconds,
             flush_timeout_seconds=model_usage_flush_timeout_seconds,
         )
+        self.recall_accounting = RecallTokenRecorder(
+            database,
+            self.repositories.statistics,
+            self.estimate_recall_tokens,
+            queue_capacity=recall_token_queue_capacity,
+            write_timeout_seconds=recall_token_write_timeout_seconds,
+            flush_timeout_seconds=recall_token_flush_timeout_seconds,
+        )
+        self.experience_auto_approve_scopes: tuple[str, ...] = ()
+        self.skill_auto_approve_scopes: tuple[str, ...] = ()
+        self.approval_security: WorkerSecurity | None = None
+        self.unsecured_experience_worker_auto_approval = False
         self._statistics_write_timeout_seconds = model_usage_write_timeout_seconds
+        self._recall_token_read_timeout_seconds = recall_token_write_timeout_seconds
         self._id_factory = _scoped_id_factory(id_factory)
         self.prompt_registry = prompt_registry or PromptRegistry(
             builtin_prompt_definitions(),
@@ -703,6 +767,8 @@ class RelationalContexts:
             cursor_secret=cursor_secret,
             projection_hook=atomic_memory_index.refresh_tags,
             atomic_write_authorizer=self._authorize_atomic_tag_write,
+            tag_limit=self._tag_max_per_artifact,
+            tag_query_limit=self._tag_max_query_labels,
         )
         self.records = RelationalRecordService(
             database,
@@ -714,6 +780,7 @@ class RelationalContexts:
             processing_pending=self.repositories.processing_pending,
             source_processing_bindings=(TOPIC_MEMORY_SOURCE_WINDOW_BINDING,),
             tags=self.tags,
+            tag_query_limit=self._tag_max_query_labels,
             topic_memory_list_reader=TopicMemoryArtifactListReader(
                 database=database,
                 artifacts=artifact_repository,
@@ -744,6 +811,7 @@ class RelationalContexts:
         self._memory_reranker = memory_reranker
         self._decision_model = decision_model
         self._memory_rerank_candidate_limit = memory_rerank_candidate_limit
+        self._tag_max_per_artifact = tag_max_per_artifact
         self._handoff_artifact_id = handoff_artifact_id
         self._tracing = tracing
         self._scope_states: dict[str, _ScopeState] = {}
@@ -797,6 +865,7 @@ class RelationalContexts:
             id_factory=services.id_factory,
             tags=self.tags,
             connection=connection,
+            tag_limit=self._tag_max_per_artifact,
         )
 
     def dream(
@@ -859,14 +928,14 @@ class RelationalContexts:
         return report
 
     async def aclose_usage_recorder(self) -> None:
-        """Drain the usage recorder after its producers and before the database.
+        """Drain the statistics recorders after their producers and before the database.
 
         Ordering is load-bearing: closing the database first would reject the
         recorder's own write, and closing this before producers stop would drop
         records that were already accepted.
         """
 
-        await self._model_usage.close()
+        await asyncio.gather(self._model_usage.close(), self.recall_accounting.close())
 
     async def flush_model_usage(self) -> None:
         """Make usage accepted so far visible at an operation's completion boundary.
@@ -986,8 +1055,19 @@ class RelationalContexts:
         build: PreparedContextBuild,
         /,
     ) -> RecallTokenMeasurement | None:
-        estimator = self._services_for(scope_id).recall_tokens()
-        return None if estimator is None else await estimator.estimate(build)
+        scope = validate_scope_id(scope_id)
+        if self._token_estimator is None:
+            return None
+        # Queued accounting can outlive the request's scope lease. It needs no cached services or locks.
+        estimator = RelationalRecallTokenEstimator(
+            database=self.database,
+            scope_id=scope,
+            sources=self.repositories.sources,
+            artifacts=self.repositories.artifacts,
+            estimator=self._token_estimator,
+            read_timeout_seconds=self._recall_token_read_timeout_seconds,
+        )
+        return await estimator.estimate(build)
 
     async def _prompt_heads(self, scope_id: str, keys: tuple[str, ...]) -> dict[str, Prompt]:
         statement = select(ARTIFACT_HEADS_TABLE).where(
@@ -1444,10 +1524,7 @@ class RelationalContexts:
     async def rebuild_portable_projections(self, scope_ids: tuple[str, ...], /) -> None:
         """Rebuild target-local search projections after a logical restore."""
 
-        from powercontext.builtin.runtime.atomic_memory_rebuild import (
-            _publish_rebuilt_record,
-            rebuild_atomic_memory_evidence,
-        )
+        from powercontext.builtin.runtime.atomic_memory_rebuild import rebuild_atomic_memory_evidence
 
         for scope_id in scope_ids:
             async with self.database.transaction() as connection:
@@ -1455,13 +1532,8 @@ class RelationalContexts:
                 await connection.execute(
                     self.atomic_memory_index.table.delete().where(self.atomic_memory_index.table.c.scope_id == scope_id)
                 )
-                await connection.execute(
-                    self.atomic_memory_index.alias_table.delete().where(
-                        self.atomic_memory_index.alias_table.c.scope_id == scope_id
-                    )
-                )
             after = ""
-            rebuilt = aliases_rebuilt = 0
+            rebuilt = 0
             while True:
                 async with self.database.transaction() as connection:
                     heads = ARTIFACT_HEADS_TABLE
@@ -1470,8 +1542,8 @@ class RelationalContexts:
                         .where(
                             heads.c.scope_id == scope_id,
                             heads.c.family == AtomicMemory.family,
-                            (heads.c.lifecycle_state == "active")
-                            | ((heads.c.lifecycle_state == "deprecated") & heads.c.merged_into_id.is_not(None)),
+                            heads.c.lifecycle_state == "active",
+                            heads.c.merged_into_id.is_(None),
                             heads.c.artifact_id > after,
                         )
                         .order_by(heads.c.artifact_id)
@@ -1483,23 +1555,10 @@ class RelationalContexts:
                 if not records:
                     break
                 for record in records:
-                    publisher = self.atomic_memory.publisher
-                    fingerprint = publisher.profile_fingerprint
-                    prepared = await publisher.prepare(record.artifact.content)
+                    prepared = await self.atomic_memory.publisher.prepare(record.artifact.content)
                     async with self.database.transaction() as connection:
-                        await _publish_rebuilt_record(
-                            connection,
-                            self.atomic_memory_index,
-                            self.repositories.artifacts,
-                            publisher,
-                            scope_id,
-                            record,
-                            prepared,
-                            None,
-                            fingerprint,
-                        )
-                    aliases_rebuilt += int(record.state.state == "merged")
-                    rebuilt += int(record.state.state == "active")
+                        await self.atomic_memory.publisher.publish(connection, scope_id, record, prepared)
+                    rebuilt += 1
                 after = records[-1].artifact.artifact_id
             async with self.database.transaction() as connection:
                 projected = int(
@@ -1510,15 +1569,7 @@ class RelationalContexts:
                     )
                     or 0
                 )
-                aliases_projected = int(
-                    await connection.scalar(
-                        select(func.count())
-                        .select_from(self.atomic_memory_index.alias_table)
-                        .where(self.atomic_memory_index.alias_table.c.scope_id == scope_id)
-                    )
-                    or 0
-                )
-                if projected != rebuilt or aliases_projected != aliases_rebuilt:
+                if projected != rebuilt:
                     raise RuntimeError("restored Atomic Memory projection is incomplete")  # noqa: TRY003
                 await rebuild_atomic_memory_evidence(
                     connection, self.atomic_memory_index, sources=self.repositories.sources, scope_id=scope_id
@@ -1606,11 +1657,17 @@ class RelationalContexts:
         *,
         processing: ScopeInvocation | None = None,
         on_commit: ExperienceCommitHook | None = None,
+        automatic_approval: bool | None = None,
+        approval_security: WorkerSecurity | None = None,
         commit_lock: AbstractAsyncContextManager[None] | None = None,
     ) -> ExperienceIncubationResult:
         """Process one independent Task Outcome Source window for Review."""
 
         services = self._services_for(scope_id)
+        if automatic_approval is not None:
+            services = replace(
+                services, auto_approve_experience=automatic_approval, approval_security=approval_security
+            )
         if services.experience_pipeline is None:
             raise RuntimeError("Experience incubation pipeline is not configured")  # noqa: TRY003
         return await _RelationalExperienceIncubator(
@@ -1679,9 +1736,13 @@ class RelationalContexts:
             topic_writer=self._topic_memory_writer,
             handoff_writer=self._handoff_writer,
             model_usage=self._model_usage,
+            recall_accounting=self.recall_accounting,
             atomic_memory_processor=self.atomic_memory_processor,
             atomic_memory_service=self.atomic_memory.service,
             statistics_write_timeout_seconds=self._statistics_write_timeout_seconds,
+            auto_approve_experience=scope_id in self.experience_auto_approve_scopes,
+            auto_approve_skill=scope_id in self.skill_auto_approve_scopes,
+            approval_security=self.approval_security,
         )
 
 
@@ -1991,6 +2052,9 @@ class _RelationalExperienceIncubator:
                 )
                 if on_commit is not None:
                     await on_commit(connection, tuple(candidates))
+                if self._services.auto_approve_experience:
+                    for candidate in candidates:
+                        await self._services.approve_generated(connection, candidate)
                 if processing is not None:
                     await processing.complete(connection, remaining_work=action.through < high_watermark)
             return ExperienceIncubationResult(

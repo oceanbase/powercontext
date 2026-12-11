@@ -73,6 +73,7 @@
 ### 追跡と統制
 
 - **根拠のある記憶：** それぞれの記憶は、根拠となる Source と正確なリビジョンまでたどれ、Source 内の具体的な位置も示せます。
+- **タスクの結果：** Claude Code、Codex、OpenCode には、タスクが完了するか明示的に中断された時点で根拠を記録するよう、各ターンで案内が提示されます。
 - **レビューを経た変更：** 生成された経験とスキルはレビュー後にのみ想起され、Dream の改訂はあなたの承認後に反映されます。古くなった記憶は履歴を残したまま無効化できます。
 - **明確な境界：** Scope ごとにデータとアクセス権を分離します。運用テレメトリにはプロンプト、本文、モデルの応答は含まれません。
 
@@ -132,12 +133,12 @@ https://powercontext.oceanbase.io/en/llms.mdx/docs/get-started/agent-install/con
 <details>
 <summary><b>自分でインストールする</b></summary>
 
-Python 3.11+、Git、[uv](https://docs.astral.sh/uv/getting-started/installation/) と、接続する Agent の CLI が必要です。以下は macOS と Linux 向けに**PowerContext 1.6.0** をインストールする手順です。Windows のサポートは実験段階です。[インストールスクリプト](https://powercontext.oceanbase.io/en/docs/get-started/install-and-run/#install-with-the-recommended-script)を使えば、Python と uv も用意できます。
+Python 3.11+、Git、[uv](https://docs.astral.sh/uv/getting-started/installation/) と、接続する Agent の CLI が必要です。以下は macOS と Linux 向けに**PowerContext 1.6.2** をインストールする手順です。Windows のサポートは実験段階です。[インストールスクリプト](https://powercontext.oceanbase.io/en/docs/get-started/install-and-run/#install-with-the-recommended-script)を使えば、Python と uv も用意できます。
 
 ウィザードは英語で表示されます。Server 用の追加のモデル API なしで明示的な保存と想起を試すには、**Basic memory** を選んでください。自動抽出には、Generation と Embedding の認証情報を設定した **Full memory** が必要です。最初のストレージには SQLite が手軽です。
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.6.0"
+uv tool install --force "powercontext[cli,server]==1.6.2"
 mkdir -p powercontext-config && cd powercontext-config
 powercontext config init --language en --output .env
 powercontext config validate --env-file .env
@@ -162,7 +163,7 @@ powercontext capabilities
 Codex には対応するバージョンの連携をインストールします。
 
 ```bash
-powercontext setup codex --env-file .env --ref powercontext-v1.6.0
+powercontext setup codex --env-file .env --ref powercontext-v1.6.2
 powercontext doctor codex
 ```
 
@@ -221,8 +222,21 @@ Codex 連携は公式メンテナンス、その他の Agent と Python フレ�
 
 **アプリケーションとチーム** — [Python / HTTP / MCP](https://powercontext.oceanbase.io/en/docs/develop/interfaces/) · [Memory と Handoff](https://powercontext.oceanbase.io/en/docs/workflows/memory-and-handoff/) · [デプロイとアクセス制御](https://powercontext.oceanbase.io/en/docs/workflows/scopes-and-access/)
 
+## メンテナー Agent
+
+`pc-mate` は Feishu の会話と GitHub Issue を扱う常駐メンテナー Agent です。
+supervisor がメッセージの受信と重複排除、会話が静まるまでの待機、プロジェクト
+独自の四分類（`question`、`bug_report`、`feature_request`、`other`）の意図判定を
+行い、承認された作業を独立した Git worktree 内で動く agent に渡します。根拠と
+経験は PowerContext を通じて読み書きし、GitHub への書き込みはすべて
+メンテナーの確認を必要とします。
+
+[pc-mate：アーキテクチャ、設定、テスト手順 →](pc-mate/README.md)
+
 ## 最新情報
 
+- **2026-12-07 · [v1.6.2](https://powercontext.oceanbase.io/en/changelog/v1.6.2/)** — 独立してデプロイするメンテナー Agent「PC-Mate」を導入。GitHub と Feishu の議論をリポジトリの作業につなげ、明示的に有効化すると PR を作成します。Gateway の検索、Desktop の使いやすさ、記憶処理の信頼性を改善し、Server Docker イメージと Agent のインストール手順では組み込み seekDB をデフォルトにしました。
+- **2026-12-01 · [v1.6.1](https://powercontext.oceanbase.io/en/changelog/v1.6.1/)** — Atomic Memory の処理を改善し、Gateway と連携の信頼性、処理状況の可視化を改善。
 - **2026-11-23 · [v1.6.0](https://powercontext.oceanbase.io/en/changelog/v1.6.0/)** — ナレッジベースを初公開。Markdown と画像を取り込み、ハイブリッド検索で探し、Dashboard でバージョン管理されたチャンクを管理できます。Gateway は安定版になりビルド済みバイナリを提供し、記憶の抽出で Agent の会話のプロンプトキャッシュを再利用できます。
 - **2026-11-16 · [v1.5.2](https://powercontext.oceanbase.io/en/changelog/v1.5.2/)** — 書き込みのバッチ化とクエリの最適化。メンテナーの計測では、v1.5.1 と比べて書き込みスループットが約 190%、クエリスループットが約 171% 向上しました。Dashboard で処理の進捗、失敗の診断、トークン使用量を確認できます。
 - **2026-11-09 · [v1.5.1](https://powercontext.oceanbase.io/en/changelog/v1.5.1/)** — 記憶を Source 内の正確な位置までたどれるようになり、メトリクス、ログ、トレースを扱う監視スタックを任意で追加できます。
@@ -233,7 +247,7 @@ Codex 連携は公式メンテナンス、その他の Agent と Python フレ�
 ## さらに詳しく
 
 - [基本概念](https://powercontext.oceanbase.io/en/docs/get-started/core-concepts/) · [アーキテクチャと責任範囲](https://powercontext.oceanbase.io/en/docs/workflows/architecture/) · [プラグイン](https://powercontext.oceanbase.io/en/docs/develop/plugins/)
-- [Python / HTTP / MCP インターフェース](https://powercontext.oceanbase.io/en/docs/develop/interfaces/) · [Server のデプロイ](https://powercontext.oceanbase.io/en/docs/operate/deploy-server/)
+- [Python / HTTP / MCP インターフェース](https://powercontext.oceanbase.io/en/docs/develop/interfaces/) · [Server のデプロイ](https://powercontext.oceanbase.io/en/docs/operate/deploy-server/) · [Gateway のリクエストごとに Scope を選択する](docs/en/docs/operate/deploy-server.md#gateway-request-scope)
 - [トークン削減のベンチマーク](docs/benchmarks/token-savings/README.md) · [ブログ](https://powercontext.oceanbase.io/en/blog/)
 
 ## コミュニティ

@@ -286,7 +286,7 @@ async fn real_core_capture_commit_loss_recovers_same_record_and_prepare_is_not_r
         );
         assert!(matches!(
             client.capture(different).await,
-            Err(GateError::GateRejected(409))
+            Err(GateError::GateRejected(rejection)) if rejection.status == 409
         ));
     }
     let mut second = capture.clone();
@@ -479,6 +479,9 @@ async fn subscription_wire_evidence_blocks_release_through_real_core_and_http() 
             omit_content_type.store(omit, std::sync::atomic::Ordering::SeqCst);
             let request: CanonicalRequest = serde_json::from_value(json!({"model":"test","messages":[{"role":"user","content":["safe"],"content_null":false}],"output_limits":{"max_output_tokens":64},"store":if provider == "responses" { json!(false) } else { Value::Null }})).unwrap();
             let call = ManagedCall {
+                live: None,
+                target_protocol: "openai-responses".into(),
+                credential_target: None,
                 scope_id: scope.clone(),
                 target_profile: provider.into(),
                 request,
@@ -490,6 +493,7 @@ async fn subscription_wire_evidence_blocks_release_through_real_core_and_http() 
                 capture_prefix: false,
                 conversation_id: None,
                 sediment: false,
+                internal: false,
                 prepared_contexts: vec![],
             };
             let outcome = executor

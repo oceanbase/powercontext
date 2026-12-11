@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Install and inspect the ZCode plugin shared by the CLI and Windows desktop app."""
+"""Install and inspect the ZCode plugin shared by the CLI and desktop apps."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,12 +32,13 @@ from powercontext.cli.authorization import normalize_authorization
 from powercontext.cli.guidance import HOST_GUIDANCE, preserve_installed_guidance
 from powercontext.cli.installation import publish
 from powercontext.cli.system import Diagnostic, DiagnosticStatus, SetupError
-from powercontext.cli.transport import setup_environment, setup_transport_updates
+from powercontext.cli.transport import remove_connection, setup_environment, setup_transport_updates
 from powercontext.client.transport_policy import normalize_client_url
 
 PLUGIN_RELATIVE = Path(HOST_GUIDANCE["zcode"].plugin)
 OWNER_MARKER = ".powercontext-owned"
 DEFAULT_SERVER_URL = "http://127.0.0.1:8000"
+_MACOS_APPLICATIONS = Path("/Applications")
 
 
 def _endpoint(value: str) -> str:
@@ -59,7 +61,7 @@ def zcode_plugin_dir() -> Path:
 
 
 def zcode_executable() -> str | None:
-    """Locate a ZCode CLI build or the installed Windows desktop app."""
+    """Locate the ZCode CLI or a supported desktop installation."""
 
     explicit = os.environ.get("ZCODE_CLI_BIN")
     if explicit:
@@ -68,7 +70,12 @@ def zcode_executable() -> str | None:
     command = which("zcode.cmd" if os.name == "nt" else "zcode") or which("zcode")
     if command:
         return command
-    if os.name == "nt":
+    if sys.platform == "darwin":
+        for applications in (_MACOS_APPLICATIONS, Path.home() / "Applications"):
+            bundled_cli = applications / "ZCode.app/Contents/Resources/glm/zcode.cjs"
+            if bundled_cli.is_file():
+                return str(bundled_cli)
+    elif os.name == "nt":
         local_app_data = os.environ.get("LOCALAPPDATA")
         if local_app_data:
             desktop = Path(local_app_data) / "Programs" / "ZCode" / "ZCode.exe"
@@ -115,7 +122,15 @@ def _check_zcode_modules(destination: Path) -> Diagnostic:
         *(destination / "hooks" / name for name in ("session_start.mjs", "stop.mjs")),
         *(
             destination / "shared" / name
-            for name in ("settings.mjs", "transport.mjs", "scope.mjs", "observations.mjs", "context.mjs", "pending.mjs")
+            for name in (
+                "settings.mjs",
+                "transport.mjs",
+                "git-worktree.mjs",
+                "scope.mjs",
+                "observations.mjs",
+                "context.mjs",
+                "pending.mjs",
+            )
         ),
         *(destination / "scripts" / name for name in ("scope.mjs", "status.mjs", "doctor.mjs", "pending.mjs")),
     ]
@@ -234,7 +249,7 @@ class ZCodeInstaller:
 
     def install(self, source):
         if zcode_executable() is None:
-            raise SetupError("ZCode CLI or Windows desktop app was not found; set ZCODE_CLI_BIN for a built checkout")  # noqa: TRY003
+            raise SetupError("ZCode CLI or desktop app was not found. Set ZCODE_CLI_BIN to the CLI entry point.")  # noqa: TRY003
         with source.package("zcode") as plugin:
             config_path, destination = zcode_config_file(), zcode_plugin_dir()
             config = _read_config(config_path)
@@ -306,6 +321,27 @@ class ZCodeInstaller:
         )
         return {"server_url": endpoint}
 
+    def remove(self) -> dict[str, Any]:
+        """Drop the plugin directory from ``plugins.dirs``, delete the owned copy, and forget the connection."""
+        config_path, destination = zcode_config_file(), zcode_plugin_dir()
+        config = _read_config(config_path)
+        writes: dict[Path, bytes | None] = {}
+        removed: list[str] = []
+        plugins = config.get("plugins", {})
+        if str(destination) in plugins.get("dirs", []):
+            plugins["dirs"] = [item for item in plugins["dirs"] if item != str(destination)]
+            if plugins == {"enabled": True, "dirs": []}:  # Exactly the table that setup creates when it is missing.
+                del config["plugins"]
+            elif not plugins["dirs"]:
+                del plugins["dirs"]
+            writes[config_path] = (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode()
+            removed.append(f"{config_path} plugins.dirs {destination}")
+        if (destination / OWNER_MARKER).is_file() and not destination.is_symlink():
+            writes[destination] = None
+            removed.append(str(destination))
+        publish(writes=writes)
+        return {"removed": removed + remove_connection("zcode")}
+
     def verify(self, *, runtime_data_dir: Path | None = None, prepare: bool = False) -> dict[str, Diagnostic]:
         """Check CLI, registration, Hook, MCP, and Server independently."""
 
@@ -313,9 +349,7 @@ class ZCodeInstaller:
         failed = DiagnosticStatus.FAILED
         executable = zcode_executable()
         diagnostics = {
-            "zcode": Diagnostic(
-                ok if executable else failed, executable or "ZCode CLI or Windows desktop app was not found"
-            ),
+            "zcode": Diagnostic(ok if executable else failed, executable or "ZCode CLI or desktop app was not found"),
         }
         config_path = zcode_config_file()
         destination = zcode_plugin_dir()

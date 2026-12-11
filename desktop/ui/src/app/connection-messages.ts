@@ -59,7 +59,7 @@ export const connectionMessages = {
     profileMissing:
       "此 Desktop 未包含该兼容配置的验证记录。请选择可用配置，保存后重新检查连接。",
     compatibilityHint:
-      "配置表示已测试的 Server 构建，不证明远端二进制身份。请先核对部署版本。",
+      "配置表示已测试的 Server 构建，不证明远端二进制身份。请先核对安装版本。",
     discovery: "Server 发现",
     discovery_supported: "发现协议受支持；操作仍需要已验证的兼容配置。",
     discovery_missing:
@@ -137,7 +137,8 @@ export const connectionMessages = {
     scopeHint: "选择只影响此桌面，不创建范围或修改 Agent 绑定。",
     noConnection: "连接并明确启用服务后，才能选择范围。",
     noCompatibility: "请选择已验证的兼容配置并重新检查连接。",
-    compatibility_unverified: "请选择已验证的兼容配置并重新检查连接。",
+    compatibility_unverified:
+      "这个 Desktop 版本无法验证服务支持的操作。请检查服务地址和版本。",
     not_connected: "请先启用连接。",
     scope_required: "请先选择精确范围。",
     error: "操作未完成，请检查连接或输入。",
@@ -146,10 +147,6 @@ export const connectionMessages = {
     unauthorized: "Server 要求有效凭据。",
     forbidden: "当前身份无权执行此操作。",
     authentication_unavailable: "认证服务暂时不可用；不会改用匿名身份重试。",
-    integrity_failure:
-      "可信资源校验失败。请核对发行包和固定资源，不能跳过校验执行。",
-    process_failure:
-      "本机辅助进程未完成请求。请检查本机状态和持久操作结果，不会自动重放。",
     runtime_not_ready: "服务未提供此项运行能力。",
     tls: "证书或主机名验证失败。",
     redirect: "服务返回重定向，桌面未跟随。",
@@ -218,7 +215,7 @@ export const connectionMessages = {
     profileMissing:
       "This Desktop does not include a qualification record for this profile. Select an available profile, save, and check the connection again.",
     compatibilityHint:
-      "A profile identifies a tested Server build, not the identity of the remote binary. Check your deployment version.",
+      "A profile identifies a tested Server build, not the identity of the remote binary. Check the installed version.",
     discovery: "Server discovery",
     discovery_supported:
       "The discovery contract is supported; operations still require a verified compatibility profile.",
@@ -308,7 +305,7 @@ export const connectionMessages = {
     noCompatibility:
       "Select a verified compatibility profile and check the connection again.",
     compatibility_unverified:
-      "Select a verified compatibility profile and check the connection again.",
+      "This version of Desktop could not verify the Server's supported operations. Check the address and version.",
     not_connected: "Activate a connection first.",
     scope_required: "Select an exact scope first.",
     error: "The operation did not complete. Check the connection or input.",
@@ -320,10 +317,6 @@ export const connectionMessages = {
     forbidden: "This identity cannot perform this operation.",
     authentication_unavailable:
       "Authentication is temporarily unavailable. No anonymous retry was attempted.",
-    integrity_failure:
-      "Trusted resource verification failed. Check the distribution package and pinned resources; verification cannot be bypassed.",
-    process_failure:
-      "The local helper did not complete the request. Inspect local state and durable operation results; work is not replayed automatically.",
     runtime_not_ready: "The Server does not provide this runtime capability.",
     tls: "Certificate or hostname verification failed.",
     redirect: "The Server returned a redirect; Desktop did not follow it.",
@@ -347,7 +340,8 @@ export const connectionMessages = {
     invalid_response: "The response does not match the verified contract.",
     busy: "Another operation is in progress. Try again shortly.",
     not_found: "The target does not exist or is inaccessible.",
-    cursor_expired: "Pagination expired. Start again from the first page.",
+    cursor_expired:
+      "This pagination cursor is no longer valid. Start again from the first page.",
   },
 };
 export function connectionError(error: unknown, language: "zh" | "en"): string {
@@ -409,6 +403,25 @@ export function operationRestriction(
         ? discoveryMessage(report.discovery, language)
         : text.operation_unverified;
   }
+}
+
+export function checkReportFailureMessage(
+  report: CheckReport | undefined,
+  language: "zh" | "en",
+): string {
+  if (!report) {
+    return connectionError({ code: "compatibility_unverified" }, language);
+  }
+  const directError =
+    report.liveness.error ??
+    report.discovery?.error ??
+    report.connectionIdentity?.error ??
+    report.identity.error;
+  if (directError) return connectionError(directError, language);
+  if (report.discovery && report.discovery.status !== "supported") {
+    return discoveryMessage(report.discovery, language);
+  }
+  return connectionError({ code: "compatibility_unverified" }, language);
 }
 
 export function connectionErrorCode(error: unknown): string | null {

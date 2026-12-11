@@ -22,6 +22,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tomllib
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
@@ -32,7 +33,7 @@ from shutil import which
 from threading import Thread
 from time import monotonic
 from typing import Annotated, Any, cast
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
@@ -46,7 +47,7 @@ from powercontext.cli.installation import SetupError, setup
 from powercontext.cli.transport import is_remote_http
 from powercontext.client.settings import normalize_server_url
 from powercontext.client.transport_policy import resolve_client_transport
-from powercontext.http import HealthResponse, ReadinessResponse, ReadinessStatus
+from powercontext.http import ErrorResponse, HealthResponse, ReadinessResponse, ReadinessStatus
 from powercontext.paths import powercontext_data_dir
 from powercontext.transport import canonical_loopback_endpoint, is_loopback_host
 
@@ -57,6 +58,8 @@ DEFAULT_CLAUDE_CODE_SERVER_URL = "http://127.0.0.1:8000"
 DEFAULT_OPENCLAW_SERVER_URL = "http://127.0.0.1:8000"
 PLUGIN_NAME = "powercontext"
 CLAUDE_MARKETPLACE_NAME = "powercontext"
+# Allow the database probe and both sequential five-second security checks to finish.
+_DOCTOR_READINESS_TIMEOUT_SECONDS = 15
 _GITHUB_REPOSITORY = re.compile(r"^[^/\s]+/[^/\s]+$")
 _CODEX_REQUIRED_MCP_TOOLS = frozenset({"remember_memory", "search_memory"})
 # Keep the packaged checklist aligned with capability-bearing server-mcp tools in
@@ -206,6 +209,52 @@ def _dsh_pet_setup_bindings(
     return pet_bindings
 
 
+# Options that removal reads; every other setup option configures an installation and is rejected with --remove.
+_REMOVE_PARAMETERS = frozenset({"agents", "json_output", "profile", "dsh_command", "remove"})
+
+
+def _remove_agents(
+    context: typer.Context,
+    agents: list[str] | None,
+    *,
+    profile: str | None,
+    dsh_command: Path | None,
+    json_output: bool,
+) -> None:
+    from powercontext.cli.dsh_runtime import DshTarget
+    from powercontext.cli.hosts import report_agents, select_hosts
+    from powercontext.cli.installation import remove
+    from powercontext.client.transport_policy import load_client_settings
+
+    for parameter in context.command.params:
+        if parameter.name in _REMOVE_PARAMETERS or parameter.name is None:
+            continue
+        source = context.get_parameter_source(parameter.name)
+        if source is not None and source.name != "DEFAULT":  # Typer may carry its own Click enum.
+            # A paired boolean flag stores False when its "--no-" form was typed.
+            secondary = getattr(parameter, "secondary_opts", None)
+            typed = secondary if secondary and context.params.get(parameter.name) is False else parameter.opts
+            option = typed[0] if typed else parameter.name
+            raise typer.BadParameter(f"{option} cannot be combined with --remove")  # noqa: TRY003
+    selected = select_hosts(agents, json_output=json_output)
+    if (profile is not None or dsh_command is not None) and "dsh" not in selected:
+        raise typer.BadParameter("--profile and --dsh-command with --remove select a DSH profile; select dsh")  # noqa: TRY003
+    try:
+        dsh_profile = DshProfile(profile) if profile is not None else None
+    except ValueError as error:
+        choices = ", ".join(item.value for item in DshProfile)
+        raise typer.BadParameter(f"dsh profile must be one of: {choices}", param_hint="--profile") from error  # noqa: TRY003
+
+    def complete(host: str) -> dict[str, Any]:
+        if host != "dsh":
+            return remove(host)
+        saved = load_client_settings("dsh").get("profile", DshProfile.WEB)
+        target = DshTarget(dsh_profile or DshProfile(saved), str(dsh_command) if dsh_command is not None else None)
+        return remove(host, dsh_target=target)
+
+    report_agents(selected, complete, json_output=json_output)
+
+
 @setup_app.callback()
 def setup_agents(
     context: typer.Context,
@@ -243,6 +292,12 @@ def setup_agents(
     ] = None,
     minimax_command: Annotated[Path | None, typer.Option(help="MiniMax mcode launcher path.")] = None,
     env_file: Annotated[Path | None, typer.Option(help="Setup environment file; defaults to .env.")] = None,
+    remove: Annotated[
+        bool,
+        typer.Option(
+            "--remove", help="Undo setup for the selected agents; keeps the package, Server, data, and Scope bindings."
+        ),
+    ] = False,
 ) -> None:
     """Install, configure, activate and diagnose the selected agent integrations."""
     from powercontext.cli.hosts import (
@@ -255,6 +310,9 @@ def setup_agents(
     )
     from powercontext.cli.transport import setup_environment_file
 
+    if remove:
+        _remove_agents(context, agents, profile=profile, dsh_command=dsh_command, json_output=json_output)
+        return
     token = setup_environment_file.set(env_file)
     context.call_on_close(lambda: setup_environment_file.reset(token))
     selected = select_hosts(agents, json_output=json_output)
@@ -388,8 +446,27 @@ def _codex_plugin_root(marketplace: str, plugin_version: str) -> Path:
 
     if any(part in {"", ".", ".."} or "/" in part or "\\" in part for part in (marketplace, plugin_version)):
         raise SetupError("Invalid Codex plugin cache location")  # noqa: TRY003
-    codex_home = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))).expanduser()
-    return codex_home / "plugins" / "cache" / marketplace / PLUGIN_NAME / plugin_version
+    return _codex_home() / "plugins" / "cache" / marketplace / PLUGIN_NAME / plugin_version
+
+
+def _codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))).expanduser()
+
+
+def codex_checkout_links() -> tuple[list[tuple[str, Path]], list[str]]:
+    """Name Codex's local marketplace roots; ``codex plugin list`` fails once a configured root is gone."""
+    path = _codex_home() / "config.toml"
+    if not path.exists():
+        return [], []
+    try:
+        marketplaces = tomllib.loads(path.read_text(encoding="utf-8")).get("marketplaces")
+    except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+        return [], [f"the Codex config {path} could not be read"]
+    return [
+        (f"Codex marketplace {name}", Path(entry["source"]).expanduser())
+        for name, entry in (marketplaces.items() if isinstance(marketplaces, dict) else ())
+        if isinstance(entry, dict) and entry.get("source_type") == "local" and isinstance(entry.get("source"), str)
+    ], []
 
 
 def _sync_codex_plugin_runtime(plugin_root: Path, *options: str, timeout: float) -> subprocess.CompletedProcess[str]:
@@ -1076,14 +1153,23 @@ def _server_liveness_diagnostic(server_url: str) -> Diagnostic:
 
 def _server_readiness_diagnostic(server_url: str) -> Diagnostic:
     try:
-        status_code, payload = _request_json(server_url, "/health/ready")
-    except OSError:
+        status_code, payload = _request_json(server_url, "/health/ready", timeout=_DOCTOR_READINESS_TIMEOUT_SECONDS)
+    except OSError as error:
+        reason = error.reason if isinstance(error, URLError) else error
+        if isinstance(reason, TimeoutError):
+            return Diagnostic(status=DiagnosticStatus.FAILED, detail=f"{server_url} readiness request timed out")
         return Diagnostic(status=DiagnosticStatus.FAILED, detail=f"cannot reach {server_url}")
     if status_code not in {200, 503}:
         return Diagnostic(status=DiagnosticStatus.FAILED, detail=f"readiness returned HTTP {status_code}")
     try:
         readiness = ReadinessResponse.model_validate(payload)
     except ValidationError:
+        if status_code == 503:
+            with suppress(ValidationError):
+                code = ErrorResponse.model_validate(payload).error.code
+                if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", code):
+                    return Diagnostic(status=DiagnosticStatus.FAILED, detail=f"{server_url} error={code}")
+                return Diagnostic(status=DiagnosticStatus.FAILED, detail="readiness returned HTTP 503")
         return Diagnostic(status=DiagnosticStatus.FAILED, detail="readiness returned an invalid response")
     if status_code == 200 and readiness.status is ReadinessStatus.READY:
         diagnostic_status = DiagnosticStatus.OK
@@ -1105,7 +1191,9 @@ class _NoDiagnosticRedirects(HTTPRedirectHandler):
         return None
 
 
-def _request_json(server_url: str, path: str, *, authorization: str | None = None) -> tuple[int, object]:
+def _request_json(
+    server_url: str, path: str, *, authorization: str | None = None, timeout: float = 3
+) -> tuple[int, object]:
     request = Request(  # noqa: S310 - a user-selected diagnostics endpoint is expected.
         f"{server_url.rstrip('/')}{path}",
         headers={"Accept": "application/json", "User-Agent": "powercontext-doctor"},
@@ -1115,7 +1203,7 @@ def _request_json(server_url: str, path: str, *, authorization: str | None = Non
         request.add_header("Authorization", authorization)
         open_request = build_opener(_NoDiagnosticRedirects()).open
     try:
-        with open_request(request, timeout=3) as response:
+        with open_request(request, timeout=timeout) as response:
             return response.getcode(), _load_json(response)
     except HTTPError as error:
         try:
@@ -1191,6 +1279,38 @@ def _normalize_claude_marketplace_source(source: str, *, ref: str) -> str:
 def _claude_config_dir() -> Path:
     configured = os.environ.get("CLAUDE_CONFIG_DIR")
     return Path(configured).expanduser() if configured else Path.home() / ".claude"
+
+
+def _drop_plugin_options(settings: dict[str, Any], plugin_id: str, *, uninstalled: bool) -> list[str]:
+    """Drop the plugin's options, and the ``pluginConfigs`` mapping that setup creates once removal leaves it empty.
+
+    ``uninstalled`` says this removal uninstalled the plugin, which drops its options itself.
+    """
+    configs = settings.get("pluginConfigs")
+    if not isinstance(configs, dict):
+        return []
+    changed = [f"pluginConfigs.{plugin_id}"] if configs.pop(plugin_id, None) is not None else []
+    if not configs and (changed or uninstalled):
+        del settings["pluginConfigs"]
+        return changed or ["pluginConfigs"]
+    return changed
+
+
+def claude_checkout_links() -> tuple[list[tuple[str, Path]], list[str]]:
+    """Name Claude Code's directory marketplaces; Claude Code reports a load error once one is gone."""
+    path = _claude_config_dir() / "plugins" / "known_marketplaces.json"
+    if not path.exists():
+        return [], []
+    try:
+        marketplaces = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], [f"the Claude Code marketplace list {path} could not be read"]
+    links = []
+    for name, entry in marketplaces.items() if isinstance(marketplaces, dict) else ():
+        source = entry.get("source") if isinstance(entry, dict) else None
+        if isinstance(source, dict) and source.get("source") == "directory" and isinstance(source.get("path"), str):
+            links.append((f"Claude Code marketplace {name}", Path(source["path"]).expanduser()))
+    return links, []
 
 
 def _claude_marketplace(value: object, name: str) -> dict[str, Any] | None:
@@ -1376,6 +1496,18 @@ def _run_codex_json(*arguments: str) -> dict[str, Any]:
     return result
 
 
+def _codex_marketplace_offers_only_powercontext(marketplace: dict[str, Any]) -> bool:
+    """Recognize a marketplace that exists only to distribute PowerContext, as setup's own does."""
+    try:
+        manifest = json.loads(
+            (Path(marketplace["root"]) / ".agents" / "plugins" / "marketplace.json").read_text(encoding="utf-8")
+        )
+        names = {item["name"] for item in manifest["plugins"]}
+    except (OSError, KeyError, TypeError, ValueError):
+        return False
+    return names == {PLUGIN_NAME}
+
+
 def _installed_codex_plugin() -> dict[str, Any] | None:
     plugins = [
         item
@@ -1481,6 +1613,62 @@ class CodexInstaller:
         if value is not None:
             configure_codex_desktop_authorization(value)
         return {"authorization_state": state}
+
+    def remove(self) -> dict[str, Any]:
+        """Uninstall the plugin, drop a PowerContext-only marketplace, and forget the connection."""
+        from powercontext.cli.transport import remove_connection
+
+        if _codex_path_executable() is None:
+            # Codex may already be uninstalled; PowerContext's own state must still be removable.
+            removed, notes = self._clear_desktop_authorization()
+            return {
+                "removed": removed + remove_connection("codex"),
+                "host_registration": "not_checked",
+                "notes": [
+                    "Codex CLI is not on PATH, so the Codex plugin registration was not checked; if Codex is still "
+                    f"installed, find the plugin with `codex plugin list` and run `codex plugin remove {PLUGIN_NAME}@<marketplace>`.",
+                    *notes,
+                ],
+            }
+        removed: list[str] = []
+        names = {PLUGIN_NAME}
+        for item in _run_codex_json("plugin", "list")["installed"]:
+            if item["name"] == PLUGIN_NAME and item["installed"]:
+                names.add(item["marketplaceName"])
+                _run_codex_json("plugin", "remove", f"{PLUGIN_NAME}@{item['marketplaceName']}")
+                removed.append(f"Codex plugin {PLUGIN_NAME}@{item['marketplaceName']}")
+        used = {item.get("marketplaceName") for item in _run_codex_json("plugin", "list")["installed"]}
+        for marketplace in _run_codex_json("plugin", "marketplace", "list")["marketplaces"]:
+            name = marketplace.get("name")
+            if name in names and name not in used and _codex_marketplace_offers_only_powercontext(marketplace):
+                _run_codex_json("plugin", "marketplace", "remove", name)
+                removed.append(f"Codex marketplace {name}")
+        cleared, notes = self._clear_desktop_authorization()
+        return {"removed": removed + cleared + remove_connection("codex"), "notes": notes}
+
+    @staticmethod
+    def _clear_desktop_authorization() -> tuple[list[str], list[str]]:
+        """Delete the Windows user environment value that setup wrote, before the credential that identifies it goes.
+
+        The credential records its own Server URL, so this works after the Client settings are gone. A value that
+        doesn't match it may be the user's own, so it stays with a note.
+        """
+        from powercontext.cli.authorization import (
+            clear_codex_desktop_authorization,
+            credential_path,
+            read_codex_desktop_authorization,
+            stored_authorization,
+        )
+
+        if read_codex_desktop_authorization() is None:
+            return [], []
+        stored = stored_authorization(credential_path("codex"))
+        if stored is not None and clear_codex_desktop_authorization(stored):
+            return ["Windows user environment POWERCONTEXT_CODEX_AUTHORIZATION"], []
+        return [], [
+            "The Windows user environment value POWERCONTEXT_CODEX_AUTHORIZATION can't be matched to PowerContext's "
+            "saved Codex credential, so it stays; if setup wrote it, delete it from your user environment variables."
+        ]
 
     def verify(self) -> dict[str, Diagnostic]:
         """Collect plugin and native MCP diagnostics for the optional Codex integration."""
@@ -1680,6 +1868,60 @@ class ClaudeInstaller:
             allow_insecure_http=connection.allow_insecure_http,
         )
         return {"authorization_state": configure_connection(connection, writes=updates)}
+
+    def remove(self) -> dict[str, Any]:
+        """Uninstall the user-scope plugin, its unused Marketplace and status line, and forget the connection."""
+        from powercontext.cli.installation import write_bytes
+        from powercontext.cli.transport import remove_connection
+
+        plugin_id = f"{PLUGIN_NAME}@{CLAUDE_MARKETPLACE_NAME}"
+        removed: list[str] = []
+        cli_available = which("claude") is not None
+        plugins: object = None
+        uninstalled = False
+        if cli_available:
+            if _claude_plugin(_run_claude_json("plugin", "list"), scope="user") is not None:
+                _run_claude("plugin", "uninstall", plugin_id, "--scope", "user")
+                removed.append(f"Claude Code plugin {plugin_id}")
+                uninstalled = True
+            plugins = _run_claude_json("plugin", "list")
+            marketplace_used = isinstance(plugins, list) and any(
+                isinstance(item, dict) and str(item.get("id", "")).endswith(f"@{CLAUDE_MARKETPLACE_NAME}")
+                for item in plugins
+            )
+            marketplaces = _run_claude_json("plugin", "marketplace", "list")
+            if not marketplace_used and _claude_marketplace(marketplaces, CLAUDE_MARKETPLACE_NAME) is not None:
+                _run_claude("plugin", "marketplace", "remove", CLAUDE_MARKETPLACE_NAME)
+                removed.append(f"Claude Code marketplace {CLAUDE_MARKETPLACE_NAME}")
+        settings_file = _claude_config_dir() / "settings.json"
+        try:
+            settings = json.loads(settings_file.read_text(encoding="utf-8")) if settings_file.exists() else {}
+        except (OSError, UnicodeError, json.JSONDecodeError) as error:
+            raise SetupError(f"Cannot read Claude Code settings at {settings_file}: {error}") from error  # noqa: TRY003
+        if not isinstance(settings, dict):
+            raise SetupError(f"Claude Code settings at {settings_file} must contain a JSON object.")  # noqa: TRY003
+        changed = []
+        if _is_powercontext_statusline(settings.get("statusLine")):
+            del settings["statusLine"]
+            changed.append("statusLine")
+        # Claude Code drops these options on uninstall; an earlier manual uninstall may have left them. Without the
+        # CLI an installed plugin cannot be ruled out, so its options stay.
+        if cli_available and _claude_plugin(plugins) is None:
+            changed += _drop_plugin_options(settings, plugin_id, uninstalled=uninstalled)
+        if changed:
+            write_bytes(settings_file, (json.dumps(settings, indent=2) + "\n").encode())
+            removed.extend(f"{settings_file} {name}" for name in changed)
+        removed += remove_connection("claude-code")
+        if cli_available:
+            return {"removed": removed}
+        return {
+            "removed": removed,
+            "host_registration": "not_checked",
+            "notes": [
+                "Claude Code CLI is not on PATH, so the Claude Code plugin registration was not checked; if Claude Code "
+                f"is still installed, run `claude plugin uninstall {plugin_id} --scope user`."
+            ],
+        }
 
     def verify(self) -> dict[str, Diagnostic]:
         """Collect diagnostics for the optional Claude Code integration."""

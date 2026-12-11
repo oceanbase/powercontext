@@ -235,9 +235,11 @@ def _topic_memory_diagnostics(code: str) -> ProcessingDiagnostics | None:
     return None
 
 
-def _dream_error_diagnostics(code: str) -> ProcessingDiagnostics | None:
+def classify_dream_code(code: str | None) -> ProcessingDiagnostics | None:
     """Classify the bounded Dream and Evidence rejection vocabulary."""
 
+    if not code:
+        return None
     value = code.lower()
     if value == "capability_unavailable":
         return ProcessingDiagnostics(
@@ -360,6 +362,7 @@ def processing_error_code(exception_type: type[BaseException] | str, error_code:
     """Expose only known categories, never exception messages or custom codes."""
 
     known_codes = {
+        "InferenceBudgetExceededError": "inference_budget_exceeded",
         "InferenceConfigurationError": "model_configuration_error",
         "PydanticAIConfigurationError": "model_configuration_error",
         "InferenceTimeoutError": "model_timeout",
@@ -480,6 +483,25 @@ def classify_processing_error(error: BaseException) -> ProcessingDiagnostics | N
     names = {base.__name__ for base in type(error).__mro__}
     operation = getattr(error, "operation", None)
     stage = stage_for_operation(operation)
+    if "InferenceBudgetExceededError" in names:
+        decision = getattr(error, "decision", None)
+        dimension = getattr(decision, "dimension", None)
+        tokens = getattr(decision, "unit", None) == "tokens"
+        input_tokens = tokens and dimension in {"input_tokens", "embedding_item_tokens", "embedding_batch_tokens"}
+        reason = (
+            ProcessingFailureReason.TIMEOUT
+            if dimension == "deadline"
+            else ProcessingFailureReason.CONTEXT_OVERFLOW
+            if dimension in {"context_tokens", "input_tokens", "embedding_item_tokens", "embedding_batch_tokens"}
+            else ProcessingFailureReason.USAGE_LIMIT
+        )
+        return ProcessingDiagnostics(
+            stage=stage_for_operation(getattr(decision, "operation", None)) or ProcessingStage.BUSINESS_VALIDATION,
+            reason=reason,
+            estimated_input_tokens=getattr(decision, "estimated_value", None) if input_tokens else None,
+            effective_budget=getattr(decision, "limit_value", None) if tokens else None,
+            token_estimator_id=getattr(decision, "estimator_id", None) if tokens else None,
+        )
     if "InferenceTimeoutError" in names or isinstance(error, TimeoutError):
         return ProcessingDiagnostics(stage=stage, reason=ProcessingFailureReason.TIMEOUT)
     if "InferenceUnavailableError" in names:
@@ -602,7 +624,7 @@ def classify_processing_error(error: BaseException) -> ProcessingDiagnostics | N
             failure_location=capability or None,
         )
     if "DreamError" in names:
-        return _dream_error_diagnostics(str(getattr(error, "code", "") or ""))
+        return classify_dream_code(str(getattr(error, "code", "") or ""))
     if "InvalidHandoffGenerationError" in names:
         return _handoff_error_diagnostics(str(getattr(error, "code", "") or ""))
     if "HandoffGenerationUnavailableError" in names:
@@ -625,7 +647,7 @@ def classify_processing_error(error: BaseException) -> ProcessingDiagnostics | N
         return _prompt_error_diagnostics(getattr(error, "code", None))
     if "EvidenceResolutionError" in names:
         code = str(getattr(error, "code", "") or "").lower()
-        return _dream_error_diagnostics(code)
+        return classify_dream_code(code)
     return None
 
 

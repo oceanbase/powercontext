@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 from desktop_candidate import (
     MANIFEST,
+    REQUIRED_TARGETS,
     TARGETS,
     UNQUALIFIED,
     assemble,
@@ -54,6 +55,17 @@ def synthetic_target(root: Path, target: str) -> str:
     wheel = f"powercontext-{RELEASE['server_version']}-py3-none-any.whl"
     for name in (package_name(RELEASE, target), wheel, names["server_archive"], names["ops_archive"]):
         (path / name).write_bytes(name.encode())
+    if target == "linux-x86_64":
+        package = path / package_name(RELEASE, target)
+        write(
+            path / "linux-package-evidence.json",
+            {
+                "format_version": 1,
+                "status": "debian_package_contract_passed",
+                "package": {"architecture": "amd64"},
+                "package_sha256": digest(package),
+            },
+        )
     producer = {"git_commit": SOURCE, "matches_committed_files": True}
     interpreter = {
         "platform": platform,
@@ -155,7 +167,7 @@ def synthetic_target(root: Path, target: str) -> str:
 
 @pytest.fixture
 def legs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    wheel_shas = {synthetic_target(tmp_path, target) for target in TARGETS}
+    wheel_shas = {synthetic_target(tmp_path, target) for target in REQUIRED_TARGETS}
     [wheel_sha] = wheel_shas
     matching = {
         "id": "matching",
@@ -163,7 +175,6 @@ def legs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "contractSha256": OPERATIONS["contractSha256"],
         "artifactSha256": wheel_sha,
         "operations": list(OPERATIONS["operations"]),
-        "evidence": "desktop/VALIDATION.md",
     }
     profiles = [
         matching,
@@ -192,10 +203,18 @@ def test_assemble_without_linux_and_never_promote_a_candidate(legs: Path) -> Non
     assert manifest["publishable"] is False
     assert set(manifest["targets"]) == {"windows-x86_64", "macos-arm64", "macos-x86_64"}
     target = manifest["targets"]["macos-arm64"]
-    assert target["qualification"]["matching_product_records"] == [
-        {"id": "matching", "evidence": "desktop/VALIDATION.md"}
-    ]
+    assert target["qualification"]["matching_product_records"] == [{"id": "matching"}]
     assert target["assets"]["desktop"]["name"] == "macos-arm64/powercontext-desktop-1.0.0-macos-arm64.dmg"
+
+
+def test_assemble_can_include_linux_as_an_optional_candidate_target(legs: Path) -> None:
+    synthetic_target(legs, "linux-x86_64")
+    assemble(legs, RELEASE)
+    manifest = json.loads((legs / MANIFEST).read_bytes())
+    assert set(manifest["targets"]) == set(TARGETS)
+    assert manifest["targets"]["linux-x86_64"]["assets"]["desktop"]["name"] == (
+        "linux-x86_64/powercontext-desktop-1.0.0-linux-x86_64.deb"
+    )
 
 
 @pytest.mark.parametrize(
@@ -225,10 +244,10 @@ def test_assembly_rejects_incomplete_or_unbound_required_outputs(legs: Path, wro
     assert not (legs / MANIFEST).exists()
 
 
-def test_rejects_preview_bundle_before_staging(tmp_path: Path) -> None:
+def test_staging_rejects_package_for_wrong_version(tmp_path: Path) -> None:
     nsis = tmp_path / "nsis"
     nsis.mkdir()
-    (nsis / "PowerContext Desktop Preview_0.1.0_x64-setup.exe").write_bytes(b"internal")
+    (nsis / "PowerContext Desktop_0.1.0_x64-setup.exe").write_bytes(b"different version")
     with pytest.raises(ValueError, match="normal product bundle"):
         stage_target(tmp_path / "output", tmp_path, tmp_path, tmp_path, tmp_path, RELEASE, "windows-x86_64")
 

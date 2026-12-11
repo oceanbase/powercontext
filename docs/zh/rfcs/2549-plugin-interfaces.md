@@ -425,7 +425,7 @@ class ArtifactPlugin(BaseModel):          # 字段见指南级说明 4.2
 - 声明在构造时校验，包括调度组合、`inputs` 与 `scopes` 的依赖、时限关系和 family 命名。`setup` 必须是 async 函数。
 - 声明中除 `setup`、`definitions` 等代码对象外的部分可以序列化，Server 在检查子进程中得到它，
   用于注册 binding 和回答运维查询。
-- 检查时，core 记录插件目录的**代码指纹**（按文件内容计算）。Worker 和宿主进程导入插件前核对，不一致则调用失败并提示
+- 检查时，core 记录插件目录的**代码指纹**（按文件内容计算，`.pluginignore` 列出的顶层子项除外，见 RFC #2579 1.1）。Worker 和宿主进程导入插件前核对，不一致则调用失败并提示
   重启 Server，同一个 Server 进程中的调用不会混用新旧代码。
 
 ### 1.2 上下文

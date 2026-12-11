@@ -58,6 +58,11 @@ COPIES = {
         f"{_HERMES}/powercontext_client_config.py",
         f"{_WORKBUDDY}/hooks/powercontext_client_config.py",
     ),
+    "git_worktree.py": (
+        f"{_BUB}/_git_worktree.py",
+        f"{_HERMES}/git_worktree.py",
+        f"{_WORKBUDDY}/hooks/git_worktree.py",
+    ),
     "prepared_context.py": (
         f"{_HERMES}/prepared_context.py",
         f"{_WORKBUDDY}/hooks/prepared_context.py",
@@ -80,11 +85,22 @@ TYPESCRIPT_COPIES = {
         f"{_OPENCLAW}/src/flush-progress.ts",
         f"{_PI}/src/flush-progress.ts",
     ),
+    "git-worktree.ts": (
+        f"{_DSH}/src/git-worktree.ts",
+        f"{_OPENCODE}/src/git-worktree.ts",
+        f"{_PI}/src/git-worktree.ts",
+    ),
     "prompt-privacy.ts": (
         f"{_DSH}/src/prompt-privacy.ts",
         f"{_OPENCLAW}/src/prompt-privacy.ts",
         f"{_OPENCODE}/src/prompt-privacy.ts",
         f"{_PI}/src/prompt-privacy.ts",
+    ),
+    "recall-query.ts": (
+        f"{_DSH}/src/recall-query.ts",
+        f"{_OPENCLAW}/src/recall-query.ts",
+        f"{_OPENCODE}/src/recall-query.ts",
+        f"{_PI}/src/recall-query.ts",
     ),
     "transport.ts": (
         f"{_DSH}/src/transport.ts",
@@ -96,9 +112,17 @@ TYPESCRIPT_COPIES = {
 # Kimi Code and ZCode run their hooks with Node.js straight from the installed plugin, with no build step, so they get
 # JavaScript copies.
 JAVASCRIPT_COPIES = {
+    "git-worktree.ts": (
+        f"{_KIMI_CODE}/shared/git-worktree.mjs",
+        f"{_ZCODE}/shared/git-worktree.mjs",
+    ),
     "prompt-privacy.ts": (
         f"{_KIMI_CODE}/shared/prompt-privacy.mjs",
         f"{_ZCODE}/shared/prompt-privacy.mjs",
+    ),
+    "recall-query.ts": (
+        f"{_KIMI_CODE}/shared/recall-query.mjs",
+        f"{_ZCODE}/shared/recall-query.mjs",
     ),
 }
 # The single-file copies, each table with the directory its modules come from.
@@ -143,7 +167,7 @@ _CONST_ASSERTION = re.compile(r"(?<=[\])}])\s+as\s+const(?=[;,)]?$)")
 _TYPESCRIPT_ONLY = re.compile(
     r"^\s*(?:export\s+)?(?:declare|type|interface|enum|namespace|abstract)\b|^\s*(?:import|export)\s+type\b|"
     r"^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*[!:]|\bfunction\b|\([^()]*:[^()]*\)\s*(?::[^=]*)?=>|"
-    r"\bas\s+\S|\bsatisfies\b|\b(?:private|protected|public|readonly)\s+\w|\w!\.|\w<(?![<=])"
+    r"\bas\s+\S|\bsatisfies\b|\b(?:private|protected|public|readonly)\s+\w|[\w$)\]]!(?!=)|\w<(?![<=])"
 )
 # Stands in for every character of a comment or literal, so that no pattern matches inside one.
 _MASK = "\0"

@@ -34,7 +34,7 @@ pin: false
 
 Magpie 的入口支持 OpenAI Chat Completions、Responses、Anthropic Messages 和 Gemini 四种协议，所以几个客户端可以用各自熟悉的协议访问它。提供方只支持其中一种协议时，网关负责转换，插件不用要求客户端先改成统一格式。
 
-路由组则把多个模型或账号放在同一个选择下。下图能看到，一个 Agent 的请求如何经过 Magpie，到达某个提供方。配好备用账号或路由后，上游额度耗尽或不可用时才有别的候选可用；只配一个账号，当然还是会遇到它本身的限制。
+路由组则把多个模型或账号放在同一个选择下。下图展示了 Agent 的请求如何经过 Magpie 到达提供方。配置备用账号或路由后，上游额度耗尽或不可用时可以自动切换候选模型。
 
 [![Magpie 官方文档中的 Routing 页面，显示 Agent 到提供方的路由](../../../assets/blog/magpie-gateway-powercontext-memory/magpie-routing.zh.png)](../../../assets/blog/magpie-gateway-powercontext-memory/magpie-routing.zh.png)
 
@@ -46,7 +46,7 @@ Magpie 的入口支持 OpenAI Chat Completions、Responses、Anthropic Messages 
 
 [PowerContext](https://github.com/oceanbase/powercontext/blob/master/README_CN.md) 是 OceanBase 开源的 Agent 上下文服务。它可以独立部署，通过 HTTP、MCP 或 SDK 接入，也可以嵌入应用。本文用的是独立 Server，Magpie 插件只负责连接。
 
-“记忆服务”听起来像是把聊天记录存进数据库，但仅有记录还不够。一次迁移讨论里，可能同时有尝试过的方案、已经否决的建议、最后确认的约束，以及还没做完的事情。下次换个 Agent 接手，最需要的通常是后面两项，而不是把整场讨论重新读一遍。
+“记忆服务”听起来像是把聊天记录存进数据库，但仅有记录还不够。一次迁移讨论里，可能同时有尝试过的方案、已经否决的建议、最后确认的约束，以及还没做完的事情。下次换个 Agent 接手，通常需要的是后面两项，而不是把整场讨论重新读一遍。
 
 PowerContext 里有几个名字需要先交代一下，后面的代码会用到。
 
@@ -54,9 +54,24 @@ PowerContext 里有几个名字需要先交代一下，后面的代码会用到�
 
 到了召回时，插件调用 `context/prepare`，拿到本次查询相关的 **PreparedContext**。它是这次要补给模型的参考文本，有字节预算；服务里保存的内容再多，也不必每次全部发给模型。
 
-[![PowerContext 中 Scope、Source、Memory 与 PreparedContext 的关系](../../../assets/blog/magpie-gateway-powercontext-memory/context-model.zh.svg)](../../../assets/blog/magpie-gateway-powercontext-memory/context-model.zh.svg)
-
-图 3：从原始材料到本轮参考上下文。图里的其他家族属于 PowerContext 的能力，本文插件主要用到召回和对话 Source 写入。
+<figure class="fig" id="fig-context-model">
+<div class="fig-canvas" style="--fw:960;--fh:384" role="img" aria-label="PowerContext 中 Scope、Source、Memory 与 PreparedContext 的关系">
+<svg viewBox="0 0 960 384">
+<path class="fig-wire accent" d="M284 128 L344 128" marker-end="url(#fig-arrow-accent)"/>
+<path class="fig-wire accent" d="M610 128 L670 128" marker-end="url(#fig-arrow-accent)"/>
+</svg>
+<div class="fig-panel accent" style="--x:0;--y:0;--w:960;--h:384"><header><b>同一项目 / 工作作用域</b><span>Scope 组织相关数据；Scope ID 不代表用户身份或执行授权</span></header></div>
+<div class="fig-box start" style="--x:24;--y:64;--w:260;--h:128"><b>Source 证据</b><span>对话、文档、任务结果</span><span>原始材料与来源标识</span></div>
+<div class="fig-box start accent" style="--x:350;--y:64;--w:260;--h:128"><b>Memory / Artifact</b><span>决定、约束、事实、下一步</span><span>稳定 ID + revision + sources</span></div>
+<div class="fig-box start" style="--x:676;--y:64;--w:260;--h:128"><b>context/prepare</b><span>按查询与配置选择内容</span><span>受预算约束的参考文本</span></div>
+<span class="fig-label muted" style="--x:24;--y:222">其他上下文有各自的职责与工作流，不会因存回对话而全部自动生成</span>
+<div class="fig-card" style="--x:24;--y:260;--w:216;--h:96"><b>Profile</b><span>用户与工作方式偏好</span></div>
+<div class="fig-card" style="--x:256;--y:260;--w:216;--h:96"><b>Handoff</b><span>已确认的进展与交接</span></div>
+<div class="fig-card" style="--x:488;--y:260;--w:216;--h:96"><b>Experience</b><span>任务经验，评审后复用</span></div>
+<div class="fig-card" style="--x:720;--y:260;--w:216;--h:96"><b>Skill</b><span>受管流程，显式导出</span></div>
+</div>
+<figcaption>图 3：原始材料如何转为本轮参考上下文。图里的其他家族属于 PowerContext 的能力，本文插件主要用到召回和对话 Source 写入。</figcaption>
+</figure>
 
 这些内容归在一个 Scope 里，可以按项目或工作范围组织。几个客户端要读同一份项目记忆，就需要解析到同一个有权访问的 Scope。Scope ID 用来选数据，具体能不能访问，还要由服务端鉴权决定。
 
@@ -84,13 +99,29 @@ PowerContext 里有几个名字需要先交代一下，后面的代码会用到�
 
 接入 PowerContext，可以给客户端配置 MCP，让 Agent 自己决定什么时候查询、写入，或者记录任务结果。我想补的是自动召回：只要模型请求经过 Magpie，就先查一次相关上下文，客户端不用再单独安装记忆 MCP 或 Skill。
 
-这两种接法可以同时使用。比如每轮自动补充项目约定，而任务真正完成后，再由 Agent 显式记录结果。
+这两种接法可以同时使用。比如每轮自动补充项目约定，而任务完成后，再由 Agent 显式记录结果。
 
 PowerContext 现在也有[官方 Rust Gateway](https://github.com/oceanbase/powercontext/blob/master/gateway/README.md)，可以作为另一种接入方式。我这里保留 Magpie 作为入口，是因为几个客户端的模型配置、路由和协议适配已经在它那里管理。下文记录的是这次插件开发，后面的独立实验固定使用 PowerContext 1.3.0。
 
-[![MCP 或 SDK 显式工具路径与 Magpie 网关自动召回路径](../../../assets/blog/magpie-gateway-powercontext-memory/integration-choices.zh.svg)](../../../assets/blog/magpie-gateway-powercontext-memory/integration-choices.zh.svg)
-
-图 6：Agent 主动调用工具，以及网关自动召回，分别适合不同的操作。
+<figure class="fig" id="fig-integration-choices">
+<div class="fig-canvas" style="--fw:960;--fh:330" role="img" aria-label="MCP 或 SDK 显式工具路径与 Magpie 网关自动召回路径">
+<svg viewBox="0 0 960 330">
+<path class="fig-wire" d="M304 94 L334 94" marker-end="url(#fig-arrow)"/>
+<path class="fig-wire" d="M620 94 L650 94" marker-end="url(#fig-arrow)"/>
+<path class="fig-wire accent" d="M304 266 L334 266" marker-end="url(#fig-arrow-accent)"/>
+<path class="fig-wire accent" d="M620 266 L650 266" marker-end="url(#fig-arrow-accent)"/>
+</svg>
+<div class="fig-panel" style="--x:0;--y:0;--w:960;--h:152"><header><b>路径 A：Agent 主动调用</b></header></div>
+<div class="fig-box" style="--x:24;--y:60;--w:280;--h:68"><b>客户端中的 Agent</b></div>
+<div class="fig-box" style="--x:340;--y:60;--w:280;--h:68"><b>MCP / SDK 工具</b></div>
+<div class="fig-box" style="--x:656;--y:60;--w:280;--h:68"><b>PowerContext</b></div>
+<div class="fig-panel accent" style="--x:0;--y:172;--w:960;--h:152"><header><b>路径 B：网关自动召回与可选捕获</b></header></div>
+<div class="fig-box" style="--x:24;--y:232;--w:280;--h:68"><b>客户端的模型请求</b></div>
+<div class="fig-box" style="--x:340;--y:232;--w:280;--h:68"><b>Magpie + hook</b></div>
+<div class="fig-box" style="--x:656;--y:232;--w:280;--h:68"><b>PowerContext</b></div>
+</div>
+<figcaption>图 6：Agent 主动调用工具，以及网关自动召回，分别适合不同的操作。</figcaption>
+</figure>
 
 第一个问题出在 Magpie 当时的插件入口上。原有网关中间件是同步执行的，适合改请求字段；我要做的召回却需要发 HTTP 请求，等 PowerContext 返回以后，才能继续请求模型。
 
@@ -112,9 +143,36 @@ PowerContext 现在也有[官方 Rust Gateway](https://github.com/oceanbase/powe
 
 插件最终的请求过程如下。先解析已有 Scope，再取上下文；第一轮还会并行取一份最近已提交的 Handoff 提示。结果被追加到最新用户消息后，才发给模型。
 
-[![Magpie 与 PowerContext 的同步召回、异步存回和后台提炼链路](../../../assets/blog/magpie-gateway-powercontext-memory/architecture.zh.svg)](../../../assets/blog/magpie-gateway-powercontext-memory/architecture.zh.svg)
-
-图 7：请求前的召回和回复后的存回。配图均可点击查看原图。
+<figure class="fig" id="fig-architecture">
+<div class="fig-canvas" style="--fw:960;--fh:446" role="img" aria-label="Magpie 与 PowerContext 的同步召回、异步存回和后台提炼链路">
+<svg viewBox="0 0 960 446">
+<path class="fig-wire" d="M210 38 L294 38" marker-end="url(#fig-arrow)"/>
+<path class="fig-wire accent" d="M530 38 L744 38" marker-end="url(#fig-arrow-accent)"/>
+<path class="fig-wire accent" d="M438 76 L438 134" marker-end="url(#fig-arrow-accent)"/>
+<path class="fig-wire accent" d="M530 172 L575 172 Q585 172 585 162 L585 149 Q585 139 595 139 L634 139" marker-end="url(#fig-arrow-accent)"/>
+<path class="fig-wire accent" d="M530 172 L575 172 Q585 172 585 182 L585 199 Q585 209 595 209 L634 209" marker-end="url(#fig-arrow-accent)"/>
+<path class="fig-wire dashed" d="M340 76 L340 94 Q340 104 330 104 L240 104 Q230 104 230 114 L230 358 Q230 368 240 368 L294 368" marker-end="url(#fig-arrow)"/>
+<path class="fig-wire dashed" d="M530 368 L634 368" marker-end="url(#fig-arrow)"/>
+<path class="fig-wire dashed" d="M780 368 L814 368" marker-end="url(#fig-arrow)"/>
+<path class="fig-wire accent" d="M640 432 L676 432"/>
+<path class="fig-wire dashed" d="M0 432 L36 432"/>
+</svg>
+<div class="fig-box" style="--x:0;--y:0;--w:210;--h:76"><b>客户端</b><span>保留工具执行权</span></div>
+<div class="fig-box accent" style="--x:300;--y:0;--w:230;--h:76"><b>Magpie + hook</b><span>限定字段改写</span></div>
+<div class="fig-box" style="--x:750;--y:0;--w:210;--h:76"><b>上游模型</b><span>一次推理请求</span></div>
+<span class="fig-label accent center small" style="--x:640;--y:12">追加参考文本</span>
+<div class="fig-box accent" style="--x:300;--y:140;--w:230;--h:64"><b>1. 解析已有 Scope</b></div>
+<div class="fig-box start" style="--x:640;--y:112;--w:320;--h:54"><b>2a. <code>context/prepare</code></b></div>
+<div class="fig-box start" style="--x:640;--y:182;--w:320;--h:54"><b>2b. <code>handoff/hint</code>（首轮可选）</b></div>
+<div class="fig-box" style="--x:300;--y:330;--w:230;--h:76"><b>暂存，合适时机写入</b><span>capture 默认关闭</span></div>
+<span class="fig-label muted end small" style="--x:222;--y:250">回复完成通知</span>
+<div class="fig-box fill" style="--x:640;--y:336;--w:140;--h:64"><b>Source</b></div>
+<div class="fig-box fill" style="--x:820;--y:336;--w:140;--h:64"><b>Memory</b></div>
+<span class="fig-label muted small" style="--x:686;--y:423">召回：推理前等待，失败时放行</span>
+<span class="fig-label muted small" style="--x:46;--y:423">存回与提炼：不阻塞回复流</span>
+</div>
+<figcaption>图 7：请求前的召回和回复后的存回。</figcaption>
+</figure>
 
 ## 第一轮补进去的记忆，第二轮会消失
 
@@ -124,11 +182,35 @@ PowerContext 现在也有[官方 Rust Gateway](https://github.com/oceanbase/powe
 
 第二轮客户端发来 `U1、A1、U2`。如果插件只给最新一轮加上 `R2`，模型收到的就是 `U1、A1、U2 + R2`。上一轮明明有的 `R1`，这一次没了。
 
-这会改变发给模型的历史前缀，影响服务商的 prompt cache。再查询一次 `U1` 也不稳妥：记忆库可能更新了，返回顺序也可能变，查出来的 `R1'` 未必和原来完全一样。
+这会改变发给模型的历史前缀，影响服务商的 prompt cache。再查询一次 `U1` 也不稳妥：记忆库可能更新了，返回顺序也可能变，查出来的 `R1'` 未必与原来一致。
 
-[![两轮请求中参考块缺失与原样重放的对比](../../../assets/blog/magpie-gateway-powercontext-memory/prompt-prefix.zh.svg)](../../../assets/blog/magpie-gateway-powercontext-memory/prompt-prefix.zh.svg)
-
-图 8：第二轮要补回当时发过的 R1，而不只是再查一遍。
+<figure class="fig" id="fig-prompt-prefix">
+<div class="fig-canvas" style="--fw:960;--fh:396" role="img" aria-label="两轮请求中参考块缺失与原样重放的对比">
+<span class="fig-label strong" style="--x:0;--y:14">第一轮</span>
+<div class="fig-box fill" style="--x:220;--y:0;--w:92;--h:48"><b>System</b></div>
+<div class="fig-box fill" style="--x:324;--y:0;--w:92;--h:48"><b>U1</b></div>
+<div class="fig-box accent" style="--x:428;--y:0;--w:92;--h:48"><b>R1</b></div>
+<span class="fig-label muted small" style="--x:220;--y:60">第一轮发送后，客户端自己的历史通常只保留 U1 与 A1。</span>
+<span class="fig-label strong" style="--x:0;--y:114">第二轮：未重放</span>
+<div class="fig-box fill" style="--x:220;--y:100;--w:92;--h:48"><b>System</b></div>
+<div class="fig-box fill" style="--x:324;--y:100;--w:92;--h:48"><b>U1</b></div>
+<div class="fig-box quiet dashed" style="--x:428;--y:100;--w:92;--h:48"><b>缺失</b></div>
+<div class="fig-box fill" style="--x:532;--y:100;--w:92;--h:48"><b>A1</b></div>
+<div class="fig-box fill" style="--x:636;--y:100;--w:92;--h:48"><b>U2</b></div>
+<div class="fig-box accent" style="--x:740;--y:100;--w:92;--h:48"><b>R2</b></div>
+<span class="fig-label muted small" style="--x:220;--y:160">R1 消失，从这里开始与上一次请求的前缀不同。</span>
+<span class="fig-label accent" style="--x:0;--y:214">第二轮：重放 R1</span>
+<div class="fig-box fill" style="--x:220;--y:200;--w:92;--h:48"><b>System</b></div>
+<div class="fig-box fill" style="--x:324;--y:200;--w:92;--h:48"><b>U1</b></div>
+<div class="fig-box accent" style="--x:428;--y:200;--w:92;--h:48"><b>R1</b></div>
+<div class="fig-box fill" style="--x:532;--y:200;--w:92;--h:48"><b>A1</b></div>
+<div class="fig-box fill" style="--x:636;--y:200;--w:92;--h:48"><b>U2</b></div>
+<div class="fig-box accent" style="--x:740;--y:200;--w:92;--h:48"><b>R2</b></div>
+<span class="fig-label accent small" style="--x:220;--y:260">原样补回旧参考块，只对新的 U2 查询；同轮工具续推理复用 R2。</span>
+<div class="fig-box fill start" style="--x:0;--y:312;--w:960;--h:76"><b>进程内缓存：8 MiB 载荷预算 / 256 个会话 / 每会话 128 轮</b><span>重启、淘汰或其他请求改写仍会改变前缀；实际缓存命中由模型服务商决定。</span></div>
+</div>
+<figcaption>图 8：第二轮要补回当时发过的 R1，避免直接重新查询。</figcaption>
+</figure>
 
 我的处理是在进程内为每个会话保留当时注入的参考块。新请求到来，先把旧用户消息对应的块原样补回，再查询最新一轮。下面是省略来源检查、Scope 解析和预算计算后的伪代码：
 
@@ -151,13 +233,13 @@ if (cache.has(key)) {
 
 缓存不能无限留。现在的上限是所有会话合计 8 MiB 的载荷，最多 256 个会话，每会话 128 轮；总预算不足时，先淘汰最久未使用的会话。缓存键还包含来源、协议和会话信息，避免不同请求共用参考块。
 
-这里保存的是参考文本，不是服务商的缓存。网关重启、条目被淘汰、客户端压缩历史，仍然会改变请求前缀。这个实现只是尽量保留已经发过的内容，本文也没有测真实服务商的缓存命中率和费用变化。
+进程内缓存保留的是网关已注入的参考文本；网关重启、条目被淘汰或客户端压缩历史时，请求前缀仍会变化。
 
 ### 查询词也不能直接拿整条消息
 
-Codex 等客户端可能把环境块、指令文件内容和用户输入一起放进消息。全部拿去检索，真正的问题反而容易被淹没。宿主因此提供了 `ctx.query`，插件优先用提取后的用户输入查询，原有消息继续保留在模型请求里。
+Codex 等客户端可能把环境块、指令文件内容和用户输入一起放进消息。全部拿去检索，核心问题反而容易被淹没。宿主因此提供了 `ctx.query`，插件优先用提取后的用户输入查询，原有消息继续保留在模型请求里。
 
-返回的内容被放进 `<powercontext-reference>` 块，并标成参考资料。内容里如果出现同名开闭标签，会先转义，防止它自己把块提前闭合。不过，这些标签只能帮助标记文本来源，工具权限和 Scope 访问仍要靠各自的鉴权处理。
+返回的内容会包进 `<powercontext-reference>` 块并标为参考资料，同时转义正文里的同名标签，避免提前闭合区块。
 
 ### 召回会增加等待，所以要给它截止时间
 
@@ -169,15 +251,29 @@ Handoff 是可选的，因此单独处理。没有已提交的 Handoff，404 或
 
 ## 什么时候把对话存回去
 
-存回的入口是 `onResponse`。宿主一边把流式输出发给客户端，一边收集完成回调需要的回复，捕获不会让用户等服务端写入后才收到流的结束。失败、不完整或被截断的回复会跳过。
+存回的入口是 `onResponse`。宿主一边把流式输出发给客户端，一边收集完成回调需要的回复，捕获在后台进行，不会阻塞流式输出的结束。失败、不完整或被截断的回复会跳过。
 
 成功回复到了插件这里，先暂存。原因是客户端可能还会重新生成这一轮回答，上一份结果未必会被保留。
 
 如果下一次请求带着完整的旧历史，又增加了一条用户消息，插件便把此前暂存的对话写出去。如果是重新生成同一轮，成功的新回答替换暂存；重新生成失败或被取消，则继续保留上一份成功回答的空闲写入机会。没有后续请求，默认十分钟后写入。历史分叉和容量回收也可能让暂存提前写出。
 
-[![对话暂存、续聊确认、重新生成与十分钟空闲写入的时序](../../../assets/blog/magpie-gateway-powercontext-memory/capture-lifecycle.zh.svg)](../../../assets/blog/magpie-gateway-powercontext-memory/capture-lifecycle.zh.svg)
-
-图 9：续聊、重新生成和空闲等待，分别怎样处理已暂存的回答。
+<figure class="fig" id="fig-capture-lifecycle">
+<div class="fig-canvas" style="--fw:960;--fh:392" role="img" aria-label="对话暂存、续聊确认、重新生成与十分钟空闲写入的时序">
+<svg viewBox="0 0 960 392">
+<path class="fig-wire accent" d="M230 34 L294 34" marker-end="url(#fig-arrow-accent)"/>
+<path class="fig-wire" d="M390 68 L390 90 Q390 100 380 100 L160 100 Q150 100 150 110 L150 134" marker-end="url(#fig-arrow)"/>
+<path class="fig-wire" d="M480 68 L480 134" marker-end="url(#fig-arrow)"/>
+<path class="fig-wire" d="M810 68 L810 134" marker-end="url(#fig-arrow)"/>
+</svg>
+<div class="fig-box accent" style="--x:0;--y:0;--w:230;--h:68"><b>成功回答 → 暂存 P1</b></div>
+<div class="fig-box start" style="--x:300;--y:0;--w:660;--h:68"><b>下一次请求带来什么？</b><span>先检查保留的历史，再处理本次回答</span></div>
+<div class="fig-card" style="--x:0;--y:140;--w:300;--h:132"><b>旧历史 + 新的用户消息</b><span class="accent">提前写出 P1</span><span>本轮成功后再暂存 P2</span></div>
+<div class="fig-card" style="--x:330;--y:140;--w:300;--h:132"><b>重新生成同一轮回答</b><span class="accent">成功 → 替换暂存</span><span>失败 → 保留 P1 的空闲写入</span></div>
+<div class="fig-card" style="--x:660;--y:140;--w:300;--h:132"><b>没有后续请求</b><span class="accent">默认 10 分钟后写出</span><span>进程退出可能丢失</span></div>
+<div class="fig-box fill start" style="--x:0;--y:304;--w:960;--h:80"><b>写入 Source：单次 10 秒时限；回执不确定时不自动重试</b><span>内容摘要提供稳定标识，不构成 exactly-once 保证。</span></div>
+</div>
+<figcaption>图 9：续聊、重新生成和空闲等待，分别怎样处理已暂存的回答。</figcaption>
+</figure>
 
 写入走的是 `POST v1/sources/content`。Source 中保存用户消息、助手回复，以及客户端传来的工具调用和结果，网关注入的参考块会移除。PowerContext 后台再根据服务端配置提炼 Memory，所以回复结束后，管理面板里未必马上就有新记忆。
 
@@ -187,15 +283,15 @@ Responses 支持 `previous_response_id`。客户端可以只发增量，引用�
 
 直接存这次看到的输入和输出，会漏掉前面的对话。因此在开启存回时，插件会缓存自己经手的 Responses 输入和输出，按响应 ID 找回前缀，用于还原存档。发给模型的请求保持原来的增量形式。
 
-如果某个 ID 没有被当前进程观察过，比如 Magpie 重启后客户端又引用旧响应，就跳过这次捕获。缺失的部分没有办法从眼前的请求里还原，存下一份看起来完整的记录，后面反而难查。
+如果当前进程没缓存过某个 ID（例如 Magpie 重启后客户端又引用了旧响应），就直接跳过这次捕获。缺失的部分无法从当前请求里还原，强行存下一份残缺记录，后续排查反而更困难。
 
 ### 一次写入没有收到回执，该怎么办
 
-Source 写入有独立的十秒超时，大对话会分片发送。插件为内容生成稳定标识，但仍然没有自动重试：服务端可能已经提交，只是回执没有回来。客户端看到的超时，无法区分“没写进去”和“写进去了但不知道”。
+Source 写入有独立的十秒超时，大对话会分片发送。插件为内容生成稳定标识，但不会在超时后自动重试：服务端可能已经提交，只是回执没有回来。客户端看到的超时，无法区分“没写进去”和“写进去了但不知道”。
 
-现在的做法是每个分片尝试一次，某片失败就停止后续分片。进程退出也可能丢掉还在暂存的内容。这部分没有持久队列，因此只能尽力交付，可能丢失或部分写入；仅有内容摘要，还不足以承诺 exactly-once。
+当前实现里，每个分片只尝试发送一次，某片失败就停止后续分片；进程退出也会丢失尚未写出的暂存内容，不提供持久化重试队列。
 
-写入接口返回成功，也不能说明对话中的工作已经完成。插件看到的是对话，不会把助手的一句“完成了”转换成成功的任务结果。需要把任务经验交给 Experience 的话，还是应由 Agent 在实际完成或中断时，通过 `record_task_outcome` 记录状态和检查。
+插件只负责存回对话内容，不会依据助手回复把任务标记为成功；如果要沉淀任务经验到 Experience，需要由 Agent 在任务结束或中断时调用 `record_task_outcome` 记录状态与检查结果。
 
 ## review 里补上的一处权限检查
 
@@ -215,29 +311,37 @@ Source 写入有独立的十秒超时，大对话会分片发送。插件为内�
 
 `captureRemote` 不会顺便开启读取，`recallRemote` 也不会开启写入。请求来源由 Magpie 根据连接和密钥类别判断，插件默认只处理 `local`。本机使用命名网关密钥，或者经过代理的请求，也可能被分到其他类别。
 
-不过来源类别还不是用户身份。开启远程召回，只是允许这些调用者访问所配置的服务与 Scope，并没有自动为每个人分配独立记忆。如果要拿来做多人共享，需要另外设计身份、Scope 和权限的对应关系。
+来源类别用来区分请求入口，开启远程召回后，这些调用者共用当前配置的服务与 Scope；如果需要多人隔离记忆，需要另外映射身份、Scope 与权限。
 
 对话里可能带出的东西也比普通聊天多。Agent 读过的文件、执行过的命令输出，都可能出现在工具结果里。所以捕获前会检查常见凭证格式，一旦命中，整段跳过。规则总会有漏掉的写法，存回便保持默认关闭，由使用者决定哪些对话可以发到服务端。
 
-还有一个需要准确说清的细节：Scope 解析会发送原始会话 ID 作为绑定键，工作区路径则规范化后取 SHA-256；Source 元数据里的两者都使用摘要。对话正文中本来出现的路径仍然会被保存，不能因为元数据做了哈希，就认为整份对话已经匿名化。
+Scope 解析时，插件会发送原始会话 ID 作为绑定键，工作区路径则规范化后取 SHA-256；写入 Source 元数据时两者都使用摘要，而对话正文中包含的路径会原样保留。
 
 早期版本还做过自动安装：下载 uv、安装 Python 和 PowerContext，再由插件启动和看护服务。review 后这部分全部删掉了。现在插件只有连接服务需要的代码，PowerContext 单独部署；Python 环境、模型配置和服务生命周期，也留给它自己的部署流程处理。
 
 ## 用一次独立实验检查整条链路
 
-单元测试能覆盖超时、缓存和权限判断，但我还想确认一件事：对话真的被存成 Source，经服务端提炼以后，能不能在新会话里读回来。
+单元测试能覆盖超时、缓存和权限判断，但我还想确认一件事：对话存成 Source 并经服务端提炼后，能否在新会话里读回来。
 
-为此整理了一个[独立服务实验脚本](https://tsukikage7.com/examples/magpie-powercontext/extraction.mjs)。它创建临时 HOME、临时数据库和独立端口，启动真实的 Magpie、PowerContext 和 SQLite。模型端用本地确定性 HTTP 夹具，以便把服务调用和数据流检查清楚；真实模型的语义效果需要另测。
+为此整理了一个[独立服务实验脚本](https://tsukikage7.com/examples/magpie-powercontext/extraction.mjs)。它创建临时 HOME、临时数据库和独立端口，启动真实的 Magpie、PowerContext 和 SQLite。模型端使用本地 HTTP 模拟服务，以便把服务调用和数据流检查清楚。
 
 实验给每次运行生成一个随机部署代号。会话 A 告诉 Agent 这个代号，助手给出确认回复，插件自动捕获这两条消息。开始时 Scope 里没有 Source 和 Memory，也没有通过记忆写入接口预先塞入答案。
 
-接着等待后台调度。模型夹具只有在服务端给出的 Source 证据里找到本轮代号时，才返回对应的候选记忆。生成 Memory 后，脚本继续读取它的 Artifact revision，核对 `sources` 中是否引用了刚才捕获的对话。
+接着等待后台调度。本地 HTTP 模拟服务只有在服务端给出的 Source 证据里找到本轮代号时，才返回对应的候选记忆。生成 Memory 后，脚本继续读取它的 Artifact revision，核对 `sources` 中是否引用了刚才捕获的对话。
 
 然后把 Magpie 和 PowerContext 都重启，换一个新会话，只发送一条询问代号的问题。这一步要检查发往上游的请求里确实出现了参考块和代号，也要确认请求没有夹带旧会话的提示与回复。最后再换一个无关 Scope，确认查不到同一个代号。
 
-[![本次独立服务集成实验的实际运行证据摘要](../../../assets/blog/magpie-gateway-powercontext-memory/experiment-result.zh.svg)](../../../assets/blog/magpie-gateway-powercontext-memory/experiment-result.zh.svg)
-
-图 10：2026 年 11 月 4 日运行记录的摘要，原始数据在 [result.json](https://tsukikage7.com/examples/magpie-powercontext/result.json) 中。
+<figure class="fig" id="fig-experiment-result">
+<div class="fig-canvas" style="--fw:960;--fh:470" role="img" aria-label="本次独立服务集成实验的实际运行证据摘要">
+<span class="fig-label muted small" style="--x:0;--y:0">2026/11/04 14:26（UTC+8） · magpie 0.1.2700 · PowerContext 1.3.0</span>
+<div class="fig-card accent" style="--x:0;--y:28;--w:960;--h:76"><b>随机部署代号：QUARTZ-96DC9678</b><span>真实宿主、服务与数据库；生成模型使用本地 HTTP 模拟服务</span></div>
+<div class="fig-rows" style="--x:0;--y:124;--w:960;--h:260;--cols:4em 1fr"><div><strong>PASS</strong><span>空 Scope 开始 → 自动捕获完整对话 Source</span></div><div><strong>PASS</strong><span>后台提炼 Memory → revision 引用该 Source</span></div><div><strong>PASS</strong><span>同时重启服务与网关 → Memory 仍在</span></div><div><strong>PASS</strong><span>新会话只有一条问题 → 上游收到记忆参考块</span></div><div><strong>PASS</strong><span>另一个无关 Scope → 看不到本次代号</span></div></div>
+<span class="fig-label muted small" style="--x:0;--y:448">验证链路、引用、持久化与隔离；未评价真实模型质量或真实客户端交互。</span>
+<span class="fig-label muted small" style="--x:0;--y:402">Source: <code>magpie-conversation:3fc1cbcf6145d5debeecb7a643ead19b0…</code></span>
+<span class="fig-label muted small" style="--x:0;--y:426">Artifact：<code>atomic-memory</code> revision 1 · 新会话用户消息：1</span>
+</div>
+<figcaption>图 10：2026 年 11 月 4 日运行记录的摘要，原始数据在 <a href="https://tsukikage7.com/examples/magpie-powercontext/result.json">result.json</a> 中。</figcaption>
+</figure>
 
 这次跑的是 Magpie 0.1.2700、Bun 1.4.3、PowerContext 1.3.0，以及插件 0.2.1。为了缩短等待，实验把空闲存回和 Memory 调度都调成了一秒。报告里记录的 Memory 原文如下：
 
@@ -247,7 +351,7 @@ The Quartz application deployment codename is QUARTZ-96DC9678.
 
 它所在的 `atomic-memory` revision 1 引用了捕获的 Source。重启之后，新会话只有一条用户消息，上游仍收到了包含 `QUARTZ-96DC9678` 的参考块；另一个 Scope 的查询没有带出这个代号。
 
-这样能排除两种容易看错的情况：答案来自旧对话历史，或者来自尚未清空的进程内缓存。实验中也没有调用 flush 强制提炼，等待的是服务端调度。至于 Claude Code 和 Codex 两个真实客户端的交互、生成模型能提炼出多好的记忆，这次实验没有覆盖，不能仅凭这几项通过就下结论。
+这样就能排除答案来自旧对话历史或未清空进程缓存的干扰。整个过程没有调用 flush 强制触发，均由服务端定时调度完成。
 
 复现步骤和环境配置见[运行说明](https://tsukikage7.com/examples/magpie-powercontext/README.md)。想复现的话，检出插件源码，设置绝对路径后运行：
 
@@ -262,7 +366,7 @@ bun "extraction.mjs" \
 
 ## 自己试一下
 
-本文验证使用 PowerContext 1.3.0 和插件 0.2.1。以下是基本接入方式；使用其他服务版本时，请先核对插件兼容性。快速开始文档会随项目更新，不能把其中的当前版本视为本次实验已验证的版本。
+以下接入方式基于 PowerContext 1.3.0 与插件 0.2.1 验证。使用其他版本时，请按当前版本核对接口兼容性。
 
 先按 [PowerContext 快速开始](https://powercontext.oceanbase.io/zh/docs/get-started/quickstart/)部署 Server。自动提炼需要在服务端配置生成模型与 Memory 调度，语义检索还需要相应的 Embedding 配置。这些用的是服务端自己的模型和凭证。
 
@@ -280,7 +384,7 @@ Scope ID 留空时，由服务端根据会话、工作区绑定或默认 Scope �
 
 先试召回，再决定是否打开存回，会比较容易看出每一步在做什么。开启存回后，依次看 Source 有没有保存、后台有没有生成 Memory，以及 Memory 引用的来源是否正确，再换新会话验证。十分钟空闲捕获和后台调度都需要时间，回复刚结束就去看记忆列表，可能什么也没有。
 
-这个插件的 PR 从 10 月 14 日提交，到 10 月 29 日合并。review 中改动比较大的几处是：服务安装被拆出去，召回补了来源限制，对话捕获保留了更多失败处理。我也修过测试本身的问题，原先把所有 HTTP 请求的时限设成 50 毫秒，在机器负载高时就容易误报。后来健康请求保持正常时限，只有故意挂起的请求才在到达夹具之后缩短截止时间，退避则用受控时钟推进。
+这个插件的 PR 于 10 月 14 日提交，10 月 29 日合并。review 中改动比较大的几处是：服务安装被拆出去，召回补了来源限制，对话捕获保留了更多失败处理。我也修过测试本身的问题，原先把所有 HTTP 请求的时限设成 50 毫秒，在机器负载高时就容易误报。后来健康请求保持正常时限，只有故意挂起的请求才在到达模拟服务之后缩短截止时间，退避则用受控时钟推进。
 
 感谢 Magpie 的维护者对这些细节的 review，以及把异步 hook 移植进主线。实现和讨论都留在下面的链接里，想接别的上下文服务，也可以从这套 hook 开始看。
 

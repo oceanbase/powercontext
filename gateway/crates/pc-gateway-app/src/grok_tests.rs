@@ -104,6 +104,9 @@ async fn magpie_tool_selection_and_identity_survive_checks_and_client_json_or_ss
             let canonical =
                 to_canonical_responses(serde_json::from_value(request).unwrap()).unwrap();
             let call = ManagedCall {
+                live: None,
+                target_protocol: "openai-responses".into(),
+                credential_target: None,
                 scope_id: "test".into(),
                 target_profile: "test".into(),
                 request: canonical,
@@ -119,6 +122,7 @@ async fn magpie_tool_selection_and_identity_survive_checks_and_client_json_or_ss
                 capture_prefix: false,
                 conversation_id: None,
                 sediment: false,
+                internal: false,
                 prepared_contexts: vec![],
             };
             let outcome = executors[usize::from(degraded)]
@@ -250,6 +254,9 @@ async fn magpie_tool_selection_and_identity_survive_checks_and_client_json_or_ss
                 block_original.then(|| Bytes::copy_from_slice(reply));
             let request = fixture["cases"][0]["request"].clone();
             let call = ManagedCall {
+                live: None,
+                target_protocol: "openai-responses".into(),
+                credential_target: None,
                 scope_id: "test".into(),
                 target_profile: "test".into(),
                 request: to_canonical_responses(serde_json::from_value(request).unwrap()).unwrap(),
@@ -265,6 +272,7 @@ async fn magpie_tool_selection_and_identity_survive_checks_and_client_json_or_ss
                 capture_prefix: false,
                 conversation_id: None,
                 sediment: false,
+                internal: false,
                 prepared_contexts: vec![],
             };
             let outcome = executors[usize::from(degraded)]
