@@ -59,6 +59,7 @@ from pc_knowledge_base.parser_contract import (
 )
 
 MAX_FILE_BYTES = 16 * 1024 * 1024
+MAX_HTML_BYTES = 4 * MAX_FILE_BYTES
 MAX_IMAGE_PIXELS = 25_000_000
 OCR_ASSETS = {
     "config.yaml": "06623941e188461a0bc263fe16175cb5e5f6f6b01f4387e546d3a741569fc021",
@@ -381,24 +382,34 @@ def mask_preformatted(data):
     # extractor reads on its own. Masking it would replace that content with an empty fenced block.
     bodies = [(element, _preformatted_body(element)) for element in root.iter("pre")]
     if not bodies:
-        return etree.tostring(root, encoding="unicode", method="html"), (), None
+        return _html_source(root), (), None
     for element, body in bodies:
         if not body.strip():
             # Do not let fallback extraction recover content the renderer deliberately omitted.
             element.clear(keep_tail=True)
     markers = [(element, body) for element, body in bodies if body.strip()]
     if not markers:
-        return etree.tostring(root, encoding="unicode", method="html"), (), None
+        return _html_source(root), (), None
     texts = [body for _, body in markers]
-    source = etree.tostring(root, encoding="unicode", method="html")
-    runs = re.findall(r"pckbpre(_*)", source)
-    prefix = "pckbpre" + "_" * (max(map(len, runs), default=-1) + 1)
+    source = _html_source(root)
+    # There are fewer distinct candidates in a bounded document than in the 32-bit namespace.
+    # A missing fixed-width prefix exists among the first len(used) + 1 candidates.
+    used = {int(value, 16) for value in re.findall(r"pckbpre([0-9a-f]{8})_", source)}
+    slot = next(index for index in range(len(used) + 1) if index not in used)
+    prefix = f"pckbpre{slot:08x}_"
     for index, (element, _) in enumerate(markers):
         for child in list(element):
             element.remove(child)
         element.text = f"{prefix}{index}pckbend"
     pattern = re.compile(rf"{re.escape(prefix)}([0-9]{{1,9}})pckbend")
-    return etree.tostring(root, encoding="unicode", method="html"), tuple(texts), pattern
+    return _html_source(root), tuple(texts), pattern
+
+
+def _html_source(root):
+    source = etree.tostring(root, encoding="unicode", method="html")
+    if len(source.encode("utf-8")) > MAX_HTML_BYTES:
+        raise ContentError("HTML representation exceeds 64 MiB")  # noqa: TRY003
+    return source
 
 
 def unmask_preformatted(text, texts, pattern):
@@ -577,6 +588,8 @@ def parse_html(data):
             # extraction. `True` would use a process-wide LRU and drop whole documents instead.
             deduplicate=False,
         )
+    except ContentError:
+        raise
     except (OSError, ValueError) as error:
         raise ContentError("HTML extraction failed") from error  # noqa: TRY003
     if not xml:
@@ -714,6 +727,7 @@ _HTML_ADAPTER_SOURCE = tuple(
             _table_text,
             mask_preformatted,
             _remove_invisible,
+            _html_source,
             _preformatted_body,
             unmask_preformatted,
             _fenced_code,

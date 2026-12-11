@@ -282,6 +282,30 @@ def test_masking_prefix_avoids_every_literal_candidate():
     assert "pckbpre0pckbend pckbpre_0pckbend" in blocks[0].text
 
 
+def test_preformatted_markers_do_not_multiply_an_uploaded_underscore_run():
+    source = (
+        "<html><body><article><p>pckbpre" + "_" * 10000 + "</p>" + "<pre>x</pre>" * 100 + "</article></body></html>"
+    ).encode()
+    transformed, _, _ = content.mask_preformatted(source)
+    assert len(transformed.encode()) < 2 * len(source)
+
+
+def test_preformatted_markers_avoid_literal_fixed_length_candidates():
+    source = (
+        b"<html><body><article><p>pckbpre00000000_ pckbpre00000001_</p><pre>actual code</pre></article></body></html>"
+    )
+    blocks = parse_html(source)
+    assert "pckbpre00000000_ pckbpre00000001_" in blocks[0].text
+    assert blocks[1].text == "```\nactual code\n```"
+
+
+def test_transformed_html_is_bounded_before_extraction(monkeypatch):
+    monkeypatch.setattr(content, "MAX_HTML_BYTES", 1024)
+    source = b"<html><body><article><p>" + b"&" * 700 + b"</p><pre>code</pre></article></body></html>"
+    with pytest.raises(ContentError, match="representation exceeds"):
+        parse_html(source)
+
+
 def test_unknown_heading_rend_is_a_top_level_heading():
     blocks = map_tree('<doc><main><head rend="bold">Top</head><head rend="h2">Child</head><p>body</p></main></doc>')
     assert blocks[-1].heading_path == ("Top", "Child")
