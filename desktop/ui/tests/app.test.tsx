@@ -1161,7 +1161,7 @@ test("retries the failed next page of spaces without closing the picker", async 
   expect(screen.queryByText("Unable to reach the Server.")).toBeNull();
 });
 
-test("restarts an expired space search from the first page only on request", async () => {
+test("restarts a space search with an unusable cursor only on request", async () => {
   globalThis.localStorage.setItem("desktop-language", "en");
   const connected = connectedMemoryState();
   const active = connected.active!;
@@ -1188,7 +1188,7 @@ test("restarts an expired space search from the first page only on request", asy
   );
   expect(
     await screen.findByText(
-      "Pagination expired. Start again from the first page.",
+      "This pagination cursor is no longer valid. Start again from the first page.",
     ),
   ).toBeTruthy();
   expect(
@@ -1358,6 +1358,49 @@ function qualifiedMemoryState() {
   ];
   return state;
 }
+
+test("uses the matching release profile for an unauthenticated loopback connection", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = qualifiedMemoryState();
+  vi.mocked(desktopApi.state).mockResolvedValue({
+    ...connected,
+    profiles: [],
+    reports: [],
+    active: null,
+    compatibilityProfiles: [
+      {
+        ...connected.compatibilityProfiles[0],
+        id: "qualified-loopback",
+        contractSha256: "release-contract",
+        loopbackClients: [contractSha256],
+      },
+    ],
+  });
+  vi.mocked(desktopApi.save).mockRejectedValueOnce({ code: "network" });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(
+    await screen.findByRole("button", { name: /Connect an existing service/ }),
+  );
+  const dialog = within(
+    screen.getByRole("dialog", { name: "Connect service" }),
+  );
+  expect(
+    dialog.queryByRole("option", { name: "qualified-loopback" }),
+  ).toBeNull();
+  await user.selectOptions(
+    dialog.getByRole("combobox", { name: "Authentication" }),
+    "unauthenticated_loopback",
+  );
+  await user.type(dialog.getByLabelText("Connection name"), "Loopback service");
+  await user.click(dialog.getByRole("button", { name: "Confirm and connect" }));
+  expect(desktopApi.save).toHaveBeenCalledWith(
+    expect.objectContaining({
+      authentication: "unauthenticated_loopback",
+      compatibility: "qualified-loopback",
+    }),
+  );
+});
 
 async function submitQuickConnect(
   user: ReturnType<typeof userEvent.setup>,

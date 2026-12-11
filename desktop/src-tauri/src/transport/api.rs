@@ -314,6 +314,15 @@ impl ServerApi {
                     404 => SafeError::NotFound,
                     409 => SafeError::Conflict,
                     410 => SafeError::CursorExpired,
+                    400 if operation == ObservedOperation::ListAtomicMemories
+                        || (operation == ObservedOperation::ListScopes
+                            && query.iter().any(|(name, _)| name == "cursor")) =>
+                    {
+                        match read_error_code(&mut response).await.as_deref() {
+                            Some("invalid_cursor") => SafeError::CursorExpired,
+                            _ => SafeError::InvalidInput,
+                        }
+                    }
                     400 | 422 => SafeError::InvalidInput,
                     503 => server_error_code(&mut response).await,
                     500..=599 => SafeError::Server,
@@ -540,6 +549,68 @@ impl ServerApi {
         })
     }
 
+    pub async fn list_atomic_memories(
+        &self,
+        scope: &str,
+        lifecycle: Option<AtomicMemoryState>,
+        cursor: Option<&str>,
+    ) -> Result<ListAtomicMemoryResponse, ApiFailure> {
+        const LIMIT: usize = 20;
+        validate_scope(scope)?;
+        if cursor.is_some_and(|value| value.is_empty() || value.len() > 4096) {
+            return Err(SafeError::InvalidInput.into());
+        }
+        let states = lifecycle.map_or_else(
+            || {
+                vec![
+                    AtomicMemoryState::Active,
+                    AtomicMemoryState::Forgotten,
+                    AtomicMemoryState::Merged,
+                    AtomicMemoryState::Retired,
+                ]
+            },
+            |state| vec![state],
+        );
+        let request = ListAtomicMemoryRequest {
+            scope_id: scope.into(),
+            states: Some(states),
+            kind: None,
+            tags: None,
+            tag_match: None,
+            limit: Some(LIMIT as i64),
+            cursor: cursor.map(|value| Some(value.to_owned())),
+        };
+        let body = serde_json::to_value(request)
+            .map_err(|_| ApiFailure::before(SafeError::InvalidInput))?;
+        let page: ListAtomicMemoryResponse = self
+            .execute(
+                ObservedOperation::ListAtomicMemories,
+                None,
+                &[],
+                Some(body),
+                false,
+            )
+            .await?;
+        if page.items.len() > LIMIT
+            || page.items.iter().any(|record| {
+                !valid_atomic_record(record) || lifecycle.is_some_and(|state| record.state != state)
+            })
+            || page
+                .items
+                .windows(2)
+                .any(|items| items[0].artifact.artifact_id >= items[1].artifact.artifact_id)
+            || page.next_cursor.as_deref().is_some_and(|next| {
+                next.is_empty()
+                    || next.len() > 4096
+                    || Some(next) == cursor
+                    || page.items.is_empty()
+            })
+        {
+            return Err(invalid_received());
+        }
+        Ok(page)
+    }
+
     pub async fn search(
         &self,
         scope: &str,
@@ -689,25 +760,11 @@ fn invalid_received() -> ApiFailure {
 }
 
 async fn server_error_code(response: &mut reqwest::Response) -> SafeError {
-    // Project only allowlisted machine codes, never error messages or details.
-    let mut bytes = Vec::new();
-    while let Ok(Some(chunk)) = response.chunk().await {
-        if bytes.len() + chunk.len() > 8192 {
-            return SafeError::Server;
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    server_error_code_from_body(&bytes).unwrap_or(SafeError::Server)
-}
-
-fn server_error_code_from_body(bytes: &[u8]) -> Option<SafeError> {
-    serde_json::from_slice::<serde_json::Value>(bytes)
-        .ok()
-        .as_ref()
-        .and_then(|v| v.get("error"))
-        .and_then(|v| v.get("code"))
-        .and_then(|v| v.as_str())
+    read_error_code(response)
+        .await
+        .as_deref()
         .map(project_server_error_code)
+        .unwrap_or(SafeError::Server)
 }
 
 fn error_response_code(bytes: &[u8]) -> Option<SafeError> {
@@ -721,4 +778,21 @@ fn project_server_error_code(code: &str) -> SafeError {
         "runtime_not_ready" => SafeError::RuntimeNotReady,
         _ => SafeError::Server,
     }
+}
+
+async fn read_error_code(response: &mut reqwest::Response) -> Option<String> {
+    // Inspect only the machine code without exposing response messages or details.
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len() + chunk.len() > 8192 {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let envelope: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    envelope
+        .get("error")?
+        .get("code")?
+        .as_str()
+        .map(str::to_owned)
 }

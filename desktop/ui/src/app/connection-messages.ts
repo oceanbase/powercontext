@@ -340,7 +340,8 @@ export const connectionMessages = {
     invalid_response: "The response does not match the verified contract.",
     busy: "Another operation is in progress. Try again shortly.",
     not_found: "The target does not exist or is inaccessible.",
-    cursor_expired: "Pagination expired. Start again from the first page.",
+    cursor_expired:
+      "This pagination cursor is no longer valid. Start again from the first page.",
   },
 };
 export function connectionError(error: unknown, language: "zh" | "en"): string {

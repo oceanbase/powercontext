@@ -479,6 +479,7 @@ async fn subscription_wire_evidence_blocks_release_through_real_core_and_http() 
             omit_content_type.store(omit, std::sync::atomic::Ordering::SeqCst);
             let request: CanonicalRequest = serde_json::from_value(json!({"model":"test","messages":[{"role":"user","content":["safe"],"content_null":false}],"output_limits":{"max_output_tokens":64},"store":if provider == "responses" { json!(false) } else { Value::Null }})).unwrap();
             let call = ManagedCall {
+                live: None,
                 target_protocol: "openai-responses".into(),
                 credential_target: None,
                 scope_id: scope.clone(),
