@@ -18,6 +18,7 @@ import { copyFile, cp, mkdir, readFile, readdir, rename, rm, writeFile } from 'n
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fetchRepositoryInfo } from 'fumadocs-ui/components/github-info';
+import { rewriteDocumentationAssetImages } from '../src/lib/documentation-assets';
 import { githubRepository } from '../src/lib/github-stars';
 import { repositoryUrl } from '../src/lib/urls';
 import { generatePythonApi } from './generate-python-api';
@@ -67,8 +68,7 @@ async function prepareRfcContent(locale: string) {
       .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
       .map(async (entry) => {
         const filePath = path.join(rfcDir, entry.name);
-        const content = (await readFile(filePath, 'utf8'))
-          .replace(/(!\[[^\]]*\]\()\.\.\/\.\.\/assets\//g, '$1/docs-assets/');
+        const content = await readFile(filePath, 'utf8');
         if (/^---\r?\n/.test(content)) return;
 
         const title = formatRfcTitle(entry.name, content);
@@ -87,7 +87,7 @@ async function prepareDevelopmentContent(locale: string) {
       .map(async (entry) => {
         const filePath = path.join(developmentDir, entry.name);
         const original = await readFile(filePath, 'utf8');
-        let content = original.replace(/(!\[[^\]]*\]\()\.\.\/\.\.\/assets\//g, '$1/docs-assets/');
+        let content = original;
         if (!/^---\r?\n/.test(content)) {
           const title = content.match(/^#\s+(.+)$/m)?.[1];
           if (!title) throw new Error(`Development document ${filePath} has no title`);
@@ -96,6 +96,18 @@ async function prepareDevelopmentContent(locale: string) {
         if (content !== original) await writeFile(filePath, content);
       }),
   );
+}
+
+async function prepareDocumentationImages(locale: string) {
+  const entries = await readdir(path.join(generatedDocsDir, locale), { recursive: true, withFileTypes: true });
+  await Promise.all(entries
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
+    .map(async (entry) => {
+      const filePath = path.join(entry.parentPath, entry.name);
+      const original = await readFile(filePath, 'utf8');
+      const content = rewriteDocumentationAssetImages(original, filePath, path.join(generatedDocsDir, 'assets'));
+      if (content !== original) await writeFile(filePath, content);
+    }));
 }
 
 await Promise.all([
@@ -203,6 +215,7 @@ await Promise.all([
   ...['en', 'zh'].map(prepareRfcContent),
   ...['en', 'zh'].map(prepareDevelopmentContent),
 ]);
+await Promise.all(['en', 'zh'].map(prepareDocumentationImages));
 
 const pythonModules = [
   'powercontext.context',

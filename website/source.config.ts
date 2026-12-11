@@ -12,11 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { remarkMdxMermaid } from 'fumadocs-core/mdx-plugins';
 import { defineConfig } from 'fumadocs-mdx/config';
+import { rehypeDetails } from './src/lib/rehype-details';
+import { rehypePlatformIcons } from './src/lib/rehype-platform-icons';
+import { rehypeTitleBadges } from './src/lib/rehype-title-badges';
+import { remarkGfmCallout } from './src/lib/remark-gfm-callout';
 
 export default defineConfig({
   mdxOptions: {
     // Keep public image URLs usable in both Next.js and the Node link validator.
     remarkImageOptions: { useImport: false },
+    remarkPlugins: [remarkGfmCallout, remarkMdxMermaid],
+    rehypePlugins: [rehypeDetails, rehypePlatformIcons, rehypeTitleBadges],
   },
 });
