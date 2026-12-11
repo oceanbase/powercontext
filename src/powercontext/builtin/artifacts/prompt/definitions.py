@@ -196,8 +196,14 @@ class PromptRegistry:
             supported & injected or supported & disabled or injected & disabled
         ):
             raise ValueError("Prompt availability must refer to distinct registered components")  # noqa: TRY003
+        entries = dict(system_prompts or {})
+        configurable_keys = {definition.key for definition in values if definition.deployment_configurable}
+        if unknown_keys := {key for entry in entries.values() for key in entry.keys} - configurable_keys:
+            raise ValueError(  # noqa: TRY003
+                f"Deployment guidance keys require configurable Prompt Definitions: {sorted(unknown_keys)}"
+            )
         self._definitions: Mapping[str, PromptDefinition] = MappingProxyType(by_key)
-        self.system_prompts: Mapping[str, SystemPromptEntry] = MappingProxyType(dict(system_prompts or {}))
+        self.system_prompts: Mapping[str, SystemPromptEntry] = MappingProxyType(entries)
         capabilities: dict[str, PromptCapability] = {}
         for key, definition in by_key.items():
             status: Literal["supported", "disabled", "unsupported"] = "disabled"

@@ -451,6 +451,8 @@
   "home_change_unreadable": "这条记录无法读取，其他内容不受影响。",
   "prompt_builtin_template": "内置模板",
   "prompt_deployment_guidance": "部署指导",
+  "prompt_deployment_custom_help": "自定义指令和示例会追加到部署指导之后。",
+  "prompt_unassigned_custom_help": "自定义指导会替换内置指导，服务端固定规则仍然生效。",
   "profile_generation_prompt": "画像生成提示词",
   "prompt_state_supported": "可自定义",
   "prompt_state_unsupported": "外部管理",

@@ -39,6 +39,7 @@ from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definit
 from powercontext.builtin.artifacts.prompt.models import PromptAssignment, PromptAssignmentContent
 from powercontext.builtin.artifacts.prompt.service import PromptService
 from powercontext.builtin.inference.pydantic_ai import PydanticAIStructuredGenerator
+from powercontext.builtin.processing_diagnostics import ProcessingFailureReason, classify_processing_error
 
 KEY = "atomic_memory.reconcile"
 ENTRY = "deployment-baseline"
@@ -125,6 +126,10 @@ def test_omitted_key_keeps_builtin_but_missing_assignment_fails() -> None:
         definition.resolve("scope-a", None, assignment="removed", system_prompts=registry.system_prompts)
     assert caught.value.code == "system_prompt_entry_missing"
     assert caught.value.during_inference
+    diagnostics = classify_processing_error(caught.value)
+    assert diagnostics is not None
+    assert diagnostics.reason is ProcessingFailureReason.CONFIGURATION
+    assert diagnostics.failure_location == caught.value.code
 
 
 def test_entry_keys_and_prompt_content_are_bounded() -> None:
@@ -132,6 +137,10 @@ def test_entry_keys_and_prompt_content_are_bounded() -> None:
         SystemPromptEntry(version=1, keys={"handoff.generate": "Out of scope"})
     with pytest.raises(ValidationError):
         SystemPromptEntry(version=1, keys={KEY: "  "})
+    with pytest.raises(ValidationError):
+        SystemPromptEntry.model_validate({"version": 1, "keys": {"topic_memory.proeb": GUIDANCE}})
+    with pytest.raises(ValueError, match="configurable Prompt Definitions"):
+        PromptRegistry((), system_prompts=_registry().system_prompts)
     content = _prompt("auto").content.model_dump()
     with pytest.raises(ValidationError):
         PromptContent.model_validate({**content, "schema_version": "powercontext.prompt.v2"})

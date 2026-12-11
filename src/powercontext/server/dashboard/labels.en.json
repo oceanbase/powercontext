@@ -451,6 +451,8 @@
   "home_change_unreadable": "This record could not be read; other content is unaffected.",
   "prompt_builtin_template": "Built-in template",
   "prompt_deployment_guidance": "Deployment guidance",
+  "prompt_deployment_custom_help": "Custom instructions and examples are appended to the deployment guidance.",
+  "prompt_unassigned_custom_help": "Custom guidance replaces the built-in guidance. Server rules still apply.",
   "profile_generation_prompt": "Generation prompt",
   "prompt_state_supported": "Customization available",
   "prompt_state_unsupported": "Externally managed",
