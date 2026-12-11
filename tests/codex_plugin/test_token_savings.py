@@ -65,10 +65,20 @@ def _serve(handler: type[BaseHTTPRequestHandler]) -> Generator[str, None, None]:
         server.server_close()
 
 
-def _closed_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-        listener.bind(("127.0.0.1", 0))
-        return int(listener.getsockname()[1])
+@contextmanager
+def _unavailable_server() -> Generator[str, None, None]:
+    # Reserve the port without listening so concurrent tests cannot replace a
+    # connection refusal with an unrelated HTTP response between invocations.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        yield f"http://127.0.0.1:{reserved.getsockname()[1]}"
+
+
+def test_unavailable_server_cannot_be_replaced_by_another_listener() -> None:
+    with _unavailable_server() as server_url, socket.socket(socket.AF_INET, socket.SOCK_STREAM) as competitor:
+        port = int(server_url.rsplit(":", 1)[1])
+        with pytest.raises(OSError):
+            competitor.bind(("127.0.0.1", port))
 
 
 def _settings(module: ModuleType, server_url: str, **overrides: object) -> Any:
@@ -222,9 +232,8 @@ def test_transport_failure_reports_server_unavailable(
     token_savings_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    output = _run_main(
-        token_savings_module, monkeypatch, _settings(token_savings_module, f"http://127.0.0.1:{_closed_port()}")
-    )
+    with _unavailable_server() as server_url:
+        output = _run_main(token_savings_module, monkeypatch, _settings(token_savings_module, server_url))
 
     events = _diagnostics(output)
     assert len(events) == 1
@@ -399,12 +408,13 @@ def test_diagnostics_are_throttled_across_hook_invocations(
     token_savings_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    settings = _settings(token_savings_module, f"http://127.0.0.1:{_closed_port()}")
-
-    first = _run_main(token_savings_module, monkeypatch, settings)
-    second = _run_main(token_savings_module, monkeypatch, settings)
+    with _unavailable_server() as server_url:
+        settings = _settings(token_savings_module, server_url)
+        first = _run_main(token_savings_module, monkeypatch, settings)
+        second = _run_main(token_savings_module, monkeypatch, settings)
 
     assert len(_diagnostics(first)) == 1
+    assert _diagnostics(first)[0]["outcome"] == "server_unavailable"
     assert second.getvalue() == ""
 
 

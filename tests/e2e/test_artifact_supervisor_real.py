@@ -29,13 +29,21 @@ from fastapi.responses import JSONResponse
 
 from tests.e2e.topic_memory_product.common import FakeInference, start_loopback_server
 
+# The acceptance CLI allows 660 seconds for durable worker recovery. Its outer
+# watchdog must also allow interpreter startup and Runtime shutdown. A 90-second
+# watchdog interrupted recovery under the 32-worker CI load before the CLI
+# could finish or emit its own bounded failure report.
+_ACCEPTANCE_PROCESS_TIMEOUT_SECONDS = 660 + 60
+
 
 def _run_supervisor_cli(
     command: list[str], *, cwd: Path, directory: Path, run_name: str
 ) -> subprocess.CompletedProcess[str]:
     captured: subprocess.CompletedProcess[str] | subprocess.TimeoutExpired | None = None
     try:
-        captured = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=90, check=False)
+        captured = subprocess.run(
+            command, cwd=cwd, capture_output=True, text=True, timeout=_ACCEPTANCE_PROCESS_TIMEOUT_SECONDS, check=False
+        )
     except subprocess.TimeoutExpired as error:
         captured = error
         raise

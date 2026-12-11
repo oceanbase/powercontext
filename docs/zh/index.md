@@ -115,7 +115,7 @@ home:
       body: Webhook 投递失败后从 2 秒开始指数退避重试，最多五次。第五次仍失败时，事件转入死信列表等待处理。
       sources:
         - Claude Code 会话 · 重试方案
-        - "拉取请求 #482 的评审"
+        - "PR #482 评审记录"
         - Task Outcome · 部分完成
     handoff:
       title: 下一次会话直接承接结构化交接单，即刻从当前状态继续。
@@ -161,7 +161,7 @@ home:
       status: 已批准 · 第 2 版
       export: 已导出到 Codex
     recall:
-      title: 召回严格受控。每一轮只按字节预算注入最相关的上下文。
+      title: 召回严格受控。每一轮只按字节预算注入相关度最高的上下文。
       label: 一次 PreparedContext 结果，显示各部分如何占用同一份字节预算
       window: PreparedContext
       status: ready
@@ -193,13 +193,13 @@ home:
     interfaces_title: 或者基于同一套契约自行集成
     interfaces:
       - name: HTTP
-        description: 完整的远程应用契约。
+        description: 完整的远程 API。
         href: zh/docs/develop/http-api/
       - name: Python Client
         description: 在你自己的应用中使用带类型的接口。
         href: zh/docs/develop/api-quickstart/
       - name: MCP
-        description: 面向 Agent 的精选能力，通过 /mcp 提供。
+        description: 面向 Agent 的常用工具集，通过 /mcp 提供。
         href: zh/docs/integrations/
       - name: Core 协议
         description: 组合你自己的 Source、Artifact 和 Trigger 实现。
@@ -223,7 +223,7 @@ home:
     play: 继续滚动
     profile: "{name} 的 X 主页"
   onboarding:
-    title: 从安装到保存第一条共享记忆
+    title: 快速上手：保存第一条共享记忆
     lead: 启动本地 PowerContext Server，通过向导开启所需记忆能力，再接入你的编程 Agent。同时支持本机使用与跨设备访问。
     guide_label: 按完整指南开始
     copy_label: 复制命令

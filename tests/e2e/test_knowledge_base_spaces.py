@@ -17,17 +17,16 @@
 import asyncio
 import hashlib
 import json
-import shutil
 
 import httpx
 
 from tests.e2e.plugin_server import ADMIN_AUTHORIZATION_VALUE, running_server
-from tests.e2e.test_knowledge_base import FIXTURE_EMBEDDING, PLUGIN, P
+from tests.e2e.test_knowledge_base import FIXTURE_EMBEDDING, P, stage_kb_plugin
 
 
 def test_revoked_default_can_be_read_and_replaced_without_implicit_fallback(tmp_path):
     plugins = tmp_path / "plugins"
-    shutil.copytree(PLUGIN, plugins / "knowledge-base")
+    stage_kb_plugin(plugins / "knowledge-base")
     entry = plugins / "knowledge-base" / "plugin.py"
     entry.write_text(entry.read_text() + FIXTURE_EMBEDDING)
     identities = tmp_path / "identities.json"

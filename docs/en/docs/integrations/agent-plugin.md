@@ -1,6 +1,7 @@
 ---
 title: Agent Plugin
 description: Load reusable PowerContext Skills and MCP configuration in compatible Agents, and verify the available tools.
+icon: mcp
 ---
 
 # Agent Plugin
