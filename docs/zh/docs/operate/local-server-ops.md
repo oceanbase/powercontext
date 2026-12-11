@@ -62,9 +62,9 @@ python -m powercontext.ops --target-file /absolute/target.json --state-dir /abso
 | --- | --- | --- |
 | `inspect` | 无 | 观察绑定的服务，不修改状态、不主动探测 readiness。 |
 | `config_validate` | 无 | 校验绑定的配置，不应用修改。 |
-| `preflight` | `operation`、`options` | 返回含 `plan_id` 的计划，不执行修改。 |
+| `preflight` | `operation`、`options`、可选 `setup` | 返回含 `plan_id` 的计划。托管设置可对 `install` 指定 `setup: true`，准备对应操作。指定 `operation_id` 时，先检查该操作的上一次尝试，再准备新操作。 |
 | `apply` | `operation_id`、完整 `plan`、`authorization` | 复核并执行准确批准的计划；重复请求返回已有操作。 |
-| `operation_status` | `operation_id` | 读取持久尝试及结果，不自动恢复执行。 |
+| `operation_status` | `operation_id`、可选 `observe` | 读取持久尝试及结果，不自动恢复执行。`observe: false` 跳过实时服务检查，返回空的 `observation`。 |
 | `cancel` | `operation_id`、`attempt` | 请求指定尝试在安全边界取消。 |
 | `resume` | `operation_id`、`expected_attempt`、完整恢复 `plan`、`authorization` | 核对先前尝试和当前事实后继续支持的剩余工作。 |
 
@@ -184,7 +184,7 @@ Resume 先通过包含 `resume: { operationId, expectedAttempt }` 的新 preflig
 
 ### 配置桥接资源
 
-产品构建可通过[桌面端产品资源](../../development/desktop-product-resources.md)随包携带 helper，并自动部署到 `PowerContext/Ops/bundles/<清单SHA-256>`。下述固定 `bundle` 目录仅用于不含 `ops/` 的旧包；随包资源损坏不会回退到它。两种布局均在卸载 Desktop 时保留独立 Ops。
+产品构建通过[桌面端产品资源](../../development/desktop-product-resources.md)将随包携带的 helper 部署到 `PowerContext/Ops/bundles/<清单 SHA-256>`。Windows 在 NSIS 安装时部署，macOS 在首次使用时部署。外部部署的构建使用下述固定 `bundle` 目录。两种布局均在卸载 Desktop 时保留独立 Ops。
 
 可信原生安装器或打包器将独立 Ops 分发包发布到固定当前用户目录：
 

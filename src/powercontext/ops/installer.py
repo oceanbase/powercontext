@@ -352,17 +352,28 @@ class ManagedInstaller:
             }),
         )
 
+    def has_installation(self, ops: Ops, snapshot: dict[str, Any]) -> bool:
+        installation = self._installation(ops)
+        if installation is None:
+            return False
+        if self._repair_owner(ops, snapshot, installation) is not None:
+            raise OpsError("repair_required")
+        resources, _ = self._resource_fact(installation)
+        if resources != "verified":
+            raise OpsError("repair_required")
+        return True
+
     def preflight(  # noqa: C901
         self,
         ops: Ops,
         operation: str,
         options: dict[str, Any],
         *,
+        snapshot: dict[str, Any],
         verified_resource: Callable[[dict[str, int]], None] | None = None,
     ) -> dict[str, Any]:
         validate_destination(self.spec, self.directory)
         validate_destination(self.spec, self.layout.programs / "staging" / ("resource-" + "0" * 32))
-        snapshot: dict[str, Any] = ops.controller.operation_snapshot()
         ops._assert_target(snapshot, operation)
         installation = self._installation(ops)
         definition = snapshot["registration"].get("definition")
@@ -398,10 +409,14 @@ class ManagedInstaller:
         registering = pending is not None and pending.get("stage") in {"registering", "registration_dispatching"}
         verify_running = registering and snapshot["manager"] == "active" and snapshot["maintenance"] is None
         maintenance = snapshot["maintenance"]
+        # A failed first start belongs to the pending install and must be retried.
         preserve_stopped = (
             definition is not None
             and isinstance(maintenance, dict)
-            and maintenance.get("phase") in {"manual_stopped", "start_failed"}
+            and (
+                maintenance.get("phase") == "manual_stopped"
+                or (installation is not None and maintenance.get("phase") == "start_failed")
+            )
         )
         if operation == "install" and not current and not preserve_stopped and not verify_running:
             if database.classification == "new":
@@ -811,6 +826,11 @@ class ManagedInstaller:
         evidence = installation or self._pending(ops)
         configuration = self._configuration(ops, snapshot, {})
         return {
+            **(
+                {"resources": "missing_executable"}
+                if evidence and not runtime_entrypoints_present(self.spec, self.directory)
+                else {}
+            ),
             "installation_id": evidence["installation_id"] if evidence else None,
             "resource_id": self.spec.resource_id,
             "resource_digest": self.spec.digest,

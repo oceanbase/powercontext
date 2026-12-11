@@ -83,12 +83,14 @@ progress failure; accepted work may continue. Cancellation calls Ops and does no
 existing operation, then requires a newly approved plan; no automatic replay or parallel outcome journal exists.
 
 See [Local Server Ops](../docs/en/docs/operate/local-server-ops.md#desktop-native-bridge) for the exact optional Tauri
-resource configuration, producer pins, stable paths and recovery API. The bridge does not ship production resources or
-an installation wizard. Real service mutations, signing/notarization and clean-machine acceptance require separate
+resource configuration, producer pins, stable paths and recovery API. A provisioned Desktop build uses this bridge for
+managed installation and lifecycle controls. Distribution, signing, notarization and clean-machine acceptance require
 platform evidence.
 
 ## Explicit local connection handoff
 
 `connect_local_server` accepts only the current context generation. It obtains the endpoint through trusted native Ops, requires an owned/current registration, active process, valid configuration, present runtime, responding service and installation identity. It matches the observed resource ID/digest to the pinned catalog and selects only its named bundled Desktop qualification for the current HTTP contract. Known qualification IDs also require the catalog source commit and `wheel-sha256:` reference to match the record's original Server source and qualification wheel; a matching API contract cannot reinterpret historical evidence. Candidate/unrecognized qualifications fail closed. The discovery package version, Principal, basic Memory operation set and exact public default Scope must pass before a local activation is published. Pending or failed qualification/Scope reads expose no active local context and cannot replace a newer context. Existing Bearer/CA profiles are not overwritten. Page opening and application reopen never invoke this command.
+
+After an approved installation or start, the connection handoff can consume the matching, short-lived native result once Ops has verified readiness. A subsequent approved service change invalidates that result. An explicit connection or retry without a fresh result inspects the current service through Ops.
 
 Local handoff completion preserves newer navigation and editor intent.
