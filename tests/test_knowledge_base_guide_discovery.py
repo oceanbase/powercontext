@@ -19,11 +19,25 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from typing import TypedDict
 
 import pytest
 
+
+class _GuideSpec(TypedDict):
+    group: str
+    index_row: str
+    index_link: str
+    first_retrieval: str
+    types: str
+    access: str
+    troubleshooting: str
+    symptoms: tuple[str, ...]
+    source_terms: tuple[str, ...]
+
+
 _ROOT = Path(__file__).resolve().parents[1]
-_LOCALES = {
+_LOCALES: dict[str, _GuideSpec] = {
     "en": {
         "group": "---Artifacts and knowledge---",
         "index_row": "Import documents, search their contents, and check the source of a match",
