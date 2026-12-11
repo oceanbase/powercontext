@@ -5,8 +5,7 @@ description: 根据精确证据生成 Experience 候选，完成审核，并核�
 
 # 创建并审核 Experience
 
-当精确任务证据中包含可复用的 situation、action、outcome 和 lesson 时，可以生成 Experience Candidate。批准后，当前
-Experience Revision 可以参与同一 scope 的 `PreparedContext` 召回。
+本指南面向构建经验沉淀工作流的开发者，说明如何从任务证据生成 Experience Candidate、在 Review Inbox 中完成审核，以及验证批准后的版本。批准后，当前 Experience Revision 会参与同一 scope 的 `PreparedContext` 召回。
 
 ## 开始之前
 
@@ -23,12 +22,14 @@ powercontext server run
 powercontext capabilities
 ```
 
-输出应包含 `Experience generation: enabled`。目标 Scope 中还需要至少一个精确 Source 或 Artifact 引用。将
-`POWERCONTEXT_SCOPE_ID` 设置为 `create_scope` 返回的已有 ID。Provider 凭据由所选 inference provider 读取。
+确认输出包含 `Experience generation: enabled`，并准备好以下前置条件：
 
-本页的 `experience generate` 和定时孵化都依赖 generation model；未配置模型时不要把 `no_op` 当作模型拒绝或证据不足。
-如果已有完整的 situation、action、outcome、lesson 和精确引用，可以通过 HTTP API 或 Python Client 提交 typed
-proposal，再继续使用本页的 Review Inbox 审核；接口边界见[接口](../develop/interfaces.md)。
+- **目标 Scope**：将 `POWERCONTEXT_SCOPE_ID` 设为 `create_scope` 返回的已有 ID。
+- **支撑证据**：目标 Scope 中至少包含一个精确的 Source 或 Artifact 引用。
+- **模型凭据**：由所选 inference provider 从对应环境变量读取。
+
+> [!NOTE]
+> 本页的 `experience generate` 和定时孵化依赖 generation model。如果已有完整的 `situation`、`action`、`outcome`、`lesson` 与精确引用，可直接通过 HTTP API 或 Python Client 提交 typed proposal，再用 Review Inbox 审核；详见[接口](../develop/interfaces.md)。
 
 ## 1. 生成 Candidate
 
@@ -77,9 +78,10 @@ powercontext candidate approve \
 powercontext candidate show --scope-id "$POWERCONTEXT_SCOPE_ID" CANDIDATE_ID
 ```
 
-Approved current head 现在可以参与同 scope 的 `PreparedContext` 召回。Runtime 仍会根据 query 和共享输出预算选择内容，
-因此符合召回条件不代表一定被选中。`powercontext experience list` 可以浏览当前 heads；
-`powercontext experience show --revision REVISION EXPERIENCE_ID`、Python Client 和 HTTP API 支持精确读取 Experience。
+批准后的当前 head 随即进入同一 Scope 的可用范围：
+
+- **上下文召回**：Runtime 根据查询相关性与共享输出预算，将其按需纳入 `PreparedContext`。
+- **浏览与精确读取**：使用 `powercontext experience list` 查看当前 heads，或用 `powercontext experience show --revision REVISION EXPERIENCE_ID`、Python Client 和 HTTP API 按精确 Revision 读取。
 
 ## 替换已有 Experience
 
