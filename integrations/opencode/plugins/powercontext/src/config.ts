@@ -23,6 +23,8 @@ export interface ResolvedConfig {
   scopeId: string | undefined
   authorization: string | undefined
   promptRecall: boolean
+  /** The OpenCode provider that routes model requests through the gateway; only it receives the Scope header. */
+  gatewayProvider: string | undefined
   capturePrompts: boolean
   requestTimeoutMs: number
   httpBudgetMs: number
@@ -37,6 +39,7 @@ const DEFAULTS: ResolvedConfig = {
   scopeId: undefined,
   authorization: undefined,
   promptRecall: true,
+  gatewayProvider: undefined,
   capturePrompts: true,
   requestTimeoutMs: 3000,
   httpBudgetMs: 6000,
@@ -109,6 +112,7 @@ export function resolveConfig(env: NodeJS.ProcessEnv = process.env): ResolvedCon
     authorization: envString(env, 'POWERCONTEXT_OPENCODE_AUTHORIZATION')
       ?? storedAuthorization('opencode', env, transport.baseUrl!),
     promptRecall: envBoolean(env, 'POWERCONTEXT_OPENCODE_PROMPT_RECALL') ?? DEFAULTS.promptRecall,
+    gatewayProvider: envString(env, 'POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER'),
     capturePrompts: envBoolean(env, 'POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS') ?? DEFAULTS.capturePrompts,
     requestTimeoutMs,
     httpBudgetMs,

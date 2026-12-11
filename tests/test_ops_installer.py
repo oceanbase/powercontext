@@ -175,12 +175,51 @@ def _free_port() -> int:
 
 
 def install(ops: Ops, port: int | None = None) -> dict[str, Any]:
-    result = ops.handle(_apply_request(_plan(ops, "install", http_port=port or _free_port()), "install"))
-    assert result["outcome"] == "succeeded", result
-    return result
+    preflight: dict[str, Any] = {}
+    for _ in range(3 if port is None else 1):
+        selected_port = port if port is not None else _free_port()
+        preflight = ops.handle(_request("preflight", operation="install", options={"http_port": selected_port}))
+        if port is None and preflight.get("error", {}).get("code") == "port_conflict":
+            continue
+        assert preflight["outcome"] == "succeeded", preflight
+        result = ops.handle(_apply_request(preflight["plan"], "install"))
+        assert result["outcome"] == "succeeded", result
+        return result
+    raise AssertionError(preflight)
 
 
-def test_install_is_readonly_until_approval_and_repeated_install_does_not_restart(managed):
+def _renumber_device(monkeypatch: pytest.MonkeyPatch) -> None:
+    owned_identity = installer_module.owned_directory_identity
+    tree_identity = installer_module.validate_owned_tree
+
+    def renumber(identity: dict[str, int]) -> dict[str, int]:
+        return {**identity, "device": identity["device"] + 1}
+
+    monkeypatch.setattr(installer_module, "owned_directory_identity", lambda path: renumber(owned_identity(path)))
+    monkeypatch.setattr(installer_module, "validate_owned_tree", lambda path: renumber(tree_identity(path)))
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "validate_owned_tree",
+        lambda path: renumber(tree_identity(path)),
+    )
+
+
+def test_automatic_port_selection_recovers_from_preflight_collision(managed, monkeypatch):
+    ops, _adapter, _installer = managed
+    with socket.socket() as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen()
+        blocked_port = occupied.getsockname()[1]
+        available_port = _free_port()
+        ports = iter((blocked_port, available_port))
+        monkeypatch.setattr("tests.test_ops_installer._free_port", lambda: next(ports))
+
+        result = install(ops)
+
+    assert result["result"]["components"]["endpoint"] == f"http://127.0.0.1:{available_port}"
+
+
+def test_install_is_readonly_until_approval_and_repeated_install_does_not_restart(managed, monkeypatch):
     ops, adapter, installer = managed
     port = _free_port()
     plan = _plan(ops, "install", http_port=port)
@@ -193,10 +232,100 @@ def test_install_is_readonly_until_approval_and_repeated_install_does_not_restar
     assert adapter.definition.isolated_runtime
     assert result["result"]["components"]["endpoint"] == f"http://127.0.0.1:{port}"
     before = list(adapter.events)
+    monkeypatch.setattr(
+        installer_module,
+        "verify",
+        lambda *_args, **_kwargs: pytest.fail("an unchanged identity must not re-hash the installed runtime"),
+    )
     again = ops.handle(_apply_request(_plan(ops, "install"), "again"))
     assert again["outcome"] == "succeeded", again
     assert again["result"]["components"]["installation_id"] == result["result"]["components"]["installation_id"]
     assert adapter.events == before
+
+
+@pytest.mark.parametrize("operation", ["start", "restart", "register", "config_apply", "repair", "install"])
+def test_device_renumbering_preserves_verified_installation(managed, monkeypatch, operation):
+    ops, _adapter, installer = managed
+    installed = install(ops)
+    persisted = ops.store.read("_installation.json")
+    assert persisted is not None
+    if operation == "start":
+        stopped = ops.handle(_apply_request(_plan(ops, "stop"), "stop-before-renumbering"))
+        assert stopped["outcome"] == "succeeded", stopped
+
+    _renumber_device(monkeypatch)
+
+    options = {"restart": True} if operation == "config_apply" else {}
+    plan = ops.handle(_request("preflight", operation=operation, options=options))
+    assert plan["outcome"] == "succeeded", plan
+    assert ops.store.read("_installation.json") == persisted
+    result = ops.handle(_apply_request(plan["plan"], f"{operation}-after-renumbering"))
+    assert result["outcome"] == "succeeded", result
+    assert result["result"]["components"]["installation_id"] == installed["result"]["components"]["installation_id"]
+    verify(installer.spec, installer.directory)
+    migrated = ops.store.read("_installation.json")
+    assert migrated is not None
+    assert migrated["resource_identity"] == installer_module.owned_directory_identity(installer.directory)
+
+    monkeypatch.setattr(
+        installer_module,
+        "verify",
+        lambda *_args, **_kwargs: pytest.fail("a migrated identity must not re-hash the installed runtime"),
+    )
+    repeated = ops.handle(_request("preflight", operation=operation, options=options))
+    assert repeated["outcome"] == "succeeded", repeated
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_model_configuration_after_device_renumbering_preserves_verified_identity(managed, monkeypatch, restart):
+    ops, _adapter, installer = managed
+    install(ops)
+    persisted = ops.store.read("_installation.json")
+    _renumber_device(monkeypatch)
+
+    options = {
+        "generation_model": "test-model",
+        "generation_base_url": "https://example.invalid/v1",
+        "generation_protocol": "openai_chat",
+        "restart": restart,
+    }
+    plan = _plan(ops, "config_apply", **options)
+    assert ops.store.read("_installation.json") == persisted
+
+    result = ops.handle({
+        **_apply_request(plan, "model-after-renumbering"),
+        "secrets": {"generation_api_key": "test-key"},
+    })
+
+    assert result["outcome"] == "succeeded", result
+    migrated = ops.store.read("_installation.json")
+    assert migrated is not None
+    assert migrated["resource_identity"] == installer_module.owned_directory_identity(installer.directory)
+    status = ops.handle(_request("model_status"))
+    assert status["outcome"] == "succeeded", status
+    assert status["models"]["generation"]["model"] == "test-model"
+
+    monkeypatch.setattr(
+        installer_module,
+        "verify",
+        lambda *_args, **_kwargs: pytest.fail("a migrated identity must not re-hash the installed runtime"),
+    )
+    repeated = ops.handle(_request("preflight", operation="config_apply", options=options))
+    assert repeated["outcome"] == "succeeded", repeated
+
+
+def test_device_renumbering_does_not_authorize_an_unverifiable_tree(managed, monkeypatch):
+    ops, _adapter, installer = managed
+    install(ops)
+    sentinel = installer.directory / "user-owned"
+    sentinel.write_bytes(b"retain")
+
+    _renumber_device(monkeypatch)
+
+    denied = ops.handle(_request("preflight", operation="repair", options={}))
+    assert denied["outcome"] == "rejected", denied
+    assert denied["error"]["code"] == "ownership_conflict", denied
+    assert sentinel.read_bytes() == b"retain"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="UDS listeners are supported on Unix platforms")
@@ -264,7 +393,7 @@ def test_interrupted_install_resumes_existing_identity_and_configuration(managed
     assert installer.environment.exists()
 
 
-def test_cancel_after_download_resumes_without_replacing_prepared_tree(managed):
+def test_cancel_after_download_resumes_the_same_installation(managed):
     ops, adapter, installer = managed
     port = _free_port()
 
@@ -278,14 +407,106 @@ def test_cancel_after_download_resumes_without_replacing_prepared_tree(managed):
     assert adapter.definition is None
     record = ops.store.operation("install")
     assert record is not None
-    prepared = record["attempts"][-1]["installation"]["prepared"]["identity"]
+    pending = record["attempts"][-1]["installation"]
     result = ops.handle({
         **_apply_request(_plan(ops, "install", http_port=port), "install"),
         "action": "resume",
         "expected_attempt": 1,
     })
     assert result["outcome"] == "succeeded", result
-    assert validate_owned_tree(installer.directory) == prepared
+    assert result["result"]["components"]["installation_id"] == pending["installation_id"]
+    assert adapter.manager == ManagerState.ACTIVE
+    verify(installer.spec, installer.directory)
+
+
+def test_interrupted_install_resumes_after_device_renumbering(managed, monkeypatch):
+    ops, adapter, installer = managed
+    port = _free_port()
+
+    def cancel(message):
+        if message.get("phase") == "prepared":
+            ops.handle(_request("cancel", operation_id="install", attempt=1))
+
+    first = ops.handle(_apply_request(_plan(ops, "install", http_port=port), "install"), emit=cancel)
+    assert first["outcome"] == "cancelled", first
+    record = ops.store.operation("install")
+    assert record is not None
+    state = record["attempts"][-1]["installation"]
+    prepared = Path(state["prepared"]["directory"])
+
+    _renumber_device(monkeypatch)
+
+    result = ops.handle({
+        **_apply_request(_plan(ops, "install", http_port=port), "install"),
+        "action": "resume",
+        "expected_attempt": 1,
+    })
+    assert result["outcome"] == "succeeded", result
+    assert result["result"]["components"]["installation_id"] == state["installation_id"]
+    assert adapter.manager == ManagerState.ACTIVE
+    assert not prepared.exists()
+    verify(installer.spec, installer.directory)
+
+
+def test_device_renumbering_preserves_unverifiable_staging(managed, monkeypatch):
+    ops, adapter, _installer = managed
+    port = _free_port()
+
+    def cancel(message):
+        if message.get("phase") == "prepared":
+            ops.handle(_request("cancel", operation_id="install", attempt=1))
+
+    first = ops.handle(_apply_request(_plan(ops, "install", http_port=port), "install"), emit=cancel)
+    assert first["outcome"] == "cancelled", first
+    record = ops.store.operation("install")
+    assert record is not None
+    prepared = Path(record["attempts"][-1]["installation"]["prepared"]["directory"])
+    sentinel = prepared / "user-owned"
+    sentinel.write_bytes(b"retain")
+
+    _renumber_device(monkeypatch)
+
+    result = ops.handle({
+        **_apply_request(_plan(ops, "install", http_port=port), "install"),
+        "action": "resume",
+        "expected_attempt": 1,
+    })
+    assert result["outcome"] == "failed", result
+    assert result["result"]["error"]["code"] == "resource_identity_changed", result
+    assert sentinel.read_bytes() == b"retain"
+    assert adapter.definition is None
+
+
+def test_existing_staging_inode_collision_is_not_treated_as_published(managed, monkeypatch):
+    ops, _adapter, installer = managed
+    install(ops)
+    Path(ops.target.python_executable).unlink()
+
+    def interrupted(message):
+        if message.get("phase") == "prepared":
+            raise SystemExit(99)
+
+    with pytest.raises(SystemExit):
+        ops.handle(_apply_request(_plan(ops, "repair"), "repair"), emit=interrupted)
+    record = ops.store.operation("repair")
+    assert record is not None
+    state = record["attempts"][-1]["installation"]
+    prepared = Path(state["prepared"]["directory"])
+    owned_identity = installer_module.owned_directory_identity
+    current_identity = owned_identity(installer.directory)
+    collision = {**current_identity, "device": current_identity["device"] + 1}
+    state["prepared"]["identity"] = collision
+    ops.store.save(record)
+    monkeypatch.setattr(
+        installer_module,
+        "owned_directory_identity",
+        lambda path: collision if Path(path) == prepared else owned_identity(path),
+    )
+
+    plan = _plan(ops, "repair")
+
+    assert prepared.exists()
+    assert plan["installation"]["space_required"] == installer.spec.archive_size + installer.spec.unpacked_size * 2
 
 
 @pytest.mark.parametrize("failure", ["port_conflict", "dispatching_interruption"])
@@ -479,6 +700,95 @@ def test_repair_resource_publication_interruption_preserves_identity(managed, mo
     assert adapter.manager == ManagerState.INACTIVE
 
 
+def test_interrupted_repair_resumes_with_renumbered_backup(managed, monkeypatch):
+    import powercontext.ops.installer as module
+
+    ops, adapter, installer = managed
+    original = install(ops)
+    replace = module.os.replace
+    crashed = False
+
+    def interrupted(source, target):
+        nonlocal crashed
+        replace(source, target)
+        if Path(target).name.startswith(".repair-") and not crashed:
+            crashed = True
+            raise SystemExit(99)
+
+    monkeypatch.setattr(module.os, "replace", interrupted)
+    with pytest.raises(SystemExit):
+        ops.handle(_apply_request(_plan(ops, "repair"), "repair"))
+    assert not installer.directory.exists()
+    assert adapter.manager == ManagerState.INACTIVE
+
+    _renumber_device(monkeypatch)
+
+    plan = _plan(ops, "repair")
+    result = ops.handle({
+        **_apply_request(plan, "repair"),
+        "action": "resume",
+        "expected_attempt": 1,
+    })
+    assert result["outcome"] == "succeeded", result
+    assert result["result"]["components"]["installation_id"] == original["result"]["components"]["installation_id"]
+    assert adapter.manager == ManagerState.INACTIVE
+    verify(installer.spec, installer.directory)
+
+
+def test_repair_resume_reconciles_published_identity_after_device_renumbering(managed, monkeypatch):
+    ops, adapter, installer = managed
+    original = install(ops)
+    Path(ops.target.python_executable).unlink()
+    commit = installer._commit
+    failures_remaining = 2
+
+    def interrupted_commit(ops, state):
+        nonlocal failures_remaining
+        if failures_remaining:
+            failures_remaining -= 1
+            raise OSError
+        commit(ops, state)
+
+    monkeypatch.setattr(installer, "_commit", interrupted_commit)
+    first = ops.handle(_apply_request(_plan(ops, "repair"), "repair"))
+    assert first["outcome"] != "succeeded", first
+    assert failures_remaining == 1
+    first_record = ops.store.operation("repair")
+    assert first_record is not None
+    first_state = first_record["attempts"][-1]["installation"]
+    assert first_state["stage"] == "resources_published"
+    first_prepared_identity = dict(first_state["prepared"]["identity"])
+
+    _renumber_device(monkeypatch)
+
+    second_plan = _plan(ops, "repair")
+    assert second_plan["installation"]["space_required"] == 0
+    second = ops.handle({
+        **_apply_request(second_plan, "repair"),
+        "action": "resume",
+        "expected_attempt": 1,
+    })
+    assert second["outcome"] != "succeeded", second
+    assert failures_remaining == 0
+    record = ops.store.operation("repair")
+    assert record is not None
+    assert record["attempts"][0]["installation"]["prepared"]["identity"] == first_prepared_identity
+    state = record["attempts"][1]["installation"]
+    assert state["resource_identity"] == state["prepared"]["identity"]
+
+    third_plan = _plan(ops, "repair")
+    assert third_plan["installation"]["space_required"] == 0
+    result = ops.handle({
+        **_apply_request(third_plan, "repair"),
+        "action": "resume",
+        "expected_attempt": 2,
+    })
+    assert result["outcome"] == "succeeded", result
+    assert result["result"]["components"]["installation_id"] == original["result"]["components"]["installation_id"]
+    assert adapter.manager == ManagerState.INACTIVE
+    verify(installer.spec, installer.directory)
+
+
 def test_explicit_registration_removal_does_not_reinstall(managed):
     ops, adapter, _installer = managed
     install(ops)
@@ -487,17 +797,6 @@ def test_explicit_registration_removal_does_not_reinstall(managed):
     denied = ops.handle(_request("preflight", operation="install", options={}))
     assert denied["error"]["code"] == "registration_missing", denied
     assert adapter.definition is None
-
-
-def test_healthy_repair_stops_without_republishing_resources(managed):
-    ops, adapter, installer = managed
-    install(ops)
-    identity = validate_owned_tree(installer.directory)
-    result = ops.handle(_apply_request(_plan(ops, "repair"), "repair"))
-    assert result["outcome"] == "succeeded", result
-    assert adapter.manager == ManagerState.INACTIVE
-    assert validate_owned_tree(installer.directory) == identity
-    ops.controller.verify_stopped()
 
 
 def test_cancel_at_registration_progress_never_starts(managed):

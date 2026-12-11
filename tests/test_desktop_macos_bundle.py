@@ -12,12 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The macOS packaging recovery keeps failures visible and cleans only its own image."""
+"""Check macOS packaging recovery and the deployment metadata of app bundles."""
 
 from __future__ import annotations
 
 import json
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -134,3 +135,93 @@ def test_macos_packaging_recovery(tmp_path: Path, case: str) -> None:
         assert packages == ["build"]
         assert detach == []
         assert (desktop / "outside/rw.123.Preview.dmg").exists()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires native clang, lipo, and vtool")
+@pytest.mark.parametrize(
+    ("bad_metadata", "expected_error"),
+    [
+        (None, None),
+        ("plist", "LSMinimumSystemVersion"),
+        ("helper", "Bundle Helper (arm64) must target macOS 13.3 or earlier"),
+        ("intel", "Desktop Test (x86_64) must target macOS exactly 13.3"),
+        ("missing-intel", "Desktop Test (x86_64) has no macOS deployment version"),
+        ("non-macos", "Desktop Test (x86_64) has no macOS deployment version"),
+    ],
+)
+def test_macos_release_bundle_deployment_target(
+    tmp_path: Path, bad_metadata: str | None, expected_error: str | None
+) -> None:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    name = "check_macos_deployment_target.py"
+    shutil.copyfile(ROOT / "desktop/scripts" / name, scripts / name)
+    tauri = tmp_path / "src-tauri"
+    tauri.mkdir()
+    (tauri / "tauri.macos.conf.json").write_text(json.dumps({"bundle": {"macOS": {"minimumSystemVersion": "13.3"}}}))
+
+    app = tauri / "target/release/bundle/macos/Desktop Test.app"
+    contents = app / "Contents"
+    macos = contents / "MacOS"
+    macos.mkdir(parents=True)
+    (contents / "Info.plist").write_bytes(
+        plistlib.dumps({
+            "CFBundleExecutable": "Desktop Test",
+            "LSMinimumSystemVersion": "14.0" if bad_metadata == "plist" else "13.3",
+        })
+    )
+    source = tmp_path / "main.c"
+    source.write_text("int main(void) { return 0; }\n")
+
+    def compile_executable(arch: str, minimum: str, output: Path) -> None:
+        subprocess.run(
+            ["/usr/bin/xcrun", "clang", "-arch", arch, f"-mmacosx-version-min={minimum}", source, "-o", output],
+            check=True,
+            timeout=30,
+        )
+
+    arm = tmp_path / "arm"
+    intel = tmp_path / "intel"
+    compile_executable("arm64", "13.3", arm)
+    compile_executable("x86_64", "13.2" if bad_metadata == "intel" else "13.3", intel)
+    if bad_metadata in {"missing-intel", "non-macos"}:
+        stripped = tmp_path / "intel-without-build-version"
+        subprocess.run(
+            ["/usr/bin/xcrun", "vtool", "-remove-build-version", "macos", "-output", stripped, intel],
+            check=True,
+            timeout=30,
+        )
+        intel = stripped
+    if bad_metadata == "non-macos":
+        ios = tmp_path / "intel-ios"
+        subprocess.run(
+            ["/usr/bin/xcrun", "vtool", "-set-build-version", "ios", "13.3", "17.0", "-output", ios, intel],
+            check=True,
+            timeout=30,
+        )
+        intel = ios
+    subprocess.run(["/usr/bin/xcrun", "lipo", "-create", arm, intel, "-output", macos / "Desktop Test"], check=True)
+    helpers = contents / "Resources" / "runtime"
+    helpers.mkdir(parents=True)
+    compile_executable("arm64", "14.0" if bad_metadata == "helper" else "12.6", helpers / "Bundle Helper")
+    compile_executable("x86_64", "10.13", helpers / "Legacy Helper")
+    script = helpers / "shell-script"
+    script.write_text("#!/bin/sh\nexit 0\n")
+    script.chmod(0o755)
+
+    result = subprocess.run(
+        [sys.executable, str(scripts / name), str(app)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if expected_error is None:
+        assert result.returncode == 0, result.stderr
+        assert "Desktop Test (arm64) targets macOS 13.3" in result.stdout
+        assert "Desktop Test (x86_64) targets macOS 13.3" in result.stdout
+        assert "Bundle Helper (arm64) targets macOS 12.6" in result.stdout
+        assert "Legacy Helper (x86_64) targets macOS 10.13" in result.stdout
+    else:
+        assert result.returncode != 0
+        assert expected_error in result.stderr

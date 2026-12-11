@@ -23,9 +23,9 @@ export type CredentialWriteReceipt = { storage: StorageChoice, };
 export type OpsOperation = "register" | "start" | "stop" | "restart" | "remove_registration" | "config_apply" | "install" | "repair";
 export type OpsOutcome = "succeeded" | "pending" | "cancelled" | "failed" | "partial_failure" | "uncertain" | "rejected" | "unknown";
 export type OpsBridgeError = "unavailable" | "unsupported_platform" | "integrity_failure" | "invalid_input" | "invalid_response" | "process_failure" | "timeout" | "output_too_large" | "storage" | "busy" | "shutting_down" | "stale_approval" | "unknown_operation" | "forbidden" | "foreign_binding" | "reference_limit";
-export type OpsErrorCode = "attempt_conflict" | "attempt_limit" | "authorization_required" | "configuration_conflict" | "configuration_invalid" | "configuration_not_local" | "configuration_not_owned" | "configuration_path_unsupported" | "database_backend_unsupported" | "database_incompatible" | "database_compatibility_unknown" | "database_recovery_required" | "database_migration_required" | "database_configuration_mismatch" | "database_snapshot_too_large" | "database_snapshot_space_insufficient" | "database_admission_timeout" | "database_changed_during_admission" | "invalid_input_or_binding" | "resource_archive_invalid" | "resource_catalog_invalid" | "resource_prepare_failed" | "resource_protocol_unsupported" | "resource_timeout" | "resource_unavailable" | "resource_unsafe_path" | "resource_cancelled" | "resource_corrupt" | "resource_download_failed" | "resource_invalid" | "resource_path_unsupported" | "resource_platform_unsupported" | "resource_source_invalid" | "database_location_unsupported" | "existing_independent" | "installation_missing" | "installation_record_invalid" | "insufficient_space_or_permissions" | "invalid_managed_binding" | "invalid_request" | "invalid_target_binding" | "layout_invalid" | "locking_unsupported" | "managed_installation_unavailable" | "operation_busy" | "operation_completed" | "operation_conflict" | "operation_missing" | "operation_superseded" | "option_unsupported" | "outcome_uncertain" | "ownership_conflict" | "plan_invalid" | "plan_stale" | "port_conflict" | "progress_unavailable" | "record_invalid" | "record_unsupported" | "registration_missing" | "repair_ownership_conflict" | "repair_required" | "request_too_large" | "resource_identity_changed" | "resource_untrusted" | "response_too_large" | "runtime_damaged" | "target_conflict" | "target_invalid" | "target_unsupported" | "unsupported_action" | "unsupported_platform" | "unsupported_protocol" | "checkpoint_failed" | "inspection_failed" | "operation_failed" | "unknown";
-export type OpsAction = "inspect" | "config_validate" | "preflight" | "apply" | "operation_status" | "cancel" | "resume";
-export type OpsOptions = { httpPort?: number, dashboardEnabled?: boolean, startOnLogin?: boolean, restart?: boolean, };
+export type OpsErrorCode = "attempt_conflict" | "attempt_limit" | "authorization_required" | "configuration_conflict" | "configuration_invalid" | "configuration_not_local" | "configuration_not_owned" | "configuration_path_unsupported" | "database_backend_unsupported" | "database_incompatible" | "database_compatibility_unknown" | "database_recovery_required" | "database_migration_required" | "database_processing_migration_required" | "database_configuration_mismatch" | "database_snapshot_too_large" | "database_snapshot_space_insufficient" | "database_admission_timeout" | "database_changed_during_admission" | "activation_failed_restored" | "capability_unsupported" | "credential_exposed_in_staging" | "credential_missing" | "credential_rejected" | "embedding_dimension_mismatch" | "endpoint_invalid" | "endpoint_timeout" | "endpoint_unreachable" | "model_unsupported" | "provider_unavailable" | "rate_limited" | "invalid_input_or_binding" | "resource_archive_invalid" | "resource_catalog_invalid" | "resource_prepare_failed" | "resource_protocol_unsupported" | "resource_timeout" | "resource_unavailable" | "resource_unsafe_path" | "resource_cancelled" | "resource_corrupt" | "resource_download_failed" | "resource_invalid" | "resource_path_unsupported" | "resource_platform_unsupported" | "resource_source_invalid" | "database_location_unsupported" | "existing_independent" | "installation_missing" | "installation_record_invalid" | "insufficient_space_or_permissions" | "invalid_managed_binding" | "invalid_request" | "invalid_target_binding" | "layout_invalid" | "locking_unsupported" | "managed_installation_unavailable" | "operation_busy" | "operation_completed" | "operation_conflict" | "operation_missing" | "operation_superseded" | "option_unsupported" | "outcome_uncertain" | "ownership_conflict" | "plan_invalid" | "plan_stale" | "port_conflict" | "progress_unavailable" | "record_invalid" | "record_unsupported" | "registration_missing" | "repair_ownership_conflict" | "repair_required" | "request_too_large" | "resource_identity_changed" | "resource_untrusted" | "response_too_large" | "runtime_damaged" | "target_conflict" | "target_invalid" | "target_unsupported" | "unsupported_action" | "unsupported_platform" | "unsupported_protocol" | "checkpoint_failed" | "inspection_failed" | "operation_failed" | "unknown";
+export type OpsAction = "inspect" | "config_validate" | "preflight" | "apply" | "operation_status" | "cancel" | "resume" | "model_status" | "model_check";
+export type OpsOptions = { httpPort?: number, dashboardEnabled?: boolean, startOnLogin?: boolean, restart?: boolean, generationModel?: string, generationBaseUrl?: string, generationProtocol?: ModelProtocol, generationUseEnvCredential?: boolean, generationClear?: boolean, embeddingModel?: string, embeddingBaseUrl?: string, embeddingProtocol?: ModelProtocol, embeddingDimension?: number, embeddingProfileId?: string, embeddingSendDimensions?: boolean, embeddingUseEnvCredential?: boolean, embeddingClear?: boolean, };
 export type OpsResumeReference = { operationId: string, expectedAttempt: number, };
 export type OpsPreflightInput = { operation: OpsOperation, options: OpsOptions, resume?: OpsResumeReference, };
 export type OpsApprovalInput = { approvalId: string, planId: string, };
@@ -69,6 +69,20 @@ export type OpsExecutionState = "finished" | "interrupted" | "unknown";
 export type OpsExecutorObservation = "exited" | "not_confirmed_exited" | "unknown";
 export type OpsObservationState = "unknown";
 export type OpsRecoveryAction = "inspect" | "preflight" | "operation_status";
+export type LocalModelCapability = "generation" | "embedding";
+export type ModelProtocol = "openai_chat" | "openai_responses" | "anthropic";
+export type LocalModelCredentialState = "vault_stored" | "session_only" | "env_stored" | "missing";
+export type OpsCapabilityModelSummary = { configured: boolean, protocol?: ModelProtocol, model?: string, modelId?: string, endpoint?: string, hasEnvCredential: boolean, credentialState: LocalModelCredentialState, dimension?: number, profileId?: string, revision?: string, };
+export type OpsStagedModelSummary = { protocol: ModelProtocol, endpoint: string, model: string, dimension?: number, };
+export type OpsModelStagingSummary = { path?: string, generation?: OpsStagedModelSummary, embedding?: OpsStagedModelSummary, error?: OpsErrorCode, };
+export type OpsLocalModelStatusReply = { outcome: OpsOutcome, generation?: OpsCapabilityModelSummary, embedding?: OpsCapabilityModelSummary, revision?: string, staging?: OpsModelStagingSummary, error?: OpsErrorCode, bridgeError?: OpsBridgeError, exitCode?: number, };
+export type OpsLocalModelCheckInput = { capability: LocalModelCapability, protocol: ModelProtocol, endpoint: string, model?: string, dimension?: number, apiKey?: string, useStoredCredential: boolean, };
+export type OpsLocalModelCheckReply = { outcome: OpsOutcome, availableModels: Array<string>, modelsListingSupported: boolean, modelValidated: boolean, detectedDimension?: number, sendDimensions?: boolean, error?: OpsErrorCode, bridgeError?: OpsBridgeError, exitCode?: number, };
+export type OpsLocalModelSaveInput = { capability: LocalModelCapability, protocol: ModelProtocol, endpoint: string, model: string, dimension?: number, apiKey?: string, useStoredCredential: boolean, storage: StorageChoice, restart: boolean, };
+export type OpsLocalModelSaveReply = { outcome: OpsOutcome, modelStatus?: OpsLocalModelStatusReply, operation?: OpsOperationReply, error?: OpsErrorCode, bridgeError?: OpsBridgeError, exitCode?: number, };
+export type OpsAgentModelCheckStatus = "applied" | "staged_needs_credential" | "unchanged" | "rejected";
+export type OpsAgentModelCheckInput = { capability: LocalModelCapability, baselineRevision?: string, };
+export type OpsAgentModelCheckReply = { status: OpsAgentModelCheckStatus, modelStatus?: OpsLocalModelStatusReply, staged?: OpsStagedModelSummary, error?: OpsErrorCode, bridgeError?: OpsBridgeError, };
 export type Authentication = "unauthenticated_loopback" | "bearer";
 export type ProfileView = { id: string, revision: number, name: string, endpoint: string, authentication: Authentication, caPem: string | null, compatibility: string | null, credentialState: CredentialState, };
 export type ProfileInput = { id: string | null, revision: number | null, name: string, endpoint: string, authentication: Authentication, caPem: string | null, compatibility: string | null, keepCredential: boolean, credential: CredentialWriteRequest | null, };
@@ -86,13 +100,17 @@ export type CompatibilityProfile = { id: string, serverCommit: string, contractS
 /**
  * Additional client contract digests supported in Bearer mode.
  */
-authenticatedClients?: Array<string>, };
+authenticatedClients?: Array<string>,
+/**
+ * Additional client contract digests for verified unauthenticated loopback.
+ */
+loopbackClients?: Array<string>, };
 export type ActiveView = { connectionId: string, generation: number, report: CheckReport, scope: ScopeDescriptor | null, };
 export type MemoryContext = { connectionId: string, endpoint: string, serverId: string | null, principal: AccessPrincipal | null, generation: number, scopeId: string, };
 export type WriteStatus = "pending" | "succeeded" | "failed" | "unknown";
 export type WriteRecord = { operationId: string, context: MemoryContext, status: WriteStatus, references: Array<ArtifactReference>, error: ApiFailure | null, };
 export type WriteOutcome = { record: WriteRecord, result: MemorySaveResponse | null, };
-export type DesktopState = { generation: number, profiles: Array<ProfileView>, reports: Array<CheckReport>, active: ActiveView | null, compatibilityProfiles: Array<CompatibilityProfile>, pendingCredentialCleanup: number, lastWrite: WriteRecord | null, };
+export type DesktopState = { generation: number, profiles: Array<ProfileView>, reports: Array<CheckReport>, active: ActiveView | null, retryGeneration?: number, compatibilityProfiles: Array<CompatibilityProfile>, pendingCredentialCleanup: number, lastWrite: WriteRecord | null, };
 export type ApiFailure = { code: SafeError, requestId: string | null,
 /**
  * Conservatively true once handed to the HTTP client, even if delivery is uncertain.
@@ -106,7 +124,7 @@ export type ExactScopeStatistics = { selection: ExactScopeSelection, scope_ids: 
 export type ExactRecallTokenStatistics = { period: ResolvedUsagePeriod, estimator: TokenEstimatorProfile | null, totals: RecallTokenValue, daily: Array<RecallTokenDay>, };
 export type ExactScopeStatisticsItem = { scope_id: string, inventory: InventoryStatistics, usage: UsageStatistics, recall: ExactRecallTokenStatistics, recurrence: RecurrenceStatistics, processing?: Array<ProcessingObservation>, bootstrap_delivery?: BootstrapDeliveryStatistics, };
 export type ObservationUnit = "http_request" | "user_operation";
-export type ObservedOperation = "get_liveness" | "get_server_info" | "get_readiness" | "get_capabilities" | "get_access_principal" | "get_connection_identity" | "list_scopes" | "get_scope" | "get_default_scope" | "get_stats" | "remember_memory" | "search_memory" | "get_artifact_revision";
+export type ObservedOperation = "get_liveness" | "get_server_info" | "get_readiness" | "get_capabilities" | "get_access_principal" | "get_connection_identity" | "list_scopes" | "get_scope" | "get_default_scope" | "get_stats" | "remember_memory" | "list_atomic_memories" | "search_memory" | "get_artifact_revision";
 export type ObservationOutcome = "success" | "failure" | "cancelled" | "unknown";
 export type SessionObservation = { unit: ObservationUnit, operation: ObservedOperation, outcome: ObservationOutcome, completedAtMs: number, durationMs: number, httpStatus: number | null, errorCode: SafeError | null, };
 export type OutcomeCounts = { success: number, failure: number, cancelled: number, unknown: number, };
@@ -223,6 +241,8 @@ capture_batch_sources?: number, };
 export type ContractVersion = { major: number, minor: number, };
 export type DreamOperation = "refine_experience" | "derive_skill" | "revise_skill" | "revise_profile" | "revise_memory" | "revise_topic_memory" | "refresh_handoff" | "revise_prompt" | "revise_tags";
 export type Effect = "review_then_publish" | "review_then_publish_configuration" | "review_then_replace_tags";
+export type ErrorDetail = { code: string, message: string, details: Record<string, unknown> | null, };
+export type ErrorResponse = { error: ErrorDetail, };
 export type ExactScopeSelection = { mode: ExactScopeSelectionMode, scope_ids: Array<string>, };
 export type ExactScopeSelectionMode = "exact";
 export type ExtractionBackground = {
@@ -283,6 +303,8 @@ export type GetStatsRequest = { selection: ScopeSelection, period?: StatsPeriod,
 include_processing?: boolean, };
 export type HealthResponse = { status: string, };
 export type InventoryStatistics = { sources: SourceInventoryStatistics, artifacts: ArtifactInventoryStatistics, candidates: CandidateInventoryStatistics, memory: MemoryInventoryStatistics, };
+export type ListAtomicMemoryRequest = { scope_id: string, states?: Array<AtomicMemoryState>, kind?: string | null, tags?: Array<string>, tag_match?: TagMatch, limit?: number, cursor?: string | null, };
+export type ListAtomicMemoryResponse = { items: Array<AtomicMemoryRecord>, next_cursor: string | null, };
 export type Location = "local" | "external" | "none";
 export type MatchedBy = "text" | "vector";
 export type MemoryEntryInventoryStatistics = { total: number, active: number, inactive: number, by_kind: Array<MemoryKindCount>, };

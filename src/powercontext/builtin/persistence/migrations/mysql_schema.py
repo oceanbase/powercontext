@@ -282,10 +282,8 @@ class MySQLSchema:
             operation = runpy.run_path(str(self.bundle.snapshot_directory / resource))["execute"]
             operation(connection, "@" + name, configuration)
         else:
-            connection.exec_driver_sql(
-                self._constraint_name(connection, self._column_encoding(statement, revision), revision),
-                execution_options={"no_parameters": True},
-            )
+            statement = self._constraint_name(connection, self._column_encoding(statement, revision), revision)
+            execute_registered_ddl(connection, statement)
 
     def _constraint_name(self, connection: Connection, statement: str, revision: str) -> str:
         """Resolve semantic CHECK matches to the name required by native DDL."""
@@ -542,6 +540,51 @@ def _business_inventory(inventory: dict[str, Any]) -> dict[str, Any]:
 
 def _quote(identifier: str) -> str:
     return "`" + identifier.replace("`", "``") + "`"
+
+
+# SHOW CREATE in the released baselines records physical defaults on both tables
+# and indexes. Match only these captured defaults, outside identifiers and literals.
+_TABLE_DEFAULT = re.compile(
+    r"\s+(?:ORGANIZATION\s+INDEX|ROW_FORMAT\s*=\s*DYNAMIC|COMPRESSION\s*=\s*'zstd_1\.3\.8'"
+    r"|BLOCK_SIZE\s*=\s*16384|TABLET_SIZE\s*=\s*134217728|PCTFREE\s*=\s*0)(?=\s|;|$)",
+    re.IGNORECASE,
+)
+_INDEX_DEFAULT = re.compile(
+    r"\s+(?:WITH\s+PARSER\s+SPACE(?:\s+PARSER_PROPERTIES=\(min_token_size=3,max_token_size=84\))?"
+    r"(?=\s+BLOCK_SIZE|\s*[,);]|\s*$)|BLOCK_SIZE\s+16384(?:\s+LOCAL)?(?=\s*[,);]|\s*$))",
+    re.IGNORECASE,
+)
+
+
+def execute_registered_ddl(connection: Connection, statement: str) -> None:
+    """Run portable DDL while retaining the declared semantics for historical recovery."""
+    connection.exec_driver_sql(
+        _without_native_defaults(statement),
+        execution_options={"no_parameters": True, "pc_registered_ddl": statement},
+    )
+
+
+def _without_native_defaults(statement: str) -> str:
+    table = statement.upper().startswith("CREATE TABLE ")
+    if not table and not statement.upper().startswith(("CREATE FULLTEXT INDEX ", "ALTER TABLE ")):
+        return statement
+    pieces = []
+    start = depth = 0
+    for token in _LEXEME.finditer(statement):
+        if token.start() < start:
+            continue
+        lexeme = token.group()
+        if lexeme == "(":
+            depth += 1
+        elif lexeme == ")":
+            depth -= 1
+        elif lexeme.isspace() and depth in (0, 1):
+            pattern = _TABLE_DEFAULT if table and depth == 0 else _INDEX_DEFAULT
+            option = pattern.match(statement, token.start())
+            if option:
+                pieces.append(statement[start : token.start()])
+                start = option.end()
+    return "".join([*pieces, statement[start:]])
 
 
 def _tokens(statement: str) -> list[str]:
