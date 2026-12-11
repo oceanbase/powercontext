@@ -281,6 +281,21 @@ async def http_run(python, output, documents, requests, database_url=None):
                 for concurrency in (1, 8, 32):
                     await measure(f"{family}_search_c{concurrency}", concurrency, requests, search)
 
+            for family in ("atomic-memory", "topic-memory"):
+                known = {identifier for (kind, _), identifier in expected.items() if kind == family}
+
+                async def broad_search(_i, family=family, known=known):
+                    response = await client.post(
+                        f"{base}/{family}/search", json={"query": "数据库查询", "mode": "text", "limit": 10}
+                    )
+                    response.raise_for_status()
+                    found = [item["artifact_id"] for item in response.json()["results"]]
+                    if len(found) != min(10, documents + 1) or len(set(found)) != len(found) or not set(found) <= known:
+                        raise RuntimeError("Broad Chinese search returned missing or unexpected records")
+
+                await broad_search(0)
+                await measure(f"{family}_broad_chinese_c8", 8, requests, broad_search)
+
             write_json(
                 output / "identities.json",
                 {

@@ -31,10 +31,11 @@ retained under the output directory. Use a new output directory for each run.
 
 | Stage | Workload | Measurement and correctness gate |
 | --- | --- | --- |
-| Cold process | Import and first analyzer call in a new interpreter | Import time, first-call time, process maximum RSS; separate from warm measurements |
-| Warm analyzer | Chinese, English and mixed 4KB text; 64KB Chinese; 1,000 short queries; mixed-text spans | Seven samples per workload per round; exact output digest equality between branches |
-| HTTP write | 128 Atomic Memories of approximately 512 characters; 128 Topic Memories of approximately 4KB | One untimed initialization write per family, followed by sequential timed writes through the real API |
+| Cold process | Import and first analyzer call in a new interpreter | Import time, first-call time, separate from warm measurements; maximum RSS is recorded over the full analyzer process |
+| Warm analyzer | Chinese, English and mixed 4K-character text; 64K-character Chinese; 1,000 short queries; mixed-text spans | Seven samples per workload per round; exact output digest equality between branches |
+| HTTP write | 128 Atomic Memories of approximately 512 characters; 128 Topic Memories of approximately 4K characters | One untimed initialization write per family, followed by sequential timed writes through the real API |
 | HTTP read | Unique-marker retrieval from both families at concurrency 1, 8 and 32 | 240 requests per stage; every response must return the exact stored Artifact identity |
+| Broad HTTP read | Chinese query matching the complete corpus, concurrency 8, limit 10 | 240 requests per family; verify count, uniqueness and membership in the stored identities |
 | Mixed HTTP | 80% Atomic Memory searches and 20% writes, concurrency 8 | 240 requests; every search identity and every response status checked |
 
 Branches run sequentially in alternating order: master/Rust, Rust/master,
