@@ -1074,7 +1074,7 @@ def test_worker_claims_the_retry_generation_seen_at_admission(tmp_path):
                 bindings=(ArtifactProcessingBinding("topic-binding", "topic-memory", launcher, work_block=admit),),
                 lease_mode="single-process",
             ) as supervisor:
-                await _wait(lambda: supervisor.family_status["topic-memory"]["completed"] >= 1)
+                await _wait(lambda: supervisor.family_status["topic-memory"]["completed"] == 1)
                 assert retry_generation == initial.requested_generation + 1
                 assert [work.claimed_request_generation for work in launcher.assignments] == [retry_generation]
                 assert (
