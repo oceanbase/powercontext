@@ -79,8 +79,9 @@ powercontext config validate --env-file powercontext.env
 powercontext server run --env-file powercontext.env
 ```
 
-已有持久化数据库首次启用 Generation 处理能力时，直接用新配置启动可能报
-`incompatible_processing_configuration: Processing ownership differs from the migrated declaration`。这时先用新配置执行只读
+已有持久化数据库首次启用 Generation 处理能力时，Server 会在下次启动时记录新能力。如果启动反而报
+`incompatible_processing_configuration: Processing ownership differs from the migrated declaration`，说明这次变更撤回了数据库已拥有的能力、
+切换到了另一个 Supervisor 模式，或者数据库是通过 OceanBase 共享的。这时先用新配置执行只读
 `powercontext server processing-migrate --action plan --env-file powercontext.env`；备份数据库并停止旧 Server、
 Worker 和写入后，按[后台处理状态迁移](../operate/artifact-processing-migration.md)使用新的 migration ID 执行
 `apply`、`verify`。仅在验证返回 `ready: true` 后启动新配置。不要通过删除原数据库来绕过迁移。

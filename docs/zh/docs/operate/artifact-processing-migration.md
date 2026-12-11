@@ -39,7 +39,8 @@ powercontext server processing-migrate --action verify --env-file .env
 不会把“新列已经存在”当作数据迁移完成。
 
 只有验证返回 `ready: true` 后，才恢复 API 写入和后台进程。各副本必须采用一致的运行模式及
-binding/Family 映射。普通启动会拒绝未完成迁移或不兼容的部署配置；调整周期、Worker 额度和
+binding/Family 映射。普通启动会拒绝未完成迁移或不兼容的部署配置。SQLite 和嵌入式 seekDB 上，仅新增能力的变更
+（例如首次配置 Generation 模型）由 Server 在下次启动时记录，无需在这里执行切换；调整周期、Worker 额度和
 超时不要求重新进行模式迁移。
 
 ## 保留哪些状态

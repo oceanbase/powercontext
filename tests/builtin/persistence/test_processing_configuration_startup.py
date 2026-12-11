@@ -12,14 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Adopting generation models on an initialized model-free deployment is one offline switch."""
+"""The one process of a database adopts a capability widening at its next start; other changes stay offline."""
 
+import hashlib
 import json
 import os
-import re
-import shlex
+import sqlite3
 import struct
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -29,8 +30,13 @@ from pydantic import AnyHttpUrl
 from sqlalchemy.engine import make_url
 from typer.testing import CliRunner
 
-from powercontext.builtin.persistence.migrations.deployment import configured_embedding_profile
+from powercontext.builtin.persistence.migrations.backup import SQLiteBackupProvider
+from powercontext.builtin.persistence.migrations.deployment import (
+    configured_embedding_profile,
+    deployment_runner,
+)
 from powercontext.builtin.persistence.migrations.models import MigrationError
+from powercontext.builtin.persistence.migrations.mysql import _Journal
 from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime.config import InferenceConfig, RuntimeConfig
@@ -84,6 +90,26 @@ def _switch(environment: Path, *arguments: str) -> dict[str, Any]:
     return json.loads(result.output)
 
 
+def _switch_offline(environment: Path, migration_id: str) -> None:
+    """The offline switch as its guide spells it out: plan, apply and verify under one new migration ID."""
+    plan = _switch(environment, "--action", "plan", "--migration-id", migration_id, "--backup", "auto")
+    applied = _switch(
+        environment,
+        "--action",
+        "apply",
+        "--migration-id",
+        migration_id,
+        "--plan-id",
+        plan["plan_id"],
+        "--backup",
+        "auto",
+        "--maintenance-confirmed",
+        "--yes",
+    )
+    assert applied["state"] == "ready"
+    assert _switch(environment, "--action", "verify", "--migration-id", migration_id)["state"] == "ready"
+
+
 def _generation(inference: InferenceConfig) -> dict[str, Any]:
     return {"generation_model": inference.generation_model, "generation_base_url": inference.generation_base_url}
 
@@ -101,38 +127,62 @@ def _settings(inference: InferenceConfig) -> dict[str, Any]:
     return {**_generation(inference), **_embedding(inference)}
 
 
-def _follow(environment: Path, refused: MigrationError) -> None:
-    """An operator follows what the message quotes: its fragments are the steps, in order."""
-    steps = [shlex.split(fragment) for fragment in re.findall(r"'([^']+)'", str(refused))]
-    assert len(steps) == 3 and steps[0][:3] == ["powercontext", "server", "processing-migrate"]
-    values = {"<new-id>": "add-generation-1"}
-    plan = _switch(environment, *(values.get(argument, argument) for argument in steps[0][3:]))
-    values["<plan_id>"] = plan["plan_id"]
-    assert _switch(environment, *(values.get(argument, argument) for argument in steps[1]))["state"] == "ready"
-    assert _switch(environment, *(values.get(argument, argument) for argument in steps[2]))["state"] == "ready"
+def _declaration(database: SQLiteConfig) -> tuple[str, list[str]]:
+    """The migration ID and the capabilities a database declares."""
+    with closing(sqlite3.connect(_file(database))) as connection:
+        migration_id, manifest = connection.execute(
+            "SELECT migration_id,config_manifest FROM pc_artifact_processing_schema WHERE singleton=1"
+        ).fetchone()
+        return migration_id, json.loads(manifest)["capabilities"]
 
 
-def test_a_first_generation_model_names_a_switch_the_managed_cli_completes(tmp_path):
-    database = _storage(tmp_path)
-    # The basic-memory start records a Processing declaration without capabilities, on managed storage.
-    prepare_server_storage(ServerSettings(database=database))
-
-    configured = ServerSettings(database=database, inference=GENERATION)
-    with pytest.raises(MigrationError, match="incompatible_processing_configuration") as refused:
-        prepare_server_storage(configured)
-    _follow(_environment(tmp_path / "gen.env", database, **_settings(GENERATION)), refused.value)
-    # The same data directory then starts with the models.
-    prepare_server_storage(configured)
+def _lease(database: SQLiteConfig) -> tuple[str, int]:
+    with closing(sqlite3.connect(_file(database))) as connection:
+        return connection.execute(
+            "SELECT holder_id,supervisor_generation FROM pc_artifact_processing_leases WHERE supervisor_group='global'"
+        ).fetchone()
 
 
-def test_a_deployment_that_stores_vectors_completes_the_switch_and_keeps_its_vectors(tmp_path):
-    database = _storage(tmp_path)
-    embedding_only = ServerSettings(database=database, inference=VECTORS, mcp=McpConfig(enabled=False))
-    prepare_server_storage(embedding_only)
-    remembered = "Vectors stored before the switch stay searchable."
+def _journal(database: SQLiteConfig) -> tuple[Path, dict[str, Any]]:
+    """The evidence the registered Processing switch recorded, and where."""
+    (path,) = _file(database).parent.glob("*.pc-migration-state/processing_configuration/*/maintenance.json")
+    return path, json.loads(path.read_text())
+
+
+@contextmanager
+def _switch_interrupted_after_backup(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Stop the next switch once its recovery point exists, the way a terminated process would."""
+    original = SQLiteBackupProvider.create_backup
+
+    def interrupt(provider, context):
+        original(provider, context)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SQLiteBackupProvider, "create_backup", interrupt)
+        yield
+
+
+@contextmanager
+def _switch_interrupted_before_evidence(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Stop the next switch after its transaction committed, before its evidence records that."""
+    original = _Journal.write
+
+    def interrupt(journal, evidence):
+        if evidence.state == "complete":
+            raise KeyboardInterrupt
+        return original(journal, evidence)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_Journal, "write", interrupt)
+        yield
+
+
+def _store_a_vector(settings: ServerSettings, text: str) -> str:
+    """Remember one fact through the Server, and return the Scope it belongs to."""
     with TestClient(
         create_server_app(
-            settings=embedding_only, embedding_model=ControlledEmbedding(configured_embedding_profile(embedding_only))
+            settings=settings, embedding_model=ControlledEmbedding(configured_embedding_profile(settings))
         )
     ) as client:
         created = client.post(
@@ -140,28 +190,176 @@ def test_a_deployment_that_stores_vectors_completes_the_switch_and_keeps_its_vec
         )
         scope = created.json()["scope_id"]
         assert (
-            client.post("/v1/memory/remember", json={"scope_id": scope, "kind": "fact", "text": remembered}).status_code
+            client.post("/v1/memory/remember", json={"scope_id": scope, "kind": "fact", "text": text}).status_code
             == 200
         )
+    return scope
 
-    widened = VECTORS.model_copy(update=_generation(GENERATION))
-    with pytest.raises(MigrationError, match="incompatible_processing_configuration") as refused:
-        prepare_server_storage(ServerSettings(database=database, inference=widened))
-    # Vector storage takes the same switch. Its steps load the Embedding settings that created the vectors too.
-    _follow(_environment(tmp_path / "gen.env", database, **_settings(widened)), refused.value)
 
-    configured = ServerSettings(database=database, inference=widened)
-    # The same data directory then starts with the models, and its stored vector is still matched.
-    prepare_server_storage(configured)
+def _matched(database: SQLiteConfig, scope: str) -> list[tuple[str]]:
+    """The text of the stored vector, found again by a nearest-neighbour search."""
     with closing(connect(_file(database))) as connection:
-        assert connection.execute(
-            "SELECT text FROM pc_atomic_memory_current WHERE scope_id=?", (scope,)
-        ).fetchall() == [(remembered,)]
-        assert connection.execute(
+        return connection.execute(
             "SELECT text FROM pc_atomic_memory_current_vec "
             "WHERE embedding MATCH ? AND scope_id=? ORDER BY distance LIMIT 1",
             (struct.pack("<3f", 1.0, 0.0, 0.0), scope),
-        ).fetchall() == [(remembered,)]
+        ).fetchall()
+
+
+def test_a_first_generation_model_is_adopted_by_the_next_start(tmp_path):
+    database = _storage(tmp_path)
+    # The basic-memory start records a Processing declaration without capabilities, on managed storage.
+    prepare_server_storage(ServerSettings(database=database))
+    with closing(sqlite3.connect(_file(database))) as connection, connection:
+        connection.execute(
+            "INSERT INTO pc_artifact_processing_leases "
+            "(supervisor_group,holder_id,supervisor_generation,lease_expires_at) VALUES ('global','old-worker',7,NULL)"
+        )
+
+    prepare_server_storage(ServerSettings(database=database, inference=GENERATION))
+
+    migration_id, capabilities = _declaration(database)
+    assert migration_id.startswith("startup-") and {"experience", "memory", "profile"} <= set(capabilities)
+    # The registered switch ran as it does for an operator: it fences the Lease an earlier process left behind,
+    # and records its evidence and its recovery point.
+    assert _lease(database) == ("migration-" + hashlib.sha256(migration_id.encode()).hexdigest()[:24], 8)
+    journal, evidence = _journal(database)
+    assert (evidence["state"], evidence["backup_state"]) == ("complete", "completed")
+    # The next start finds the declaration already adopted and records nothing new.
+    prepare_server_storage(ServerSettings(database=database, inference=GENERATION))
+    assert _declaration(database) == (migration_id, capabilities)
+    assert json.loads(journal.read_text()) == evidence
+
+
+def test_the_server_starts_with_the_generation_model_added_to_a_model_free_deployment(tmp_path):
+    database = _storage(tmp_path)
+    model_free = ServerSettings(database=database, mcp=McpConfig(enabled=False))
+    # The report behind this case: a deployment that started without models, then configured Generation.
+    with TestClient(create_server_app(settings=model_free)) as first:
+        created = first.post("/v1/scopes", json={"title": "Kept", "summary": "Kept", "idempotency_key": "kept"})
+        assert created.status_code == 201, created.text
+        scope = created.json()["scope_id"]
+
+    configured = ServerSettings(database=database, inference=GENERATION, mcp=McpConfig(enabled=False))
+    with TestClient(create_server_app(settings=configured)) as second:
+        kept = second.get(f"/v1/scopes/{scope}")
+
+    assert kept.status_code == 200 and kept.json()["title"] == "Kept"
+    assert _declaration(database)[0].startswith("startup-")
+
+
+def test_enabling_dream_is_adopted_like_a_first_generation_model(tmp_path):
+    database = _storage(tmp_path)
+    without_dream = ServerSettings(database=database, inference=GENERATION, runtime=RuntimeConfig(dream_enabled=False))
+    prepare_server_storage(without_dream)
+    assert "skill" not in _declaration(database)[1]
+
+    prepare_server_storage(ServerSettings(database=database, inference=GENERATION))
+
+    migration_id, capabilities = _declaration(database)
+    assert migration_id.startswith("startup-") and {"handoff", "prompt", "skill"} <= set(capabilities)
+
+
+def test_an_interrupted_adoption_resumes_under_the_same_migration_id(tmp_path, monkeypatch):
+    database = _storage(tmp_path)
+    prepare_server_storage(ServerSettings(database=database))
+    configured = ServerSettings(database=database, inference=GENERATION)
+    with _switch_interrupted_after_backup(monkeypatch), pytest.raises(KeyboardInterrupt):
+        prepare_server_storage(configured)
+    # Nothing reached the declaration. The switch is recorded as unfinished, under an ID the next start regenerates.
+    assert _declaration(database) == ("fresh", [])
+    _, interrupted = _journal(database)
+    assert interrupted["state"] != "complete"
+
+    prepare_server_storage(configured)
+
+    assert _declaration(database)[0].startswith("startup-")
+    resumed = _journal(database)[1]
+    assert (resumed["state"], resumed["maintenance_window_id"]) == ("complete", interrupted["maintenance_window_id"])
+
+
+def test_an_adoption_interrupted_after_its_commit_is_finished_by_the_next_start(tmp_path, monkeypatch):
+    database = _storage(tmp_path)
+    prepare_server_storage(ServerSettings(database=database))
+    configured = ServerSettings(database=database, inference=GENERATION)
+    with _switch_interrupted_before_evidence(monkeypatch), pytest.raises(KeyboardInterrupt):
+        prepare_server_storage(configured)
+    # The declaration already changed. Only the evidence of the switch still says it is unfinished.
+    adopted = _declaration(database)
+    assert adopted[0].startswith("startup-")
+    _, interrupted = _journal(database)
+    assert interrupted["state"] != "complete"
+
+    # A configuration other than the one that was adopted does not take the unfinished switch over.
+    with pytest.raises(MigrationError, match="recovery_required"):
+        prepare_server_storage(ServerSettings(database=database))
+
+    prepare_server_storage(configured)
+
+    assert _declaration(database) == adopted
+    finished = _journal(database)[1]
+    assert (finished["state"], finished["maintenance_window_id"]) == ("complete", interrupted["maintenance_window_id"])
+
+
+def test_an_unfinished_offline_switch_is_left_to_its_operator(tmp_path, monkeypatch):
+    database = _storage(tmp_path)
+    prepare_server_storage(ServerSettings(database=database))
+    configured = ServerSettings(database=database, inference=GENERATION)
+    operator = deployment_runner(configured, bundle="processing", migration_id="operator-switch")
+    plan = operator.plan()
+    with _switch_interrupted_after_backup(monkeypatch), pytest.raises(KeyboardInterrupt):
+        operator.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
+
+    # The same widening waits for the operator's own ID. Startup does not take the switch over.
+    with pytest.raises(MigrationError, match="recovery_required"):
+        prepare_server_storage(configured)
+    assert _declaration(database) == ("fresh", [])
+    resumed = operator.plan()
+    assert operator.apply(plan_id=resumed.plan_id, accepted=True, maintenance_confirmed=True).state == "ready"
+    prepare_server_storage(configured)
+    assert _declaration(database)[0] == "operator-switch"
+
+
+def test_narrowing_keeps_the_offline_switch(tmp_path):
+    database = _storage(tmp_path)
+    prepare_server_storage(ServerSettings(database=database))
+    prepare_server_storage(ServerSettings(database=database, inference=GENERATION))
+    adopted = _declaration(database)
+
+    # Removing the model withdraws a capability, so startup leaves the declaration to an operator.
+    with pytest.raises(MigrationError, match="incompatible_processing_configuration") as refused:
+        prepare_server_storage(ServerSettings(database=database))
+    assert "differs from the migrated declaration." in str(refused.value)
+    assert _declaration(database) == adopted
+
+    _switch_offline(_environment(tmp_path / "narrow.env", database), "narrow-1")
+
+    prepare_server_storage(ServerSettings(database=database))
+    assert _declaration(database) == ("narrow-1", [])
+
+
+def test_a_vector_deployment_adopts_at_startup_narrows_offline_and_keeps_its_vectors(tmp_path):
+    database = _storage(tmp_path)
+    embedding_only = ServerSettings(database=database, inference=VECTORS, mcp=McpConfig(enabled=False))
+    prepare_server_storage(embedding_only)
+    remembered = "Vectors stored before the adoption stay searchable."
+    scope = _store_a_vector(embedding_only, remembered)
+
+    # A first generation model is a widening on vector storage too.
+    prepare_server_storage(
+        ServerSettings(database=database, inference=VECTORS.model_copy(update=_generation(GENERATION)))
+    )
+    assert _declaration(database)[0].startswith("startup-")
+    assert _matched(database, scope) == [(remembered,)]
+    with pytest.raises(MigrationError, match="incompatible_processing_configuration"):
+        prepare_server_storage(embedding_only)
+
+    # The offline switch on vector storage loads the Embedding settings that created the vectors.
+    _switch_offline(_environment(tmp_path / "narrow.env", database, **_settings(VECTORS)), "narrow-1")
+
+    prepare_server_storage(embedding_only)
+    assert _declaration(database) == ("narrow-1", [])
+    assert _matched(database, scope) == [(remembered,)]
 
 
 def test_the_switch_on_vector_storage_refuses_another_or_missing_profile(tmp_path):
@@ -192,5 +390,5 @@ def test_a_configuration_that_reshapes_ownership_keeps_the_plain_refusal(tmp_pat
     )
     with pytest.raises(MigrationError, match="incompatible_processing_configuration") as refused:
         prepare_server_storage(reshaped)
-    assert "processing-migrate" not in str(refused.value)
     assert "differs from the migrated declaration." in str(refused.value)
+    assert _declaration(database) == ("fresh", [])

@@ -86,9 +86,11 @@ powercontext config validate --env-file powercontext.env
 powercontext server run --env-file powercontext.env
 ```
 
-When first enabling Generation processing on an existing persistent database, startup may report
-`incompatible_processing_configuration: Processing ownership differs from the migrated declaration`. First inspect the
-read-only plan with
+When first enabling Generation processing on an existing persistent database, the Server records the new capabilities
+at its next start. If startup reports
+`incompatible_processing_configuration: Processing ownership differs from the migrated declaration` instead, the change
+withdraws a capability that the database owns, moves it to another Supervisor mode, or the database is shared through
+OceanBase. First inspect the read-only plan with
 `powercontext server processing-migrate --action plan --env-file powercontext.env`. Back up the database and stop the
 old Server, Workers, and writes before running `apply` and `verify` with a new migration ID as described in
 [Artifact processing migration](../operate/artifact-processing-migration.md). Start the new configuration only after

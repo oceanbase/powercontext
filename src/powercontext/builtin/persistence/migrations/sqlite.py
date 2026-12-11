@@ -212,7 +212,14 @@ class SQLiteMigrationRunner:
         The caller must copy a stable main file and WAL, exclude SHM, and keep
         source identities stable throughout this check. Only the snapshot is
         opened by SQLite. This entry cannot initialize, migrate or recover data.
+        A capability widening that the one process of the database adopts at
+        startup is checked against the declaration the snapshot already stores.
         """
+        from powercontext.builtin.persistence.processing_migration import (
+            persisted_processing_manifest,
+            widens_capabilities,
+        )
+
         from .connections import BackendIdentity
         from .locking import assert_no_local_migration
         from .mysql import require_completed_domain_maintenance
@@ -232,7 +239,14 @@ class SQLiteMigrationRunner:
             profile = self.bundle.vector_profile.profile if self.bundle.vector_profile is not None else None
             if read_embedding_profile(connection) != profile:
                 raise MigrationError("embedding_profile_mismatch", "Configuration differs from managed storage.")
-            plan = self._inspect(connection, backup_policy="skip", service=None, shared_database=False)
+            configured = self.configuration
+            persisted = persisted_processing_manifest(connection)
+            if widens_capabilities(persisted, configured.get("processing_manifest")):
+                self.configuration = {**configured, "processing_manifest": persisted}
+            try:
+                plan = self._inspect(connection, backup_policy="skip", service=None, shared_database=False)
+            finally:
+                self.configuration = configured
             if plan.state != "ready":
                 raise MigrationError("migration_required", "Explicit full Server maintenance is required.")
         assert_no_local_migration(self.database)

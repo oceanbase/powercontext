@@ -331,7 +331,7 @@ def _reopen_ops(root: Path, target: TargetBinding, adapter: _RealServerAdapter) 
     )
 
 
-def test_real_server_model_persistence_generation_embedding_and_migration_gate(
+def test_real_server_model_persistence_generation_embedding_and_model_free_adoption(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for key in tuple(os.environ):
@@ -341,7 +341,7 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
     provider_state = _LiveProviderState()
     provider_server, provider_url = _start_live_provider(provider_state)
 
-    # Workspace A: Model-free live Server -> Basic Memory works -> #2618 offline migration gate preserves state.
+    # Workspace A: Model-free live Server -> Basic Memory works -> #2618: adopts a generation model, Memories kept.
     modelfree_target, modelfree_adapter, modelfree_ops, _modelfree_data, _env_a, modelfree_url = _build_live_workspace(
         tmp_path, "live-modelfree", _unused_port()
     )
@@ -355,7 +355,7 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
     )
 
     try:
-        # --- Workspace A (AC 3): Basic Memory without model + #2618 on model-free DB with Memories ---
+        # --- Workspace A (AC 3): Basic Memory without model + #2618: model-free DB with Memories adopts a model ---
         with httpx.Client(base_url=modelfree_url, trust_env=False, timeout=15.0) as client:
             caps = client.get("/v1/capabilities").json()
             assert caps["memory_extraction"] is False
@@ -378,19 +378,16 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
 
         assert modelfree_adapter.definition is not None and modelfree_adapter.definition.env_file is not None
         working_modelfree_env = read_protected_file(Path(modelfree_adapter.definition.env_file.path)).content
-        mig_blocked = modelfree_ops.handle(
-            _request(
-                "preflight",
-                operation="config_apply",
-                options={
-                    "generation_model": "qwen-plus",
-                    "generation_base_url": provider_url,
-                    "generation_protocol": "openai_chat",
-                },
-            )
+        # Admission reads a snapshot. The Server adopts the added capabilities when it restarts, so nothing blocks.
+        modelfree_plan = _plan_online(
+            modelfree_ops,
+            "config_apply",
+            generation_model="qwen-plus",
+            generation_base_url=provider_url,
+            generation_protocol="openai_chat",
+            restart=True,
         )
-        assert mig_blocked["outcome"] == "rejected", mig_blocked
-        assert mig_blocked["error"]["code"] == "database_processing_migration_required"
+        # The preflight changed nothing: the model-free Server keeps serving the Memories it stored.
         assert read_protected_file(Path(modelfree_adapter.definition.env_file.path)).content == working_modelfree_env
         with httpx.Client(base_url=modelfree_url, trust_env=False, timeout=15.0) as client:
             still_works = client.post(
@@ -398,6 +395,20 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
                 json={"query": "Basic SQLite", "mode": "text"},
             )
             assert still_works.status_code == 200 and len(still_works.json()["results"]) == 1
+
+        # The restarted Server recorded the capabilities itself. The Memory stored without a model is still found.
+        modelfree_apply = modelfree_ops.handle({
+            **_apply_request(modelfree_plan, "apply-modelfree-generation"),
+            "secrets": {"generation_api_key": provider_state.generation_key},
+        })
+        assert modelfree_apply["outcome"] == "succeeded", modelfree_apply
+        with httpx.Client(base_url=modelfree_url, trust_env=False, timeout=15.0) as client:
+            assert client.get("/v1/capabilities").json()["memory_extraction"] is True
+            remembered = client.post(
+                f"/v1/scopes/{scope_a}/artifacts/atomic-memory/search",
+                json={"query": "Basic SQLite", "mode": "text"},
+            )
+            assert remembered.status_code == 200 and "Basic SQLite memory works without a model." in remembered.text
 
         # --- Workspace B (AC 1 & AC 2 - Generation): verify -> apply -> start -> real generation request -> update -> readback ---
         gen_check = gen_ops.handle(

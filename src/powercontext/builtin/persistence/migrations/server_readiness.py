@@ -14,8 +14,8 @@
 
 """Full Server bootstrap and read-only admission for versioned storage."""
 
-import json
 from pathlib import Path
+from typing import Literal
 
 from sqlalchemy import inspect
 from sqlalchemy.engine import make_url
@@ -157,66 +157,73 @@ def prepare_server_storage(settings, *, injected_embedding=False, embedding_prof
     try:
         plan = runner.plan()
     except MigrationError as error:
-        raise _processing_configuration_guidance(error, runner, database) from error
+        plan = _adopt_capability_widening(error, runner, settings, database, profile)
     if plan.state == "uninitialized" and database.kind in {"sqlite", "seekdb"}:
         runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
     elif plan.state != "ready":
         raise MigrationError(plan.state, "Stop writers and run powercontext server db-migrate apply before startup.")
 
 
-def _processing_configuration_guidance(error, runner, database):
-    """Name the supported offline switch when the refusal is a pure capability widening."""
-    if error.code != "incompatible_processing_configuration":
-        return error
-    configured = runner.configuration.get("processing_manifest")
-    persisted = _persisted_processing_manifest(database)
-    if (
-        configured is None
-        or persisted is None
-        or persisted.get("mode") != configured.get("mode")
-        or persisted.get("bindings") != configured.get("bindings")
-        or not set(persisted.get("capabilities", ())) <= set(configured.get("capabilities", ()))
-    ):
-        return error
-    return MigrationError(
-        error.code,
-        "Processing ownership differs from the migrated declaration: the configured capabilities widen the "
-        "persisted declaration without changing bindings or mode. Adopt them with the offline Processing "
-        "configuration switch, with all writers stopped. Run every step with the new configuration loaded "
-        "(--env-file or a discovered .env) and with one new --migration-id: 'powercontext server "
-        "processing-migrate --action plan --migration-id <new-id> --backup auto' prints a plan_id, then "
-        "'--action apply --migration-id <new-id> --plan-id <plan_id> --backup auto --maintenance-confirmed "
-        "--yes', then '--action verify --migration-id <new-id>'. See "
-        "https://powercontext.oceanbase.io/en/docs/operate/artifact-processing-migration/ for the full "
-        "procedure. Committed work survives.",
-    )
-
-
 def _persisted_processing_manifest(database):
-    """Read the persisted Processing declaration read-only; the guidance stays best effort."""
-    if database.kind != "sqlite":
-        return None
-    from urllib.parse import quote
+    """Read the declaration a database persists, read-only; None when it cannot be read, so nothing is adopted."""
+    from powercontext.builtin.persistence.processing_migration import persisted_processing_manifest
 
-    from sqlalchemy import create_engine
+    from .connections import MaintenanceConnections
+
+    def read(connection, identity, guard):
+        return None if connection is None else persisted_processing_manifest(connection)
 
     try:
-        url = make_url(database.url)
-        if url.query or not url.database or not Path(url.database).is_file():
-            return None
-        path = quote(str(Path(url.database).absolute()), safe="/")
-        engine = create_engine(f"sqlite:///file:{path}?mode=ro&uri=true")
-        try:
-            with engine.connect() as connection:
-                row = connection.exec_driver_sql(
-                    "SELECT config_manifest FROM pc_artifact_processing_schema WHERE singleton=1"
-                ).first()
-        finally:
-            engine.dispose()
-        return json.loads(row[0]) if row is not None else None
+        return MaintenanceConnections(database).run(read)
     except Exception:
-        # Guidance only ever adds text; an unreadable database keeps the original refusal.
+        # An unreadable declaration is never a widening; the readiness refusal stands.
         return None
+
+
+def _adopt_capability_widening(error, runner, settings, database, profile):
+    """Let the one process of a database adopt, or finish, its own capability widening; other refusals stand.
+
+    SQLite and embedded seekDB admit a single ``all`` process, so no other instance can still hold the declaration
+    the switch fences. OceanBase instances cannot prove the others are stopped, and a narrowing or a change of
+    mode or bindings withdraws what another instance relies on: those keep the offline switch.
+    """
+    from powercontext.builtin.persistence.processing_migration import widens_capabilities
+
+    from .deployment import deployment_runner
+
+    if database.kind not in {"sqlite", "seekdb"} or error.code not in {
+        "incompatible_processing_configuration",
+        "recovery_required",
+    }:
+        raise error
+    configured = runner.configuration.get("processing_manifest")
+    # The ID names the declaration that gets adopted. A startup interrupted inside the switch, or after its commit
+    # but before the evidence recorded it, therefore meets the same unfinished switch again.
+    switch = deployment_runner(
+        settings,
+        embedding_profile=profile,
+        bundle="processing",
+        migration_id="startup-" + digest(configured)[:24],
+    )
+    # SQLite takes its recovery point itself. The managed runner has none for embedded seekDB, and no operator
+    # is present to declare one.
+    policy: Literal["auto", "skip"] = "auto" if database.kind == "sqlite" else "skip"
+    plan = switch.plan(backup_policy=policy)
+    # A pure widening is adopted. An unfinished switch recorded under this ID is this rule's own and is finished;
+    # any other refuses the plan, and that refusal stands.
+    unfinished = plan.state == "recovery_required"
+    if not unfinished and not widens_capabilities(_persisted_processing_manifest(database), configured):
+        raise error
+    if plan.state != "ready":
+        switch.apply(
+            plan_id=plan.plan_id,
+            accepted=True,
+            maintenance_confirmed=True,
+            backup_policy=policy,
+            accept_no_backup=policy == "skip",
+        )
+    switch.verify()
+    return runner.plan()
 
 
 def _check_unmanaged_optional_profile(database):

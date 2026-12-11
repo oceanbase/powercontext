@@ -42,20 +42,23 @@ Embedding 连接可以与 Generation 共用地址和凭据，但通常使用不�
 
 ## 向已初始化的部署添加生成模型
 
-首次启动时未配置模型的部署，在后续添加 Generation 时会保留其 Scope、Source 和 Memory。Server 通过一次离线的
-Processing 配置切换来采纳新能力。在切换完成之前，启动会以 `incompatible_processing_configuration` 拒绝启动，
-而不是自行修改已记录的声明。保持无模型配置的部署不受影响，其已记录的声明不会改变。
+首次启动时未配置模型的部署，在后续添加 Generation 时会保留其 Scope、Source 和 Memory。添加模型只会新增 Processing 能力，
+不会撤回部署已经拥有的任何能力。SQLite 和嵌入式 seekDB 由单个进程独占整库，因此 Server 会在下次启动时记录新能力。
+直接以新配置启动即可，无需执行迁移命令。这次启动会运行已登记的 Processing 配置切换：使先前进程留下的 Lease 失效，
+并像下文的离线切换一样记录证据。SQLite 会先照常备份；嵌入式 seekDB 这一步没有恢复点。如果启动中断，
+下次以相同配置启动会继续完成切换。保持无模型配置的部署不受影响，其已记录的声明不会改变。
 
-备份数据库并停止旧 Server、Worker 和写入，然后依次执行 `plan`、`apply` 和 `verify`。每一步都必须加载新配置，
-来源可以是 `--env-file` 或当前目录下发现的 `.env`；三步必须使用同一个新的 migration ID，因为计划与两者绑定。
+其他所有变更仍走离线切换：撤回能力（例如移除某个模型）、修改 Supervisor 模式或绑定，以及 OceanBase 上的任何变更
+（单个实例无法证明其他实例已经停止）。备份数据库并停止旧 Server、Worker 和写入，然后依次执行 `plan`、`apply` 和 `verify`。
+每一步都必须加载新配置，来源可以是 `--env-file` 或当前目录下发现的 `.env`；三步必须使用同一个新的 migration ID，因为计划与两者绑定。
 
 ```shell
 powercontext server processing-migrate --action plan --env-file powercontext.env \
-  --migration-id add-generation-1 --backup auto
+  --migration-id remove-generation-1 --backup auto
 powercontext server processing-migrate --action apply --env-file powercontext.env \
-  --migration-id add-generation-1 --plan-id <plan_id> --backup auto --maintenance-confirmed --yes
+  --migration-id remove-generation-1 --plan-id <plan_id> --backup auto --maintenance-confirmed --yes
 powercontext server processing-migrate --action verify --env-file powercontext.env \
-  --migration-id add-generation-1
+  --migration-id remove-generation-1
 ```
 
 `plan` 的输出里有 `apply` 接受的 `plan_id`。非交互执行时，缺少 `--plan-id`、`--backup` 和 `--yes` 的 `apply`

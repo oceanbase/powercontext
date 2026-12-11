@@ -303,6 +303,10 @@ Atomic Memory 投影维护会读取数据库保存的 embedding profile；即使
 Processing 配置维护只接受创建这些向量时的 Embedding 设置：profile 缺失或与库中不一致时，会在写入任何内容前以
 `embedding_profile_mismatch` 停止。
 
+仅新增能力的变更（例如首次配置 Generation 模型）不需要这项离线操作。SQLite 和嵌入式 seekDB 由单个进程独占整库，
+因此 Server 会在下次启动时以自动生成的 `startup-` 迁移 ID 记录该变更，数据库准入也接受同样的变更。SQLite 上的这次启动
+会先照常备份；嵌入式 seekDB 这一步没有恢复点。撤回能力、修改模式或绑定，以及 OceanBase 上的任何变更，仍须执行上述操作。
+
 ## Atomic Memory 投影维护
 
 `--bundle atomic-projection` 在当前受管 Server 数据库上修复 Atomic Memory current 行和 SQLite FTS
