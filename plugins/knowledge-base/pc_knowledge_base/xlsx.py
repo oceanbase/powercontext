@@ -329,11 +329,23 @@ def _date_kind(format_code: str) -> str | None:
             kinds.add("duration")
             continue
         section = re.sub(r"\[[^]]*\]", "", section)
-        has_date = bool(re.search(r"[yd]", section))
-        has_time = bool(re.search(r"[hs]", section))
+        meridiem = bool(re.search(r"am/pm|a/p", section))
+        section = re.sub(r"am/pm|a/p", "", section)
+        tokens = re.findall(r"y+|d+|h+|m+|s+", section)
+        has_date = any(token[0] in "yd" for token in tokens)
+        has_time = meridiem or any(token[0] in "hs" for token in tokens)
+        for index, token in enumerate(tokens):
+            if token[0] != "m":
+                continue
+            # m/mm denotes minutes beside an hour or second token; longer runs denote months.
+            minute = len(token) <= 2 and (
+                (index > 0 and tokens[index - 1][0] == "h") or (index + 1 < len(tokens) and tokens[index + 1][0] == "s")
+            )
+            has_time |= minute
+            has_date |= not minute
         if has_date and has_time:
             kinds.add("datetime")
-        elif has_date or ("m" in section and not has_time):
+        elif has_date:
             kinds.add("date")
         elif has_time:
             kinds.add("time")
@@ -352,8 +364,8 @@ def _styles(archive: ZipFile, members: dict[str, ZipInfo], name: str, counts: _C
         for item in root.findall(f"{SHEET}numFmts/{SHEET}numFmt")
     }
     built_in = {
-        **dict.fromkeys((*range(14, 18), *range(27, 37), *range(50, 59)), "date"),
-        **dict.fromkeys((*range(18, 22), 45, 47), "time"),
+        **dict.fromkeys((*range(14, 18), *range(27, 32), *range(34, 37), *range(50, 59)), "date"),
+        **dict.fromkeys((*range(18, 22), 32, 33, 45, 47), "time"),
         46: "duration",
         22: "datetime",
     }
@@ -386,7 +398,7 @@ def _excel_date(value: str, kind: str, *, epoch_1904: bool) -> str:
         not serial.is_finite()
         or serial < 0
         or serial >= 3_000_000
-        or (kind != "duration" and not epoch_1904 and 60 <= serial < 61)
+        or (kind in {"date", "datetime"} and not epoch_1904 and 60 <= serial < 61)
     ):
         raise ContentError("XLSX contains an invalid date value")  # noqa: TRY003
     if kind == "duration":

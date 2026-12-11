@@ -296,6 +296,72 @@ def test_builtin_time_and_datetime_styles_preserve_stored_time():
     assert (document.coverage.covered, document.coverage.total, document.coverage.warnings) == (1, 1, ())
 
 
+def test_builtin_time_formats_32_and_33_preserve_noon():
+    styles = f'<styleSheet xmlns="{NS}"><cellXfs><xf numFmtId="21"/><xf numFmtId="32"/><xf numFmtId="33"/></cellXfs></styleSheet>'
+    cells = "".join(_cell(f"{column}1", "0.5", kind="n", style=index) for index, column in enumerate("ABC"))
+    source = _workbook(
+        [_sheet(_row(1, cells))],
+        relations=[("styles", "styles.xml")],
+        extra={"xl/styles.xml": ("spreadsheetml.styles", styles)},
+    )
+    document = ADAPTER.parse_document(source)
+    assert [(block.text, block.locator) for block in document.blocks] == [
+        ("12:00:00", _span(0, 0, 0)),
+        ("12:00:00", _span(0, 0, 1)),
+        ("12:00:00", _span(0, 0, 2)),
+    ]
+    assert (document.coverage.covered, document.coverage.total, document.coverage.warnings) == (1, 1, ())
+
+
+def test_custom_month_tokens_keep_calendar_date_alongside_clock_time():
+    formats = ("mmm h:mm", "m h:mm", "h:mm", "mm:ss", "h:mm AM/PM")
+    styles = (
+        f'<styleSheet xmlns="{NS}"><numFmts>'
+        + "".join(f'<numFmt numFmtId="{164 + index}" formatCode="{code}"/>' for index, code in enumerate(formats))
+        + "</numFmts><cellXfs>"
+        + "".join(f'<xf numFmtId="{164 + index}"/>' for index in range(len(formats)))
+        + "</cellXfs></styleSheet>"
+    )
+    cells = "".join(_cell(f"{column}1", "46359.5", kind="n", style=index) for index, column in enumerate("ABCDE"))
+    source = _workbook(
+        [_sheet(_row(1, cells))],
+        relations=[("styles", "styles.xml")],
+        extra={"xl/styles.xml": ("spreadsheetml.styles", styles)},
+    )
+    document = ADAPTER.parse_document(source)
+    assert [(block.text, block.locator) for block in document.blocks] == [
+        ("2026-12-03 12:00:00", _span(0, 0, 0)),
+        ("2026-12-03 12:00:00", _span(0, 0, 1)),
+        ("12:00:00", _span(0, 0, 2)),
+        ("12:00:00", _span(0, 0, 3)),
+        ("12:00:00", _span(0, 0, 4)),
+    ]
+    assert (document.coverage.covered, document.coverage.total, document.coverage.warnings) == (1, 1, ())
+
+
+def test_clock_time_accepts_serial_60_while_dates_still_reject_it():
+    cells = _cell("A1", "60.5", kind="n", style=0)
+    time_styles = f'<styleSheet xmlns="{NS}"><cellXfs><xf numFmtId="21"/></cellXfs></styleSheet>'
+    document = ADAPTER.parse_document(
+        _workbook(
+            [_sheet(_row(1, cells))],
+            relations=[("styles", "styles.xml")],
+            extra={"xl/styles.xml": ("spreadsheetml.styles", time_styles)},
+        )
+    )
+    assert [(block.text, block.locator) for block in document.blocks] == [("12:00:00", _span(0, 0, 0))]
+    assert (document.coverage.covered, document.coverage.total, document.coverage.warnings) == (1, 1, ())
+    for format_id in (14, 22):
+        date_styles = f'<styleSheet xmlns="{NS}"><cellXfs><xf numFmtId="{format_id}"/></cellXfs></styleSheet>'
+        source = _workbook(
+            [_sheet(_row(1, cells))],
+            relations=[("styles", "styles.xml")],
+            extra={"xl/styles.xml": ("spreadsheetml.styles", date_styles)},
+        )
+        with pytest.raises(ContentError, match="invalid date value"):
+            ADAPTER.parse_document(source)
+
+
 def test_wall_clock_times_round_fractional_microseconds_and_carry():
     styles = f'<styleSheet xmlns="{NS}"><cellXfs><xf numFmtId="21"/><xf numFmtId="22"/></cellXfs></styleSheet>'
     cells = (
