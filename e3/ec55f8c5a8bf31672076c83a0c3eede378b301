@@ -1,0 +1,20 @@
+src/powercontext/builtin/persistence/atomic_memory_index.py
+  h_d8db45f291afbe 406,437-441,445,450-457,459-463
+src/powercontext/builtin/runtime/atomic_memory_rebuild.py
+  h_d8db45f291afbe 20,23,56,337-338,359-361,404-416,474,477-481,486-488,491
+tests/builtin/persistence/test_records.py
+  h_d8db45f291afbe 18,26-27,74,195-298
+tests/e2e/test_managed_startup_read_consistency.py
+  h_d8db45f291afbe 58,60-71,73,112,148-152
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e3ec55f8c5a8bf31672076c83a0c3eede378b301",
+  "prompts": {},
+  "humans": {
+    "h_d8db45f291afbe": {
+      "author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
