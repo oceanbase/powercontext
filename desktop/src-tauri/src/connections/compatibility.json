@@ -2315,5 +2315,27 @@
       "remember_memory",
       "search_memory"
     ]
+  },
+  {
+    "id": "sqlite-client-8bbcbac9-901247c5-v1",
+    "serverCommit": "901247c5ffc5876501f316e9a90fd3890fc53bd6",
+    "contractSha256": "8bbcbac91ea92aa3f4a293a118aaed4957714ebac7210bc806c7afb7941e70a4",
+    "artifactSha256": "525587c6a35b6f566e7b0202b393f88c7d8d9afc797328f7b92ba65011e6e3b7",
+    "operations": [
+      "list_atomic_memories",
+      "get_liveness",
+      "get_readiness",
+      "get_server_info",
+      "get_capabilities",
+      "list_scopes",
+      "get_scope",
+      "get_default_scope",
+      "remember_memory",
+      "search_memory",
+      "get_stats",
+      "get_artifact_revision",
+      "get_connection_identity",
+      "get_access_principal"
+    ]
   }
 ]
