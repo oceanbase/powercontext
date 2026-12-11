@@ -100,7 +100,11 @@ export type CompatibilityProfile = { id: string, serverCommit: string, contractS
 /**
  * Additional client contract digests supported in Bearer mode.
  */
-authenticatedClients?: Array<string>, };
+authenticatedClients?: Array<string>,
+/**
+ * Additional client contract digests for verified unauthenticated loopback.
+ */
+loopbackClients?: Array<string>, };
 export type ActiveView = { connectionId: string, generation: number, report: CheckReport, scope: ScopeDescriptor | null, };
 export type MemoryContext = { connectionId: string, endpoint: string, serverId: string | null, principal: AccessPrincipal | null, generation: number, scopeId: string, };
 export type WriteStatus = "pending" | "succeeded" | "failed" | "unknown";
@@ -121,7 +125,7 @@ export type ExactScopeStatistics = { selection: ExactScopeSelection, scope_ids: 
 export type ExactRecallTokenStatistics = { period: ResolvedUsagePeriod, estimator: TokenEstimatorProfile | null, totals: RecallTokenValue, daily: Array<RecallTokenDay>, };
 export type ExactScopeStatisticsItem = { scope_id: string, inventory: InventoryStatistics, usage: UsageStatistics, recall: ExactRecallTokenStatistics, recurrence: RecurrenceStatistics, processing?: Array<ProcessingObservation>, bootstrap_delivery?: BootstrapDeliveryStatistics, };
 export type ObservationUnit = "http_request" | "user_operation";
-export type ObservedOperation = "get_liveness" | "get_server_info" | "get_readiness" | "get_capabilities" | "get_access_principal" | "get_connection_identity" | "list_scopes" | "create_scope" | "get_scope" | "update_scope" | "get_default_scope" | "get_stats" | "remember_memory" | "search_memory" | "get_artifact_revision";
+export type ObservedOperation = "get_liveness" | "get_server_info" | "get_readiness" | "get_capabilities" | "get_access_principal" | "get_connection_identity" | "list_scopes" | "create_scope" | "get_scope" | "update_scope" | "get_default_scope" | "get_stats" | "remember_memory" | "list_atomic_memories" | "search_memory" | "get_artifact_revision";
 export type ObservationOutcome = "success" | "failure" | "cancelled" | "unknown";
 export type SessionObservation = { unit: ObservationUnit, operation: ObservedOperation, outcome: ObservationOutcome, completedAtMs: number, durationMs: number, httpStatus: number | null, errorCode: SafeError | null, };
 export type OutcomeCounts = { success: number, failure: number, cancelled: number, unknown: number, };
@@ -301,6 +305,8 @@ export type GetStatsRequest = { selection: ScopeSelection, period?: StatsPeriod,
 include_processing?: boolean, };
 export type HealthResponse = { status: string, };
 export type InventoryStatistics = { sources: SourceInventoryStatistics, artifacts: ArtifactInventoryStatistics, candidates: CandidateInventoryStatistics, memory: MemoryInventoryStatistics, };
+export type ListAtomicMemoryRequest = { scope_id: string, states?: Array<AtomicMemoryState>, kind?: string | null, tags?: Array<string>, tag_match?: TagMatch, limit?: number, cursor?: string | null, };
+export type ListAtomicMemoryResponse = { items: Array<AtomicMemoryRecord>, next_cursor: string | null, };
 export type Location = "local" | "external" | "none";
 export type MatchedBy = "text" | "vector";
 export type MemoryEntryInventoryStatistics = { total: number, active: number, inactive: number, by_kind: Array<MemoryKindCount>, };

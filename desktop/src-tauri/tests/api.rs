@@ -21,7 +21,7 @@ use powercontext_desktop::{
     },
     transport::{
         Endpoint, ServerApi,
-        wire::{ArtifactReference, ReadinessStatus},
+        wire::{ArtifactReference, AtomicMemoryState, ReadinessStatus},
     },
 };
 use tokio::{
@@ -82,6 +82,73 @@ async fn scope_paging_is_bounded_and_preserves_opaque_cursor_and_prefix() {
     assert!(request.contains("query_field=title"));
     assert!(request.contains("cursor=opaque%2B%2F%3D%3F"));
 }
+#[tokio::test]
+async fn memory_inventory_sends_the_scope_filter_and_opaque_cursor() {
+    let (api, request) = fixture(200, r#"{"items":[],"next_cursor":null}"#).await;
+    let page = api
+        .list_atomic_memories(
+            "scope/space",
+            Some(AtomicMemoryState::Forgotten),
+            Some("opaque+/=?"),
+        )
+        .await
+        .unwrap();
+    assert!(page.items.is_empty());
+    assert!(page.next_cursor.is_none());
+    let request = request.await.unwrap();
+    let (headers, body) = request.split_once("\r\n\r\n").unwrap();
+    assert!(headers.starts_with("POST /proxy/%E4%B8%AD%E6%96%87/v1/atomic-memory/list "));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(body).unwrap(),
+        serde_json::json!({"scope_id": "scope/space", "states": ["forgotten"], "limit": 20, "cursor": "opaque+/=?"})
+    );
+}
+
+#[tokio::test]
+async fn memory_inventory_distinguishes_rejected_cursors_from_other_bad_requests() {
+    for (status, body, expected) in [
+        (
+            400,
+            r#"{"error":{"code":"invalid_cursor","message":"cursor rejected"}}"#,
+            SafeError::CursorExpired,
+        ),
+        (
+            410,
+            r#"{"error":{"code":"cursor_expired","message":"cursor expired"}}"#,
+            SafeError::CursorExpired,
+        ),
+        (
+            400,
+            r#"{"error":{"code":"invalid_request","message":"invalid cursor"}}"#,
+            SafeError::InvalidInput,
+        ),
+    ] {
+        let (api, request) = fixture(status, body).await;
+        let error = api
+            .list_atomic_memories("scope", None, Some("rejected-cursor"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, expected);
+        request.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn memory_inventory_rejects_a_record_outside_the_requested_lifecycle() {
+    let (api, request) = fixture(
+        200,
+        r#"{"items":[{"artifact":{"family":"atomic-memory","artifact_id":"note","revision":1},"kind":"note","text":"private response","state":"active","state_version":1,"merged_into_id":null}],"next_cursor":null}"#,
+    )
+    .await;
+    let error = api
+        .list_atomic_memories("scope", Some(AtomicMemoryState::Retired), None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, SafeError::InvalidResponse);
+    assert!(error.dispatched);
+    request.await.unwrap();
+}
+
 #[tokio::test]
 async fn exact_scope_uses_one_encoded_path_segment() {
     let (api, request) = fixture(404, "private body").await;
