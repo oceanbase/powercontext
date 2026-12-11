@@ -314,6 +314,33 @@ def test_links_and_collection_isolation_and_4state_signals_and_fts_offline(tmp_p
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("mode", ["per_row", "packed"])
+def test_oversized_rows_keep_distinct_column_meanings(mode):
+    before = "Payments to suppliers BEFORE taxes in reporting currency"
+    after = "Payments to suppliers AFTER taxes in reporting currency"
+    source = f"| {before} | {after} |\n| --- | --- |\n| {'adjustment ' * 40} | 80 |"
+    chunks = parse(source.encode(), "audit.md", {"max_chars": 360, "overlap": 0, "table_row_mode": mode})
+    assert all(len(chunk["text"]) <= 360 for chunk in chunks)
+    assert any(f"{before}: adjustment" in chunk["text"] for chunk in chunks)
+    assert any(f"{after}: 80" in chunk["text"] for chunk in chunks)
+
+
+def test_ambiguous_headers_longer_than_a_chunk_keep_their_column_and_value():
+    headers = [f"{'X' * 90} {word} {'Y' * 90}" for word in ("BEFORE", "AFTER")]
+    source = f"| {headers[0]} | {headers[1]} |\n| --- | --- |\n| 25 | 80 |"
+    chunks = parse(source.encode(), "audit.md", {"max_chars": 80, "overlap": 0})
+    assert all(len(chunk["text"]) <= 80 for chunk in chunks)
+    for number, (header, value) in enumerate(zip(headers, ("25", "80"), strict=True), start=1):
+        prefix = f"Column {number}: "
+        pieces = [
+            part.removeprefix(prefix)
+            for chunk in chunks
+            for part in chunk["text"].split(" | ")
+            if part.startswith(prefix)
+        ]
+        assert "".join(pieces) == f"{header}: {value}"
+
+
 def test_oversized_table_header_terminates_cleanly():
     body = "| id | " + "h" * 400 + " |\n| --- | --- |\n| key | value |\n"
     chunks = parse(body.encode(), "wide.md", {"max_chars": 360, "overlap": 40})

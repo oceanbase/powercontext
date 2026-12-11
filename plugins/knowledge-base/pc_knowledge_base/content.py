@@ -553,6 +553,29 @@ def _format_table_header(headers: tuple[str, ...]) -> str:
     return f"{_format_table_row(headers)}\n{sep}"
 
 
+def _oversized_row_cells(headers: tuple[str, ...], row: tuple[str, ...], maximum: int) -> list[tuple[str, str]]:
+    limit = max(8, min(32, maximum // 6))
+    names = [headers[i] if i < len(headers) else f"col{i}" for i in range(len(row))]
+    labels = [_trim_prefix(name, limit) for name in names]
+    representative = dict(zip(labels, names, strict=True))
+    if len(representative) == len(set(names)):
+        return list(zip(labels, row, strict=True))
+
+    # Different source headers now look identical. Keep their meaning and bind
+    # every continuation to its column even when a header itself needs splitting.
+    ambiguous = {label for label, name in zip(labels, names, strict=True) if representative[label] != name}
+    cells = []
+    for index, (name, label, value) in enumerate(zip(names, labels, row, strict=True), start=1):
+        column = f"Column {index}"
+        if label not in ambiguous:
+            name = label
+        if len(name) <= maximum // 3:
+            cells.append((f"{column} {name}", value))
+        else:
+            cells.append((column, f"{name}: {value}"))
+    return cells
+
+
 def _split_oversized_row(
     headers: tuple[str, ...],
     row: tuple[str, ...],
@@ -560,10 +583,9 @@ def _split_oversized_row(
     row_id: str,
 ) -> list[tuple[str, int, int]]:
     """Split an oversized single table row with bounded header prefixes and guaranteed progress."""
-    max_header = max(8, min(32, maximum // 6))
     max_anchor = max(16, maximum // 3)
-    col_labels = [_trim_prefix(headers[i] if i < len(headers) else f"col{i}", max_header) for i in range(len(row))]
-    pairs = [f"{col_labels[i]}: {val}" for i, val in enumerate(row)]
+    cells = _oversized_row_cells(headers, row, maximum)
+    pairs = [f"{label}: {value}" for label, value in cells]
     anchor = pairs[0] if len(row) > 1 and len(pairs[0]) <= max_anchor else ""
     if anchor and len(anchor) + len(pairs[1]) + 3 <= max_anchor:
         anchor = f"{anchor} | {pairs[1]}"
@@ -572,9 +594,7 @@ def _split_oversized_row(
         rest_start = int(bool(anchor))
 
     segments: list[str] = []
-    for idx in range(rest_start, len(row)):
-        label = col_labels[idx]
-        val = row[idx]
+    for label, val in cells[rest_start:]:
         prefix = f"{label}: "
         # Reserve space for optional anchor + separator + column label so step is strictly >= 1.
         prefix_budget = (len(anchor) + 3 if anchor else 0) + len(prefix)
