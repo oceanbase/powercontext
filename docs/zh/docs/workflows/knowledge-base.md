@@ -53,7 +53,7 @@ uv run --no-sync powercontext server run --host 127.0.0.1 --port 8765
 - **SeekDB / OceanBase**：SeekDB 需额外安装 `--extra seekdb`；OceanBase 按 Server 部署指南准备 MySQL 用户租户。插件在相同后端／账号下使用独立数据库 `powercontext_plugin_knowledge_base`（核心表不增字段）；账号无建库权限时管理员可预建，启动报错会提示准确库名。
 - **SQLite**：自动使用框架管理的插件存储目录中的独立数据库文件。
 - **本地目录白名单**：`POWERCONTEXT_KB_IMPORT_ROOTS` 按系统路径分隔符指定允许导入的本地目录；留空时禁用 Server 目录导入，仍允许浏览器上传。Server 与 Worker 必须共享本地文件系统。
-- **规模上限与边界**：单文件上限 16 MiB，图片上限 2,500 万像素，每批上限 100 个明确路径，单文档上限 2,000 个 chunk。当前支持本地目录导入与浏览器上传，暂不支持远端对象存储、PDF／Office 解析、文档恢复、永久清理及生成式问答。
+- **规模上限与边界**：单文件上限 16 MiB，图片上限 2,500 万像素，每批上限 100 个明确路径，单文档默认上限 2,000 个 chunk（可通过 `max_chunks_per_doc` 配置为 100–20,000）。当前支持本地目录导入与浏览器上传，暂不支持远端对象存储、PDF／Office 解析、文档恢复、永久清理及生成式问答。
 
 ## 空间、创建与重试
 
@@ -127,7 +127,7 @@ Content-Type: application/octet-stream
 
 ### 知识库分块设置与向量模型
 
-- **查看与更新设置**：`GET P/scopes/{s}/settings`（要求 Scope `read`）返回归属、配置和版本号；`PATCH P/scopes/{s}/settings` 提交 `{version, chunking: {max_chars, overlap}}`，已有文档在重解析后生效。
+- **查看与更新设置**：`GET P/scopes/{s}/settings`（要求 Scope `read`）返回归属、配置和版本号；`PATCH P/scopes/{s}/settings` 提交 `{version, chunking: {max_chars, overlap, table_row_mode, max_chunks_per_doc}}`（局部更新会保留未传入的分块字段，`table_row_mode` 支持 `packed` 或 `per_row`，`max_chunks_per_doc` 范围 100–20,000），已有文档在重解析后生效。
 - **分块过小报错**：若引用链接无法容纳在 `max_chars` 内，解析会失败且已发布文档不受影响；调大 `max_chars` 后重试失败请求即可。
 - **固定向量模型与格式扩展**：插件独立使用固定版本的 `BAAI/bge-small-zh-v1.5`（512 维），不继承核心模型，暂不支持在线切换模型（指纹不一致会拒绝处理）。如需支持新文件格式，可实现内部解析协议并在 `pc_knowledge_base/content.py` 注册扩展名。
 
@@ -135,11 +135,15 @@ Content-Type: application/octet-stream
 
 通用 Artifact GET／历史版本接口返回精简 manifest（标题、结果身份、chunk 数量、原文引用与处理配置）。chunk 正文保存在独立不可变记录中，通过以下接口读取（指定版本不存在时直接报错，不自动读取当前版本）：
 
-| 操作 | `P/scopes/{s}/documents/{d}/revisions/{rev}` 下的接口 |
+| 操作 | 接口路径 |
 | --- | --- |
-| chunk 目录 | `GET /chunks?offset=0&limit=50`，仅元数据，上限 100 条 |
-| 单个 chunk | `GET /chunks/{chunk_id}` |
-| 批量正文 | `POST /chunks/batch-get`，正文 `{"chunk_ids":["..."]}`，上限 100 个 |
+| 文档目录树 | `GET P/scopes/{s}/tree?prefix=...&collection_id=...&cursor=...&limit=100`（`limit` 1–200，游标翻页，附 `index_coverage`） |
+| 文档大纲与链接计数 | `GET P/scopes/{s}/documents/{d}/outline`（可选 `?revision=N`，省略返回当前活跃版本） |
+| 按章节读取 | `GET P/scopes/{s}/documents/{d}/revisions/{rev}/sections?section_key=...&offset=0&limit=50`（`limit` 1–100，受 64 KiB 单页字节上限保护） |
+| 出链与入链 | `GET P/scopes/{s}/documents/{d}/revisions/{rev}/links?direction=both&cursor=...&limit=50`（`direction` 支持 `in`/`out`/`both`，`limit` 1–100） |
+| chunk 目录 | `GET P/scopes/{s}/documents/{d}/revisions/{rev}/chunks?offset=0&limit=50`，仅元数据，上限 100 条 |
+| 单个 chunk | `GET P/scopes/{s}/documents/{d}/revisions/{rev}/chunks/{chunk_id}` |
+| 批量正文 | `POST P/scopes/{s}/documents/{d}/revisions/{rev}/chunks/batch-get`，正文 `{"chunk_ids":["..."]}`，上限 100 个 |
 
 ### 编辑与移除 chunk
 
@@ -182,7 +186,7 @@ Content-Type: application/octet-stream
 
 - **检索引擎**：SQLite 使用 FTS5 与 sqlite-vec 余弦距离；SeekDB／OceanBase 使用原生 FULLTEXT 与 VECTOR 存储。检索先融合全文与向量排序，再校验当前 active document／result／模型配置并补充候选，不直接跨库比较原始 BM25 分数。
 - **候选规模建议**：每路候选上限 5,000 条；若历史结果规模较大，建议按主题拆分多个知识库以兼顾召回率与查询速度。
-- **领域表与备份**：插件领域表为 `pc_knowledge_base_spaces`、`pc_knowledge_base_space_defaults`、`pc_knowledge_base_resources` 和 `pc_knowledge_base_chunks`（全文／向量索引为派生结构）。核心仍负责 Artifact 版本、生命周期、编辑证据、Source、cursor、租约与重试。备份实例时请同时备份核心数据库、插件数据库和快照目录。
+- **领域表与备份**：插件领域表为 `pc_knowledge_base_spaces`、`pc_knowledge_base_space_defaults`、`pc_knowledge_base_resources`、`pc_knowledge_base_chunks`、`pc_knowledge_base_doc_index` 和 `pc_knowledge_base_links`（全文／向量索引为派生结构）。核心仍负责 Artifact 版本、生命周期、编辑证据、Source、cursor、租约与重试。备份实例时请同时备份核心数据库、插件数据库和快照目录。
 
 <details>
 <summary>展开查看原生全文索引升级、身份字段扩展与部署边界</summary>

@@ -59,7 +59,7 @@ name, not the core database: isolate plugin databases/accounts for independent d
 
 `POWERCONTEXT_KB_IMPORT_ROOTS` contains allowed local roots separated by the operating system's path separator. An empty value
 disables Server-directory imports, while browser uploads remain available. File size is limited to 16 MiB, images to 25 million
-pixels, imports to 100 explicit paths per request, and parsed documents to 2,000 chunks. Server/Worker must share the same local
+pixels, imports to 100 explicit paths per request, and parsed documents to 2,000 chunks by default (configurable via `max_chunks_per_doc` from 100 to 20,000). Server/Worker must share the same local
 filesystem. Remote object stores, PDF/Office files, restoration, permanent cleanup and generated answers are outside this release.
 
 ## Spaces, creation and retries
@@ -141,7 +141,7 @@ original file or processing settings have since changed. Interrupted Source regi
 and base; it never rebases onto the current revision. Reusing the key for another document, policy, revision condition or operation is a conflict.
 Synchronous chunk edits also check the governance version at publication, so forgetting during embedding preparation rejects the edit.
 
-`PATCH P/scopes/{s}/settings` accepts `{version,chunking:{max_chars,overlap}}`; existing documents change only after reprocessing.
+`PATCH P/scopes/{s}/settings` accepts `{version,chunking:{max_chars,overlap,table_row_mode,max_chunks_per_doc}}` (partial updates preserve omitted chunking options; `table_row_mode` accepts `packed` or `per_row`, and `max_chunks_per_doc` accepts 100–20,000); existing documents change only after reprocessing.
 If reference links cannot fit within the chunk size, parsing fails without replacing the published document. Increase `max_chars` and retry the failed processing request.
 The deployment owns an independent, pinned `BAAI/bge-small-zh-v1.5` 512-dimensional embedding profile. It does not inherit core models.
 This release does not switch models online; a mismatched profile fails closed. Additional parsers can implement the internal parser
@@ -152,11 +152,15 @@ contract and register extensions in `pc_knowledge_base/content.py` without addin
 Generic Artifact GET/history returns a compact manifest, including title, result identity, chunk count, original reference and
 processing profile. Chunk text lives in separate immutable rows and is fetched through these plugin routes:
 
-| Operation | Route under `P/scopes/{s}/documents/{d}/revisions/{rev}` |
+| Operation | Route |
 | --- | --- |
-| Chunk directory | `GET /chunks?offset=0&limit=50` (metadata only, at most 100) |
-| One chunk | `GET /chunks/{chunk_id}` |
-| Batch text | `POST /chunks/batch-get` with `{"chunk_ids":["..."]}` (at most 100) |
+| Document tree | `GET P/scopes/{s}/tree?prefix=...&collection_id=...&cursor=...&limit=100` (`limit` 1–200, cursor pagination, reports `index_coverage`) |
+| Document outline & link counts | `GET P/scopes/{s}/documents/{d}/outline` (optional `?revision=N`; omits to read the current active revision) |
+| Section chunks | `GET P/scopes/{s}/documents/{d}/revisions/{rev}/sections?section_key=...&offset=0&limit=50` (`limit` 1–100, bounded to 64 KiB per page) |
+| Outgoing & incoming links | `GET P/scopes/{s}/documents/{d}/revisions/{rev}/links?direction=both&cursor=...&limit=50` (`direction`: `in`/`out`/`both`, `limit` 1–100) |
+| Chunk directory | `GET P/scopes/{s}/documents/{d}/revisions/{rev}/chunks?offset=0&limit=50` (metadata only, at most 100) |
+| One chunk | `GET P/scopes/{s}/documents/{d}/revisions/{rev}/chunks/{chunk_id}` |
+| Batch text | `POST P/scopes/{s}/documents/{d}/revisions/{rev}/chunks/batch-get` with `{"chunk_ids":["..."]}` (at most 100) |
 
 An exact revision never falls back to the current revision. To edit, use the generic
 `PUT /v1/scopes/{s}/artifacts/document/{d}` with `If-Match: "revision:3"`:
@@ -219,8 +223,8 @@ Plugin identity columns preserve the full canonical caller, including the `user:
 principal-ID characters. Initialization widens existing SeekDB/OceanBase identity columns to 263 characters without changing
 stored identities, defaults or ownership. Interrupted widening is resumable; SQLite needs no column widening.
 
-The four plugin domain tables are `pc_knowledge_base_spaces`, `pc_knowledge_base_space_defaults`, `pc_knowledge_base_resources`
-and `pc_knowledge_base_chunks`. Fulltext/vector projections are derived structures. Core owns Artifact revisions, lifecycle,
+The plugin domain tables are `pc_knowledge_base_spaces`, `pc_knowledge_base_space_defaults`, `pc_knowledge_base_resources`,
+`pc_knowledge_base_chunks`, `pc_knowledge_base_doc_index` and `pc_knowledge_base_links`. Fulltext/vector projections are derived structures. Core owns Artifact revisions, lifecycle,
 lineage-only edit evidence, Sources, cursors, leases and retries. Keep the core database, plugin database and snapshot directory
 together when backing up an instance.
 

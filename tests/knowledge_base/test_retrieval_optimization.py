@@ -673,7 +673,7 @@ def test_identifier_probe_budget_is_uncertain(tmp_path, monkeypatch):
             by_doc = {row["document_id"]: row for row in sample}
             for doc, expected in [("mention", "unverified"), ("obj", "resolved_object")]:
 
-                async def limited(scopes, token, *, limit, row=by_doc[doc]):
+                async def limited(scopes, token, *, collection_id=None, path_prefix=None, limit=100, row=by_doc[doc]):
                     return [row] * limit
 
                 monkeypatch.setattr(store, "fts_rows_for_token", limited)
@@ -1155,5 +1155,40 @@ def test_sqlite_scoped_fts_upgrade_covers_lookup_and_preserves_rank(tmp_path):
                     text("EXPLAIN QUERY PLAN " + stmt), {"query": "shared", "scope": "s1", "limit": 2}
                 )
                 assert any("COVERING INDEX kb_chunk_row_scope" in row[-1] for row in plan)
+
+    asyncio.run(scenario())
+
+
+def test_cr_only_table_preserves_table_chunking():
+    source = "| id | note |\r| --- | --- |\r| r1 | alpha |\r| r2 | beta |\r"
+    chunks = parse(source.encode(), "cr.md", {"max_chars": 360, "overlap": 0, "table_row_mode": "per_row"})
+    assert len(chunks) == 2
+    assert all(c["table_id"] == "t0" and c["table_row_mode"] == "per_row" for c in chunks)
+    assert [c["row_id"] for c in chunks] == ["t0:r0", "t0:r1"]
+
+
+def test_scoped_identifier_probe_filters_before_limit(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, _, ingest):
+            rows = "| id | note |\n| --- | --- |\n" + "\n".join(f"| r{i} | widget.service |" for i in range(520))
+            await ingest(
+                "archive_big",
+                "c_arch",
+                "archive/big.md",
+                rows,
+                overlap=0,
+                table_row_mode="per_row",
+            )
+            await ingest("guide_clean", "c_guide", "guide/intro.md", "# Guide\n\nUnrelated text.\n")
+
+            _, sig_prefix = await kb.search_with_signals(
+                ["s1"], "widget.service", "fts", 5, path_prefix="guide/", include_identifier_signals=True
+            )
+            assert sig_prefix[0]["status"] == "not_found"
+
+            _, sig_coll = await kb.search_with_signals(
+                ["s1"], "widget.service", "fts", 5, collection_id="c_guide", include_identifier_signals=True
+            )
+            assert sig_coll[0]["status"] == "not_found"
 
     asyncio.run(scenario())

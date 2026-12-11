@@ -786,28 +786,48 @@ class Store:
         async with self.engine.connect() as c:
             return [dict(row) for row in (await c.execute(stmt)).mappings()]
 
-    async def fts_rows_for_token(self, scopes, exact_token, *, limit=100):
+    async def fts_rows_for_token(self, scopes, exact_token, *, collection_id=None, path_prefix=None, limit=100):
         """Batched exact-token probe in FTS index for per-identifier signal verification."""
         if not scopes or not exact_token:
             return []
         params = {f"s{i}": value for i, value in enumerate(scopes)}
         scope_sql = ",".join(":" + key for key in params)
         params["limit"] = limit
+        filter_join = ""
+        filter_where = ""
+        if path_prefix or collection_id:
+            filter_join = (
+                " JOIN pc_knowledge_base_doc_index di "
+                "ON di.scope_id=c.scope_id AND di.document_id=c.document_id AND di.result_id=c.result_id"
+            )
+            if path_prefix:
+                params["path_prefix"] = f"{_escape_like(path_prefix)}%"
+                filter_where += " AND di.relative_path LIKE :path_prefix ESCAPE '!'"
+                params["path_prefix_raw"] = path_prefix
+                params["path_prefix_len"] = len(path_prefix)
+                leading = "substr(di.relative_path, 1, :path_prefix_len)"
+                if self.backend != "sqlite":
+                    leading = f"CAST({leading} AS BINARY)"
+                filter_where += f" AND {leading} = :path_prefix_raw"
+            if collection_id:
+                params["collection_id"] = collection_id
+                filter_where += " AND di.collection_id = :collection_id"
         async with self.engine.connect() as c:
             if self.backend == "sqlite":
                 params["query"] = '"' + exact_token.replace('"', '""') + '"'
                 sql = (
                     f"SELECT c.scope_id, c.document_id, c.result_id, c.chunk_id "
-                    f"FROM kb_fts JOIN pc_knowledge_base_chunks c ON c.row_id=kb_fts.row_id "
-                    f"WHERE kb_fts MATCH :query AND c.scope_id IN ({scope_sql}) "
+                    f"FROM kb_fts JOIN pc_knowledge_base_chunks c ON c.row_id=kb_fts.row_id{filter_join} "
+                    f"WHERE kb_fts MATCH :query AND c.scope_id IN ({scope_sql}){filter_where} "
                     f"ORDER BY c.row_id LIMIT :limit"
                 )
             else:
                 params["query"] = exact_token
                 sql = (
                     f"SELECT c.scope_id, c.document_id, c.result_id, c.chunk_id "
-                    f"FROM kb_search s JOIN pc_knowledge_base_chunks c ON c.row_id=s.row_id "
-                    f"WHERE s.scope_id IN ({scope_sql}) AND MATCH(s.tokens) AGAINST(:query IN NATURAL LANGUAGE MODE) > 0 "
+                    f"FROM kb_search s JOIN pc_knowledge_base_chunks c ON c.row_id=s.row_id{filter_join} "
+                    f"WHERE s.scope_id IN ({scope_sql}){filter_where} "
+                    f"AND MATCH(s.tokens) AGAINST(:query IN NATURAL LANGUAGE MODE) > 0 "
                     f"ORDER BY s.row_id LIMIT :limit"
                 )
             return [dict(row) for row in (await c.execute(text(sql), params)).mappings()]

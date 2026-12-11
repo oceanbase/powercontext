@@ -502,7 +502,7 @@ def _is_heading_only(text: str) -> bool:
 def _parse_table_from_markdown(  # noqa: C901
     text: str, table_id: str, heading_path: tuple[str, ...], locator: dict[str, object]
 ) -> TableBlock | None:
-    if "|" not in text or "\n" not in text:
+    if "|" not in text or ("\n" not in text and "\r" not in text):
         return None
     parsed = _TABLE_MD.parse(text, {})
     if not parsed or parsed[0].type != "table_open":

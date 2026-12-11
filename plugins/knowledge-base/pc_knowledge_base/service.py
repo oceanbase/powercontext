@@ -924,7 +924,9 @@ class KnowledgeBase:
             text_mention_hit = False
             exhausted = False
             for probe_limit in (100, 500):
-                fts_rows = await self.store.fts_rows_for_token(scopes, token, limit=probe_limit)
+                fts_rows = await self.store.fts_rows_for_token(
+                    scopes, token, collection_id=collection_id, path_prefix=path_prefix, limit=probe_limit
+                )
                 keys = dict.fromkeys((r["scope_id"], r["document_id"], r["result_id"]) for r in fts_rows)
                 pending = [key for key in keys if key not in index_cache]
                 if pending:
