@@ -1918,10 +1918,16 @@ dd {
   white-space: nowrap;
 }
 .memory-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: var(--pc-z-index-sticky);
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--pc-space-12);
+  gap: var(--pc-space-2);
+  padding-block: var(--pc-space-2);
+  margin-block: calc(-1 * var(--pc-space-2));
+  background: var(--background);
 }
 .memory-toolbar-controls {
   display: flex;
@@ -1941,6 +1947,7 @@ dd {
 }
 .memory-workspace-content {
   position: relative;
+  z-index: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
@@ -1972,6 +1979,13 @@ dd {
   overflow-y: auto;
   overscroll-behavior-y: contain;
   scrollbar-gutter: stable;
+}
+.memory-list-page {
+  display: grid;
+  justify-items: start;
+  gap: var(--pc-space-2);
+  padding: var(--pc-space-3) var(--pc-space-4);
+  border-top: 1px solid var(--border);
 }
 .memory-list ul {
   list-style: none;
@@ -2260,7 +2274,7 @@ dd {
   grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
 }
-.memory-detail-body[data-preview-details="true"] {
+.memory-detail-body[data-detail-properties="true"] {
   --memory-detail-columns: minmax(0, 1fr) minmax(240px, 300px);
 }
 .memory-workspace-content[data-detail-expanded="true"] .memory-detail-main,

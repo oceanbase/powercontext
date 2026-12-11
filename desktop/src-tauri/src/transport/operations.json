@@ -1,6 +1,10 @@
 {
   "contractSha256": "5428988bc60e0b3dd3e28fa9629894ae842183361b201be0b8033e674d370c76",
   "operations": {
+    "list_atomic_memories": {
+      "method": "POST",
+      "path": "/v1/atomic-memory/list"
+    },
     "get_liveness": {
       "method": "GET",
       "path": "/health/live"
@@ -75,6 +79,7 @@
       }
     },
     "operationFeatures": {
+      "list_atomic_memories": [],
       "get_liveness": [],
       "get_readiness": [],
       "get_server_info": [],

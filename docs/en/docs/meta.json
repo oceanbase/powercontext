@@ -1,6 +1,7 @@
 {
   "title": "Documentation",
   "pages": [
+    "overview",
     "get-started",
     "integrations",
     "workflows",
