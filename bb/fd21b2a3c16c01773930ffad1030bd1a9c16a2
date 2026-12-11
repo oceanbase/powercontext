@@ -1,0 +1,36 @@
+src/powercontext/builtin/persistence/dream_schema.py
+  s_beeb2676699a5f::t_87eafbd0a42ec8 42-48,63-65
+src/powercontext/builtin/runtime/composition.py
+  s_beeb2676699a5f::t_87eafbd0a42ec8 1273,1377-1379,1381-1383
+src/powercontext/builtin/persistence/oceanbase/profile.py
+  s_beeb2676699a5f::t_87eafbd0a42ec8 171,175-177,202,220-222,272,277-279
+src/powercontext/builtin/persistence/sqlite/profile.py
+  s_beeb2676699a5f::t_87eafbd0a42ec8 101,119-121
+src/powercontext/builtin/runtime/atomic_memory_rebuild.py
+  s_beeb2676699a5f::t_87eafbd0a42ec8 65,419-422
+src/powercontext/builtin/persistence/seekdb/profile.py
+  s_beeb2676699a5f::t_87eafbd0a42ec8 136,140-142,167,193-195
+release/upgrade-support.json
+  s_beeb2676699a5f::t_70b8d1e3642846 6-7
+tests/e2e/test_managed_worker_startup.py
+  s_beeb2676699a5f::t_8d00c3cab61344 1-169
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bbfd21b2a3c16c01773930ffad1030bd1a9c16a2",
+  "prompts": {},
+  "sessions": {
+    "s_beeb2676699a5f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2648c-10a3-7241-9e7b-35ebde3fec17",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_87eafbd0a42ec8": 1
+  }
+}
