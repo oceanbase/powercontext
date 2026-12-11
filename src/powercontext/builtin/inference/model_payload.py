@@ -423,11 +423,16 @@ def response_usage(
         return InferenceUsage(requests=1, incomplete=True, target_model=target_model)
     input_tokens = _known_count(usage.get("input_tokens", usage.get("prompt_tokens")))
     output_tokens = _known_count(usage.get("output_tokens", usage.get("completion_tokens")))
-    input_details = usage.get("prompt_tokens_details", usage.get("input_tokens_details"))
     output_details = usage.get("completion_tokens_details", usage.get("output_tokens_details"))
     cache_read = _known_count(usage.get("cache_read_input_tokens"))
-    if cache_read is None and isinstance(input_details, dict):
-        cache_read = _known_count(input_details.get("cached_tokens"))
+    for key in ("prompt_tokens_details", "input_tokens_details"):
+        if cache_read is not None:
+            break
+        details = usage.get(key)
+        if isinstance(details, dict):
+            cache_read = _known_count(details.get("cached_tokens"))
+    if cache_read is None and protocol in {None, "openai-chat"}:
+        cache_read = _known_count(usage.get("prompt_cache_hit_tokens"))
     cache_write = _known_count(usage.get("cache_creation_input_tokens"))
     if protocol == "anthropic-messages" and input_tokens is not None:
         input_tokens += (cache_read or 0) + (cache_write or 0)

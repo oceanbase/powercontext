@@ -201,14 +201,15 @@ Session 通过 Loki 日志 JSON 正文查询。指纹不进入指标标签或 Lo
 | --- | --- | --- |
 | 输入 | `usage.prompt_tokens` | `usage.input_tokens` |
 | 输出 | `usage.completion_tokens` | `usage.output_tokens` |
-| 缓存读取 | `usage.prompt_tokens_details.cached_tokens` | `usage.input_tokens_details.cached_tokens` |
+| 缓存读取 | 按顺序取 `usage.prompt_tokens_details.cached_tokens`、`usage.input_tokens_details.cached_tokens`、`usage.prompt_cache_hit_tokens` 中第一个有效数量 | `usage.input_tokens_details.cached_tokens` |
 | 缓存写入 | 未知 | 未知 |
 
 输入数量**包含**缓存输入；不能把缓存读取再加到输入上，也不能从已上报的输入字段减掉它。
 Claude Code print-mode 适配器收到原生 usage 后使用 `anthropic`。它直接读取 `cache_read_input_tokens`、
 `cache_creation_input_tokens` 和 `output_tokens`。读取、写入以及未缓存 `input_tokens` 均已知时才相加得到总输入。
 参见 [Anthropic 提示缓存契约](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)。
-其他当前适配器的缓存写入保持未知。缺失、null、畸形或负数保持未知，明确上报的零为已知零。
+其他当前适配器的缓存写入保持未知。适用字段均缺失、为 null、格式无效或为负数时，数量为未知。
+明确上报的零为已知零。
 仅有 `total_tokens` 不能确定输入/输出数量。SSE 只使用 Chat usage chunk 中明确的 usage 对象或 Responses
 事件的 `response.usage`，保留最后一个对象，不累加累计 chunk。SSE usage 缺失或无法解析时保持未知。
 SSE 媒体类型在分离参数后按大小写不敏感方式比较。usage 与首内容检查只忽略流开头的一个 UTF-8 BOM；

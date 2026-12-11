@@ -231,7 +231,7 @@ provider-reported `known` values or `unknown`; it performs no estimates or recon
 | --- | --- | --- |
 | Input | `usage.prompt_tokens` | `usage.input_tokens` |
 | Output | `usage.completion_tokens` | `usage.output_tokens` |
-| Cache read | `usage.prompt_tokens_details.cached_tokens` | `usage.input_tokens_details.cached_tokens` |
+| Cache read | First valid count from `usage.prompt_tokens_details.cached_tokens`, `usage.input_tokens_details.cached_tokens`, or `usage.prompt_cache_hit_tokens`, in that order | `usage.input_tokens_details.cached_tokens` |
 | Cache write | Unknown | Unknown |
 
 Input **includes** cached input: do not add cache reads to input or subtract them from the reported input field.
@@ -239,8 +239,8 @@ The Claude Code print-mode adapter uses `anthropic` when it receives native usag
 `cache_read_input_tokens` and `cache_creation_input_tokens` directly, and sums those two counts with uncached
 `input_tokens` when all three are known. It reads `output_tokens` directly. See the
 [Anthropic prompt caching contract](https://platform.claude.com/docs/en/build-with-claude/prompt-caching).
-Other current adapters leave cache writes unknown. Missing, null, malformed or negative counts remain unknown,
-and a reported zero is known zero. `total_tokens` alone cannot establish input/output counts.
+Other current adapters leave cache writes unknown. A count is unknown when all applicable fields are missing, null,
+malformed or negative. A reported zero is known zero. `total_tokens` alone cannot establish input/output counts.
 SSE uses an explicitly present usage object from a Chat usage chunk or Responses event's `response.usage`.
 It retains the last such object, without summing cumulative chunks. Missing/malformed SSE usage remains unknown.
 The SSE media type is compared case-insensitively after separating parameters. Usage and first-content inspection

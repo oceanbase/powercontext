@@ -424,6 +424,13 @@ fn extraction_result(format: &Format, mut response: Value) -> Option<Value> {
     let text = match format {
         Format::Responses => responses_output_text(&response),
         Format::Chat => {
+            let cached_tokens = [
+                "/prompt_tokens_details/cached_tokens",
+                "/input_tokens_details/cached_tokens",
+                "/prompt_cache_hit_tokens",
+            ]
+            .into_iter()
+            .find_map(|path| usage.pointer(path).and_then(Value::as_u64));
             if let Some(fields) = usage.as_object_mut() {
                 for (chat, portable) in [
                     ("prompt_tokens", "input_tokens"),
@@ -434,6 +441,13 @@ fn extraction_result(format: &Format, mut response: Value) -> Option<Value> {
                     if let Some(value) = fields.remove(chat) {
                         fields.insert(portable.into(), value);
                     }
+                }
+                if let Some(cached_tokens) = cached_tokens {
+                    let details = fields.entry("input_tokens_details").or_insert(Value::Null);
+                    if !details.is_object() {
+                        *details = json!({});
+                    }
+                    details["cached_tokens"] = json!(cached_tokens);
                 }
             }
             response

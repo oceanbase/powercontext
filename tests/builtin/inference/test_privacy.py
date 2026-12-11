@@ -666,11 +666,29 @@ def test_embedding_transport_preserves_inputs_and_blocks_before_real_send() -> N
         assert json.loads(upstream.requests[0])["input"] == ["first", "second"]
 
 
-@pytest.mark.parametrize("cached_tokens", [None, 0, 8])
-def test_successful_generation_preserves_known_zero_and_missing_cache_usage(cached_tokens: int | None) -> None:
+@pytest.mark.parametrize(
+    ("cache_fields", "cached_tokens"),
+    [
+        ({}, None),
+        ({"prompt_tokens_details": {"cached_tokens": 0}}, 0),
+        ({"prompt_tokens_details": {"cached_tokens": 8}}, 8),
+        ({"prompt_cache_hit_tokens": 8}, 8),
+        ({"prompt_cache_hit_tokens": 0}, 0),
+        ({"prompt_cache_hit_tokens": -1}, None),
+        ({"prompt_tokens_details": {"cached_tokens": 0}, "prompt_cache_hit_tokens": 8}, 0),
+        ({"prompt_tokens_details": {"cached_tokens": None}, "prompt_cache_hit_tokens": 8}, 8),
+        (
+            {"prompt_tokens_details": {}, "input_tokens_details": {"cached_tokens": 5}, "prompt_cache_hit_tokens": 8},
+            5,
+        ),
+    ],
+)
+def test_successful_generation_records_reported_cache_usage(
+    cache_fields: dict[str, Any], cached_tokens: int | None
+) -> None:
     payload = json.loads(response())
-    details = {} if cached_tokens is None else {"cached_tokens": cached_tokens}
-    payload["usage"]["prompt_tokens_details"] = details
+    payload["usage"].pop("prompt_tokens_details")
+    payload["usage"].update(cache_fields)
     usages: list[InferenceUsage] = []
     with server([(200, "application/json", json.dumps(payload).encode())]) as (_upstream, endpoint):
         assert asyncio.run(generate(endpoint, usages=usages)).value == "ok"
@@ -782,6 +800,7 @@ def test_rejected_sse_preserves_its_cumulative_provider_usage() -> None:
             assert caught.value.usage.cache_read_tokens == 8
 
     usage = json.loads(response())["usage"]
+    usage["prompt_cache_hit_tokens"] = usage.pop("prompt_tokens_details")["cached_tokens"]
     payload = sse(("synthetic-forbidden-", "secret")).replace(
         b"data: [DONE]", f"data: {json.dumps({'choices': [], 'usage': usage})}\n\ndata: [DONE]".encode()
     )
