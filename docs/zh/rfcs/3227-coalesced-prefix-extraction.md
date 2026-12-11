@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000: 多轮合并前缀提取"
+title: "RFC 3227: 多轮合并前缀提取"
 description: "可验证的连续回合窗口、共享的 Artifact 提取原语，以及缓存费用对比。"
 ---
 
 - Proposal Name: `coalesced_prefix_extraction`
 - Start Date: 2026-12-12
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3227](https://github.com/oceanbase/powercontext/pull/3227)
 - Tracking Issue: [oceanbase/powercontext#3177](https://github.com/oceanbase/powercontext/issues/3177)
 
 # 摘要
