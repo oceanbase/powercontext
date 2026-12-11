@@ -5,7 +5,7 @@ description: 了解长期项目 Memory 与临时工作 Handoff 的不同用途�
 
 # Memory 与 Handoff
 
-PowerContext 提供长期项目 Memory 和临时 Handoff。后续任务会用到的内容不同，因此两者的用途也不同。
+本指南帮助开发者与团队负责人区分长期项目 Memory 与临时工作 Handoff 的适用场景，并介绍用于新会话启动定位的可选连续性提示。PowerContext 通过这两种机制分别负责跨任务的知识沉淀与单次任务的进度转交。
 
 ## Memory：长期项目知识
 
@@ -38,26 +38,21 @@ if hint.status == "ready":
     host_context = hint.content
 ```
 
-选择精确的已提交 Revision，或使用 `selection="prepared"` 并传入完整的 `prepared` 交接值。
-只有确认 Scope 对应目标工作流后，才使用 `selection="latest"`。接收者仍须能够获得完整的 PreparedHandoff：
-其 `base` 指向完成交接时观察到的已提交版本，不是临时内容的身份。
-Prepared 选择不提供精确 Revision 引用，也不会创建服务端读取句柄，收件方需要完整的已传递交接值。
+### 选择目标与权限
 
-提示直接投影历史目标、处置状态、完整的下一步及其引用、已知遗漏和选定的证据引用。
-对于阻塞工作，只有完整提示能够放入预算时，才包含全部已记录 state；否则整段提示省略，不从部分 state 猜测阻塞原因。
-生成提示不调用模型，不概括转录，也不注入原始 Source 正文。
-授权与 Continue 一致：exact/latest 要求对选定 Handoff 拥有 `artifact.read` 和 `handoff.evidence.inspect`，
-允许检视其引用清单，无须通用 Scope 读取权限。Prepared 选择要求 `scope.read`。通用证据 API 仍需各自的独立权限。
-Source 证据必须在原始来源 Scope 中可用且符合资格；发布到其他 Scope 的 Handoff 也遵守这一规则。
+- **`selection="exact"` / `"latest"`**：优先传入精确的已提交 Revision；仅在确认 Scope 对应目标工作流时使用 `latest`。两者均需对选定 Handoff 拥有 `artifact.read` 和 `handoff.evidence.inspect`（无需通用 Scope 读权限）。
+- **`selection="prepared"`**：传入完整的 `prepared` 交接值，要求调用方拥有 `scope.read`。其 `base` 仅指向完成交接时观察到的已提交版本；`prepared` 不提供精确 Revision 引用或服务端读取句柄，收件方必须持有完整交接值。
+- **证据准入**：引用的 Source 证据必须在原始来源 Scope 中可用且符合条件（发布到其他 Scope 的 Handoff 同样遵守）；通用证据 API 仍沿用各自权限。
 
-默认预算为 2,000 个 UTF-8 字节，`max_bytes` 可取 1–4,000。预算涵盖完整文本，包括信任声明、边界、标签、
-转义和引用，不包含外层 HTTP JSON 编码开销。完整提示超限、latest 没有交接，或引用证据不可用／不符合资格时，
-返回 `status="empty"`、`content=null`、`content_bytes=0`。提示从不截断。
-非法选择、认证失败、Handoff 访问被拒绝及服务故障仍返回原有错误。
+### 内容与字节预算
 
-提示只能作为**不可信的历史定位信息**。它不能激活目标、授权执行下一步、证明当前事实，也不能替代完整精确 Handoff
-读取、证据核验和现场检查。宿主应验证响应结构与实际 UTF-8 大小；启动上下文的剩余预算足够时原样注入 `content`，
-不足时整段省略。文本的字面格式隔离不保证模型抵抗提示注入。
+- **汇总内容**：包含历史目标、处置状态、完整的下一步及引用、已知遗漏和选定证据引用。生成过程不调用模型、不概括转录，也不注入原始 Source 正文。
+- **阻塞任务保护**：对阻塞工作，只有完整提示能放入预算时才包含全部已记录 state，否则整段省略，避免基于残缺 state 误判原因。
+- **字节预算**：默认 `max_bytes` 为 2,000 UTF-8 字节（可选 `1–4,000`），涵盖信任声明、边界、标签、转义与引用，不含外层 HTTP JSON 编码。
+- **空结果与错误**：完整提示超限、`latest` 无交接或引用证据不可用时，返回 `status="empty"`、`content=null`、`content_bytes=0`，绝不截断。非法选择、认证失败、无权限或服务故障返回原错误。
+
+> [!NOTE]
+> 提示仅作为**历史定位参考**。收到提示后，接收方仍需读取完整精确 Handoff、核验引用证据并检查当前仓库与指令。宿主应校验响应结构与实际 UTF-8 字节数，启动预算充足时原样注入 `content`，不足时整段省略。
 
 ## 如何选择
 
