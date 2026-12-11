@@ -185,6 +185,10 @@ def test_links_and_collection_isolation_and_4state_signals_and_fts_offline(tmp_p
             # Latest revision
             return entry[max(entry)]
 
+        async def list(self, *, states, cursor, limit):
+            docs = [versions[max(versions)] for versions in self._map.values()]
+            return SimpleNamespace(items=docs, next_cursor=None)
+
     class FakeCtx:
         def __init__(self, artifacts):
             self._artifacts = artifacts
@@ -371,6 +375,13 @@ async def indexed_library(tmp_path, storage=None):
             if not entry:
                 return None
             return entry.get(revision) if revision is not None else entry[max(entry)]
+
+        async def list(self, *, states, cursor, limit):
+            ids = sorted(doc_id for doc_id in self._docs if cursor is None or doc_id > cursor)
+            active = [head for key in ids if (head := await self.get(key)).lifecycle_state in states]
+            return SimpleNamespace(
+                items=active[:limit], next_cursor=active[limit - 1].ref.artifact_id if len(active) > limit else None
+            )
 
     class FakeCtx:
         def __init__(self, docs):
@@ -1190,5 +1201,60 @@ def test_scoped_identifier_probe_filters_before_limit(tmp_path):
                 ["s1"], "widget.service", "fts", 5, collection_id="c_guide", include_identifier_signals=True
             )
             assert sig_coll[0]["status"] == "not_found"
+
+    asyncio.run(scenario())
+
+
+def test_legacy_empty_active_manifest_keeps_coverage_partial_until_reindexed(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("empty", "c", "catalog_order.md", "")
+            async with store.engine.begin() as conn:
+                await conn.execute(doc_index.delete())
+            # A staged, unpublished projection for the same document cannot certify the active result.
+            await kb.prepare(
+                "s1",
+                "empty",
+                {"relative_path": "catalog_order.md", "collection_id": "c"},
+                parse(b"future contents", "catalog_order.md", {"max_chars": 360, "overlap": 0}),
+            )
+            await store.initialize()
+            req = SimpleNamespace(scope_id="s1", query={})
+            assert (await kb.kb_list_tree(req))["index_coverage"] == "partial"
+            _, signals = await kb.search_with_signals(
+                ["s1"], "catalog_order", "fts", 10, include_identifier_signals=True
+            )
+            assert signals[0]["status"] == "unverified"
+            await ingest("empty", "c", "catalog_order.md", "")
+            tree = await kb.kb_list_tree(req)
+            assert tree["index_coverage"] == "complete"
+            assert [row["relative_path"] for row in tree["items"]] == ["catalog_order.md"]
+            assert (await kb._probe_identifier_signals(["s1"], "catalog_order", "fts", {}))[0][
+                "status"
+            ] == "resolved_object"
+
+    asyncio.run(scenario())
+
+
+def test_identifier_aliases_share_path_lookup_with_search_and_expansion(tmp_path, monkeypatch):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("dst", "c", "dictionary.md", "definitions")
+            await ingest(
+                "src", "c", "manual.md", "\n\n".join(f"row {n} [catalog_order](dictionary.md)" for n in range(90))
+            )
+            calls = []
+            lookup = store.doc_index_by_path
+
+            async def counted(*args):
+                calls.append(args)
+                return await lookup(*args)
+
+            monkeypatch.setattr(store, "doc_index_by_path", counted)
+            _, signals = await kb.search_with_signals(
+                ["s1"], "catalog_order", "fts", 10, expand_links=1, include_identifier_signals=True
+            )
+            assert calls == [("s1", "c", "dictionary.md")]
+            assert [r["document_id"] for r in signals[0]["candidates"]] == ["dst"]
 
     asyncio.run(scenario())

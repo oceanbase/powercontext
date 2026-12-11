@@ -51,6 +51,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.mysql import BINARY, LONGTEXT
 from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.schema import CreateIndex, CreateTable
 
 from pc_knowledge_base.content import extract_identifiers, identifier_token
 from pc_knowledge_base.models import canonical, identity
@@ -247,23 +248,33 @@ class Store:
                 cursor.execute("PRAGMA busy_timeout=30000")
                 cursor.close()
 
+    @staticmethod
+    async def _ensure_sqlite_schema(c):
+        # SQLite serializes conditional DDL at execution time. A separate
+        # existence check races another Server/Worker creating the same table.
+        for table in metadata.sorted_tables:
+            await c.execute(CreateTable(table, if_not_exists=True))
+            for index in table.indexes:
+                await c.execute(CreateIndex(index, if_not_exists=True))
+        await c.execute(text("CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5(row_id UNINDEXED, tokens)"))
+        # Global FTS joins check the scope of every match before LIMIT. Keep
+        # that lookup in the index, away from chunk bodies and embeddings.
+        await c.execute(
+            text("CREATE INDEX IF NOT EXISTS kb_chunk_row_scope ON pc_knowledge_base_chunks(row_id,scope_id)")
+        )
+        await c.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS kb_doc_index_path "
+                "ON pc_knowledge_base_doc_index(scope_id, relative_path, collection_id)"
+            )
+        )
+
     async def initialize(self):
         async with self.engine.begin() as c:
-            await c.run_sync(metadata.create_all)
             if self.backend == "sqlite":
-                await c.execute(text("CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5(row_id UNINDEXED, tokens)"))
-                # Global FTS joins check the scope of every match before LIMIT. Keep
-                # that lookup in the index, away from chunk bodies and embeddings.
-                await c.execute(
-                    text("CREATE INDEX IF NOT EXISTS kb_chunk_row_scope ON pc_knowledge_base_chunks(row_id,scope_id)")
-                )
-                await c.execute(
-                    text(
-                        "CREATE INDEX IF NOT EXISTS kb_doc_index_path "
-                        "ON pc_knowledge_base_doc_index(scope_id, relative_path, collection_id)"
-                    )
-                )
+                await self._ensure_sqlite_schema(c)
             else:
+                await c.run_sync(metadata.create_all)
                 # Caller IDs include the principal kind: "service:" plus up to 255 characters.
                 # create_all does not widen existing tables. Each additive DDL can be repeated
                 # after interruption or concurrent Server/Worker startup without rewriting identities.
@@ -311,6 +322,13 @@ class Store:
                             raise
 
             await self._ensure_lexical_version_column(c)
+        if self.backend == "sqlite":
+            # A current database can start under an existing writer. Recheck
+            # pending rows inside the repair transaction if any work is visible.
+            async with self.engine.connect() as c:
+                pending = select(doc_index.c.result_id).where(doc_index.c.lexical_version < _LEXICAL_VERSION).limit(1)
+                if await c.scalar(pending) is None:
+                    return
         await self._upgrade_lexical_index()
 
     async def _ensure_lexical_version_column(self, c):

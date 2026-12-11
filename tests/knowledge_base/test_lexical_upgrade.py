@@ -27,6 +27,7 @@ from pc_knowledge_base import store as store_module
 from pc_knowledge_base.content import build_index_text, identifier_token
 from pc_knowledge_base.store import chunks, doc_index
 
+from powercontext.builtin.plugins.storage import SQLitePluginStorage
 from tests.knowledge_base.test_retrieval_optimization import indexed_library
 
 
@@ -98,5 +99,63 @@ def test_persisted_lexical_upgrade_is_resumable_and_searchable(tmp_path, monkeyp
                 assert fts == {row["row_id"]: row["tokens"] for row in original}
                 versions = (await conn.execute(select(doc_index.c.lexical_version))).scalars().all()
                 assert versions == [store_module._LEXICAL_VERSION] * len(idents)
+
+    asyncio.run(scenario())
+
+
+def test_two_sqlite_instances_upgrade_the_same_legacy_database(tmp_path):
+    async def scenario():
+        path = tmp_path / "legacy.db"
+        first, second = SQLitePluginStorage(path), SQLitePluginStorage(path)
+        try:
+            a, b = (store_module.Store(storage, 2) for storage in (first, second))
+            await a.initialize()
+            await a.prepare(
+                "s",
+                "old",
+                "r",
+                [{"chunk_id": "c", "text": "evidence", "heading_path": [], "locator": {}}],
+                [[1.0, 0.0]],
+            )
+            async with a.engine.begin() as c:
+                for stmt in (
+                    "DROP TABLE pc_knowledge_base_doc_index",
+                    "DROP TABLE pc_knowledge_base_links",
+                    "DROP INDEX kb_chunk_row_scope",
+                ):
+                    await c.execute(text(stmt))
+            await asyncio.gather(a.initialize(), b.initialize())
+            assert (await b.blocks("s", "old", "r"))[0]["text"] == "evidence"
+            async with a.engine.connect() as c:
+                assert (
+                    await c.scalar(
+                        text(
+                            "SELECT count(*) FROM sqlite_master WHERE name IN ('pc_knowledge_base_doc_index','pc_knowledge_base_links','kb_chunk_row_scope')"
+                        )
+                    )
+                    == 3
+                )
+        finally:
+            await first.aclose()
+            await second.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_current_sqlite_database_initializes_while_another_instance_holds_writer(tmp_path):
+    async def scenario():
+        path = tmp_path / "current.db"
+        first, second = SQLitePluginStorage(path), SQLitePluginStorage(path)
+        try:
+            a, b = (store_module.Store(storage, 2) for storage in (first, second))
+            await a.initialize()
+            async with a.engine.begin() as writer:
+                await writer.execute(text("BEGIN IMMEDIATE"))
+                async with b.engine.connect() as reader:
+                    await reader.execute(text("PRAGMA busy_timeout=50"))
+                await b.initialize()
+        finally:
+            await first.aclose()
+            await second.aclose()
 
     asyncio.run(scenario())

@@ -855,14 +855,50 @@ class KnowledgeBase:
             return None
         return head
 
+    async def _has_partial_index(self, scopes):
+        if await self.store.has_unindexed_chunks(scopes):
+            return True
+        for scope in scopes:
+            # Empty documents in pre-index libraries left no plugin rows. Check
+            # the host's active manifests once. New prepares index even empty
+            # results before publication, so a completed audit stays valid.
+            if await self.store.resource(scope, "index_audit", "empty-v1"):
+                continue
+            reader = self.ctx.reads(scope)
+            cursor = None
+            while True:
+                page = await reader.list(states=("active",), cursor=cursor, limit=100)
+                empty = [
+                    (scope, item.ref.artifact_id, item.content["result_id"])
+                    for item in page.items
+                    if item.content["chunk_count"] == 0
+                ]
+                if empty and len(await self.store.doc_index_rows(empty)) != len(empty):
+                    return True
+                cursor = page.next_cursor
+                if cursor is None:
+                    break
+            await self.store.add_resource(scope, "index_audit", "empty-v1", {})
+        return False
+
     async def _probe_identifier_signals(  # noqa: C901
-        self, scopes: list[str], query_text: str, mode: str, heads: HeadCache, *, collection_id=None, path_prefix=None
+        self,
+        scopes: list[str],
+        query_text: str,
+        mode: str,
+        heads: HeadCache,
+        *,
+        collection_id=None,
+        path_prefix=None,
+        lookup_path=None,
     ):
         """Per-identifier bounded batched 4-state signal verification."""
         high_conf = extract_high_confidence_identifiers(query_text, limit=5)
         if not high_conf:
             return []
-        has_legacy = await self.store.has_unindexed_chunks(scopes)
+        has_legacy = await self._has_partial_index(scopes)
+        if lookup_path is None:
+            lookup_path = self.store.doc_index_by_path
 
         def in_range(row):
             return (not collection_id or row["collection_id"] == collection_id) and (
@@ -908,9 +944,7 @@ class KnowledgeBase:
                     continue
                 if not in_range(src_head.content):
                     continue
-                target_rows = await self.store.doc_index_by_path(
-                    lrow["scope_id"], lrow["collection_id"], lrow["target_path"]
-                )
+                target_rows = await lookup_path(lrow["scope_id"], lrow["collection_id"], lrow["target_path"])
                 for trow in target_rows:
                     if not in_range(trow):
                         continue
@@ -1267,7 +1301,13 @@ class KnowledgeBase:
 
         signals = (
             await self._probe_identifier_signals(
-                scopes, query_text, mode, heads, collection_id=collection_id, path_prefix=path_prefix
+                scopes,
+                query_text,
+                mode,
+                heads,
+                collection_id=collection_id,
+                path_prefix=path_prefix,
+                lookup_path=cached_doc_index_by_path,
             )
             if include_identifier_signals
             else []
@@ -1343,7 +1383,7 @@ class KnowledgeBase:
 
         has_more = len(items) > limit
         page_items = items[:limit]
-        has_legacy = await self.store.has_unindexed_chunks([scope])
+        has_legacy = await self._has_partial_index([scope])
         next_cursor = (
             self._encode_tree_cursor(page_items[-1]["relative_path"], page_items[-1]["document_id"])
             if has_more and page_items

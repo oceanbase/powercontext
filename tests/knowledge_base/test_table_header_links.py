@@ -241,3 +241,19 @@ def test_plain_oversized_row_keeps_preexisting_chunk_ids():
             key: val for key, val in block.items() if key not in {"chunk_id", "table_header_links", "table_body_links"}
         }
         assert identity("parsed", i, old) == block["chunk_id"]
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+def test_oversized_header_link_belongs_to_persisted_slice_showing_it(tmp_path, mode):
+    async def scenario():
+        async with fixtures.indexed_library(tmp_path) as (kb, store, ingest):
+            label = "[orders_daily](b.md)"
+            source = f"| body | {label} |\n| --- | --- |\n| {'a' * 730} | invoice |\n| short | next |"
+            await ingest("src", "c", "a.md", source, table_row_mode=mode)
+            result = (await kb.ctx.reads("s1").get("src")).content["result_id"]
+            chunks = await store.blocks("s1", "src", result)
+            assert label not in chunks[0]["text"]
+            (link,) = await store.links_out("s1", "src", result)
+            assert link["source_chunk_id"] == next(c["chunk_id"] for c in chunks if label in c["text"])
+
+    asyncio.run(scenario())

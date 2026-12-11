@@ -681,6 +681,35 @@ def _source_links(value, environment):
                 yield bases[line] + begin - starts[line], bases[last] + finish - starts[last], _link_at(children, i)
 
 
+def _split_table_link_origins(resolved, header_links, row_links, environment):
+    visible = [list(_inline_links(_TABLE_MD.parse(text, environment))) for text, _, _ in resolved]
+
+    def take_part(link):
+        for i, remaining in enumerate(visible):
+            if link in remaining:
+                remaining.remove(link)
+                return i
+        return 0
+
+    header_positions = [[] for _ in resolved]
+    for index, link in enumerate(header_links):
+        header_positions[take_part(link)].append(index)
+    by_part = [[] for _ in resolved]
+    for link in row_links:
+        by_part[take_part(link)].append(link)
+
+    def provenance(idx):
+        indices = header_positions[idx]
+        origin = {"table_body_links": by_part[idx]}
+        if indices:
+            origin["table_header_links"] = [header_links[i] for i in indices]
+            if len(indices) != len(header_links):
+                origin["table_header_indices"] = indices
+        return origin
+
+    return [(text, idx, total, provenance(idx)) for text, idx, total in resolved]
+
+
 class TableChunk(TypedDict):
     text: str
     heading_path: list[str]
@@ -693,6 +722,7 @@ class TableChunk(TypedDict):
     part_total: int
     synthetic_prefix: bool
     table_header_links: NotRequired[list[MarkdownLink]]
+    table_header_indices: NotRequired[list[int]]
     table_body_links: NotRequired[list[MarkdownLink]]
 
 
@@ -762,27 +792,7 @@ def _chunk_table(  # noqa: C901
         if not header_links and all("[" not in cell for cell in (*table.headers, *row)):
             # Plain slices have no link syntax to reinterpret. Keep their existing chunk identities.
             return [(text, idx, total, {}) for text, idx, total in resolved]
-        row_links = cell_links(row)
-        by_part = [[] for _ in resolved]
-        if row_links:
-            visible = [list(_inline_links(_TABLE_MD.parse(text, environment))) for text, _, _ in resolved]
-            for link in row_links:
-                for idx, links_in_part in enumerate(visible):
-                    if link in links_in_part:
-                        by_part[idx].append(link)
-                        links_in_part.remove(link)
-                        break
-                else:
-                    by_part[0].append(link)
-        return [
-            (
-                text,
-                idx,
-                total,
-                {**(header_origin if first_slice and idx == 0 else {}), "table_body_links": by_part[idx]},
-            )
-            for text, idx, total in resolved
-        ]
+        return _split_table_link_origins(resolved, header_links if first_slice else [], cell_links(row), environment)
 
     if table_row_mode == "per_row":
         for row_idx, row in enumerate(table.rows):
@@ -1005,8 +1015,8 @@ def build_doc_index(relative_doc_path: str, blocks: list[dict[str, object]]) -> 
     }
 
 
-def _header_occurrences(table_id, links, seen) -> Iterator[MarkdownLink]:
-    for i, link in enumerate(links):
+def _header_occurrences(table_id, links, seen, indices=None) -> Iterator[MarkdownLink]:
+    for i, link in zip(range(len(links)) if indices is None else indices, links, strict=True):
         key = (table_id, i, link["anchor"], link["href"])
         if key not in seen:
             seen.add(key)
@@ -1021,7 +1031,9 @@ def _block_links(block, seen_headers) -> Iterator[MarkdownLink]:
     table_id = block.get("table_id")
     if "table_body_links" in block and not block.get("manually_modified"):
         # Split rows render column labels as ordinary inline text.
-        yield from _header_occurrences(table_id, block.get("table_header_links", ()), seen_headers)
+        yield from _header_occurrences(
+            table_id, block.get("table_header_links", ()), seen_headers, block.get("table_header_indices")
+        )
         yield from block["table_body_links"]
         return
     if "](" not in text and "][" not in text and "]:" not in text:
