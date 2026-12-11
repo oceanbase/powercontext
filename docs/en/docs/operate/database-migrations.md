@@ -70,6 +70,11 @@ Native source and profile registrations must pass the installed-release gate on 
 
 Only successful schema, domain, projection, and task validation returns `state=ready`, `readiness_scope=server`, and `server_ready=true`. Publication also requires installed-artifact acceptance on all three backends. An implemented path is not evidence that a release passed acceptance; consult the installation guide and release gate for support status.
 
+On managed storage, the parent Server, the SDK and `db-migrate verify` perform full domain business-table validation.
+Built-in spawned background workers skip the domain and runtime projection scans on cold start. They still check the
+database layout, schema revision, portable restore receipts and Processing schema readiness. SQLite workers also check
+local maintenance history.
+
 Stop all writers and drain queued/running 1.3.0 Dream tasks before upgrading: the target cannot execute the old prompt contract. Terminal task payloads and pending Processing counters are preserved; old worker leases are fenced. Registered capability additions retain the old automatic-processing choices instead of replacing ownership with the current configuration.
 
 For the 1.3.0 path, old Candidate tables are retained as `pc_retained_dream_candidate_heads` and `pc_retained_dream_candidate_versions` for migration-copy verification. They and the backup are not live write targets; subsequent business changes are not compared against old snapshots. New historical Artifact provenance fields remain unknown, and existing Source references are preserved. Projection rebuilds and verification scan their tables; budget downtime and capacity for backups and retained copies.
@@ -809,8 +814,8 @@ Breaking public API replacements require deprecation, alternatives, and removal 
 can change together with callers. Retained API adapters can translate requests/responses into one current implementation
 without every handler supporting two table layouts.
 
-Legacy tasks require inspection in the read-only plan, after stopped-write locking, after migration, and before Worker
-startup. Unknown formats or unobservable sources must not be reported as an empty queue. Use declared compatible
+Legacy tasks require inspection in the read-only plan, after stopped-write locking, after migration, and at parent Server
+startup before it launches workers. Unknown formats or unobservable sources must not be reported as an empty queue. Use declared compatible
 consumption, idempotent conversion, or bounded draining. Preserve task IDs, idempotency keys, Scope, retries, and domain
 receipts. The partial Artifact bundle does not cover these complete business checks. The full Server path checks its
 registered 1.3.0 Dream formats and rejects queued/running old tasks before migration; terminal payloads remain intact.

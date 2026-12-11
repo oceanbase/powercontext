@@ -22,6 +22,8 @@ PowerContext 使用 Alembic 管理受管数据库版本，仅在目标库中新�
 
 只有结构、领域数据、搜索视图与任务校验全部通过，迁移才会返回 `state=ready`、`readiness_scope=server` 与 `server_ready=true`。具体平台与后端组合的发布支持状态见[安装与运行](../get-started/install-and-run.md)。
 
+使用受管存储时，Server 父进程、SDK 和 `db-migrate verify` 会完整校验领域业务表。内置后台工作子进程在冷启动时跳过领域业务表和运行时投影扫描，仍会检查数据库布局、Schema 修订版本、可移植恢复收据和 Processing Schema 就绪状态。SQLite 工作子进程还会检查本地维护历史。
+
 ### 1.3.0 与 1.4.0 来源路径差异
 
 升级前须先停止全部写入者。两条来源路径的处理差异如下：
@@ -432,7 +434,7 @@ powercontext server run --env-file deployment.env --role all
 
 - **多节点共享库编排**：每库仅运行一个迁移 Job。升级前由部署系统停止流量与任务生产、排空在途请求与旧契约任务、停止全部写入者并暂停扩容与自动重启；OceanBase 替换 Job 须复用同一固定维护主机与 `--evidence-dir`。全部节点升级并通过自身检查后再恢复流量。
 - **API 与接口演进**：公共 API 不兼容变更须先标记弃用并给出替代入口与移除计划；保留的旧 API 可通过请求/响应转换复用当前实现。
-- **旧格式任务处理**：在只读计划、停写取锁后、迁移后及 Worker 启动前均校验任务状态，保留任务 ID、幂等键、Scope、重试与领域收据。完整 Server bundle 在 1.3.0 路径拒绝 queued/running 的旧提示词任务并保留终态 payload，在 1.4.0 路径校验当前任务身份并保留兼容排队任务。
+- **旧格式任务处理**：在只读计划阶段、停写取锁后和迁移后均校验任务状态。Server 父进程在启动时也会先做此项校验，再派生工作子进程。保留任务 ID、幂等键、Scope、重试与领域收据。完整 Server bundle 在 1.3.0 路径拒绝 queued/running 的旧提示词任务并保留终态 payload，在 1.4.0 路径校验当前任务身份并保留兼容排队任务。
 
 ## 存储层与恢复边界
 
