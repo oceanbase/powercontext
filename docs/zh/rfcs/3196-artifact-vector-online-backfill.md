@@ -286,9 +286,26 @@ Backfill Manager 对每个已注册支持向量的 family 执行以下初始化�
 
 - 执行器按 `(scope_id, artifact_id)` 固定顺序分页读取当前 head，在短只读事务中读取正文与检索数据后立即释放连接；先跳过已有完整匹配向量的记录，再将缺失项组成模型请求。
 - 每个模型请求仅包含单个 Scope 的输入，沿用该 Scope 的推理隐私检查与用量归属（`model_usage_observer`）。
-- 补算按配置限制单批条数、token 数、在途批次数和请求速率，以控制后台模型调用量，减少与在线写入和查询争用模型额度。Atomic Memory 主动将同 Scope 多条记录合批；Topic Memory 若单个主题的 chunks 超过单批上限，可拆分多次请求，全部返回并校验通过后再整组写入。
+- 将同一 Scope 内的多条 Atomic Memory 记录合批。若单个 Topic Memory 超出单次请求上限，则分多次请求，待所有向量校验通过后，将 Topic 及其所有 chunk 向量一起提交。
 - 等待模型期间不持有数据库连接、事务或 head 锁。
 - `cursor_json` 只推进到“此前所有批次均已成功提交”的连续位置；乱序完成或前序批次失败时，绝不越过未完成批次推进游标。跳过须记录原因（revision 变更、不可召回、向量已完整）；模型失败或非法输入不得记为跳过。
+
+历史补算使用独立于在线 `embedding_batch_size` 的配置。
+
+| 配置项 | 默认值 | 含义 |
+| --- | --- | --- |
+| `batch_size` | `20` | 每页扫描的 Artifact head 数 |
+| `request_max_items` | `10` | 每次模型请求的最大输入条数（未显式设置时受模型声明的 `embedding_batch_items_limit` 限制） |
+| `request_max_tokens` | `8192` | 每次模型请求的最大估算输入 token 数（未显式设置时受模型声明的 `embedding_input_tokens_per_batch_limit` 限制） |
+| `concurrency` | `1` | 补算模型请求的最大并发数（`1` 为串行，`> 1` 使用有界流水线） |
+| `requests_per_second` | `1` | 模型请求的最大发起速率 |
+| `commit_max_vectors` | `5`（SQLite）/ `20`（seekDB、OceanBase） | 每次写回事务提交的最大向量数（超出上限的单个 Topic 仍原子提交） |
+| `write_pause_ms` | `30`（SQLite）/ `10`（seekDB、OceanBase） | 每个写回分片提交后暂停的毫秒数，暂停时不持有锁或事务 |
+
+已完成批次中的每个写回分片均遵循下文的写回协议。
+
+在 seekDB 和 OceanBase 上，仅当数据库和模型服务均有余量、在线流量可承受更高的尾延迟时，才同时提高并发与请求速率。
+调优这两项时保留默认写回暂停。实测结果和默认配置的选择依据见[第 6 节](#实测结果与默认配置分析)。
 
 ### 并发写回协议
 
@@ -327,6 +344,9 @@ SQLite 使用不改 revision 的 `UPDATE` 取得写锁），并遵守固定加�
 - **Topic Memory**：每个可召回 Topic 及其全部已有 chunks 在同一 revision 下与向量表一一对应、模型指纹匹配且无旧 revision 残留，同时 Topic 及每个 chunk 的向量均满足上述维度、数值有效性和归一化要求。
 - **后端结构**：原生向量索引或 SQLite `vec0` 映射与主表一致，无缺失结构或 Scope 错配。
 
+为缩短快照持续时间并减少与在线流量的争用，核验以有界批次对权威记录、投影、标签和后端辅助条目执行非锁定读取（不使用
+`FOR UPDATE`），启动时的缺失检查则在遇到第一条缺少向量的记录时立即结束，仅在单条探测未发现向量缺失时才切换到批量扫描。
+
 核验期间允许正常写入（因新写入必带完整向量）。若核验发现遗漏向量，将遗漏项重新补算后再核验；若发现正文/chunks 损坏、错误模型指纹或非法向量数值，则置为 `failed` 并告警。
 
 核验通过后，在短事务中将 `pc_vector_backfill_state` 更新为 `status = 'completed'` 并写入 `verified_at`；事务提交成功后，
@@ -362,15 +382,70 @@ Atomic Memory 默认配置为 `auto + false`，因此尚未 `ready` 时仍以全
 Topic Memory 的上述规则仅控制历史候选搜索，不停用 embedding 模型；本次新内容的向量仍正常计算并随正文提交。
 对应 family 变为 `ready` 后，后续调用恢复原配置决定的检索方式，已经开始的调用保持其启动时的就绪快照。
 
-## 6. 耗时估算与可观测性
+## 6. 耗时估算、实测结果与可观测性
 
-假设待补算向量输入共 N 条（每条 Atomic Memory 为 1 条；含 8 个 chunks 的 Topic Memory 为 9 条），每批 B 条，
-单批耗时 L，并发 C 批，理想模型耗时约为 `N / B × L / C`。不同 Scope 不可合批、限流、重试、数据库写锁与最终全量核验会增加总耗时。
+假设待补算向量输入共 N 条（每条 Atomic Memory 为 1 条，含 8 个 chunks 的 Topic Memory 为 9 条），每次模型请求 B 条，
+单次请求耗时 L，并发 C 个请求，理想模型耗时约为 `N / B × L / C`。不同 Scope 不可合批、限流、重试、数据库写锁与最终全量核验会增加总耗时。
 
 | 假设每批 10 条、单批 500ms（示例值，非实测） | 单并发 | 4 并发理想值 |
 | --- | --- | --- |
 | 1 万条向量输入 | 8 分 20 秒 | 2 分 5 秒 |
 | 10 万条向量输入 | 83 分 20 秒 | 20 分 50 秒 |
+
+### 实测结果与默认配置分析
+
+#### 测试条件与边界
+
+测试通过 HTTP 访问单个受管 Server，使用 1024 维真实模型 `qwen3.7-text-embedding`。标准数据集包含 512 条 Atomic 记录、
+16 个 Topic 和 166 个 chunk（694 条历史向量）。SQLite 另测了 4-Scope 数据集，以及包含 2,000 条 Atomic 记录、50 个 Topic
+和 540 个 chunk 的规模测试集。OceanBase 使用 4.6.1.0 版本和 2 CPU、6 GiB 的租户。并发在线流量合计 13.5 QPS
+（Atomic FTS 8、Topic FTS 2、Atomic `auto` 2、Atomic `create` 1、Atomic `revise` 0.5），另有 `/v1/capabilities` 轮询。
+共享主机上的实测用于观察各后端内部的在线争用，不用于跨数据库排名，也不构成生产延迟保证。
+
+#### 实测结果
+
+模型服务接受了 20 条输入，耗时约 4.9 s，输入为 21 条时返回 HTTP 400，验证了单次请求最多 20 条的硬上限。
+
+表中 `C` 为补算请求并发数，`RPS` 为补算请求发起速率，`commit` 为每个写回分片的向量数上限，`pause` 为提交后暂停时间，
+`items` 为单次模型请求的条数上限。HTTP 至就绪耗时从 HTTP 可用起算，直到两个 family 均报告 `ready`。
+破折号表示此处未列出耗时。除非另有说明，P95 倍数均相对于同轮无补算基线。原生后端的对照数据既有单次结果，也有中位数，
+用于描述实际观察到的取舍，不用于单独归因于某一配置项。
+
+| 后端 | 补算配置 | HTTP 至就绪耗时 | 在线失败与延迟 |
+| --- | --- | --- | --- |
+| SQLite（`sqlite-vec`） | `C=1, RPS=1, commit=5, pause=30ms, items=10` | 3 轮标准测试为 115.7–132.2 s | 标准、4-Scope 和规模测试均无查询或写入失败。Atomic FTS P50 在标准集从 49 ms 升至 61 ms，在规模集从 77 ms 升至 112 ms。规模测试的分阶段 P95 检查通过 8/8 项，但标准测试未通过全部检查。 |
+| SQLite | `C=1, commit=5, pause=0ms` | — | 无查询或写入失败，但 FTS 和写入 P95 多次超过测试门槛，达到基线的 2.2–3.2×。 |
+| SQLite | `C=2` 或 `C=4`，`commit=5, pause=30ms` | — | 两种配置均在 3 轮中出现 3 次在线写入失败（HTTP 500，`SQLITE_BUSY`）。`revise` P95 达 2.7–7.5 s，单次请求最长耗时 10.35 s。 |
+| SQLite | `C=1, commit=5, pause=30ms, items=20` | 149.9 s，慢于 `items=10` | `running` 阶段在线 P95 达基线的 2.28–2.87×。 |
+| 嵌入式 seekDB | `C=2, RPS=2, commit=20, pause=10ms` | 中位数 50.5 s，串行单次为 158.8 s | 3 轮均无查询或写入失败，向量完整性为 100%。`running` 阶段 P95 分别为 Atomic FTS 2.60–2.89×、`create` 1.78–2.22×、`revise` 1.43–2.88×。 |
+| 嵌入式 seekDB | `C=2, RPS=2` 或 `C=4, RPS=4`，均为 `pause=0ms` | 相比带暂停的 `C=2` 测试无明显提升 | 在线 `running` 阶段 P95 高于 `C=2`、`pause=10ms` 的测试。 |
+| OceanBase | `C=2, RPS=2, commit=20, pause=10ms` | 中位数 49.9 s，串行单次为 160.7 s | `running` 阶段 P95 倍数的中位数分别为 Atomic FTS 1.71×（1.52–2.73×）、Topic FTS 1.62×（1.39–3.31×）、`create` 1.64×、`revise` 1.44×。就绪后的 ANN 超时见下文。 |
+| OceanBase | `C=2, RPS=2, pause=0ms` | 84.6 s，慢于 `pause=10ms` | 在线 `running` 阶段 P95 超过配对的 `pause=10ms` 测试的两倍。 |
+| OceanBase | `C=4, RPS=4, pause=0ms` | 相较带暂停的 `C=2` 测试提升很小 | 写入尾延迟约为带暂停的 `C=2` 测试的两倍。 |
+
+- **分批非锁定核验** 512 条 Atomic 记录的耗时中位数在 seekDB 为 1.44 s，在 OceanBase 为 1.18 s。
+  两个原生后端的 Topic 核验耗时均约为 0.50 s。在另一个包含 2,520 条 Atomic 记录和 50 个 Topic 的 SQLite 数据集上，
+  Atomic 核验执行了 55 条 SQL（约 2.9–4.4 s），Topic 核验执行了 35 条 SQL（约 0.6 s）。
+- **真实模型崩溃恢复** 在三种后端均通过。首个含 5 条向量的分片提交后，以 `SIGKILL` 终止 Server，
+  重启后保留已提交的向量，已提交项的模型重算次数为 0，最终达到 `ready`。
+- **OceanBase 就绪后超时** 发生在 `REPEATABLE READ` 下的并发近似最近邻（ANN）查询。查询在 HNSW 索引自动重建前后
+  遇到内部 `-5627`（`OB_SCHEMA_EAGAIN`）Schema 缓存重试，直至触发 10 s 查询超时（`4012`）。
+  没有重建与查询重叠的基线测试中，363 次查询的失败次数为 0。时间上的关联不能证明重建本身导致了超时。
+
+#### 从实测结果推导默认配置
+
+三种后端统一默认使用 `concurrency=1`、`requests_per_second=1`，以限制后台补算与在线流量的争用。提高并发会在 SQLite
+上引发写入失败。在 seekDB 和 OceanBase 上，`C=2, RPS=2` 缩短了补算时间，但相较无补算时仍提高了在线尾延迟。
+只有数据库和模型服务均有余量、在线延迟符合部署预算时，才显式启用。实测的 `C=4` 组合没有带来足以抵消在线影响的收益，不推荐使用。
+
+模型请求和数据库写回都需要控制节奏。SQLite 的 `commit_max_vectors=5` 限制单个分片持有写锁时的工作量，
+`write_pause_ms=30` 则让在线写入有机会在分片之间取得写锁。seekDB 和 OceanBase 使用 `commit_max_vectors=20`
+分摊事务开销，使用 `write_pause_ms=10` 在提交之间给在线请求留出处理时间。在所测配置中，非零暂停比连续写回更能保护在线 P95。
+暂停发生在事务之外，单个 Topic 仍原子提交。
+
+扫描分页和模型请求上限独立于在线 `embedding_batch_size`。`batch_size=20` 限制单页读取的 head 数。单次模型请求中，
+`request_max_items=10` 限制输入条数，`request_max_tokens=8192` 限制估算 token 数。将条数设到模型服务上限未能改善 SQLite
+的表现，因此不将服务上限作为吞吐量调优目标。条数和 token 数的自动默认值均受模型声明的硬上限约束，显式配置若超出上限则会被拒绝。
 
 实现验收时需实测并报告：不同输入长度下模型耗时中位数与 P95、每秒写入向量数、限流/重试次数、补算对在线查询延迟的影响，
 以及最终全量核验的耗时与资源占用。
@@ -449,7 +524,8 @@ Topic Memory 的上述规则仅控制历史候选搜索，不停用 embedding �
 
 # 未解决问题
 
-每批输入条数、token 上限、并发批次数与请求速率的默认值，需结合真实模型和三种数据库实测确定。
+SQLite、seekDB 和 OceanBase 均已采用保守默认值。适用于专用高容量部署的更高吞吐量默认值，以及 OceanBase 自动重建 HNSW
+索引与一致性快照下的并发向量读取之间的相互影响，仍需在运行中验证。
 
 # 未来可能性
 

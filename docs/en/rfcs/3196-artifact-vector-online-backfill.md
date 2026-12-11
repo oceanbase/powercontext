@@ -339,14 +339,30 @@ registered vector-capable family:
   releasing the connection before calling the model; skip records that already have complete matching vectors.
 - Include only one Scope per embedding request so Scope-level privacy checks and usage attribution
   (`model_usage_observer`) remain accurate.
-- Bound batch item count, token budget, concurrent in-flight batches, and request rate according to configuration to
-  control background model call volume and reduce contention with live writes and queries. Atomic Memory actively
-  batches multiple records from the same Scope; a Topic Memory whose chunks exceed one batch limit may span multiple
-  model requests and commit atomically once all vectors return and validate.
+- Batch multiple Atomic Memory records from the same Scope. If a Topic Memory exceeds a per-request limit, split its
+  inputs across model requests and commit the Topic and all its chunk vectors together after all vectors are validated.
 - Never hold database connections, transactions, or head locks while awaiting embedding model responses.
 - Advance `cursor_json` only to the contiguous frontier where all preceding batches have committed; never advance past
   failed or pending earlier batches. Record skip reasons (revision changed, ineligible, already complete); model
   failures and invalid inputs must never be counted as skips.
+
+Historical backfill uses controls independent of the online `embedding_batch_size`.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `batch_size` | `20` | Artifact heads per scan page |
+| `request_max_items` | `10` | Maximum input items per model request (capped by the model's declared `embedding_batch_items_limit` when unset) |
+| `request_max_tokens` | `8192` | Maximum estimated input tokens per model request (capped by the model's declared `embedding_input_tokens_per_batch_limit` when unset) |
+| `concurrency` | `1` | Maximum concurrent backfill model requests (`1` runs serially, `> 1` uses a bounded pipeline) |
+| `requests_per_second` | `1` | Maximum model request start rate |
+| `commit_max_vectors` | `5` (SQLite) / `20` (seekDB, OceanBase) | Maximum vectors per writeback transaction (an oversized Topic still commits atomically) |
+| `write_pause_ms` | `30` (SQLite) / `10` (seekDB, OceanBase) | Pause in milliseconds after each committed write slice, outside locks and transactions |
+
+The writeback protocol below applies to each commit slice of a completed batch.
+
+On seekDB and OceanBase, increase concurrency and request rate together only when both the database and model have
+spare capacity and online traffic can tolerate higher tail latency. Keep the default write pause when tuning these
+settings. See [Section 6](#benchmark-observations-and-default-selection) for the measurements and default rationale.
 
 ### Concurrent writeback protocol
 
@@ -396,6 +412,11 @@ counts do not rule out simultaneous missing and stale rows):
   satisfies the same dimension, numeric validity, and normalization requirements.
 - **Backend structures**: native vector indexes or SQLite `vec0` mappings align with base tables without missing
   structures or Scope mismatches.
+
+To keep the snapshot short and reduce contention with online traffic, verification uses non-locking reads (no
+`FOR UPDATE`) to load authoritative records, projections, tags, and backend helper entries in bounded batches, while
+startup discovery stops at the first record with missing vectors and switches from a single-record probe to batched
+scans only if that probe finds no missing vectors.
 
 Normal writes remain allowed during verification because they always commit complete vectors. Any newly discovered
 missing vectors are backfilled and re-verified; authoritative content corruption, mismatched fingerprints, or invalid
@@ -451,16 +472,83 @@ vectors for new content are still computed and committed with that content. Once
 invocations resume the search mode selected by the original configuration, while already-started invocations retain
 their startup readiness snapshot.
 
-## 6. Cost estimation and observability
+## 6. Cost estimation, benchmark observations, and observability
 
-For N total vector inputs (1 per Atomic Memory; 9 for a Topic Memory with 8 chunks), batch size B, latency L per batch,
-and concurrency C, ideal model time is approximately `N / B × L / C`. Per-Scope batch boundaries, rate limits, retries,
-database locking, and final verification add overhead.
+For N total vector inputs (1 per Atomic Memory, 9 for a Topic Memory with 8 chunks), B inputs per model request,
+latency L per request, and concurrency C, ideal model time is approximately `N / B × L / C`. Per-Scope batch boundaries,
+rate limits, retries, database locking, and final verification add overhead.
 
 | Illustrative assumption (10 items/batch, 500ms/batch; not measured) | 1 worker | 4 concurrent ideal |
 | --- | --- | --- |
 | 10,000 vector inputs | 8m 20s | 2m 5s |
 | 100,000 vector inputs | 83m 20s | 20m 50s |
+
+### Benchmark observations and default selection
+
+#### Test setup and scope
+
+Tests used a single managed Server over HTTP and the real 1024-dimensional `qwen3.7-text-embedding` model. The
+standard dataset held 512 Atomic records, 16 Topics, and 166 chunks (694 historical vectors). SQLite also had a
+4-Scope test and a scale test with 2,000 Atomic records, 50 Topics, and 540 chunks. OceanBase ran on version 4.6.1.0
+with a 2-CPU, 6 GiB tenant. Concurrent traffic totaled 13.5 QPS (8 Atomic FTS, 2 Topic FTS, 2 Atomic `auto`,
+1 Atomic `create`, and 0.5 Atomic `revise`), plus `/v1/capabilities` polling. Measurements on a shared host describe
+online contention within each backend. They do not rank databases or establish production latency guarantees.
+
+#### Measured results
+
+The model provider accepted 20 items in about 4.9 s and rejected 21 items with HTTP 400, confirming a hard limit of
+20 items per request.
+
+In the table, `C` is backfill request concurrency, `RPS` is the backfill request start rate, `commit` is the vector limit
+per writeback slice, `pause` is the post-commit pause, and `items` is the model request item limit. HTTP-to-ready time
+runs from HTTP availability until both families report `ready`. A dash means the time is not reported here. P95 ratios
+are relative to the same-round baseline without backfill unless otherwise noted. Native-backend comparisons include
+single-run timings as well as medians, so they show observed tradeoffs rather than isolating the effect of each setting.
+
+| Backend | Backfill settings | HTTP-to-ready time | Online failures and latency |
+| --- | --- | --- | --- |
+| SQLite (`sqlite-vec`) | `C=1, RPS=1, commit=5, pause=30ms, items=10` | 115.7–132.2 s across 3 standard runs | No query or write failures in the standard, 4-Scope, or scale tests. Atomic FTS P50 rose from 49 ms to 61 ms on the standard set and from 77 ms to 112 ms on the scale set. The scale test passed 8/8 phase P95 checks, but not all checks passed on the standard set. |
+| SQLite | `C=1, commit=5, pause=0ms` | — | No query or write failures, but FTS and write P95 repeatedly exceeded the benchmark thresholds, reaching 2.2–3.2× baseline. |
+| SQLite | `C=2` or `C=4`, `commit=5, pause=30ms` | — | Each setting produced 3 online write failures (HTTP 500, `SQLITE_BUSY`) across 3 runs. `revise` P95 reached 2.7–7.5 s, with a maximum request latency of 10.35 s. |
+| SQLite | `C=1, commit=5, pause=30ms, items=20` | 149.9 s, slower than with `items=10` | Online `running` P95 reached 2.28–2.87× baseline. |
+| Embedded seekDB | `C=2, RPS=2, commit=20, pause=10ms` | 50.5 s median versus 158.8 s in a serial run | No query or write failures and 100% vector integrity over 3 runs. `running` P95 ratios were 2.60–2.89× for Atomic FTS, 1.78–2.22× for `create`, and 1.43–2.88× for `revise`. |
+| Embedded seekDB | `C=2, RPS=2` or `C=4, RPS=4`, both with `pause=0ms` | No meaningful improvement over the paced `C=2` run | Higher online `running` P95 than with `pause=10ms` at `C=2`. |
+| OceanBase | `C=2, RPS=2, commit=20, pause=10ms` | 49.9 s median versus 160.7 s in a serial run | Median `running` P95 ratios were 1.71× for Atomic FTS (1.52–2.73×), 1.62× for Topic FTS (1.39–3.31×), 1.64× for `create`, and 1.44× for `revise`. Post-ready ANN timeouts are described below. |
+| OceanBase | `C=2, RPS=2, pause=0ms` | 84.6 s, slower than with `pause=10ms` | Online `running` P95 more than doubled compared with the paired `pause=10ms` run. |
+| OceanBase | `C=4, RPS=4, pause=0ms` | Little improvement over the paced `C=2` run | Write tail latency roughly doubled compared with the paced `C=2` run. |
+
+- **Batched non-locking verification** took a median of 1.44 s on seekDB and 1.18 s on OceanBase for 512 Atomic
+  records. Topic verification took about 0.50 s on both native backends. On a separate SQLite dataset with 2,520
+  Atomic records and 50 Topics, verification used 55 Atomic SQL statements (about 2.9–4.4 s) and 35 Topic SQL statements
+  (about 0.6 s).
+- **Crash recovery with the real model** passed on all three backends. After a `SIGKILL` following the first committed
+  5-vector slice, restart preserved those vectors, made 0 model recomputations for the committed items, and reached
+  `ready`.
+- **OceanBase post-ready timeouts** affected concurrent approximate nearest-neighbor (ANN) queries under
+  `REPEATABLE READ`. The queries encountered internal `-5627` (`OB_SCHEMA_EAGAIN`) schema-cache retries around
+  automatic HNSW index rebuilds and ended at the 10 s query timeout (`4012`). Baseline runs without rebuilds
+  overlapping the queries recorded 0 failures in 363 queries. The timing shows an association, not proof that the
+  rebuild alone caused the timeouts.
+
+#### Default selection derived from measurements
+
+The cross-backend default of `concurrency=1` and `requests_per_second=1` limits background contention with online
+traffic. Higher concurrency caused write failures on SQLite. On seekDB and OceanBase, `C=2, RPS=2` shortened
+backfill but still raised online tail latency relative to running without backfill. It is an opt-in setting when the
+database and model have headroom and online latency remains within the deployment's budget. The tested `C=4`
+combinations offer no compelling gain for the added online impact and are not recommended.
+
+Pace database writes as well as model requests. On SQLite, `commit_max_vectors=5` limits how much work a slice does
+under the single-writer lock, while `write_pause_ms=30` gives online writes a chance to acquire it between slices.
+On seekDB and OceanBase, `commit_max_vectors=20` amortizes transaction overhead, and `write_pause_ms=10` leaves time
+for online work between commits. The nonzero pauses protect online P95 better than uninterrupted writeback in the
+tested configurations. Pauses occur outside the transaction, and a Topic still commits atomically.
+
+Keep scan paging and model request limits independent of online `embedding_batch_size`. A `batch_size=20` scan page
+limits the number of heads read at once. Within each model request, `request_max_items=10` bounds the input count and
+`request_max_tokens=8192` bounds the estimated token count. Setting the item count at the provider ceiling did not
+improve SQLite performance, so the ceiling is not a throughput target. Declared model hard limits cap the automatic
+item and token defaults, and explicit settings above those limits are rejected.
 
 Implementation acceptance must measure and report median/P95 model latency by input length, vectors written per second,
 rate-limit/retry counts, impact on online query latency, and final verification duration and resource cost.
@@ -546,8 +634,9 @@ Acceptance reports must clearly distinguish mocked models, real models, and real
 
 # Unresolved questions
 
-Default values for batch size, token budget, concurrent in-flight batches, and request rate limits need tuning against
-real models and all three database backends.
+Conservative defaults are set for SQLite, seekDB, and OceanBase. Higher-throughput defaults for dedicated high-capacity
+deployments and the interaction between OceanBase automatic HNSW index rebuilds and concurrent vector reads under a
+consistent snapshot remain areas for operational validation.
 
 # Future possibilities
 
