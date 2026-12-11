@@ -26,6 +26,7 @@ ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo \
     PATH="/usr/local/cargo/bin:$PATH" RUSTUP_TOOLCHAIN=1.97.1
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md LICENSE ./
+COPY LICENSES/ ./LICENSES/
 COPY src/ ./src/
 COPY scripts/build_lexical.py ./scripts/build_lexical.py
 ENV SETUPTOOLS_SCM_PRETEND_VERSION=0.0.0 \

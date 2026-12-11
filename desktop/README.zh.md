@@ -1,6 +1,6 @@
 # PowerContext Desktop 预览版
 
-这是 #1654 的 Windows 和 macOS 内部工程预览。已建立 Tauri 2、React、TypeScript 和 Vite 独立工程，提供首页、连接、我的记忆、双语设置及浅色／深色／系统主题。无连接时保存和搜索不可用，不展示示例业务数据。
+这是 #1654 的 Windows、macOS 和可选 Ubuntu 24.04 Linux 内部工程预览。已建立 Tauri 2、React、TypeScript 和 Vite 独立工程，提供首页、连接、我的记忆、双语设置及浅色／深色／系统主题。无连接时保存和搜索不可用，不展示示例业务数据。
 
 已实现连接配置、显式激活、身份与就绪检查和精确范围选择。已实现共享笔记表单、FTS 搜索和精确版本阅读；原生交互闭环仍待完整验收。当前不是已签名的正式发行版。
 
@@ -28,9 +28,25 @@
 
 同一通道重复启动会唤醒已有窗口。应用运行期间独占连接配置存储，防止多个实例互相覆盖已保存的连接。旧保存任务完成后，不会清除新页面或新 Scope 中草稿的未保存提醒。
 
+## 运行已安装的 Linux 预览版
+
+Linux 包是可选的 Ubuntu 24.04 验收目标，需要在真实 GNOME Wayland 或 X11 登录会话中运行，不能用 Xvfb 或只测试浏览器页面代替。安装包使用当前用户的桌面会话，不安装系统级 systemd 单元。验收脚本只通过 `sudo -n` 临时安装和移除 Debian 包，不应替换已有的 Desktop 安装。
+
+在仓库根目录准备好 Debian 包后，运行已安装 UI 的部分验收：
+
+```sh
+uv run --locked python desktop/tests/installed_linux_ui.py \
+  --package "desktop/src-tauri/target/release/bundle/deb/PowerContext Desktop_0.1.0_amd64.deb" \
+  --session-type wayland \
+  --version 0.1.0 \
+  --output build/linux-installed-ui-wayland.json
+```
+
+在 X11 GNOME 会话中把 `--session-type` 改为 `x11`。要验证升级，请通过 `--previous-package` 传入较早构建的 Beta 包；没有提供旧包时，报告会明确记录升级未测试。脚本会写入真实的保存连接配置和独立 SQLite Server 记录，在升级前后检查它们的可读性，通过 `tauri-driver` 和选定的 `WebKitWebDriver` 启动已安装的 Tauri 应用；日志和截图保存到临时目录之外，最后移除安装包并再次检查数据是否保留。要在普通正式安装包中测试连接、精确 Scope 选择、记忆保存/搜索/精确读取，需通过 `--product-server-wheel` 提供哈希及当前 API 契约均与安装包内正式兼容配置匹配的 Server wheel；不匹配时脚本会在安装前拒绝。若专门构建了与已验证 Server wheel 匹配的 `ci-fixtures` 测试包，`--exercise-fixture-workflow` 可测试同一流程，但只能算测试夹具证据；普通发布包不包含这个临时兼容配置。脚本运行期间不要手动点击窗口。这不是 #2111 的完整验收：安装包里的剪贴板粘贴回读、观察视图、个人服务设置、无障碍与布局检查仍未覆盖。部分验收报告不能用于关闭 #2111。
+
 ## 开发与构建
 
-Windows 11 x64 上需要 Node 24.14.1、pnpm 11.13.1、Rust 1.97.1 MSVC、JDK 11 或更高版本（确保 `java` 位于 `PATH` 中）、Visual Studio C++ Build Tools、Windows SDK 和 WebView2。安装后的用户程序不依赖 Node、Rust、Python 或本地 Server。
+Windows 11 x64 上需要 Node 24.14.1、pnpm 11.13.1、Rust 1.97.1 MSVC、JDK 11 或更高版本（确保 `java` 位于 `PATH` 中）、Visual Studio C++ Build Tools、Windows SDK 和 Evergreen WebView2。前端在 Windows 上的构建目标是 Edge 111，对应 Tailwind CSS v4 的 Chromium 111 基线。安装后的用户程序不依赖 Node、Rust、Python 或本地 Server。
 
 `generate` 和 `generate:check` 会启动基于 Java 的 OpenAPI Generator。首次运行时，`openapi-generator-cli` 可能从 Maven Central 下载固定版本的 Generator JAR，因此首次生成或漂移检查需要网络访问；后续运行可以复用已下载的 JAR。
 
@@ -49,9 +65,15 @@ pnpm --dir desktop desktop:dev
 
 ## 连接已有 Server
 
-从首页选择「已有服务」，或在「服务与 Agent」打开连接对话框。填写服务地址并选择认证方式。远程服务使用 HTTPS，本机 HTTP 使用字面回环地址。选择与部署匹配的[已验证兼容配置](src-tauri/src/connections/compatibility.json)。Bearer 凭据可保存在系统凭据库，也可仅用于本次会话。
+从首页选择「已有服务」，或在「服务与 Agent」打开连接对话框。填写服务地址并选择认证方式。远程服务使用 HTTPS，本机 HTTP 使用字面回环地址。只有一个匹配的[已验证兼容配置](src-tauri/src/connections/compatibility.json)时，Desktop 会自动选用。有多个匹配项时，请选择与你的部署对应的配置。Bearer 凭据可保存在系统凭据库，也可仅用于本次会话。
 
-确认连接后，在顶部空间菜单选择可访问的空间。桌面端核对目标和凭据，通过对应资格校验的操作才可使用。
+如果要新建 HTTPS 连接，且服务使用私有 CA，请打开「高级设置」并粘贴管理员提供的 PEM 格式 CA 证书。Desktop 仅在此连接中额外信任该证书，并继续校验主机名。留空时仅使用系统信任库。
+
+快速连接会打开可用的默认空间。如果服务允许按 ID 查询空间，但没有提供可访问的默认空间，请从顶部栏选择有权访问的空间。桌面端核对目标和凭据，通过对应资格校验的操作才可使用。
+
+已保存的连接在退出 Desktop 后仍然可用。重新打开 Desktop 时，如果已保存的地址、Server 部署（`server_id`）、登录身份与空间访问权限均未变化，Desktop 会自动恢复上次打开的记忆空间。如果服务暂时无法连接，首页会提供「重试」。如果只有空间访问权限发生变化，Desktop 会保留已验证的服务，提示你从顶部栏选择其他空间。如果服务身份发生变化或无法验证（包括仅本次会话凭据失效或配置已修改），首页会说明需要确认的原因，允许你通过「使用此服务」确认已保存服务或打开「管理服务」，验证后再选择空间。
+
+要更改已保存的远程地址，请从同一菜单选择「编辑连接」。如果连接使用 Bearer 认证，请输入新地址的凭据。保存编辑会结束该连接的当前上下文。请使用编辑后的连接并选择记忆空间，再继续写入。
 
 ## 显式就绪探测与连接身份
 
@@ -86,7 +108,7 @@ pnpm --dir desktop desktop:dev
 
 工程边界：
 
-- OpenAPI 自动派生的 TypeScript schema 和十三项 operation 映射，包含契约摘要及漂移检查。
+- OpenAPI 自动派生的 TypeScript schema 和十四项 operation 映射，包含契约摘要及漂移检查。
 - `desktop/openapitools.json` 固定 OpenAPI Generator CLI 版本，Rust 模板位于 `desktop/scripts/openapi-generator/rust/`。修改 OpenAPI 合同或模板后，在仓库根目录执行 `pnpm --dir desktop generate`，不要手动编辑生成的 `src-tauri/src/transport/wire.rs`；CI 通过 `pnpm --dir desktop generate:check` 检查生成结果是否漂移。
 - Rust 自动派生的 IPC 类型与安全错误；凭据只写请求必须显式选择持久化或仅会话，成功回执只含存储模式，不含秘密或凭据标识。
 - Windows Credential Manager、macOS Keychain 和 Linux Secret Service 原生适配器；保存失败直接报错，只有显式选择才采用仅会话内存，绝不把秘密降级写入连接配置。秘密类型不支持序列化，不实现 Debug。
@@ -105,7 +127,7 @@ pnpm --dir desktop desktop:dev
 
 ## 保存、搜索和阅读记忆
 
-在「记忆」中点击「录入记忆」，确认目标服务和空间后保存。输入关键词可搜索当前空间，服务每次最多返回十条结果。打开结果可读取对应的精确版本。如果保存结果未知，先在原空间搜索确认是否已经写入，再决定是否重试。
+打开「记忆」即可浏览当前空间。使用「状态」筛选，并通过「加载更多记忆」继续查看。关键词搜索最多返回十条使用中的记忆。打开任一列表项可读取精确版本，点击「复制内容」可复制原文，展开「版本详情」可复制引用。「记忆来源」会列出关联的来源。要保存一条记忆，点击「录入记忆」并确认服务和空间。如果保存结果未知，先在原空间搜索再决定是否重试。
 
 ## 当前范围的存量与用量
 
@@ -127,7 +149,9 @@ Windows GitHub Actions 构建未签名的 NSIS 安装包，并将其安装到含
 
 ## 在 macOS 上构建
 
-使用 macOS 12 或更高版本、Xcode 命令行工具（`xcode-select --install`）、Node **24.14.1**、pnpm **11.13.1**、Rust **1.97.1** 和 **JDK 11 或更高版本（确保 `java` 位于 `PATH` 中）**。请在目标架构（Apple Silicon 或 Intel）上构建。
+Desktop 应用要求 macOS 15.0 或更高版本。前端以 macOS 15.0 自带的 [Safari 18 对应的 WebKit](https://webkit.org/blog/15865/webkit-features-in-safari-18-0/) 为构建目标，满足 [Tailwind CSS v4 的 Safari 16.4 基线](https://tailwindcss.com/docs/compatibility#browser-support)。
+
+开发需要 macOS 15.0 或更高版本、Xcode 命令行工具（`xcode-select --install`）、Node **24.14.1**、pnpm **11.13.1**、Rust **1.97.1** 和 **JDK 11 或更高版本（确保 `java` 位于 `PATH` 中）**。请在目标架构（Apple Silicon 或 Intel）上构建。
 
 `lint` 和 `build` 包含 `generate:check`，会启动 Java OpenAPI Generator。首次运行可能从 Maven Central 下载固定版本的 JAR，因此需要网络访问；后续运行可以复用已下载的 JAR。
 
@@ -142,3 +166,4 @@ pnpm desktop:build
 应用位于 `src-tauri/target/release/bundle/macos/`，安装镜像位于 `src-tauri/target/release/bundle/dmg/`。打开 DMG 并把应用拖入「应用程序」后启动 **PowerContext Desktop**。更新时先退出 Desktop，再用新版 DMG 替换「应用程序」里的应用。记忆操作需要已有独立 Server。Bearer 凭据可持久保存到 macOS 钥匙串，也可显式选择仅本次会话。移除应用不会删除 Server 数据或钥匙串凭据；如需一并删除凭据，请先在应用内移除已保存的连接配置。
 
 构建产物是未签名的内部预览。Developer ID 签名、公证、干净机器上的 Gatekeeper、辅助功能权限、真实输入法输入以及安装版钥匙串弹窗仍需单独验收。macOS CI 任务会测试 Apple Silicon 和 Intel 构建，但任务本身的存在不代表运行已通过。
+最低版本的安装验收步骤见 [macOS 验收流程](../docs/zh/development/desktop-delivery-plan.md#macos-内部预览)，由 [#2109](https://github.com/oceanbase/powercontext/issues/2109) 跟踪。

@@ -24,12 +24,13 @@ The test package pins `@deepseek-ai/dsh-sdk-client@0.1.2-rc.1` and the resolved 
 lockfile. Use Node 22.19+ (CI: 22.19.0; also tested on Windows with 24.14.1). Install peers in this isolated package;
 the plugin's ordinary unit-test installation deliberately does not install its optional host peers.
 
-`../config-runtime` separately pins `@deepseek-ai/dsh-app-boot@0.2.0-rc.2` for native configuration/compatibility
+`../config-runtime` separately pins `@deepseek-ai/dsh-app-boot@0.2.2-alpha.2` for native configuration and compatibility
 checks; install it with `pnpm --dir integrations/dsh/plugins/powercontext/tests/config-runtime install --frozen-lockfile`.
 Its own dependency graph keeps the 0.2 API peers separate from the 0.1.2 SDK host.
 `tests/test_dsh_transport.py` loads those real APIs through a synthetic carrier in disposable profiles; those
-checks do not execute a 0.2 CLI installation or a Desktop host. They verify omitted incompatible third-party
-layers, rejected incompatible PowerContext bundles, and explicit version exemptions. The SDK continues to use
+checks do not execute a 0.2 CLI installation or a Desktop host. They verify retirement, platform and compatibility
+filtering, omitted unreadable third-party bundles, rejected unavailable PowerContext bundles, and explicit version
+exemptions. The SDK continues to use
 its matched 0.1.2 runtime. Setup reads the selected installation's own configuration APIs, not this test copy.
 
 Run the native configuration regressions without installing a DSH CLI:
@@ -54,7 +55,9 @@ The file also retains ordinary Python transport-policy tests that require no DSH
 These tests launch the real `dsh --profile sdk` subprocess and a real PowerContext Server with isolated homes.
 Only the built distributable plugin files are installed. Host tool registration, pre-step processing, message
 construction, model request assembly, and session persistence are not replaced. A loopback model fixture provides
-scripted OpenAI-compatible streaming replies and Server inference decisions. A loopback proxy can inject HTTP
+scripted OpenAI-compatible streaming replies and Server inference decisions. It also answers the OpenAI
+Responses API for the scenario that configures a custom `llm-pi-ai` Responses provider and checks the tool definitions
+DSH sends. A loopback proxy can inject HTTP
 failures at individual PowerContext endpoints or hold the native MCP initialization response.
 
 The setup scenario first runs `powercontext setup dsh --source <this checkout>` with the pinned DSH executable

@@ -130,26 +130,21 @@ async fn provider(State(state): State<Arc<Receiver>>, body: Bytes) -> axum::resp
         .unwrap()
 }
 
+#[path = "support/gateway_process.rs"]
+mod gateway_process;
+use gateway_process::GatewayFiles;
+
 struct Gateway {
     process: Child,
+    files: GatewayFiles,
     evidence: Arc<Mutex<Vec<Value>>>,
     evidence_reader: Option<std::thread::JoinHandle<()>>,
     server: tokio::task::JoinHandle<()>,
     state: Arc<Receiver>,
     base: String,
-    stderr: std::path::PathBuf,
     steering: Option<std::path::PathBuf>,
     uds: Option<(tokio::task::JoinHandle<()>, std::path::PathBuf)>,
 }
-
-enum StartupFailure {
-    PortInUse,
-    Exited(String),
-    TimedOut(String),
-}
-
-static NEXT_GATEWAY_ID: AtomicUsize = AtomicUsize::new(0);
-
 impl Drop for Gateway {
     fn drop(&mut self) {
         let _ = self.process.kill();
@@ -165,12 +160,15 @@ impl Drop for Gateway {
         if let Some(path) = &self.steering {
             let _ = std::fs::remove_file(path);
         }
-        let _ = std::fs::remove_file(&self.stderr);
     }
 }
 impl Gateway {
-    fn take_stderr(&self) -> String {
-        std::fs::read_to_string(&self.stderr).unwrap_or_default()
+    fn take_stderr(&mut self) -> String {
+        self.files.read_log()
+    }
+
+    fn assert_running(&mut self) {
+        self.files.assert_running(&mut self.process);
     }
 
     async fn start(
@@ -200,45 +198,6 @@ impl Gateway {
         chunked_response: bool,
         combined: bool,
     ) -> Self {
-        // The child binds its own port after the helper releases its probe. A concurrent
-        // gateway process can claim that port first, so retry only the observed bind race.
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            assert!(
-                attempt <= 5,
-                "gateway could not bind a free port in 5 attempts"
-            );
-            match Self::start_attempt(
-                caps.clone(),
-                deployment_limit,
-                injection,
-                steering,
-                chunked_response,
-                combined,
-            )
-            .await
-            {
-                Ok(gateway) => return gateway,
-                Err(StartupFailure::PortInUse) => continue,
-                Err(StartupFailure::Exited(message)) => {
-                    panic!("gateway exited during startup: {message}")
-                }
-                Err(StartupFailure::TimedOut(message)) => {
-                    panic!("gateway startup timed out: {message}")
-                }
-            }
-        }
-    }
-
-    async fn start_attempt(
-        caps: Value,
-        deployment_limit: usize,
-        injection: Option<bool>,
-        steering: bool,
-        chunked_response: bool,
-        combined: bool,
-    ) -> Result<Self, StartupFailure> {
         let state = Arc::new(Receiver {
             caps,
             check_limit: AtomicUsize::new(CONTEXT_CHECK_BODY_LIMIT),
@@ -257,6 +216,7 @@ impl Gateway {
                     "content": "准".repeat(128), "content_bytes": 384},
                 "reuse": {"schema": "powercontext.context-reuse.v1", "expires_at": "2999-01-01T00:00:00Z", "binding": "reuse"}
             })) }))
+            .route("/metrics", get(|| async { "fixture_core_metric 1\n" }))
             .route("/echo", post(echo))
             .route("/sse", get(|| async { axum::response::Response::builder()
                 .header("content-type", "text/event-stream").body(Body::new(OpenSse(false))).unwrap() }))
@@ -267,20 +227,11 @@ impl Gateway {
         let server = tokio::spawn(async move {
             axum::serve(receiver, tcp_app).await.unwrap();
         });
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        drop(listener);
-        let gateway_id = NEXT_GATEWAY_ID.fetch_add(1, Ordering::Relaxed);
-        let stderr =
-            std::env::temp_dir().join(format!("pc2464-{}-{}.log", std::process::id(), gateway_id));
-        let stderr_file = std::fs::File::create(&stderr).unwrap();
+        let files = GatewayFiles::new();
         let mut command = Command::new(env!("CARGO_BIN_EXE_pc-gateway"));
         command
             .env_clear()
             .stdout(Stdio::piped())
-            .stderr(Stdio::from(stderr_file))
-            .env("NO_COLOR", "1")
-            .env("PC_GATEWAY_LISTEN", address.to_string())
             .env(
                 "PC_GATEWAY_UPSTREAM_API_KEY",
                 "SYNTHETIC_CAPACITY_PROVIDER_KEY",
@@ -300,11 +251,7 @@ impl Gateway {
         }
         command.env("PC_GATEWAY_MAX_CONCURRENT", "1");
         let uds = combined.then(|| {
-            let path = std::env::temp_dir().join(format!(
-                "pc2464-{}-{}.sock",
-                std::process::id(),
-                gateway_id
-            ));
+            let path = files.path().join("core.sock");
             let listener = tokio::net::UnixListener::bind(&path).unwrap();
             command.env("PC_GATEWAY_CORE_UDS", &path);
             let task = tokio::spawn(async move {
@@ -331,15 +278,12 @@ impl Gateway {
         });
         command.env("PC_GATEWAY_STEERING", if steering { "on" } else { "off" });
         let steering = steering.then(|| {
-            let path = std::env::temp_dir().join(format!(
-                "pc2464-{}-{}.txt",
-                std::process::id(),
-                gateway_id
-            ));
+            let path = files.path().join("steering.txt");
             std::fs::write(&path, "指令".repeat(100)).unwrap();
             command.env("PC_GATEWAY_STEERING_FILE", &path);
             path
         });
+        files.configure(&mut command);
         let mut process = command.spawn().unwrap();
         let stdout = process.stdout.take().unwrap();
         let evidence = Arc::new(Mutex::new(Vec::new()));
@@ -354,58 +298,39 @@ impl Gateway {
         });
         let mut gateway = Self {
             process,
+            files,
             evidence,
             evidence_reader: Some(evidence_reader),
             server,
             state,
-            base: format!("http://{address}"),
-            stderr,
+            base: String::new(),
             steering,
             uds,
         };
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_millis(250))
-            .build()
-            .unwrap();
-        let ready = tokio::time::timeout(Duration::from_secs(10), async {
+        let client = reqwest::Client::new();
+        let address = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                if let Some(status) = gateway.process.try_wait().unwrap() {
-                    let stderr = gateway.take_stderr();
-                    return if stderr.contains("Address already in use") {
-                        Err(StartupFailure::PortInUse)
-                    } else {
-                        Err(StartupFailure::Exited(format!(
-                            "exit status: {status}; {stderr}"
-                        )))
-                    };
-                }
-                let bound = std::fs::read_to_string(&gateway.stderr)
-                    .is_ok_and(|stderr| stderr.contains(&format!("addr={address}")));
-                if !bound {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                    continue;
-                }
-                if let Ok(response) = client.get(format!("{}/healthz", gateway.base)).send().await {
-                    if response.status() == StatusCode::OK
-                        && response.json::<Value>().await.unwrap_or(Value::Null)["service"]
-                            == "pc-gateway"
+                gateway.assert_running();
+                if let Some(address) = gateway.files.bound_address(&mut gateway.process) {
+                    if let Ok(response) =
+                        client.get(format!("http://{address}/healthz")).send().await
                     {
-                        // The reserved port is released before spawn. A different
-                        // receiver's HTTP response is not this child's readiness.
-                        if gateway.process.try_wait().unwrap().is_none() {
-                            return Ok(());
+                        if response.status() == StatusCode::OK
+                            && response.json::<Value>().await.unwrap_or(Value::Null)["service"]
+                                == "pc-gateway"
+                        {
+                            gateway.assert_running();
+                            break address;
                         }
                     }
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
-        .await;
-        match ready {
-            Ok(Ok(())) => Ok(gateway),
-            Ok(Err(failure)) => Err(failure),
-            Err(_) => Err(StartupFailure::TimedOut(gateway.take_stderr())),
-        }
+        .await
+        .unwrap_or_else(|_| panic!("Gateway startup timed out:\n{}", gateway.files.read_log()));
+        gateway.base = format!("http://{address}");
+        gateway
     }
     async fn request(&self, route: &str, body: String, chunked: bool) -> (u16, String) {
         if !chunked {
@@ -845,6 +770,35 @@ async fn echo(State(state): State<Arc<Receiver>>, mut body: Body) -> (StatusCode
         },
         size.to_string(),
     )
+}
+
+#[tokio::test]
+async fn combined_deployment_keeps_the_core_metrics_route() {
+    let gateway = Gateway::start(capabilities(json!(256)), 4096, false, false, false, true).await;
+    let client = reqwest::Client::new();
+    let core_metrics = client
+        .get(format!("{}/metrics", gateway.base))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(core_metrics, "fixture_core_metric 1\n");
+
+    let gateway_metrics = client
+        .get(format!("{}/gateway/metrics", gateway.base))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(gateway_metrics.contains("powercontext_gateway_in_flight 0"));
 }
 
 #[tokio::test]

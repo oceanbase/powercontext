@@ -105,6 +105,10 @@ pub struct CompatibilityProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub authenticated_clients: Option<BTreeSet<String>>,
+    /// Additional client contract digests for verified unauthenticated loopback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub loopback_clients: Option<BTreeSet<String>>,
 }
 #[derive(Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -121,6 +125,9 @@ pub struct DesktopState {
     pub profiles: Vec<ProfileView>,
     pub reports: Vec<CheckReport>,
     pub active: Option<ActiveView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub retry_generation: Option<u32>,
     pub compatibility_profiles: Vec<CompatibilityProfile>,
     pub pending_credential_cleanup: usize,
     pub last_write: Option<WriteRecord>,
@@ -238,6 +245,7 @@ pub struct ConnectionManager {
     probes: tokio::sync::Semaphore,
     readiness_probes: tokio::sync::Semaphore,
     writes: tokio::sync::Semaphore,
+    inventory_reads: watch::Sender<u32>,
     memory_reads: watch::Sender<u32>,
     stats_reads: watch::Sender<u32>,
     runtime_reads: watch::Sender<u32>,
@@ -287,6 +295,7 @@ impl ConnectionManager {
             probes: tokio::sync::Semaphore::new(1),
             readiness_probes: tokio::sync::Semaphore::new(1),
             writes: tokio::sync::Semaphore::new(1),
+            inventory_reads: watch::channel(0).0,
             memory_reads: watch::channel(0).0,
             stats_reads: watch::channel(0).0,
             runtime_reads: watch::channel(0).0,
@@ -319,6 +328,10 @@ impl ConnectionManager {
             profiles: inner.profiles.views(),
             reports: inner.reports.values().cloned().collect(),
             active: inner.active.as_ref().map(|a| a.view.clone()),
+            retry_generation: inner
+                .interrupted
+                .as_ref()
+                .map(|active| active.view.generation),
             compatibility_profiles: self.compatibility.clone(),
             pending_credential_cleanup: inner.profiles.pending_cleanup(),
             last_write: inner.last_write.clone(),
@@ -382,7 +395,7 @@ impl ConnectionManager {
     pub async fn check(&self, id: &str, activate: bool) -> Result<DesktopState, ApiFailure> {
         self.check_expected(id, activate, None, None).await
     }
-    /// Resume a temporarily interrupted selection after verifying its original identity and Scope.
+    /// Resume the verified service, retaining the original Scope if it is still available.
     pub async fn retry_connection(&self, generation: u32) -> Result<DesktopState, ApiFailure> {
         let _permit = self.probes.try_acquire().map_err(|_| SafeError::Busy)?;
         let (mut interrupted, expected, mut cancelled) = {
@@ -408,7 +421,13 @@ impl ConnectionManager {
         let identity = NativeIdentity::from_report(report)?;
         let result = Self::cancellable(&mut cancelled, async {
             Self::verify_identity(&interrupted.api, &identity, report.server_id()).await?;
-            let scope = interrupted.api.scope(scope_id).await?;
+            let scope = match interrupted.api.scope(scope_id).await {
+                Ok(scope) => Some(scope),
+                Err(error) if matches!(error.code, SafeError::Forbidden | SafeError::NotFound) => {
+                    None
+                }
+                Err(error) => return Err(error),
+            };
             Self::verify_identity(&interrupted.api, &identity, report.server_id()).await?;
             Ok(scope)
         })
@@ -418,10 +437,11 @@ impl ConnectionManager {
             return Err(SafeError::StaleContext.into());
         }
         match result {
-            Ok(scope) => interrupted.view.scope = Some(scope),
+            Ok(scope) => interrupted.view.scope = scope,
             Err(error) => {
                 if !Self::retryable_interruption(error.code) {
-                    inner.interrupted = None;
+                    // Publish a new generation when the retry handle is retired.
+                    self.invalidate(&mut inner)?;
                 }
                 return Err(error);
             }
@@ -563,16 +583,27 @@ impl ConnectionManager {
             let contract: serde_json::Value =
                 serde_json::from_str(include_str!("../transport/operations.json"))
                     .map_err(|_| SafeError::InvalidResponse)?;
+            let client_contract = contract["contractSha256"].as_str();
+            let loopback =
+                profile.authentication == super::profiles::Authentication::UnauthenticatedLoopback;
             let compatible = self.compatibility.iter().find(|c| {
                 profile.compatibility.as_ref() == Some(&c.id)
-                    && (contract["contractSha256"].as_str() == Some(&c.contract_sha256)
-                        || (profile.authentication == super::profiles::Authentication::Bearer
-                            && identity.is_ok()
-                            && contract["contractSha256"].as_str().is_some_and(|digest| {
-                                c.authenticated_clients
+                    && client_contract.is_some_and(|digest| {
+                        digest == c.contract_sha256
+                            || (loopback
+                                && discovery.is_ok()
+                                && c.loopback_clients
                                     .as_ref()
                                     .is_some_and(|clients| clients.contains(digest))
-                            })))
+                                && c.operations
+                                    .iter()
+                                    .any(|op| op == "get_connection_identity"))
+                            || (profile.authentication == super::profiles::Authentication::Bearer
+                                && identity.is_ok()
+                                && c.authenticated_clients
+                                    .as_ref()
+                                    .is_some_and(|clients| clients.contains(digest)))
+                    })
                     && !identity
                         .as_ref()
                         .is_err_and(|e| e.code == SafeError::InvalidResponse)
@@ -582,6 +613,8 @@ impl ConnectionManager {
             });
             let discovery = DiscoveryResult::assess(discovery, compatible);
             let mut supported_operations = discovery.supported_operations();
+            let cross_contract_loopback = loopback
+                && compatible.is_some_and(|c| client_contract != Some(c.contract_sha256.as_str()));
             let requires_identity = compatible.is_some_and(|profile| {
                 profile
                     .operations
@@ -600,11 +633,12 @@ impl ConnectionManager {
                             .map_or(discovery.status == DiscoveryStatus::Denied, |server| {
                                 server.server_id == value.server_id
                             });
-                        if deployment_matches
-                            && (value.authentication != ConnectionAuthentication::Disabled
-                                || profile.authentication
-                                    == super::profiles::Authentication::UnauthenticatedLoopback)
-                        {
+                        let authentication_matches = if cross_contract_loopback {
+                            value.authentication == ConnectionAuthentication::Disabled
+                        } else {
+                            loopback || value.authentication != ConnectionAuthentication::Disabled
+                        };
+                        if deployment_matches && authentication_matches {
                             Ok(value)
                         } else {
                             Err(SafeError::StaleContext.into())
@@ -1143,21 +1177,23 @@ impl ConnectionManager {
             },
         ))
     }
-    fn begin_memory_read(&self, generation: u32) -> Result<watch::Receiver<u32>, SafeError> {
+    fn begin_memory_read(
+        &self,
+        generation: u32,
+        reads: &watch::Sender<u32>,
+    ) -> Result<watch::Receiver<u32>, SafeError> {
         let inner = self.lock()?;
         if inner.generation != generation {
             return Err(SafeError::StaleContext);
         }
-        let next = self
-            .memory_reads
-            .borrow()
-            .checked_add(1)
-            .ok_or(SafeError::Storage)?;
-        self.memory_reads.send_replace(next);
-        Ok(self.memory_reads.subscribe())
+        let next = reads.borrow().checked_add(1).ok_or(SafeError::Storage)?;
+        reads.send_replace(next);
+        Ok(reads.subscribe())
     }
     pub fn cancel_memory_reads(&self, generation: u32) -> Result<(), SafeError> {
-        self.begin_memory_read(generation).map(|_| ())
+        self.begin_memory_read(generation, &self.inventory_reads)?;
+        self.begin_memory_read(generation, &self.memory_reads)?;
+        Ok(())
     }
     fn begin_stats_read(&self, generation: u32) -> Result<watch::Receiver<u32>, SafeError> {
         let inner = self.lock()?;
@@ -1207,6 +1243,42 @@ impl ConnectionManager {
             })
             .await
     }
+    pub async fn list_atomic_memories(
+        &self,
+        generation: u32,
+        lifecycle: Option<crate::transport::wire::AtomicMemoryState>,
+        cursor: Option<&str>,
+    ) -> Result<crate::transport::wire::ListAtomicMemoryResponse, ApiFailure> {
+        self.observations
+            .user_operation(ObservedOperation::ListAtomicMemories, async {
+                let (
+                    ReadSnapshot {
+                        api,
+                        server_id,
+                        identity,
+                        mut cancelled,
+                    },
+                    context,
+                ) = self.memory_snapshot(generation, "list_atomic_memories")?;
+                let mut query_cancelled =
+                    self.begin_memory_read(generation, &self.inventory_reads)?;
+                Self::cancellable(
+                    &mut cancelled,
+                    Self::cancellable(&mut query_cancelled, async {
+                        self.identity_unchanged(&api, &identity, server_id.as_deref(), generation)
+                            .await?;
+                        let result = api
+                            .list_atomic_memories(&context.scope_id, lifecycle, cursor)
+                            .await;
+                        self.identity_unchanged(&api, &identity, server_id.as_deref(), generation)
+                            .await?;
+                        result
+                    }),
+                )
+                .await
+            })
+            .await
+    }
     pub async fn search_memory(
         &self,
         generation: u32,
@@ -1223,7 +1295,7 @@ impl ConnectionManager {
                     },
                     context,
                 ) = self.memory_snapshot(generation, "search_memory")?;
-                let mut query_cancelled = self.begin_memory_read(generation)?;
+                let mut query_cancelled = self.begin_memory_read(generation, &self.memory_reads)?;
                 Self::cancellable(
                     &mut cancelled,
                     Self::cancellable(&mut query_cancelled, async {
@@ -1255,7 +1327,7 @@ impl ConnectionManager {
                     },
                     context,
                 ) = self.memory_snapshot(generation, "get_artifact_revision")?;
-                let mut query_cancelled = self.begin_memory_read(generation)?;
+                let mut query_cancelled = self.begin_memory_read(generation, &self.memory_reads)?;
                 Self::cancellable(
                     &mut cancelled,
                     Self::cancellable(&mut query_cancelled, async {

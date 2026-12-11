@@ -3,6 +3,8 @@
   "collapsible": true,
   "defaultOpen": false,
   "pages": [
+    "issue-pr-policy",
+    "documentation-style-guide",
     "releasing",
     "ci-scope",
     "managed-resource-production",
@@ -11,6 +13,7 @@
     "plugin-contract",
     "capture-coverage",
     "pydantic-ai-inference",
+    "inference-budgets",
     "observability",
     "processing-failures",
     "remote-access-implementation",

@@ -5,6 +5,8 @@ Run their commands from the repository root. Each suite documents its Python env
 
 - [Experience input encoding](input_encoding/README.md): pinned public coding evidence, OFF/SHADOW/ACTIVE generation,
   real database readback, failure-inclusive usage, blinded grounding and downstream-use checks, and bounded load runs.
+- [Chaos and load drills](chaos/README.md): seeded workloads, isolated fault injection, and recovery checks
+  against a real PowerContext Server.
 
 - [Lexical analyzer](lexical/README.md): production native analyzer implementation for text, terms, normalization and
   spans, exact output compatibility, clean-wheel validation and offline throughput measurements; the default runtime

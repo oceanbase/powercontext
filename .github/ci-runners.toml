@@ -32,3 +32,11 @@ runner = "ubuntu-24.04-arm"
 matrix = { arch = "aarch64" }
 reason = "The aarch64 wheel must be built and repaired on native ARM64. The internal runner pools currently provide only x86_64 workers; QEMU emulation does not establish native ARM64 wheel acceptance."
 evidence = "docs/en/development/ci-scope.md#hosted-linux-exceptions"
+
+[[hosted_exceptions]]
+workflow = ".github/workflows/build-docker.yml"
+job = "build"
+runner = "ubuntu-24.04-arm"
+matrix = { arch = "arm64" }
+reason = "This job executes the ARM64 production container and embedded SeekDB startup, HTTP writes and volume replacement natively. Internal runner pools currently provide only x86_64 workers; cross-building alone cannot validate the native runtime."
+evidence = "scripts/ci_docker_smoke.py"
