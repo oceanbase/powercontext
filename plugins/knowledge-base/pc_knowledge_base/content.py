@@ -745,6 +745,9 @@ def _chunk_table(  # noqa: C901
             resolved = [(text, idx, len(texts)) for idx, text in enumerate(texts)]
         # A long row can split a link across chunks. Its first part remains a
         # valid row locator; prefer the actual part when the link is intact.
+        if not header_links and all("[" not in cell for cell in (*table.headers, *row)):
+            # Plain slices have no link syntax to reinterpret. Keep their existing chunk identities.
+            return [(text, idx, total, {}) for text, idx, total in resolved]
         row_links = cell_links(row)
         by_part = [[] for _ in resolved]
         if row_links:

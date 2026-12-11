@@ -230,3 +230,14 @@ def test_packed_table_reference_parsing_work_is_linear(monkeypatch):
     blocks = parse(source.encode(), "t.md", {"max_chars": 12000, "overlap": 0})
     assert len(blocks) == 1 and len(extract_markdown_links(blocks, "t.md")) == 1
     assert sum(sizes) < 5 * len(source)
+
+
+def test_plain_oversized_row_keeps_preexisting_chunk_ids():
+    body = "| id | body |\n| --- | --- |\n| one | " + "w" * 600 + " |"
+    chunks = parse(body.encode(), "wide.md", {"max_chars": 80, "overlap": 0})
+    assert len(chunks) > 1
+    for i, block in enumerate(chunks):
+        old = {
+            key: val for key, val in block.items() if key not in {"chunk_id", "table_header_links", "table_body_links"}
+        }
+        assert identity("parsed", i, old) == block["chunk_id"]
