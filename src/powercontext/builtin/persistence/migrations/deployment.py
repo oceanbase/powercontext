@@ -130,7 +130,7 @@ def deployment_runner(  # noqa: C901 -- Ordered backend admission checks.
     configuration = _migration_configuration(settings)
     profile = embedding_profile or configured_embedding_profile(settings)
     if bundle in {"server", "processing", "atomic-projection"}:
-        if profile is not None and bundle != "server":
+        if profile is not None and bundle == "atomic-projection":
             raise MigrationError(
                 "unsupported_upgrade_configuration",
                 "This partial maintenance bundle has no registered vector configuration path.",

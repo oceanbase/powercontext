@@ -189,6 +189,26 @@ def test_seekdb_startup_rejects_local_maintenance_before_opening_engine(tmp_path
     assert not target.exists()
 
 
+def test_a_shared_oceanbase_database_never_adopts_a_widening_at_startup():
+    """Model the backend kind only; a native probe covers the engine separately."""
+    from pydantic import SecretStr
+
+    from powercontext.builtin.persistence.migrations.server_readiness import _adopt_capability_widening
+    from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
+    from powercontext.server.settings import ServerSettings
+
+    settings = ServerSettings(
+        database=OceanBaseConfig(url=SecretStr("mysql+aoceanbase://root@localhost:2881/test?charset=utf8mb4"))
+    )
+    refusal = MigrationError(
+        "incompatible_processing_configuration", "Processing ownership differs from the migrated declaration."
+    )
+    # Nothing is planned, applied or even read: one instance cannot prove that the others stopped for the switch.
+    with pytest.raises(MigrationError) as raised:
+        _adopt_capability_widening(refusal, None, settings, settings.database, None)
+    assert raised.value is refusal
+
+
 @pytest.mark.parametrize("backend", ["sqlite", "seekdb", "oceanbase"])
 @pytest.mark.parametrize("operation", ["processing_configuration", "atomic_projection"])
 @pytest.mark.parametrize("state", ["preparing", "active"])

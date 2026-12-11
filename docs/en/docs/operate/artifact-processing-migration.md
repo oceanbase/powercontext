@@ -46,8 +46,10 @@ the presence of an added column alone does not mark the data migration complete.
 Only resume API writes and background processes after verification reports
 `ready: true`. Keep all replicas on the same mode and binding/Family mapping.
 Ordinary startup rejects incomplete migration and an incompatible deployment
-manifest. Changing a schedule, Worker budget or timeout does not require a mode
-migration.
+manifest. On SQLite and embedded seekDB, startup records a change that only adds
+capabilities, such as a first Generation model, at its next start; that change
+needs no switch here. Changing a schedule, Worker budget or timeout does not
+require a mode migration.
 
 ## Preserved state
 

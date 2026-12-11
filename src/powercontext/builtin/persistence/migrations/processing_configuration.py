@@ -32,6 +32,7 @@ from .models import MigrationError, digest
 from .mysql_schema import mysql_inventory
 from .pinned import finish, pinned
 from .server_readiness import check_server_schema
+from .vector_profile import read_embedding_profile
 
 
 class ProcessingConfigurationMigrationRunner(ManagedMaintenanceRunner):
@@ -53,6 +54,17 @@ class ProcessingConfigurationMigrationRunner(ManagedMaintenanceRunner):
             }),
             **kwargs,
         )
+
+    @override
+    def _check_vector_profile(self, connection: Connection) -> None:
+        # The switch writes no vectors, but it validates the one layout its bundle was rendered for.
+        configured = self.bundle.vector_profile.profile if self.bundle.vector_profile is not None else None
+        if read_embedding_profile(connection) != configured:
+            raise MigrationError(
+                "embedding_profile_mismatch",
+                "The configured embedding profile differs from the managed database. Every step of the switch must "
+                "load the Embedding settings this database stores.",
+            )
 
     @override
     def _state(self, connection: Connection, identity: BackendIdentity) -> tuple[str, bool, bool]:

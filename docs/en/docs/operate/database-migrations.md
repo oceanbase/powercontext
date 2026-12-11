@@ -357,12 +357,17 @@ invalidation together. Reopen the plan after an interruption and resume with the
 backup policy, and evidence directory; the original maintenance window and recovery point are retained.
 Successful retry does not invalidate leases again. Full Server validators run before and after the change.
 An already matching configuration is a read-only no-op. Both Processing and Atomic Memory projection maintenance
-validate the original migration evidence and recorded revision checksums before accepting work. They inspect the
-stored embedding profile and reject vector storage before creating a plan, backup or maintenance journal, even
-when embedding settings are omitted from the command configuration. Both Processing and Atomic Memory projection maintenance
-validate the original migration evidence and recorded revision checksums before accepting work. They inspect the
-stored embedding profile and reject vector storage before creating a plan, backup or maintenance journal, even
-when embedding settings are omitted from the command configuration.
+validate the original migration evidence and recorded revision checksums before accepting work. Atomic Memory
+projection maintenance inspects the stored embedding profile and rejects vector storage before creating a plan, backup
+or maintenance journal, even when embedding settings are omitted from the command configuration. Processing
+configuration maintenance accepts vector storage only with the Embedding settings that created the vectors; a missing
+or different profile stops it with `embedding_profile_mismatch` before anything is written.
+
+The offline operation is not needed for a change that only adds capabilities, such as a first Generation model. On
+SQLite and embedded seekDB one process owns the whole database, so the Server records the change at its next start
+under a generated `startup-` migration ID, and database admission accepts the same change. That start takes the usual
+backup on SQLite; embedded seekDB has no recovery point for this step. Withdrawing a capability, changing the mode or
+the bindings, and any change on OceanBase still need the operation above.
 
 ## Atomic Memory projection maintenance
 

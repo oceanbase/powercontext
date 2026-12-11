@@ -303,8 +303,13 @@ def test_partial_vector_maintenance_is_rejected_before_opening_database(tmp_path
             embedding_model="openai:fixture", embedding_profile_id="fixture", embedding_dimension=3
         ),
     )
-    with pytest.raises(MigrationError, match="unsupported_upgrade_configuration"):
-        deployment_runner(settings, bundle=bundle)
+    if bundle == "processing":
+        # The switch takes the configured profile. A missing database still gets no file or evidence.
+        with pytest.raises(MigrationError, match="migration_required"):
+            deployment_runner(settings, bundle=bundle).plan()
+    else:
+        with pytest.raises(MigrationError, match="unsupported_upgrade_configuration"):
+            deployment_runner(settings, bundle=bundle)
     assert list(tmp_path.iterdir()) == []
 
 

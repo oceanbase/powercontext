@@ -31,7 +31,21 @@ from datetime import timedelta
 from typing import Any, cast
 
 from pydantic import BaseModel
-from sqlalchemy import Boolean, and_, case, delete, exists, func, insert, inspect, literal, or_, select, update
+from sqlalchemy import (
+    Boolean,
+    Connection,
+    and_,
+    case,
+    delete,
+    exists,
+    func,
+    insert,
+    inspect,
+    literal,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.dialects.mysql import TINYINT
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -664,6 +678,38 @@ def _deployment_manifest(manifest: str) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
+def widens_capabilities(persisted: Mapping[str, Any] | str | None, configured: Mapping[str, Any] | str | None) -> bool:
+    """Whether ``configured`` only adds capabilities to the declaration a database already stores.
+
+    Mode and bindings repeat the persisted declaration and every persisted capability stays, so nothing another
+    instance could disagree with is withdrawn. Who may adopt the change without the offline switch is the caller's
+    decision: only the one process of a database may.
+    """
+    try:
+        stored, target = (json.loads(_manifest(value)) for value in (persisted, configured))
+        stored_families, target_families = stored["capabilities"], target["capabilities"]
+    except (ProcessingSchemaNotReadyError, KeyError, TypeError, ValueError):
+        # A missing or malformed declaration is not a widening; the readiness gate refuses it.
+        return False
+    if not isinstance(stored_families, list) or not isinstance(target_families, list):
+        return False
+    return (
+        stored.get("mode", "global") == target.get("mode", "global")
+        and stored.get("bindings", _DEFAULT_BINDINGS) == target.get("bindings", _DEFAULT_BINDINGS)
+        and set(stored_families) < set(target_families)
+    )
+
+
+def persisted_processing_manifest(connection: Connection) -> dict[str, Any] | None:
+    """The declaration a managed database stores, read without a business runtime; None where it has none."""
+    if SCHEMA.name not in inspect(connection).get_table_names():
+        return None
+    row = connection.exec_driver_sql(
+        "SELECT config_manifest FROM pc_artifact_processing_schema WHERE singleton=1"
+    ).first()
+    return json.loads(row[0]) if row is not None else None
+
+
 def _bindings(manifest: str) -> dict[str, str]:
     value = json.loads(manifest).get("bindings", _DEFAULT_BINDINGS)
     if not isinstance(value, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in value.items()):
@@ -691,6 +737,8 @@ __all__ = [
     "apply_processing_migration",
     "assert_processing_schema_ready",
     "bootstrap_processing_schema",
+    "persisted_processing_manifest",
     "plan_processing_migration",
     "verify_processing_migration",
+    "widens_capabilities",
 ]

@@ -299,9 +299,13 @@ powercontext server db-migrate verify --bundle processing --env-file .env \
 中断后重新查看计划，保留原配置、迁移 ID、备份策略和证据目录恢复；原维护窗口和恢复点继续沿用。
 成功后的重试不会再次撤销租约。操作前后都运行完整 Server 校验；配置已匹配时只读返回。
 Processing 和 Atomic Memory 投影维护均在接受操作前校验原迁移证据和已记录 revision 的校验和。
-两者还会读取数据库保存的 embedding profile；即使命令配置遗漏 embedding，也会在生成计划、备份或维护记录前拒绝向量存储。
-Processing 和 Atomic Memory 投影维护均在接受操作前校验原迁移证据和已记录 revision 的校验和。
-两者还会读取数据库保存的 embedding profile；即使命令配置遗漏 embedding，也会在生成计划、备份或维护记录前拒绝向量存储。
+Atomic Memory 投影维护会读取数据库保存的 embedding profile；即使命令配置遗漏 embedding，也会在生成计划、备份或维护记录前拒绝向量存储。
+Processing 配置维护只接受创建这些向量时的 Embedding 设置：profile 缺失或与库中不一致时，会在写入任何内容前以
+`embedding_profile_mismatch` 停止。
+
+仅新增能力的变更（例如首次配置 Generation 模型）不需要这项离线操作。SQLite 和嵌入式 seekDB 由单个进程独占整库，
+因此 Server 会在下次启动时以自动生成的 `startup-` 迁移 ID 记录该变更，数据库准入也接受同样的变更。SQLite 上的这次启动
+会先照常备份；嵌入式 seekDB 这一步没有恢复点。撤回能力、修改模式或绑定，以及 OceanBase 上的任何变更，仍须执行上述操作。
 
 ## Atomic Memory 投影维护
 
