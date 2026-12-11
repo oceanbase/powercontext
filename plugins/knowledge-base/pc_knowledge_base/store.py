@@ -146,6 +146,22 @@ def _escape_like(value: str) -> str:
     return value.replace("!", "!!").replace("%", "!%").replace("_", "!_")
 
 
+def _sqlite_ranked_fts(scope_sql, filter_join, filter_where, *, pinned):
+    scope_filter = f"c.scope_id IN ({scope_sql}){filter_where}"
+    if pinned:
+        # Materialize the small pinned revision's keys once. Probing the chunk
+        # table for every corpus-wide FTS match is expensive for common terms.
+        return (
+            "SELECT row_id FROM kb_fts WHERE kb_fts MATCH :query AND row_id IN ("
+            f"SELECT c.row_id FROM pc_knowledge_base_chunks c{filter_join} WHERE {scope_filter}) "
+            "ORDER BY bm25(kb_fts),row_id LIMIT :limit"
+        )
+    return (
+        f"SELECT c.row_id FROM kb_fts JOIN pc_knowledge_base_chunks c ON c.row_id=kb_fts.row_id{filter_join} "
+        f"WHERE kb_fts MATCH :query AND {scope_filter} ORDER BY bm25(kb_fts),c.row_id LIMIT :limit"
+    )
+
+
 def _with_document_identifiers(lexical: str, identifiers) -> str:
     existing = set(lexical.split())
     missing = [token for token in dict.fromkeys(map(identifier_token, identifiers)) if token not in existing]
@@ -832,12 +848,7 @@ class Store:
             if query_tokens:
                 if self.backend == "sqlite":
                     params["query"] = " OR ".join('"' + term.replace('"', '""') + '"' for term in query_tokens.split())
-                    sql = (
-                        f"SELECT c.row_id FROM kb_fts "
-                        f"JOIN pc_knowledge_base_chunks c ON c.row_id=kb_fts.row_id{filter_join} "
-                        f"WHERE kb_fts MATCH :query AND c.scope_id IN ({scope_sql}){filter_where} "
-                        f"ORDER BY bm25(kb_fts),c.row_id LIMIT :limit"
-                    )
+                    sql = _sqlite_ranked_fts(scope_sql, filter_join, filter_where, pinned=document_revision is not None)
                 else:
                     params["query"] = query_tokens
                     if filter_where:
@@ -866,17 +877,11 @@ class Store:
                 ]
                 if query_ids:
                     id_tokens = [identifier_token(ident) for ident in query_ids]
-                    id_params = {**params, "id_limit": 51}
                     if self.backend == "sqlite":
-                        id_params["id_query"] = " OR ".join(f'"{t}"' for t in id_tokens)
-                        id_sql = (
-                            f"SELECT c.row_id FROM kb_fts "
-                            f"JOIN pc_knowledge_base_chunks c ON c.row_id=kb_fts.row_id{filter_join} "
-                            f"WHERE kb_fts MATCH :id_query AND c.scope_id IN ({scope_sql}){filter_where} "
-                            f"ORDER BY bm25(kb_fts),c.row_id LIMIT :id_limit"
-                        )
+                        id_params = {**params, "query": " OR ".join(f'"{t}"' for t in id_tokens), "limit": 51}
+                        id_sql = sql
                     else:
-                        id_params["id_query"] = " ".join(id_tokens)
+                        id_params = {**params, "id_limit": 51, "id_query": " ".join(id_tokens)}
                         if filter_where:
                             id_sql = (
                                 f"SELECT c.row_id FROM kb_search s "

@@ -21,6 +21,7 @@ import base64
 import hashlib
 import json
 import os
+from functools import partial
 from pathlib import Path
 from typing import Any, NoReturn, NotRequired, TypedDict
 
@@ -839,10 +840,16 @@ class KnowledgeBase:
 
     retrieve_scope = retrieve
 
-    async def _active_head(self, heads: HeadCache, scope: str, doc_id: str):
+    async def _active_head(self, heads: HeadCache, scope: str, doc_id: str, *, readers=None):
         key = (scope, doc_id)
         if key not in heads:
-            heads[key] = await self.ctx.reads(scope).get(doc_id)
+            if readers is None:
+                get = self.ctx.reads(scope).get
+            else:
+                if scope not in readers:
+                    readers[scope] = self.ctx.reads(scope).get
+                get = readers[scope]
+            heads[key] = await get(doc_id)
         head = heads[key]
         if head is None or head.lifecycle_state != "active":
             return None
@@ -1030,6 +1037,9 @@ class KnowledgeBase:
         vector = [] if mode == "fts" else (await self.embedding.embed([query_text], query=True))[0]
         query_ids = set(extract_identifiers(query_text))
         heads = {}
+        # Reuse the host's checked reader per scope for this invocation. Every
+        # distinct document still goes through the normal current-head read.
+        active_head = partial(self._active_head, heads, readers={})
 
         # Resolve active explicit link aliases for query identifiers to boost exact matches.
         path_index_cache: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
@@ -1047,7 +1057,7 @@ class KnowledgeBase:
                 for lrow in await self.store.links_by_anchor(
                     scopes, ident, collection_id=collection_id, path_prefix=path_prefix, limit=50
                 ):
-                    src_head = await self._active_head(heads, lrow["scope_id"], lrow["source_document_id"])
+                    src_head = await active_head(lrow["scope_id"], lrow["source_document_id"])
                     if src_head is None or src_head.content.get("result_id") != lrow["result_id"]:
                         continue
                     alias_boost_chunks.add((lrow["scope_id"], lrow["source_document_id"], lrow["source_chunk_id"]))
@@ -1055,7 +1065,7 @@ class KnowledgeBase:
                     for trow in await cached_doc_index_by_path(
                         lrow["scope_id"], lrow["collection_id"], lrow["target_path"]
                     ):
-                        tgt_head = await self._active_head(heads, trow["scope_id"], trow["document_id"])
+                        tgt_head = await active_head(trow["scope_id"], trow["document_id"])
                         if tgt_head is not None and tgt_head.content.get("result_id") == trow["result_id"]:
                             alias_boost_docs.add((trow["scope_id"], trow["document_id"]))
 
@@ -1092,7 +1102,7 @@ class KnowledgeBase:
             hit_di_keys = []
             for score, chunk_id, match_reasons, row in ranked:
                 key = (row["scope_id"], row["document_id"])
-                head = await self._active_head(heads, key[0], key[1])
+                head = await active_head(key[0], key[1])
                 if (
                     head is None
                     or head.content["result_id"] != row["result_id"]
@@ -1125,7 +1135,8 @@ class KnowledgeBase:
             if len(hits) >= limit or len(candidates) < candidate_limit:
                 break
 
-        if hits and (query_ids or include_outline):
+        doc_index_by_key = {}
+        if hits and (query_ids or include_outline or expand_section):
             doc_index_by_key = await self.store.doc_index_rows(hit_di_keys)
             for hit, di_key in zip(hits, hit_di_keys, strict=True):
                 di = doc_index_by_key.get(di_key)
@@ -1144,17 +1155,24 @@ class KnowledgeBase:
         # Bounded same-section expansion (disabled for per_row large tables to avoid token explosion).
         if expand_section and hits:
             max_expanded = 8
-            for hit in hits:
+            sizes = {
+                (*key, entry["section_key"]): entry["chunk_count"]
+                for key, di in doc_index_by_key.items()
+                for entry in di.get("outline_json") or ()
+                if "section_key" in entry and isinstance(entry.get("chunk_count"), int)
+            }
+            groups: dict[tuple[str, str, str, str], list[RetrievalHit]] = {}
+            for hit, key in zip(hits, hit_di_keys, strict=True):
                 sec_key = hit.get("section_key")
                 if not sec_key or hit.get("table_row_mode") == "per_row":
                     continue
-                doc_id = hit["document"]["artifact_id"]
-                head = heads.get((hit["scope_id"], doc_id))
-                if head is None:
-                    continue
-                sec_rows, total = await self.store.section_chunks(
-                    hit["scope_id"], doc_id, head.content["result_id"], sec_key, offset=0, limit=max_expanded + 1
-                )
+                section = (*key, sec_key)
+                # Missing legacy outlines take the same bounded read as before.
+                size = sizes.get(section)
+                if size is None or 1 < size <= max_expanded:
+                    groups.setdefault(section, []).append(hit)
+            for section, group in groups.items():
+                sec_rows, total = await self.store.section_chunks(*section, offset=0, limit=max_expanded + 1)
                 if 1 < total <= max_expanded:
                     seen_parts = set()
                     deduped = []
@@ -1167,7 +1185,8 @@ class KnowledgeBase:
                         if part_key not in seen_parts:
                             seen_parts.add(part_key)
                             deduped.append({"chunk_id": srow["chunk_id"], "text": srow["text"]})
-                    hit["expanded_chunks"] = deduped
+                    for hit in group:
+                        hit["expanded_chunks"] = deduped
 
         # Bounded 1-hop intra-scope & intra-collection link expansion.
         if expand_links == 1 and hits:
@@ -1189,7 +1208,7 @@ class KnowledgeBase:
                     target_rev = None
                     target_abstract = None
                     for trow in await cached_doc_index_by_path(scope_id, coll_id, lrow["target_path"]):
-                        tgt_head = await self._active_head(heads, scope_id, trow["document_id"])
+                        tgt_head = await active_head(scope_id, trow["document_id"])
                         if tgt_head is not None and tgt_head.content.get("result_id") == trow["result_id"]:
                             target_rev = tgt_head.ref.revision
                             target_abstract = trow.get("abstract_text")
@@ -1217,7 +1236,7 @@ class KnowledgeBase:
                             limit=max_links + 1,
                         )
                         for lrow in in_rows:
-                            src_head = await self._active_head(heads, scope_id, lrow["source_document_id"])
+                            src_head = await active_head(scope_id, lrow["source_document_id"])
                             if src_head is None or src_head.content.get("result_id") != lrow["result_id"]:
                                 continue
                             if path_prefix and not (src_head.content.get("relative_path") or "").startswith(

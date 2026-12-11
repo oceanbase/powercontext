@@ -903,3 +903,95 @@ def test_alias_limits_apply_within_path_and_probe_batches_document_versions(tmp_
             assert len(batches) == 1 and len(batches[0]) == 1
 
     asyncio.run(scenario())
+
+
+def test_expand_section_uses_pinned_outline_and_reads_each_eligible_section_once(tmp_path, monkeypatch):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest(
+                "doc",
+                "c",
+                "a.md",
+                "# One\n\nneedle\n\n## Two\n\n" + ("needle " * 70) + "\n\n## Large\n\n" + "needle " * 480,
+            )
+            read = store.section_chunks
+            calls = []
+
+            async def traced(*key, **options):
+                calls.append(key)
+                return await read(*key, **options)
+
+            monkeypatch.setattr(store, "section_chunks", traced)
+
+            async def expanded():
+                hits, _ = await kb.search_with_signals(["s1"], "needle", "fts", 50, expand_section=True)
+                return hits
+
+            indexed = await expanded()
+            assert {h["heading_path"][-1] for h in indexed} == {"One", "Two", "Large"}
+            eligible = [h for h in indexed if h.get("expanded_chunks")]
+            assert len(eligible) == 2 and all(h["heading_path"][-1] == "Two" for h in eligible)
+            assert len(calls) == 1 and calls[0][-1] == eligible[0]["section_key"]
+            calls.clear()
+
+            async def old_index(keys):
+                return {}
+
+            monkeypatch.setattr(store, "doc_index_rows", old_index)
+            assert await expanded() == indexed
+            assert len(calls) == 3
+
+    asyncio.run(scenario())
+
+
+def test_sqlite_pinned_fts_preserves_rrf_scores_and_filter_boundaries(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (_, store, ingest):
+            await ingest("target", "c", "guide/t.md", "# first\n\nmetric_value\n\n## second\n\nmetric_value")
+            row = (await store.list_doc_index("s1"))[0]
+            revision = ("target", row["result_id"])
+
+            async def ranked(*, pinned, scopes=("s1",), **filters):
+                rows = await store.candidates(
+                    scopes, "metric_value", [], "fts", 8, document_revision=revision if pinned else None, **filters
+                )
+                return [(r["chunk_id"], r["score"]) for r in rows]
+
+            expected = await ranked(pinned=False)
+            assert len(expected) == 2
+            # Competing documents can make an identifier globally nonselective.
+            # The pinned query still ranks both exact and lexical channels within this revision.
+            await ingest("other", "c", "guide/b.md", "\n\n".join(f"# {i}\n\nmetric_value" for i in range(60)))
+            assert await ranked(pinned=True, collection_id="c", path_prefix="guide/") == expected
+            assert not await ranked(pinned=True, path_prefix="Guide/")
+            assert not await ranked(pinned=True, collection_id="other")
+            assert not await ranked(pinned=True, scopes=("s2",))
+            assert not await store.candidates(["s1"], "metric_value", [], "fts", 8, document_revision=("target", "old"))
+
+    asyncio.run(scenario())
+
+
+def test_search_reuses_checked_reader_only_within_request(tmp_path, monkeypatch):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, _, ingest):
+            await ingest("a", "c", "a.md", "# common\n\n[common](b.md)")
+            await ingest("b", "c", "b.md", "# common\n\nbody")
+            scopes = []
+            reads = kb.ctx.reads
+
+            def checked(scope):
+                scopes.append(scope)
+                return reads(scope)
+
+            monkeypatch.setattr(kb.ctx, "reads", checked)
+            hits, _ = await kb.search_with_signals(["s1"], "common", "fts", 10, expand_links=1)
+            assert {hit["relative_path"] for hit in hits} == {"a.md", "b.md"}
+            assert scopes == ["s1"]
+            head = await reads("s1").get("b")
+            head.lifecycle_state = "forgotten"
+            hits, _ = await kb.search_with_signals(["s1"], "common", "fts", 10, expand_links=1)
+            assert scopes == ["s1", "s1"]
+            assert [hit["relative_path"] for hit in hits] == ["a.md"]
+            assert hits[0]["related_links"][0]["target_revision"] is None
+
+    asyncio.run(scenario())
