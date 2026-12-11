@@ -1,6 +1,6 @@
 ---
 title: "RFC 2919：PC-Mate 社区协作机器人"
-description: "基于 PowerContext 的 Rust 社区机器人：有来源的回答、持续问题跟进、自动协作与经过验证的知识复用。"
+description: "独立 Rust 维护者助手：消息评估、隔离代码实现、受控 GitHub 协作与 PowerContext 经验教训记忆。"
 ---
 
 - Proposal Name: `pc-mate`
@@ -9,332 +9,219 @@ description: "基于 PowerContext 的 Rust 社区机器人：有来源的回答�
 
 # Summary
 
-PC-Mate，中文名“小派”，是基于 PowerContext 的社区协作机器人。它从社区知识中回答问题，连接群聊与 GitHub，持续跟进到明确结果，再将经过确认的结论积累为可复用记忆、经验和 Skill。
+PC-Mate，中文名“小派”，是一个常驻的仓库维护者助手。它接收飞书消息和 GitHub issue，结合仓库、项目文档与 PowerContext 回答问题；对获得授权的缺陷或功能任务，在独立 Git worktree 中实现，按配置推送分支、创建 PR 并跟进评审。一次实现产生的经验教训可写入 PowerContext，供后续任务检索。
 
-小派位于仓库根目录 `pc-mate/`，作为独立 Rust 应用运行。运行时由 supervisor 负责接收、意图判断、问题状态、调度和动作记录；独立的 agent 进程只在一个按 case 创建的 Git worktree 内执行仓库操作。飞书是首个交互渠道，GitHub 是首个代码协作平台；应用通过统一接口扩展其他渠道。PowerContext 负责知识库、检索、证据、记忆、经验与 Skill。本 RFC 定义产品级设计和实现边界；当前实现基线由 [Discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922) v3.1 与 `master` 分支上的 `pc-mate/README.md` 跟踪，三者不得静默分叉。
+本设计以 `origin/master` 的 pc-mate 实现为依据，核对基准为提交 [`31eb7ea20c`](https://github.com/oceanbase/powercontext/tree/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/pc-mate)。这是设计提案，不代表产品已获批准、已发布或已完成真实平台验收。[运行指南](https://github.com/oceanbase/powercontext/blob/master/pc-mate/README.md)说明部署方式，[实现对照](https://github.com/oceanbase/powercontext/blob/master/pc-mate/docs/rfc-conformance.md)记录实现与验证边界；代码是判断当前行为的依据。后续变更应同时维护代码、运行指南与本 RFC 的相关契约。
 
 # Motivation
 
-社区问题往往跨越群聊、issue、PR 和发布：有人提出症状，有人提供方案，修复进入代码后却未必回到最初的提问者。相似问题再次出现时，维护者还要重新查找和解释。
+社区提问、代码调查和 PR 评审经常脱节。维护者既要解释已有能力，也要把可执行的问题变成修复，再将处理结果带回原会话。小派连接这些步骤，同时把回答权限、代码实现权限和公开写入权限分开，避免一条普通消息直接变成未经授权的仓库操作。
 
-小派把这条链路连接起来，让用户先得到有依据的回答，让未解决的问题有负责人和下一步，让已验证的结论能够帮助后续用户。持续使用 PowerContext 还应暴露资料摄入、检索、记忆更新、经验适用性和 Skill 执行中的实际问题，并提供可复现的改进依据。
-
-衡量效果的指标是有效回应时间、解决耗时、维护者介入次数、遗漏跟进和错误复用，而不是消息量或记忆条数。
+最小可用闭环是“提问 → 有依据的回答”，以及“授权任务 → 隔离实现 → 分支与 PR → 评审反馈 → 原会话通知”。实现经验进入 PC 后可以帮助下一次调查，但 agent 的经验教训、代码测试报告和用户环境中的恢复是三种不同证据，不能相互替代。
 
 # Guide-level explanation
 
-## 从提问到知识复用
+## 从提问到代码协作
 
-用户直接提问，小派先检索回答，不要求先建单或填写表格。需要持续处理时，用户说“跟踪这个问题”，小派创建问题编号，记录已知事实、负责人和下一步。负责人来自部署配置或明确认领，不由模型虚构。
+默认 `triage.mode: observe` 不回复、不开始实现、不应用解决或审批命令。部署者明确开启 `response` 或 `auto` 后，消息才进入相应处理流程。
 
-需要代码协作时，小派搜索已有 issue。明确匹配就关联；有多个候选时请用户选择；没有匹配时生成脱敏的建单摘要。建单、评论和 label 更新都是待审批动作：必须由配置的维护者在私有审批会话中确认目标、确切文本和 case 版本后才会发布。内容无法安全公开、目标不明确或超出授权范围时交给维护者。
-
-小派持续读取 issue、PR 和发布进展，在原话题通知相关变化。PR 合并不等于用户问题解决。提问者确认恢复，或维护者提供明确验证证据后，小派才解决问题、停止旧提醒，并自动保存证据和结论到 PC。用户无需再次批准同一结论的记忆写入。
-
-后续相似问题通过 PC 召回历史结论，并核对适用环境。维护者可将有证据的案例提炼为 Experience，或把反复有效的处理步骤形成 Skill；候选审核后才正式复用。
-
-```mermaid
-flowchart TB
-    subgraph interaction["01 · 回答与跟进"]
-        direction LR
-        question["用户提问"] --> retrieve["PC 检索<br/>文档与历史知识"]
-        retrieve --> answer["引用来源回答<br/>缺少信息就澄清"]
-        answer --> need{"需要持续跟进？"}
-        need -->|是| case["建立问题<br/>负责人与下一步"]
-        need -->|否| done["本次问答完成"]
-    end
-    subgraph collaboration["02 · 协作与结果确认"]
-        direction LR
-        work["调查与协作<br/>关联或创建 issue"]
-        work --> progress["更新进展<br/>修复与发布"]
-        progress --> verified{"用户确认恢复<br/>或维护者验证？"}
-        verified -->|尚未解决| work
-        verified -->|已验证| resolved["解决问题<br/>停止旧提醒"]
-    end
-    subgraph learning["03 · 积累与复用"]
-        direction LR
-        capture["自动保存到 PC<br/>证据与结论"]
-        capture --> memory["记忆可检索"]
-        capture --> candidate["提炼候选<br/>Experience · Skill"]
-        candidate --> review["维护者审核"]
-        review --> reusable["正式复用"]
-        memory --> next["后续问题<br/>通过 PC 召回"]
-        reusable --> next
-    end
-    interaction --> collaboration
-    collaboration --> learning
-    classDef user fill:#eef2ff,stroke:#6366f1,color:#26316b,stroke-width:1.5px
-    classDef pc fill:#e8f6f2,stroke:#168576,color:#164c40,stroke-width:1.5px
-    classDef action fill:#edf4fc,stroke:#4d7ba8,color:#203f60,stroke-width:1.5px
-    classDef decision fill:#fff5df,stroke:#bd8b2c,color:#67470f,stroke-width:1.5px
-    class question,done user
-    class retrieve,capture,memory,reusable,next pc
-    class answer,case,work,progress,resolved,candidate action
-    class need,verified,review decision
-    style interaction fill:#fafbff,stroke:#cbd5e1
-    style collaboration fill:#f8fbfe,stroke:#cbd5e1
-    style learning fill:#f6fbf9,stroke:#bdd9cf
-```
-
-图中的三个区域表示业务职责，不是发布阶段。暂停跟进会保留问题；没有回复不会自动解决。知识保存失败时，问题可以保持已解决，但知识同步显示待重试。
-
-## 示例：升级后启动失败
-
-以下是示例情境，不描述真实缺陷。
-
-| 场景 | 用户看到的交互 | 系统行为 |
+| 场景 | 用户看到的交互 | 当前行为 |
 | --- | --- | --- |
-| 提问 | “升级后启动失败。”小派询问环境和错误摘要，并引用相关排查文档 | 通过 PC 检索，保留来源与实际使用的引用；信息不足时不猜测 |
-| 尝试未成功 | “按文档检查过，还是不行。帮我跟进。” | 创建 CASE-001，保存已尝试步骤，分配默认负责人 |
-| 代码协作 | “未找到匹配 issue；小派已生成摘要，等待维护者批准。” | 维护者确认确切文本后，在配置仓库内发布脱敏摘要并关联原话题；缺失信息标为待补充 |
-| 修复推进 | “修复已合并，尚未发布；我会继续跟进。” | 分别记录合并与发布事实，不提前解决问题 |
-| 验证恢复 | “更新后在原环境重测，已经正常。” | 结合会话补齐验证条件，必要时只追问缺项；解决问题并自动保存结论 |
-| 后续复用 | 另一位用户出现相似症状，小派引用 CASE-001 的结论并核对环境 | 从 PC 读取相关记忆，不自动把两个问题合并，也不无条件套用旧方案 |
+| 使用问题 | 在允许的飞书会话中 @小派提问 | 结合仓库、文档、网站缓存与 PC 上下文只读回答；证据为空时不应编造依据 |
+| 授权修复 | 被授权的人 @小派说明缺陷或功能需求 | supervisor 评估并接受任务；开启 `operator.enabled` 后，在该 case 的 worktree 中实现 |
+| 实现缺信息 | 小派提出一个需要回答的问题 | 保留任务与 worktree；合格的后续消息可触发继续执行 |
+| 交付改动 | 小派报告改动、验证声明和分支或 PR | 控制器提交、保存 patch，按配置推送和清理；测试结果仍是 agent 报告，控制器不自动重跑验证 |
+| PR 收到反馈 | 小派继续处理可执行意见 | 在轮次和时间预算内再次实现；满足批准条件或其他终止条件后通知请求者；不自动合并 |
+| 用户反馈恢复 | 用户提供环境与结果，维护者确认 | 维护者用包含问题版本、软件版本、环境、结果与证据的命令解决 case；普通自然语言反馈不直接关闭问题 |
+| 下一次调查 | 小派读取以前的经验教训 | 从 PC 搜索 `lesson` 记忆；不把它当成已审核的 Experience 或 Skill |
 
-创建 issue 后响应丢失时，小派显示“发布结果待核对”，不直接重发。PC 保存失败时显示“问题已解决，知识同步待重试”。外部操作、问题结果和知识积累分别记录。
-
-## 日常交互
-
-| 用户意图 | 小派的行为 |
-| --- | --- |
-| 提问 | 检索并回答，给出来源或说明证据不足 |
-| 跟踪这个问题 | 返回问题编号、负责人和下一步 |
-| 查看进展 | 汇总当前问题状态、关联进展和待办 |
-| 已解决 / 仍未解决 | 记录确认依据，解决或继续调查 |
-| 暂停 / 恢复跟进 | 调整提醒计划，不删除历史 |
-| 这条回答不对 | 保存纠正依据，更正当前回答，并复核相关 PC 知识 |
-| 提炼经验 / 使用 Skill | 生成待审核候选，或读取已批准的步骤并记录实际结果 |
-
-默认处理直接 @小派、已参与话题和配置为接收范围的消息，不导入全量群历史。提醒覆盖重要状态变化和约定检查时间；同一进展合并通知，达到提醒上限后暂停并交给负责人。自然语言和按钮调用同一套业务操作，用户不需要手工填写内部状态版本或动作摘要。
-
-# Reference-level explanation
-
-## 系统架构
-
-```mermaid
-flowchart TB
-    subgraph channels["渠道与协作平台"]
-        direction LR
-        feishu["飞书<br/>消息 · 交互 · 通知"]
-        github["GitHub<br/>issue · PR · 发布"]
-        other["其他渠道<br/>新增适配器"]
-        feishu ~~~ github ~~~ other
-    end
-    subgraph application["PC-Mate · 独立 Rust 应用"]
-        entry["统一执行入口<br/>事件持久化 · 会话路由"]
-        subgraph domain["业务处理"]
-            direction LR
-            supervisor["Supervisor<br/>评估 · 问题状态 · 任务委派"]
-            cases["CaseService<br/>问题状态 · 负责人 · 结果确认"]
-        end
-        subgraph execution["可靠执行"]
-            direction LR
-            worktree["按 case 创建的 Git worktree<br/>agent 写入边界"]
-            agent["Agent 执行<br/>有界任务"]
-            scheduler["跟进调度<br/>到期事件 · 提醒合并"]
-            actions["动作执行<br/>脱敏 · 投递 · 结果核对"]
-            client["PC Client<br/>检索 · 证据保存 · 知识复用"]
-        end
-        store[("应用状态库<br/>问题 · 执行 · 使用记录")]
-        entry --> supervisor
-        supervisor --> cases
-        supervisor -->|委派| worktree
-        worktree --> agent
-        agent -->|结果| cases
-        domain --> execution
-        scheduler ~~~ actions ~~~ client
-        execution --> store
-    end
-    subgraph pc["PowerContext · 知识与证据服务"]
-        direction LR
-        kb["知识库<br/>文档 · 索引 · 检索"]
-        memories["证据与记忆<br/>来源 · 结论 · 精确引用"]
-        skills["Experience 与 Skill<br/>候选 · 审核 · 复用"]
-        kb ~~~ memories ~~~ skills
-    end
-    channels <-->|事件 · 回复 · 进展| application
-    application -->|公开 API · 检索与写入| pc
-    classDef channel fill:#eef2ff,stroke:#6366f1,color:#26316b,stroke-width:1.5px
-    classDef core fill:#edf4fc,stroke:#4d7ba8,color:#203f60,stroke-width:1.5px
-    classDef durable fill:#fff5df,stroke:#bd8b2c,color:#67470f,stroke-width:1.5px
-    classDef knowledge fill:#e8f6f2,stroke:#168576,color:#164c40,stroke-width:1.5px
-    class feishu,github,other channel
-    class entry,supervisor,agent,cases,client core
-    class worktree,scheduler,actions,store durable
-    class kb,memories,skills knowledge
-    style channels fill:#fafbff,stroke:#cbd5e1
-    style application fill:#f8fbfe,stroke:#9db5ca
-    style domain fill:#ffffff,stroke:#d7e2ec
-    style execution fill:#ffffff,stroke:#d7e2ec
-    style pc fill:#f6fbf9,stroke:#bdd9cf
-```
-
-小派自有状态库负责问题与执行记录；PC 保存可复用知识和证据；GitHub 是 issue、PR 与发布状态的权威来源。图中的组件是应用内的职责划分，不要求拆成多个服务。
-
-`pc-mate/` 使用独立 Cargo 项目构建和部署，不依赖 PC Python 包，不与 Gateway 共用 workspace，只通过公开接口访问 PC。CI 对该目录独立执行格式、静态检查和测试。
-
-### 执行隔离
-
-由 supervisor 决定该做什么，agent 执行被交付的工作。supervisor 负责接收、防抖、意图与权限判断、问题状态、任务生命周期、调度和外部动作记录，绝不直接修改仓库文件。agent 不能自选目标、扩大写入范围，也不能决定问题已经解决。
-
-每个可写实现都在该 case 专属的 Git worktree 中运行，目录位于配置的状态目录下，分支基于配置的 base 分支创建。共享 checkout 始终保持只读，agent 只能修改自己的 worktree。运行结束后，由控制器校验结构化结果、提交目标改动、保存 patch、按配置推送分支、删除 worktree 和本地分支；任一步失败都会保留 worktree 和分支。agent 提出问题时会保留 worktree，等待回答后继续下一次运行。
+例如，一个允许发起任务的成员在 `response` 模式下说“@小派，修复解析器拒绝合法输入的问题”，小派先只读调查，再在专属 worktree 实现。若部署开启分支推送和 PR 创建，控制器交付 PR 并邀请 reviewer。PR 合并仍不表示原用户环境已经恢复；case 的解决由独立的维护者确认决定。
 
 ```mermaid
 flowchart LR
-    supervisor["Supervisor<br/>决策与记录"]
-    worktree["按 case 创建的 worktree<br/>唯一可写位置"]
-    agent["Agent<br/>一次有界任务"]
-    controller["控制器<br/>校验 · 提交 · Patch · 推送"]
-    pullRequest["Pull request<br/>可选"]
-    reviews["评审反馈<br/>验证 · 再实现一轮"]
-    supervisor -->|委派| worktree --> agent -->|结构化结果| controller
-    controller -->|推送分支| pullRequest --> reviews -->|已验证的问题| supervisor
-    controller -->|清理| worktree
+    message["飞书消息 / GitHub issue"] --> assess["合批评估<br/>意图 + 权限"]
+    assess --> answer["只读回答"]
+    assess -->|授权的缺陷 / 功能| work["WorkItem + case"]
+    work --> read["只读调查"]
+    read -->|operator.enabled| implement["专属 worktree 实现"]
+    implement --> report["结果报告"]
+    report -->|缺少信息| wait["保留 worktree<br/>等待回答"]
+    wait --> implement
+    report --> deliver["提交 + patch<br/>按配置推送和清理"]
+    deliver -->|PR 配置授权| pr["创建 PR / 邀请评审"]
+    pr --> review["读取当前提交的反馈"]
+    review -->|预算内返工| implement
+    review -->|终止条件| notify["通知原会话"]
+    report -.->|lesson| pc["PowerContext 记忆"]
+    pc -.-> assess
 ```
 
-### 实现基线与范围
+## 谁可以发起什么操作
 
-本 RFC 是产品契约，定义用户可见行为、边界和验收标准，不是逐模块实现计划。当前实现基线由 [Discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922) v3.1 与 `master` 分支上的 `pc-mate/README.md` 跟踪；`master` 分支上的 `pc-mate/docs/rfc-conformance.md` 记录代码已经强制、尚未满足或明确收窄的事项。实现基线如果改变本 RFC 中的承诺，必须在同一次变更中修订本 RFC，不能保留相互矛盾的描述。
+接收范围与操作权限分别判断。飞书的 `chats`、`allowed`、`directMessages` 控制基础接入；消息通过接收过滤，不等于获得写权限。GitHub 的作者过滤与 `triage.allowCommunity` 也不把 issue 变成显式实现指令。
 
-早期草案曾把 PC-Mate 放在 `integrations/pc-mate/` 下做成 Python 集成。Discussion #2922 已将该放置方式替换为本 RFC 描述的仓库根目录 Rust 应用。PC-Mate 不是 `integrations/` 条目，不使用 Python 生命周期辅助脚本，拥有独立 Cargo 项目。该设计尚未发布，因此不保留旧放置方式的兼容层。
-
-实现边界已经确定以下决策；当前实现是否已经强制，由 conformance 文档逐项记录：
-
-| 能力 | 当前设计契约 |
+| 配置或入口 | 权限边界 |
 | --- | --- |
-| 决策与执行分离 | supervisor 负责接收、合批、意图与权限判断、问题状态、调度和动作记录；agent 只接收一个有界任务，不能自行选择工作。 |
-| 隔离实现 | 每次可写运行使用该 case 专属的 Git worktree 和分支，共享 checkout 保持只读；控制器负责提交、保存 patch、按配置推送、删除 worktree 和本地分支。 |
-| 意图词表 | `triage.intents` 属于部署配置，默认值为 `bug_report`、`feature_request`、`question` 和 `other`；没有专用流程的自定义意图走 `other` 路径。 |
-| PR 回路 | 开启 `github.pullRequest` 并配置提交者后，控制器创建 PR、邀请配置的 reviewer、轮询评审反馈，并可再发起实现轮次；它从不合并 PR，也不批准自己的 PR。 |
-| 报告协议 | 只读运行使用自然语言回答；可写实现使用 `.pc-mate/outcome.json` 报告，控制器校验后、提交前删除该文件。 |
-| 记忆归属 | 检索、证据和经验教训使用 PowerContext；完整 RFC 闭环中的 Experience 与 Skill 也使用 PC。PC-Mate 不另建经验库、向量库或本地晋升系统。 |
+| `triage.mode: observe` | 观察模式，无回复、实现和审批／解决命令副作用 |
+| `triage.mode: response` | 可回答符合条件的消息；只有显式授权请求可以进入实现 |
+| `triage.mode: auto` | 推断型请求也可按评估进入实现，仍受来源、权限和 operator 配置限制 |
+| `feishu.allowed` | 列表内人员明确寻址机器人时可构成显式请求；列表本身也参与接收过滤 |
+| `feishu.allGroupMembers` | 开放机器人所在群的问答；仅允许 `observe` 或 `response`，不单独授予实现权限 |
+| `feishu.taskChats` | 指定群的成员明确寻址机器人时可发起任务；这是独立于全群问答的部署授权 |
+| `feishu.topicFollowups` | 已 @ 机器人激活的话题可接收未再次 @ 的参与者回复，需要群消息权限；消息仅可用于回答，即使在 auto 模式也不能发起实现，不执行审批／解决命令 |
+| GitHub issue / comment | 始终按推断型请求处理；在 `response` 模式不因作者被列入允许名单就获得实现权限 |
+| `triage.enabled: false` | 停止模型评估及后续操作；非 `observe` 模式下，确定性的维护者确认和审批命令仍可处理 |
 
-当前代码已经强制 supervisor/agent 流水线、按 case 的 worktree 隔离、可配置意图、结构化结果、PowerContext 经验教训、审批绑定的 GitHub 写入和 PR 评审回路。更完整知识闭环中的通用 PC 内容摄入、确认后的证据保存、Experience 与 Skill 生成尚未实现。这些是本 RFC 的产品要求，不是对当前代码的声明；`master` 分支上的 `pc-mate/docs/rfc-conformance.md` 是差异的权威清单。
+普通飞书会话按群与发言人组织；话题上下文单独按群与根消息保存，供参与者续聊。当前话题历史有数量、文本长度和保留时间上限，不是全量群历史导入。已经结束的 WorkItem 不因新消息自动恢复；只有仍在等待输入的任务继续原工作。`triage.intents` 默认包含 `bug_report`、`feature_request`、`question`、`other`；没有处理器的自定义意图与 `other` 一样忽略，不因配置一个名称就获得新能力。
 
-Discussion #2922 仍然是部署决策的记录，`pc-mate/README.md` 仍然是运维指南。产品承诺变化时，两者都不能代替对本 RFC 的修订。
+# Reference-level explanation
 
-## 可扩展接入与统一执行
+## 架构与数据归属
 
-渠道适配器负责事件接收、身份与会话标识转换、消息呈现和投递；协作适配器负责读取 issue/PR 状态和执行已授权操作。适配器声明话题回复、按钮和消息更新等能力；没有按钮时使用文本交互，不要求业务层识别平台名称。
+`pc-mate/` 是仓库根目录的独立 Rust Cargo 项目，不是 Python 集成，不与 Gateway 共用 workspace，不直接访问 PC 数据库。`src/kernel/` 表达会话、评估、任务、委派和响应的状态转换；`src/supervisor/` 实现权限、执行、评审、存储和邮箱等契约。supervisor 决定做什么，agent 执行被分配的任务，控制器管理 Git 生命周期和渠道操作。
 
-所有消息、用户动作和到期任务进入统一入口，先保存可恢复事件，再加载会话、问题与执行上下文。CaseService 执行确定性的业务规则；AgentRunner 负责需要模型理解的问答和调查。查状态、暂停提醒、记录明确确认不必调用模型。模型提出的操作由应用执行，不直接改写问题状态或绕过动作记录。
+```mermaid
+flowchart TB
+    channels["飞书 / GitHub"] --> app["App<br/>接收、命令、投递"]
+    app --> supervisor["Supervisor + Kernel<br/>权限、评估、任务、委派"]
+    supervisor --> readonly["Agent 只读运行<br/>共享 checkout"]
+    supervisor --> writable["Agent 可写运行<br/>case worktree"]
+    writable --> controller["控制器<br/>提交、patch、推送、PR"]
+    controller --> app
+    app --- sqlite[("SQLite<br/>事件、case、审批、审计")]
+    supervisor --- files[("Supervisor JSON<br/>会话、任务、委派、邮箱")]
+    app --- topics[("话题历史 / worktree 记录")]
+    supervisor --> pc["PC HTTP<br/>上下文、记忆检索、lesson 写入"]
+```
 
-执行受时间、工具调用和上下文预算约束。中断时保存已完成结果与剩余任务，恢复时从已确认步骤继续，不从头重放外部写入。
+| 状态位置 | 权威与用途 |
+| --- | --- |
+| `stateDir/state.db` | SQLite 事件账本、case、确认、关联事实、待审批动作、直接建单预留和审计 |
+| `stateDir/supervisor/` | supervisor 自有的触发器、会话、评估、WorkItem、委派与响应记录；JSON 是恢复权威，不是 SQLite 镜像 |
+| `stateDir/feishu-topics/` | 有界的话题上下文；参与者消息与已投递回复，不能替代 PC 长期记忆 |
+| `stateDir/cases/<case>/` 与 `stateDir/work/<case>/` | worktree 元数据、patch 与工作目录，支持保留未完成代码和后续清理 |
+| PowerContext | 公共证据检索与 pc-mate 自身的经验教训记忆 |
+| GitHub | 远端 issue、分支、PR 和评审事实 |
 
-分类先按配置的意图词表判断消息类型，再判断操作权限。默认词表保持 `bug_report`、`feature_request`、`question` 和 `other`。在配置中增加意图即可扩展词表而无需改代码；在专用流程出现前，新意图走 `other` 路径，不能仅凭名称获得写权限。
+单进程持有 `stateDir/poll.lock`。备份与恢复需要覆盖 SQLite、supervisor JSON 和相关工作记录，不能只备份 `state.db`。SQLite 事务不跨越文件状态与外部服务；本设计不宣称整个流水线具有跨存储的原子提交或端到端 exactly-once 投递。
 
-## 会话、问题与结果确认
+## 消息评估与执行隔离
 
-`ConversationKey` 包含平台、连接实例、会话和话题；问题使用独立 CaseId，并与会话和 GitHub 项目关联。同一话题中的明确延续复用已有问题；存在多个候选时询问用户。不能仅凭相似文本或最近活跃会话串联问题。回复始终使用执行记录中的目标，跨渠道跟进使用问题已登记的通知目标。
+supervisor 持久化接收消息，按会话等待 `supervisor.batchWindowSeconds` 的安静窗口后合批评估，默认 45 秒。评估在后台执行，`supervisor.maxConcurrentAssessments` 限制并发；接收、确定性命令和停止信号不必等待一次模型调用结束。实现运行由 `operator.maxConcurrentRuns` 限制，超出容量的任务排队。
 
-问题状态为 `open → investigating → waiting_reporter → resolved`，也可以暂停或重新调查。记录负责人、已知事实、已尝试步骤、下一步、关联项和下次跟进时间。GitHub 关闭、PR 合并和发布都是关联事实，不直接改变问题的解决状态。
+只读评估和调查使用共享 checkout。Claude 只读工具受限且禁用 MCP；Codex 使用只读 sandbox 并忽略用户配置。运行前后比较 Git 状态，变化会使只读运行失败。OpenCode 无法为单次运行移除写入和 shell 工具，因此拒绝只读运行，不能作为整个流水线的 runner；它仅可用于手动可写运行。这些限制不是完整的操作系统机密隔离：同账号可读的文件仍需要部署者保护。
 
-解决依据是提问者明确确认，或维护者提交的验证结果。记录确认人、时间、环境、适用软件版本、结果陈述和证据引用。应用自动绑定当前问题版本，拒绝陈旧操作；缺少必要验证信息时追问，而不是要求用户输入内部版本号。沉默、点赞、模型判断和通知成功不作为解决证据。纠正和重开保留历史记录。
+每个可写任务使用 `stateDir/work/<case>` 的独立 worktree 和 case 专属分支。`git.baseBranch` 指定本地起点，未配置时使用 checkout 的 HEAD；指定本地分支不意味着自动 fetch。后续自查优先延续已推送的同名分支。即使是 `pc-mate run --write`，也不写共享 checkout。
 
-## PowerContext 知识闭环
+只读阶段返回自然语言；写阶段优先读取 `.pc-mate/outcome.json`，字段包括 `summary`、`state`、`details`、`changedFiles`、`verification`、`question`、`lesson`、`followupAfterSeconds`。状态为 `ready`、`blocked`、`failed` 或 `dropped`。报告文件不可用时，先尝试解析 agent 最终文本中的结构化结果，再回退到自然语言；因此缺少文件不保证阻止提交，也不保证保留全部字段。`.pc-mate/` 控制文件不进入提交。`verification` 是 agent 声明，不是控制器重跑测试的证明。
 
-社区维护者确定公共文档、FAQ 和案例资料的来源与维护责任。小派负责采集、脱敏、同步触发和记录同步状态，PC 知识库负责保存、解析、分块、索引及检索。资料更新沿用稳定来源标识，并处理源内容与人工修改的冲突。接收成功、处理完成和可检索分别确认。
+需要回答时保留 worktree；交付由控制器提交并保存 patch，清理顺序为“保存 patch → 按 `operator.push` 推送 → 删除 worktree → 删除本地分支”。前序失败保留工作用于恢复。`followupAfterSeconds` 可安排新的委派，这不等于已经实现任意 issue、关联 PR 与发布的持续跟踪。
 
-| 时机 | PC 操作 | 完成依据 |
+## GitHub 写入与评审回路
+
+公开写入分为三个独立入口，不能用一个“自动协作”开关概括。
+
+| 入口 | 授权和执行 |
+| --- | --- |
+| 待审批的 issue、评论、label | `github.writeMode: approved`；配置维护者在 `feishu.approvalChat` 确认绑定目标、确切文本及 case 版本的 token |
+| 显式直接建 issue | `github.issueAutoCreate` 开启，GitHub 与飞书启用、writeMode 为 `approved`、triage 开启且非 `observe`；人在 `feishu.taskChats` 指定群中明确寻址机器人并提供标题与正文，无逐条审批 |
+| 创建 PR 与邀请 reviewer | `github.pullRequest.enabled` 和提交者配置授权，为实现后推送的分支创建 PR；不经过 pending action |
+
+直接建单发布的是请求者提供的标题与正文，不是模型自动生成或脱敏后的摘要。普通讨论、私聊、未授权群和缺失字段不能触发该路径。发送前按仓库、标题和正文进行持久化预留；重复已发送或结果未知的请求不再次提交。该开关不授权无审批评论或 label，也不能代表通用内容脱敏已经实现。
+
+待审批动作与 case 可在同一 SQLite 事务保存；发送前持久化 `sending`，成功记录 `sent`，确定失败记录 `failed`，超时或 5xx 等不确定结果记录 `unknown`。审批重试仍需校验 token、内容和 case 版本；重启或再次审批不能把 `sending`／`unknown` 当作未发送重放。未知结果由维护者核对，当前没有通用远端自动对账。审批 token 只进入私有审批会话；GitHub 上的命令确认回复会被抑制，不能承诺每条命令都有公开回执。label sender 存在，但 `triage.autoLabel` 与 `proposal.enabled` 仅保留配置兼容性，不驱动流水线。
+
+issue、评论和 label 使用单仓库 GitHub App installation token；验证仓库范围、权限及不超过一小时的有效期。PR 可使用配置提交者自身 token，或具备 PR 写权限的 App token。机器人凭据不进入 agent 的环境白名单。模型输入和 agent 报告都不构成公开写入授权。
+
+PR 回路读取当前提交的评审与未解决讨论。受邀 reviewer 的反馈参与返工；未受邀用户的可执行反馈先在对应提交的只读 worktree 中验证，再决定是否交给实现 agent，每个 PR 的社区验证预算持久化。推送新提交后重新请求评审，不能沿用旧提交的批准。达到批准条件、关闭、合并或超时等终止状态时停止轮询；实现轮次由 `maxReviewRounds` 限制，评审等待有 24 小时期限。未配置邀请名单仍可读取社区评审。小派从不自动合并，也不批准自己的 PR。
+
+## Case 与结果确认
+
+case 与 WorkItem 是不同记录：前者描述问题及确认，后者描述一次被接受的工作和委派。case 使用渠道问题标识关联，GitHub 为仓库与 issue 编号，飞书为 chat 与 thread；不能把 supervisor 的按人合批会话等同于 case 身份。
+
+case 状态为 `open → investigating → waiting_reporter → resolved`。只有配置的维护者可以通过确定性命令解决问题，机器人、普通报告者的一句“好了”、沉默、PR 批准或合并都不能替代该确认。命令读取当前消息，不能从拼接的历史上下文中提取授权。
+
+```text
+确认解决 版本=1.2.3 环境=测试环境 结果=原步骤重测通过 证据=公开验证引用 问题版本=3
+确认写入 <action-id> <token>
+```
+
+缺少必要字段时返回补充要求；问题版本必须匹配，不能声称应用已经自动补齐所有版本与验证条件。当前代码没有实现“确认解决后自动保存 Source 与结论”的知识同步，也没有提供完整的暂停提醒、重开、纠正知识和关联发布跟踪产品流程。
+
+## PowerContext 的使用边界
+
+所有 PC 调用由应用通过 HTTP 发起，agent 不连接 PC MCP。PC Scope 与 Principal 的真实权限需要在部署时验证，发送 `scope_id` 不证明服务端已执行授权。
+
+| 用途 | 当前调用 | 边界 |
 | --- | --- | --- |
-| 资料进入或更新 | 知识库公开导入与更新接口 | 文档处理完成，能检索到对应内容及来源 |
-| 回答或调查前 | HTTP `POST /v1/context/prepare`，按需读取精确 Artifact | 上下文包含实际使用的文档、记忆或经验引用 |
-| 一次处理完成或中断 | `capture_content_source` 保存获准的任务证据 | 返回可读取的精确 Source 引用 |
-| 用户确认恢复后 | `remember_memory` 保存结论与适用条件 | 记忆可读，并能在后续问题中召回 |
-| 提炼经验 | `generate_experience` 与候选审核 | 审核后的经验可用于后续问题 |
-| 固化与使用步骤 | `generate_skill`、审核、读取确切版本 | 记录 Skill 的实际使用步骤、结果与验证证据 |
+| 准备证据 | `POST /v1/context/prepare` | 使用公共证据 Scope；`includeDocuments` 控制文档内容，`includeCode` 控制代码，`include_reuse: false` |
+| 读取经验教训 | `POST /v1/memory/search` | 使用 memory Scope 的 `fts` 搜索，为评估、回答与实现准备记忆 |
+| 保存实现经验 | `POST /v1/memory/remember` | 写入 `kind: lesson`；来自实现报告，不等待用户确认恢复，不代表审核后的 Experience |
 
-上下文由应用在模型调用前准备。文档问答显式选择知识库 `document` 内容，不能把仅返回记忆的结果当成文档检索成功。普通问答不请求 reuse binding。读取产生的授权审计或召回统计不等于已保存业务证据。
+`powercontext.memoryScopeId` 和 `memoryTokenEnv` 可独立配置，缺省回退到证据 Scope 和 token；写入身份需要 memory Scope 的贡献权限。证据读取身份应保持最小权限。`doctor` 同时检查 readiness 和带凭据的记忆搜索，但这不能证明所有生产权限边界已验收。
 
-自动记忆写入以已确认结果为依据，证据先保存，再使用返回引用写入结论。经验与 Skill 的生成、审核和使用分别记录；模型自己的建议不能直接晋升为已验证经验。Skill 由应用显式选择和读取，只使用已有授权工具，不执行包内任意脚本。
+启用 PC 时，经验教训不另存本地知识库。未启用 PC 时可使用 `keynotes.md` 离线回退；PC 已启用但调用失败不等于自动切换到本地记忆。记忆写入失败可能不阻止代码任务完成，不能因此宣称经验已保存或具有自动同步重试保证。
 
-小派不另建向量库、检索排序或本地经验晋升系统。知识权限收紧、来源撤回或新证据冲突时，停止使用受影响内容，并通过 PC 更新或退役相关知识。纠正不覆盖旧证据；历史使用记录保留当时引用。无法完成同步时保留待办，不声称已遗忘或已更新。
+通用知识库摄入、群消息 Source 捕获、逐次召回与实际引用记录、用户确认后的证据保存、Experience／Skill 生成及审核均不属于当前闭环。应用也不另建向量库或知识晋升服务。
 
-## 自动协作与可靠投递
+## 恢复与运行边界
 
-部署配置授权仓库、社区知识范围和操作类型。GitHub 使用按仓库安装的 App 和短时 installation token。PC 使用具备对应社区范围读写权限的服务身份；个人私有知识不进入共享群聊。Scope 参数不代替 PC 的实际授权。
+重启时 supervisor 从持久记录重建内存执行队列：运行中的委派按 `host_restarted` 中断并替换，待执行委派重新入队，仍活跃的任务继续使用原 worktree。已结束任务遗留的 worktree 走正常清理；没有 WorkItem 的手动 worktree 保留给操作员处理。这是启动恢复，不是进程死亡后自动接管的 watchdog。
 
-GitHub 摘要先脱敏，再按实际发送内容保存到动作记录。issue、评论和 label 写入都会保存为待审批动作；控制器把确切文本和绑定 case 版本的审批 token 发送到 `feishu.approvalChat`，配置的维护者必须确认目标、文本和版本。用户确认后的记忆同步无需再次审批。脱敏失败、关联歧义或超出配置范围的情况交给人工处理。证据不完整时可以保存问题并发布标明缺项的调查摘要，不用模型置信度或“四项齐全”阻断协作。
+SQLite 未完成事件与公开动作使用各自恢复规则。待审批通知可以重试；已批准但未发送的动作可再次确认相同内容，已经开始发送的动作须核对。启动不会自动重放所有未完成入口事件；缺少原始载荷的事件无法凭空恢复。邮箱记录待投递与已投递响应，失败投递可重试，但外部平台结果不明时不能声称绝无重复。
 
-创建 PR 和邀请 reviewer 使用另一套配置授权：`github.pullRequest` 与提交者账号；PR 本身不是待审批动作。控制器轮询评审状态和行内评论，在只读 worktree 中验证可执行的意见，并把验证通过的问题交给下一轮实现。配置的 reviewer 会收到邀请；其他有权限评论 PR 的用户提交的反馈也会被评估，而不是忽略。达到批准条件后停止评审轮询，但 PC-Mate 从不合并，也不批准自己的 PR。
+Unix 下 agent 运行使用独立进程组，超时与后代持有管道时终止进程组；Windows 使用 `taskkill /T`，不能承诺相同的后代进程保证。模型输出保留有界尾部，运行受超时限制。SIGTERM 与 Ctrl-C 进入停止流程。运行问题通过 `doctor`、`status --json`、`logs` 和 `worktree list` 检查。
 
-实现结果可以请求稍后自查，例如在 CI 或发布后复查。后续检查会从已推送的分支发起新的委派，而不是改写已经公开的历史。
+## 验收与证据
 
-状态变更和待发送动作在同一事务提交，发送前标记 `sending`。响应成功且可确认远端结果时记录 `sent`；请求确定未产生副作用的失败可重试；发送后超时或其他结果不明确的情况记录 `unknown`，先查询远端结果，无法核对时交给维护者。重启不能把 `sending` 当作未发送直接重试。
+本 RFC 修改文档，不增加运行时、表、迁移、接口或配置项。以下是已有实现需要保护的行为；本 RFC 的文档检查不等于运行了这些平台验收。
 
-暂停或解决问题会使旧提醒失效，未发送且已无必要的公开动作取消；已发送和结果未知的动作保留原状。知识同步与提醒分开处理，解决问题不会取消应保存的结论。
-
-## 持久化与故障恢复
-
-当前实现使用 `stateDir` 下的 SQLite 作为事件、问题、审批、动作和审计记录的恢复源，不读写 PC 的表。应用按单进程部署，业务去重与恢复依赖 SQLite 持久化记录和事务，不依赖内存队列。可读的 JSON 和 Markdown 文件只是查看镜像，不能作为恢复权威。存储边界保留在适配器之后，后续部署可以在不改业务规则的前提下替换；当前基线不声明其他后端。
-
-| 记录 | 用途 |
+| 场景 | 验收要求 |
 | --- | --- |
-| 接收事件与执行 | 稳定事件标识、必要载荷、会话目标、执行进度和重试信息 |
-| 会话与问题 | 历史、关联、状态版本、负责人、下一步与提醒计划 |
-| 事实与确认 | GitHub 状态、用户反馈、验证条件和证据引用 |
-| 待执行动作 | 目标、最终内容、发送状态、远端标识和核对结果 |
-| 知识使用 | 查询、召回引用、实际使用版本、结果反馈及同步状态 |
+| 模式与身份 | observe 无副作用；response 中普通问答不改代码；显式任务、taskChats 和 auto 的授权边界分别验证 |
+| 飞书话题 | 首次 @ 激活、后续参与者上下文、无关话题拒绝、未 @ 的确认命令不执行；真实平台权限另验 |
+| 隔离实现 | 共享 checkout 不变；不同 case 的 worktree 和分支独立；报告不进提交；失败推送保留工作 |
+| 重启 | 运行中与排队委派恢复；活跃 worktree 保留，已结束任务可清理；不重放结果未知的公开写入 |
+| GitHub 写入 | 精确内容审批、陈旧版本拒绝、指定群直接建单去重、未知结果不重发 |
+| PR 评审 | 使用当前提交，验证社区反馈，已解决讨论不阻塞，推送后重评，预算耗尽或终止状态结束轮询 |
+| Case 解决 | 维护者身份、完整验证字段与当前问题版本均满足；合并和模型判断不能解决 case |
+| PC | 真实 Server 的证据读取、lesson 写入与后续搜索；空证据、凭据拒绝和写入失败分别报告 |
 
-可控制接收确认的入口先保存事件再确认接收。重复事件不重复创建问题或副作用；乱序更新必要时重新查询远端。重启后恢复未完成执行，补查到期跟进，合并过期提醒。超过重试预算时交给负责人，同时保留可恢复记录。JSON 和 Markdown 可作为查看镜像，不能作为恢复权威。
-
-PC 不可用时说明知识检索或保存失败，继续本地跟进；模型不可用时仍可查状态和人工更新。各部分分别报告结果，避免把成功回复当成整个业务完成。
-
-## 效果评估与验收
-
-验收围绕真实业务闭环，不以单个模块存在或模拟测试通过代替完成。
-
-| 场景 | 可观察结果 |
-| --- | --- |
-| 有证据与无证据的问答 | 真实飞书收到引用准确的回答；资料未覆盖时明确说明不足 |
-| 问题跟进 | 真实 GitHub issue、关联 PR 和发布状态更新回到原话题，未确认恢复前不解决 |
-| 自动公开协作 | 脱敏后的建单、评论和 label 文本自动准备，配置的维护者确认目标、文本和 case 版本后发布；异常内容交给维护者 |
-| 结果积累与复用 | 用户确认后证据和记忆进入真实 PC；另一个会话能够召回并核对适用条件 |
-| 经验与 Skill | 已审核候选被后续问题使用，保留确切引用、实际结果与失败反馈 |
-| 中断与重试 | 重投、乱序、重启、未知发送结果不会静默丢失跟进或重复公开写入 |
-| 暂停、解决与纠正 | 旧提醒失效，纠正可追溯，过时结论不再作为确定建议 |
-| 存储一致性 | SQLite 验证去重、事务、版本冲突和恢复；可读镜像不能决定接收或恢复 |
-
-选取至少 10 个真实问题，其中至少 3 个涉及历史知识复用。记录有效回应时间、解决耗时、人工介入、漏跟进、错误复用和调用成本，保留未解决样本。对脱敏案例使用相同模型、工具预算与当前文档进行有无 PC 历史知识的对照，小样本用于发现问题，不宣称统计显著收益。
-
-PC 改进项保留查询、精确引用、预期和实际结果：区分未摄入、未召回、召回过时、回答未正确使用证据，以及经验或 Skill 不适用。修复后回放同一案例，验证问题是否消失。
+本地单元、CLI 与临时 bare remote 测试只能证明对应的本地行为。真实飞书收发、GitHub App 权限与公开写入、真实模型、认证远端推送和 PC Scope 授权必须各自保留执行证据，不沿用其他主机或旧提交的通过结论。文档所列未验收项不视为已通过。
 
 # Drawbacks
 
-小派需要长期维护渠道适配、可靠调度和知识同步。公开写入的质量依赖脱敏和摘要质量，而且每个 GitHub issue、评论和 label 写入仍需要维护者批准。历史知识会过期，持久状态、动作记录和审计也增加运维成本。业务效果受模型和人工处理能力影响，不能把所有收益或失败归因于 PC。
+应用需要同时维护 SQLite 和文件状态，备份、故障排查与恢复比单一数据库复杂。公开评论等逐条审批增加维护者负担，直接建单又要求部署者明确限定群和可公开内容。agent 报告可能不完整，测试声明和 lesson 都需要独立判断。平台权限、模型预算和操作系统隔离能力会影响真实可用性。
 
 # Rationale and alternatives
 
-- **独立 Rust 应用**：在本仓库单独构建和运行，渠道变化不进入 PC Core 的业务逻辑。
-- **应用状态与 PC 知识分开**：问题与投递需要事务和恢复；知识需要检索、证据和复用治理，各由对应服务负责。
-- **审批绑定的公开协作**：自动准备脱敏后的建单、评论和 label 变更，但发布前必须由配置的维护者确认目标、文本和 case 版本。创建 PR 和邀请 reviewer 使用独立的配置授权；歧义和异常交给人处理，兼顾效率与明确的操作范围。
-- **先回答、按需跟进**：普通问答无需建单；持续处理才创建问题，避免把每条消息变成任务。
-- **复用 PC 能力**：知识库、记忆、Experience 与 Skill 使用同一服务，真实业务反馈可以直接推动 PC 改进。
+- **独立 Rust 应用**：渠道与仓库维护策略留在应用，不进入 PC Core 或 Gateway。
+- **supervisor 与 agent 分工**：授权和任务状态由确定性控制器管理，模型在分配的边界内工作。
+- **每个 case 独立 worktree**：并发工作和中断恢复不污染共享 checkout；不把工作直接落到主分支。
+- **分别授权问答、实现和公开写入**：全群问答、指定群任务、直接建单、审批动作和 PR 配置各自表达具体权限。
+- **PC 保存 lesson**：复用已有记忆服务；完整的知识摄入与 Experience／Skill 流程作为独立扩展评审，不作为当前交付前提。
 
 # Prior art
 
-- [知识库插件](../docs/workflows/knowledge-base.md)
-- [创建与审阅 Experience](../docs/workflows/create-and-review-experience.md)
-- [创建与导出 Skill](../docs/workflows/create-and-export-skill.md)
-- [RFC 0051：Experience 与 Skill](0051_experience_skill_artifact_families.md)
-- [RFC 1351：标准 Skill 包生命周期](1351_standard_skill_package_lifecycle.md)
+- [PC-Mate 运行指南](https://github.com/oceanbase/powercontext/blob/master/pc-mate/README.md)
+- [PC-Mate 实现对照](https://github.com/oceanbase/powercontext/blob/master/pc-mate/docs/rfc-conformance.md)
 - [社区 Bot 讨论 #2899](https://github.com/oceanbase/powercontext/discussions/2899)
 - [PC-Mate 设计讨论 #2922](https://github.com/oceanbase/powercontext/discussions/2922)
-- [角色感知的会话 Source #2869](https://github.com/oceanbase/powercontext/issues/2869)
-- [知识库生命周期与验收 #2856](https://github.com/oceanbase/powercontext/issues/2856)
+- [知识库插件](../docs/workflows/knowledge-base.md)
+- [RFC 0051：Experience 与 Skill](0051_experience_skill_artifact_families.md)
 
 # Unresolved questions
 
-| 部署决策 | 负责人 | 确定时点 |
-| --- | --- | --- |
-| 接入群、仓库、默认负责人和通知范围 | 社区维护者 | 接入真实平台前 |
-| 公共知识来源、维护人和更新频率 | 知识维护者 | 首次真实问答前 |
-| 脱敏规则、证据保留期限和撤回处理 | 社区维护者 | 开启资料同步与公开操作前 |
-| SQLite 状态位置、备份与保留、模型预算、提醒间隔与上限 | 应用部署负责人 | 部署时 |
-| PR 提交者与 reviewer、评审轮询和返工上限 | 社区维护者 | 开启 PR 自动化前 |
+| 部署决策 | 确定时点 |
+| --- | --- |
+| 允许人员、问答群、任务群、话题权限与维护者身份 | 开启对应渠道前 |
+| 直接建单是否开放、内容公开规范与私有审批会话 | 开启公开写入前 |
+| GitHub App、提交者、reviewer、分支起点与认证推送方式 | 开启代码交付前 |
+| PC 证据与记忆 Scope 的权限、来源和保留策略 | 开启 PC 前 |
+| 状态备份、模型预算、并发和进程重启策略 | 部署时 |
 
-这些是具体部署参数，不改变上述完整业务设计。实际账号、凭据和私有标识保存在部署配置中。
+真实账号、凭据和私有标识留在部署配置，不写入公共文档。
 
 # Future possibilities
 
-在完整闭环基础上扩展更多渠道、多个仓库、主动重复问题发现和定期知识整理。个人知识接入需要独立的请求身份与受众处理。自动代码修改和创建 PR 已属于上文的当前实现基线；任意脚本执行、自动合并和跨组织共享仍不在本设计范围内。
+可独立扩展关联 issue／PR／发布跟进、确认后的证据摄入、知识纠正、Experience 与 Skill 候选审核，以及更多渠道。每项扩展需要定义身份、存储、失败恢复和真实验收，不因 PC 已有相应能力就视为 pc-mate 已接入。自动合并、全量群历史导入、多租户、私有记忆向群聊共享与多 agent 编排不属于当前设计。

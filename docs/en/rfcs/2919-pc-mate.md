@@ -1,6 +1,6 @@
 ---
 title: "RFC 2919: PC-Mate community collaboration bot"
-description: "A Rust community bot built on PowerContext: sourced answers, sustained problem follow-up, automated collaboration, and verified knowledge reuse."
+description: "An independent Rust maintainer assistant: message assessment, isolated implementation, controlled GitHub collaboration, and PowerContext lesson memory."
 ---
 
 - Proposal Name: `pc-mate`
@@ -9,332 +9,219 @@ description: "A Rust community bot built on PowerContext: sourced answers, susta
 
 # Summary
 
-PC-Mate, with the Chinese name “小派” (Xiaopai), is a community collaboration bot built on PowerContext. It answers from community knowledge, connects conversations with GitHub, follows problems to explicit outcomes, and accumulates verified conclusions as reusable memory, experience, and Skills.
+PC-Mate, called “小派” in Chinese, is an always-on repository maintainer assistant. It receives Feishu messages and GitHub issues, answers using the repository, project documentation, and PowerContext, and implements authorized bug or feature tasks in isolated Git worktrees. Configuration controls branch pushes, PR creation, and review follow-up. Lessons from an implementation can be written to PowerContext for later tasks to retrieve.
 
-PC-Mate runs as an independent Rust application under the repository-root `pc-mate/` directory. At runtime, a supervisor owns intake, intent assessment, problem state, scheduling, and action records; an isolated agent process performs repository work only inside a per-case Git worktree. Feishu is the first interaction channel and GitHub the first code collaboration platform; common interfaces allow additional channels. PowerContext owns knowledge bases, retrieval, evidence, memory, experience, and Skills. This RFC defines the product-level design and its implementation boundary. [Discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922) v3.1 and `pc-mate/README.md` on `master` track the current implementation baseline; the documents must not silently drift.
+This design follows the pc-mate implementation on `origin/master`, inspected at commit [`31eb7ea20c`](https://github.com/oceanbase/powercontext/tree/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/pc-mate). It is a proposal, not a claim of product approval, release, or completed real-platform acceptance. The [operating guide](https://github.com/oceanbase/powercontext/blob/master/pc-mate/README.md) describes deployment, and the [implementation conformance record](https://github.com/oceanbase/powercontext/blob/master/pc-mate/docs/rfc-conformance.md) tracks implementation and verification boundaries; code determines current behavior. Subsequent changes should maintain the relevant contracts in the code, operating guide, and this RFC together.
 
 # Motivation
 
-Community problems span conversations, issues, PRs, and releases: someone reports symptoms, someone suggests a solution, and the fix lands without necessarily reaching the original reporter. Maintainers must search and explain again when a similar problem occurs.
+Community questions, code investigation, and PR review often become disconnected. Maintainers must explain existing capabilities, turn actionable problems into fixes, and bring the result back to the original conversation. PC-Mate connects those steps while separating permission to answer, permission to implement, and permission to publish, so an ordinary message does not become an unauthorized repository operation.
 
-PC-Mate connects this workflow so users receive grounded answers, unresolved problems have an owner and next action, and verified conclusions help later users. Sustained PowerContext use should also reveal practical problems in ingestion, retrieval, memory updates, experience applicability, and Skill execution, with reproducible evidence for improvements.
-
-Measure effective response time, resolution time, maintainer interventions, missed follow-ups, and incorrect reuse rather than message or memory counts.
+The minimum useful loops are “question → grounded answer” and “authorized task → isolated implementation → branch and PR → review feedback → notification in the original conversation.” Lessons in PC can help the next investigation, but an agent's lesson, its test report, and recovery in the user's environment are different kinds of evidence; none substitutes for another.
 
 # Guide-level explanation
 
-## From questions to knowledge reuse
+## From a question to code collaboration
 
-Users ask directly, and PC-Mate retrieves and answers without requiring a ticket or form. When continued handling is needed, “Track this problem” creates a problem ID with known facts, an owner, and the next action. Ownership comes from deployment configuration or an explicit claim, never a model invention.
+The default `triage.mode: observe` sends no replies, starts no implementation, and applies neither resolution nor approval commands. A deployment must explicitly enable `response` or `auto` before messages enter the corresponding handling path.
 
-For code collaboration, PC-Mate searches existing issues. It links a clear match, asks the user to choose between ambiguous candidates, or prepares a redacted issue summary when no match exists. Creating an issue, commenting, and updating labels are pending actions: a configured maintainer approves the exact target, text, and case version in the private approval chat before publication. Maintainers handle content that cannot safely be published, ambiguous destinations, or actions outside the authorized scope.
-
-PC-Mate reads issue, PR, and release progress and reports changes in the original conversation. A merged PR does not establish resolution. Only reporter-confirmed recovery or explicit maintainer verification resolves the problem, stops old reminders, and automatically saves evidence and the conclusion to PC. The user does not approve the same conclusion again for memory capture.
-
-Later questions recall historical conclusions through PC and check their applicability. Maintainers can derive Experience from evidence-backed cases or turn repeatedly effective procedures into Skills; candidates require review before approved reuse.
-
-```mermaid
-flowchart TB
-    subgraph interaction["01 · Answer and track"]
-        direction LR
-        question["User question"] --> retrieve["PC retrieval<br/>Documents and prior knowledge"]
-        retrieve --> answer["Answer with sources<br/>Clarify missing information"]
-        answer --> need{"Follow-up needed?"}
-        need -->|Yes| case["Track a problem<br/>Owner and next action"]
-        need -->|No| done["Question answered"]
-    end
-    subgraph collaboration["02 · Collaborate and verify"]
-        direction LR
-        work["Investigate and collaborate<br/>Link or create an issue"]
-        work --> progress["Report progress<br/>Fix and release"]
-        progress --> verified{"Reporter confirms recovery<br/>or maintainer verifies?"}
-        verified -->|Unresolved| work
-        verified -->|Verified| resolved["Resolve problem<br/>Stop old reminders"]
-    end
-    subgraph learning["03 · Learn and reuse"]
-        direction LR
-        capture["Save to PC automatically<br/>Evidence and conclusion"]
-        capture --> memory["Retrievable memory"]
-        capture --> candidate["Generate candidates<br/>Experience · Skill"]
-        candidate --> review["Maintainer review"]
-        review --> reusable["Approved reuse"]
-        memory --> next["Later questions<br/>Recall through PC"]
-        reusable --> next
-    end
-    interaction --> collaboration
-    collaboration --> learning
-    classDef user fill:#eef2ff,stroke:#6366f1,color:#26316b,stroke-width:1.5px
-    classDef pc fill:#e8f6f2,stroke:#168576,color:#164c40,stroke-width:1.5px
-    classDef action fill:#edf4fc,stroke:#4d7ba8,color:#203f60,stroke-width:1.5px
-    classDef decision fill:#fff5df,stroke:#bd8b2c,color:#67470f,stroke-width:1.5px
-    class question,done user
-    class retrieve,capture,memory,reusable,next pc
-    class answer,case,work,progress,resolved,candidate action
-    class need,verified,review decision
-    style interaction fill:#fafbff,stroke:#cbd5e1
-    style collaboration fill:#f8fbfe,stroke:#cbd5e1
-    style learning fill:#f6fbf9,stroke:#bdd9cf
-```
-
-The three areas represent business responsibilities, not release stages. Pausing retains the problem; silence never resolves it. If knowledge capture fails, the problem can remain resolved while synchronization awaits retry.
-
-## Example: startup failure after an upgrade
-
-This illustrative scenario does not describe a real defect.
-
-| Situation | User-visible interaction | System behavior |
+| Scenario | User interaction | Current behavior |
 | --- | --- | --- |
-| Question | “Startup fails after upgrading.” PC-Mate asks about the environment and error summary and cites troubleshooting documentation | Retrieve through PC and retain sources and actually used references; do not guess when information is missing |
-| Unsuccessful attempt | “I checked the documentation, but it still fails. Please track it.” | Create CASE-001, save attempted steps, and assign the default owner |
-| Code collaboration | “No matching issue was found; PC-Mate prepared a summary for approval.” | After a maintainer approves the exact text, publish a redacted summary in the configured repository and link the conversation; mark missing details for follow-up |
-| Fix progress | “The fix is merged but not released yet; follow-up continues.” | Record merge and release facts separately without resolving the problem early |
-| Verified recovery | “Retested after updating in the same environment; it works now.” | Fill verification conditions from the conversation, asking only for missing details; resolve and automatically capture the conclusion |
-| Later reuse | Another user reports similar symptoms; PC-Mate cites CASE-001 and checks the environment | Read relevant PC memory without automatically merging problems or applying the old solution unconditionally |
+| Usage question | Mention PC-Mate in an allowed Feishu conversation | Answer read-only using the repository, docs, website cache, and PC context; empty evidence must not become invented support |
+| Authorized fix | An authorized person mentions PC-Mate with a bug or feature request | The supervisor assesses and accepts work; with `operator.enabled`, implementation runs in the case's worktree |
+| Missing implementation input | PC-Mate asks a question | Keep the work item and worktree; an eligible follow-up message can resume execution |
+| Delivering a change | PC-Mate reports the change, verification claims, and branch or PR | The controller commits, saves the patch, and pushes and cleans up as configured; test results remain agent reports, not controller reruns |
+| PR feedback | PC-Mate handles actionable findings | Implement again within round and time budgets; notify the requester on approval or another terminal condition; never merge automatically |
+| Reported recovery | The user supplies the environment and result; a maintainer confirms | A maintainer resolves the case with a command carrying the case version, software version, environment, result, and evidence; ordinary prose does not close it |
+| Another investigation | PC-Mate reads prior lessons | Search PC `lesson` memory; do not treat it as reviewed Experience or Skill |
 
-If issue creation loses its response, PC-Mate reports “Publication outcome awaiting reconciliation” instead of resending. If PC capture fails, it reports “Problem resolved; knowledge synchronization awaiting retry.” External actions, problem outcomes, and knowledge accumulation are recorded separately.
-
-## Everyday interaction
-
-| User intent | PC-Mate behavior |
-| --- | --- |
-| Ask a question | Retrieve and answer with sources, or explain insufficient evidence |
-| Track this problem | Return a problem ID, owner, and next action |
-| Show progress | Summarize problem state, linked progress, and pending work |
-| Resolved / Still unresolved | Record confirmation evidence and resolve or continue investigating |
-| Pause / Resume follow-up | Adjust reminders without deleting history |
-| This answer is wrong | Preserve correction evidence, correct the answer, and review affected PC knowledge |
-| Extract experience / Use a Skill | Generate a candidate for review or read approved steps and record actual results |
-
-By default, handle direct mentions, conversations already involving the Bot, and messages within the configured intake scope, without importing full group history. Reminders cover important developments and agreed check times; combine notifications about the same development and pause at the reminder limit with an owner handoff. Natural language and buttons invoke the same business operations. Users need not enter internal state versions or action digests.
-
-# Reference-level explanation
-
-## System architecture
-
-```mermaid
-flowchart TB
-    subgraph channels["Channels and collaboration platforms"]
-        direction LR
-        feishu["Feishu<br/>Messages · Actions · Notifications"]
-        github["GitHub<br/>Issues · PRs · Releases"]
-        other["Other channels<br/>Additional adapters"]
-        feishu ~~~ github ~~~ other
-    end
-    subgraph application["PC-Mate · Independent Rust application"]
-        entry["Unified entry<br/>Durable intake · Conversation routing"]
-        subgraph domain["Business processing"]
-            direction LR
-            supervisor["Supervisor<br/>Assessment · Case state · Delegation"]
-            cases["CaseService<br/>State · Ownership · Confirmation"]
-        end
-        subgraph execution["Reliable execution"]
-            direction LR
-            worktree["Per-case Git worktree<br/>Agent write boundary"]
-            agent["Agent execution<br/>Bounded assignment"]
-            scheduler["Follow-up scheduler<br/>Due events · Combined reminders"]
-            actions["Action execution<br/>Redaction · Delivery · Reconciliation"]
-            client["PC Client<br/>Retrieval · Capture · Reuse"]
-        end
-        store[("Application store<br/>Problems · Executions · Usage")]
-        entry --> supervisor
-        supervisor --> cases
-        supervisor -->|Delegation| worktree
-        worktree --> agent
-        agent -->|Outcome| cases
-        domain --> execution
-        scheduler ~~~ actions ~~~ client
-        execution --> store
-    end
-    subgraph pc["PowerContext · Knowledge and evidence service"]
-        direction LR
-        kb["Knowledge bases<br/>Documents · Indexing · Retrieval"]
-        memories["Evidence and memory<br/>Sources · Outcomes · Exact references"]
-        skills["Experience and Skills<br/>Candidates · Review · Reuse"]
-        kb ~~~ memories ~~~ skills
-    end
-    channels <-->|Events · Replies · Progress| application
-    application -->|Public APIs · Retrieval and writes| pc
-    classDef channel fill:#eef2ff,stroke:#6366f1,color:#26316b,stroke-width:1.5px
-    classDef core fill:#edf4fc,stroke:#4d7ba8,color:#203f60,stroke-width:1.5px
-    classDef durable fill:#fff5df,stroke:#bd8b2c,color:#67470f,stroke-width:1.5px
-    classDef knowledge fill:#e8f6f2,stroke:#168576,color:#164c40,stroke-width:1.5px
-    class feishu,github,other channel
-    class entry,supervisor,agent,cases,client core
-    class worktree,scheduler,actions,store durable
-    class kb,memories,skills knowledge
-    style channels fill:#fafbff,stroke:#cbd5e1
-    style application fill:#f8fbfe,stroke:#9db5ca
-    style domain fill:#ffffff,stroke:#d7e2ec
-    style execution fill:#ffffff,stroke:#d7e2ec
-    style pc fill:#f6fbf9,stroke:#bdd9cf
-```
-
-The application store owns problem and execution records; PC stores reusable knowledge and evidence; GitHub is authoritative for issue, PR, and release state. Diagram components are responsibilities within the application, not a requirement for separate services.
-
-`pc-mate/` builds and deploys as an independent Cargo project, without depending on the PC Python package or sharing the Gateway workspace. It accesses PC only through public interfaces. CI separately runs formatting, static checks, and tests for this directory.
-
-### Execution isolation
-
-The supervisor decides what should happen; the agent does the work it is given. The supervisor owns intake, debounce, intent and authority assessment, case state, work-item lifecycle, scheduling, and external-action records. It never edits repository files. The agent cannot choose its own target, widen its write scope, or decide that a problem is resolved.
-
-Every writable implementation runs in a Git worktree created for that case under the configured state directory, on a branch derived from the configured base branch. The shared checkout is read-only at all times. The agent may edit only inside its worktree. After the run, the controller validates the structured outcome, commits the intended change, saves a patch, pushes the branch when enabled, removes the worktree, and deletes the local branch. Failure preserves the worktree and branch. A question from the agent keeps the worktree and waits for the answer before the next run.
+For example, in `response` mode a member allowed to start work says, “@PC-Mate, fix the parser rejecting valid input.” PC-Mate investigates read-only, then implements in a dedicated worktree. If branch pushing and PR creation are enabled, the controller delivers a PR and invites reviewers. A merged PR still does not establish recovery in the original user's environment; resolving the case requires a separate maintainer confirmation.
 
 ```mermaid
 flowchart LR
-    supervisor["Supervisor<br/>Decides and records"]
-    worktree["Per-case worktree<br/>Only writable location"]
-    agent["Agent<br/>One bounded assignment"]
-    controller["Controller<br/>Validate · Commit · Patch · Push"]
-    pullRequest["Pull request<br/>Optional"]
-    reviews["Review feedback<br/>Verify · Another round"]
-    supervisor -->|Delegate| worktree --> agent -->|Structured outcome| controller
-    controller -->|Push branch| pullRequest --> reviews -->|Verified findings| supervisor
-    controller -->|Clean up| worktree
+    message["Feishu message / GitHub issue"] --> assess["Batch assessment<br/>intent + authority"]
+    assess --> answer["Read-only answer"]
+    assess -->|Authorized bug / feature| work["WorkItem + case"]
+    work --> read["Read-only investigation"]
+    read -->|operator.enabled| implement["Implement in dedicated worktree"]
+    implement --> report["Outcome report"]
+    report -->|Missing input| wait["Keep worktree<br/>wait for answer"]
+    wait --> implement
+    report --> deliver["Commit + patch<br/>configured push and cleanup"]
+    deliver -->|PR configuration authorization| pr["Open PR / invite reviewers"]
+    pr --> review["Read feedback on current commit"]
+    review -->|Rework within budget| implement
+    review -->|Terminal condition| notify["Notify original conversation"]
+    report -.->|lesson| pc["PowerContext memory"]
+    pc -.-> assess
 ```
 
-### Implementation baseline and scope
+## Who may start which operation
 
-This RFC is the product contract: user-visible behavior, boundaries, and acceptance. It is not a module-by-module implementation plan. The current implementation baseline is [Discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922) v3.1 and `pc-mate/README.md` on `master`; `pc-mate/docs/rfc-conformance.md` on `master` records where the code enforces, does not yet meet, or deliberately narrows one of those documents. When the baseline changes a guarantee stated here, this RFC must be revised in the same change rather than left contradictory.
+Intake scope and operation authority are separate checks. Feishu `chats`, `allowed`, and `directMessages` govern basic intake; passing intake does not grant write authority. GitHub author filtering and `triage.allowCommunity` likewise do not turn an issue into an explicit implementation instruction.
 
-An earlier draft placed PC-Mate under `integrations/pc-mate/` as a Python integration. Discussion #2922 replaced that placement with the repository-root Rust application described here. PC-Mate is not an `integrations/` entry, does not use the Python lifecycle helpers, and owns its own Cargo project. The earlier placement is not retained as a compatibility layer because this design has not shipped.
-
-The implementation boundary already settles the following decisions; the conformance document records which are enforced today and which remain gaps:
-
-| Capability | Current design contract |
+| Configuration or entry point | Authority boundary |
 | --- | --- |
-| Decision and execution split | The supervisor owns intake, batching, intent and authority assessment, case state, scheduling, and action records. The agent receives one bounded assignment and cannot choose work. |
-| Isolated implementation | Each writable run uses a per-case Git worktree and branch. The shared checkout stays read-only. The controller commits, saves a patch, pushes when enabled, removes the worktree, and deletes the local branch. |
-| Triage vocabulary | `triage.intents` is deployment configuration. Defaults are `bug_report`, `feature_request`, `question`, and `other`. A custom intent without a dedicated workflow uses the `other` path. |
-| Pull-request loop | With `github.pullRequest` enabled and a submitter configured, the controller opens a pull request, invites configured reviewers, polls review feedback, and may start another implementation round. It never merges or approves its own pull request. |
-| Report protocol | A read-only run answers in natural language. A writable implementation reports in `.pc-mate/outcome.json`; the controller validates the file and removes it before committing. |
-| Memory ownership | Retrieval, evidence, and lessons use PowerContext; the full RFC loop also uses PC for Experience and Skills. PC-Mate does not keep a separate lesson store, vector store, or local promotion system. |
+| `triage.mode: observe` | Observe without replies, implementation, or approval/resolution command effects |
+| `triage.mode: response` | Answer eligible messages; only explicitly authorized requests may enter implementation |
+| `triage.mode: auto` | Inferred requests may also enter implementation after assessment, subject to source, authority, and operator settings |
+| `feishu.allowed` | A listed person explicitly addressing the bot may make an explicit request; the list also participates in intake filtering |
+| `feishu.allGroupMembers` | Open question answering to groups the bot has joined; only `observe` or `response` is allowed, and this setting alone grants no implementation authority |
+| `feishu.taskChats` | Members of selected groups may start work when explicitly addressing the bot; this is deployment authorization separate from general group answering |
+| `feishu.topicFollowups` | Participants may reply without another mention in a topic activated by a mention, requiring group-message permission; these are answer-only even in auto mode, cannot start implementation, and do not execute approval/resolution commands |
+| GitHub issue / comment | Always an inferred request; in `response` mode, an allowed author does not thereby gain implementation authority |
+| `triage.enabled: false` | Stop model assessment and its downstream actions; deterministic maintainer confirmations and approvals remain available outside `observe` mode |
 
-The code currently enforces the supervisor/agent pipeline, per-case worktree isolation, configurable intents, structured outcomes, PowerContext lesson memory, approval-bound GitHub writes, and the pull-request review loop. It does not yet implement every capability in the broader knowledge loop, such as general PC content ingestion, evidence capture after confirmation, or Experience and Skill generation. Those remain product requirements in this RFC, not claims about the current code; `pc-mate/docs/rfc-conformance.md` on `master` is the authoritative gap list.
+Ordinary Feishu conversations are organized by chat and speaker; topic context is stored separately by chat and root message for participant follow-ups. Topic history has count, text-length, and retention limits; it is not a full group-history import. A new message does not automatically resume a finished WorkItem; only work still waiting for input continues the existing task. `triage.intents` defaults to `bug_report`, `feature_request`, `question`, and `other`; custom intents without handlers are ignored like `other`, so adding a name does not add a capability.
 
-Discussion #2922 remains the decision log for deployment choices, and `pc-mate/README.md` remains the operator guide. Neither replaces revising this RFC when a product guarantee changes.
+# Reference-level explanation
 
-## Extensible integrations and unified execution
+## Architecture and data ownership
 
-Channel adapters receive events, translate actor and conversation identities, render messages, and deliver them. Collaboration adapters read issue/PR state and execute authorized operations. Adapters declare threaded replies, buttons, and message-update capabilities; text interactions replace unavailable buttons without platform-name branches in business logic.
+`pc-mate/` is an independent Rust Cargo project at the repository root. It is not a Python integration, does not share the Gateway workspace, and does not access PC tables directly. `src/kernel/` expresses conversation, assessment, work-item, delegation, and response transitions; `src/supervisor/` implements authority, execution, review, storage, and mailbox contracts. The supervisor decides what to do, the agent performs assigned work, and the controller manages Git lifecycle and channel operations.
 
-Messages, user actions, and due tasks enter one dispatcher that persists recoverable events before loading conversation, problem, and execution context. CaseService applies deterministic rules; AgentRunner handles questions and investigations requiring model interpretation. Status reads, reminder pauses, and explicit confirmations need no model call. The application executes model-proposed actions; the model cannot directly change problem state or bypass action records.
+```mermaid
+flowchart TB
+    channels["Feishu / GitHub"] --> app["App<br/>intake, commands, delivery"]
+    app --> supervisor["Supervisor + Kernel<br/>authority, assessment, work, delegation"]
+    supervisor --> readonly["Read-only agent run<br/>shared checkout"]
+    supervisor --> writable["Writable agent run<br/>case worktree"]
+    writable --> controller["Controller<br/>commit, patch, push, PR"]
+    controller --> app
+    app --- sqlite[("SQLite<br/>events, cases, approvals, audit")]
+    supervisor --- files[("Supervisor JSON<br/>conversations, work, delegations, mailbox")]
+    app --- topics[("Topic history / worktree records")]
+    supervisor --> pc["PC HTTP<br/>context, memory search, lesson writes"]
+```
 
-Execution has time, tool-call, and context budgets. Interruptions preserve completed results and remaining work. Recovery continues from confirmed steps instead of replaying external writes from the beginning.
+| State location | Authority and purpose |
+| --- | --- |
+| `stateDir/state.db` | SQLite event ledger, cases, confirmations, linked facts, pending actions, direct-issue reservations, and audit |
+| `stateDir/supervisor/` | The supervisor's triggers, conversations, assessments, WorkItems, delegations, and responses; JSON is recovery authority, not a SQLite mirror |
+| `stateDir/feishu-topics/` | Bounded topic context containing participant messages and delivered replies; not a substitute for PC long-term memory |
+| `stateDir/cases/<case>/` and `stateDir/work/<case>/` | Worktree metadata, patches, and working directories preserving unfinished code and supporting later cleanup |
+| PowerContext | Public evidence retrieval and pc-mate's own lesson memory |
+| GitHub | Remote issue, branch, PR, and review facts |
 
-Triage first classifies the inbound message into the configured intent vocabulary, then decides authority. The defaults remain `bug_report`, `feature_request`, `question`, and `other`. Adding an intent to configuration changes the vocabulary without requiring a code change; until a dedicated workflow exists, the new intent follows the `other` path and cannot gain write authority merely by being named.
+A single process holds `stateDir/poll.lock`. Backup and recovery must cover SQLite, supervisor JSON, and related work records, not just `state.db`. SQLite transactions do not span file state and external services; this design claims neither cross-store atomic commits nor end-to-end exactly-once delivery for the whole pipeline.
 
-## Conversations, problems, and outcome confirmation
+## Message assessment and execution isolation
 
-`ConversationKey` includes platform, connection instance, conversation, and thread. Problems have independent CaseIds linked to conversations and GitHub items. Explicit continuations in one thread reuse the existing problem; multiple candidates require user selection. Similar text or the most recently active conversation cannot alone associate problems. Replies use the execution record's destination; cross-channel follow-up uses registered problem notification targets.
+The supervisor persists incoming messages and assesses each conversation's burst after `supervisor.batchWindowSeconds` of quiet, 45 seconds by default. Assessments run in the background, bounded by `supervisor.maxConcurrentAssessments`; intake, deterministic commands, and shutdown signals need not wait for a model call. `operator.maxConcurrentRuns` limits implementation concurrency, with excess work queued.
 
-Problem states are `open → investigating → waiting_reporter → resolved`, with pause and reopening supported. Record ownership, known facts, attempted steps, next action, linked items, and next follow-up time. GitHub closure, PR merge, and release are linked facts, not resolution transitions.
+Read-only assessment and investigation use the shared checkout. Claude has restricted read tools and disabled MCP; Codex uses a read-only sandbox and ignores user configuration. Git status is compared before and after a run, and a change fails a read-only run. OpenCode cannot remove write and shell tools for one run, so read-only runs are refused and it cannot serve the full pipeline; it is available only for manual writable runs. These controls are not complete operating-system secret isolation: files readable by the same account still need deployment protection.
 
-Resolution requires explicit reporter confirmation or maintainer verification. Record the actor, time, environment, applicable software version, outcome statement, and evidence references. The application binds the current problem version and rejects stale actions. Ask for missing verification information rather than requiring users to enter internal version numbers. Silence, reactions, model assessments, and delivered notifications are not resolution evidence. Corrections and reopenings retain history.
+Each writable task uses an isolated worktree at `stateDir/work/<case>` and a case-specific branch. `git.baseBranch` selects the local starting ref, falling back to the checkout's HEAD; naming a local branch does not fetch it automatically. Later rechecks prefer the pushed head of the same branch. Even `pc-mate run --write` does not write to the shared checkout.
 
-## PowerContext knowledge loop
+The read stage returns prose. The write stage prefers `.pc-mate/outcome.json`, with `summary`, `state`, `details`, `changedFiles`, `verification`, `question`, `lesson`, and `followupAfterSeconds`. States are `ready`, `blocked`, `failed`, or `dropped`. If the file is unusable, the controller first tries structured output in the agent's final text and then falls back to prose; a missing file therefore neither guarantees that a commit is blocked nor that all fields survive. `.pc-mate/` controller files stay out of commits. `verification` is an agent claim, not evidence of tests rerun by the controller.
 
-Community maintainers identify sources and maintenance responsibility for public documentation, FAQs, and case material. PC-Mate handles collection, redaction, synchronization triggers, and sync status; PC knowledge bases own storage, parsing, chunking, indexing, and retrieval. Updates preserve stable source identities and handle conflicts between source changes and manual edits. Acceptance, processing completion, and retrievability are verified separately.
+A question keeps the worktree. Delivery is controller-owned: commit and save the patch, then clean up in the order “save patch → push if `operator.push` → remove worktree → delete local branch.” An earlier failure preserves work for recovery. `followupAfterSeconds` may schedule a fresh delegation; this does not establish continuous tracking of arbitrary issues, linked PRs, and releases.
 
-| Timing | PC operation | Completion evidence |
+## GitHub writes and the review loop
+
+Public writes have three separate entry points, not one general “automatic collaboration” switch.
+
+| Entry point | Authorization and execution |
+| --- | --- |
+| Pending issue, comment, and label writes | `github.writeMode: approved`; a configured maintainer confirms a token binding the target, exact text, and case version in `feishu.approvalChat` |
+| Explicit direct issue creation | `github.issueAutoCreate`, enabled GitHub and Feishu, writeMode `approved`, enabled triage outside `observe`, and a human explicitly addressing the bot with a title and body in a `feishu.taskChats` group; no per-write approval |
+| PR creation and reviewer invitations | `github.pullRequest.enabled` and submitter configuration authorize a PR for the implemented, pushed branch; no pending action |
+
+Direct issue creation publishes the requester's supplied title and body, not a model-generated or automatically redacted summary. Ordinary discussion, direct messages, unauthorized groups, and missing fields cannot trigger that path. A durable reservation based on repository, title, and body precedes delivery; repeated requests already sent or with an uncertain result are not submitted again. The switch authorizes neither unapproved comments nor labels and does not establish general content redaction.
+
+A pending action and its case can be stored in one SQLite transaction. The sender persists `sending` before delivery, then records `sent` on success, `failed` for a definite failure, or `unknown` for uncertain results such as a timeout or 5xx. Approval retries still check the token, content, and case version; neither restart nor another approval may replay `sending`/`unknown` as unsent work. Maintainers reconcile uncertain results; there is no general automatic remote reconciliation. Approval tokens go only to the private approval chat. GitHub command acknowledgements are withheld, so not every command has a public receipt. A label sender exists, but `triage.autoLabel` and `proposal.enabled` remain configuration compatibility fields and do not drive the pipeline.
+
+Issue, comment, and label writes use a single-repository GitHub App installation token, validating repository scope, permissions, and a lifetime of at most one hour. PRs may use the configured submitter's own token or an App token with PR write permission. Bot credentials are excluded from the agent's environment allowlist. Neither model input nor an agent report authorizes publication.
+
+The PR loop reads reviews and unresolved discussion for the current commit. Invited-reviewer feedback may drive rework; actionable feedback from uninvited users is checked in a read-only worktree at the reviewed commit before it reaches the implementation agent, using a persisted per-PR community-verification budget. A new push requests review again instead of carrying forward approval of an old commit. Polling stops on approval, closure, merge, timeout, or another terminal condition; `maxReviewRounds` limits implementation rounds and review waiting has a 24-hour deadline. An empty invitation list still permits community review polling. PC-Mate never merges automatically or approves its own PR.
+
+## Cases and resolution
+
+A case and a WorkItem are different records: the case describes the problem and confirmation, while the WorkItem describes accepted work and delegations. Cases use channel problem identities: repository and issue number on GitHub, chat and thread on Feishu. The supervisor's per-person batching conversation is not the case identity.
+
+Case states are `open → investigating → waiting_reporter → resolved`. Only configured maintainers may resolve a case with a deterministic command. A bot, an ordinary reporter saying “it works,” silence, PR approval, or merge does not replace that confirmation. Commands are read from the current message, never extracted as authority from assembled historical context.
+
+```text
+确认解决 版本=1.2.3 环境=测试环境 结果=原步骤重测通过 证据=公开验证引用 问题版本=3
+确认写入 <action-id> <token>
+```
+
+Missing required fields produce a request for completion; the case version must match. The application does not automatically fill in every version and verification condition. Current code does not synchronize a Source and conclusion after resolution, nor provide the full product flows for pausing reminders, reopening, correcting knowledge, and tracking linked releases.
+
+## PowerContext usage boundary
+
+The application makes all PC calls over HTTP; the agent does not connect to PC MCP. Actual Scope and Principal permissions must be verified at deployment; sending `scope_id` does not prove server-side authorization enforcement.
+
+| Purpose | Current call | Boundary |
 | --- | --- | --- |
-| Material arrives or changes | Public knowledge-base import and update interfaces | Processing completes and the corresponding content and sources are retrievable |
-| Before answering or investigating | HTTP `POST /v1/context/prepare`, with exact Artifact reads as needed | Context contains references to documents, memory, or experience actually used |
-| Handling completes or is interrupted | `capture_content_source` for authorized task evidence | Returned exact Source reference can be read |
-| Reporter confirms recovery | `remember_memory` for the conclusion and applicability | Memory is readable and recalled in a later problem |
-| Extract experience | `generate_experience` and candidate review | Reviewed experience can be used in subsequent problems |
-| Codify and use procedures | `generate_skill`, review, and exact revision reads | Record actual Skill steps, outcomes, and verification evidence |
+| Prepare evidence | `POST /v1/context/prepare` | Public evidence Scope; `includeDocuments` controls document content, `includeCode` controls code, and `include_reuse: false` |
+| Read lessons | `POST /v1/memory/search` | `fts` search in the memory Scope for assessment, answering, and implementation |
+| Save implementation lessons | `POST /v1/memory/remember` | Write `kind: lesson` from the implementation report, without waiting for user-confirmed recovery; not reviewed Experience |
 
-The application prepares context before invoking the model. Document questions explicitly select knowledge-base `document` content; a memory-only result does not establish document retrieval. Ordinary questions do not request a reuse binding. Authorization audit or recall statistics produced by reads do not constitute saved business evidence.
+`powercontext.memoryScopeId` and `memoryTokenEnv` can be configured independently, falling back to the evidence Scope and token. The write identity needs contribution permission on the memory Scope; the evidence identity should retain minimum read permissions. `doctor` checks readiness and authenticated memory search, but this does not validate every production authorization boundary.
 
-Automatic memory capture relies on confirmed outcomes. Save evidence first, then use returned references in the conclusion. Experience and Skill generation, review, and use are separate records; a model suggestion does not become verified experience automatically. The application explicitly selects and reads Skills, uses only existing authorized tools, and does not execute arbitrary package scripts.
+With PC enabled, lessons do not go into a separate local knowledge store. Without PC, `keynotes.md` may provide an offline fallback; a failed call while PC is enabled does not automatically switch to local memory. A failed memory write may leave the code task complete, so completion proves neither that a lesson was saved nor that automatic synchronization retries are guaranteed.
 
-PC-Mate does not build its own vector store, retrieval ranking, or local lesson-promotion system. Tightened access, withdrawn sources, or conflicting new evidence stop reuse of affected content and trigger PC updates or retirement. Corrections preserve old evidence; historical usage retains its original references. Incomplete synchronization remains pending rather than being reported as completed forgetting or updating.
+General knowledge ingestion, group-message Source capture, per-run recall and actual citation records, evidence persistence after user confirmation, and Experience/Skill generation and review are outside the current loop. The application does not add its own vector database or knowledge-promotion service.
 
-## Automated collaboration and reliable delivery
+## Recovery and operational boundaries
 
-Deployment configures authorized repositories, community knowledge scopes, and operation types. GitHub uses repository-installed Apps and short-lived installation tokens. PC uses a service identity with the required community-scope read/write permissions; personal private knowledge is excluded from shared chats. Scope parameters do not replace actual PC authorization.
+At restart the supervisor rebuilds its in-memory execution queue from persisted records: running delegations are interrupted as `host_restarted` and replaced, pending delegations are requeued, and live work continues in its original worktree. Worktrees left by ended tasks use normal cleanup; manual worktrees without a WorkItem remain for the operator. This is startup recovery, not a watchdog taking over immediately after process death.
 
-Redact GitHub summaries and save the actual outgoing content in action records. A GitHub issue, comment, or label write is stored as a pending action; the controller sends its exact bounded text and version-bound approval token to `feishu.approvalChat`, and a configured maintainer must approve the target, text, and case version. Post-confirmation memory synchronization runs without another approval. Redaction failures, ambiguous associations, and out-of-scope destinations require human handling. Incomplete evidence can still support tracking and an investigation summary that identifies missing details. Model confidence or a four-field completeness rule must not block collaboration.
+Unfinished SQLite events and public actions have separate recovery rules. Pending approval notifications may be retried; approved-but-unsent actions may be completed by confirming the same content again, while started sends require reconciliation. Startup does not automatically replay every unfinished ingress event, and an event without its original payload cannot be reconstructed. The mailbox tracks queued and delivered responses and retries failed delivery, but uncertain external outcomes do not support a claim of no duplicates under all failures.
 
-Pull-request creation and review invitations have a separate configured authorization: `github.pullRequest` and the submitter account. A pull request is not a pending action. The controller polls review state and inline comments, verifies actionable findings in a read-only worktree, and may hand verified findings to another implementation round. Configured reviewers receive invitations; feedback from other users who can comment on the pull request is evaluated rather than ignored. Approval ends the review loop, but PC-Mate never merges and never approves its own pull request.
+On Unix, each agent run owns a process group, terminated on timeout or when descendants hold pipes open. Windows uses `taskkill /T` and does not provide the same descendant-process guarantee. Model output retains a bounded tail and runs have timeouts. SIGTERM and Ctrl-C enter shutdown handling. Operators inspect the service through `doctor`, `status --json`, `logs`, and `worktree list`.
 
-An implementation outcome may request a later self-check, for example after CI or a release. The follow-up starts a new delegation from the branch that was pushed, rather than rewriting history already published.
+## Acceptance and evidence
 
-Commit state changes and pending actions in one transaction, then mark `sending` before delivery. Record `sent` when success and the remote outcome are confirmed. Retry only failures known not to have produced a side effect. Post-send timeouts and other indeterminate outcomes become `unknown`: reconcile remotely first and involve a maintainer if the outcome cannot be established. A restart must not treat `sending` as unsent work and retry directly.
+This RFC changes documentation and adds no runtime code, tables, migrations, interfaces, or settings. The following existing behaviors need protection; document checks for this RFC do not mean these platform acceptance scenarios were executed.
 
-Pausing or resolving a problem invalidates old reminders and cancels unnecessary unsent public actions. Sent and indeterminate actions retain their states. Knowledge synchronization is separate from reminders: resolving a problem does not cancel capture of its conclusion.
-
-## Persistence and recovery
-
-The current implementation uses SQLite under `stateDir` as the recovery source for events, cases, approvals, actions, and audit. It does not access PC tables. The application runs as a single process; deduplication and recovery rely on durable SQLite records and transactions rather than in-memory queues. Readable JSON and Markdown files are inspection mirrors, never recovery authority. The storage boundary stays behind an adapter so a later deployment can replace it without changing domain rules, but no other backend is claimed by the current baseline.
-
-| Record | Purpose |
+| Scenario | Acceptance requirement |
 | --- | --- |
-| Received events and executions | Stable event identity, necessary payload, conversation target, execution progress, and retry information |
-| Conversations and problems | History, associations, state versions, ownership, next actions, and reminder plans |
-| Facts and confirmations | GitHub state, user feedback, verification conditions, and evidence references |
-| Pending actions | Destination, final content, delivery state, remote identity, and reconciliation outcome |
-| Knowledge usage | Queries, recalled references, actually used revisions, outcome feedback, and synchronization state |
+| Modes and identity | Observe has no effects; ordinary response-mode questions do not edit code; separately verify explicit tasks, taskChats, and auto authority |
+| Feishu topics | Initial mention activation, participant context, rejection of unrelated topics, and no execution of unmentioned confirmation commands; verify real platform permissions separately |
+| Isolated implementation | Shared checkout unchanged; distinct case worktrees and branches; reports excluded from commits; failed push preserves work |
+| Restart | Recover running and queued delegations, preserve live worktrees, clean ended tasks, and never replay uncertain public writes |
+| GitHub writes | Exact-content approval, stale-version rejection, direct-issue deduplication in selected groups, and no resend after uncertain results |
+| PR review | Current-commit feedback, community verification, resolved discussions excluded, rereview after push, and termination on exhausted budgets or terminal states |
+| Case resolution | Maintainer identity, complete verification fields, and current case version; neither merge nor model judgement resolves a case |
+| PC | Real Server evidence reads, lesson writes, and later search; separately report empty evidence, credential rejection, and write failure |
 
-Where acknowledgment is controllable, persist the event before acknowledging intake. Duplicate events must not create duplicate problems or side effects; out-of-order updates trigger remote refresh where needed. Restart recovery resumes unfinished executions, checks due follow-ups, and combines overdue reminders. Exceeding a retry budget hands work to the owner while preserving recoverable records. JSON and Markdown may serve as readable mirrors, never recovery authority.
-
-If PC is unavailable, report retrieval or capture failures and continue local follow-up. If the model is unavailable, status reads and manual updates remain usable. Report component outcomes separately rather than treating a delivered answer as completion of the whole workflow.
-
-## Evaluation and acceptance
-
-Acceptance follows real business workflows. A module's existence or passing simulated tests does not establish completion.
-
-| Scenario | Observable result |
-| --- | --- |
-| Questions with and without evidence | Real Feishu receives correctly sourced answers; uncovered topics get an explicit evidence-gap response |
-| Problem follow-up | Real GitHub issue, linked PR, and release updates reach the original conversation; the problem stays unresolved until recovery is confirmed |
-| Automated public collaboration | Redacted issue, comment, and label text is prepared automatically and published after a configured maintainer approves the exact target, text, and case version; exceptional content goes to maintainers |
-| Outcome capture and reuse | Confirmation saves evidence and memory to real PC; another conversation recalls them and checks applicability |
-| Experience and Skills | Subsequent problems use reviewed candidates with exact references, actual outcomes, and failure feedback |
-| Interruptions and retries | Redelivery, reordering, restart, and unknown sends do not silently lose follow-up or duplicate public writes |
-| Pause, resolution, and correction | Old reminders expire, corrections are traceable, and outdated conclusions stop being definitive advice |
-| Storage consistency | SQLite passes deduplication, transaction, version-conflict, and recovery checks; readable mirrors never decide admission or recovery |
-
-Use at least 10 real problems, including at least 3 involving historical knowledge reuse. Record effective response time, resolution time, human interventions, missed follow-ups, incorrect reuse, and call costs, including unresolved samples. Compare redacted cases with and without PC historical knowledge under the same model, tool budget, and current documents. Small samples identify problems rather than establish statistically significant gains.
-
-PC improvement reports retain queries, exact references, expected behavior, and actual outcomes. Distinguish missing ingestion, failed recall, stale recall, incorrect evidence use, and inapplicable experience or Skills. Replay the same case after a fix to verify improvement.
+Local unit, CLI, and temporary bare-remote tests establish only their corresponding local behavior. Real Feishu delivery, GitHub App permissions and public writes, model runs, authenticated remote pushes, and PC Scope enforcement each need execution evidence. Results from another host or an older commit do not validate the current deployment. Unverified items in documentation are not passes.
 
 # Drawbacks
 
-PC-Mate requires ongoing channel maintenance, reliable scheduling, and knowledge synchronization. Public write quality depends on redaction and summary quality, and maintainers still approve every GitHub issue, comment, and label write. Historical knowledge expires, and durable state, action records, and audit increase operational cost. Model and human capabilities affect outcomes, so neither all benefits nor all failures should be attributed to PC.
+Maintaining both SQLite and file state makes backup, troubleshooting, and recovery more complex than a single database. Per-write approval for public comments adds maintainer work, while direct issue creation requires explicit group and public-content boundaries. Agent reports can be incomplete, and both test claims and lessons need independent judgement. Platform permissions, model budgets, and operating-system isolation affect real usability.
 
 # Rationale and alternatives
 
-- **Independent Rust application**: build and run separately in this repository without moving channel business logic into PC Core.
-- **Separate application state and PC knowledge**: problems and delivery require transactions and recovery; knowledge requires retrieval, evidence, and reuse governance. Each belongs to its owning service.
-- **Approval-bound public collaboration**: prepare redacted issue, comment, and label changes automatically, then require a configured maintainer to approve the exact target, text, and case version before publication. Pull-request creation and reviewer invitations use a separate configuration authorization. Humans handle ambiguity and exceptions within an explicit operation scope.
-- **Answer first and track when needed**: ordinary questions need no ticket; sustained handling creates a problem without turning every message into a task.
-- **Reuse PC capabilities**: one service supplies knowledge bases, memory, Experience, and Skills, so real business feedback directly informs PC improvements.
+- **Independent Rust application**: channel and repository-maintenance policy stays outside PC Core and Gateway.
+- **Supervisor and agent responsibilities**: a deterministic controller owns authorization and task state; the model works within the assigned boundary.
+- **One worktree per case**: concurrent work and interrupted execution do not contaminate the shared checkout or write directly to the main branch.
+- **Separate authority for answers, implementation, and publication**: general group answering, selected-group tasks, direct issues, pending actions, and PR configuration each grant specific permissions.
+- **Lessons in PC**: reuse the memory service; review full knowledge ingestion and Experience/Skill workflows as separate extensions, not prerequisites for current delivery.
 
 # Prior art
 
-- [Knowledge-base plugin](../docs/workflows/knowledge-base.md)
-- [Create and review Experience](../docs/workflows/create-and-review-experience.md)
-- [Create and export Skills](../docs/workflows/create-and-export-skill.md)
-- [RFC 0051: Experience and Skill](0051_experience_skill_artifact_families.md)
-- [RFC 1351: Standard Skill package lifecycle](1351_standard_skill_package_lifecycle.md)
-- [Community Bot discussion #2899](https://github.com/oceanbase/powercontext/discussions/2899)
+- [PC-Mate operating guide](https://github.com/oceanbase/powercontext/blob/master/pc-mate/README.md)
+- [PC-Mate implementation conformance](https://github.com/oceanbase/powercontext/blob/master/pc-mate/docs/rfc-conformance.md)
+- [Community bot discussion #2899](https://github.com/oceanbase/powercontext/discussions/2899)
 - [PC-Mate design discussion #2922](https://github.com/oceanbase/powercontext/discussions/2922)
-- [Role-aware conversation Source #2869](https://github.com/oceanbase/powercontext/issues/2869)
-- [Knowledge-base lifecycle and acceptance #2856](https://github.com/oceanbase/powercontext/issues/2856)
+- [Knowledge-base plugin](../docs/workflows/knowledge-base.md)
+- [RFC 0051: Experience and Skill](0051_experience_skill_artifact_families.md)
 
 # Unresolved questions
 
-| Deployment decision | Owner | Decision time |
-| --- | --- | --- |
-| Connected groups, repositories, default owners, and notification scope | Community maintainer | Before connecting real platforms |
-| Public knowledge sources, maintainers, and update frequency | Knowledge maintainer | Before first real questions |
-| Redaction rules, evidence retention, and withdrawal handling | Community maintainer | Before material synchronization and public actions |
-| SQLite state location, backup and retention, model budgets, reminder intervals, and limits | Application deployment owner | At deployment |
-| Pull-request submitter and reviewers, review polling, and rework limits | Community maintainer | Before enabling pull-request automation |
+| Deployment decision | When to decide |
+| --- | --- |
+| Allowed people, answering groups, task groups, topic permissions, and maintainer identities | Before enabling each channel |
+| Direct issue creation, public-content rules, and private approval chat | Before enabling public writes |
+| GitHub App, submitter, reviewers, branch base, and authenticated push method | Before enabling code delivery |
+| PC evidence and memory Scope permissions, sources, and retention | Before enabling PC |
+| State backup, model budgets, concurrency, and process restart policy | At deployment |
 
-These are deployment parameters, not changes to the complete business design. Actual accounts, credentials, and private identifiers belong in deployment configuration.
+Real accounts, credentials, and private identifiers stay in deployment configuration, not public documentation.
 
 # Future possibilities
 
-Extend the complete workflow to more channels, multiple repositories, proactive duplicate discovery, and periodic knowledge maintenance. Personal knowledge requires separate request-identity and audience handling. Automatic code changes and pull-request creation are part of the current implementation baseline described above; arbitrary scripts, automatic merging, and cross-organization sharing remain outside this design.
+Independent extensions may add linked issue/PR/release follow-up, evidence ingestion after confirmation, knowledge correction, Experience and Skill candidate review, and more channels. Each needs identity, storage, failure recovery, and real acceptance definitions; an existing PC capability does not establish pc-mate integration. Automatic merging, full group-history import, multi-tenancy, private memory shared into groups, and multi-agent orchestration are outside this design.
