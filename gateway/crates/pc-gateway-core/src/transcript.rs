@@ -25,7 +25,9 @@
 use crate::capture_coverage::declaration;
 use crate::turn_message::last_user_index;
 use pc_gateway_protocol::{CanonicalMessage, CanonicalRequest, Role, SseFramer};
-use pc_gateway_types::{is_prepared_recall_parts, is_prepared_recall_value, is_recall_tool};
+use pc_gateway_types::{
+    is_prepared_recall_parts, is_prepared_recall_value, is_recall_tool, is_responses_output_only,
+};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -468,18 +470,25 @@ fn chat_steps(message: &CanonicalMessage, recall_calls: &HashSet<String>) -> Vec
             steps
         }
         Role::Tool => {
-            let recalled = message
+            let recall_call = message
                 .tool_call_id
                 .as_deref()
-                .is_some_and(|id| recall_calls.contains(id))
-                && is_prepared_recall_parts(&message.content);
-            if recalled {
-                Vec::new()
-            } else {
-                vec![Step::ToolOutput {
-                    output: parts_text(&message.content),
-                }]
+                .is_some_and(|id| recall_calls.contains(id));
+            let output_only = message.extra_fields.keys().all(|key| key == "name");
+            if recall_call && output_only && is_prepared_recall_parts(&message.content) {
+                return Vec::new();
             }
+            let output = if !recall_call {
+                parts_text(&message.content)
+            } else if output_only {
+                recall_parts_text(&message.content)
+            } else {
+                let mut fields = message.extra_fields.clone();
+                fields.remove("name");
+                fields.insert("content".to_owned(), Value::Array(message.content.clone()));
+                without_binary(&Value::Object(fields)).to_string()
+            };
+            vec![Step::ToolOutput { output }]
         }
         Role::User => Vec::new(),
         _ => {
@@ -561,18 +570,33 @@ fn item_steps(item: &Value, recall_calls: &HashSet<String>) -> Vec<Step> {
             steps
         }
         ItemKind::CallOutput => {
-            let recalled = item
+            let recall_call = item
                 .get("call_id")
                 .and_then(Value::as_str)
-                .is_some_and(|id| recall_calls.contains(id))
-                && item.get("output").is_some_and(is_prepared_recall_value);
-            if recalled {
-                Vec::new()
-            } else {
-                vec![Step::ToolOutput {
-                    output: fields_text(&drop_keys(item, &["id", "call_id", "status", "type"])),
-                }]
+                .is_some_and(|id| recall_calls.contains(id));
+            let output_only = is_responses_output_only(item);
+            if recall_call
+                && output_only
+                && item.get("output").is_some_and(is_prepared_recall_value)
+            {
+                return Vec::new();
             }
+            let output = if recall_call && !output_only {
+                let mut excluded = vec!["id", "call_id", "type"];
+                if item.get("status").and_then(Value::as_str) == Some("completed") {
+                    excluded.push("status");
+                }
+                without_binary(&drop_keys(item, &excluded)).to_string()
+            } else if let Some(parts) = item
+                .get("output")
+                .and_then(Value::as_array)
+                .filter(|_| recall_call)
+            {
+                recall_parts_text(parts)
+            } else {
+                fields_text(&drop_keys(item, &["id", "call_id", "status", "type"]))
+            };
+            vec![Step::ToolOutput { output }]
         }
         ItemKind::Ignored => Vec::new(),
         ItemKind::Unknown => vec![Step::Item {
@@ -692,6 +716,25 @@ fn parts_text(parts: &[Value]) -> String {
         })
         .collect();
     texts.join("\n")
+}
+
+/// Preserve extra evidence on a text block instead of projecting just its text.
+fn recall_parts_text(parts: &[Value]) -> String {
+    if parts.iter().any(|part| match part {
+        Value::String(_) => false,
+        Value::Object(fields) => match fields.get("type").and_then(Value::as_str) {
+            Some("text" | "input_text" | "output_text" | "summary_text") => {
+                fields.len() != 2 || !fields.get("text").is_some_and(Value::is_string)
+            }
+            Some(_) => false,
+            None => true,
+        },
+        _ => true,
+    }) {
+        without_binary(&Value::Array(parts.to_owned())).to_string()
+    } else {
+        parts_text(parts)
+    }
 }
 
 fn first_text(part: &Value, keys: &[&str]) -> Option<String> {
@@ -971,6 +1014,97 @@ mod tests {
                 ]),
                 "{output}"
             );
+        }
+    }
+
+    #[test]
+    fn responses_keeps_mixed_and_malformed_recall_outputs() {
+        let reuse = serde_json::json!({
+            "schema": "powercontext.prepared-context-with-reuse.v1",
+            "context": prepared_result(),
+            "reuse": {
+                "schema": "powercontext.context-reuse.v1",
+                "constraints": {
+                    "preserve": ["content", "citations", "trust", "order"],
+                    "refresh_on": ["permission_change", "source_ineligible", "context_boundary"]
+                },
+                "expires_at": "2026-12-11T08:30:00Z",
+                "binding": "fixture-binding"
+            }
+        });
+        let mut malformed_reuse = reuse.clone();
+        malformed_reuse["reuse"]["expires_at"] = Value::from("unknown");
+        let formatted_error = serde_json::json!({
+            "type": "input_text", "text": PREPARED, "error": "Recall unavailable"
+        });
+        let mcp_with_diagnostic = serde_json::json!({
+            "content": [{"type": "text", "text": PREPARED}],
+            "isError": false,
+            "structuredContent": {"message": "Recall missing citations"}
+        });
+        for (output, extra, expected) in [
+            (reuse, serde_json::json!({}), None),
+            (
+                malformed_reuse.clone(),
+                serde_json::json!({}),
+                Some(malformed_reuse.to_string()),
+            ),
+            (
+                mcp_with_diagnostic.clone(),
+                serde_json::json!({}),
+                Some(mcp_with_diagnostic.to_string()),
+            ),
+            (
+                serde_json::json!([formatted_error]),
+                serde_json::json!({}),
+                Some(serde_json::json!([formatted_error]).to_string()),
+            ),
+            (
+                Value::from(PREPARED),
+                serde_json::json!({"error": "Recall unavailable"}),
+                Some(
+                    serde_json::json!({"output": PREPARED, "error": "Recall unavailable"})
+                        .to_string(),
+                ),
+            ),
+            (
+                Value::from(PREPARED),
+                serde_json::json!({"status": "incomplete"}),
+                Some(serde_json::json!({"output": PREPARED, "status": "incomplete"}).to_string()),
+            ),
+        ] {
+            let mut result = serde_json::json!({
+                "type": "function_call_output", "call_id": "call_1", "output": output
+            });
+            result
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let mut request = chat_turn(&[]);
+            request.messages.extend([
+                item(serde_json::json!({
+                    "type": "function_call", "call_id": "call_1", "name": "prepare_context",
+                    "arguments": "{}"
+                })),
+                item(result),
+            ]);
+            let transcript = single(
+                &turn_transcript(
+                    &request,
+                    RESPONSES_FINAL,
+                    "application/json",
+                    "input",
+                    MAX_SOURCE_TOKENS,
+                )
+                .unwrap(),
+            );
+            let mut steps = vec![
+                serde_json::json!({"type": "tool_call", "name": "prepare_context", "arguments": "{}"}),
+            ];
+            if let Some(expected) = expected {
+                steps.push(serde_json::json!({"type": "tool_output", "output": expected}));
+            }
+            assert_eq!(transcript["steps"], Value::from(steps));
         }
     }
 

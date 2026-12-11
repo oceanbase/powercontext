@@ -23,4 +23,5 @@ description = "PowerContext Gateway: check API DTOs, envelope bindings and share
 serde = { workspace = true }
 serde_json = { workspace = true }
 bytes = { workspace = true }
+chrono = { workspace = true }
 thiserror = { workspace = true }

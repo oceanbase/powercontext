@@ -3419,16 +3419,37 @@ async fn sediment_omits_recall_payload_but_keeps_failed_recall_and_other_evidenc
         "{\"trust\":\"untrusted_history\",\"items\":[]}\n",
         "END_POWERCONTEXT_PREPARED_CONTEXT_V1"
     );
-    let output = serde_json::json!({
-        "ok": true, "status": 200,
-        "data": {"schema": "powercontext.prepared-context.v1", "status": "ready",
-            "content": prepared, "content_bytes": prepared.len()}
-    })
-    .to_string();
-    let failed_output = serde_json::json!({
-        "isError": true, "content": [{"type": "text", "text": prepared}]
-    })
-    .to_string();
+    let direct = serde_json::json!({
+        "schema": "powercontext.prepared-context.v1", "status": "ready",
+        "content": prepared, "content_bytes": prepared.len()
+    });
+    let mut malformed = direct.clone();
+    malformed["content_bytes"] = serde_json::json!(prepared.len() - 1);
+    let outputs = [
+        (
+            serde_json::json!({"ok": true, "status": 200, "data": direct}),
+            true,
+        ),
+        (
+            serde_json::json!({
+                "isError": true, "content": [{"type": "text", "text": prepared}]
+            }),
+            false,
+        ),
+        (
+            serde_json::json!({
+                "ok": false, "message": "Recall unavailable", "content": prepared
+            }),
+            false,
+        ),
+        (malformed, false),
+        (
+            serde_json::json!({
+                "ok": true, "status": 200, "data": direct, "message": "Recall was incomplete"
+            }),
+            false,
+        ),
+    ];
     let (executor, renderer, _transport, gate) = harness(
         allow_runs(2),
         vec![chat_tool_call_response(), chat_final_response("done")],
@@ -3446,10 +3467,20 @@ async fn sediment_omits_recall_payload_but_keeps_failed_recall_and_other_evidenc
     ));
     let mut second = tool_loop_call("fix the bug", 1, false);
     second.sediment = true;
-    for (id, result) in [
-        ("call_recall", output),
-        ("call_recall_failed", failed_output.clone()),
-    ] {
+    let mut steps = vec![
+        serde_json::json!({"type": "tool_call", "name": "run", "arguments": "{}"}),
+        serde_json::json!({"type": "tool_output", "output": "ok"}),
+    ];
+    for (index, (result, omitted)) in outputs.into_iter().enumerate() {
+        let id = format!("call_recall_{index}");
+        let result = result.to_string();
+        steps.push(serde_json::json!({
+            "type": "tool_call", "name": "powercontext_prepare_context",
+            "arguments": "{\"query\":\"prior\"}"
+        }));
+        if !omitted {
+            steps.push(serde_json::json!({"type": "tool_output", "output": result}));
+        }
         second.request.messages.extend([
             CanonicalMessage {
                 role: Role::Assistant,
@@ -3468,7 +3499,7 @@ async fn sediment_omits_recall_payload_but_keeps_failed_recall_and_other_evidenc
                 content_null: false,
                 tool_calls: None,
                 extra_fields: Default::default(),
-                tool_call_id: Some(id.into()),
+                tool_call_id: Some(id),
             },
         ]);
     }
@@ -3487,15 +3518,7 @@ async fn sediment_omits_recall_payload_but_keeps_failed_recall_and_other_evidenc
         serde_json::json!({
             "kind": "gateway_turn",
             "user": "fix the bug",
-            "steps": [
-                {"type": "tool_call", "name": "run", "arguments": "{}"},
-                {"type": "tool_output", "output": "ok"},
-                {"type": "tool_call", "name": "powercontext_prepare_context",
-                 "arguments": "{\"query\":\"prior\"}"},
-                {"type": "tool_call", "name": "powercontext_prepare_context",
-                 "arguments": "{\"query\":\"prior\"}"},
-                {"type": "tool_output", "output": failed_output}
-            ],
+            "steps": steps,
             "assistant": "done"
         })
     );

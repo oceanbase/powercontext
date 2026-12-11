@@ -1319,6 +1319,59 @@ async fn continues_history_with_plugin_prepared_context_in_opencode_tool_results
 }
 
 #[tokio::test]
+async fn retains_recall_result_errors_in_captured_sources() {
+    let omitted = "PowerContext plugin prepared context omitted by the gateway.";
+    for (route, format, key, fixture, call, result, expected) in [
+        (
+            "chat/completions",
+            "chat",
+            "messages",
+            "fantasy_chat_simple",
+            json!({"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function",
+                "function": {"name": "pc_prepare_context", "arguments": "{}"}}]}),
+            json!({"role": "tool", "tool_call_id": "call_1", "content": omitted, "error": "Recall unavailable"}),
+            json!({"content": [omitted], "error": "Recall unavailable"}),
+        ),
+        (
+            "responses",
+            "responses",
+            "input",
+            "fantasy_responses_simple",
+            json!({"type": "function_call", "call_id": "call_1", "name": "pc_prepare_context", "arguments": "{}"}),
+            json!({"type": "function_call_output", "call_id": "call_1", "output": omitted, "error": "Recall unavailable"}),
+            json!({"output": omitted, "error": "Recall unavailable"}),
+        ),
+    ] {
+        let gateway = Gateway::start_with_env(
+            vec![Reply::fixture(fixture, 0)],
+            None,
+            &[
+                ("PC_GATEWAY_SEDIMENT", "on"),
+                ("PC_GATEWAY_STEERING", "off"),
+            ],
+            false,
+        )
+        .await;
+        let mut history = request(format, "simple", false);
+        history[key].as_array_mut().unwrap().extend([call, result]);
+        let response = gateway.post(route, &history).await;
+        assert_eq!(response.status(), 200, "{route}");
+        let captures = gateway.peers.captures.lock().unwrap();
+        assert_eq!(captures.len(), 1, "{route}");
+        let transcript: Value =
+            serde_json::from_str(captures[0]["sources"][0]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            transcript["steps"],
+            json!([
+                {"type": "tool_call", "name": "pc_prepare_context", "arguments": "{}"},
+                {"type": "tool_output", "output": expected.to_string()}
+            ]),
+            "{route}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn other_unbound_context_markers_still_require_core_admission() {
     let gateway = Gateway::start(vec![], None).await;
     let marker = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1";

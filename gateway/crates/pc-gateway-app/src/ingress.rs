@@ -31,7 +31,7 @@ use pc_gateway_protocol::{
     Role,
 };
 use pc_gateway_types::{
-    is_open_code_prepared_tool_output, is_prepared_plugin_text,
+    is_open_code_prepared_tool_output, is_prepared_plugin_text, is_responses_output_only,
     OMITTED_PREPARED_CONTEXT as OMITTED_PLUGIN_CONTEXT,
 };
 use serde::Deserialize;
@@ -599,7 +599,10 @@ async fn ingress_model(
             };
             let mut omitted = false;
             for message in &mut chat.messages {
-                if message.role == "tool" && message.tool_call_id.is_some() {
+                if message.role == "tool"
+                    && message.tool_call_id.is_some()
+                    && message.extra.keys().all(|key| key == "name")
+                {
                     omitted |= omit_prepared_tool_output(&mut message.content, "text");
                 }
             }
@@ -1311,18 +1314,22 @@ fn bearer_headers(key: &str) -> Vec<(String, String)> {
 
 fn omit_prepared_tool_output(output: &mut Value, text_kind: &str) -> bool {
     if let Some(parts) = output.as_array_mut() {
-        let mut omitted = false;
-        for part in parts {
-            if part["type"].as_str() == Some(text_kind)
-                && part["text"]
-                    .as_str()
+        if let [Value::Object(part)] = parts.as_mut_slice() {
+            if part.len() == 2
+                && part.get("type").and_then(Value::as_str) == Some(text_kind)
+                && part
+                    .get("text")
+                    .and_then(Value::as_str)
                     .is_some_and(is_open_code_prepared_tool_output)
             {
-                part["text"] = Value::String(OMITTED_PLUGIN_CONTEXT.into());
-                omitted = true;
+                part.insert(
+                    "text".to_owned(),
+                    Value::String(OMITTED_PLUGIN_CONTEXT.into()),
+                );
+                return true;
             }
         }
-        return omitted;
+        return false;
     }
     if output
         .as_str()
@@ -1370,7 +1377,10 @@ fn omit_responses_plugin_context(input: &mut Vec<Value>) -> bool {
         .count();
     let mut omitted_prepared_context = false;
     input.retain_mut(|item| {
-        if item["type"].as_str() == Some("function_call_output") && item["call_id"].is_string() {
+        if item["type"].as_str() == Some("function_call_output")
+            && item["call_id"].is_string()
+            && is_responses_output_only(item)
+        {
             if let Some(output) = item.get_mut("output") {
                 omitted_prepared_context |= omit_prepared_tool_output(output, "input_text");
             }

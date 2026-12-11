@@ -185,16 +185,8 @@ pub fn is_open_code_prepared_tool_output(text: &str) -> bool {
     if !text.contains("BEGIN_POWERCONTEXT_PREPARED_") {
         return false;
     }
-    serde_json::from_str::<Value>(text).is_ok_and(|result| {
-        let data = &result["data"];
-        result["ok"].as_bool() == Some(true)
-            && data["schema"].as_str() == Some(PREPARED_CONTEXT_SCHEMA)
-            && data["status"].as_str() == Some("ready")
-            && data["content"].as_str().is_some_and(|content| {
-                data["content_bytes"].as_u64() == Some(content.len() as u64)
-                    && is_prepared_plugin_text(content)
-            })
-    })
+    serde_json::from_str::<Value>(text)
+        .is_ok_and(|result| result.as_object().is_some_and(is_open_code_success))
 }
 
 /// Tool names that perform recall rather than produce independent tool evidence.
@@ -203,6 +195,16 @@ pub fn is_recall_tool(name: &str) -> bool {
         name,
         "prepare_context" | "pc_prepare_context" | "powercontext_prepare_context"
     )
+}
+
+/// A Responses output item with no evidence outside its output field.
+pub fn is_responses_output_only(item: &Value) -> bool {
+    item.as_object().is_some_and(|fields| {
+        has_only_keys(fields, &["id", "call_id", "status", "type", "output"])
+            && fields
+                .get("status")
+                .is_none_or(|status| status.as_str() == Some("completed"))
+    })
 }
 
 /// A tool result that carries only recalled prepared context. The caller must still associate the
@@ -224,29 +226,16 @@ pub fn is_prepared_recall_text(text: &str) -> bool {
 
 /// Whether a content-parts array is one complete recall payload and nothing else.
 pub fn is_prepared_recall_parts(parts: &[Value]) -> bool {
-    match parts {
-        [] => false,
-        [part] => match part {
-            Value::String(text) => is_prepared_recall_text(text),
-            Value::Object(fields) if fields.get("text").and_then(Value::as_str).is_some() => {
-                is_prepared_recall_text(fields["text"].as_str().unwrap_or_default())
-            }
-            other => is_prepared_recall_parsed(other),
-        },
-        parts => {
-            let mut text = String::new();
-            for part in parts {
-                let Some(piece) = content_part_text(part) else {
-                    return false;
-                };
-                if !text.is_empty() {
-                    text.push('\n');
-                }
-                text.push_str(piece);
-            }
-            is_prepared_recall_text(&text)
+    if let [Value::Object(fields)] = parts {
+        if is_prepared_recall_object(fields) {
+            return true;
         }
     }
+    is_recall_text_parts(parts, |part| {
+        part.as_str().or_else(|| {
+            content_part_text(part, &["text", "input_text", "output_text", "summary_text"])
+        })
+    })
 }
 
 fn is_prepared_recall_parsed(value: &Value) -> bool {
@@ -259,77 +248,138 @@ fn is_prepared_recall_parsed(value: &Value) -> bool {
 }
 
 fn is_prepared_recall_object(fields: &Map<String, Value>) -> bool {
-    // An MCP failure is tool evidence even when it contains prepared context.
-    if fields.get("isError").and_then(Value::as_bool) == Some(true) {
-        return false;
+    // Recognize each complete wire shape. In particular, a rejected structured result must not
+    // fall back to matching its content or otherwise discard sibling evidence.
+    match fields.get("schema").and_then(Value::as_str) {
+        Some(PREPARED_CONTEXT_SCHEMA) => is_prepared_context_payload(fields),
+        Some(PREPARED_CONTEXT_WITH_REUSE_SCHEMA) => is_prepared_with_reuse(fields),
+        _ if fields.contains_key("ok") => is_open_code_success(fields),
+        _ => {
+            has_only_keys(fields, &["content", "isError"])
+                && fields
+                    .get("isError")
+                    .is_none_or(|flag| flag.as_bool() == Some(false))
+                && fields
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .is_some_and(|parts| {
+                        is_recall_text_parts(parts, |part| content_part_text(part, &["text"]))
+                    })
+        }
     }
-    if is_prepared_context_payload(fields) {
-        return true;
-    }
-    if fields.get("schema").and_then(Value::as_str) == Some(PREPARED_CONTEXT_WITH_REUSE_SCHEMA)
-        && fields
-            .get("context")
-            .and_then(Value::as_object)
-            .is_some_and(is_prepared_context_payload)
-    {
-        return true;
-    }
-    if fields.get("ok").and_then(Value::as_bool) == Some(true)
+}
+
+fn is_open_code_success(fields: &Map<String, Value>) -> bool {
+    has_only_keys(fields, &["ok", "status", "request_id", "etag", "data"])
+        && fields.get("ok").and_then(Value::as_bool) == Some(true)
+        && fields.get("status").and_then(Value::as_u64) == Some(200)
+        && ["request_id", "etag"]
+            .iter()
+            .all(|key| fields.get(*key).is_none_or(Value::is_string))
         && fields
             .get("data")
             .and_then(Value::as_object)
             .is_some_and(is_prepared_context_payload)
-    {
-        return true;
-    }
-    if let Some(parts) = fields.get("content").and_then(Value::as_array) {
-        return is_prepared_recall_parts(parts);
-    }
-    ["content", "text", "output"].iter().any(|key| {
-        fields
-            .get(*key)
-            .and_then(Value::as_str)
-            .is_some_and(is_prepared_recall_text)
-    })
 }
 
 fn is_prepared_context_payload(fields: &Map<String, Value>) -> bool {
-    if fields.get("schema").and_then(Value::as_str) != Some(PREPARED_CONTEXT_SCHEMA) {
-        return false;
-    }
-    match fields.get("status").and_then(Value::as_str) {
-        Some("ready") => {
-            let Some(content) = fields.get("content").and_then(Value::as_str) else {
-                return false;
-            };
-            fields.get("content_bytes").and_then(Value::as_u64) == Some(content.len() as u64)
-                && is_prepared_plugin_text(content)
-        }
-        Some("empty") => {
-            fields.get("content").is_none_or(Value::is_null)
-                && fields.get("content_bytes").and_then(Value::as_u64) == Some(0)
-        }
-        _ => false,
-    }
+    // A non-null receipt is additional evidence, and empty results carry no history to omit.
+    has_only_keys(
+        fields,
+        &["schema", "status", "content", "content_bytes", "receipt"],
+    ) && fields.get("schema").and_then(Value::as_str) == Some(PREPARED_CONTEXT_SCHEMA)
+        && fields.get("status").and_then(Value::as_str) == Some("ready")
+        && fields.get("receipt").is_none_or(Value::is_null)
+        && fields
+            .get("content")
+            .and_then(Value::as_str)
+            .is_some_and(|content| {
+                fields.get("content_bytes").and_then(Value::as_u64) == Some(content.len() as u64)
+                    && is_prepared_plugin_text(content)
+            })
 }
 
-fn content_part_text(part: &Value) -> Option<&str> {
-    match part {
-        Value::String(text) => Some(text),
-        Value::Object(fields) => {
-            let kind = fields.get("type").and_then(Value::as_str);
-            if kind.is_none()
-                || matches!(
-                    kind,
-                    Some("text" | "input_text" | "output_text" | "summary_text")
-                )
-            {
-                fields.get("text").and_then(Value::as_str)
-            } else {
-                None
+fn is_prepared_with_reuse(fields: &Map<String, Value>) -> bool {
+    has_only_keys(fields, &["schema", "context", "reuse"])
+        && fields
+            .get("context")
+            .and_then(Value::as_object)
+            .is_some_and(is_prepared_context_payload)
+        && fields
+            .get("reuse")
+            .and_then(Value::as_object)
+            .is_some_and(is_reuse_metadata)
+}
+
+fn is_reuse_metadata(fields: &Map<String, Value>) -> bool {
+    has_only_keys(fields, &["schema", "constraints", "expires_at", "binding"])
+        && fields.get("schema").and_then(Value::as_str) == Some("powercontext.context-reuse.v1")
+        && fields
+            .get("constraints")
+            .and_then(Value::as_object)
+            .is_some_and(|constraints| {
+                has_only_keys(constraints, &["preserve", "refresh_on"])
+                    && has_exact_values(
+                        constraints.get("preserve"),
+                        &["content", "citations", "trust", "order"],
+                    )
+                    && has_exact_values(
+                        constraints.get("refresh_on"),
+                        &["permission_change", "source_ineligible", "context_boundary"],
+                    )
+            })
+        && fields
+            .get("expires_at")
+            .and_then(Value::as_str)
+            .is_some_and(|expires_at| chrono::DateTime::parse_from_rfc3339(expires_at).is_ok())
+        && fields
+            .get("binding")
+            .and_then(Value::as_str)
+            .is_some_and(|binding| !binding.is_empty() && binding.chars().count() <= 65_536)
+}
+
+fn has_only_keys(fields: &Map<String, Value>, allowed: &[&str]) -> bool {
+    fields.keys().all(|key| allowed.contains(&key.as_str()))
+}
+
+fn has_exact_values(value: Option<&Value>, expected: &[&str]) -> bool {
+    value.and_then(Value::as_array).is_some_and(|values| {
+        values.len() == expected.len()
+            && expected
+                .iter()
+                .all(|value| values.iter().any(|item| item.as_str() == Some(*value)))
+    })
+}
+
+fn content_part_text<'a>(part: &'a Value, allowed_kinds: &[&str]) -> Option<&'a str> {
+    let fields = part.as_object()?;
+    let kind = fields.get("type")?.as_str()?;
+    if !has_only_keys(fields, &["type", "text"]) || !allowed_kinds.contains(&kind) {
+        return None;
+    }
+    fields.get("text")?.as_str()
+}
+
+fn is_recall_text_parts<'a>(
+    parts: &'a [Value],
+    text_of: impl Fn(&'a Value) -> Option<&'a str>,
+) -> bool {
+    match parts {
+        [] => false,
+        [part] => text_of(part).is_some_and(is_prepared_recall_text),
+        _ => {
+            let mut text = String::new();
+            for part in parts {
+                let Some(piece) = text_of(part).filter(|piece| !piece.trim().is_empty()) else {
+                    return false;
+                };
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(piece);
             }
+            is_prepared_recall_text(&text)
         }
-        _ => None,
     }
 }
 
