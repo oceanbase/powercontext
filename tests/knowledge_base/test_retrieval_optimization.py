@@ -635,10 +635,12 @@ def test_embedding_trims_context_and_preserves_whole_body():
         _fit_input(tokenizer, 512, text, text)
 
 
-def test_setext_siblings_and_outline_link_totals(tmp_path):
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+def test_setext_siblings_and_outline_link_totals(tmp_path, newline):
     async def scenario():
         async with indexed_library(tmp_path) as (kb, _, ingest):
-            await ingest("dst", "c", "dst.md", "A\n=\n\nStatus\n------\n\nfirst\n\nStatus\n------\n\nsecond\n")
+            source = "A\n=\n\nStatus\n------\n\nfirst\n\nStatus\n------\n\nsecond\n"
+            await ingest("dst", "c", "dst.md", source.replace("\n", newline))
             refs = "\n\n".join(f"[ref{i}](dst.md)" for i in range(205))
             await ingest("src", "c", "src.md", "# Guide\n\n" + refs)
 
@@ -649,6 +651,14 @@ def test_setext_siblings_and_outline_link_totals(tmp_path):
 
             target = await outline("dst")
             assert {s["section_key"] for s in target["outline"]} >= {"A > Status#0", "A > Status#1"}
+            for key, expected, other in [("A > Status#0", "first", "second"), ("A > Status#1", "second", "first")]:
+                page = await kb.kb_read_section(
+                    SimpleNamespace(
+                        scope_id="s1", path_params={"document_id": "dst", "revision": "1"}, query={"section_key": [key]}
+                    )
+                )
+                text = "\n".join(chunk["text"] for chunk in page["items"])
+                assert expected in text and other not in text
             assert target["in_link_count"] == (await outline("src"))["out_link_count"] == 205
 
     asyncio.run(scenario())

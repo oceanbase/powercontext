@@ -491,7 +491,7 @@ def index_text_hash(value: str) -> str:
 
 
 def _is_heading_only(text: str) -> bool:
-    if "\n" not in text:
+    if "\n" not in text and "\r" not in text:
         return bool(_HEADING_ONLY_RE.match(text))
     if not re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", text.splitlines()[-1]):
         return False
