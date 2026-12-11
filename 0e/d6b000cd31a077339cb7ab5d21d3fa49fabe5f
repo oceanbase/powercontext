@@ -1,0 +1,24 @@
+tests/knowledge_base/test_retrieval_optimization.py
+  s_7f765d4c7223be::t_73d838691a4a93 676,1132-1167
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0ed6b000cd31a077339cb7ab5d21d3fa49fabe5f",
+  "prompts": {},
+  "sessions": {
+    "s_7f765d4c7223be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215d1-561d-7c01-b28c-0a90a1cb0428",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_c227f3368828b5": 1,
+    "t_c9d2b80cfe752e": 1,
+    "t_f5b9ed942ccf23": 1
+  }
+}
