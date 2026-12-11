@@ -1,0 +1,41 @@
+docs/zh/docs/operate/database-migrations.md
+  s_2fd109f635c9fb::t_f6ee832a900bae 25
+  s_2fd109f635c9fb::t_7940075eadf03c 188
+release/upgrade-support.json
+  s_2fd109f635c9fb::t_837f946a439597 6-7
+tests/e2e/test_managed_worker_startup.py
+  s_2fd109f635c9fb::t_b06628f18cd729 21,23,26-27,29-33,48,52-57,59-62,70-77,79,82,167-178,185-209,213-232
+  s_2fd109f635c9fb::t_9718ac4f0919b0 20,58,63-69,78,81,102-103,121,210-211
+  s_2fd109f635c9fb::t_f6ee832a900bae 179-184
+  s_2fd109f635c9fb::t_735f5c0c827e5d 212
+src/powercontext/builtin/persistence/topic_memory.py
+  s_2fd109f635c9fb::t_7940075eadf03c 137,242,387,435,453,523,584,817-819
+docs/en/docs/operate/database-migrations.md
+  s_2fd109f635c9fb::t_7940075eadf03c 319
+  s_2fd109f635c9fb::t_f6ee832a900bae 75-76
+src/powercontext/builtin/runtime/composition.py
+  s_2fd109f635c9fb::t_7940075eadf03c 1289-1291,1395-1397
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4d5f5f6441685ba845ee5f55df1aad393a0044c9",
+  "prompts": {},
+  "sessions": {
+    "s_2fd109f635c9fb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a264d0-d710-76e2-80d6-8f3d23c4453a",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_7940075eadf03c": 1,
+    "t_837f946a439597": 1,
+    "t_9718ac4f0919b0": 1,
+    "t_b06628f18cd729": 1,
+    "t_f6ee832a900bae": 1
+  }
+}
