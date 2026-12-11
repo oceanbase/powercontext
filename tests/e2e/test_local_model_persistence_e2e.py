@@ -199,11 +199,27 @@ class _RealServerAdapter(FakeAdapter):
         super().__init__(tmp_path)
         self.process: subprocess.Popen[bytes] | None = None
         self.log_path = tmp_path / "live-server.log"
+        self.start_error: str | None = None
+
+    def failure_detail(self) -> str:
+        if self.start_error is None:
+            reason = "adapter start error: none recorded"
+        else:
+            reason = f"adapter start error: {self.start_error}"
+        return f"{reason}\nlive-server.log tail ({self.log_path}):\n{self._log_tail()}"
+
+    def _log_tail(self, *, limit: int = 4000) -> str:
+        try:
+            return self.log_path.read_text(encoding="utf-8", errors="ignore")[-limit:]
+        except OSError as error:
+            return f"<cannot read {self.log_path}: {error}>"
 
     def start(self, *, reload_definition: bool) -> None:
         self.events.append(f"start:{reload_definition}")
+        self.start_error = None
         if self.fail_start:
-            raise ServiceError("simulated start failure")  # noqa: TRY003
+            self.start_error = "simulated start failure"
+            raise ServiceError(self.start_error)
         assert self.definition is not None and self.definition.env_file is not None
         self._terminate_process()
         clean_env = {
@@ -224,8 +240,8 @@ class _RealServerAdapter(FakeAdapter):
         with httpx.Client(trust_env=False, timeout=2.0) as client:
             while time.monotonic() < deadline:
                 if self.process.poll() is not None:
-                    log_tail = self.log_path.read_text(encoding="utf-8", errors="ignore")[-1500:]
-                    raise ServiceError(f"Server exited unexpectedly: {log_tail}")  # noqa: TRY003
+                    self.start_error = f"Server exited unexpectedly: {self._log_tail()}"
+                    raise ServiceError(self.start_error)
                 try:
                     if client.get(f"{endpoint}/health/ready").status_code == 200:
                         self.manager = ManagerState.ACTIVE
@@ -235,7 +251,8 @@ class _RealServerAdapter(FakeAdapter):
                     pass
                 time.sleep(0.1)
         self._terminate_process()
-        raise ServiceError("Server failed readiness timeout")  # noqa: TRY003
+        self.start_error = f"Server failed readiness timeout: {self._log_tail()}"
+        raise ServiceError(self.start_error)
 
     def stop(self) -> None:
         self.events.append("stop")
@@ -311,10 +328,7 @@ def _build_live_workspace(tmp_path: Path, name: str, port: int, *, start_immedia
         controller.maintenance_path.write_text('{"phase":"manual_stopped"}', encoding="utf-8")
         return target, adapter, ops, data_dir, env_file, f"http://127.0.0.1:{port}"
     register_result = ops.handle(_apply_request(_plan(ops, "register"), "register-init"))
-    assert register_result["outcome"] == "succeeded", (
-        register_result,
-        adapter.log_path.read_text(encoding="utf-8", errors="ignore") if adapter.log_path.exists() else "",
-    )
+    assert register_result["outcome"] == "succeeded", _step_failure("register-init", register_result, adapter)
     return target, adapter, ops, data_dir, env_file, f"http://127.0.0.1:{port}"
 
 
@@ -328,6 +342,15 @@ def _reopen_ops(root: Path, target: TargetBinding, adapter: _RealServerAdapter) 
             probe=_live_probe(adapter),
             readiness_probe=_live_probe(adapter),
         ),
+    )
+
+
+def _step_failure(step: str, result: dict[str, Any], adapter: _RealServerAdapter) -> str:
+    """Describe a failed Ops step with the full result and the workspace Server log."""
+    return (
+        f"{step} did not succeed; full Ops result:\n"
+        f"{json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False, default=str)}\n"
+        f"{adapter.failure_detail()}"
     )
 
 
@@ -424,7 +447,8 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
             "secrets": {"generation_api_key": provider_state.generation_key},
         })
         assert gen_apply["outcome"] == "succeeded", gen_apply
-        assert gen_ops.handle(_apply_request(_plan(gen_ops, "start"), "start-gen-b"))["outcome"] == "succeeded"
+        gen_start = gen_ops.handle(_apply_request(_plan(gen_ops, "start"), "start-gen-b"))
+        assert gen_start["outcome"] == "succeeded", _step_failure("start-gen-b", gen_start, gen_adapter)
 
         with httpx.Client(base_url=gen_url, trust_env=False, timeout=15.0) as client:
             assert client.get("/v1/capabilities").json()["memory_extraction"] is True
@@ -448,7 +472,8 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
             generation_use_env_credential=True,
             restart=True,
         )
-        assert gen_ops.handle(_apply_request(switch_plan, "switch-gen-max"))["outcome"] == "succeeded"
+        switch_result = gen_ops.handle(_apply_request(switch_plan, "switch-gen-max"))
+        assert switch_result["outcome"] == "succeeded", _step_failure("switch-gen-max", switch_result, gen_adapter)
         with httpx.Client(base_url=gen_url, trust_env=False, timeout=15.0) as client:
             note2 = client.post(
                 "/v1/sources/content",
@@ -502,7 +527,8 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
             "secrets": {"embedding_api_key": provider_state.embedding_key},
         })
         assert emb_apply["outcome"] == "succeeded", emb_apply
-        assert emb_ops.handle(_apply_request(_plan(emb_ops, "start"), "start-emb-c"))["outcome"] == "succeeded"
+        emb_start = emb_ops.handle(_apply_request(_plan(emb_ops, "start"), "start-emb-c"))
+        assert emb_start["outcome"] == "succeeded", _step_failure("start-emb-c", emb_start, emb_adapter)
 
         with httpx.Client(base_url=emb_url, trust_env=False, timeout=15.0) as client:
             caps_c = client.get("/v1/capabilities").json()

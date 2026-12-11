@@ -351,7 +351,11 @@ def test_ci_runs_serial_e2e_once_and_keeps_the_local_full_e2e_entrypoint():
     pytest_commands = [line for line in commands if "python -m pytest" in line]
     assert len(pytest_commands) == 2
     assert "--ignore=tests/e2e/test_zcode_service_chain.py" in pytest_commands[0]
-    assert "-n 0 tests/e2e/test_zcode_service_chain.py" in pytest_commands[1]
+    assert "--ignore=tests/e2e/test_local_model_persistence_e2e.py" in pytest_commands[0]
+    assert (
+        "-n 0 tests/e2e/test_zcode_service_chain.py tests/e2e/test_local_model_persistence_e2e.py"
+        in (pytest_commands[1])
+    )
 
 
 def test_selected_scopes_have_a_complete_terminal_result_contract():
