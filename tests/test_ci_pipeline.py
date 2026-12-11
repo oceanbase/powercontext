@@ -326,9 +326,7 @@ def test_main_matrix_fallback_preserves_the_full_partitioned_coverage():
 
 def test_ci_runs_serial_e2e_once_and_keeps_the_local_full_e2e_entrypoint():
     steps = workflow("master.yml")["jobs"]["tests"]["steps"]
-    serial = next(
-        step for step in steps if step.get("name") == "Run deadline-sensitive end-to-end tests serially"
-    )
+    serial = next(step for step in steps if step.get("name") == "Run deadline-sensitive end-to-end tests serially")
     parallel = next(step for step in steps if step.get("name") == "Run remaining end-to-end tests")
     assert serial["if"] == "matrix.suite == 'e2e' && matrix.shard-index == 0"
     assert "make e2e-test-serial " in serial["run"]
