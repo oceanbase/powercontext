@@ -1,0 +1,64 @@
+src/powercontext/builtin/runtime/composition.py
+  s_f3ae7c0798f6f8::t_f9b0d8f77405bb 1274,1289-1297,1378-1380,1382-1384,1393-1397
+src/powercontext/builtin/persistence/dream_schema.py
+  s_f3ae7c0798f6f8::t_f9b0d8f77405bb 42-44,59-61,64-66,72-74
+src/powercontext/builtin/persistence/seekdb/profile.py
+  s_f3ae7c0798f6f8::t_f9b0d8f77405bb 136,140-142,167,193-195
+tests/e2e/test_managed_worker_startup.py
+  s_f3ae7c0798f6f8::t_bb7dc008b4273c 1-182
+src/powercontext/builtin/persistence/migrations/server_readiness.py
+  s_f3ae7c0798f6f8::t_f6ff6c9be759f2 48-49
+  s_f3ae7c0798f6f8::t_f9b0d8f77405bb 27,35
+docs/zh/docs/operate/database-migrations.md
+  s_f3ae7c0798f6f8::t_f9b0d8f77405bb 25-26
+  s_f3ae7c0798f6f8::t_a1b5d4532af95b 437
+src/powercontext/builtin/persistence/sqlite/profile.py
+  s_f3ae7c0798f6f8::t_f9b0d8f77405bb 101,119-121
+release/upgrade-support.json
+  s_f3ae7c0798f6f8::t_d99e19dde260dd 7
+  s_f3ae7c0798f6f8::t_f6ff6c9be759f2 6
+docs/en/docs/operate/database-migrations.md
+  s_f3ae7c0798f6f8::t_a1b5d4532af95b 73-76,817-818
+  s_f3ae7c0798f6f8::t_f9b0d8f77405bb 77
+src/powercontext/builtin/persistence/oceanbase/profile.py
+  s_f3ae7c0798f6f8::t_f9b0d8f77405bb 171,175-177,202,220-222,272,277-279
+tests/builtin/persistence/test_oceanbase_profile.py
+  s_f3ae7c0798f6f8::t_9d864ca8ed4591 50-52
+tests/builtin/persistence/test_seekdb_profile.py
+  s_f3ae7c0798f6f8::t_0649741979fd09 101-103
+tests/builtin/runtime/test_processing_composition.py
+  s_f3ae7c0798f6f8::t_7d7d8e153ba50e 197-200
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bc325956bfa70614353626d0c35745dca2c479ee",
+  "prompts": {},
+  "sessions": {
+    "s_f3ae7c0798f6f8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a264ad-7717-7093-b600-f452117c3714",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_023281fb4cb4e8": 1,
+    "t_03d1be5d79d761": 1,
+    "t_0b6dfa646d3f32": 1,
+    "t_458bf63a75202e": 1,
+    "t_4cef4a62134836": 1,
+    "t_53f7ebbd07dbef": 1,
+    "t_58838b6788d66c": 1,
+    "t_5bdfb3f37dbb2c": 1,
+    "t_a1b5d4532af95b": 1,
+    "t_a8e28ef81c1e40": 1,
+    "t_b1016768aced7b": 1,
+    "t_bb7dc008b4273c": 1,
+    "t_d99e19dde260dd": 1,
+    "t_f6ff6c9be759f2": 1,
+    "t_f9b0d8f77405bb": 1
+  }
+}
