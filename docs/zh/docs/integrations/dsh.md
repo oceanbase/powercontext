@@ -524,6 +524,13 @@ powercontext setup dsh --remove --profile desktop
 | `POWERCONTEXT_DSH_GATEWAY_API` | `openai-responses` | 路由使用的协议，也可以是 `openai-completions` |
 | `POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV` | 未设置 | DSH 用作 gateway 访问密钥的凭据名，不是密钥本身；gateway 不要求密钥时不设置 |
 | `POWERCONTEXT_DSH_FLUSH_ON_CAPTURE` | `false` | 采集后等待 Source 处理 |
+| `POWERCONTEXT_DSH_OWNER_LOCAL` | 未设置 | `true` 声明 loopback 上的 DSH Web 宿主属于你自己，[侧栏状态](#侧栏状态与诊断)因此接受它；与 patch 配置 `ownerLocal` 相同 |
+
+### 配置取值与校验
+
+- **patch 数值**：`timeoutMs` 与 `requestTimeoutMs` 取 1 到 2147483647 ms 之间的整数，`maxBytes` 取 512 到 32768 之间的整数，`flushMaxCalls` 取 1 到 16 之间的整数。值留空（如 YAML 中只写 `timeoutMs:`）时使用默认值。
+- **布尔环境变量**：接受 `true`、`false`、`1`、`0`、`yes`、`no`、`on` 或 `off`，不区分大小写；空值视为未设置。
+- **无效值**：DSH 在 `invalid config` 日志中写明原因（例如 `POWERCONTEXT_DSH_CAPTURE_PROMPTS must be a boolean`），并且不启动 PowerContext 插件；改正之前不会添加工具、Hook 或 `/pc` 命令。
 
 ### 超时预算与传输策略
 

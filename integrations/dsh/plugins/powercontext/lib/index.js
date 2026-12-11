@@ -2768,7 +2768,6 @@ function configuration(config, cwd) {
 	} catch {}
 	return {
 		valid,
-		timeoutValid: Number.isInteger(config.requestTimeoutMs) && config.requestTimeoutMs > 0 && config.requestTimeoutMs <= 4294967295,
 		summary: {
 			observation: "running_plugin",
 			endpoint: {
@@ -2895,9 +2894,9 @@ function nativeMcpCatalog(catalog, scope) {
 }
 async function diagnoseServer(runtime, cwd, signal, toolCatalog, toolScope) {
 	const config = configuration(runtime.config, cwd);
-	const checks = { configuration: !config.timeoutValid ? check("configuration", "invalid_timeout", "The plugin requestTimeoutMs is not a positive supported millisecond duration.", "Set requestTimeoutMs in the plugin patch to an integer between 1 and 4294967295, then restart DSH.") : config.valid ? check("configuration", "effective_configuration", "Using the running plugin resolved configuration.", void 0, "ok") : check("configuration", "invalid_endpoint", "The plugin base URL is not an HTTP(S) base URL without userinfo, query or fragment.", "Correct POWERCONTEXT_DSH_BASE_URL or plugin baseUrl. Put credentials in POWERCONTEXT_DSH_AUTHORIZATION and restart DSH.") };
+	const checks = { configuration: config.valid ? check("configuration", "effective_configuration", "Using the running plugin resolved configuration.", void 0, "ok") : check("configuration", "invalid_endpoint", "The plugin base URL is not an HTTP(S) base URL without userinfo, query or fragment.", "Correct POWERCONTEXT_DSH_BASE_URL or plugin baseUrl. Put credentials in POWERCONTEXT_DSH_AUTHORIZATION and restart DSH.") };
 	async function probe(operation, run) {
-		if (!config.valid || !config.timeoutValid) return check(operation, "invalid_configuration", "Not checked because the plugin configuration is invalid.", "Correct the configuration check first.", "skipped");
+		if (!config.valid) return check(operation, "invalid_configuration", "Not checked because the plugin configuration is invalid.", "Correct the configuration check first.", "skipped");
 		try {
 			signal?.throwIfAborted();
 			const result = await run();
@@ -4022,6 +4021,15 @@ function envBoolean(env, name$1) {
 		"no",
 		"off"
 	].includes(value)) return false;
+	throw new Error(`${name$1} must be a boolean`);
+}
+/** Largest delay `AbortSignal.timeout` honors; Node fires a longer one after 1 ms. */
+const MAX_TIMER_MS = 2147483647;
+/** An empty YAML value (`timeoutMs:`) arrives as null and, like an absent one, keeps the default. */
+function patchInteger(name$1, value, fallback, minimum, maximum) {
+	if (value === void 0 || value === null) return fallback;
+	if (typeof value !== "number" || !Number.isInteger(value) || value < minimum || value > maximum) throw new Error(`${name$1} must be an integer between ${minimum} and ${maximum}`);
+	return value;
 }
 function optionalText(value) {
 	const trimmed = value?.trim();
@@ -4048,27 +4056,32 @@ function resolveConfig(config = {}, env = process.env) {
 	if (config.updateChannel !== void 0 && config.updateChannel !== "stable" && config.updateChannel !== "preview") throw new Error("updateChannel must be stable or preview");
 	if (config.updateHold !== void 0 && typeof config.updateHold !== "boolean") throw new Error("updateHold must be a boolean");
 	if (config.gatewayProvider !== void 0 && typeof config.gatewayProvider !== "string") throw new Error("gatewayProvider must be a string");
-	const maxBytes = config.maxBytes ?? DEFAULTS.maxBytes;
-	if (maxBytes < 512 || maxBytes > 32768) throw new Error("maxBytes must be between 512 and 32768");
+	const timeoutMs = patchInteger("timeoutMs", config.timeoutMs, DEFAULTS.timeoutMs, 1, MAX_TIMER_MS);
+	const requestTimeoutMs = patchInteger("requestTimeoutMs", config.requestTimeoutMs, DEFAULTS.requestTimeoutMs, 1, MAX_TIMER_MS);
+	const maxBytes = patchInteger("maxBytes", config.maxBytes, DEFAULTS.maxBytes, 512, 32768);
+	const flushMaxCalls = patchInteger("flushMaxCalls", config.flushMaxCalls, DEFAULTS.flushMaxCalls, 1, 16);
+	const environmentAuthorization = envString(env, "POWERCONTEXT_DSH_AUTHORIZATION");
+	const pluginAuthorization = optionalText(config.authorization);
+	const savedAuthorization = environmentAuthorization ?? pluginAuthorization ? void 0 : storedAuthorization("dsh", env, transport.baseUrl);
 	return {
 		contextAssembly: contextAssembly(envString(env, "POWERCONTEXT_DSH_CONTEXT_ASSEMBLY"), config.contextAssembly),
 		sources: {
 			baseUrl: transport.source,
-			authorization: envString(env, "POWERCONTEXT_DSH_AUTHORIZATION") ? "environment" : optionalText(config.authorization) ? "plugin" : "default",
+			authorization: environmentAuthorization ? "environment" : pluginAuthorization ? "plugin" : savedAuthorization ? "saved" : "default",
 			scopeId: envString(env, "POWERCONTEXT_DSH_SCOPE_ID") ? "environment" : optionalText(config.scopeId) ? "plugin" : "default"
 		},
 		baseUrl: transport.baseUrl,
 		allowInsecureHttp: transport.allowInsecureHttp,
-		authorization: envString(env, "POWERCONTEXT_DSH_AUTHORIZATION") ?? optionalText(config.authorization) ?? storedAuthorization("dsh", env, transport.baseUrl),
+		authorization: environmentAuthorization ?? pluginAuthorization ?? savedAuthorization,
 		scopeId: envString(env, "POWERCONTEXT_DSH_SCOPE_ID") ?? optionalText(config.scopeId),
-		timeoutMs: config.timeoutMs ?? DEFAULTS.timeoutMs,
-		requestTimeoutMs: config.requestTimeoutMs ?? DEFAULTS.requestTimeoutMs,
+		timeoutMs,
+		requestTimeoutMs,
 		maxBytes,
 		promptRecall: envBoolean(env, "POWERCONTEXT_DSH_PROMPT_RECALL") ?? config.promptRecall ?? DEFAULTS.promptRecall,
 		gatewayProvider: envString(env, "POWERCONTEXT_DSH_GATEWAY_PROVIDER") ?? optionalText(config.gatewayProvider),
 		capturePrompts: envBoolean(env, "POWERCONTEXT_DSH_CAPTURE_PROMPTS") ?? config.capturePrompts ?? DEFAULTS.capturePrompts,
 		flushOnCapture: envBoolean(env, "POWERCONTEXT_DSH_FLUSH_ON_CAPTURE") ?? config.flushOnCapture ?? DEFAULTS.flushOnCapture,
-		flushMaxCalls: config.flushMaxCalls ?? DEFAULTS.flushMaxCalls,
+		flushMaxCalls,
 		ownerLocal: ownerLocal(env, config.ownerLocal),
 		updateChannel: config.updateChannel,
 		updateHold: config.updateHold,

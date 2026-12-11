@@ -979,8 +979,16 @@ with `--dsh-command /path/to/Desktop/resources/runtime/cli/bin/dsh` (`dsh.cmd` o
 | `POWERCONTEXT_DSH_GATEWAY_API` | `openai-responses` | Protocol of the route; `openai-completions` is also accepted |
 | `POWERCONTEXT_DSH_GATEWAY_API_KEY_ENV` | unset | Name of the credential DSH uses as the gateway access key, not the key itself; leave unset when the gateway requires no key |
 | `POWERCONTEXT_DSH_FLUSH_ON_CAPTURE` | `false` | Wait for Source processing after capture |
+| `POWERCONTEXT_DSH_OWNER_LOCAL` | unset | `true` asserts that a loopback DSH Web host is your own, so the [status sidebar](#sidebar-status-and-diagnostics) accepts it; same as the patch setting `ownerLocal` |
 
-`timeoutMs`, `requestTimeoutMs`, `maxBytes`, and `flushMaxCalls` are plugin patch settings. Server unavailability fails open for recall and capture; restart `dsh web` after changing these variables.
+`timeoutMs`, `requestTimeoutMs`, `maxBytes`, and `flushMaxCalls` are plugin patch settings: the two timeouts take an
+integer from 1 to 2147483647 milliseconds, `maxBytes` an integer from 512 to 32768, and `flushMaxCalls` an integer
+from 1 to 16. An empty value, such as `timeoutMs:` with nothing after it in YAML, uses the default. The boolean
+variables accept `true`, `false`, `1`, `0`, `yes`, `no`, `on`, or `off` in any case, and an empty value counts as
+unset. If a setting or variable has an invalid value, DSH logs `invalid config` with the reason, such as
+`POWERCONTEXT_DSH_CAPTURE_PROMPTS must be a boolean`, and does not start the PowerContext plugin, so it adds no tools,
+hooks, or `/pc` commands until the value is corrected. Server unavailability fails open for recall and capture;
+restart `dsh web` after changing these variables.
 
 Before each model step, automatic Scope resolution, preparation, and capture share `timeoutMs` (4000 ms by
 default), and each request is limited to `requestTimeoutMs` (3000 ms by default). The step waits for this budget, so
