@@ -2227,6 +2227,12 @@ class ContextCheckResult(BaseModel):
             min_length=1,
         ),
     ] = None
+    early_release: Annotated[
+        StrictBool | None,
+        Field(
+            description="Present and true only on a before_send allow issued while protection is disabled. The executor may forward the response of this request to its caller while it arrives. The completed response still requires before_release with this request's binding."
+        ),
+    ] = None
     target_endpoint: Annotated[
         StrictStr | None,
         Field(
@@ -3889,7 +3895,6 @@ class PromptKey(StrEnum):
 
 class SchemaVersion(StrEnum):
     POWERCONTEXT_PROMPT_V1 = "powercontext.prompt.v1"
-    POWERCONTEXT_PROMPT_V2 = "powercontext.prompt.v2"
 
 
 class Mode4(StrEnum):
@@ -3990,7 +3995,12 @@ class PromptConfiguration(BaseModel):
     status: Status4
     reason: Annotated[Reason2 | None, Field(...)]
     mode: Mode4
-    system_prompt_id: StrictStr | None = None
+    system_prompt_id: Annotated[
+        StrictStr | None, Field(description="Deployment entry actually selected for this operation.")
+    ] = None
+    system_prompt_version: Annotated[
+        StrictInt | None, Field(description="Version of the selected deployment entry.", ge=1)
+    ] = None
     artifact: Annotated[ArtifactReference | None, Field(...)]
     artifact_etag: Annotated[
         StrictStr | None,
@@ -3998,6 +4008,22 @@ class PromptConfiguration(BaseModel):
     ]
     effective: Annotated[PromptInstructions | None, Field(...)]
     builtin: Annotated[BuiltinPromptInstructions | None, Field(...)]
+
+
+class DeploymentPromptAssignment(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    entry_id: Annotated[StrictStr | None, Field(pattern="^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")]
+    revision: Annotated[StrictInt, Field(ge=0)]
+
+
+class SetDeploymentPromptAssignment(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    entry_id: Annotated[StrictStr | None, Field(pattern="^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")]
+    expected_revision: Annotated[StrictInt, Field(ge=0)]
 
 
 class GeneratePromptDemonstrationsRequest(BaseModel):
@@ -6190,9 +6216,6 @@ class PromptContent(BaseModel):
     mode: Mode4
     instructions: Annotated[StrictStr, Field(max_length=32768)]
     demonstrations: Annotated[list[PromptDemonstration], Field(max_length=50)]
-    system_prompt_id: Annotated[
-        StrictStr | None, Field(max_length=128, pattern="^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
-    ] = None
 
 
 class ReplaceMemoryArtifactContent(BaseModel):

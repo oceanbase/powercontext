@@ -211,9 +211,7 @@ class PromptManagementWriter(_RepositoryFamilyWriter):
         /,
     ) -> Prompt:
         validated = cast(PromptContent, content)
-        self._registry.validate(
-            current.artifact_id, validated, current_system_prompt_id=cast(Prompt, current).content.system_prompt_id
-        )
+        self._registry.validate(current.artifact_id, validated)
         return cast(Prompt, await self._revise_artifact(connection, scope_id, current, validated, direct_source))
 
     async def commit_reviewed(
@@ -228,19 +226,7 @@ class PromptManagementWriter(_RepositoryFamilyWriter):
     ) -> Prompt:
         """Publish a reviewed configuration using the normal Prompt validation and Artifact CAS."""
 
-        # A review cannot bind, change, or clear the deployment system prompt a Scope selected.
-        system_prompt_id = current.content.system_prompt_id
-        content = content.model_copy(
-            update={
-                "system_prompt_id": system_prompt_id,
-                "schema_version": (
-                    "powercontext.prompt.v2"
-                    if system_prompt_id is not None and content.schema_version != "powercontext.prompt.v2"
-                    else content.schema_version
-                ),
-            }
-        )
-        self._registry.validate(current.artifact_id, content, current_system_prompt_id=system_prompt_id)
+        self._registry.validate(current.artifact_id, content)
         return cast(
             Prompt,
             await self._artifacts.revise(

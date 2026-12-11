@@ -2506,6 +2506,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/scopes/{scope_id}/prompt-assignment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the Scope deployment guidance assignment. */
+        get: operations["get_deployment_prompt_assignment"];
+        /** Set or clear the Scope deployment guidance assignment. */
+        put: operations["set_deployment_prompt_assignment"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/scopes/{scope_id}/prompts/{prompt_key}": {
         parameters: {
             query?: never;
@@ -2515,7 +2533,7 @@ export interface paths {
         };
         /**
          * Read scoped Prompt configuration and built-in defaults
-         * @description Read one saved Prompt head and the current Runtime's built-in instructions without creating a revision or calling inference. Auto selects the built-in instructions even when an Auto revision exists. Disabled built-in operations remain readable; effective and builtin are null for externally managed components. Status describes availability, not whether returning the configured text executes it. A saved head additionally requires its Artifact read permission. artifact_etag is the condition for replacing that Artifact; it is not an ETag for this combined view.
+         * @description Read one saved Prompt head and the current Runtime's built-in instructions without creating a revision or calling inference. Auto uses the assigned deployment guidance when available for this operation. Disabled built-in operations remain readable; effective and builtin are null for externally managed components. Status describes availability, not whether returning the configured text executes it. A saved head additionally requires its Artifact read permission. artifact_etag is the condition for replacing that Artifact; it is not an ETag for this combined view.
          */
         get: operations["get_prompt_configuration"];
         put?: never;
@@ -4796,6 +4814,8 @@ export interface components {
             correlate_until?: string;
             /** @description Present only for allow, bound to this phase, identity, target, policy, and exact payload. */
             binding?: string;
+            /** @description Present and true only on a before_send allow issued while protection is disabled. The executor may forward the response of this request to its caller while it arrives. The completed response still requires before_release with this request's binding. */
+            early_release?: boolean;
             /** @description Exact Core-configured endpoint, present only on an allow for before_send when X-PowerContext-Resolve-Target was authorized for a service principal. */
             target_endpoint?: string;
             /**
@@ -6088,12 +6108,11 @@ export interface components {
         /** @description Canonical content is limited to 256 KiB. Auto requires empty instructions and demonstrations; Custom requires non-blank trimmed NFC instructions. Demonstrations must match the registered operation types. */
         PromptContent: {
             /** @enum {string} */
-            schema_version: "powercontext.prompt.v1" | "powercontext.prompt.v2";
+            schema_version: "powercontext.prompt.v1";
             /** @enum {string} */
             mode: "auto" | "custom";
             instructions: string;
             demonstrations: components["schemas"]["PromptDemonstration"][];
-            system_prompt_id?: string | null;
         };
         /** @description A typed input/output pair limited to 64 KiB of canonical JSON. */
         PromptDemonstration: {
@@ -6133,12 +6152,23 @@ export interface components {
             reason: "operation_disabled" | "provider_not_configured" | "injected_component" | null;
             /** @enum {string} */
             mode: "auto" | "custom";
+            /** @description Deployment entry actually selected for this operation. */
             system_prompt_id?: string | null;
+            /** @description Version of the selected deployment entry. */
+            system_prompt_version?: number | null;
             artifact: components["schemas"]["ArtifactReference"] | null;
             /** @description ETag of the saved Artifact head for If-Match; null when no configuration has been saved. */
             artifact_etag: string | null;
             effective: components["schemas"]["PromptInstructions"] | null;
             builtin: components["schemas"]["BuiltinPromptInstructions"] | null;
+        };
+        DeploymentPromptAssignment: {
+            entry_id: string | null;
+            revision: number;
+        };
+        SetDeploymentPromptAssignment: {
+            entry_id: string | null;
+            expected_revision: number;
         };
         GeneratePromptDemonstrationsRequest: {
             instructions: string;
@@ -11202,6 +11232,68 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             410: components["responses"]["CursorExpired"];
+            422: components["responses"]["InvalidRequest"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    get_deployment_prompt_assignment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scope_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current Scope assignment, with revision zero when no assignment has been stored. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeploymentPromptAssignment"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["InvalidRequest"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    set_deployment_prompt_assignment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scope_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetDeploymentPromptAssignment"];
+            };
+        };
+        responses: {
+            /** @description Current Scope assignment, with revision zero when no assignment has been stored. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeploymentPromptAssignment"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["InvalidRequest"];
             500: components["responses"]["InternalError"];
             503: components["responses"]["Unavailable"];

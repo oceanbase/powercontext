@@ -17,20 +17,11 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import replace
-from typing import Any, cast
 
 import pytest
 from pydantic import BaseModel, JsonValue
-from sqlalchemy.ext.asyncio import AsyncConnection
 
-from powercontext.builtin.artifacts.prompt import (
-    PROMPT_KEYS,
-    Prompt,
-    PromptContent,
-    PromptError,
-    PromptRegistry,
-    SystemPromptEntry,
-)
+from powercontext.builtin.artifacts.prompt import PROMPT_KEYS, Prompt, PromptError, PromptRegistry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
 from powercontext.builtin.persistence.artifacts import ArtifactRepository
 from powercontext.builtin.persistence.family_management import FamilyManagementWriterRegistry, PromptManagementWriter
@@ -338,45 +329,3 @@ def test_atomic_memory_replace_rejects_rollback_fields() -> None:
     write = ArtifactWrite(content={"kind": "fact", "text": "x"}, restored_from_revision=1, reason="Restore memory")
     with pytest.raises(InvalidBaseAccessRequestError, match="is not supported for atomic-memory"):
         merged_source_revision("atomic-memory", write, _EmptyCommand())
-
-
-class _CapturingArtifacts:
-    def __init__(self) -> None:
-        self.draft: Any = None
-
-    async def revise(self, connection, scope_id, current, draft):
-        self.draft = draft
-        return current
-
-
-def test_reviewed_prompt_keeps_the_current_system_prompt_binding() -> None:
-    registry = PromptRegistry(
-        builtin_prompt_definitions(),
-        supported=frozenset(PROMPT_KEYS),
-        system_prompts={"deployment-baseline": SystemPromptEntry(version=1, keys={"memory.extract": "Baseline."})},
-    )
-    artifacts = _CapturingArtifacts()
-    writer = PromptManagementWriter(cast(ArtifactRepository, artifacts), registry)
-    current = Prompt(
-        artifact_id="memory.extract",
-        revision=3,
-        content=PromptContent(
-            schema_version="powercontext.prompt.v2",
-            mode="auto",
-            instructions="",
-            demonstrations=(),
-            system_prompt_id="deployment-baseline",
-        ),
-    )
-    candidate = PromptContent(
-        schema_version="powercontext.prompt.v1", mode="custom", instructions="Reviewed guidance.", demonstrations=()
-    )
-
-    asyncio.run(
-        writer.commit_reviewed(cast(AsyncConnection, None), "scope-a", current, candidate, sources=(), artifacts=())
-    )
-
-    assert artifacts.draft is not None
-    assert artifacts.draft.content.system_prompt_id == "deployment-baseline"
-    assert artifacts.draft.content.schema_version == "powercontext.prompt.v2"
-    assert artifacts.draft.content.instructions == "Reviewed guidance."

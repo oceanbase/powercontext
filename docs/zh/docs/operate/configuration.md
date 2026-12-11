@@ -21,7 +21,7 @@ PowerContext 进程启动时从环境变量读取配置。当前工作目录存�
 
 | 变量 | 默认值 | 含义 |
 | --- | --- | --- |
-| `POWERCONTEXT_SERVER_SYSTEM_PROMPTS` | `{}` | JSON 对象，键为绑定标识符，每个条目包含正整数 `version` 和 `keys`。后者按已注册的 Prompt key 提供完整文本 |
+| `POWERCONTEXT_SERVER_SYSTEM_PROMPTS` | `{}` | JSON 对象，键为绑定标识符，每个条目包含正整数 `version` 和 `keys`。后者按支持的 Prompt key 提供替换用的默认指导 |
 
 JSON 示例与 Scope 绑定步骤见[部署方系统提示词](../workflows/manage-prompts.md#部署方系统提示词)。
 

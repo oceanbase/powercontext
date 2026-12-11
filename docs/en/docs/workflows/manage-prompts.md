@@ -65,24 +65,20 @@ for the same operation:
 export POWERCONTEXT_SERVER_SYSTEM_PROMPTS='{"personal":{"version":1,"keys":{"profile.generate":"Summarize durable preferences evidenced by these sources."}},"group":{"version":1,"keys":{"profile.generate":"Summarize shared working agreements evidenced by these sources."}}}'
 ```
 
-A deployment may define complete system prompts through the server `system_prompts` setting. Each entry has a
-`version` and text per Prompt key. A Scope can only reference a configured identifier; Prompt writes cannot submit or
-override the prompt body. Bindings use `system_prompt_id` in `powercontext.prompt.v2` content. Without a binding the
-existing built-in behavior is unchanged, and `powercontext.prompt.v1` content remains valid but cannot bind.
-A new or changed identifier that is not configured for the current Prompt key is rejected with
-`422 / unknown_system_prompt_id`. If the deployment later removes a bound identifier, resolution falls back to
-built-in instructions and logs an error. Guidance edits can still save and preserve that binding. Operations using an
-application-supplied generator reject new bindings with `422 / prompt_customization_unavailable`.
+Configure named, versioned entries in the Server's `system_prompts` setting. Each entry can supply default guidance for
+Atomic Memory extraction and reconciliation, Topic Memory stages, and Profile generation. Built-in operations use
+Server-owned invariants followed by the selected default guidance. Custom instructions and demonstrations follow that
+base. A configured entry can omit a key to keep that operation's ordinary behavior.
 
-When bound, Auto uses the deployment text as the complete system prompt. Custom appends Scope instructions and
-demonstrations after that text and cannot replace or bypass it. Output schemas, tools, permissions, content admission,
-and reconcile policy remain unchanged. Saving instructions or demonstrations in the Dashboard preserves the current
-binding instead of changing or clearing it. In enforced mode, first binding, changing, and clearing `system_prompt_id`
-require `SERVER_ADMIN`; ordinary guidance edits that keep the binding unchanged retain the existing `scope.admin`
-authority. `disabled` mode keeps the single-machine trust model. Deployment configuration is applied at startup and is
-not hot-reloaded. Dashboard saves without a binding use `powercontext.prompt.v1` so older readers can still read those
-revisions. A revision saved with a binding uses v2 and requires a v2-aware reader. The Prompt configuration response includes the saved binding ID. When Auto uses a deployment
-prompt, `effective` is null and the Dashboard shows the deployment source. The deployment text stays on the server.
+A Server administrator can read the Scope assignment with `GET /v1/scopes/{scope_id}/prompt-assignment`. Send a
+`PUT` to the same path with `{"entry_id":"personal","expected_revision":0}` for the first assignment. Use the returned
+revision for later writes. Set `entry_id` to null to clear the assignment. Both routes require `server.admin` in enforced
+mode. A stale revision returns `409 / system_prompt_assignment_conflict`.
+
+Scope Prompt edits, reviews and rollbacks keep using `powercontext.prompt.v1`. The assignment has its own history.
+If an assigned entry is removed from deployment configuration, covered inference fails before model dispatch with
+`system_prompt_entry_missing`. Restore the entry or clear the assignment to resume inference. The Prompt read view and
+traces expose the effective entry ID and version. Deployment guidance text stays on the Server.
 
 ## Topic Memory content requirements
 

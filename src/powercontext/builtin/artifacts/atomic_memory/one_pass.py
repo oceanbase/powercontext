@@ -163,7 +163,9 @@ def one_pass_instructions(
             _RECONCILIATION_RULES
             if reconciliation_system_prompt is None
             else (
-                "Apply these deployment rules for reconciliation in steps 2 and 3, "
+                "Restating a supported fact in other words or adding confirming evidence is a noop. "
+                "Keep independent applicability and temporal conditions distinct. "
+                "Apply this deployment guidance for reconciliation in steps 2 and 3, "
                 "using the operation and reply formats in this conversation:\n" + reconciliation_system_prompt.strip()
             )
         ),

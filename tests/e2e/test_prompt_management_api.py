@@ -27,7 +27,7 @@ from pydantic_ai.models.function import FunctionModel
 from sqlalchemy.exc import IntegrityError
 
 from powercontext.builtin.artifacts.memory import MemoryExtractionProfile, memory_extraction_instructions
-from powercontext.builtin.artifacts.prompt import GeneratePromptDemonstrations
+from powercontext.builtin.artifacts.prompt import GeneratePromptDemonstrations, SystemPromptEntry
 from powercontext.builtin.inference import InvalidInferenceOutputError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.persistence.tables import ARTIFACTS_TABLE
@@ -253,6 +253,9 @@ def test_prompt_http_history_generation_and_scoped_inference(
         settings=ServerSettings(
             database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'prompts.db'}"),
             inference=InferenceConfig(generation_model="test:prompt"),
+            system_prompts={
+                "personal": SystemPromptEntry(version=2, keys={"atomic_memory.extract": "Private deployment guidance."})
+            },
             auth=BearerAuthConfig(
                 enabled=access_mode == "enforced", token=SecretStr(token) if access_mode == "enforced" else None
             ),
@@ -292,6 +295,21 @@ def test_prompt_http_history_generation_and_scoped_inference(
             assert initial.mode == "auto" and initial.artifact is None
             assert initial.effective is not None and initial.builtin is not None
             assert initial.effective.instructions == initial.builtin.instructions
+            assignment_path = f"/v1/scopes/{scope}/prompt-assignment"
+            assert (await transport.get(assignment_path)).json() == {"entry_id": None, "revision": 0}
+            assigned = await transport.put(assignment_path, json={"entry_id": "personal", "expected_revision": 0})
+            assert assigned.status_code == 200, assigned.text
+            assert assigned.json() == {"entry_id": "personal", "revision": 1}
+            stale_assignment = await transport.put(assignment_path, json={"entry_id": None, "expected_revision": 0})
+            assert stale_assignment.status_code == 409, stale_assignment.text
+            bound_auto = await client.get_prompt_configuration(scope, "atomic_memory.extract")
+            assert (bound_auto.system_prompt_id, bound_auto.system_prompt_version) == ("personal", 2)
+            assert bound_auto.effective is None
+            assert "Private deployment guidance." not in bound_auto.model_dump_json()
+            assert (await transport.get(f"/v1/scopes/{scopes[1]}/prompt-assignment")).json() == {
+                "entry_id": None,
+                "revision": 0,
+            }
             for scoped, label in zip(scopes, ("Alpha", "Beta"), strict=True):
                 created = await client.create_artifact(
                     scoped,
@@ -388,7 +406,8 @@ def test_prompt_http_history_generation_and_scoped_inference(
             auto_configuration = await client.get_prompt_configuration(scope, "atomic_memory.extract")
             assert auto_configuration.mode == "auto" and auto_configuration.artifact is not None
             assert auto_configuration.artifact.revision == 2
-            assert auto_configuration.effective == initial.effective
+            assert auto_configuration.effective is None
+            assert (auto_configuration.system_prompt_id, auto_configuration.system_prompt_version) == ("personal", 2)
             assert auto_configuration.artifact_etag == '"revision:2"'
             with pytest.raises(ServerResponseError) as stale:
                 await client.replace_artifact(
@@ -412,6 +431,11 @@ def test_prompt_http_history_generation_and_scoped_inference(
             assert restored_configuration.artifact is not None and restored_configuration.artifact.revision == 3
             assert restored_configuration.effective is not None
             assert restored_configuration.effective.instructions == "Alpha rule."
+            assert (restored_configuration.system_prompt_id, restored_configuration.system_prompt_version) == (
+                "personal",
+                2,
+            )
+            assert "Private deployment guidance." not in restored_configuration.model_dump_json()
             assert restored_configuration.builtin == initial.builtin
             page = await client.list_artifact_revisions(
                 scope, "prompt", "atomic_memory.extract", ListArtifactRevisionsRequest(limit=1)
@@ -430,6 +454,12 @@ def test_prompt_http_history_generation_and_scoped_inference(
             assert wrong_scope.value.status_code == 400
             other_scope_prompt = await client.get_artifact(scopes[1], "prompt", "atomic_memory.extract")
             assert other_scope_prompt is not None and other_scope_prompt.revision == 1
+            cleared = await transport.put(assignment_path, json={"entry_id": None, "expected_revision": 1})
+            assert cleared.status_code == 200, cleared.text
+            assert cleared.json() == {"entry_id": None, "revision": 2}
+            unbound = await client.get_prompt_configuration(scope, "atomic_memory.extract")
+            assert unbound.system_prompt_id is None
+            assert unbound.artifact == restored_configuration.artifact
             assert (
                 await transport.post(
                     f"/v1/scopes/{scope}/prompts/atomic_memory.extract/demonstrations",

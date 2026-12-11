@@ -88,19 +88,18 @@ Scope 角色被撤销后，拥有 Prompt Artifact 也不能继续修改它。
 export POWERCONTEXT_SERVER_SYSTEM_PROMPTS='{"personal":{"version":1,"keys":{"profile.generate":"总结资料中有证据支持的长期偏好。"}},"group":{"version":1,"keys":{"profile.generate":"总结资料中有证据支持的团队协作约定。"}}}'
 ```
 
-部署方可以在服务端设置的 `system_prompts` 中提供完整的系统提示词，每个条目包含 `version` 和按 Prompt key
-提供的文本。Scope 只能引用已配置的标识符，不能通过 Prompt 写入提交或覆盖提示词正文。绑定使用
-`powercontext.prompt.v2` 内容的 `system_prompt_id`；未绑定时保持原有内置行为，`powercontext.prompt.v1`
-内容仍然有效且不能绑定。新绑定或变更绑定时，如果标识符未配置或未覆盖当前 Prompt key，则返回
-`422 / unknown_system_prompt_id`。部署方移除已绑定的标识符后，推理会回退到内置指令并记录错误日志。
-用户仍可保存指导，原绑定会保留。应用自带生成器的操作拒绝新绑定，返回 `422 / prompt_customization_unavailable`。
+在 Server 的 `system_prompts` 设置里配置带名称和版本的条目。条目可以为 Atomic Memory 的提取与协调、
+Topic Memory 的各阶段以及 Profile 生成提供默认指导。内置操作先采用服务端固定约束，再采用选中的默认指导。
+Custom 指令和示例附在其后。条目中省略某个 key 时，该操作沿用原有行为。
 
-绑定时 Auto 使用部署方提供的完整文本作为系统提示词；Custom 在该文本之后追加 Scope 指令和示例，不能替换
-或绕过系统提示词。输出结构、工具、权限、内容准入和 reconcile 策略保持不变。Dashboard 保存指令和演示时会
-原样保留当前绑定，不会修改或清空它。enforced 模式下，首次绑定、修改和清空 `system_prompt_id` 需要
-`SERVER_ADMIN`；不改变绑定的普通指令编辑仍使用现有的 `scope.admin` 权限。`disabled` 模式沿用单机信任模型。
-部署方配置在启动时生效，不热加载。Dashboard 保存未绑定的内容时使用 `powercontext.prompt.v1`，旧版本仍能读取。带绑定的修订使用 v2，需要支持 v2 的版本读取。提示词配置接口返回已保存的绑定 ID。Auto 使用部署提示词时，
-`effective` 为 null，Dashboard 显示部署来源，提示词正文保留在服务端。
+Server 管理员可用 `GET /v1/scopes/{scope_id}/prompt-assignment` 读取当前 Scope 的绑定。首次绑定时向同一路径
+发送 `PUT`，请求体为 `{"entry_id":"personal","expected_revision":0}`。后续修改携带返回的版本，
+将 `entry_id` 置为 null 可清除绑定。在 enforced 模式下，这两个接口都要求 `server.admin`。
+版本过期返回 `409 / system_prompt_assignment_conflict`。
+
+Scope 的 Prompt 编辑、审查和回滚继续使用 `powercontext.prompt.v1`，绑定有自己的历史。
+部署配置移除已绑定的条目时，受覆盖的操作会在调用模型前返回 `system_prompt_entry_missing`。
+恢复条目或清除绑定后即可恢复推理。Prompt 读取视图和追踪只报告实际生效的条目 ID 和版本，部署指导正文保留在 Server。
 
 ## Topic Memory 内容要求
 

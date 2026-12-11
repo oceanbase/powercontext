@@ -156,15 +156,15 @@ def test_one_pass_uses_the_bound_reconciliation_system_prompt(tmp_path: Path, mo
         system_prompts={"baseline": SystemPromptEntry(version=1, keys={key: deployment_rules})},
     )
     content = PromptContent(
-        schema_version="powercontext.prompt.v2",
+        schema_version="powercontext.prompt.v1",
         mode=mode,
         instructions=user_guidance if mode == "custom" else "",
         demonstrations=(),
-        system_prompt_id="baseline",
     )
     conversation = _Conversation(_facts("rollout budget"), {"operations": [_write("create", BUDGET_100)]})
 
     async def scenario(contexts, memory) -> None:
+        await contexts.prompts.write_assignment(SCOPE, "baseline", 0)
         await contexts.records.capture_source(SCOPE, "content", "first", BUDGET_100, {})
         await contexts.records.create_artifact(
             SCOPE, "prompt", ArtifactWrite(content=content.model_dump(mode="json"), prompt_key=key)

@@ -27,7 +27,9 @@ class PromptError(ValueError):
             "prompt_customization_unavailable": "The effective component cannot honor a custom Prompt",
             "prompt_definition_incompatible": "Prompt demonstrations do not match the deployed Definition",
             "invalid_prompt_content": "Prompt content does not satisfy the registered content contract",
-            "unknown_system_prompt_id": "The system prompt identifier is not configured for this operation",
+            "system_prompt_entry_missing": "The assigned deployment guidance entry is missing",
+            "system_prompt_assignment_conflict": "The Scope assignment revision changed",
+            "unknown_system_prompt_id": "The deployment guidance entry is not configured",
             "invalid_prompt_demonstrations": "The provider did not return the required valid demonstrations",
             "invalid_handoff_generation": "Handoff generation provenance could not be verified",
         }

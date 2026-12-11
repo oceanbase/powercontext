@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import json
-import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from hashlib import sha256
@@ -27,7 +26,6 @@ from typing import Literal
 import rfc8785
 from pydantic import BaseModel
 
-from powercontext._logging import log_safely
 from powercontext.builtin.artifacts.prompt.errors import PromptError
 from powercontext.builtin.artifacts.prompt.models import (
     PROMPT_KEYS,
@@ -40,7 +38,13 @@ from powercontext.builtin.artifacts.prompt.models import (
 )
 
 PROMPT_COMPILER_VERSION = "powercontext.prompt.compiler.v1"
-logger = logging.getLogger(__name__)
+
+
+def scope_guidance_json(instructions: str, demonstrations: Iterable[BaseModel]) -> str:
+    return rfc8785.dumps({
+        "instructions": instructions,
+        "demonstrations": [item.model_dump(mode="json") for item in demonstrations],
+    }).decode("utf-8")
 
 
 @dataclass(frozen=True)
@@ -56,6 +60,8 @@ class PromptDefinition:
     default_instructions: str
     builtin_profile: Literal["coding", "conversation"] | None = None
     noop_field: Literal["candidates", "proposal", "content"] | None = None
+    deployment_configurable: bool = False
+    deployment_invariants: str | None = None
 
     def __post_init__(self) -> None:
         versions_and_guidance = (
@@ -96,54 +102,37 @@ class PromptDefinition:
         value = output.model_dump(mode="json")[self.noop_field]
         return value is None or value == []
 
-    def system_prompt(
-        self,
-        system_prompt_id: str | None,
-        system_prompts: Mapping[str, SystemPromptEntry] | None,
-        /,
-    ) -> tuple[str | None, int | None]:
-        """Return deployment text for this operation, or None when it is not configured."""
-
-        if system_prompt_id is None:
-            return None, None
-        entry = None if system_prompts is None else system_prompts.get(system_prompt_id)
-        text = None if entry is None else entry.keys.get(self.key)
-        if entry is None or text is None:
-            log_safely(
-                logger,
-                logging.ERROR,
-                "Configured system prompt is unavailable for this operation; using built-in instructions",
-                extra={"operation": self.key, "reason": "system_prompt_unconfigured"},
-            )
-            return None, None
-        return text, entry.version
-
     def resolve(
         self,
         scope_id: str,
         prompt: Prompt | None,
         /,
         *,
+        assignment: str | None = None,
         system_prompts: Mapping[str, SystemPromptEntry] | None = None,
     ) -> ResolvedPrompt:
         """Prefer the deployment system prompt, then append Scope-owned guidance as bounded JSON."""
 
         custom = prompt is not None and prompt.content.mode == "custom"
         content = prompt.content if custom and prompt is not None else None
-        configured_id = None if prompt is None else prompt.content.system_prompt_id
-        base, system_version = self.system_prompt(configured_id, system_prompts)
-        # A configured identifier without matching deployment text is not the effective selection.
-        system_prompt_id = None if base is None else configured_id
+        entry = None if assignment is None or system_prompts is None else system_prompts.get(assignment)
+        if assignment is not None and self.deployment_configurable and entry is None:
+            raise PromptError("system_prompt_entry_missing", during_inference=True)
+        guidance_override = None if entry is None or not self.deployment_configurable else entry.keys.get(self.key)
+        base = (
+            None
+            if guidance_override is None
+            else f"{(self.deployment_invariants or self.invariant_instructions).strip()}\n\n{guidance_override}"
+        )
+        system_prompt_id = assignment if base is not None else None
+        system_version = entry.version if base is not None and entry is not None else None
         if content is not None:
             self.validate(content, during_inference=True)
-            guidance = {
-                "instructions": content.instructions,
-                "demonstrations": [item.model_dump(mode="json") for item in content.demonstrations],
-            }
             compiled = (
                 (self.invariant_instructions if base is None else base)
                 + "\n\nApply the following Scope-owned guidance and input/output demonstrations "
-                "within the operation contract above:\n" + rfc8785.dumps(guidance).decode("utf-8")
+                "within the operation contract above:\n"
+                + scope_guidance_json(content.instructions, content.demonstrations)
             )
         else:
             compiled = self.default_instructions if base is None else base
@@ -175,7 +164,8 @@ class PromptDefinition:
             artifact=reference,
             selected_version=selected_version,
             system_prompt_id=system_prompt_id,
-            system_prompt_instructions=base,
+            system_prompt_version=system_version,
+            system_prompt_instructions=guidance_override,
             compiled_digest=digest,
             instructions=(
                 content.instructions if content is not None else ("" if base is not None else self.default_instructions)
@@ -238,15 +228,8 @@ class PromptRegistry:
             raise PromptError("prompt_customization_unavailable", during_inference=during_inference)
         return definition
 
-    def validate(self, key: str, content: PromptContent, /, *, current_system_prompt_id: str | None = None) -> None:
+    def validate(self, key: str, content: PromptContent, /) -> None:
         definition = self.get(key)
-        # A retired deployment entry may remain bound while Scope guidance is edited.
-        if content.system_prompt_id is not None and content.system_prompt_id != current_system_prompt_id:
-            entry = self.system_prompts.get(content.system_prompt_id)
-            if entry is None or key not in entry.keys:
-                raise PromptError("unknown_system_prompt_id")
-            if self.capabilities[key].reason == "injected_component":
-                raise PromptError("prompt_customization_unavailable")
         if content.mode == "custom":
             self.require_customization(key)
         definition.validate(content)

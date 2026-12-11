@@ -140,6 +140,16 @@ CREATE TABLE IF NOT EXISTS pending_actions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_actions_case ON pending_actions (case_id, status);
+
+-- Direct issue requests reserve their content hash before any GitHub request leaves. A crash
+-- while sending remains indeterminate, so a redelivery must not publish a second issue.
+CREATE TABLE IF NOT EXISTS automatic_issues (
+    request_hash TEXT PRIMARY KEY,
+    trigger_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('sending', 'sent', 'failed', 'unknown')),
+    remote_id TEXT,
+    updated_at TEXT NOT NULL
+);
 "#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,11 +207,76 @@ pub struct AuditEntry {
     pub detail: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IssueReservation {
+    Started,
+    Existing {
+        status: String,
+        remote_id: Option<String>,
+    },
+}
+
 pub struct Store {
     conn: Mutex<Connection>,
 }
 
 impl Store {
+    /// Reserve a direct issue before sending it. An indeterminate write is never retried; a
+    /// definite failure may be retried only when a person sends a new request.
+    pub fn reserve_issue(
+        &self,
+        hash: &str,
+        trigger_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<IssueReservation> {
+        let mut conn = self.lock()?;
+        let transaction = conn.transaction()?;
+        let inserted = transaction.execute(
+            "INSERT OR IGNORE INTO automatic_issues (request_hash,trigger_id,status,updated_at) VALUES (?1,?2,'sending',?3)",
+            params![hash, trigger_id, now.to_rfc3339()],
+        )?;
+        let retried = if inserted == 0 {
+            transaction.execute(
+                "UPDATE automatic_issues SET trigger_id=?2,status='sending',remote_id=NULL,updated_at=?3 WHERE request_hash=?1 AND status='failed' AND trigger_id!=?2",
+                params![hash, trigger_id, now.to_rfc3339()],
+            )?
+        } else {
+            0
+        };
+        let result = if inserted == 1 || retried == 1 {
+            IssueReservation::Started
+        } else {
+            let (status, remote_id) = transaction.query_row(
+                "SELECT status,remote_id FROM automatic_issues WHERE request_hash=?1",
+                params![hash],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            IssueReservation::Existing { status, remote_id }
+        };
+        transaction.commit()?;
+        Ok(result)
+    }
+
+    /// Settle the one attempt that owns the reservation.
+    pub fn finish_issue(
+        &self,
+        hash: &str,
+        status: &str,
+        remote_id: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            matches!(status, "sent" | "failed" | "unknown"),
+            "invalid issue result"
+        );
+        let changed = self.lock()?.execute(
+            "UPDATE automatic_issues SET status=?2,remote_id=?3,updated_at=?4 WHERE request_hash=?1 AND status='sending'",
+            params![hash, status, remote_id, now.to_rfc3339()],
+        )?;
+        anyhow::ensure!(changed == 1, "issue reservation is not sending");
+        Ok(())
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path
             .parent()
@@ -961,6 +1036,62 @@ fn ensure_pending_action_columns(conn: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_issue_reservations_do_not_repeat_a_sent_or_uncertain_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let store = Store::open(&path).unwrap();
+        let now = Utc::now();
+        assert_eq!(
+            store.reserve_issue("a", "event-1", now).unwrap(),
+            IssueReservation::Started
+        );
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.reserve_issue("a", "event-2", now).unwrap(),
+            IssueReservation::Existing {
+                status: "sending".into(),
+                remote_id: None,
+            }
+        );
+        store.finish_issue("a", "unknown", None, now).unwrap();
+        assert_eq!(
+            store.reserve_issue("a", "event-3", now).unwrap(),
+            IssueReservation::Existing {
+                status: "unknown".into(),
+                remote_id: None,
+            }
+        );
+        assert_eq!(
+            store.reserve_issue("b", "event-4", now).unwrap(),
+            IssueReservation::Started
+        );
+        store
+            .finish_issue("b", "sent", Some("https://example.test/issues/1"), now)
+            .unwrap();
+        assert_eq!(
+            store.reserve_issue("b", "event-5", now).unwrap(),
+            IssueReservation::Existing {
+                status: "sent".into(),
+                remote_id: Some("https://example.test/issues/1".into()),
+            }
+        );
+        assert_eq!(
+            store.reserve_issue("c", "event-6", now).unwrap(),
+            IssueReservation::Started
+        );
+        store.finish_issue("c", "failed", None, now).unwrap();
+        assert!(matches!(
+            store.reserve_issue("c", "event-6", now).unwrap(),
+            IssueReservation::Existing { .. }
+        ));
+        assert_eq!(
+            store.reserve_issue("c", "event-7", now).unwrap(),
+            IssueReservation::Started
+        );
+    }
 
     #[test]
     fn a_reserved_event_is_not_reserved_twice() {

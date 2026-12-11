@@ -25,7 +25,7 @@ ownership, permissions, or contents change; run `service install` again after an
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `POWERCONTEXT_SERVER_SYSTEM_PROMPTS` | `{}` | JSON object mapping binding IDs to a positive integer `version` and a `keys` object containing complete text for each registered Prompt key |
+| `POWERCONTEXT_SERVER_SYSTEM_PROMPTS` | `{}` | JSON object mapping binding IDs to a positive integer `version` and a `keys` object containing replacement default guidance keyed by supported Prompt operations |
 
 See [Configure deployment-owned system prompts](../workflows/manage-prompts.md#deployment-system-prompts) for
 a JSON example and the Scope binding workflow.
