@@ -1,0 +1,27 @@
+docs/en/docs/workflows/knowledge-base.md
+  h_d8db45f291afbe 62,144,155,157-163,226-227
+docs/zh/docs/workflows/knowledge-base.md
+  h_d8db45f291afbe 56,130,138,140-146,189
+plugins/knowledge-base/pc_knowledge_base/content.py
+  h_d8db45f291afbe 505
+plugins/knowledge-base/pc_knowledge_base/service.py
+  h_d8db45f291afbe 927-929
+plugins/knowledge-base/pc_knowledge_base/store.py
+  h_d8db45f291afbe 789,796-814,820-821,828-830
+tests/knowledge_base/test_retrieval_optimization.py
+  h_d8db45f291afbe 676,1160-1194
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5b5b14f026ff7d0c89a3323f05c067503cff54d5",
+  "prompts": {},
+  "humans": {
+    "h_d8db45f291afbe": {
+      "author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_ec725c5232caaf": 1
+  }
+}
