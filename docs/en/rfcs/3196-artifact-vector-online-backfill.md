@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000: Online Artifact vector backfill"
+title: "RFC 3196: Online Artifact vector backfill"
 description: "Backfill historical Atomic Memory and Topic Memory embeddings while a single Server runs; keep reads and full-text search available after storage preparation and enable vector recall per family once historical vectors are verified complete."
 ---
 
 - Proposal Name: `artifact_vector_online_backfill`
 - Start Date: 2026-12-07
-- RFC PR: Pending
+- RFC PR: https://github.com/oceanbase/powercontext/pull/3196
 - Tracking Issue: https://github.com/oceanbase/powercontext/issues/3188
 
 # Summary

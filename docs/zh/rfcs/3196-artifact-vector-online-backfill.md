@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000：Artifact 向量在线补算"
+title: "RFC 3196：Artifact 向量在线补算"
 description: "单 Server 部署下在服务运行期间补齐 Atomic Memory 和 Topic Memory 的历史 embedding；在必要的存储准备后保持读取与全文检索可用，历史向量核验完整后再开放对应 family 的向量召回。"
 ---
 
 - Proposal Name: `artifact_vector_online_backfill`
 - Start Date: 2026-12-07
-- RFC PR: 待创建
+- RFC PR: https://github.com/oceanbase/powercontext/pull/3196
 - Tracking Issue: https://github.com/oceanbase/powercontext/issues/3188
 
 # 摘要
