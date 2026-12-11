@@ -367,3 +367,12 @@ Topic 处理通过以下无内容诊断码标识可恢复的生成拒绝（不�
 - **Rust Gateway**：模型调用、尝试、用量与 HTTP 框架观测使用独立的[有界证据输出](gateway-evidence.md)，不新增 Python 日志字段。
 
 </details>
+
+## Atomic Memory 输入预算恢复
+
+最小 Source 窗口的提取拒绝产生 `artifact_processing.worker.blocked` 和 `artifact_processing.blocked`，
+使用 `error_code="input_budget_exceeded"` 及现有安全字段 `processing_stage`、`failure_reason`、`input_item_count`、
+`estimated_input_tokens`、`effective_budget`、`token_estimator_id` 和 `failure_location`。
+Scope/binding 与精确 Source 区间标识阻塞工作。元数据检查不重复执行生成或准备。
+`atomic_memory.retry.wake_failed` 表示恢复回执与 intent 已提交，但尽力唤醒 Supervisor 失败；接受结果仍然有效。
+管理命令与权限见 [Atomic Memory 恢复](../../rfcs/2573-atomic-memory-budget-recovery.md)。

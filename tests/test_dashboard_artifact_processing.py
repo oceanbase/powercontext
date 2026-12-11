@@ -334,6 +334,7 @@ def test_http_evidence_is_passive_bounded_and_keeps_independent_paths(tmp_path):
                 result = ArtifactProcessingStatusResponse.model_validate(topic.json())
                 assert result.state == "pending" and result.block is not None
                 assert not result.block.persisted and result.block.block_id is None
+                assert (result.block.attempts, result.block.requests, result.block.tokens) == (3, 4, 120)
                 assert result.dream_pending is True
                 assert result.progress is not None
                 assert result.progress.source_cursor == 0 and result.progress.source_head == 1
@@ -341,6 +342,7 @@ def test_http_evidence_is_passive_bounded_and_keeps_independent_paths(tmp_path):
                 assert html.status_code == 200, html.text
                 assert "The Source path is blocked" in html.text and "queued or running operations" in html.text
                 assert "Block projected from existing budget records" in html.text
+                assert "Recorded usage: 3 attempts; 4 requests; 120 tokens." in html.text
                 assert skill.status_code == 200, skill.text
                 value = skill.json()
                 assert len(value["dream_operations"]) == 10

@@ -152,6 +152,27 @@ class _RequestExchange:
 _CURRENT_EXCHANGE: ContextVar[_RequestExchange | None] = ContextVar(
     "powercontext_inference_request_exchange", default=None
 )
+_PREFLIGHT: ContextVar[bool] = ContextVar("powercontext_request_budget_preflight", default=False)
+
+
+class _RequestBudgetChecked(BaseException):
+    """Stop SDK assembly before transport; provider retries must not consume this signal."""
+
+
+@contextmanager
+def request_budget_preflight() -> Iterator[None]:
+    """Assemble one request and stop at its budget boundary without sending it."""
+
+    token = _PREFLIGHT.set(True)
+    try:
+        try:
+            yield
+        except _RequestBudgetChecked:
+            pass
+        else:
+            raise InferenceConfigurationError("budget-preflight-unavailable")
+    finally:
+        _PREFLIGHT.reset(token)
 
 
 @contextmanager
@@ -271,7 +292,10 @@ def _require_admission(exchange: _RequestExchange, estimate: RequestEstimate) ->
         raise_if_rejected(decision)
     except InferenceBudgetExceededError as error:
         error.requests_sent = exchange.sent_requests
+        error.request_estimate = estimate
         raise
+    if _PREFLIGHT.get():
+        raise _RequestBudgetChecked
 
 
 class _AdmissionRejected(OpenAIError, AnthropicError):

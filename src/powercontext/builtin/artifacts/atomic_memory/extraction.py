@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -181,6 +181,8 @@ class AtomicMemoryGenerationPipeline:
     request_budgets: Mapping[str, EffectiveRequestBudget] = field(default_factory=dict)
     # Later turns may bind a narrower allowance while continuing the same history.
     reconciliation_conversation: StructuredGenerator[ConversationTurn[Any], ConversationReply[Any]] | None = None
+    extraction_budget_check: Callable[[AtomicMemoryExtractionInput], Awaitable[None]] | None = None
+    conversation_budget_check: Callable[[ConversationTurn[Any]], Awaitable[None]] | None = None
 
     async def extract(self, value: AtomicMemoryExtractionInput) -> tuple[AtomicMemoryCandidate, ...]:
         if self.prefixed is not None and prefix_handle(value) is not None:

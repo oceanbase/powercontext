@@ -1,0 +1,280 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Recover a serialized SDK request that exceeds a budget its Source preview fits."""
+
+import asyncio
+import json
+from contextlib import AsyncExitStack
+from dataclasses import replace
+from hashlib import sha256
+
+import pytest
+
+from powercontext.builtin.artifacts.atomic_memory.processing import AtomicMemoryInputBudgetError
+from powercontext.builtin.inference import InferenceBudgetExceededError, TokenEstimator
+from powercontext.builtin.inference.budget import AdmissionDecision
+from powercontext.builtin.inference.models import ConversationReply, GenerationResult
+from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.runtime import BuiltinConfig, CaptureSource, RuntimeConfig, composition, open_builtin_runtime
+from powercontext.builtin.runtime.config import (
+    GenerationOperationBudgetConfig,
+    GenerationRequestBudgetConfig,
+    InferenceConfig,
+)
+from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingBlockedError
+from powercontext.builtin.scope import ScopeDraft
+from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY
+from tests.builtin.inference.test_request_accounting import _Provider
+
+
+async def _pipeline(provider, resources, monkeypatch, limit, *, separate=False):
+    async def open_model(*args, **kwargs):
+        model = provider.model()
+        return model, model
+
+    monkeypatch.setattr(composition, "_open_pydantic_ai_model", open_model)
+    settings = InferenceConfig(
+        generation_model="test",
+        generation_model_context_window_tokens=limit + 1000 if separate else 125_000,
+        generation_request_budget=GenerationRequestBudgetConfig(
+            context_semantics="separate_limits",
+            input_tokens_limit=100_000,
+            output_reserve_tokens=1000,
+            safety_margin_ratio=0,
+        )
+        if separate
+        else GenerationRequestBudgetConfig(),
+        generation_operation_budgets={
+            "atomic_memory.extract": GenerationOperationBudgetConfig(input_tokens_limit=100_000 if separate else limit),
+        },
+    )
+    pipelines = await composition._generation_pipelines(
+        settings, RuntimeConfig(), resources, None, BUILTIN_SOURCE_REGISTRY
+    )
+    return pipelines[1]
+
+
+def _config(tmp_path, mode="per_candidate"):
+    return BuiltinConfig(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'runtime.db'}"),
+        runtime=RuntimeConfig(
+            atomic_memory_input_tokens_limit=100_000,
+            atomic_memory_related_mode="fts",
+            atomic_memory_processing_mode=mode,
+        ),
+    )
+
+
+async def _capture(runtime, count=1):
+    assert runtime.scopes is not None
+    scope = (
+        await runtime.scopes.create(ScopeDraft(title="Evidence", summary="Evidence", idempotency_key="evidence"))
+    ).scope_id
+    for index in range(count):
+        await runtime.sources.for_scope(scope).capture(
+            CaptureSource(source_id=f"source-{index}", content="Preserve all source evidence.", metadata={})
+        )
+    return scope
+
+
+@pytest.mark.parametrize(
+    "mode,limit,separate", [("per_candidate", 1500, False), ("one_pass", 2500, False), ("per_candidate", 1500, True)]
+)
+def test_serialized_request_block_survives_restart_and_retry_checks_before_sending(
+    tmp_path, monkeypatch, mode, limit, separate
+):
+    output = json.dumps({
+        "candidates": [
+            {
+                "kind": "preference",
+                "text": "The user requires complete source evidence retention.",
+                "description": "Evidence retention preference",
+                "evidence_ids": ["source:1"],
+            }
+        ],
+    })
+
+    async def scenario():
+        content = json.loads(output)["candidates"][0]
+        reconciliation = json.dumps({
+            "action": "create",
+            "compared_ids": [],
+            "target_ids": [],
+            "content": {key: content[key] for key in ("kind", "text", "description")},
+            "evidence_ids": ["source:1"],
+            "reason": "Retain the supported preference.",
+        })
+        replies = [output, reconciliation]
+        if mode == "one_pass":
+            replies = [
+                json.dumps({
+                    "items": [
+                        {"memory": "Evidence retention", "details": ["Retain evidence"], "query": "evidence retention"}
+                    ]
+                }),
+                json.dumps({
+                    "operations": [
+                        {**content, "action": "create", "target_ids": [], "reason": "Retain the supported preference."}
+                    ]
+                }),
+            ]
+        provider = _Provider(replies)
+        config = _config(tmp_path, mode)
+        try:
+            async with AsyncExitStack() as resources:
+                pipeline = await _pipeline(provider, resources, monkeypatch, limit, separate=separate)
+                estimator = pipeline.estimator
+                previews = []
+
+                def count(text):
+                    previews.append(text)
+                    return estimator.estimate(text)
+
+                pipeline = replace(pipeline, estimator=TokenEstimator(estimator.profile, count))
+                async with open_builtin_runtime(config, candidate_pipeline=pipeline) as runtime:
+                    assert runtime.atomic_memory is not None
+                    scope = await _capture(runtime)
+                    memory = runtime.atomic_memory.for_scope(scope)
+                    with pytest.raises(ArtifactProcessingBlockedError):
+                        await memory.flush(limit=1)
+                    # The Source preview fits; only the complete SDK request is too large.
+                    assert estimator.estimate(previews[0]) <= limit
+                    block = (await memory.processing_status()).block
+                    assert block.estimated_input_tokens > block.effective_budget == limit
+                    assert block.input_fingerprint == sha256(previews[0].encode("utf-8")).hexdigest()
+                    assert (await memory.cursor()).sequence == 0
+                    assert provider.calls == []
+
+                async with open_builtin_runtime(config, candidate_pipeline=pipeline) as runtime:
+                    assert runtime.atomic_memory is not None
+                    memory = runtime.atomic_memory.for_scope(scope)
+                    assert (await memory.processing_status()).block == block
+                    with pytest.raises(ArtifactProcessingBlockedError):
+                        await memory.flush(limit=1)
+                    with pytest.raises(AtomicMemoryInputBudgetError):
+                        await memory.retry(block.block_id)
+                    assert (await memory.processing_status()).block == block
+                    assert (await memory.cursor()).sequence == 0
+                    assert provider.calls == []
+
+                corrected = await _pipeline(provider, resources, monkeypatch, 4000, separate=separate)
+                async with open_builtin_runtime(config, candidate_pipeline=corrected) as runtime:
+                    assert runtime.atomic_memory is not None
+                    memory = runtime.atomic_memory.for_scope(scope)
+                    receipt = await memory.retry(block.block_id)
+                    assert await memory.retry(block.block_id) == receipt
+                    assert provider.calls == []
+                    assert (await memory.flush(limit=1)).current_cursor == 1
+                    assert len(provider.calls) == 2
+                    assert len((await memory.list(limit=10)).items) == 1
+                    assert (await memory.get_block(block.block_id)).input_fingerprint == block.input_fingerprint
+        finally:
+            await provider.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_serialized_request_reduces_multi_source_windows_without_skipping(tmp_path, monkeypatch):
+    async def scenario():
+        provider = _Provider(['{"candidates":[]}'] * 3)
+        try:
+            async with AsyncExitStack() as resources:
+                pipeline = await _pipeline(provider, resources, monkeypatch, 1800)
+                async with open_builtin_runtime(_config(tmp_path), candidate_pipeline=pipeline) as runtime:
+                    assert runtime.atomic_memory is not None
+                    scope = await _capture(runtime, count=3)
+                    memory = runtime.atomic_memory.for_scope(scope)
+                    with pytest.raises(AtomicMemoryInputBudgetError):
+                        await memory.flush(limit=3)
+                    assert (await memory.processing_status()).block is None
+                    assert (await memory.cursor()).sequence == 0
+                    assert provider.calls == []
+                    for sequence in range(1, 4):
+                        assert (await memory.flush(limit=3)).current_cursor == sequence
+                    assert len(provider.calls) == 3
+        finally:
+            await provider.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_a_rejected_output_retry_is_not_a_durable_unsent_source_block(tmp_path, monkeypatch):
+    async def scenario():
+        provider = _Provider(["X" * 10_000])
+        try:
+            async with AsyncExitStack() as resources:
+                pipeline = await _pipeline(provider, resources, monkeypatch, 1800)
+                async with open_builtin_runtime(_config(tmp_path), candidate_pipeline=pipeline) as runtime:
+                    assert runtime.atomic_memory is not None
+                    scope = await _capture(runtime)
+                    memory = runtime.atomic_memory.for_scope(scope)
+                    with pytest.raises(InferenceBudgetExceededError) as rejected:
+                        await memory.flush(limit=1)
+                    assert rejected.value.requests_sent == 1
+                    assert rejected.value.decision.phase == "retry_dispatch"
+                    assert (await memory.processing_status()).block is None
+                    assert (await memory.cursor()).sequence == 0
+                    assert len(provider.calls) == 1
+        finally:
+            await provider.aclose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("operation", ["atomic_memory.extract", "atomic_memory.reconcile"])
+def test_one_pass_later_turn_rejection_does_not_become_an_unsent_block(tmp_path, monkeypatch, operation):
+    class Conversation:
+        replies = 0
+
+        async def generate(self, turn):
+            if self.replies:
+                raise InferenceBudgetExceededError(
+                    AdmissionDecision(
+                        allowed=False,
+                        operation=operation,
+                        dimension="input_tokens",
+                        estimated_value=10_000,
+                        limit_value=4000,
+                        phase="initial_dispatch",
+                        estimator_id="character:weighted",
+                        estimator_version="1",
+                    )
+                )
+            self.replies += 1
+            text = json.dumps({"items": [{"memory": "Evidence", "details": ["Retain evidence"], "query": "evidence"}]})
+            return GenerationResult(
+                output=ConversationReply(output=turn.check(text), history=(text,), transcript=(text,))
+            )
+
+    async def scenario():
+        provider = _Provider()
+        conversation = Conversation()
+        try:
+            async with AsyncExitStack() as resources:
+                pipeline = await _pipeline(provider, resources, monkeypatch, 4000)
+                pipeline = replace(pipeline, conversation=conversation, reconciliation_conversation=None)
+                async with open_builtin_runtime(_config(tmp_path, "one_pass"), candidate_pipeline=pipeline) as runtime:
+                    assert runtime.atomic_memory is not None
+                    scope = await _capture(runtime)
+                    memory = runtime.atomic_memory.for_scope(scope)
+                    with pytest.raises(InferenceBudgetExceededError):
+                        await memory.flush(limit=1)
+                    assert conversation.replies == 1
+                    assert (await memory.processing_status()).block is None
+                    assert (await memory.cursor()).sequence == 0
+        finally:
+            await provider.aclose()
+
+    asyncio.run(scenario())

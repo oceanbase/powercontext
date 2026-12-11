@@ -61,8 +61,9 @@ from powercontext.builtin.inference.observability import (
     ProviderObservationSource,
     current_provider_observer,
     provider_name,
+    suppress_provider_observation,
 )
-from powercontext.builtin.inference.request_accounting import BudgetedModel, budgeted_exchange
+from powercontext.builtin.inference.request_accounting import BudgetedModel, budgeted_exchange, request_budget_preflight
 from powercontext.builtin.inference.usage import approved_usage, collect_approved_usage
 from powercontext.builtin.processing_diagnostics import (
     ProcessingDiagnostics,
@@ -524,6 +525,13 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
             "max_requests": self._limits.max_requests,
         }
 
+    async def check_budget(self, value: InputT, /) -> None:
+        """Check the first assembled request without entering the provider transport."""
+        if self._budget is None:
+            raise InferenceConfigurationError("budget-preflight-unavailable")
+        with suppress_provider_observation(), request_budget_preflight():
+            await self.generate(value)
+
     async def generate(self, value: InputT, /) -> GenerationResult[OutputT]:  # noqa: C901 - retain failure evidence and usage
         """Generate one structured value within the configured request and time limits."""
 
@@ -660,6 +668,13 @@ class PydanticAIConversationGenerator:
                 raise ModelRetry(error.detail) from error
 
         self._agent.output_validator(check)
+
+    async def check_budget(self, value: ConversationTurn[Any], /) -> None:
+        """Check the first assembled conversation request without sending it."""
+        if self._budget is None:
+            raise InferenceConfigurationError("budget-preflight-unavailable")
+        with suppress_provider_observation(), request_budget_preflight():
+            await self.generate(value)
 
     async def generate(self, value: ConversationTurn[OutputT], /) -> GenerationResult[ConversationReply[OutputT]]:
         """Generate one checked reply within the configured request and time limits."""
