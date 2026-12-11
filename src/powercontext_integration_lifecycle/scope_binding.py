@@ -159,6 +159,9 @@ def clear_scope_binding(
     return cleared_any
 
 
+_DIAGNOSE_KEY_PROBE_BUDGET_SECONDS = 1.5
+
+
 def diagnose_scope_binding(
     host: HostProfile,
     cwd: str,
@@ -167,7 +170,7 @@ def diagnose_scope_binding(
     settings: ScopeBindingSettings,
     deadline: float,
 ) -> dict[str, Any]:
-    """Resolve the active Scope and identify which candidate binding key matched (for diagnostics, never hooks)."""
+    """Resolve the active Scope first, then optionally probe which candidate key matched under a separate budget."""
 
     if settings.scope_id is not None:
         scope_id = resolve_scope_id(host, cwd, session_id=session_id, settings=settings, deadline=deadline)
@@ -176,30 +179,10 @@ def diagnose_scope_binding(
             "source": "explicit",
             "matched_key": "explicit",
         }
-    for key in binding_keys(host, cwd, session_id=session_id, deadline=deadline):
-        try:
-            response = _request_json(
-                "/v1/scope-bindings/resolve",
-                {"explicit_scope_id": None, "binding_keys": [key], "allow_default": False},
-                host=host,
-                settings=settings,
-                deadline=deadline,
-            )
-        except ScopeBindingStatusError as error:
-            if error.status == 404 and error.code == "scope_not_found":
-                continue
-            raise
-        scope_id = response.get("scope_id")
-        if not isinstance(scope_id, str) or not scope_id.strip() or scope_id != scope_id.strip():
-            raise ScopeBindingError
-        return {
-            "scope_id": scope_id,
-            "source": "binding",
-            "matched_key": f"{key['integration']}:{key['kind']}:{key['external_id']}",
-        }
+    candidates = binding_keys(host, cwd, session_id=session_id, deadline=deadline)
     response = _request_json(
         "/v1/scope-bindings/resolve",
-        {"explicit_scope_id": None, "binding_keys": [], "allow_default": True},
+        {"explicit_scope_id": None, "binding_keys": candidates},
         host=host,
         settings=settings,
         deadline=deadline,
@@ -207,6 +190,30 @@ def diagnose_scope_binding(
     scope_id = response.get("scope_id")
     if not isinstance(scope_id, str) or not scope_id.strip() or scope_id != scope_id.strip():
         raise ScopeBindingError
+
+    probe_deadline = monotonic() + min(settings.request_timeout_seconds, _DIAGNOSE_KEY_PROBE_BUDGET_SECONDS)
+    for key in candidates:
+        try:
+            probe = _request_json(
+                "/v1/scope-bindings/resolve",
+                {"explicit_scope_id": None, "binding_keys": [key], "allow_default": False},
+                host=host,
+                settings=settings,
+                deadline=probe_deadline,
+            )
+        except ScopeBindingStatusError as error:
+            if error.status == 404 and error.code == "scope_not_found":
+                continue
+            return {"scope_id": scope_id, "source": "unknown"}
+        except ScopeBindingError:
+            return {"scope_id": scope_id, "source": "unknown"}
+        probed_scope = probe.get("scope_id")
+        if isinstance(probed_scope, str) and probed_scope.strip() and probed_scope == probed_scope.strip():
+            return {
+                "scope_id": scope_id,
+                "source": "binding",
+                "matched_key": f"{key['integration']}:{key['kind']}:{key['external_id']}",
+            }
     return {
         "scope_id": scope_id,
         "source": "default",

@@ -767,7 +767,7 @@ def test_diagnose_scope_binding_identifies_the_matching_key(
 
     def request(path, payload, *, host, settings, deadline, method="POST"):
         keys = payload["binding_keys"]
-        if keys == [legacy_key]:
+        if legacy_key in keys:
             return {"scope_id": "scp_legacy"}
         if not payload.get("allow_default", True):
             raise scope_binding_client.ScopeBindingStatusError(404, path, "scope_not_found")
@@ -784,6 +784,32 @@ def test_diagnose_scope_binding_identifies_the_matching_key(
         "source": "binding",
         "matched_key": f"codex:workspace:{legacy_key['external_id']}",
     }
+
+
+def test_diagnose_scope_binding_returns_scope_when_key_probes_expire(
+    scope_module: ModuleType,
+    scope_binding_client: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    deadlines: list[float] = []
+
+    def request(path, payload, *, host, settings, deadline, method="POST"):
+        deadlines.append(deadline)
+        if not payload.get("allow_default", True):
+            raise scope_binding_client.ScopeBindingUnavailableError
+        return {"scope_id": "scp_default"}
+
+    monkeypatch.setattr(scope_binding_client, "_request_json", request)
+    settings = scope_module.CodexPluginSettings().scope_binding_settings()
+
+    report = scope_binding_client.diagnose_scope_binding(
+        scope_module.CODEX, str(tmp_path), session_id="ses_1", settings=settings, deadline=float("inf")
+    )
+    assert report == {"scope_id": "scp_default", "source": "unknown"}
+    assert len(deadlines) == 2
+    assert deadlines[0] == float("inf")
+    assert deadlines[1] < float("inf")
 
 
 def test_cli_bind_scope_prints_the_bound_scope_id(

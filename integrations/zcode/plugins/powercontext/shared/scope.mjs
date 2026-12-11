@@ -53,8 +53,7 @@ function legacyOwnPath(hostPath, directory) {
 
 // Binding writes the shared key; clearing removes both the shared key and ZCode's legacy key.
 export function workspaceKey(cwd) {
-  const directory = resolve(cwd)
-  const [sharedRoot = directory] = workspaceLocationsSync(directory, true, 500)[0] ?? [directory]
+  const [sharedRoot = cwd] = workspaceLocationsSync(cwd, true, 500)[0] ?? [cwd]
   const externalId = workspaceIdentity(sharedRoot)
   if (externalId === undefined) throw new Error('invalid_arguments')
   return { integration: SHARED_WORKSPACE_INTEGRATION, kind: 'workspace', external_id: externalId }
@@ -72,16 +71,18 @@ export function bindingKeys(input, settings) {
   const sessionId = sessionIdentity(input)
   if (sessionId) keys.push({ integration: 'zcode', kind: 'session', external_id: sessionId })
   if (nonempty(input.cwd)) {
-    const directory = resolve(input.cwd)
-    const locations = workspaceLocationsSync(directory, true, 500)
+    const rawCwd = input.cwd
+    const directory = resolve(rawCwd)
+    const locations = workspaceLocationsSync(rawCwd, true, 500)
     for (let index = 0; index < locations.length; index += 1) {
-      const [sharedRoot = directory, hostPath] = locations[index]
+      const [sharedRoot = rawCwd, hostPath] = locations[index]
       const externalId = workspaceIdentity(sharedRoot)
       if (externalId !== undefined) {
         keys.push({ integration: SHARED_WORKSPACE_INTEGRATION, kind: 'workspace', external_id: externalId })
       }
       if (hostPath !== undefined) {
-        const workspace = index === 0 ? legacyOwnPath(hostPath, directory) : (realPath(hostPath) ?? resolve(hostPath))
+        const legacyHostPath = index === 0 && hostPath === rawCwd ? directory : hostPath
+        const workspace = index === 0 ? legacyOwnPath(legacyHostPath, directory) : (realPath(hostPath) ?? resolve(hostPath))
         keys.push({ integration: 'zcode', kind: 'workspace', external_id: sha256(workspace) })
       }
     }

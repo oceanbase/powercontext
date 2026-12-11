@@ -18,7 +18,7 @@ import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
-import { cp, mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -283,6 +283,35 @@ test('doctor --prepare succeeds on a slow 800 ms Server with no workspace bindin
     assert.equal(report.checks.prepare_probe.status, 'ok')
   } finally {
     await new Promise(resolve => server.close(resolve))
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('shared workspaceKey and bindingKeys preserve POSIX symlink .. traversal outside Git', { skip: process.platform === 'win32' }, async () => {
+  const { workspaceKey, bindingKeys } = await import('../shared/scope.mjs')
+  const { workspaceIdentity } = await import('../shared/git-worktree.mjs')
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pc-zcode-symlink-dotdot-')))
+  try {
+    const dirA = join(root, 'a')
+    const dirB = join(root, 'b')
+    const repoB = join(dirB, 'repo')
+    await mkdir(dirA, { recursive: true })
+    await mkdir(repoB, { recursive: true })
+    await symlink(repoB, join(dirA, 'link'))
+    const traversed = `${join(dirA, 'link')}/..`
+
+    const expectedShared = workspaceIdentity(dirB)
+    const expectedLegacy = createHash('sha256').update(dirA).digest('hex')
+    assert.deepEqual(workspaceKey(traversed), {
+      integration: 'shared',
+      kind: 'workspace',
+      external_id: expectedShared,
+    })
+    assert.deepEqual(bindingKeys({ cwd: traversed }, {}), [
+      { integration: 'shared', kind: 'workspace', external_id: expectedShared },
+      { integration: 'zcode', kind: 'workspace', external_id: expectedLegacy },
+    ])
+  } finally {
     await rm(root, { recursive: true, force: true })
   }
 })
