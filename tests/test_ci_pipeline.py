@@ -356,6 +356,12 @@ def test_ci_runs_serial_e2e_once_and_keeps_the_local_full_e2e_entrypoint():
     )
     assert f"--deselect={contention_test}" in pytest_commands[0]
     assert contention_test in pytest_commands[1].split()
+    model_persistence_test = (
+        "tests/e2e/test_local_model_persistence_e2e.py::"
+        "test_real_server_model_persistence_generation_embedding_and_migration_gate"
+    )
+    assert f"--deselect={model_persistence_test}" in pytest_commands[0]
+    assert model_persistence_test in pytest_commands[1].split()
 
 
 def test_selected_scopes_have_a_complete_terminal_result_contract():

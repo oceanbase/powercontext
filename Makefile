@@ -62,9 +62,11 @@ workflow-actions-check: ## Verify third-party GitHub Actions use immutable commi
 PYTEST_WORKERS ?= auto
 PYTEST_ARGS ?=
 
-# Fixed Hook and SQLite write deadlines must not compete with unrelated xdist work.
+# Fixed Hook, SQLite write, and Server readiness deadlines run without xdist contention.
 SERIAL_E2E_TEST_FILES := tests/e2e/test_zcode_service_chain.py
-SERIAL_E2E_TEST_NODES := tests/e2e/test_recall_sufficiency_gate.py::test_default_recorder_write_contention_is_bounded_and_does_not_break_later_operations
+SERIAL_E2E_TEST_NODES := \
+	tests/e2e/test_recall_sufficiency_gate.py::test_default_recorder_write_contention_is_bounded_and_does_not_break_later_operations \
+	tests/e2e/test_local_model_persistence_e2e.py::test_real_server_model_persistence_generation_embedding_and_migration_gate
 PARALLEL_TEST_EXCLUSIONS := $(addprefix --ignore=,$(SERIAL_E2E_TEST_FILES)) $(addprefix --deselect=,$(SERIAL_E2E_TEST_NODES))
 
 .PHONY: test
