@@ -77,11 +77,14 @@ def normalize_authorization(value: str) -> str:
 def credential_path(host: str) -> Path:
     """Return a PowerContext-owned credential path below the host config root."""
 
-    from powercontext.cli.antigravity import antigravity_home
+    if host == "antigravity":
+        from powercontext.cli.antigravity import antigravity_home
+
+        return antigravity_home() / "powercontext" / "credentials.json"
+
     from powercontext.cli.dsh_runtime import dsh_home
 
     roots = {
-        "antigravity": antigravity_home(),
         "codex": Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser(),
         "claude-code": Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude")).expanduser(),
         "opencode": Path(os.environ.get("OPENCODE_CONFIG_DIR", Path.home() / ".config" / "opencode")).expanduser(),

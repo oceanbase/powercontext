@@ -15,6 +15,7 @@
 """Repository-wide pytest collection controls."""
 
 import hashlib
+import importlib.util
 import json
 import os
 from collections.abc import Iterator
@@ -82,7 +83,10 @@ def isolated_client_connection_settings(tmp_path, monkeypatch, request):
         monkeypatch.setenv("POWERCONTEXT_CLIENT_CONFIG_FILE", str(tmp_path / "client-settings.json"))
         monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes-home"))
         monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh-home"))
-        monkeypatch.setattr("powercontext.cli.antigravity.antigravity_home", lambda: tmp_path / "antigravity-config")
+        if importlib.util.find_spec("typer") is not None:
+            monkeypatch.setattr(
+                "powercontext.cli.antigravity.antigravity_home", lambda: tmp_path / "antigravity-config"
+            )
 
 
 @pytest.fixture(scope="session")
