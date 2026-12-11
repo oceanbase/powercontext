@@ -60,6 +60,7 @@ async fn check(State(state): State<Arc<Receiver>>, Json(request): Json<Value>) -
 
 fn call() -> ManagedCall {
     ManagedCall {
+        live: None,
         degrade_policy: pc_gateway_core::DegradePolicy::Pause,
         scope_id: "test".into(),
         target_profile: "test".into(),
