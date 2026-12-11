@@ -226,6 +226,16 @@ The gateway adds a built-in cost-guidance instruction (S) to every request on th
 
 On Responses, the text becomes the first content block of the developer message that follows the client's first developer message, which is where Codex places its own `developer_instructions`. Without such a message, the gateway inserts a new developer message after the client's first developer message, or before the first user message when the request has no developer message. On Chat, the gateway appends the guidance to the first system message, or inserts a system message before the first user message. The text is identical on every request, so it stays part of the cached prefix. Core checks it as part of the final request like any other request text. It is independent of context injection, capture, and replay.
 
+### Streamed replies
+
+By default the gateway releases a reply only after it is complete and `before_release` has allowed it, so a streaming client receives the whole stream at once when the model has finished.
+
+While Core's protection mode is `disabled`, an allowed `before_send` carries `early_release: true`, and the gateway forwards a streamed Chat Completions reply to the client while it arrives. This applies to a request with `stream: true` on `/gateway/v1/chat/completions` whose provider answers HTTP 200 with `text/event-stream`, on an API-key upstream. The client receives the provider's bytes unchanged. The gateway still buffers the reply, calls `before_release` with the complete body, and captures the turn; these steps run after the client has the reply and no longer delay it. In `shadow`, `advisory` and `enforcing` modes, on a gateway that discovered an enforcing Core at startup, on the Responses route, with an OAuth subscription, and for provider errors or non-streamed replies, the reply is released only when complete. A gateway started against an enforcing Core ignores the permission until it is restarted.
+
+The response body ends when the provider's body ends. A client that disconnects before the provider has finished cancels the call with `request_cancelled`: the provider request is dropped and the turn is not captured. Once the client has been handed the end of the stream (`data: [DONE]`) or the whole provider body, its disconnect no longer cancels the call. The release record and capture then get up to 20 seconds after the connection ends, within the original 180-second deadline and the shutdown drain limit; the model permit stays held until they finish or are stopped. If the provider stops in the middle of a forwarded reply, the gateway ends the client connection abnormally instead of completing the stream, so a partial reply is not mistaken for a complete one.
+
+A forwarded reply that exceeds the response buffer limit is forwarded to its end, but it is not captured and gets no release record; the call record is `withheld` with a `buffer_limit_exceeded` attempt. A release check that fails or a Core that becomes unavailable after the reply was forwarded cannot recall it: the call record shows that outcome together with `early_release`, and the turn is not captured.
+
 ### Gateway byte capacity
 
 The Rust gateway discovers `context_protection` once at startup through `/v1/capabilities`. Model routes require the complete `ContextProtectionCapabilities` DTO defined by OpenAPI: `check_versions`, `payload_versions`, `reuse_versions`, `reuse_families`, `enforcing`, and `limits` with `payload_bytes`, `binding_bytes`, `prepared_contexts`, `dependencies`, `send_seconds`, and `correlate_seconds`. Missing or mistyped required fields pause admission even when the input capacity is present. The check/payload versions must include v1, and `limits.payload_bytes` must be a positive integer. A failed query, incompatible version, incomplete DTO, or invalid capacity pauses both model routes with HTTP 503; `/healthz` and configured Core/MCP forwarding remain available. Restore the Core contract and restart this gateway to rediscover capacity. Every model send and response release still requires its own Core check. If Core lowers a limit before the gateway restarts, that check can reject the call; increasing a Core limit does not enlarge this gateway's startup allowance until restart. Startup diagnostics distinguish transport failure, query rejection, malformed/incomplete responses, unsupported versions, and invalid capacity using fixed messages without Core error values.
@@ -234,9 +244,9 @@ The Rust gateway discovers `context_protection` once at startup through `/v1/cap
 
 Provider response buffering defaults to at most 1 MiB for both fixed-length and chunked/SSE responses. The transport's explicit buffer limit can reduce this ceiling. Input `payload_bytes` does **not** declare an output allowance. Core's response configuration, content checks and the JSON/RPC envelope impose their own limits, so even a body below 1 MiB may be refused. The UDS client's 8 MiB RPC-response parser ceiling is a separate direction and is not model-body capacity.
 
-A response buffer overflow discards the response and returns HTTP 400 with `response_buffer_limit_exceeded`. No provider content is released and the call is not retried. The execution observation retains `PossiblySent` and a `Withheld` terminal: the provider may already have charged for the call. This is not proof of a complete response or of zero cost. This observation is process-local; this stage does not export a readable call record with attempts and terminal/sending facts. The G5-A requirement to expose possible billing in call evidence remains pending integration and an exported-record regression with [#2506](https://github.com/oceanbase/powercontext/pull/2506). Smaller, completely received responses still pass `before_release` before release.
+A response buffer overflow discards the response and returns HTTP 400 with `response_buffer_limit_exceeded`. No provider content is released and the call is not retried; a reply that is already being forwarded under [early release](#streamed-replies) is the exception. The execution observation retains `PossiblySent` and a `Withheld` terminal: the provider may already have charged for the call. This is not proof of a complete response or of zero cost. This observation is process-local; this stage does not export a readable call record with attempts and terminal/sending facts. The G5-A requirement to expose possible billing in call evidence remains pending integration and an exported-record regression with [#2506](https://github.com/oceanbase/powercontext/pull/2506). Smaller, completely received responses still pass `before_release` before release.
 
-Transparent Core/MCP forwarding retains the deployment body limit rather than consuming the model input allowance. `PC_GATEWAY_MAX_CONCURRENT` (default 64) applies independently to model calls and fallback calls, so an active fallback SSE connection cannot exhaust the model semaphore. The combined ceiling is therefore up to twice the configured value, excluding exempt health probes; this setting is not a process-wide concurrency ceiling. Model permits stay with the actual HTTP/1 connection owner through local response delivery and the end of related request work, including writes still buffered after body EOF/drop. Model responses declare `Connection: close`; normal connection completion establishes local completion, without proving client receipt. The original 180-second monotonic deadline covers intake, execution, and local delivery. Expiration ends the connection without an extra delivery/cleanup window; a response may be truncated and error JSON is best effort. Framework-observed disconnects stop local work with `request_cancelled`; unobserved network loss is bounded by the deadline. A delivery interruption preserves completed execution and model-send facts, including `ReleaseAuthorized` and `ResponseReceived`. Cancellation does not prove provider rollback or safe resend. The process-local `ExecutionSnapshot::local_delivery` reports model content delivery as `NotStarted`, `InProgress`, `Completed`, or `Interrupted(reason)`; rejection and lifecycle-error responses do not start model content delivery. It is independent of the execution terminal and does not retain response bytes or permits. Fallback permits remain attached to their response body until drop. Fallback retains authentication, keep-alive and streaming behavior without the model deadline or forced connection closure. Provider sends and HTTP Core RPCs use fresh HTTP/1 connections with idle pooling disabled; the UDS Core client retains its bounded idle pool. Gateway shutdown allows up to 25 seconds to drain and bounds process exit to 30 seconds from the first shutdown signal. `/healthz` is exempt from both semaphores. A fallback request with a known oversized Content-Length returns 413 before forwarding. Unknown-length overflow produces a body error: a prefix may already have reached Core, and the proxy returns 502 if forwarding fails. It is not successful truncation, and the gateway does not buffer an entire MCP stream to force a uniform error status.
+Transparent Core/MCP forwarding retains the deployment body limit rather than consuming the model input allowance. `PC_GATEWAY_MAX_CONCURRENT` (default 64) applies independently to model calls and fallback calls, so an active fallback SSE connection cannot exhaust the model semaphore. The combined ceiling is therefore up to twice the configured value, excluding exempt health probes; this setting is not a process-wide concurrency ceiling. Model permits stay with the actual HTTP/1 connection owner through local response delivery and the end of related request work, including writes still buffered after body EOF/drop. Model responses declare `Connection: close`; normal connection completion establishes local completion, without proving client receipt. The original 180-second monotonic deadline covers intake, execution, and local delivery. Expiration ends the connection without an extra delivery/cleanup window; a response may be truncated and error JSON is best effort. Framework-observed disconnects stop local work with `request_cancelled`, except after a forwarded reply is complete (see [Streamed replies](#streamed-replies)); unobserved network loss is bounded by the deadline. A delivery interruption preserves completed execution and model-send facts, including `ReleaseAuthorized` and `ResponseReceived`. Cancellation does not prove provider rollback or safe resend. The process-local `ExecutionSnapshot::local_delivery` reports model content delivery as `NotStarted`, `InProgress`, `Completed`, or `Interrupted(reason)`; rejection and lifecycle-error responses do not start model content delivery. It is independent of the execution terminal and does not retain response bytes or permits. Fallback permits remain attached to their response body until drop. Fallback retains authentication, keep-alive and streaming behavior without the model deadline or forced connection closure. Provider sends and HTTP Core RPCs use fresh HTTP/1 connections with idle pooling disabled; the UDS Core client retains its bounded idle pool. Gateway shutdown allows up to 25 seconds to drain and bounds process exit to 30 seconds from the first shutdown signal. `/healthz` is exempt from both semaphores. A fallback request with a known oversized Content-Length returns 413 before forwarding. Unknown-length overflow produces a body error: a prefix may already have reached Core, and the proxy returns 502 if forwarding fails. It is not successful truncation, and the gateway does not buffer an entire MCP stream to force a uniform error status.
 
 These are per-body and per-class concurrency limits. They do not measure retained bytes or establish a process RSS ceiling. Process-wide retained-byte accounting and output-capacity discovery belong to the remaining [G5-B work in #2464](https://github.com/oceanbase/powercontext/issues/2464).
 
@@ -332,22 +342,33 @@ The image includes `pylibseekdb==1.4.0.post2` and defaults to embedded seekdb. T
 Build the image from the root of a Git checkout:
 
 ```bash
-if ! POWERCONTEXT_VERSION=$(uvx --from hatchling --with hatch-vcs hatchling version) || [ -z "$POWERCONTEXT_VERSION" ]; then
+if POWERCONTEXT_VERSION=$(uvx --from hatchling --with hatch-vcs hatchling version) && [ -n "$POWERCONTEXT_VERSION" ]; then
+  docker build \
+    --file docker/Dockerfile \
+    --build-arg "POWERCONTEXT_VERSION=${POWERCONTEXT_VERSION}" \
+    --tag powercontext-server:local \
+    .
+else
   printf '%s\n' 'Could not resolve the PowerContext version. Check the Git checkout or use the source archive instructions.' >&2
-  exit 1
+  false
 fi
-docker build \
-  --file docker/Dockerfile \
-  --build-arg "POWERCONTEXT_VERSION=${POWERCONTEXT_VERSION}" \
-  --tag powercontext-server:local \
-  .
 ```
 
 ### Build from a source archive
 
-A source archive has no `.git` metadata. Before exporting it, check out the exact revision you plan to archive
-and record the package version with the Hatchling command above. After extracting it, export that recorded version
-as `POWERCONTEXT_VERSION` and run the following from the archive root containing `docker/Dockerfile`.
+A source archive has no `.git` metadata. Check out the exact revision and record its package version with the
+Hatchling command above. These commands export that same revision to a new temporary directory and print the
+extracted source path.
+
+```bash
+archive_dir=$(mktemp -d) &&
+  git archive --format=tar --output="$archive_dir/powercontext.tar" HEAD &&
+  mkdir "$archive_dir/source" &&
+  tar -xf "$archive_dir/powercontext.tar" -C "$archive_dir/source" &&
+  printf '%s\n' "$archive_dir/source"
+```
+
+Enter the printed source directory, export the recorded version as `POWERCONTEXT_VERSION`, and build the image.
 
 ```bash
 if [ -n "${POWERCONTEXT_VERSION:-}" ]; then
@@ -375,6 +396,32 @@ docker run --rm \
 ```
 
 The image listens on `0.0.0.0:8000` inside the container, so the host-side address in `--publish` is important. With the image's default `POWERCONTEXT_HOME=/data`, embedded seekdb stores its data in `/data/seekdb`. The named volume persists the database and scheduler state after the container stops or is replaced.
+
+### Use a bind mount or a fixed mount path
+
+The image runs as UID/GID `10001:10001`. Docker initializes a fresh named volume at `/data` from the image's
+directory. A bind mount exposes an existing host directory with its own permissions. On a Linux host, prepare a
+dedicated directory for the container user. On platforms with user namespace remapping, grant access to the
+corresponding mapped IDs.
+
+```bash
+sudo install -d -m 0750 -o 10001 -g 10001 /srv/powercontext-state
+docker run --rm \
+  --name powercontext-server \
+  --publish 127.0.0.1:8000:8000 \
+  --mount type=bind,source=/srv/powercontext-state,target=/state \
+  --env POWERCONTEXT_HOME=/state \
+  powercontext-server:local
+```
+
+If your platform mounts a persistent volume at a fixed path, set `POWERCONTEXT_HOME` to that writable path.
+The default seekdb location is `$POWERCONTEXT_HOME/seekdb`. If you already set
+`POWERCONTEXT_SERVER_DATABASE_PATH`, keep it pointed at the existing database through its mounted path.
+Moving a mount or changing the database path does not migrate the stored data.
+
+A permission error for `seekdb.pc-migration.lock` points to the parent of the configured seekdb path.
+A permission error for `cursor-signing.key.lock` points to the PowerContext state directory. The container
+user needs write access to both directories.
 
 ### Keep an existing SQLite database
 
@@ -455,7 +502,14 @@ Use readiness before sending application traffic:
 curl --fail http://127.0.0.1:8000/health/ready
 ```
 
-Readiness returns HTTP 503 when a required runtime or database binding is unavailable. An optional inference provider can make the response `degraded` with HTTP 200 while database-backed operations remain available. Therefore, `curl --fail` checks only the HTTP status and does not treat `degraded` as a failure. If the deployment depends on inference, also require the response `status` to be `ready`:
+Point the Kubernetes readiness probe or load balancer at `GET /health/ready` on each `api` or `all` instance.
+HTTP 200 keeps the instance in rotation. A failed optional inference check or a degraded local Artifact Processing
+Supervisor yields `200 / degraded` when the required checks pass. HTTP 503 (`not_ready`) takes the instance out of
+rotation when the Runtime, database, or an enabled authentication or access provider is unavailable.
+
+Monitor background processing separately on each `all` or `background` instance using the
+[Supervisor metric](observability.md#processing-metrics). For a deployment check that requires all configured
+capabilities to be healthy, test the response status explicitly:
 
 ```bash
 curl --fail --silent --show-error http://127.0.0.1:8000/health/ready \

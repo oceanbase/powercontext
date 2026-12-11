@@ -98,6 +98,7 @@
   --success-text: var(--pc-color-success);
   --info: var(--pc-color-info);
   --info-bg: var(--pc-color-info-surface);
+  --warning: var(--pc-color-warning);
   --destructive: var(--pc-color-destructive);
   --destructive-bg: var(--pc-color-destructive-surface);
   --destructive-text: var(--pc-color-action-foreground);
@@ -135,6 +136,7 @@
   --success-text: var(--pc-color-dark-success-foreground);
   --info: var(--pc-color-dark-info);
   --info-bg: var(--pc-color-dark-info-surface);
+  --warning: #f5b841;
   --destructive: var(--pc-color-dark-destructive);
   --destructive-bg: color-mix(
     in srgb,
@@ -169,6 +171,7 @@
     --success-text: var(--pc-color-dark-success-foreground);
     --info: var(--pc-color-dark-info);
     --info-bg: var(--pc-color-dark-info-surface);
+    --warning: #f5b841;
     --destructive: var(--pc-color-dark-destructive);
     --destructive-bg: color-mix(
       in srgb,
@@ -1311,6 +1314,15 @@ main {
   width: 16px;
   height: 16px;
 }
+.model-field-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--pc-text-caption);
+  line-height: 1.5;
+}
+.model-staging-alert {
+  gap: var(--pc-space-1);
+}
 .model-name-combobox {
   position: relative;
 }
@@ -1680,6 +1692,62 @@ main {
   font-weight: var(--pc-weight-caption);
   line-height: var(--pc-leading-caption);
 }
+.startup-confirmation-home {
+  justify-items: center;
+  gap: var(--pc-space-6);
+}
+.startup-confirmation-hero {
+  gap: var(--pc-space-2);
+}
+.startup-confirmation-hero p {
+  text-wrap: balance;
+}
+.startup-confirmation-title {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pc-space-2);
+  margin: 0;
+  font-size: var(--pc-text-page-title);
+  font-weight: var(--pc-weight-page-title);
+  line-height: var(--pc-leading-page-title);
+  color: var(--text);
+}
+.startup-confirmation-icon {
+  width: var(--pc-controls-icon-lg);
+  height: var(--pc-controls-icon-lg);
+  flex: none;
+  color: var(--warning);
+  stroke-width: var(--pc-controls-icon-stroke);
+}
+.startup-confirmation-field {
+  display: grid;
+  gap: var(--pc-space-2);
+  width: min(100%, 360px);
+  text-align: left;
+}
+.startup-confirmation-field > label {
+  font-size: var(--pc-text-label);
+  font-weight: var(--pc-weight-label);
+  line-height: var(--pc-leading-label);
+  color: var(--text);
+}
+.startup-confirmation-select {
+  width: 100%;
+  height: var(--pc-controls-height-default);
+  min-height: var(--pc-controls-height-default);
+}
+.startup-confirmation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--pc-space-3);
+}
+.startup-confirmation-actions > button {
+  min-width: 132px;
+  height: var(--pc-controls-height-default);
+}
 dl > div {
   display: flex;
   justify-content: space-between;
@@ -1850,10 +1918,16 @@ dd {
   white-space: nowrap;
 }
 .memory-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: var(--pc-z-index-sticky);
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--pc-space-12);
+  gap: var(--pc-space-2);
+  padding-block: var(--pc-space-2);
+  margin-block: calc(-1 * var(--pc-space-2));
+  background: var(--background);
 }
 .memory-toolbar-controls {
   display: flex;
@@ -1873,6 +1947,7 @@ dd {
 }
 .memory-workspace-content {
   position: relative;
+  z-index: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
@@ -1904,6 +1979,13 @@ dd {
   overflow-y: auto;
   overscroll-behavior-y: contain;
   scrollbar-gutter: stable;
+}
+.memory-list-page {
+  display: grid;
+  justify-items: start;
+  gap: var(--pc-space-2);
+  padding: var(--pc-space-3) var(--pc-space-4);
+  border-top: 1px solid var(--border);
 }
 .memory-list ul {
   list-style: none;
@@ -2192,7 +2274,7 @@ dd {
   grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
 }
-.memory-detail-body[data-preview-details="true"] {
+.memory-detail-body[data-detail-properties="true"] {
   --memory-detail-columns: minmax(0, 1fr) minmax(240px, 300px);
 }
 .memory-workspace-content[data-detail-expanded="true"] .memory-detail-main,

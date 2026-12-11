@@ -5,16 +5,11 @@ description: 保存知识、继续工作、采集证据并控制访问。
 
 # 管理上下文
 
-管理上下文的核心是把一个 Scope 中的证据，按需加工为可复用的制品，并在需要时组装成一次 Agent turn
-可以使用的临时上下文。推荐按下面的顺序理解和使用：
+本节面向构建记忆、技能与知识库工作流的开发者和团队负责人，说明如何把一个 Scope 中的证据加工为可复用的制品，并在需要时组装成单次 Agent turn 使用的临时上下文。
 
-Scope 管理 Source、Artifact 和 Candidate。Source 保存证据；制品可以由证据处理形成，也可以按类型显式创建和更新。
-需要审核的提案先进入 Candidate，批准后才提交不可变 Revision；其他路径遵循对应类型的提交规则。
+Scope 统一管理 Source、Artifact 和 Candidate。Source 负责保存原始证据；制品既可以通过后台处理从证据中提炼，也可以按类型直接创建和更新。需要审核的提案先进入 Candidate，经批准后才生成不可变的 Revision；其余类型按各自规则直接提交。
 
-制品提交后，可以用于上下文召回、Handoff 交接、Skill 导出或 Prompt 配置。详细路径见[上下文如何产生和使用](architecture.md)。
-
-这条链路描述数据和权限如何流转，不包含服务可用性检查、故障排查或恢复操作；这些内容属于[部署与运维](../operate/index.md)，
-不属于本目录的数据生命周期。
+制品提交后，可用于上下文召回、Handoff 交接、Skill 导出或 Prompt 配置。完整的数据流转与组件边界见[上下文如何产生和使用](architecture.md)；服务可用性检查、故障排查与数据恢复属于[部署与运维](../operate/index.md)。
 
 ## 按内容类型选择入口
 
@@ -36,8 +31,7 @@ Scope 管理 Source、Artifact 和 Candidate。Source 保存证据；制品可�
 | 为一次 Agent turn 选择并渲染上下文 | PreparedContext | [准备上下文文本](prepare-context-text.md) |
 | 启用可选的向量或混合检索 | 检索部署选项 | [配置向量检索](configure-vector-search.md) |
 
-当前实现中的写入型 Artifact family 是 `atomic-memory`、`topic-memory`、`experience`、`skill`、`handoff`、`profile`
-和 `prompt`；`memory` family 保留已冻结的旧集合读取。Source 是证据，不是 Artifact；Tag 是元数据，也不是独立的
-Artifact family。具体能力仍以[集成能力](../integrations/capabilities.md)为准。
-
-这些指南描述当前实现。使用前核对集成能力，不要假设 Agent 暴露了与 HTTP API 相同的全部操作。
+> [!NOTE]
+> - **写入型 Artifact family**：支持 `atomic-memory`、`topic-memory`、`experience`、`skill`、`handoff`、`profile` 和 `prompt`；`memory` 仅保留已冻结旧集合的只读访问。
+> - **非 Artifact 概念**：Source 用于保存原始证据，Tag 用于筛选元数据，均不属于 Artifact family。
+> - **宿主能力边界**：各集成仅开放对应场景所需的服务端操作，使用前请在[集成能力](../integrations/capabilities.md)核对当前宿主支持的工具。

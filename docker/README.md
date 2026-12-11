@@ -3,22 +3,33 @@
 Build the image from the root of a Git checkout:
 
 ```bash
-if ! POWERCONTEXT_VERSION=$(uvx --from hatchling --with hatch-vcs hatchling version) || [ -z "$POWERCONTEXT_VERSION" ]; then
+if POWERCONTEXT_VERSION=$(uvx --from hatchling --with hatch-vcs hatchling version) && [ -n "$POWERCONTEXT_VERSION" ]; then
+  docker build \
+    --file docker/Dockerfile \
+    --build-arg "POWERCONTEXT_VERSION=${POWERCONTEXT_VERSION}" \
+    --tag powercontext-server:local \
+    .
+else
   printf '%s\n' 'Could not resolve the PowerContext version. Check the Git checkout or use the source archive instructions.' >&2
-  exit 1
+  false
 fi
-docker build \
-  --file docker/Dockerfile \
-  --build-arg "POWERCONTEXT_VERSION=${POWERCONTEXT_VERSION}" \
-  --tag powercontext-server:local \
-  .
 ```
 
 ### Build from a source archive
 
-A source archive has no `.git` metadata. Before exporting it, check out the exact revision you plan to archive
-and record the package version with the Hatchling command above. After extracting it, export that recorded version
-as `POWERCONTEXT_VERSION` and run the following from the archive root containing `docker/Dockerfile`.
+A source archive has no `.git` metadata. Check out the exact revision and record its package version with the
+Hatchling command above. These commands export that same revision to a new temporary directory and print the
+extracted source path.
+
+```bash
+archive_dir=$(mktemp -d) &&
+  git archive --format=tar --output="$archive_dir/powercontext.tar" HEAD &&
+  mkdir "$archive_dir/source" &&
+  tar -xf "$archive_dir/powercontext.tar" -C "$archive_dir/source" &&
+  printf '%s\n' "$archive_dir/source"
+```
+
+Enter the printed source directory, export the recorded version as `POWERCONTEXT_VERSION`, and build the image.
 
 ```bash
 if [ -n "${POWERCONTEXT_VERSION:-}" ]; then
@@ -64,6 +75,32 @@ With the image's default `POWERCONTEXT_HOME=/data`, embedded seekdb stores its d
 as a persistent volume so both the database and scheduler state survive container replacement. A regular Python
 installation still defaults to SQLite; the seekdb default applies to this image.
 
+### Use a bind mount or a fixed mount path
+
+The image runs as UID/GID `10001:10001`. Docker initializes a fresh named volume at `/data` from the image's
+directory. A bind mount exposes an existing host directory with its own permissions. On a Linux host, prepare a
+dedicated directory for the container user. On platforms with user namespace remapping, grant access to the
+corresponding mapped IDs.
+
+```bash
+sudo install -d -m 0750 -o 10001 -g 10001 /srv/powercontext-state
+docker run --rm \
+  --name powercontext-server \
+  --publish 127.0.0.1:8000:8000 \
+  --mount type=bind,source=/srv/powercontext-state,target=/state \
+  --env POWERCONTEXT_HOME=/state \
+  powercontext-server:local
+```
+
+If your platform mounts a persistent volume at a fixed path, set `POWERCONTEXT_HOME` to that writable path.
+The default seekdb location is `$POWERCONTEXT_HOME/seekdb`. If you already set
+`POWERCONTEXT_SERVER_DATABASE_PATH`, keep it pointed at the existing database through its mounted path.
+Moving a mount or changing the database path does not migrate the stored data.
+
+A permission error for `seekdb.pc-migration.lock` points to the parent of the configured seekdb path.
+A permission error for `cursor-signing.key.lock` points to the PowerContext state directory. The container
+user needs write access to both directories.
+
 ### Keep an existing SQLite database
 
 When upgrading a deployment that uses SQLite, explicitly set `POWERCONTEXT_SERVER_DATABASE_KIND=sqlite` and reuse
@@ -94,8 +131,65 @@ TLS-terminating proxy and enable enforced Access Control with
 `POWERCONTEXT_SERVER_ACCESS_MODE=enforced` and `POWERCONTEXT_SERVER_AUTH_TOKEN=...`; in enforced mode the
 opt-in is no longer required.
 
-The manually triggered `Build Docker image` GitHub workflow builds downloadable Linux amd64 and arm64 image
-archives. It does not publish images to a container registry.
+## Build and publish images
+
+`Build Docker image` remains a manual build-only workflow. It also supplies the reusable native Linux amd64 and
+arm64 builds for `Publish Docker images`. Both architectures must pass real Server startup, HTTP writes and
+container replacement with persistent volumes using embedded SeekDB and both SQLite overrides before publication.
+The publisher loads these tested archives; it does not rebuild them. The Dockerfile comes from the selected workflow
+revision, while the source, dependency lock and license declarations come from the selected release commit. This
+allows current packaging fixes to apply when publishing an older release.
+
+For version `1.6.2`, the default registry destinations are:
+
+- `docker.io/oceanbase/powercontext:1.6.2`
+- `quay.io/oceanbase/powercontext:1.6.2`
+- `ghcr.io/oceanbase/powercontext:1.6.2`
+
+Each version tag selects `linux/amd64` or `linux/arm64` automatically. Explicit `1.6.2-amd64` and `1.6.2-arm64`
+tags are also published. These names describe the publication scheme; availability depends on a successful run.
+The image contains the Server, CLI, embedded SeekDB and optional tracing exporter. It does not bundle the Gateway.
+
+After merging the workflows into the default branch:
+
+1. Open **Actions → Publish Docker images → Run workflow** in `oceanbase/powercontext`.
+2. Select the default branch and enter an existing published stable Release tag, such as `powercontext-v1.6.2`.
+3. Leave `publish` unchecked for a build-and-test run with downloadable image archives and no registry login.
+4. Check `publish` to push the tested images to all three registries. Check `latest` only when explicitly promoting
+   that version to `latest`; it is unchecked by default, including for automatic releases.
+
+The `Release` workflow calls the same publisher after both `release-verify` and `gateway-release-verify` succeed.
+Automatic publication excludes prereleases and runs that skip upgrade acceptance. The release tag must contain the
+updated workflow for the automatic path to run. Publishing an existing older Release can use the manual entry.
+The tag resolves to a full commit SHA, the installed package version must match the Release version, and the tag is
+checked again before publication. Manual publication is restricted to the default branch and the upstream repository.
+
+Credentials are configured in this repository under **Settings → Secrets and variables → Actions**:
+
+| Type | Name | Purpose |
+| --- | --- | --- |
+| Secret (repository or accessible organization secret) | `DOCKER_USERNAME`, `DOCKER_PASSWORD` | Write access to Docker Hub `oceanbase/powercontext` |
+| Secret (repository or accessible organization secret) | `QUAY_IO_USERNAME`, `QUAY_IO_PASSWORD` | Write access to Quay `oceanbase/powercontext` |
+| Automatic token | `GITHUB_TOKEN` | GHCR publication with job-level `packages: write` |
+| Optional repository variables | `DOCKER_PUSH_BASE`, `QUAY_IO_PUSH_BASE` | Override the namespace; both default to the repository owner |
+
+No personal access token, cross-repository dispatch secret, or enabling variable is required. If the GHCR package
+already belongs to another repository, grant `oceanbase/powercontext` Actions write access in that package's settings.
+For a newly created GHCR package, verify its visibility and set it public if anonymous pulls are required.
+The Docker Hub and Quay credentials must actually permit writes to the target repositories; secret visibility alone
+does not establish that permission. Use PowerContext as the publication owner and stop invoking the former
+`docker-images` PowerContext publisher to avoid competing writes to the same tags.
+
+Publication is serialized, but writes across registries are not atomic. A failure can leave some version tags published;
+`latest` promotion starts only after every version index is verified. Re-run failed jobs within the 30-day artifact
+retention period to reuse the tested images. After archives expire, start a new manual run to rebuild and retest.
+If promotion itself fails, some registries may already have the new `latest`; rerun to complete it.
+
+The image's OCI labels record the source repository, PowerContext package version, and source commit.
+For a local build from a known snapshot, add `--build-arg POWERCONTEXT_SOURCE_REVISION=<full-git-sha>`
+alongside the version build argument. If you omit the revision argument, the label is empty.
+After loading or retagging the image, read these values with
+`docker image inspect --format '{{json .Config.Labels}}' <image>`.
 
 ## Optional observability
 
