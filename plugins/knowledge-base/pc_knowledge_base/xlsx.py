@@ -363,8 +363,9 @@ def _styles(archive: ZipFile, members: dict[str, ZipInfo], name: str, counts: _C
         _unsigned(item.get("numFmtId", ""), "number format ID"): item.get("formatCode", "")
         for item in root.findall(f"{SHEET}numFmts/{SHEET}numFmt")
     }
+    # IDs 34/35/52/53/55/56 vary between date and time by locale; use only explicit format codes for those.
     built_in = {
-        **dict.fromkeys((*range(14, 18), *range(27, 32), *range(34, 37), *range(50, 59)), "date"),
+        **dict.fromkeys((*range(14, 18), *range(27, 32), 36, 50, 51, 54, 57, 58), "date"),
         **dict.fromkeys((*range(18, 22), 32, 33, 45, 47), "time"),
         46: "duration",
         22: "datetime",

@@ -313,6 +313,42 @@ def test_builtin_time_formats_32_and_33_preserve_noon():
     assert (document.coverage.covered, document.coverage.total, document.coverage.warnings) == (1, 1, ())
 
 
+@pytest.mark.parametrize("format_id", (34, 35, 52, 53, 55, 56))
+def test_locale_dependent_builtin_format_without_definition_preserves_number(format_id: int):
+    styles = f'<styleSheet xmlns="{NS}"><cellXfs><xf numFmtId="{format_id}"/></cellXfs></styleSheet>'
+    source = _workbook(
+        [_sheet(_row(1, _cell("A1", "0.5", kind="n", style=0)))],
+        relations=[("styles", "styles.xml")],
+        extra={"xl/styles.xml": ("spreadsheetml.styles", styles)},
+    )
+    document = ADAPTER.parse_document(source)
+    assert [(block.text, block.locator) for block in document.blocks] == [("0.5", _span(0, 0, 0))]
+    assert (document.coverage.covered, document.coverage.total, document.coverage.warnings) == (1, 1, ())
+
+
+@pytest.mark.parametrize(
+    ("format_code", "expected"),
+    (
+        ("[$-804]h:mm", "12:00:00"),
+        ("[$-404]h:mm", "12:00:00"),
+        ("[$-412]yyyy/mm/dd", "1899-12-31"),
+    ),
+)
+def test_locale_dependent_format_55_uses_explicit_format_code(format_code: str, expected: str):
+    styles = (
+        f'<styleSheet xmlns="{NS}"><numFmts><numFmt numFmtId="55" formatCode="{format_code}"/>'
+        '</numFmts><cellXfs><xf numFmtId="55"/></cellXfs></styleSheet>'
+    )
+    source = _workbook(
+        [_sheet(_row(1, _cell("A1", "0.5", kind="n", style=0)))],
+        relations=[("styles", "styles.xml")],
+        extra={"xl/styles.xml": ("spreadsheetml.styles", styles)},
+    )
+    document = ADAPTER.parse_document(source)
+    assert [(block.text, block.locator) for block in document.blocks] == [(expected, _span(0, 0, 0))]
+    assert (document.coverage.covered, document.coverage.total, document.coverage.warnings) == (1, 1, ())
+
+
 def test_custom_month_tokens_keep_calendar_date_alongside_clock_time():
     formats = ("mmm h:mm", "m h:mm", "h:mm", "mm:ss", "h:mm AM/PM")
     styles = (
