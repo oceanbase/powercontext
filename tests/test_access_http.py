@@ -649,7 +649,7 @@ def test_task_outcome_pre_authorization_validation_returns_safe_field_details() 
                     "schema": "powercontext.task-outcome.v1",
                     "trust": "untrusted_observation",
                     "objective": "Review a task",
-                    "status": "succeeded",
+                    "status": "private-test-status",
                     "summary": "Review completed",
                     "observations": [],
                     "checks": [
@@ -660,8 +660,8 @@ def test_task_outcome_pre_authorization_validation_returns_safe_field_details() 
                             "private-test-field": "private-test-value",
                         }
                     ],
-                    "produced_artifacts": [],
-                    "remaining_work": [],
+                    "produced_artifacts": [{"family": "memory", "revision": 1}],
+                    "remaining_work": [" "],
                 },
             }
             async with _client(_app(service, principal=BOB, token=bob_bearer)) as client:
@@ -670,14 +670,17 @@ def test_task_outcome_pre_authorization_validation_returns_safe_field_details() 
                 error = invalid.json()["error"]
                 assert error["code"] == "invalid_access_request"
                 assert error["details"]["errors"] == [
+                    {"loc": ["body", "outcome", "status"], "type": "enum"},
                     {"loc": ["body", "outcome", "observations"], "type": "too_short"},
                     {"loc": ["body", "outcome", "checks", 0, "basis"], "type": "missing"},
                     {"loc": ["body", "outcome", "checks", 0], "type": "extra_forbidden"},
+                    {"loc": ["body", "outcome", "produced_artifacts", 0, "artifact_id"], "type": "missing"},
+                    {"loc": ["body", "outcome", "remaining_work", 0], "type": "string_pattern_mismatch"},
                 ]
                 assert "private-test-" not in invalid.text
 
                 payload["outcome"]["observations"] = [{"text": "Build completed", "basis": "declared", "evidence": []}]
-                payload["outcome"]["checks"] = []
+                payload["outcome"].update(status="succeeded", checks=[], produced_artifacts=[], remaining_work=[])
                 denied = await client.post("/v1/work/outcomes/record", headers=_auth(bob_bearer), json=payload)
                 assert denied.status_code == 403
                 assert denied.json()["error"]["details"] is None
