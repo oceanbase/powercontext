@@ -18,15 +18,16 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import sys
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import parse_qsl, unquote, urlsplit
 from weakref import WeakKeyDictionary, WeakSet
 
 import aiosqlite
-import sqlite_vec
 from aiosqlite import Connection, Cursor
 from aiosqlite.context import Result
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -239,7 +240,7 @@ def _configure_sqlite(
         if aiosqlite.__version__ == "0.22.1":
             connection_record.info["_powercontext_sqlite_stop"] = _make_sqlite_stop_idempotent(driver)
         if load_vector_extension:
-            dbapi_connection.run_async(_load_sqlite_vec)
+            dbapi_connection.run_async(load_sqlite_vec_async)
             connection_record.info["powercontext_sqlite_vec_loaded"] = True
         cursor = dbapi_connection.cursor()
         try:
@@ -329,14 +330,42 @@ async def ensure_sqlite_vector_extension(connection: AsyncConnection) -> None:
     """Load vector functions only when this connection first serves vector search."""
     if not connection.info.get("powercontext_sqlite_vec_loaded"):
         raw = await connection.get_raw_connection()
-        await _load_sqlite_vec(cast(Connection, raw.driver_connection))
+        await load_sqlite_vec_async(cast(Connection, raw.driver_connection))
         connection.info["powercontext_sqlite_vec_loaded"] = True
 
 
-async def _load_sqlite_vec(connection: Connection) -> None:
+def sqlite_vec_loadable_path() -> str:
+    """Locate vec0 without initializing sqlite_vec and its optional NumPy integration."""
+    if module := sys.modules.get("sqlite_vec"):
+        return module.loadable_path()
+
+    spec = find_spec("sqlite_vec")
+    if spec is not None and spec.has_location and spec.origin is not None:
+        origin = Path(spec.origin)
+        if origin.is_file():
+            return str(origin.with_name("vec0"))
+
+    import sqlite_vec
+
+    return sqlite_vec.loadable_path()
+
+
+def load_sqlite_vec(connection: sqlite3.Connection) -> None:
+    """Load vec0 and disable extension loading again, even on failure."""
+    path = sqlite_vec_loadable_path()
+    connection.enable_load_extension(True)
+    try:
+        connection.load_extension(path)
+    finally:
+        connection.enable_load_extension(False)
+
+
+async def load_sqlite_vec_async(connection: Connection) -> None:
+    """Load vec0 on an aiosqlite connection and disable extension loading again."""
+    path = sqlite_vec_loadable_path()
     await connection.enable_load_extension(True)
     try:
-        await connection.load_extension(sqlite_vec.loadable_path())
+        await connection.load_extension(path)
     finally:
         await connection.enable_load_extension(False)
 

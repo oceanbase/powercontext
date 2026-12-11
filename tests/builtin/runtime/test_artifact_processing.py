@@ -79,6 +79,10 @@ def _spawn_success(_assignment: ArtifactProcessingWorkAssignment) -> ArtifactPro
     return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.SUCCEEDED)
 
 
+def _record_worker_openblas_environment(assignment: ArtifactProcessingWorkAssignment) -> None:
+    Path(assignment.scope_id).write_text(os.environ.get("OPENBLAS_NUM_THREADS", "unset"), encoding="utf-8")
+
+
 def _spawn_large_report(_assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion:
     return _LARGE_REPORT
 
@@ -262,6 +266,43 @@ def test_spawn_launcher_runs_a_real_child_process(entrypoint, expected) -> None:
             await handle.terminate()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [(None, "1"), (("OPENBLAS_NUM_THREADS", "4"), "4"), (("OMP_NUM_THREADS", "4"), "unset")],
+)
+def test_spawn_launcher_defaults_openblas_in_the_child_only(tmp_path, monkeypatch, configured, expected) -> None:
+    options = ("OPENBLAS_NUM_THREADS", "OPENBLAS_DEFAULT_NUM_THREADS", "GOTO_NUM_THREADS", "OMP_NUM_THREADS")
+    for name in options:
+        monkeypatch.delenv(name, raising=False)
+    if configured is not None:
+        monkeypatch.setenv(*configured)
+    report = tmp_path / "worker-openblas.txt"
+    assignment = ArtifactProcessingWorkAssignment(
+        binding_name=BINDING,
+        scope_id=str(report),
+        artifact_family="topic-memory",
+        claimed_request_generation=1,
+        fence=ArtifactProcessingFence(
+            supervisor_group="global", holder_id="holder-a", supervisor_generation=1, lease_mode="single-process"
+        ),
+        worker_id="00000000-0000-4000-8000-000000000001",
+    )
+
+    async def scenario() -> None:
+        handle = await SpawnArtifactProcessingWorkerLauncher(_record_worker_openblas_environment).start(assignment)
+        try:
+            async with asyncio.timeout(SPAWN_COMPLETION_TIMEOUT_SECONDS):
+                assert await handle.wait() == ArtifactProcessingWorkerCompletion()
+        finally:
+            await handle.terminate()
+
+    asyncio.run(scenario())
+    assert report.read_text(encoding="utf-8") == expected
+    assert {name: os.environ[name] for name in options if name in os.environ} == dict(
+        [] if configured is None else [configured]
+    )
 
 
 @pytest.mark.parametrize("finished_frame", [False, True], ids=["incomplete", "buffered-completion"])
