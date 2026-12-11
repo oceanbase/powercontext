@@ -23,6 +23,7 @@ import pytest
 
 from powercontext.builtin import processing_diagnostics
 from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError
+from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.supervision import (
@@ -1093,8 +1094,19 @@ def test_slow_admission_page_does_not_monopolize_other_families(tmp_path, caplog
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("failure", ["io", "timeout", "deadline"])
-def test_blocked_recheck_errors_preserve_spacing_diagnostics_and_explicit_wakes(tmp_path, monkeypatch, caplog, failure):
+@pytest.mark.parametrize(
+    ("failure", "expected_code"),
+    [
+        (OSError("private-probe-sentinel"), "OSError"),
+        (TimeoutError("private-probe-sentinel"), "TimeoutError"),
+        (None, "TimeoutError"),
+        (MigrationError("storage_lock_contention", "private-probe-sentinel"), "storage_lock_contention"),
+    ],
+    ids=["io", "timeout", "deadline", "storage-lock"],
+)
+def test_blocked_recheck_errors_preserve_spacing_diagnostics_and_explicit_wakes(
+    tmp_path, monkeypatch, caplog, failure, expected_code
+):
     caplog.set_level(logging.WARNING, logger=processing.__name__)
     monkeypatch.setattr(processing, "_ADMISSION_PROBE_TIMEOUT_SECONDS", 0.3)
 
@@ -1108,10 +1120,9 @@ def test_blocked_recheck_errors_preserve_spacing_diagnostics_and_explicit_wakes(
                 nonlocal checks
                 checks += 1
                 if checks in (2, 3):
-                    if failure == "deadline":
-                        await asyncio.Event().wait()
-                    error_type = OSError if failure == "io" else TimeoutError
-                    raise error_type("private-probe-sentinel")
+                    if failure is not None:
+                        raise failure
+                    await asyncio.Event().wait()
                 return block
 
             launcher = _Launcher(profile.database)
@@ -1154,7 +1165,7 @@ def test_blocked_recheck_errors_preserve_spacing_diagnostics_and_explicit_wakes(
                 recheck_logs = [
                     r for r in caplog.records if getattr(r, "event", None) == "artifact_processing.block_recheck_failed"
                 ]
-                assert len(recheck_logs) == 1
+                assert [record.error_code for record in recheck_logs] == [expected_code]
                 assert "private-probe-sentinel" not in caplog.text
 
     asyncio.run(scenario())

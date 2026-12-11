@@ -85,7 +85,7 @@ JSON 与 console 日志共用相同的字段白名单，未登记的 extras 不�
 #### Outcome、Error Category 与 Supervisor 事件
 
 - **通用 Outcome**：常用值为 `success`、`failure`、`cancelled`、`noop` 与 `blocked`（准入阻塞）。Worker 控制结果还包括 `cursor_conflict`、`head_conflict`、`leadership_lost`。
-- **有限 Error Category**：不适用时省略，取值为 `authentication`、`authorization`、`configuration`、`rate_limit`、`dependency`、`timeout`、`not_found`、`conflict`、`invalid_request`、`internal`、`cancelled`、`blocked`。Server Span 在 `powercontext.error.category` 中使用同一词表；`blocked` 与 `cancelled` 不标记为错误 Span 状态。
+- **有限 Error Category**：不适用时省略，取值为 `authentication`、`authorization`、`configuration`、`rate_limit`、`dependency`、`unavailable`、`timeout`、`not_found`、`conflict`、`invalid_request`、`internal`、`cancelled`、`blocked`。数据库连接失败且错误码为 `storage_connection_unavailable` 时，类别为 `unavailable`。Server Span 在 `powercontext.error.category` 中使用同一词表；`blocked` 与 `cancelled` 不标记为错误 Span 状态。
 - **Supervisor 生命周期事件**：入队输出 `artifact_processing.queued`，派发输出 `artifact_processing.dispatched`，结束输出 `artifact_processing.attempt.completed`（控制冲突时 `outcome=conflict`）；子进程返回输出 `artifact_processing.worker.returned`，Supervisor 校验持久化确认后输出 `artifact_processing.worker.acknowledged`（业务完成以此为准）。持久阻塞以 `WARNING` 输出 `artifact_processing.worker.blocked`（含 `source_after` 与已知 `source_through`）；子进程取消时 Supervisor 以 `INFO` 输出 `artifact_processing.failed`（`error_code=worker_cancelled`）。
 
 #### 领域专用事件

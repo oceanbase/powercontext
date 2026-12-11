@@ -20,7 +20,14 @@ import asyncio
 import time
 from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
-from sqlite3 import SQLITE_AUTH, SQLITE_INTERRUPT, SQLITE_PERM, SQLITE_READONLY
+from sqlite3 import (
+    SQLITE_AUTH,
+    SQLITE_CANTOPEN,
+    SQLITE_INTERRUPT,
+    SQLITE_PERM,
+    SQLITE_READONLY,
+    SQLITE_READONLY_ROLLBACK,
+)
 from typing import Any
 
 from aiosqlite import Connection as SQLiteConnection
@@ -524,9 +531,13 @@ def storage_error_code(error: DBAPIError) -> str | None:
         return "storage_lock_contention"
     code = mysql_error_code(error)
     sqlite_code = getattr(error.orig, "sqlite_errorcode", None)
-    if code in {1044, 1045, 1142, 1143, 1227} or (
-        isinstance(sqlite_code, int) and sqlite_code & 0xFF in {SQLITE_AUTH, SQLITE_PERM, SQLITE_READONLY}
-    ):
+    if isinstance(sqlite_code, int):
+        primary = sqlite_code & 0xFF
+        if primary == SQLITE_CANTOPEN:
+            return "storage_connection_unavailable"
+        if sqlite_code != SQLITE_READONLY_ROLLBACK and primary in {SQLITE_AUTH, SQLITE_PERM, SQLITE_READONLY}:
+            return "database_access_denied"
+    if code in {1044, 1045, 1130, 1142, 1143, 1227}:
         return "database_access_denied"
     if error.connection_invalidated or code in {2002, 2003, 2006, 2013, 2055}:
         return "storage_connection_unavailable"

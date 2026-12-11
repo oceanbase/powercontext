@@ -143,7 +143,8 @@ On completion, `duration_ms` measures the supervisor attempt separately from que
 These are execution diagnostics, not counts of newly published Artifacts.
 
 `error_category` is absent when not applicable. Its vocabulary is `authentication`, `authorization`, `configuration`,
-`rate_limit`, `dependency`, `timeout`, `not_found`, `conflict`, `invalid_request`, `internal`, `cancelled`, and `blocked`.
+`rate_limit`, `dependency`, `unavailable`, `timeout`, `not_found`, `conflict`, `invalid_request`, `internal`, `cancelled`, and `blocked`.
+A database connection failure with code `storage_connection_unavailable` uses category `unavailable`.
 Server spans use the same vocabulary in `powercontext.error.category`; each boundary classifies its own observed result.
 Existing diagnostic codes remain available for more specific investigation.
 Supervisor worker and wait spans preserve the child's bounded failure category across the process boundary.

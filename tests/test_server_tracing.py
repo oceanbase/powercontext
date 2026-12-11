@@ -26,6 +26,8 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import SpanKind, StatusCode
 
+from powercontext.builtin.inference import InvalidInferenceOutputError
+from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.client import PowerContextClient
 from powercontext.server.factory import create_server_app
@@ -197,23 +199,30 @@ def test_inference_spans_sanitize_provider_exception_content() -> None:
     tracing.shutdown()
 
 
-def test_worker_execution_span_preserves_inference_failure_category(monkeypatch) -> None:
-    from powercontext.builtin.inference import InvalidInferenceOutputError
+_PRIVATE_WORKER_ERROR = "private worker diagnostic sentinel"
+
+
+@pytest.mark.parametrize(
+    ("failure", "category"),
+    [
+        (InvalidInferenceOutputError("memory-extract", _PRIVATE_WORKER_ERROR), "dependency"),
+        (MigrationError("storage_lock_contention", _PRIVATE_WORKER_ERROR), "conflict"),
+        (MigrationError("storage_connection_unavailable", _PRIVATE_WORKER_ERROR), "unavailable"),
+        (MigrationError("database_access_denied", _PRIVATE_WORKER_ERROR), "authorization"),
+    ],
+)
+def test_worker_execution_span_preserves_failure_category(monkeypatch, failure, category) -> None:
     from powercontext.builtin.persistence.supervision import ArtifactProcessingFence
     from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
     from powercontext.server.worker_tracing import WorkerTracing
 
-    private = "private inference output sentinel"
-    exporter = InMemorySpanExporter()
-    provider = TracerProvider(shutdown_on_exit=False)
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    tracing = ServerTracing(provider)
+    tracing, exporter = _tracing()
     monkeypatch.setattr(
         "powercontext.server.worker_tracing.configure_server_tracing", lambda *_args, **_kwargs: tracing
     )
 
     def fail(_assignment: ArtifactProcessingWorkAssignment):
-        raise InvalidInferenceOutputError("memory-extract", private)
+        raise failure
 
     assignment = ArtifactProcessingWorkAssignment(
         binding_name="memory-source-window",
@@ -225,14 +234,14 @@ def test_worker_execution_span_preserves_inference_failure_category(monkeypatch)
         ),
         worker_id="worker-attempt",
     )
-    with pytest.raises(InvalidInferenceOutputError):
+    with pytest.raises(type(failure)):
         WorkerTracing(TracingConfig(enabled=True)).wrap(fail)(assignment)
 
     span = next(span for span in exporter.get_finished_spans() if span.name == "artifact_processing.worker.execute")
-    assert (span.attributes or {})["powercontext.error.category"] == "dependency"
+    assert (span.attributes or {})["powercontext.error.category"] == category
     assert span.status.status_code is StatusCode.ERROR
     rendered = repr(span.attributes) + repr(span.events) + str(span.status.description)
-    assert private not in rendered
+    assert _PRIVATE_WORKER_ERROR not in rendered
 
 
 def test_topic_memory_dream_worker_records_instrumented_model_span(tmp_path, monkeypatch) -> None:

@@ -780,6 +780,29 @@ def test_legacy_seekdb_refusal_is_the_documented_blocked_json(tmp_path, monkeypa
     assert "Traceback" not in result.output
 
 
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (sqlite3.SQLITE_CANTOPEN, "storage_connection_unavailable"),
+        (sqlite3.SQLITE_READONLY, "database_access_denied"),
+        (sqlite3.SQLITE_READONLY_ROLLBACK, "invalid_database"),
+    ],
+)
+def test_sqlite_inspection_classifies_extended_driver_codes(tmp_path, monkeypatch, code, expected):
+    _database, command = _configure(tmp_path, monkeypatch, existing=True)
+    error = sqlite3.OperationalError("private driver details")
+    error.sqlite_errorcode = code
+
+    def fail_connect(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(sqlite3, "connect", fail_connect)
+    result = _invoke(command, "verify", tmp_path)
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.output)["error"] == expected
+    assert "private driver details" not in result.output
+
+
 def test_sqlite_inspection_identifies_a_locked_database(tmp_path, monkeypatch):
     database, command = _configure(tmp_path, monkeypatch, existing=True)
     with closing(sqlite3.connect(database)) as writer:
@@ -795,6 +818,7 @@ def test_sqlite_inspection_identifies_a_locked_database(tmp_path, monkeypatch):
     [
         ("connect", 2003, "storage_connection_unavailable"),
         ("connect", 1045, "database_access_denied"),
+        ("connect", 1130, "database_access_denied"),
         ("identity", 2013, "storage_connection_unavailable"),
         ("identity", 1142, "target_identity_unavailable"),
     ],

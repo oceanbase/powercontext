@@ -1456,7 +1456,7 @@ class ArtifactProcessingSupervisor:
         retry = state.retries.get(assignment.scope_id)
         now = asyncio.get_running_loop().time()
         if retry is not None and retry.block is not None:
-            probe_error = (type(error).__name__, _worker_error_code(error))
+            probe_error = (type(error).__name__, _local_log_error_code(error))
             if retry.probe_error != probe_error:
                 log_safely(
                     logger,
@@ -2057,7 +2057,7 @@ class ArtifactProcessingSupervisor:
                 if cancelled
                 else error.failure.error_code
                 if isinstance(error, _WorkerExecutionError)
-                else _worker_error_code(error),
+                else _local_log_error_code(error),
                 "operation": "process_artifact_scope",
                 "unit": "background",
                 "outcome": "cancelled" if cancelled else "failure",
@@ -2325,6 +2325,13 @@ def _worker_error_code(error: BaseException) -> str:
     if code == "processing_failed" and isinstance(error, TimeoutError):
         return "worker_timeout"
     return code
+
+
+def _local_log_error_code(error: BaseException) -> str:
+    code = _worker_error_code(error)
+    if code in MIGRATION_FAILURE_CODES:
+        return code
+    return _safe_error_attribute(error, "error_code", type(error).__name__)
 
 
 def _processing_failure(error: BaseException, stage: str) -> tuple[str, str]:

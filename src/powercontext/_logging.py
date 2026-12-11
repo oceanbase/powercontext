@@ -77,6 +77,7 @@ def error_category(code: str | None, *, status_code: int | None = None, outcome:
             "configuration",
         ),
         ("integrity_failed" in value or "build_failed" in value, "internal"),
+        (value == "storage_connection_unavailable", "unavailable"),
         (status_code == 429 or "rate_limit" in value, "rate_limit"),
         (status_code == 404, "not_found"),
         (status_code == 409 or "conflict" in value or value == "storage_lock_contention", "conflict"),
