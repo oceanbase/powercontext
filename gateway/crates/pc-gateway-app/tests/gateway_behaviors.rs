@@ -1732,6 +1732,39 @@ async fn upstream_errors_keep_their_status_and_body_for_streaming_clients() {
 }
 
 #[tokio::test]
+async fn background_responses_reject_streaming_and_skip_capture_while_pending() {
+    let pending = ["queued", "in_progress"].map(|status| {
+        json!({
+            "id": "resp_test", "object": "response", "status": status, "output": []
+        })
+    });
+    let replies = pending
+        .iter()
+        .map(|response| Reply {
+            body: serde_json::to_vec(response).unwrap(),
+            content_type: "application/json",
+            status: 200,
+        })
+        .collect();
+    let gateway =
+        Gateway::start_with_env(replies, None, &[("PC_GATEWAY_SEDIMENT", "on")], false).await;
+    let mut body = json!({"model": "m", "input": "question", "background": true, "stream": true});
+    let rejected = gateway.post("responses", &body).await;
+    assert_eq!(rejected.status(), 400);
+    let error: Value = rejected.json().await.unwrap();
+    assert_eq!(error["error"], "unsupported_field");
+    assert!(gateway.peers.sent.lock().unwrap().is_empty());
+
+    body["stream"] = json!(false);
+    for expected in pending {
+        let response = gateway.post("responses", &body).await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.json::<Value>().await.unwrap(), expected);
+    }
+    assert!(gateway.peers.captures.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn responses_stream_delivers_reasoning_summaries_and_citations() {
     let bytes = std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/responses_rich.json"),
