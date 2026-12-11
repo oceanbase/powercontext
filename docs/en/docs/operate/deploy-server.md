@@ -85,6 +85,8 @@ powercontext server run --env-file /etc/powercontext/powercontext.env
 
 The file may contain provider credentials or a bearer token, so restrict it to the Server operator. For `server run`, process environment variables override same-named file values. `config init` creates a model-free base configuration; see [Enable extraction and vector search](../get-started/configure-models.md) when you need to add inference models and enable the full capability set. See [Configuration](configuration.md) for all configuration parameters and their defaults.
 
+At startup, `powercontext server` commands and spawned Artifact Workers default OpenBLAS to one thread. An explicit `OPENBLAS_NUM_THREADS` (or an OpenBLAS setting such as `OMP_NUM_THREADS`) takes precedence. Importing the SDK does not change the host process environment. If an embedding application loads OpenBLAS during child bootstrap, configure its thread count before that import.
+
 Whether the Server runs in the foreground, in Docker, or as a personal service, startup or installation output warns that missing models may affect some artifact features and links to the [configuration reference](https://powercontext.oceanbase.io/en/docs/reference/configuration/). The notice is omitted when both generation and embedding models are configured.
 
 ## Listen on a Unix domain socket

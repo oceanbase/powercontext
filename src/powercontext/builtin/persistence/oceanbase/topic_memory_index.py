@@ -20,7 +20,6 @@ import asyncio
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from pyobvector import VectorIndex
 from sqlalchemy import (
     BigInteger,
     Column,
@@ -58,7 +57,6 @@ from powercontext.builtin.artifacts.topic_memory import (
     TopicMemoryStorageInvariantError,
 )
 from powercontext.builtin.persistence.oceanbase.fulltext_index import ensure_fulltext_index
-from powercontext.builtin.persistence.oceanbase.vector import OceanBaseVector
 from powercontext.builtin.persistence.tables import (
     TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE,
     TOPIC_MEMORY_ACTIVE_TOPICS_TABLE,
@@ -334,6 +332,10 @@ class OceanBaseTopicMemoryVectorIndex:
                 "vector",
                 "OceanBase requires a positive unit-normalized L2 embedding profile",
             )
+        from pyobvector import VectorIndex
+
+        from powercontext.builtin.persistence.oceanbase.vector import OceanBaseVector
+
         self.profile = profile
         self.capabilities = TopicMemoryCapabilities(fts=False, vector=True, embedding_profile=profile)
         self._fingerprint = topic_memory_embedding_profile_fingerprint(profile)

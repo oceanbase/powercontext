@@ -87,6 +87,8 @@ powercontext server run --env-file /etc/powercontext/powercontext.env
 
 文件可能包含 Provider 凭据或 Bearer token，因此只能允许 Server 运维者读取。对于 `server run`，进程环境变量会覆盖文件中的同名值。`config init` 生成的是不含模型的基础配置；需要启用完整推理能力时，请阅读[启用提取与向量搜索](../get-started/configure-models.md)并补充模型配置。全量配置参数及默认值可参考 [配置选项](configuration.md)。
 
+`powercontext server` 命令和启动的 Artifact Worker 默认将 OpenBLAS 限制为单线程。如果显式设置了 `OPENBLAS_NUM_THREADS`（或 `OMP_NUM_THREADS` 等 OpenBLAS 支持的变量），则以显式设置为准。导入 SDK 不会修改宿主进程的环境。如果嵌入 SDK 的应用在子进程引导阶段就加载 OpenBLAS，请在导入前设置线程数。
+
 无论使用前台进程、Docker 还是个人服务安装，只要 generation 或 embedding model 未配置，启动或安装输出都会提示缺少 model 可能影响部分制品功能，具体影响范围及配置方式请参考 [官网配置说明](https://powercontext.oceanbase.io/en/docs/reference/configuration/)；两类 model 都已配置时不输出该提示。
 
 ## 监听 Unix domain socket

@@ -19,7 +19,6 @@ from __future__ import annotations
 import re
 import struct
 
-import sqlite_vec
 from aiosqlite import Connection as SQLiteConnection
 from sqlalchemy import bindparam, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -60,6 +59,7 @@ from powercontext.builtin.persistence.atomic_memory_index_schema import (
     atomic_memory_current_table,
 )
 from powercontext.builtin.persistence.schema import create_tables
+from powercontext.builtin.persistence.sqlite.profile import load_sqlite_vec_async
 
 _FTS_TABLE = "pc_atomic_memory_current_fts"
 # Range probes use the current table's Scope-leading key. A shared corpus must
@@ -171,11 +171,7 @@ class SQLiteAtomicMemoryIndex(RelationalAtomicMemoryIndex):
             # Disabling embeddings must also remove persisted vector triggers.
             # Load only on this connection to drop the old virtual helper safely.
             if profile is None:
-                await driver.enable_load_extension(True)
-                try:
-                    await driver.load_extension(sqlite_vec.loadable_path())
-                finally:
-                    await driver.enable_load_extension(False)
+                await load_sqlite_vec_async(driver)
             for event in ("insert", "update", "delete"):
                 await connection.exec_driver_sql(f"DROP TRIGGER IF EXISTS pc_atomic_memory_vec_{event}")
             await connection.exec_driver_sql(f"DROP TABLE {_VECTOR_TABLE}")

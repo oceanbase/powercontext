@@ -49,6 +49,7 @@ if sys.platform == "win32":
 else:
     from multiprocessing.popen_spawn_posix import Popen as SpawnPopen
 
+from powercontext._blas import set_default_openblas_threads
 from powercontext._logging import error_category, is_inference_failure_code, log_context, log_safely
 from powercontext.builtin.inference.observability import (
     ProviderObservationCollector,
@@ -2149,6 +2150,9 @@ def _run_spawned_worker(
     collect_model_usage: bool = False,
     collect_provider_observations: bool = False,
 ) -> None:
+    # The built-in entrypoints load their backend after this point. Do not change
+    # the launching application's environment or assume it owns BLAS settings.
+    set_default_openblas_threads()
     with log_context(_worker_log_fields(assignment)):
         if initializer is not None:
             try:
