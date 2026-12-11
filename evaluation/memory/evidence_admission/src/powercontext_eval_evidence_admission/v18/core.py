@@ -35,8 +35,9 @@ from ..replay import MATERIALIZATION_PROTOCOL
 from ..runner import INSTRUCTIONS, run_sample
 from ..v6.workflow import InputProbe
 from ..v7.fidelity import quote_inventory
-from ..v10.scoring import ground_truth, supported_atom
+from ..v10.scoring import supported_atom
 from ..v13.freeze import REPOSITORY
+from .scoring import SCORING_PROTOCOL, ground_truth
 
 ROOT = Path(__file__).resolve().parent
 PACKAGE = ROOT.parents[2]
@@ -69,6 +70,7 @@ def identity():
     paths.add(PACKAGE / "V18_PROTOCOL.zh.md")
     return {
         "materialization_protocol": MATERIALIZATION_PROTOCOL,
+        "scoring_protocol": SCORING_PROTOCOL,
         "contract": contract(),
         "instructions_hash": digest(INSTRUCTIONS),
         "output_schema_hash": digest(AtomicMemoryExtractionOutput.model_json_schema()),

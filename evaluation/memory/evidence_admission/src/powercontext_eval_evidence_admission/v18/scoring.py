@@ -17,10 +17,17 @@
 from __future__ import annotations
 
 from collections import Counter
+from functools import partial
 
 from ..models import digest
 from ..v7.fidelity import quote_inventory
-from ..v10.scoring import candidate_key, ground_truth, review_binding, score, supported_atom
+from ..v10.scoring import candidate_key, score, supported_atom
+from ..v10.scoring import ground_truth as parent_ground_truth
+from ..v10.scoring import review_binding as parent_review_binding
+
+SCORING_PROTOCOL = "literal-variants-v2"
+ground_truth = partial(parent_ground_truth, protocol=SCORING_PROTOCOL)
+review_binding = partial(parent_review_binding, protocol=SCORING_PROTOCOL)
 
 
 def automatic_review(case, value, supports, output):
@@ -59,13 +66,15 @@ def automatic_review(case, value, supports, output):
 
 def score_output(case, value, supports, output, review=None):
     review = review or automatic_review(case, value, supports, output)
-    result = score(case, value, supports, output.model_dump(mode="json"), review)
+    result = score(case, value, supports, output.model_dump(mode="json"), review, atom_protocol=SCORING_PROTOCOL)
     # v10's historical execution flags do not describe a v18 run; only its bound scores are inherited.
     result.pop("formal_acceptance")
     result.pop("formal_blockers")
     texts = [c.text for c in output.candidates]
     grams = [{t[i : i + 2] for i in range(max(1, len(t) - 1))} for t in texts]
     result.update(
+        scoring_protocol=SCORING_PROTOCOL,
+        atomicity_passed=result["nonatomic_candidates"] == result["unresolved_candidates"] == 0,
         candidates=len(texts),
         exact_duplicates=sum(n - 1 for n in Counter(texts).values()),
         near_duplicates=sum(

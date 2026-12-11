@@ -34,11 +34,10 @@ from pydantic import ValidationError
 from ..manifests import EvaluationError, read_json
 from ..models import Support, digest
 from ..v9_preflight.workflow import mock_response
-from ..v10.scoring import review_binding
 from ..v17.workflow import credentials
 from .adapter import extract
 from .core import committed_freeze, comparable, contract, dump, identity, prepare_one, suite_for
-from .scoring import score_output
+from .scoring import review_binding, score_output
 
 
 @contextmanager
@@ -396,20 +395,35 @@ def review_context(directory, row, record):
     return case, value, supports, output, kind
 
 
+def _legacy_diagnostic(directory, case, value, supports, output, record):
+    """Verify a legacy cached diagnostic before displaying it or publishing another review."""
+    original = record.get("score")
+    if not original or original.get("score_kind") != "assistant_diagnostic":
+        return None
+    receipt = read_json(directory / "audit" / (record["call_id"] + ".review.json"))
+    try:
+        diagnostic, _ = score_output(case, value, supports, output, receipt)
+    except ValidationError:
+        raise EvaluationError("v18_review_schema_unsupported") from None
+    if digest(diagnostic) != digest(original):
+        raise EvaluationError("v18_review_score_changed")
+    return diagnostic
+
+
 def review_scores(directory, row, record):
     """Recheck append-only reviews and keep assistant judgements out of formal scores."""
     legacy = directory / "reviews" / (record["call_id"] + ".json")
     human = directory / "reviews" / (record["call_id"] + ".human.json")
     paths = [path for path in (legacy, human) if path.exists()]
+    original = record.get("score")
     if not paths:
-        original = record.get("score")
         if original and original.get("score_kind") == "assistant_diagnostic":
             # A legacy diagnostic cache is not a substitute for a bound formal review.
             return None, original
         return original, None
     case, value, supports, output, kind = review_context(directory, row, record)
     formal, _ = score_output(case, value, supports, output)
-    diagnostic = None
+    diagnostic = _legacy_diagnostic(directory, case, value, supports, output, record)
     human_reviewed = False
     for path in paths:
         reviewed = read_json(path)
@@ -454,6 +468,7 @@ def apply_review(directory, call_id, review_file):
         record = records[0]
         row = next(r for r in manifest["rows"] if r["row_id"] == record["row_id"])
         case, value, supports, output, kind = review_context(directory, row, record)
+        _legacy_diagnostic(directory, case, value, supports, output, record)
         review = read_json(review_file)
         if not review:
             raise EvaluationError("v18_review_empty")

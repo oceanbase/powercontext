@@ -34,6 +34,12 @@ git worktree add --detach ../powercontext-2074-historical \
 The first command must print the archive tip above; the second must exit successfully. Use the historical checkout's
 own lock files. Current code and schema must not be used to rewrite an old run's identity or repair its outputs.
 
+Current v18/v19/v20 scoring uses `literal-variants-v2`, splitting `validation-literal-offset` into four independent
+facts. The historical default counted this variant as one atom. Old scores and receipts retain that definition;
+they do not establish four-fact atomicity or child retention. Current preparation identities and review bindings
+name the revised definition, and old sessions are not silently upgraded. A corrected analysis requires the original
+audit evidence and a separately identified derived report; no historical rescoring is claimed here.
+
 Current historical helpers locate an extracted bundle with `POWERCONTEXT_EVIDENCE_ADMISSION_RESULTS`. The historical
 checkout predates that option: follow that revision's own commands and directory layout. Keep extracted results and
 private audit inputs outside the code diff. Without the original private outputs, public receipt inspection and hash

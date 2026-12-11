@@ -71,7 +71,11 @@ score establishes the final experiment decision; export the report to inspect al
 
 Formal fact/literal retention, paired improvements and decisions use deterministic exact-ground-truth scores or
 bound human reviews. Assistant semantic judgements remain visible as `assistant_diagnostic_score` and cannot clear
-unresolved formal semantics. Such rows retain `qualifying_human_review_missing` and `insufficient_evidence` until
+unresolved formal semantics. When a human review is appended to a legacy assistant-score cache, the report verifies
+and retains the cached diagnostic independently of the formal human score; it does not rewrite the original state
+or audit records. Review import verifies that cache before publishing a derivative and rejects changed scores
+without creating a human-review file; report generation rechecks it. Such rows retain
+`qualifying_human_review_missing` and `insufficient_evidence` until
 qualifying human review is available. Deterministic exact-ground-truth checks remain valid without human review.
 Zero-fact negative controls require empty candidates even when a review marks a nonempty output as supported with
 no entailed atoms. Reports mark these rows with `negative_control_nonempty_output` and count them as quality failures.
@@ -79,7 +83,23 @@ Multi-request fact coverage still aggregates across a sample. Export corrected r
 their decisions and blockers separately; archived reports and original audit records remain unchanged.
 Preparation/code identity checks remain enforced; historical sessions are not automatically upgraded.
 
-The public archive is unchanged and has not been rescored with these formal-review and negative-control fixes.
+Current v18/v19/v20 preparation and scoring use `literal-variants-v2`. Both `exact-literals` and
+`validation-literal-offset` have four independent child atoms: command, configuration path, job and limit, each
+bound to one literal and its actual UTF-8 source range. A compound sentence is not automatically an atomic fact;
+unresolved candidates cannot pass the atomicity gate. Preparation identities name the scoring protocol, and review
+contexts bind both the protocol and the exact ground-truth hash. Old preparations and review bindings are rejected,
+not migrated. The default v9/v10 `v1` atom definitions and historical scores remain available through their original
+entry points; reproduce archived execution with its matching checkout and lock files.
+
+Missing qualifying review blocks both final decisions, including `no_production_change`, even for legacy
+Pipeline-rejected records without `score_required`. Rows expose `formal_review_required_calls` and
+`formal_semantics_resolved`; the latter means formal semantic assessment is resolved, not that the output is correct.
+Paired comparisons cannot claim resolved semantics while either row still requires review.
+
+The public archive is unchanged and has not been rescored with the formal-review, negative-control or literal-variant
+ground-truth corrections. Its `validation-literal-offset` atomicity and child-retention metrics use the historical
+one-atom definition and do not establish four independent facts. The historical `insufficient_evidence` decision
+remains unchanged.
 Read-only inspection found assistant-diagnostic score receipts in the v18/v19/v20 reports, all of which already
 declare `insufficient_evidence`. This establishes neither corrected historical metrics nor full semantic review.
 The original private session audit material is unavailable in this checkout and is not included in the public archive.

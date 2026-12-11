@@ -5,9 +5,10 @@
 已经绑定的部分维度判断为：**两处错误归因、13个非原子候选**。
 这些证据进一步否决当前候选进入生产，不等于完整语义评分已经闭环。
 
-当前 PR 正文为 [PR_DESCRIPTION_REVIEWED.zh.md](PR_DESCRIPTION_REVIEWED.zh.md)。
+当前中文 PR 说明为 [PR_DESCRIPTION.zh.md](PR_DESCRIPTION.zh.md)，GitHub PR 正文采用
+[英文说明](PR_DESCRIPTION.md)。当前实现与人工核查步骤见 [审阅交付](REVIEW_HANDOFF.zh.md)。
 审阅数据入口为 [人工抽查附录](RESULTS_ARTIFACT.md) (归档内路径: `results/v20-human-sample/README.zh.md`)，
-上游冲突和工程整合范围见 [UPSTREAM_INTEGRATION.zh.md](UPSTREAM_INTEGRATION.zh.md)。
+上游整合与验证范围见 [UPSTREAM_INTEGRATION.zh.md](UPSTREAM_INTEGRATION.zh.md)。
 原线上报告、原汇总审阅记录和原整合凭据继续保留原字节；本附录不替换它们。
 
 ## 审阅身份与记录性质
@@ -69,6 +70,11 @@ exact-literals 的9次输出，以及被抽查的 validation-literal-offset 的4
 分别将多个可独立变化的断言合在一个候选中，记录13项 `atomic=false`。
 这是按本轮冻结的独立断言要求作出的部分维度判断；不意味着四个字面量在任何语境下都必须拆成四个候选。
 没有临时改变 validation-literal-offset 的原子事实 ID 或标注粒度。
+
+上述为原人工抽查记录，保留其身份、判断及绑定。历史自动评分将 `validation-literal-offset` 视为一个原子，
+与这项独立断言判断存在粒度差异，不能据其自动通过证明原子性。
+当前 v18-v20 的 `literal-variants-v2` 将该变体明确定义为四个子原子，并绑定新的准备及审阅身份；
+这不回写原抽查或历史评分。兼容边界见 [当前评分说明](README.zh.md) 和[历史复现说明](HISTORY_REPRODUCTION.md)。
 
 这13次输出的四个 ASCII 精确字面量均通过程序字节检查。字面量保留与原子性分别报告，不能互相抵消。
 本结果限于所审记录，不能表述为该模型对所有输入均不拆分。

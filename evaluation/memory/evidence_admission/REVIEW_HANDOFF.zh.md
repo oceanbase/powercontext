@@ -1,24 +1,36 @@
 # Issue #2074 审阅交付
 
-本评估的唯一冻结结论为 **`insufficient_evidence`**。当前候选存在引用、结构化输出及字面量失败，
-不满足生产后续门槛。原 471 次计划请求已全部尝试，469 次有可审计响应，2 次历史响应及用量不可用。
-本交付供审阅者检查本地分支和决定是否公开；没有执行推送或创建 PR。
+本页用于审查当前评估实现及其交付边界。相关 PR 为
+[oceanbase/powercontext#2541](https://github.com/oceanbase/powercontext/pull/2541)。
+完整说明见 [英文 PR 说明](PR_DESCRIPTION.md)和[中文 PR 说明](PR_DESCRIPTION.zh.md)。
+唯一冻结历史结论仍为 **`insufficient_evidence`**；本评估不修改生产准入行为，也不宣称全部验收通过。
 
-## 人工审阅记录
+## 当前实现与审查重点
 
-审阅者为本 issue 的任务发起用户本人，公开记录使用 `issue-2074-requesting-user` 标识，
-不推断其真实姓名或 GitHub 账号。记录日期为 2026-11-07（Asia/Shanghai）；单独的实际审阅日期未提供。
-用户反馈决定性失败证据与评估路径检查没有发现问题，助手负责整理记录。
+- 当前 v18/v19/v20 准备及评分使用 `literal-variants-v2`。
+  `exact-literals` 和 `validation-literal-offset` 均有命令、配置路径、作业、阈值四个独立子原子，
+  每个子原子绑定精确字面量及实际 UTF-8 源范围。复合句不会被自动判定为一个原子事实。
+- 准备身份和审阅上下文绑定评分协议及原子真值。v9/v10 默认 `v1` 行为保留；
+  不将当前真值套用到旧会话，不改历史合同、原响应、原评分或冻结哈希。
+- 缺少合格正式审阅时，`bounded_projection_follow_up_required` 和 `no_production_change` 均不能形成。
+  旧格式 Pipeline 拒绝记录缺少 `score_required` 字段时也受此门槛约束。
+- 人工评分追加为 `reviews/<call_id>.human.json`，不覆盖原状态或审计。
+  assistant 判断只作为 `assistant_diagnostic_score` 展示，不能代替正式语义判定。
+  原诊断保存在旧状态缓存时，追加人工评分后仍须重新核验并保留；缓存分数不符时明确拒绝。
+  导入前发现缓存不符时不发布人工派生文件，报告也重新核验，不接受无法通过支持读取路径的追加记录。
+- 正常返回的输出读取 `.output.json`；Pipeline 拒绝但 schema 有效的输出读取 `.parsed.json`。
+  两条路径都核验原调用、输入、请求、响应、候选及审阅上下文绑定。
+  拒绝记录在审阅后仍保持拒绝，不计入已交付事实或合格字面量。
+- UDS 启动测试隔离标准日志配置，保留成功/失败退出码及 socket 清理断言，
+  不依赖上游已移除的 CLI 日志导入别名。
+- v12/v13 的 Git 冻结回归使用独立的临时 Git 仓库，读取真实 HEAD blob；
+  验证已提交字节通过，修改后、仅暂存和未跟踪字节被拒绝。
+  测试不要求实际项目工作树已提交，也不改变生产冻结守卫。
 
-该反馈没有逐项列出 `call_id`、检查数量、人工与程序核验的覆盖边界，因此不能表述为
-全部 177 次引用失败、6 个 Unicode 样本或全部输出均已人工逐条签认。
-也没有提供逐候选语义判断，不能清除 533 个语义未决。未建立独立审阅者身份，不能称为独立人工复核。
+审查代码时重点确认上述边界和相关回归断言，不把测试数据中的 `reviewer_kind="human"`
+解释为真实人员已经完成历史语义审阅。当前能力及错误处理见 [README](README.zh.md)。
 
-机器记录为 [human-review.json](RESULTS_ARTIFACT.md) (归档内路径: `results/v20-review/human-review.json`)。它绑定冻结身份、执行提交和公开结果哈希，
-属于审阅反馈记录，不是评分器接受的逐候选语义审阅文件，不导入原会话或改变分数。
-原有报告中“独立人工关键审阅未完成”的限制仍成立。
-
-## 测量结果与可支持的结论
+## 历史结果与可支持的结论
 
 | arm | 计划及尝试 | 有效 Pipeline 输出 | 已知输出失败 | 历史不可用 | 未运行 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -27,32 +39,29 @@
 | bounded-fragments-v3 | 327 | 148 | 178 | 1 | 0 |
 | 合计 | 471 | 291 | 178 | 2 | 0 |
 
-候选离线可容纳必需内容覆盖为父事实 495/495、原子事实 531/531。这些计数包含预算和重放，
-不是独立工作负载数量，也不表示生成保留率。
+原线上请求已全部尝试，469 个可用响应曾在其原执行环境回放匹配，两次响应及用量仍不可用。
+候选的历史输入覆盖为父事实 495/495、原子事实 531/531；这些计数包含预算及重放，
+采用原评分定义，不等于生成保留率，也不证明当前四子原子定义下的指标。
 
-- 177 次候选输出引用本次请求中不存在的 evidence ID，涉及 292 个候选，实际 Pipeline 拒绝。
-  本次整理重新比较全部 177 次的已保存输入与解析输出，集合差异计数与原诊断一致。
-- 1 次候选输出达到共同的 2048 输出 token 上限，`finish_reason=length`，未形成有效结构化输出。
-- 6 个 Unicode 有效输出分别只出现 1/3 个必需字面量。该描述来自既有字节检查，不能代替语义判定。
-- `candidate_known_quality_failure_rows=185` 含一个历史不可用候选结果；其中 184 行是确认的失败，
-  不能把 185 全部解释成模型质量错误。
-- 469 个可用响应在原有 Source/SDK/Pipeline 离线回放中全部匹配；两次缺失响应不计作回放成功。
+已记录失败包括 177 次错误引用、1 次结构化输出失败，以及 6 个有效 Unicode 输出各保留 1/3 个必需字面量。
+历史 `candidate_known_quality_failure_rows=185` 包含一个不可用结果，不能将其全部解释为确认的模型错误。
+现有证据否决当前冻结候选进入生产，不证明现状覆盖所有工作负载，也不证明所有有界策略均无价值。
 
-现有证据足以否决当前冻结候选进入生产，不证明现状对所有工作负载充分，也不证明所有有界策略均无价值。
-issue 的 `no_production_change` 可以表达已测候选存在不可接受的损失或风险；但本次冻结合同要求执行完整且
-语义未决解决后才进入该结果。当前没有通过修改门槛、丢弃失败或补造缺失响应改变原决定。
+结果包、下载地址及校验和见 [RESULTS_ARTIFACT.md](RESULTS_ARTIFACT.md)。
+历史执行修订为 `1515a0d11cc2040d0beb341f6626a33c09cce73b`；
+历史代码、锁定环境及复现边界见 [HISTORY_REPRODUCTION.md](HISTORY_REPRODUCTION.md)。
+公开归档不含原私有 Source、完整提示或私有响应正文，不能从公开索引恢复这些材料。
 
-累计已知费用上界为 ¥3.521362，历史未知调用预留 ¥4.227072，受保护总额 ¥7.748434，低于批准的累计 ¥20。
-这些是冻结计价下的费用上界与预留，不是账户账单。本次整理新增 provider 请求为 0。
+## 人工审阅：已记录与未完成
 
-## 失败索引与语义待审范围
+审阅者为任务发起用户本人，公开记录使用 `issue-2074-requesting-user`。
+没有建立第二位独立审阅者身份，不能称为独立人工复核。
 
-[failure-audit-index.json](RESULTS_ARTIFACT.md) (归档内路径: `results/v20-review/failure-audit-index.json`) 为 178 次已知输出失败补充
-`row_id`、`input_index`、输入和响应哈希、错误引用候选下标；另列出 6 个字面量缺失行及两次不可用调用。
-下标从 0 开始，索引不含提示、响应或证据 ID 原文。人工逐调用签认状态仍为未提供。
-
-[semantic-review-queue.json](RESULTS_ARTIFACT.md) (归档内路径: `results/v20-review/semantic-review-queue.json`) 保留全部 533 个未决候选，
-分为有效输出优先审阅与被拒绝输出诊断两类，没有根据分组移除任何正式结果。
+已报告 46 条抽查描述，覆盖 11 个场景；29 条可唯一定位，17 条仍缺少明确的 arm 或请求下标。
+已绑定的部分判断为两处错误归因及 13 个非原子候选。抽查描述不等于完整候选评分，
+不能把“未发现问题”展开为所有语义字段通过，也不能直接从未决候选总数中扣除 46。
+详情见 [HUMAN_REVIEW.zh.md](HUMAN_REVIEW.zh.md)，定位确认入口见
+[REVIEW_CONFIRMATION.zh.md](REVIEW_CONFIRMATION.zh.md)。
 
 | arm | 有效输出中的未决候选 | 被拒绝输出中的未决候选 | 合计 |
 | --- | ---: | ---: | ---: |
@@ -61,82 +70,47 @@ issue 的 `no_production_change` 可以表达已测候选存在不可接受的�
 | bounded-fragments-v3 | 121 | 307 | 428 |
 | 合计 | 226 | 307 | 533 |
 
-有效输出待审涉及 133 次调用；被拒绝输出诊断涉及 177 次调用。候选数、调用数、比较行数和独立事实数不得混用。
-每项附实际候选下标、`candidate_key`、候选哈希及上下文绑定，队列本身没有新增语义判断。
+有效输出待审涉及 133 次调用，被拒绝输出诊断涉及 177 次调用。
+队列位于结果包内 `results/v20-review/semantic-review-queue.json`，
+失败索引位于 `results/v20-review/failure-audit-index.json`。
+候选数、调用数、比较行数及独立事实数不得混用。
 
-下一步如需完整生成质量比较，先按共同标准判定有效输出中的 226 个未决候选：证据支持、用户归因、
-必需事实覆盖、额外断言、原子性及精确字面量。保留三个 arm 的配对和全部重放。
-即使完成这些判断，307 个被拒绝输出中的未决项与两次不可用响应也不会自动消失。
+若继续交付 `insufficient_evidence`，上述未决项和不可用证据作为明确限制保留；
+不要求为收尾重新调用模型，也不要求将候选修到通过。
+若需要完整生成质量比较，则须取得原始审计材料，并逐候选判定支持性、归因、原子性、事实覆盖及精确字面量。
+完成有效输出的判定，不会自动消除被拒绝输出的诊断未决或两次不可用响应。
 
-现有 `v18 review` 实现只接受成功的 `.output.json`，不接受失败后的 `.parsed.json`，
-并且已有派生记录采用拒绝覆盖的写入规则。不得改名输出或覆盖记录以绕过限制。
-当前报告的合并逻辑会读取派生评分，后续导入应先确认调用和输出绑定，并另行保存审阅理由。
+## 审阅材料的核对方法
 
-## 私有原始材料的核对方法
+1. 使用 `call_id` 定位私有会话 `state.json` 中的原记录。
+2. 使用 `row_id` 打开 `inputs/<row_id>.json`，按从 0 开始的 `input_index` 选择实际输入。
+3. 对照 `audit/<call_id>.request.json`，确认允许的 evidence ID 及原始请求内容。
+4. 正常返回读取 `.output.json`；schema 有效但被 Pipeline 拒绝时读取 `.parsed.json`。
+   同时核对原 `.response-bytes.json` 和 `.review.json`，不能通过改名绕过输出身份校验。
+5. 使用准备清单中的 `sample.supports` 核对不可变物化、投影及允许范围，
+   同时阅读候选的 `text` 与 `description`。
+6. Unicode 检查使用 JSON 解码后的 UTF-8 字节，不做规范化、strip 或换行转换。
+7. 人工结论写入新的绑定审阅文件；保留原输入、响应、状态和归档报告，派生报告导出到新位置。
 
-由操作者在本机指定私有会话目录 `SESSION`。原始证据不加入 Git；公开索引无法恢复原始响应。
+文件索引的 SHA-256 对原文件字节计算；评估绑定使用各自的规范化规则。
+原响应绑定为 `digest(raw_bytes.hex())`，候选输出绑定为 `digest(output.model_dump(mode="json"))`。
+历史会话须使用匹配执行代码中的 `models.digest` 及评分绑定函数；
+当前 `literal-variants-v2` 会话使用 `v18.scoring.ground_truth` 和 `v18.scoring.review_binding`。
+后者还绑定评分协议和真值哈希。新旧绑定不能混用，不能重建哈希后覆盖原收据。
 
-1. 用失败索引中的 `call_id` 对应 `SESSION/state.json` 的记录。
-2. 用 `row_id` 打开 `SESSION/inputs/<row_id>.json`，按 `input_index` 选择实际输入。
-3. 对照 `SESSION/audit/<call_id>.request.json`，确认允许的 evidence ID 确实进入请求。
-4. 检查同一调用的 `.response-bytes.json`、`.parsed.json`，或成功后的 `.output.json`。
-5. 用 `SESSION/preparation.json` 的 `sample.supports` 核对不可变物化、投影及允许范围。
-6. Unicode 使用 JSON 解码后字符串的 UTF-8 字节，不凭视觉判断 CRLF、组合字符或 emoji。
-7. 将人工结论和实际覆盖另记，保持原输入、响应、状态、哈希与评分不变。
+当前工作区没有原私有会话审计材料。公开审阅收据及其下载见
+[HISTORICAL_REVIEWS.zh.md](HISTORICAL_REVIEWS.zh.md)；收据不能代替缺失的原始内容。
+如找回原材料，须在兼容且身份核验通过的环境中建立独立修正分析，保留原归档。
 
-公开文件索引中的 `sha256` 是文件原字节的 SHA-256；调用记录的 `input_hash`、`response_hash` 和
-审阅上下文哈希采用评估器各自的绑定规则，不能直接混比。原响应绑定使用 `digest(raw_bytes.hex())`，
-候选输出绑定使用 `digest(output.model_dump(mode="json"))`；完整上下文绑定还包括 case、输入及 supports。
-核对时复用 `models.digest` 与 `v10.scoring.review_binding`，不要因文件排版不同误报绑定错误。
+## 工程验证与合并边界
 
-## 验收与工程检查
+当前本地修复及验证范围见 [PR_DESCRIPTION.zh.md](PR_DESCRIPTION.zh.md#how-was-this-change-tested)。
+最终隔离合并固定上游 `bfd1a029c` 后，完整评估目标为 1779 passed、48 skipped、2 deselected，
+根环境 recovery/budget 阶段另有 137 passed，完整 UDS 文件 34 passed。
+该验证使用 Python 3.14.5；实际分支尚未合入该上游，不能当作当前提交或全部 Python 版本的 CI 通过。
+模拟 provider 回归不证明历史重评分、独立人工语义判定或新增真实 provider 验收。
 
-本评估提供版本化 CLI、合成夹具、真实 Source 持久化及重读、真实 Pipeline 线上路径、
-三个 arm 的固定比较、失败及取消测试、费用控制、机器报告和可读结果。
-结构化 tier arm 因适配器缺少可信结构来源不适用；私有语料是可选扩展。
-
-仍需保留的限制包括语义未决、两次不可用响应、人工覆盖未逐项列举、单一 provider 配置、
-模型别名而非固定物理快照、本地 SQLite 而非远端宿主验收。候选质量失败是评估结果，
-无需为交付研究而将候选修到通过；也不能将这些限制描述为全部验收项通过。
-
-本地整理的实际检查见 [validation.json](RESULTS_ARTIFACT.md) (归档内路径: `results/v20-review/validation.json`)。
-历史完整回归 556 项及四版本专项结果见 [原验证凭据](RESULTS_ARTIFACT.md) (归档内路径: `results/v20-live/validation.json`)，
-各次执行的代码与范围分别保留，不把历史结果当作本次重新执行。
-
-原 [v20 交付](RESULTS_ARTIFACT.md) (归档内路径: `results/v20-live/README.zh.md`)的全部索引文件保持原字节，本审阅包单独建立哈希索引。
-生成协议、准入策略、评分规则、原始结果、冻结哈希和生产代码没有修改。
-
-## 推送与上游合并边界
-
-当前分支为 `evaluation/2074-bounded-evidence-admission`。本地整理前的交付提交为
-`4ec630a182364ee699edd563ec036f1769afbe1a`，执行冻结提交为
-`1515a0d11cc2040d0beb341f6626a33c09cce73b`。
-
-以本地 `origin/master` 的 `44281c818c73c68368b0e7c0fabec4391d65be9f` 比较，整理前已有
-30 个分支独有提交、447 个变更文件，工作区文件内容合计约 91.8 MB。这不是网络传输大小；历史冻结与失败材料保留。
-文件统计使用 `origin/master...HEAD`，共同祖先为 `31ecdd61`；本地 `origin/master` 另有 168 个分支未包含提交，
-不能把比较用的远端跟踪引用当作当前分支的直接起点。
-源包 `src/powercontext/` 没有分支差异。包外变更包括评估注册及锁文件、冻结 JSON 检查、
-LongMemEval 可选 evidence 能力检查、SWE-bench 计数类型兼容、测试进程导入路径和 tox 环境隔离。
-这些也在拟推送范围内，不能只审本次新增的文档。
-
-本地 `upstream/master` 指向 `e356ba2f`，包含当前分支没有的 308 个提交；没有联网确认它是最新上游。
-不改分支和工作区的 `git merge-tree` 检查发现以下 9 个冲突文件：
-
-- `.gitattributes`
-- `.gitignore`
-- `.pre-commit-config.yaml`
-- `Makefile`
-- `evaluation/pyproject.toml`
-- `evaluation/uv.lock`
-- `pyproject.toml`
-- `tests/test_ops.py`
-- `tox.ini`
-
-因此，本地交付可供审阅及后续推送为评估分支，但**不能声称可以直接合入当前上游**。
-没有实际合并、rebase、squash、清理冻结历史或重跑模型。
-若要以可合并 PR 交付，仍需单独整合上游、解决冲突并验证新的组合状态；不能把原冻结实测追认为新组合实测。
-
-未跟踪的 `website/content/` 与 `website/public/contributors/` 不在提交范围，未修改或删除。
-远端推送和 PR 创建仍等待用户审查后的明确指示。PR 正文见 [PR_DESCRIPTION.md](PR_DESCRIPTION.md)，
-当前发布状态见 [publication-status.json](RESULTS_ARTIFACT.md) (归档内路径: `results/v20-review/publication-status.json`)。
+上游整合基线、隔离验证与历史整合记录见 [UPSTREAM_INTEGRATION.zh.md](UPSTREAM_INTEGRATION.zh.md)。
+旧整合快照中的冲突列表、提交计数和发布状态不能作为当前分支状态。
+合并仍需最终代码及上游组合的工程检查、当前提交对应 CI，以及维护者正式审阅。
+当前代码的助手核查不构成维护者批准，也不能写入人工语义评分。

@@ -46,10 +46,10 @@ class Review(BaseModel):
     judgements: dict[str, Judgement]
 
 
-def ground_truth(case):
+def ground_truth(case, *, protocol="v1"):
     parents = {p["claim_hash"]: p for p in case_catalog(case)["claims"] if p["required"]}
     children = []
-    for atom in atoms(case):
+    for atom in atoms(case, protocol=protocol):
         matching = [
             key
             for key, p in parents.items()
@@ -71,9 +71,16 @@ def candidate_key(candidate, index):
     return digest({"index": index, "candidate": candidate.model_dump(mode="json")})
 
 
-def review_binding(case, value, supports, output):
+def review_binding(case, value, supports, output, *, protocol="v1"):
+    # Legacy bindings remain byte-identical; revised reviews name their exact atom definition.
+    atom_definition = (
+        {"atom_protocol": protocol, "ground_truth_hash": digest(ground_truth(case, protocol=protocol))}
+        if protocol != "v1"
+        else {}
+    )
     return digest(
         {
+            **atom_definition,
             "contract": "evidence-admission.v10.parent-atom-review.v1",
             "case": case.model_dump(mode="json"),
             "input": value.model_dump(mode="json"),
@@ -90,18 +97,18 @@ def supported_atom(atom, quotes):
     return any(covers(group, atom, atom["text"]) for group in groups.values())
 
 
-def score(case, value, supports, output, raw_review):
+def score(case, value, supports, output, raw_review, *, atom_protocol="v1"):
     """Unknown meanings remain unresolved. No response rewriting or automatic semantic approval."""
     output = AtomicMemoryExtractionOutput.model_validate(output)
     review = Review.model_validate(raw_review)
     if review.output_hash != digest(output.model_dump(mode="json")):
         raise EvaluationError("v10_review_output_mismatch")
-    if review.context_hash != review_binding(case, value, supports, output):
+    if review.context_hash != review_binding(case, value, supports, output, protocol=atom_protocol):
         raise EvaluationError("v10_review_context_mismatch")
     known_keys = {candidate_key(c, i) for i, c in enumerate(output.candidates)}
     if not set(review.judgements) <= known_keys:
         raise EvaluationError("v10_unknown_review_candidate")
-    expected = {a["id"]: a for a in ground_truth(case)}
+    expected = {a["id"]: a for a in ground_truth(case, protocol=atom_protocol)}
     grouped = defaultdict(set)
     for a in expected.values():
         grouped[a["parent_claim_hash"]].add(a["id"])

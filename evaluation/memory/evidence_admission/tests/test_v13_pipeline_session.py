@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 
 import httpx
 import pytest
@@ -285,7 +286,12 @@ def test_quality_and_copy_gate_failures_are_preserved_and_stop_next_case(tmp_pat
         else:
             assert result["v10_score"]["unresolved_candidates"] == 4
         with pytest.raises(EvaluationError, match="stopped"):
-            await run_next(directory, approval, transport=httpx.MockTransport(lambda _: None), api_key="offline-key")
+            await run_next(
+                directory,
+                approval,
+                transport=httpx.MockTransport(lambda _: pytest.fail("unexpected provider request")),
+                api_key="offline-key",
+            )
         assert status(directory)["mock_http_requests"] == 1
 
     asyncio.run(scenario())
@@ -337,18 +343,27 @@ def test_raw_response_tampering_is_rejected(tmp_path):
     asyncio.run(scenario())
 
 
-def test_genuine_git_freeze_accepts_committed_bytes_and_rejects_untracked_bytes(tmp_path, monkeypatch):
+def test_genuine_git_freeze_accepts_committed_bytes_and_rejects_untracked_bytes(git_freeze_repository, monkeypatch):
     # Read actual Git blobs; no mocked commit flag can establish the production guard.
     monkeypatch.setattr(freeze, "identity", lambda: {"controlled_test": "git_blob_verification"})
+    monkeypatch.setattr(freeze, "REPOSITORY", git_freeze_repository)
     monkeypatch.setattr(freeze, "frozen_paths", lambda: [freeze.REPOSITORY / "pyproject.toml"])
     assert freeze.committed_freeze()["verified"]
-    temporary = freeze.REPOSITORY / ".artifacts/evidence-admission/v13-readiness/checks/untracked-freeze-test.json"
-    temporary.parent.mkdir(parents=True, exist_ok=True)
+    dependency = git_freeze_repository / "pyproject.toml"
+    original = dependency.read_bytes()
+    dependency.write_bytes(original + b"# Changed dependency\n")
+    with pytest.raises(EvaluationError, match="not_committed"):
+        freeze.committed_freeze()
+    subprocess.run(["git", "add", "pyproject.toml"], cwd=git_freeze_repository, check=True, capture_output=True)
+    with pytest.raises(EvaluationError, match="not_committed"):
+        freeze.committed_freeze()
+    dependency.write_bytes(original)
+    assert freeze.committed_freeze()["verified"]
+    temporary = git_freeze_repository / "untracked-freeze-test.json"
     write_private(temporary, {"uncommitted": True})
     monkeypatch.setattr(freeze, "frozen_paths", lambda: [temporary])
     with pytest.raises(EvaluationError, match="not_committed"):
         freeze.committed_freeze()
-    temporary.unlink()
 
 
 @pytest.mark.parametrize("finish", ["length", "stop"])
@@ -400,12 +415,17 @@ def test_request_contract_mismatch_is_blocked_before_transport(tmp_path, monkeyp
 
         monkeypatch.setattr(adapter.Transport, "handle_async_request", altered)
         seen = []
+
+        def handler(request):
+            seen.append(request)
+            return httpx.Response(500)
+
         with pytest.raises((InferenceError, EvaluationError)):
             await adapter.extract(
                 call_request(data["calls"][0]),
                 Config(**public["provider"]),
                 adapter.ResumableJournal(private / "audit"),
-                httpx.MockTransport(lambda r: seen.append(r)),
+                httpx.MockTransport(handler),
                 api_key="offline-key",
                 sample_id=data["calls"][0]["sample_id"],
                 expected_http_request_hash="wrong" if defect == "preflight_hash" else None,
@@ -425,7 +445,12 @@ def test_carried_budget_cannot_be_reset_to_original_five_yuan(tmp_path):
         assert approval["limit_cny"] == "4.946970"
         approval["limit_cny"] = "5.00"
         with pytest.raises(EvaluationError, match="authorization"):
-            await run_next(directory, approval, transport=httpx.MockTransport(lambda _: None), api_key="offline-key")
+            await run_next(
+                directory,
+                approval,
+                transport=httpx.MockTransport(lambda _: pytest.fail("unexpected provider request")),
+                api_key="offline-key",
+            )
         assert status(directory)["mock_http_requests"] == 0
 
     asyncio.run(scenario())

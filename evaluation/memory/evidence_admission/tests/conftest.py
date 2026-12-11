@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 from powercontext.builtin.artifacts.memory.prompts import MemoryExtractionProfile
 
@@ -28,6 +30,36 @@ def suite():
 @pytest.fixture
 def small_case(suite):
     return next(case for case in suite.cases if case.case_id == "small-complete")
+
+
+@pytest.fixture
+def git_freeze_repository(tmp_path):
+    repository = tmp_path / "git-freeze"
+    repository.mkdir()
+    (repository / "pyproject.toml").write_text("# Synthetic committed dependency\n", encoding="utf-8")
+    for arguments in (
+        ("init", "--quiet"),
+        ("add", "pyproject.toml"),
+        ("commit", "--quiet", "-m", "Synthetic freeze baseline"),
+    ):
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Synthetic freeze test",
+                "-c",
+                "user.email=freeze@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                f"core.hooksPath={repository / 'empty-hooks'}",
+                *arguments,
+            ],
+            cwd=repository,
+            capture_output=True,
+            check=True,
+        )
+    return repository
 
 
 # Public built-in instruction context from the recorded 1515a0d1 runtime. Only the

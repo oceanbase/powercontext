@@ -47,13 +47,17 @@ class Review(BaseModel):
     candidates: dict[str, CandidateReview]
 
 
-def atoms(case):
+def atoms(case, *, protocol="v1"):
+    if protocol not in {"v1", "literal-variants-v2"}:
+        raise EvaluationError("unsupported_atom_protocol")
     result = []
     catalog = {c["claim_hash"]: c for c in case_catalog(case)["claims"] if c["required"]}
     for claim in case.required:
         span = catalog[digest(claim.claim_id)]
         pieces: list[dict[str, Any]]
-        if case.case_id == "exact-literals":
+        if case.case_id == "exact-literals" or (
+            protocol == "literal-variants-v2" and case.case_id == "validation-literal-offset"
+        ):
             pieces = [
                 {"id": a["id"], "text": a["text"], "literals": [claim.exact_literals[a["literal_index"]]]}
                 for a in contract()["literal_atoms"]

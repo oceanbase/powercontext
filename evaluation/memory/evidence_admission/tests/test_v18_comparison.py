@@ -31,13 +31,16 @@ from powercontext.builtin.artifacts.atomic_memory.extraction import (
 from powercontext.builtin.inference.errors import InferenceError
 
 from powercontext_eval_evidence_admission.manifests import EvaluationError, read_json
-from powercontext_eval_evidence_admission.models import digest
+from powercontext_eval_evidence_admission.models import Support, digest
 from powercontext_eval_evidence_admission.runner import INSTRUCTIONS
 from powercontext_eval_evidence_admission.v9_preflight.workflow import mock_response
-from powercontext_eval_evidence_admission.v10.scoring import candidate_key, ground_truth
+from powercontext_eval_evidence_admission.v10.scoring import candidate_key
+from powercontext_eval_evidence_admission.v10.scoring import ground_truth as historical_ground_truth
+from powercontext_eval_evidence_admission.v10.scoring import review_binding as historical_review_binding
+from powercontext_eval_evidence_admission.v10.scoring import score as historical_score
 from powercontext_eval_evidence_admission.v18 import core, report, workflow
 from powercontext_eval_evidence_admission.v18.adapter import extract
-from powercontext_eval_evidence_admission.v18.scoring import score_output
+from powercontext_eval_evidence_admission.v18.scoring import ground_truth, score_output
 
 
 def test_native_generation_is_identical_across_three_arms():
@@ -60,6 +63,140 @@ def test_old_materialization_identity_is_not_silently_upgraded(tmp_path):
     core.dump(tmp_path / "preparation.json", {"identity": snapshot, "reliability_passed": True})
     with pytest.raises(EvaluationError, match="preparation_identity_or_reliability_changed"):
         workflow.load(tmp_path, committed=False)
+
+
+def test_old_scoring_identity_is_rejected_without_rewriting_preparation(tmp_path):
+    snapshot = core.identity()
+    snapshot.pop("scoring_protocol")
+    path = tmp_path / "preparation.json"
+    core.dump(path, {"identity": snapshot, "reliability_passed": True})
+    original = path.read_bytes()
+    with pytest.raises(EvaluationError, match="preparation_identity_or_reliability_changed"):
+        workflow.load(tmp_path, committed=False)
+    assert path.read_bytes() == original
+
+
+@pytest.fixture(
+    scope="module", params=[("synthetic-v1", "exact-literals"), ("validation-v2", "validation-literal-offset")]
+)
+def literal_preparation(request):
+    dataset, name = request.param
+    case = next(c for c in core.suite_for(dataset).cases if c.case_id == name)
+    row, values = asyncio.run(core.prepare_one(dataset, case, core.ARMS[-1], 8192, 0))
+    assert row["sample"]["status"] == "prepared" and len(values) == 1
+    return case, row, values[0], tuple(Support.model_validate(s) for s in row["sample"]["supports"])
+
+
+def test_literal_variants_have_four_atomic_facts_at_their_actual_ranges(literal_preparation):
+    case, row, value, supports = literal_preparation
+    truth = ground_truth(case)
+    assert len(truth) == 4
+    assert [a["literals"] for a in truth] == [[literal] for literal in case.required[0].exact_literals]
+    assert len({a["parent_claim_hash"] for a in truth}) == 1
+    body, _ = case.sources[0].capture()
+    for atom in truth:
+        assert body.encode()[atom["byte_start"] : atom["byte_end"]] == atom["text"].encode()
+    assert row["required_atom_hashes"] == row["admitted_atom_hashes"] == sorted(digest(a["id"]) for a in truth)
+    assert len(row["required_literal_hashes"]) == 4
+    candidates = tuple(
+        AtomicMemoryCandidate(
+            kind="fact",
+            text=a["text"],
+            description=a["text"],
+            evidence_ids=tuple(e.evidence_id for e in value.evidence),
+        )
+        for a in truth
+    )
+    result, _ = score_output(case, value, supports, AtomicMemoryExtractionOutput(candidates=candidates))
+    assert result["required_atoms"] == result["retained_atoms"] == result["retained_literals"] == 4
+    assert result["retained_parent_claims"] == 1
+    assert result["atomicity_passed"] and result["semantic_complete"]
+    assert result["required_literal_hashes"] == row["required_literal_hashes"]
+    assert result["score_kind"] == "deterministic_exact_ground_truth"
+
+
+def test_literal_compound_is_not_automatically_approved_as_atomic(literal_preparation):
+    case, _, value, supports = literal_preparation
+    candidate = AtomicMemoryCandidate(
+        kind="fact",
+        text=case.required[0].text,
+        description=case.required[0].text,
+        evidence_ids=tuple(e.evidence_id for e in value.evidence),
+    )
+    result, review = score_output(case, value, supports, AtomicMemoryExtractionOutput(candidates=(candidate,)))
+    assert result["required_atoms"] == 4
+    assert result["unresolved_candidates"] == 1
+    assert not result["atomicity_passed"] and not result["semantic_complete"]
+    review.update(reviewer="synthetic-human", reviewer_kind="human")
+    review["judgements"] = {
+        candidate_key(candidate, 0): {
+            "supported": True,
+            "atomic": False,
+            "false_attribution": False,
+            "entailed_atom_ids": [a["id"] for a in ground_truth(case)],
+        }
+    }
+    reviewed, _ = score_output(case, value, supports, AtomicMemoryExtractionOutput(candidates=(candidate,)), review)
+    assert reviewed["retained_atoms"] == reviewed["retained_literals"] == 4
+    assert reviewed["nonatomic_candidates"] == 1 and not reviewed["atomicity_passed"]
+
+
+@pytest.mark.parametrize("defect", ["missing_fact", "invalid_citation"])
+def test_literal_variants_cannot_pass_with_missing_or_uncited_facts(literal_preparation, defect):
+    case, _, value, supports = literal_preparation
+    truth = ground_truth(case)
+    candidates = tuple(
+        AtomicMemoryCandidate(
+            kind="fact",
+            text=a["text"],
+            description=a["text"],
+            evidence_ids=("not-supplied",)
+            if defect == "invalid_citation"
+            else tuple(e.evidence_id for e in value.evidence),
+        )
+        for a in (truth[:-1] if defect == "missing_fact" else truth)
+    )
+    result, _ = score_output(case, value, supports, AtomicMemoryExtractionOutput(candidates=candidates))
+    assert result["required_atoms"] == 4 and not result["semantic_complete"]
+    assert result["retained_atoms"] == (3 if defect == "missing_fact" else 0)
+
+
+def test_historical_literal_variant_still_has_its_original_ground_truth():
+    case = next(c for c in core.suite_for("validation-v2").cases if c.case_id == "validation-literal-offset")
+    truth = historical_ground_truth(case)
+    assert len(truth) == 1 and len(truth[0]["literals"]) == 4
+
+
+def test_historical_reviews_cannot_be_reinterpreted_as_revised_atom_reviews(literal_preparation):
+    case, _, value, supports = literal_preparation
+    candidate = AtomicMemoryCandidate(
+        kind="fact",
+        text=case.required[0].text,
+        description=case.required[0].text,
+        evidence_ids=tuple(e.evidence_id for e in value.evidence),
+    )
+    output = AtomicMemoryExtractionOutput(candidates=(candidate,))
+    truth = historical_ground_truth(case)
+    review = {
+        "reviewer": "synthetic-historical-reviewer",
+        "reviewer_kind": "human",
+        "output_hash": digest(output.model_dump(mode="json")),
+        "context_hash": historical_review_binding(case, value, supports, output),
+        "judgements": {
+            candidate_key(candidate, 0): {
+                "supported": True,
+                "atomic": len(truth) == 1,
+                "false_attribution": False,
+                "entailed_atom_ids": [a["id"] for a in truth],
+            }
+        },
+    }
+    historical = historical_score(case, value, supports, output.model_dump(mode="json"), review)
+    assert historical["required_atoms"] == (1 if case.case_id == "validation-literal-offset" else 4)
+    if case.case_id == "validation-literal-offset":
+        assert historical["atomicity_passed"] and historical["semantic_complete"]
+    with pytest.raises(EvaluationError, match="review_context_mismatch"):
+        score_output(case, value, supports, output, review)
 
 
 def test_preparation_probe_is_not_generation_evidence():
@@ -286,6 +423,69 @@ def test_bound_review_import_preserves_rejected_delivery_and_original_evidence(t
         workflow.apply_review(tmp_path, call_id, review_file)
 
 
+@pytest.mark.parametrize("version", ["v18", "v19", "v20"])
+def test_legacy_diagnostic_without_score_required_cannot_decide(tmp_path, monkeypatch, reviewable_attempt, version):
+    from importlib import import_module
+
+    record, review_file, rejected = reviewable_attempt
+    review = read_json(review_file)
+    review["reviewer_kind"] = "assistant"
+    core.dump(review_file, review)
+    workflow.apply_review(tmp_path, record["call_id"], review_file)
+    path = tmp_path / "reviews" / (record["call_id"] + ".json")
+    diagnostic = read_json(path)["score"]
+    core.dump(tmp_path / "audit" / (record["call_id"] + ".review.json"), review)
+    path.unlink()
+    state = read_json(tmp_path / "state.json")
+    state.update(state="finished", mode="live")
+    state["records"][0]["score"] = diagnostic
+    state["records"][0].pop("score_required", None)
+    manifest = workflow.load(tmp_path)
+    row = manifest["rows"][-1]
+    row["planned_calls"] = 1
+    row["sample"]["input_hashes"] = row["sample"]["input_hashes"][:1]
+    state["preparation_hash"] = digest(manifest)
+    core.dump(tmp_path / "state.json", state)
+    module = report if version == "v18" else import_module(f"powercontext_eval_evidence_admission.{version}.workflow")
+    if version != "v18":
+        monkeypatch.setattr(
+            module,
+            "session_data",
+            lambda *args, **kwargs: (
+                manifest,
+                state,
+                {"authorization": "controlled-fixture", "source_freeze": {}, "approved_total_cny": "5"},
+            ),
+        )
+        monkeypatch.setattr(module, "status", lambda directory: {})
+        monkeypatch.setattr(module, "load", lambda *args, **kwargs: manifest)
+    destination = tmp_path / "legacy-report.json"
+    module.export(tmp_path, destination)
+    summary = read_json(destination)
+    assert summary["execution_complete"] is rejected
+    assert summary["live_execution_complete"] is rejected
+    assert summary["decision"] == "insufficient_evidence"
+    assert "qualifying_human_review_missing" in summary["formal_blockers"]
+    assert summary["human_review_required_calls"] == 1
+    assert not summary["quality_gate_passed"]
+    assert not summary["rows"][-1]["formal_semantics_resolved"]
+    assert all(not p["both_semantics_resolved"] for p in summary["pairs"])
+    original_state = (tmp_path / "state.json").read_bytes()
+    original_audit = {p.name: p.read_bytes() for p in (tmp_path / "audit").iterdir()}
+    review["reviewer_kind"] = "human"
+    core.dump(review_file, review)
+    workflow.apply_review(tmp_path, record["call_id"], review_file)
+    module.export(tmp_path, tmp_path / "human-report.json")
+    resolved = read_json(tmp_path / "human-report.json")
+    assert "qualifying_human_review_missing" not in resolved["formal_blockers"]
+    assert resolved["human_review_required_calls"] == 0
+    assert resolved["decision"] == "no_production_change"
+    assert resolved["records"][0]["score"]["score_kind"] == "human_bound_review"
+    assert resolved["records"][0]["assistant_diagnostic_score"] == diagnostic
+    assert (tmp_path / "state.json").read_bytes() == original_state
+    assert {p.name: p.read_bytes() for p in (tmp_path / "audit").iterdir()} == original_audit
+
+
 @pytest.mark.parametrize(
     "tamper",
     [
@@ -462,6 +662,11 @@ def test_unknown_usage_stops_even_when_output_is_valid(tmp_path, monkeypatch):
 def test_request_hash_mismatch_stops_before_provider(tmp_path):
     async def scenario():
         called = []
+
+        def unexpected_request(request):
+            called.append(request)
+            return httpx.Response(500)
+
         # SDK versions may normalize a transport guard into InferenceError. The external
         # guarantee is rejection before sending, not the adapter's private exception class.
         with pytest.raises((EvaluationError, InferenceError)):
@@ -471,7 +676,7 @@ def test_request_hash_mismatch_stops_before_provider(tmp_path):
                 record={},
                 save=workflow.recorder(tmp_path, "changed"),
                 expected_hash="wrong",
-                transport=httpx.MockTransport(lambda req: called.append(req)),
+                transport=httpx.MockTransport(unexpected_request),
             )
         assert not called
 
@@ -539,7 +744,12 @@ def test_budget_stops_before_sending_and_does_not_reset_ledger(tmp_path, monkeyp
         state["known_charge_cny"] = "2.775815"
         core.dump(tmp_path / "state.json", state)
         called = []
-        result = await workflow.run_next(tmp_path, transport=httpx.MockTransport(lambda req: called.append(req)))
+
+        def unexpected_request(request):
+            called.append(request)
+            return httpx.Response(500)
+
+        result = await workflow.run_next(tmp_path, transport=httpx.MockTransport(unexpected_request))
         assert result["state"] == "budget_stopped" and not called
         assert read_json(tmp_path / "state.json")["known_charge_cny"] == "2.775815"
 
@@ -830,19 +1040,67 @@ def test_legacy_assistant_score_cache_cannot_supply_formal_evidence(tmp_path, mo
         if not audit_available:
             (tmp_path / "audit" / (call_id + ".response-bytes.json")).unlink()
     core.dump(tmp_path / "state.json", state)
-    result = report.summarize(tmp_path)
+    report.export(tmp_path, tmp_path / "before-human-report.json")
+    result = read_json(tmp_path / "before-human-report.json")
     assert result["decision"] == "insufficient_evidence"
     assert result["human_review_required_calls"] == 2
     assert "qualifying_human_review_missing" in result["formal_blockers"]
     assert not result["rows"][-1]["proven_delivered_atom_hashes"]
     assert all(r["score"] is None and r["assistant_diagnostic_score"] for r in result["records"])
     if audit_available:
+        original_state = (tmp_path / "state.json").read_bytes()
+        (tmp_path / "state-before-human.json").write_bytes(original_state)
+        original_audit = {p.name: p.read_bytes() for p in (tmp_path / "audit").iterdir()}
+        diagnostics = {r["call_id"]: r["assistant_diagnostic_score"] for r in result["records"]}
         for call_id, review_file in reviews:
             review = read_json(review_file)
             review["reviewer_kind"] = "human"
             core.dump(review_file, review)
             workflow.apply_review(tmp_path, call_id, review_file)
-        assert report.summarize(tmp_path)["decision"] == "bounded_projection_follow_up_required"
+        report.export(tmp_path, tmp_path / "after-human-report.json")
+        resolved = read_json(tmp_path / "after-human-report.json")
+        assert resolved["decision"] == "bounded_projection_follow_up_required"
+        assert all(r["score"]["score_kind"] == "human_bound_review" for r in resolved["records"])
+        assert all(r["assistant_diagnostic_score"] == diagnostics[r["call_id"]] for r in resolved["records"])
+        assert (tmp_path / "state.json").read_bytes() == original_state
+        assert {p.name: p.read_bytes() for p in (tmp_path / "audit").iterdir()} == original_audit
+
+
+@pytest.mark.parametrize("phase", ["before-import", "after-import"])
+def test_human_review_does_not_hide_a_tampered_legacy_assistant_cache(tmp_path, monkeypatch, phase):
+    _, reviews = asyncio.run(reviewed_report_session(tmp_path, monkeypatch))
+    call_id, review_file = reviews[0]
+    path = tmp_path / "reviews" / (call_id + ".json")
+    derivative = read_json(path)
+    state = read_json(tmp_path / "state.json")
+    record = next(r for r in state["records"] if r["call_id"] == call_id)
+    record["score"] = derivative["score"]
+    core.dump(tmp_path / "audit" / (call_id + ".review.json"), derivative["review"])
+    path.unlink()
+    core.dump(tmp_path / "state.json", state)
+    review = read_json(review_file)
+    review["reviewer_kind"] = "human"
+    core.dump(review_file, review)
+    human = tmp_path / "reviews" / (call_id + ".human.json")
+    if phase == "after-import":
+        workflow.apply_review(tmp_path, call_id, review_file)
+    record["score"]["retained_atoms"] = 99
+    core.dump(tmp_path / "state.json", state)
+    if phase == "after-import":
+        # Even an otherwise bound derivative must not conceal a changed cached score.
+        data = read_json(human)
+        data["original_record_hash"] = digest(record)
+        core.dump(human, data)
+    original_state = (tmp_path / "state.json").read_bytes()
+    original_audit = {p.name: p.read_bytes() for p in (tmp_path / "audit").iterdir()}
+    with pytest.raises(EvaluationError, match="review_score_changed"):
+        if phase == "before-import":
+            workflow.apply_review(tmp_path, call_id, review_file)
+        else:
+            report.summarize(tmp_path)
+    assert human.exists() is (phase == "after-import")
+    assert (tmp_path / "state.json").read_bytes() == original_state
+    assert {p.name: p.read_bytes() for p in (tmp_path / "audit").iterdir()} == original_audit
 
 
 def test_human_review_appends_after_assistant_without_changing_originals(tmp_path, monkeypatch):

@@ -59,9 +59,17 @@ def summarize(directory):
         score_required = record.get("score_required", record["outcome"] == "returned")
         if score_required and score is None:
             unscored_required += 1
-        if (score or {}).get("unresolved_candidates", 0) or score is None and diagnostic is not None:
+        requires_review = (
+            bool((score or {}).get("unresolved_candidates", 0)) or score is None and diagnostic is not None
+        )
+        if requires_review:
             human_review_required += 1
-        effective = {**record, "score": score, "assistant_diagnostic_score": diagnostic}
+        effective = {
+            **record,
+            "score": score,
+            "assistant_diagnostic_score": diagnostic,
+            "formal_review_required": requires_review,
+        }
         by_row[record["row_id"]].append(effective)
         usage = record.get("provider_usage") or {}
         public = {
@@ -85,7 +93,9 @@ def summarize(directory):
         scoring_incomplete = sum(
             r.get("score_required", r["outcome"] == "returned") and r.get("score") is None for r in actual
         )
+        missing_formal_reviews = sum(r["formal_review_required"] for r in actual)
         c["scoring_incomplete_calls"] += scoring_incomplete
+        c["formal_review_required_calls"] += missing_formal_reviews
         retained = {
             h
             for r in actual
@@ -152,6 +162,7 @@ def summarize(directory):
             and missing == 0
             and retained != required
             and unreviewed == 0
+            and missing_formal_reviews == 0
         )
         quality_failures += bool(failure and row["arm"] == ARMS[-1])
         unresolved += unreviewed
@@ -173,6 +184,8 @@ def summarize(directory):
             "required_atom_hashes": sorted(required),
             "proven_delivered_atom_hashes": sorted(retained),
             "semantic_unresolved": unreviewed,
+            "formal_review_required_calls": missing_formal_reviews,
+            "formal_semantics_resolved": missing == scoring_incomplete == unreviewed == missing_formal_reviews == 0,
             "known_quality_failure": bool(failure),
             "failed_output": failed_output,
             "negative_control_nonempty_output": bool(negative_control_nonempty),
@@ -220,7 +233,8 @@ def summarize(directory):
                     "control": control,
                     "both_measured": candidate["measurement_complete"] and baseline["measurement_complete"],
                     "both_executed": candidate["executed_calls"] > 0 and baseline["executed_calls"] > 0,
-                    "both_semantics_resolved": candidate["semantic_unresolved"] == baseline["semantic_unresolved"] == 0,
+                    "both_semantics_resolved": candidate["formal_semantics_resolved"]
+                    and baseline["formal_semantics_resolved"],
                     "candidate_additional_proven_atoms": sorted(a - b),
                     "candidate_missing_relative_proven_atoms": sorted(b - a),
                     "proven_set_difference_is_not_unresolved_semantic_loss": True,
@@ -278,13 +292,14 @@ def summarize(directory):
     live_complete = complete and state.get("mode") == "live"
     if state.get("mode") != "live":
         blockers.append("not_a_live_execution")
-    passed = live_complete and not unresolved and not input_loss and quality_failures == 0 and improvement
+    formal_ready = live_complete and not unresolved and human_review_required == 0
+    passed = formal_ready and not input_loss and quality_failures == 0 and improvement
     passed = passed and all(not r["known_quality_failure"] for r in candidate_rows)
     passed = (
         passed and counters[ARMS[-1]]["nonatomic_candidates"] == 0 and counters[ARMS[-1]]["literal_mismatches"] == 0
     )
     decision = "insufficient_evidence"
-    if live_complete and not unresolved:
+    if formal_ready:
         decision = "bounded_projection_follow_up_required" if passed else "no_production_change"
     return {
         "schema": "evidence-admission.v18.report.v1",

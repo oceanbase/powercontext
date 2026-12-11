@@ -44,6 +44,21 @@ output schema, model settings, and per-input budgets; input admission and genera
   unresolved formal semantics. Reports retain `qualifying_human_review_missing` until qualifying human evidence exists.
   Human reviews append to `<call_id>.human.json` without replacing assistant or original audit records; existing human
   reviews in the legacy path remain supported, and competing human derivatives are rejected.
+  Appending a human review also preserves assistant diagnostics cached in legacy state records, after recomputing
+  them against the bound original receipt. A changed cache is rejected rather than hidden by the human review.
+  Import performs the same check before publishing a derivative, so a rejected cache creates no human-review file.
+- Missing qualifying review blocks both final decisions, including legacy Pipeline-rejected records without
+  `score_required`. Row and paired semantic-resolution fields retain that uncertainty instead of interpreting
+  an absent formal score as zero unresolved candidates.
+- Current v18-v20 scoring explicitly selects `literal-variants-v2`: the command, configuration path, job and limit
+  in `validation-literal-offset` are independent atoms, equivalent to `exact-literals`. Preparation identities and
+  review contexts bind the revised definition. Historical v9/v10 defaults, archive scores and frozen contracts remain
+  unchanged; old preparations and reviews require their matching historical environment, not silent migration.
+- The UDS startup-status test isolates standard logging configuration without patching a removed CLI import alias.
+  Both startup-success and startup-failure exit-code/socket-cleanup assertions remain intact.
+- v12/v13 Git-freeze regressions use a dedicated temporary repository rather than assuming the delivery checkout
+  is committed. Real HEAD-blob checks still accept identical bytes and reject modified, staged-only and untracked
+  bytes; the production freeze guard is unchanged. Mock transports retain no-send assertions and valid handler types.
 - Zero-fact negative controls require empty candidate lists. Nonempty outputs are quality failures even when a bound
   review marks them supported with no entailed atoms; report rows expose `negative_control_nonempty_output`.
 - Review import receipts distinguish the imported review's `unresolved` count from `formal_unresolved` and
@@ -166,6 +181,47 @@ does not claim to fix that upstream gap. No new production admission policy, fea
 
 # How was this change tested?
 
+Final local integration verification on 2026-12-11 used an isolated, uncommitted merge of base
+`a0c7af475e6b20038367981d2ea502922cf86279`, the local corrections and fetched upstream
+`bfd1a029c07169b643634275fbcff417b913c6a0`. Python was 3.14.5 and uv was 0.11.14; this is not the
+GitHub Actions Python 3.12 environment or a passing remote merge run.
+
+- Complete `make evaluation-unit-test`: 1779 passed, 48 skipped and 2 deselected in 371.89 seconds;
+  the root recovery/budget phase then passed 137 tests in 48.11 seconds. Historical-material/runtime skips
+  remain explicit and do not establish historical replay; `not live` excludes the marked opt-in cases.
+- Complete UDS file: 34 passed in 5.38 seconds on that upstream combination.
+- Root and evaluation `uv lock --locked`, frozen migration comparison against the pinned upstream, frozen evaluation
+  JSON-byte checks, evaluation Ruff lint/format and affected source/test type checks passed.
+- Real local Source/SQLite/Pipeline with controlled responses verified diagnostic preservation, unchanged original
+  state/audits, and rejection of changed legacy caches before human-review publication and during report generation.
+- Native Git regression fixtures now isolate their committed baseline. An initial two-test failure on the uncommitted
+  merge is retained in local logs; real HEAD-blob checks still reject modified, staged-only and untracked bytes.
+
+The actual delivery branch remains at the base revision with uncommitted corrections; upstream was merged only in
+an isolated directory. No project commit, push, GitHub body/review update, real-provider request or historical rescoring
+was performed. Full root `make check`, `make test`, tox and current-PR CI are not claimed. Local assistant code inspection
+is not maintainer approval or independent human semantic acceptance.
+
+Earlier source-worktree checks, before this isolated integration, were:
+
+- Before the legacy-diagnostic preservation fix, complete `make evaluation-unit-test`: 1,777 passed, 48 skipped
+  and 2 deselected in 417.84 seconds, followed by
+  137 passed in the root environment in 51.23 seconds. The 18 added regression instances are included in this target.
+  Historical-material/runtime skips remain; they do not establish historical replay. Deselections use `not live`.
+- Before the import-publication guard, focused v9/v10 scoring and v18-v20 comparison/continuation:
+  233 passed in 150.76 seconds. Regressions cover accepted/rejected caches, v18-v20 report exports, unchanged original
+  state/audits, diagnostic visibility after human review, and rejection of a changed cached diagnostic.
+- Entire UDS test file on the PR runtime: 34 passed in 3.84 seconds. Against a separately extracted local upstream
+  snapshot `9910f6485335bb902001f5885a732d627ecf9e3f`, the original two startup tests reproduced the removed-attribute
+  failure; the revised tests passed both cases in 4.05 seconds. This is a focused runtime check, not a full merge run.
+- Default v9/v10 atom definitions matched the pre-change implementation for all 36 cases. Revised literal scoring
+  used real Source/SQLite preparation: split output retained four atoms and literals; the compound remained unresolved.
+- Evaluation Ruff lint/format, affected evaluation/source-test type checks, UDS test type checks, frozen JSON-byte
+  validation and `git diff --check` passed. No frozen JSON or production source files changed.
+
+No real-provider requests, historical rescoring, commits, pushes or new remote CI runs were performed for these
+corrections. Full root `make check`, `make test`, tox and current-master merged-result CI are not claimed here.
+
 The local Python 3.11.15 identity-check validation is committed on this branch at `6ff9a181c` (on top of
 `2401e61c0`), which integrates upstream `389c44088`. On the committed tree, the complete `make evaluation-unit-test`
 passed: 1,759 passed, 48 skipped and 2 deselected in the evaluation environment (pytest-reported 504.43 seconds),
@@ -187,8 +243,8 @@ instead of re-running preparation for every test. The four combined-gate tests d
 only read their copies. On the committed tree `frozen_committed` is `True` for all three datasets, so the
 committed-identity branch is exercised rather than the dirty-worktree branch.
 
-These are local measurements, not a controlled comparison of entire CI runs. The branch is committed locally at
-`6ff9a181c` and has not been pushed; no passing remote CI result for this implementation is claimed.
+These are local measurements for the identity and fixture optimizations carried by `a0c7af475`, not a controlled
+comparison of entire CI runs. They do not validate subsequent scoring corrections or a newer master merge.
 
 Earlier local validation used upstream `89d17a046a0a9c3ff113874b46131aee78425c34` and the receipt externalization.
 The contributor reports `make test`, `make check`, and the complete `make evaluation-unit-test` passing after
