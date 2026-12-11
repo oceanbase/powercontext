@@ -1,5 +1,7 @@
 # Master versus Rust: real HTTP load comparison
 
+Follow-up: the original single-round Atomic Memory write result is re-examined in the [repeated OceanBase write report](oceanbase-write-recheck-2026-12-12.md). The original measurements below are preserved.
+
 The strongest measured end-to-end gain is broad Chinese Topic Memory retrieval: 4.77× throughput on SQLite. Atomic Memory writes measure 1.05× and Topic Memory writes 1.44×. The benefit is workload-dependent; the analyzer ratio is not a whole-Server speedup. The single OceanBase round records 0.91× Atomic Memory write throughput and 0.99× mixed throughput, so improvement is not universal.
 
 Master: `5364e994e03530ae2121a18087dc7203165e5cdc`. Candidate runtime and driver: `e8d003782` (includes merge `06a8af813`).

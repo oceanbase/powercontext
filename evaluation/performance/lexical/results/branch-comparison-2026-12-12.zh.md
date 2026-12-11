@@ -1,5 +1,7 @@
 # PR #2735：master 与 Rust 改造性能对比
 
+后续验证：原始单轮 Atomic Memory 写入结果的多轮复核见 [OceanBase 写入复测报告](oceanbase-write-recheck-2026-12-12.zh.md)。下文保留首次测量数据。
+
 最明显的端到端收益出现在宽泛中文 Topic Memory 检索：SQLite 吞吐为 master 的 4.77 倍。Atomic Memory 写入为 1.05 倍，Topic Memory 写入为 1.44 倍。收益依赖场景，不能把纯分词加速比当成整机或完整 Server 加速比。 OceanBase 的单轮结果中，Atomic Memory 写入吞吐为 0.91 倍、混合负载为 0.99 倍，未出现全面提速。
 
 基线为 `origin/master` 的 `5364e994e03530ae2121a18087dc7203165e5cdc`；被测改造版为 `e8d003782`，已包含合并提交 `06a8af813`。

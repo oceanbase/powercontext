@@ -40,6 +40,8 @@ Lone surrogates become nonword boundaries. The Python span wrappers replace each
 
 For an actual master-versus-candidate comparison, use the [branch workload suite](BRANCH-COMPARISON.md). It measures the production analyzer and real HTTP writes/searches against SQLite and OceanBase, including concurrency and broad Chinese retrieval. The [measured results](results/branch-comparison-2026-12-12.md), [Chinese report](results/branch-comparison-2026-12-12.zh.md) and [raw samples](results/branch-comparison-2026-12-12.json) record the exact revisions, correctness gates and limitations.
 
+For repeated OceanBase Atomic Memory writes, see the [paired recheck](results/oceanbase-write-recheck-2026-12-12.md), [Chinese report](results/oceanbase-write-recheck-2026-12-12.zh.md) and [driver](scripts/repeat_oceanbase_writes.py). It alternates branch order, verifies every persisted write, and reports paired throughput intervals. Its separate `--fresh` mode recreates each Server/database to check startup-adjacent writes.
+
 The benchmark compares the retired pre-migration Python analyzer, retained only inside `scripts/benchmark.py`, with the installed production entry point. It checks equality before alternating measurement order over nine warm, single-thread rounds and includes the native call boundary and output allocation. Document loading is outside timing. These measurements describe analyzer throughput, not full HTTP, inference, database or host latency.
 
 See [production results](results/production.md) for installation and timing evidence. The JSON files dated 2026-11-20 and [their report](results/README.md) retain the bounded experiment's original identities and measurements; they do not establish the production build's performance or platform support.
