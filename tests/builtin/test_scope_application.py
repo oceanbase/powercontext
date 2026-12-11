@@ -423,10 +423,22 @@ def test_subtree_selection_loads_only_matching_descendants_in_breadth_first_orde
     asyncio.run(scenario())
 
 
-def test_deep_sqlite_subtree_does_not_repeat_parent_table_reads() -> None:
+@pytest.fixture(params=["sqlite", "seekdb"])
+def scope_storage(request, tmp_path):
+    if request.param == "sqlite":
+        return SQLiteProfile.open(SQLiteConfig(), tables=BUILTIN_TABLES)
+    if os.environ.get("POWERCONTEXT_TEST_MIGRATION_SEEKDB") != "1":
+        pytest.skip("real seekdb acceptance not enabled")
+    pytest.importorskip("pylibseekdb")
+    from powercontext.builtin.persistence.seekdb import SeekDBConfig, SeekDBProfile
+
+    return SeekDBProfile.open(SeekDBConfig(path=tmp_path / "seekdb"), tables=BUILTIN_TABLES)
+
+
+def test_deep_subtree_does_not_repeat_parent_table_reads(scope_storage) -> None:
     async def scenario() -> None:
         chain = tuple(f"scp_{index:026d}" for index in range(128))
-        async with SQLiteProfile.open(SQLiteConfig(), tables=BUILTIN_TABLES) as profile:
+        async with scope_storage as profile:
             async with profile.database.transaction() as connection:
                 await connection.execute(
                     insert(SCOPES_TABLE),
@@ -504,21 +516,10 @@ def test_binding_resolution_fails_without_any_binding() -> None:
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("backend", ["sqlite", "seekdb"])
-def test_scopes_listed_by_external_reference_match_kind_and_value_exactly(tmp_path, backend: str) -> None:
-    if backend == "seekdb":
-        # seekdb compares string columns without regard to case or accents by default.
-        if os.environ.get("POWERCONTEXT_TEST_MIGRATION_SEEKDB") != "1":
-            pytest.skip("real seekdb acceptance not enabled")
-        pytest.importorskip("pylibseekdb")
-        from powercontext.builtin.persistence.seekdb import SeekDBConfig, SeekDBProfile
-
-        opened = SeekDBProfile.open(SeekDBConfig(path=tmp_path / "seekdb"), tables=BUILTIN_TABLES)
-    else:
-        opened = SQLiteProfile.open(SQLiteConfig(), tables=BUILTIN_TABLES)
-
+def test_scopes_listed_by_external_reference_match_kind_and_value_exactly(scope_storage) -> None:
     async def scenario() -> None:
-        async with opened as profile:
+        # SeekDB compares string columns without regard to case or accents by default.
+        async with scope_storage as profile:
             scopes = ScopeApplication(profile.database)
 
             def draft(key: str, *references: tuple[str, str]) -> ScopeDraft:

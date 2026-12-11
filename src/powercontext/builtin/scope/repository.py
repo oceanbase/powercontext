@@ -17,10 +17,12 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 from functools import lru_cache
 from hashlib import sha256
 
 from sqlalchemy import bindparam, delete, false, insert, literal, null, select, true, union_all, update
+from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE
@@ -44,6 +46,7 @@ from powercontext.builtin.scope.models import (
 from powercontext.builtin.scope.search import literal_contains
 
 _DEFAULT_SETTING = "default"
+_TARGETED_SUBTREE_LEVELS = 2
 
 
 def _without_reference_kind(kind: str | None):
@@ -111,20 +114,30 @@ def _children_query():
         select(SCOPES_TABLE.c.scope_id, SCOPES_TABLE.c.parent_scope_id)
         .where(SCOPES_TABLE.c.parent_scope_id.in_(bindparam("parent_scope_ids", expanding=True)))
         .order_by(SCOPES_TABLE.c.parent_scope_id, SCOPES_TABLE.c.scope_id)
+        .limit(SELECTION_BATCH_SIZE + 1)
     )
 
 
-async def _sqlite_parent_links(connection: AsyncConnection) -> dict[str, list[str]]:
-    """Read only parent links in one pass because SQLite has no parent index."""
+def _group_parent_links(rows: Iterable[Row[tuple[object, object]]]) -> dict[str, list[str]]:
+    children: dict[str, list[str]] = defaultdict(list)
+    for scope_id, parent_scope_id in rows:
+        children[str(parent_scope_id)].append(str(scope_id))
+    return children
+
+
+async def _all_parent_links(connection: AsyncConnection) -> dict[str, list[str]]:
+    """Read only the identifiers and parent links, in sibling order."""
     rows = await connection.execute(
         select(SCOPES_TABLE.c.scope_id, SCOPES_TABLE.c.parent_scope_id)
         .where(SCOPES_TABLE.c.parent_scope_id.is_not(None))
         .order_by(SCOPES_TABLE.c.scope_id)
     )
-    children: dict[str, list[str]] = defaultdict(list)
-    for scope_id, parent_scope_id in rows:
-        children[str(parent_scope_id)].append(str(scope_id))
-    return children
+    return _group_parent_links(rows)
+
+
+async def _bounded_children(connection: AsyncConnection, parents: list[str]) -> dict[str, list[str]] | None:
+    rows = (await connection.execute(_children_query(), {"parent_scope_ids": parents})).all()
+    return _group_parent_links(rows) if len(rows) <= SELECTION_BATCH_SIZE else None
 
 
 class ScopeRepository:
@@ -163,16 +176,18 @@ class ScopeRepository:
         ordered = [str(root)]
         pending = [str(root)]
         visited = {str(root)}
-        sqlite = connection.dialect.name == "sqlite"
-        children = await _sqlite_parent_links(connection) if sqlite else defaultdict(list)
+        # SQLite has no parent index. Other backends can answer small, shallow
+        # selections with two targeted reads. Bound the round trips and rows
+        # before switching to one narrow read for deep or wide subtrees.
+        targeted_levels = 0 if connection.dialect.name == "sqlite" else _TARGETED_SUBTREE_LEVELS
+        all_links = None
         while pending:
-            if not sqlite:
-                children.clear()
-                for offset in range(0, len(pending), SELECTION_BATCH_SIZE):
-                    parents = pending[offset : offset + SELECTION_BATCH_SIZE]
-                    rows = await connection.execute(_children_query(), {"parent_scope_ids": parents})
-                    for scope_id, parent_scope_id in rows:
-                        children[str(parent_scope_id)].append(str(scope_id))
+            children = all_links
+            if children is None:
+                children = await _bounded_children(connection, pending) if targeted_levels > 0 else None
+                targeted_levels -= 1
+                if children is None:
+                    all_links = children = await _all_parent_links(connection)
             next_pending: list[str] = []
             for parent_scope_id in pending:
                 for child_scope_id in children.get(parent_scope_id, ()):
