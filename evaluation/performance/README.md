@@ -8,9 +8,9 @@ Run their commands from the repository root. Each suite documents its Python env
 - [Chaos and load drills](chaos/README.md): seeded workloads, isolated fault injection, and recovery checks
   against a real PowerContext Server.
 
-- [Lexical analyzer](lexical/README.md): production native analyzer implementation for text, terms, normalization and
-  spans, exact output compatibility, clean-wheel validation and offline throughput measurements; the default runtime
-  uses the native extension.
+- [Lexical analyzer](lexical/README.md): production native analysis for text, terms, normalization and spans,
+  recorded-corpus compatibility, clean-wheel validation, and master-versus-native throughput measurements through
+  real SQLite/OceanBase HTTP workloads; the default runtime uses the native extension.
 
 Add load, stress, and capacity suites here, keeping each workload in its own directory with its setup and measurement
 contract. Put labeled-dataset quality evaluation in [memory](../memory/README.md).

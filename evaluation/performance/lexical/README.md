@@ -32,11 +32,13 @@ Run correctness checks on CPython 3.11, 3.12, 3.13 and 3.14. The verifier compar
 
 The analyzer uses Unicode 16 library semantics on every supported Python version: `unicode-normalization` 0.1.24 for NFC, `caseless` 0.2.2 for full case folding, and `unicode-properties` 0.1.3 for word categories. NFC precedes casefold. Jieba uses the fixed 0.42.1 effective dictionary, Han-only input and HMM disabled; a frequency correction of three preserves the reference total despite its duplicate dictionary row.
 
-`TEXT_ANALYZER_VERSION` is `unicode16-caseless0.2.2-jieba0.42.1-words-v2`. The version bump makes existing lexical projections rebuild through their normal refresh path; canonical revisions, vectors and schema do not change.
+`TEXT_ANALYZER_VERSION` is `unicode16-caseless0.2.2-jieba0.42.1-words-v2`. Existing managed databases require explicit `db-migrate plan` and `db-migrate apply` with writers stopped. The registered `000` lexical reprojection step rebuilds derived projections before startup; canonical revisions, vectors and schema do not change. See the [migration guide](../../../docs/en/docs/operate/database-migrations.md).
 
 Lone surrogates become nonword boundaries. The Python span wrappers replace each with one separator code point before calling the extension, so offsets stay in the caller's code-point coordinate space. Private tokenizer mutation and custom dictionaries are outside the fixed analyzer contract.
 
 ## Measurements
+
+For an actual master-versus-candidate comparison, use the [branch workload suite](BRANCH-COMPARISON.md). It measures the production analyzer and real HTTP writes/searches against SQLite and OceanBase, including concurrency and broad Chinese retrieval. The [measured results](results/branch-comparison-2026-12-12.md), [Chinese report](results/branch-comparison-2026-12-12.zh.md) and [raw samples](results/branch-comparison-2026-12-12.json) record the exact revisions, correctness gates and limitations.
 
 The benchmark compares the retired pre-migration Python analyzer, retained only inside `scripts/benchmark.py`, with the installed production entry point. It checks equality before alternating measurement order over nine warm, single-thread rounds and includes the native call boundary and output allocation. Document loading is outside timing. These measurements describe analyzer throughput, not full HTTP, inference, database or host latency.
 
