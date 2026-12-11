@@ -11,6 +11,7 @@
     "ingest-text-files-with-opendal",
     "---Artifacts and knowledge---",
     "artifacts",
+    "knowledge-base",
     "search-artifacts",
     "search-fusion",
     "memory-and-context",

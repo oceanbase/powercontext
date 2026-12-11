@@ -13,7 +13,78 @@ Requires a Server version containing the framework contracts from RFC [#2659](ht
 and implementation [#2660](https://github.com/oceanbase/powercontext/pull/2660). The plugin contains no core/framework patches.
 Dashboard document operations use the framework `client.artifacts` bridge.
 
-## Install and start
+## First retrieval
+
+This walkthrough uses the local Dashboard in single-identity mode (`POWERCONTEXT_SERVER_ACCESS_MODE=disabled`) and one
+Markdown file. Confirm the supported input types before uploading: Markdown (`.md`) and PNG, JPEG, or WebP images. PDF,
+Office, and other formats are not parsed in this release.
+
+1. Open `/dashboard/plugins/knowledge-base`, choose a space, then create or select a knowledge base. The local walkthrough
+   can use the personal space created on first access.
+2. Create `restart.md` containing `Check the backup timestamp before restarting.` and upload it. Drag-and-drop works when
+   the browser can read the file; for a Server-directory import, the path must be under `POWERCONTEXT_KB_IMPORT_ROOTS`.
+3. Wait until the document's processing record reports `completed` and the document shows a current revision. Upload only
+   accepts the request; parsing, embedding, and index publication run in the Worker.
+4. Open **Retrieval test**, keep the knowledge base selected, choose **full-text** (`fts`), and search for
+   `backup timestamp`.
+5. Open the hit. The result shows the matching passage, its knowledge-base Scope, document revision, chunk ID, heading
+   path or line location, and the original source `restart.md`. A retrieval result is evidence for a passage, not a
+   generated answer; full-text search needs no model, while hybrid or vector search also needs the embedding model.
+
+## Enable on an existing Server
+
+The plugin is copy-installed: installing the Python extra alone does not enable it. Server and Worker processes must use
+the same Python environment, plugin directory contents, data directory, and local filesystem.
+
+1. Identify the running release. `powercontext --version` prints the CLI version, and the running Server reports
+   `package_version` from `GET /v1/server-info`:
+
+   ```bash
+   powercontext --version
+   curl --fail http://127.0.0.1:8000/v1/server-info
+   ```
+
+2. Obtain the plugin files from the matching release tag, `powercontext-v<version>`. From a checkout of that tag, install
+   the extra into the environment used by the Server and Workers:
+
+   ```bash
+   git clone --depth 1 --branch "powercontext-v$(powercontext --version)" https://github.com/oceanbase/powercontext.git
+   cd powercontext
+   uv pip install "powercontext[server,knowledge-base]==$(powercontext --version)" --python /path/to/server/python
+   ```
+
+   For a `uv tool` installation, reinstall the same version with the extra instead:
+
+   ```bash
+   uv tool install --force "powercontext[cli,server,knowledge-base]==1.6.2"
+   ```
+
+   Replace `1.6.2` with the version identified in step 1. The [plugin README](https://github.com/oceanbase/powercontext/blob/powercontext-v1.6.2/plugins/knowledge-base/README.md)
+   lists the same dependency and directory steps.
+
+3. Stage the plugin contents under the configured plugin directory, keeping the directory name `knowledge-base`:
+
+   ```bash
+   export POWERCONTEXT_SERVER_PLUGINS_DIR=/srv/powercontext/plugins
+   mkdir -p "$POWERCONTEXT_SERVER_PLUGINS_DIR/knowledge-base"
+   cp -R plugins/knowledge-base/. "$POWERCONTEXT_SERVER_PLUGINS_DIR/knowledge-base/"
+   ```
+
+   Copy the contents rather than the directory itself so a repeated run updates the installation in place instead of
+   creating `knowledge-base/knowledge-base/`. If the original Server has no plugin directory configured, add the variable
+   to its environment file or service definition and restart it. A Server with an existing plugin directory scans it every
+   60 seconds, so a new plugin normally loads within two scan intervals.
+
+4. Verify that the original instance loaded the plugin:
+
+   ```bash
+   curl --fail -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8000/v1/plugins
+   ```
+
+   Confirm `knowledge-base` is loaded without `last_check_failure`, then open `/dashboard/plugins/knowledge-base` at the
+   same address. If it is still absent after two scan intervals, check the plugin directory and the reported load error.
+
+## Install and start a local demo
 
 Run from a repository checkout. These commands create a separate local instance, install optional model/OCR dependencies,
 and bind the Server to loopback. The first embedding call downloads the pinned public model; provision its cache before
@@ -36,6 +107,15 @@ export POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true
 uv run --no-sync powercontext server run --host 127.0.0.1 --port 8765
 ```
 
+## Access and permissions
+
+The Dashboard walkthrough uses a single-identity deployment: `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true` and
+`POWERCONTEXT_SERVER_ACCESS_MODE=disabled`, so it needs no sign-in or per-user grants. With enforced authentication, every
+holder of the static Server token shares one administrator identity; the Dashboard provides no multi-user RBAC, accounts,
+or invitations. Deployments injecting an Authentication Provider or AccessControlService must keep the Dashboard disabled.
+See [Deploy the Server](../operate/deploy-server.md#enable-authentication) for shared-token and multi-member access
+restrictions.
+
 Use the deployment's normal authentication and authorization configuration. After signing in, open
 `/dashboard/plugins/knowledge-base` and select a space and knowledge base in the plugin's navigation.
 Plugin-created Scopes are hidden from the host Scope picker's default listings. An explicit
@@ -49,6 +129,19 @@ New replacement requests for an existing document, including changed-file upload
 require its Artifact write authority. Replaying an already accepted request retains its original fixed base and receipt.
 Plugin pages receive no session credentials; the Dashboard bridge forwards only declared plugin routes and explicitly
 enabled operations for this plugin's own Artifact family, preserving caller identity and version preconditions.
+
+A caller with Scope read access to one knowledge base can retrieve without changing the default space:
+
+```bash
+curl --fail \
+  -H "Authorization: Bearer $POWERCONTEXT_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data '{"query":"backup timestamp","mode":"fts","limit":5}' \
+  "http://127.0.0.1:8000/v1/plugins/knowledge-base/api/scopes/$KNOWLEDGE_BASE_SCOPE_ID/retrieve"
+```
+
+Each `hits` entry contains `text`, `chunk_id`, `heading_path`, `locator`, and `source`; `scope_id` and `document`
+identify the knowledge base and exact revision. Omit the `Authorization` header when `ACCESS_MODE=disabled`.
 
 For SeekDB, also install `--extra seekdb` and configure the core SeekDB database. For OceanBase, provision a MySQL user tenant
 and core database according to the Server deployment guide. The plugin uses the same backend/account but a separate database,
@@ -221,6 +314,15 @@ The four plugin domain tables are `pc_knowledge_base_spaces`, `pc_knowledge_base
 and `pc_knowledge_base_chunks`. Fulltext/vector projections are derived structures. Core owns Artifact revisions, lifecycle,
 lineage-only edit evidence, Sources, cursors, leases and retries. Keep the core database, plugin database and snapshot directory
 together when backing up an instance.
+
+## Troubleshooting
+
+| Symptom | First check |
+| --- | --- |
+| The plugin is missing from the Dashboard | Confirm the knowledge-base extra is installed in the exact Server/Worker environment, `POWERCONTEXT_SERVER_PLUGINS_DIR` points at the parent directory containing `knowledge-base/plugin.py`, and the Server release contains the framework contracts above. Inspect `last_check_failure` in `GET /v1/plugins`; a new directory normally loads within two 60-second scans, and changing the environment requires a restart. |
+| The user cannot create a knowledge base | Knowledge-base creation and processing configuration require `server.admin`. In the single-identity Dashboard, the static token is that administrator. In a multi-user deployment, grant `server.admin` through its access provider or create the knowledge base with an authorized Principal. |
+| A Server-directory import is rejected | Check that the path is under one of the roots in `POWERCONTEXT_KB_IMPORT_ROOTS` (an empty or unset variable disables directory imports), that Server and Worker see the same local filesystem, that the file is not reached through a symlink or `..`, and that the request stays within the 100-file and 16 MiB limits. Use a browser upload when directory import is disabled. |
+| An uploaded file produces no search results | Start with the selected knowledge base and the document's processing status. The selected Scope must contain the file, processing must reach `completed` with a published revision, and a forgotten or failed document is not searchable. Search `backup timestamp` in full-text mode; if the full-text query is empty, inspect the processing error and retry the import. |
 
 ## Validation
 
