@@ -5,15 +5,16 @@ description: 在一个 Scope 内检索受支持的 Artifact 家族，并理解�
 
 # 检索 Artifact
 
-统一检索入口用于查找一个 Scope 内相关的 Artifact 当前 head。每条结果包含精确的 `family`、`artifact_id`、
-`revision`、该家族的完整 `content` 和 `lineage`。搜索不会完整枚举制品，也不跨 Scope 检索。
-列举制品和读取历史版本见[管理 Artifact](artifacts.md)；Agent 需要有界上下文时，使用[准备上下文文本](prepare-context-text.md)，
-避免直接注入完整正文。
+本指南面向需要直接查询单个 Scope 内 Artifact 当前 head 的开发者，说明统一检索接口的参数、各 Family 的支持模式与准入规则，以及如何解读返回评分。
+
+每条检索结果包含精确的 `family`、`artifact_id`、`revision`、完整 `content` 与 `lineage`。该接口不跨 Scope 检索，也不做全量枚举：
+
+- 列举制品与读取历史版本见[管理 Artifact](artifacts.md)。
+- 为 Agent 组装有界上下文请使用[准备上下文文本](prepare-context-text.md)，避免直接注入完整正文。
 
 ## 发起检索
 
-调用方需要 `scope.read` 权限。Scope 和 Family 放在路径中，检索参数放在请求体中。
-调用者身份、访问控制和审计上下文来自服务端认证，不能通过请求体提供：
+调用方须具备目标 Scope 的 `scope.read` 权限。Scope 与 Family 放在路径中，检索参数放在请求体中；调用者身份、权限和审计上下文均由服务端认证决定（启用 Access 时附带 `Authorization: Bearer <token>`）：
 
 ```http
 POST /v1/scopes/project-a/artifacts/experience/search
@@ -26,12 +27,9 @@ Content-Type: application/json
 }
 ```
 
-使用受信任环境中的 Server 地址和凭据；启用 Access 时，添加 `Authorization: Bearer <token>` Header。
-响应为 `{"results": [...]}`。`results` 为空表示搜索成功，但没有通过准入的结果。返回内容保留实际的家族字段和精确版本 lineage。
+响应格式为 `{"results": [...]}`。`results` 为空表示检索成功但无候选通过准入；每条结果保留原始家族字段与精确版本 lineage。
 
 ## 各 Family 的支持范围
-
-内置部署通过此入口提供以下能力：
 
 | Family | 统一检索 | 模式与默认策略 | 检索内容 |
 | --- | --- | --- | --- |
@@ -44,53 +42,42 @@ Content-Type: application/json
 | `handoff` | 不支持 | 此入口不提供相关性检索 | 见 [Memory 与 Handoff](memory-and-handoff.md) |
 | `prompt` | 不支持 | 此入口不提供相关性检索 | 见[管理 Prompt](manage-prompts.md) |
 
-Source 是证据，Tag 是元数据，两者都不是此入口检索的 Artifact Family。部署必须启用所选 Family 的检索索引。
-Topic 和 Atomic 向量或混合检索还需要兼容的 Embedding 模型和索引 Profile。部署设置见[配置向量检索](configure-vector-search.md)。
+> [!NOTE]
+> Source 是证据、Tag 是元数据，两者不属于 Artifact Family。使用统一检索前，部署须启用对应 Family 的索引；Topic 与 Atomic 的向量/混合模式还要求配置兼容的 Embedding 模型和索引 Profile，详见[配置向量检索](configure-vector-search.md)。
 
 ## 通用参数与限制
 
 | 字段 | 类型与默认值 | 支持范围 |
 | --- | --- | --- |
-| `query` | 必填非空字符串 | 去除首尾空白。Experience、Topic 和 Atomic 最多 8192 个字符，Skill 最多 2000 个字符。 |
-| `limit` | 整数，默认 `10` | Experience、Skill 为 `1`–`200`；Topic 为 `1`–`20`；Atomic 为 `1`–`100`。这是返回上限，不保证填满。 |
-| `mode` | 可省略的字符串 | 选择该 Family 支持的模式；省略时使用默认策略。 |
-| `filters` | 对象，默认 `{}` | Atomic 支持 `kind`、`tags` 和 `tag_match`；Experience、Skill 和 Topic 只支持 `{}`。 |
-| `admission` | 可省略的对象 | 决定检索到的候选能否参与评分；字段见下文。 |
-| `min_score` | 可省略的有限数值，范围 `[0, 1]` | 只保留归一化检索分数不低于该值的结果；省略时不设评分阈值。 |
-| `include_scores` | 布尔值，默认 `false` | 在结果中附加检索分数和实际存在的通道原分。 |
-| `fusion` | 可省略的对象 | Topic 和 Atomic 开放 `rrf`，见[融合算法与参数](search-fusion.md)。 |
+| `query` | 必填非空字符串 | 去除首尾空白。Experience、Topic 和 Atomic 上限 8192 字符，Skill 上限 2000 字符 |
+| `limit` | 整数，默认 `10` | Experience、Skill 为 `1`–`200`；Topic 为 `1`–`20`；Atomic 为 `1`–`100` |
+| `mode` | 可省略字符串 | 选择该 Family 支持的模式；省略时沿用默认策略 |
+| `filters` | 对象，默认 `{}` | Atomic 支持 `kind`、`tags` 和 `tag_match`；Experience、Skill 和 Topic 仅支持 `{}` |
+| `admission` | 可省略对象 | 决定候选能否进入评分，字段见下文 |
+| `min_score` | 可省略有限数值 `[0, 1]` | 仅保留归一化分数不低于该值的结果；省略时不设阈值 |
+| `include_scores` | 布尔值，默认 `false` | 为每条结果附加归一化评分与通道原分 |
+| `fusion` | 可省略对象 | Topic 和 Atomic 开放 `rrf`，见[融合算法与参数](search-fusion.md) |
 
-使用默认值时省略对应字段。显式 `null`、未知字段、数字字符串、数值字段中的布尔值均会被拒绝。
-`limit` 必须是整数，`include_scores` 必须是 JSON 布尔值。请求参数 `rerank` 和 `weighted_score` 融合方法
-均未开放。Experience 和 Skill 不接受 `fusion`。
-
-准入和评分完成后，先应用 `min_score`，再截取最终 `limit`。阈值过滤后不会用更低分的候选补齐数量。
-开启评分只增加响应元数据，不改变候选准入、结果身份、顺序或阈值行为。
+- **严格类型校验**：使用默认值时请省略字段；显式 `null`、未知字段、数字字符串及数值位上的布尔值均被拒绝。`rerank` 与 `weighted_score` 融合暂未开放；Experience 和 Skill 不接受 `fusion`。
+- **过滤顺序**：准入与评分完成后，先按 `min_score` 过滤再按 `limit` 截断（过滤后不用更低分候选补齐）。开启 `include_scores` 仅追加元数据，不改变候选与排序。
 
 ## 统一分词
 
-中文按词分割，拉丁词和标识符保留为完整词。未加引号的查询会过滤常见中英文停止词，但保留否定词。
-要检索停止词，请给它加引号；引号不表示短语匹配。
+中文按词切分，拉丁词与标识符保留完整词形。未加引号的查询过滤常见中英文停止词并保留否定词；如需匹配停止词请加引号（引号不代表短语匹配）。
 
-记录格式保持 v1。升级前停止现有 Server 和 Worker 进程。分词器升级后，首次启动会更新已有记录的检索词元，
-正文、历史和向量保持不变。已有数据越多，首次启动可能越慢。
+记录格式保持 v1。升级前请停止现有 Server 和 Worker；分词器升级后首次启动会自动刷新存量词元（正文、历史与向量不变），存量越大首次启动耗时越长。
 
 ## Experience 和 Skill 文本检索
 
-这两个 Family 都使用一个 `text` 通道，支持以下准入字段：
+两个 Family 均使用单一 `text` 通道，支持以下词法准入参数：
 
 | 字段 | 默认值 | 范围 |
 | --- | --- | --- |
-| `admission.lexical_coverage` | `0.25` | 有限数值，范围 `[0, 1]` |
+| `admission.lexical_coverage` | `0.25` | 有限数值 `[0, 1]` |
 | `admission.lexical_min_matched_terms` | `2` | 不小于 `1` 的整数 |
 
-设 `n` 为分析后去重的查询词数量。查询最多含两个词时，至少匹配一个词；更长的查询至少需要匹配
-`max(lexical_min_matched_terms, ceil(lexical_coverage × n))` 个词。准入检查先于评分和截断。
-未批准或非 active 的 head 不会进入结果。
-
-归一化评分为 `relevance / (1 + relevance)`。SQLite 的 relevance 为 BM25 原分取负，OceanBase 的 relevance
-为 MATCH 原分。两个 backend 都返回 `[0, 1]` 范围的分数，但标尺不同。请根据实际 backend 和查询样本选择
-`min_score`，没有可跨 backend 直接套用的统一推荐阈值。
+- **准入计算**：设 `n` 为分析去重后的查询词数。`n <= 2` 时至少匹配 1 个词；更长查询至少匹配 `max(lexical_min_matched_terms, ceil(lexical_coverage × n))` 个词。未批准或非 active 的 head 不参与返回。
+- **归一化评分**：公式为 `relevance / (1 + relevance)`（SQLite 取 BM25 原分相反数，OceanBase 取 MATCH 原分）。两者均映射到 `[0, 1]` 但标尺不同，请按实际 backend 与样本确定 `min_score`。
 
 ## Topic Memory 参数
 
@@ -102,16 +89,12 @@ Topic 使用四个命名通道：
 | `vector` | `topic_vector`、`detail_vector` |
 | `hybrid` | 全部四个通道 |
 
-文本模式分别检索标题/摘要和详情；向量模式使用部署配置的 Embedding Profile。文本和混合查询最多支持
-64 个分析后去重的查询词；纯向量查询使用 8192 字符限制。
+文本与混合查询上限 64 个分析去重后的查询词；纯向量查询沿用 8192 字符上限。
 
-Topic 支持上述两个词法准入字段，以及 `admission.min_semantic_similarity`：有限数值，范围 `[-1, 1]`，默认 `0.3`。
-每个词法通道独立应用匹配词数量规则。每个向量通道要求归一化向量的 L2 距离满足
-`clip(1 - distance² / 2, -1, 1) >= min_semantic_similarity`。某个通道未通过准入时，只移除该通道的贡献；
-其他通道通过准入后，仍可能保留同一个主题。
+### 准入与融合
 
-Topic 使用 RRF 合并通过准入的排名。省略 `fusion` 时，默认使用 `rrf`、排名常数 `60`，每个启用通道的权重为 `1`。
-归一化公式见[融合算法与参数](search-fusion.md)。
+- **语义准入**：除上述词法准入外，Topic 支持 `admission.min_semantic_similarity`（有限数值 `[-1, 1]`，默认 `0.3`）。每个向量通道要求归一化向量的 L2 距离满足 `clip(1 - distance² / 2, -1, 1) >= min_semantic_similarity`。单通道未通过准入仅剔除该通道贡献，其他通道仍可保留同一主题。
+- **默认融合**：使用 RRF 合并各通道排名；省略 `fusion` 时默认 `rrf`、排名常数 `60`、各启用通道权重为 `1`。公式见[融合算法与参数](search-fusion.md)。
 
 ```http
 POST /v1/scopes/project-a/artifacts/topic-memory/search
@@ -133,41 +116,31 @@ Content-Type: application/json
 }
 ```
 
-即使 Scope 内没有主题，也会校验参数组合：
+### 参数约束与降级规则
 
-- `text` 不接受显式语义准入字段和任何向量权重键，包括权重为 `0` 的键。
-- `vector` 不接受显式词法准入字段和任何 FTS 权重键，包括权重为 `0` 的键。
-- 权重键必须属于当前启用通道。未知通道或启用通道总权重为 `0` 均会被拒绝。
-- 显式 `vector`、`hybrid`、语义阈值或任意向量权重键都要求向量能力。显式提供与默认值相同的值也带有这一要求。
+即使 Scope 为空也会校验参数组合：
 
-省略模式时，已配置 Embedding 的 Topic 默认使用混合检索，否则使用文本检索。默认混合请求没有显式向量要求、
-且 FTS 通道总权重为正时，Embedding 暂时不可用或超时可以回退到文本。显式向量/混合请求，以及带有显式向量要求
-的请求都不会回退。两个 FTS 权重都为 `0` 时，Embedding 失败仍是服务错误。非法向量、不兼容的 Profile 和存储错误
-不会触发文本回退。
+- **`text` 模式**：不接受显式语义准入或任何向量权重键（含权重 `0`）。
+- **`vector` 模式**：不接受显式词法准入或任何 FTS 权重键（含权重 `0`）。
+- **权重键与能力校验**：权重键须属于当前启用通道，启用通道总权重不能为 `0`。显式 `vector`、`hybrid`、语义阈值或向量权重键均要求向量能力（传入默认值亦然）。
+- **自动降级边界**：省略 `mode` 且已配置 Embedding 时默认使用混合检索；若请求无显式向量要求且 FTS 总权重为正，Embedding 暂时不可用或超时会自动降级为文本检索。显式要求向量、FTS 权重全为 `0`，以及非法向量、Profile 不兼容或存储故障均直接返回错误，不降级。
 
 ## Atomic Memory 参数
 
-Atomic 检索要求 `scope.read`。分享单条 Artifact 允许精确读取和历史读取，不授予 Scope 检索权限。
-已退役的 `memory` Family 不作为检索回退。
+Atomic 检索要求 `scope.read`（单条分享仅允许精确读取，不授予 Scope 检索权限）；旧 `memory` Family 已移除。
 
-Atomic 通过 `text`、`vector` 或 `hybrid` 检索 active 状态的当前 head。省略模式时始终使用文本检索，配置了
-Embedding 的部署也一样。向量和混合模式要求启用匹配的索引 Profile 并配置 Embedding 模型，不会回退到文本。
-空 Scope 返回空结果之前，也会检查部署能力和参数组合。
+- **模式与默认策略**：支持 `text`、`vector`、`hybrid`，省略 `mode` 时始终使用 `text`（即使已配置 Embedding）。向量与混合模式要求启用匹配索引 Profile 及 Embedding 模型，不可用时不降级。空 Scope 返回前同样校验能力与参数。
+- **通道与准入**：通道名为 `text` 和 `vector`，默认词法覆盖率 `0.25`、最小匹配词数 `2`、语义相似度 `0.3`。`text` 模式不接受语义准入，`vector` 模式不接受词法准入，权重键须属于启用通道。
 
-Atomic 使用 `text` 和 `vector` 两个通道名。文本通道应用上述词法准入规则，向量通道应用与 Topic 相同的
-L2 距离语义准入规则。默认词法覆盖率为 `0.25`、最少匹配词数为 `2`、语义相似度为 `0.3`。
-文本模式不接受显式语义准入字段，向量模式不接受显式词法准入字段。权重键必须属于启用通道，权重为 `0` 也一样。
-
-先完成 Scope 读取授权，再执行检索。Atomic 过滤条件与 active 状态资格先于候选排名和截断应用：
+Scope 读权限校验通过后，先应用 `filters` 与 active 状态过滤，再执行排名与截断：
 
 | 字段 | 合法值 |
 | --- | --- |
-| `filters.kind` | 应用定义的非空白类别，最多 128 个字符 |
-| `filters.tags` | 1–16 个 Tag 标签，每个 1–64 个字符，不能带首尾空白或控制字符；规范化后重复的标签会被拒绝 |
-| `filters.tag_match` | `all` 或 `any`；提供 tags 时默认 `all`，显式设置时必须同时提供 `tags` |
+| `filters.kind` | 应用定义的非空白类别，上限 128 字符 |
+| `filters.tags` | 1–16 个 Tag（每个 1–64 字符，无首尾空白或控制字符；规范化后重复即拒） |
+| `filters.tag_match` | `all` 或 `any`；提供 `tags` 时默认 `all`，显式设置须同时传 `tags` |
 
-Tag 匹配沿用 NFC 和大小写折叠规则。迁移后的 entry 标签属于 Atomic Artifact 目标，使用 `filters.tags` 筛选。
-详见[管理 Artifact Tag](manage-artifact-tags.md)。
+Tag 匹配遵循 NFC 与大小写折叠规则；迁移后的 entry 标签归属 Atomic Artifact，通过 `filters.tags` 筛选，详见[管理 Artifact Tag](manage-artifact-tags.md)。
 
 ```http
 POST /v1/scopes/project-a/artifacts/atomic-memory/search
@@ -183,14 +156,12 @@ Content-Type: application/json
 }
 ```
 
-Atomic 在单通道模式下也使用归一化 RRF。`min_score` 根据融合后的检索分数过滤，先于部署配置的重排和最终选择。
-已配置的重排器仍会生效，可以改变结果顺序，但不会改写检索分数和通道原分。请求不能启用、关闭或配置重排。
-结果返回完整、不可变的 Artifact 正文和 lineage。当前生命周期与 state_version 通过
-[Atomic Memory 接口](atomic-memory.md#当前状态与遗忘)读取。
+- **单通道 RRF 与重排**：Atomic 在单通道模式下同样输出归一化 RRF。`min_score` 在部署重排与最终截断前生效；已配置的重排器可调整顺序，但保持检索分数与通道原分不变（请求不开放重排开关）。
+- **状态读取**：响应返回不可变正文与 lineage，当前生命周期和 `state_version` 通过[Atomic Memory 接口](atomic-memory.md#当前状态与遗忘)读取。
 
 ## 理解评分
 
-`include_scores: true` 会在每条结果中增加 `scores`。下面只展示该字段：
+设置 `include_scores: true` 时，每条结果附加 `scores` 对象（为 `false` 时省略）：
 
 ```json
 {
@@ -207,8 +178,7 @@ Atomic 在单通道模式下也使用归一化 RRF。`min_score` 根据融合后
 }
 ```
 
-`retrieval` 是 `[0, 1]` 范围的归一化检索分数，用于 `min_score` 筛选和 Atomic 配置重排之前的排名。
-`channels` 保存该结果通过准入的通道原分：
+`retrieval` 是 `[0, 1]` 范围的归一化检索分数，用于 `min_score` 过滤及重排前排序；`channels` 记录该结果通过准入的通道原分：
 
 | 度量 | 含义 | 更好的方向 |
 | --- | --- | --- |
@@ -216,24 +186,21 @@ Atomic 在单通道模式下也使用归一化 RRF。`min_score` 根据融合后
 | `oceanbase_match` | OceanBase MATCH 相关性原分 | 越大越好 |
 | `l2_distance` | Topic 或 Atomic 向量 L2 距离 | 越小越好 |
 
-Experience 和 Skill 的通道名为 `text`；Atomic 使用 `text` 和 `vector`；Topic 使用上表列出的四个通道名。
-没有命中的通道不会出现，也不会补造 `0`。如果其他通道选中了同一个 Artifact，通过准入但权重为 `0` 的通道
-仍可出现在评分元数据中。Topic 详情原分对应各通道实际选出的代表分块。
-
-原分依赖 backend 和查询，不是跨查询、跨 backend 通用的相似度。Topic 和 Atomic 通道原分是 FTS 分数或向量距离，
-不是 RRF 贡献值。评分属于本次搜索响应，不修改已保存的 Artifact 正文或 lineage。
-`include_scores: false` 时，响应省略 `scores`。
+- **通道命名与缺省**：Experience 与 Skill 使用 `text`；Atomic 使用 `text`、`vector`；Topic 使用四通道名。未命中通道不输出（不补 `0`）；若其他通道选中同一 Artifact，通过准入但权重为 `0` 的通道仍会出现在 `channels` 中。Topic 详情原分对应所选代表分块。
+- **分数作用域**：通道原分依赖 backend 与当前查询，代表 FTS 原分或 L2 距离（非 RRF 贡献值），不可跨查询或跨 backend 直接比较。评分仅属于本次响应，不改动存储内容。
 
 ## 故障与原有接口
 
-未知 Family 返回 `404`；已知但不支持统一搜索的 Family、未配置的检索能力或不支持的参数返回 `422`。
-非法请求会指出参数路径；缩小 limit 或使用空 Scope 都不会绕过校验。不能回退时，模型超时或不可用返回 `503` 服务错误。
-实现和存储故障会保留失败状态，不转换成成功的空结果。
+### HTTP 错误语义
 
-统一检索保留 Atomic、Topic 专用检索行为、Skill Library 搜索，以及已有 SDK/内部 Experience 召回。
-停服迁移会从公开 Artifact 存储移除旧 Memory 集合。保留的 `POST /v1/memory/search` 路由将请求转换为
-Atomic Memory 调用并返回 Atomic 记录，不搜索旧集合。保留入口与被拒绝操作见
-[Atomic Memory 兼容说明](atomic-memory.md#旧-memory-api-兼容)。
-其中 `POST /v1/topic-memory/search` 仍按部署默认策略检索，返回摘要命中和 `0`–`100` 的旧评分，
-不开放上述高级参数。统一 Topic 入口返回完整 Artifact 正文，归一化检索分数为 `[0, 1]`。
-专用摘要搜索和精确详情读取流程见[使用 Topic Memory](topic-memory.md)。
+| 状态码 | 触发场景 |
+| --- | --- |
+| `404` | 未知 Family，或已移除的旧 `memory` 统一检索入口 |
+| `422` | 不支持统一检索的已知 Family、未配置所需能力或非法参数（返回具体参数路径；缩小 `limit` 或空 Scope 均不跳过校验） |
+| `503` | 无法降级时的模型超时或不可用；实现与存储故障保留失败状态，不转为成功空结果 |
+
+### 与原有专用接口的兼容关系
+
+- **Atomic 与旧 Memory 路由**：停服迁移移除旧 Memory 集合；保留的 `POST /v1/memory/search` 将请求转换为 Atomic Memory 调用并返回 Atomic 记录，详见[Atomic Memory 兼容说明](atomic-memory.md#旧-memory-api-兼容)。
+- **Topic 专用搜索**：`POST /v1/topic-memory/search` 沿用部署默认策略，返回摘要命中和 `0`–`100` 旧评分，不开放高级融合参数；统一入口则返回完整正文与 `[0, 1]` 归一化分数。详见[使用 Topic Memory](topic-memory.md)。
+- **其他入口**：Skill Library 搜索与既有 SDK/内部 Experience 召回保持兼容。

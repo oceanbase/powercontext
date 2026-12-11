@@ -2,11 +2,12 @@
 status: community
 title: MiniMax Code
 description: Connect the MiniMax Desktop marketplace plugin to PowerContext, or manage a local plugin with the CLI.
+icon: minimax
 ---
 
 # MiniMax Code
 
-`community` · experimental
+`community` · `experimental`
 
 The PowerContext plugin provides the `powercontext-project-context` Skill and an MCP connection. MiniMax owns the MCP session. The plugin does not start the Server or automatically capture conversations. Desktop users can install it from the marketplace and add a personal MCP connection in the app; local CLI installation is covered separately below.
 

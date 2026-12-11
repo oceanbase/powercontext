@@ -2,6 +2,7 @@
 title: Evaluation integrations
 description: Bub evaluation use and capability boundaries.
 status: evaluation
+icon: FlaskConical
 ---
 
 # Evaluation integrations

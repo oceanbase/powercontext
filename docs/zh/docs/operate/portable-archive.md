@@ -5,22 +5,17 @@ description: 创建、验证并恢复经过校验的 PowerContext 逻辑归档�
 
 # 导出和恢复可移植归档
 
-可移植归档是用于迁移或恢复完整 PowerContext scope 的 `.pcb` 文件。它是逻辑归档：保存领域 identity 和不可变历史，
-而不是复制 SQLite 文件。它适用于受控的本地备份、离线传输，以及未来的后端迁移。
+可移植归档（`.pcb`）是用于迁移或恢复完整 PowerContext Scope 的逻辑归档格式。它保存领域 identity 与不可变历史，而不是物理拷贝 SQLite 文件，适用于受控本地备份、离线传输以及跨后端迁移。
 
-这是一个离线运维命令，不调用远程 Server API。不传 `--env-file` 时打开默认 SQLite 数据库；传入后使用该部署的
-SQLite、SeekDB 或 OceanBase 配置。恢复前应停止 PowerContext 写入进程；导出使用一个数据库 transaction 获取一致的
-逻辑 snapshot。MySQL 模式的后端会为导出事务使用 `REPEATABLE READ`，即使部署默认采用
-`READ COMMITTED`；后续事务仍使用部署的默认隔离级别。
+- **离线执行**：`archive` 不调用远程 Server API。不传 `--env-file` 时打开默认 SQLite 数据库；传入后读取对应 SQLite、SeekDB 或 OceanBase 配置。
+- **一致性与停写**：恢复前先停止所有写入进程；导出在单个数据库事务内获取一致性逻辑快照（MySQL 后端为导出事务显式使用 `REPEATABLE READ`，后续事务沿用部署默认隔离级别）。
 
-## 选择恢复格式
+## 适用场景与格式选择
 
-需要完整数据库、部署本地状态或时间点恢复时，应使用部署原生备份。`.pcb` 解决的是更窄的需求：在受支持的后端之间迁移
-选定的完整 scope，保留原始 identity、revision、evidence 和重试语义，但不复制访问绑定、宿主本地选择、调度状态和派生索引。
-SQLite 数据库副本不能直接作为 OceanBase 数据库使用；回放后端的 SQL dump 也不会执行这些应用层的范围选择和投影重建。
-schema migration 负责升级现有部署的表结构，并不替代这种 scope 迁移操作。
+需要完整数据库镜像、部署本地状态或时间点恢复（PITR）时，请使用部署原生备份；`.pcb` 专为在受支持的后端之间迁移选定的完整 Scope 而设计，完整保留原始 identity、revision、evidence 与重试语义，同时剥离访问绑定、宿主本地默认选择、调度状态和派生索引。
 
-Checksum 用于发现数据损坏，不提供生产者身份认证，也不证明导出内容相对源数据库完整。恢复前仍会执行领域解码和依赖校验。
+- SQLite 物理文件不能直接用于 OceanBase，原生 SQL dump 也不会执行应用层的范围筛选与搜索投影重建；schema migration 负责升级表结构，不替代 Scope 级逻辑迁移。
+- Checksum 用于验证归档数据完整性（不包含生产者签名认证），恢复前仍会执行完整的领域解码与依赖校验。
 
 归档包含所选 scope 中未过期的 Atomic Memory 重试回执，并保留原到期时间。在该时间窗口内，恢复后可用同一个键重试
 `remember_memory` 并得到原创建结果，仍须满足相同的 scope、主体和授权检查。归档保存的是键摘要。新增此记录类型前
@@ -28,21 +23,18 @@ Checksum 用于发现数据损坏，不提供生产者身份认证，也不证�
 
 ## 前提条件
 
-从创建本地数据的同一个 PowerContext revision 安装 CLI。归档命令使用
-`POWERCONTEXT_HOME/powercontext.db` 中持久化的 SQLite 数据库；未设置 `POWERCONTEXT_HOME` 时，PowerContext
-会使用操作系统用户数据目录。
+安装与源数据创建时同一 PowerContext revision 的 CLI，并设置与源部署一致的 `POWERCONTEXT_HOME`（未设置时默认读取操作系统用户数据目录中的 `powercontext.db`）：
 
 ```bash
 uv tool install "powercontext[cli] @ git+https://github.com/oceanbase/powercontext.git@master"
 export POWERCONTEXT_HOME="$HOME/.local/share/powercontext"
 ```
 
-归档包含恢复所需的内容和元数据。应按项目数据的访问控制和保留要求，将它放在受保护的位置。格式会排除凭据和已配置的
-provider secret，但不会加密项目内容。
+归档会排除凭据与已配置的 provider secret，但包含恢复所需的全部领域正文与元数据，请按项目数据安全等级妥善保管归档文件。
 
 ## 创建并检查归档
 
-传入每一个需要包含的完整 scope。不能用前缀选择 scope，也不能只导出某一种 record。
+导出时需显式指定一个或多个完整 Scope（不支持前缀匹配或仅导出单类 record）：
 
 ```bash
 powercontext archive export \
@@ -52,129 +44,69 @@ powercontext archive export \
 powercontext archive inspect ./backups/payments.pcb
 ```
 
-外层存储已经压缩时可增加 `--no-compress`。导出授权一定发生在第一次数据库查询之前；离线命令以操作系统文件权限和数据库
-读取权限作为 operator authority，不复用或导出 Server bearer token。无内容的 JSON 进度写到 stderr，最终 receipt
-仍以 JSON 写到 stdout。
+- **输出与安全限制**：外层存储已启用压缩时可加 `--no-compress`。离线导出以当前操作系统文件权限与数据库读权限为准，不导出 Server bearer token；无正文的 JSON 进度输出至 `stderr`，最终 receipt（含 `bundle_id`、record 数与总 checksum）以 JSON 输出至 `stdout`，建议外部备份系统同步记录该 checksum。
+- **预检与文件保护**：发布文件前会检查格式、资源限制及依赖完整性，失败时保留输出路径上的原有文件。导出禁止将源 SQLite 数据库或其 `-wal`、`-shm`、`-journal` 侧文件作为输出目标（同目录下不区分大小写拦截）。
+- **离线检查**：`inspect` 不打开任何数据库，仅校验 ZIP 结构、单条 record digest、总 digest、record 数与 Scope 列表。
 
-`export` 会输出 JSON，其中包括 bundle ID、record 数和 checksum。`inspect` 不打开目标数据库，只校验 ZIP 结构、
-单 record digest、总 digest、record 数和所选 scope。若外部备份系统需要独立校验记录，请把输出的 checksum 一并保存。
-导出在发布文件前还会检查格式、资源限制和依赖完整性。验证失败时，输出路径上的旧备份保持不变。
-输出路径不能是源 SQLite 数据库或对应的 `-wal`、`-shm`、`-journal` 文件；导出会拒绝这些路径，不会用归档替换正在使用的存储。同目录中的这些保留文件名不区分大小写，在大小写敏感的文件系统上也一样。
+## 恢复前校验与正式恢复
 
-## 在恢复前验证
-
-恢复前始终先针对目标环境验证：
+写入前务必先针对目标环境执行只读预检（检查另一个部署时配合 `--env-file ./target.env`）：
 
 ```bash
 powercontext archive restore ./backups/payments.pcb --dry-run
 ```
 
-dry-run 不会写入领域数据。它会校验 checksum、必需的 Source 和 Artifact 依赖，以及已配置 Runtime 是否支持归档中的
-source type 和 Artifact family。归档无效或无法检查本地 SQLite 文件名时返回退出码 `2`，不兼容或目标冲突时返回 `3`；
-错误信息不打印 record body。成功报告
-包含 `already_present`、`conflicts`、所需和不支持的 Source type/Artifact family，以及目标是否支持 projection rebuild。
-可用 `--env-file ./target.env` 检查另一个部署。
+### 预检覆盖的校验项
 
-Candidate version 和 decision head 使用正常读取路径的完整解码器，校验 family 一致性、evidence、原因、生命周期状态，
-以及 family 自有的 proposal 协议和可选的 Dream audit envelope。格式错误或不支持的 Candidate 会在写入领域数据前被拒绝。
-已有 SQLite 目标以只读方式检查，支持带 `uri=true` 的 `file:` URI 文件名。
-目标不存在时，dry-run 不会创建数据库文件或父目录。
-这包括 Windows 的绝对 `file:///C:/...` 路径及经过百分号编码的文件名。不支持的 URI authority、无法读取的目标、目录目标
-或非目录的父路径会使验证失败，不会被当成空数据库。
+- **退出码与错误输出**：归档无效或无法读取 SQLite 目标文件名时返回退出码 `2`，不兼容或发生数据冲突时返回退出码 `3`；错误信息不打印 record 正文。成功报告包含 `already_present`、`conflicts`、所需的 Source type/Artifact family 列表及目标是否支持投影重建。
+- **领域解码与引用链校验**：Candidate version 与 decision head 走完整解码器校验 family 一致性、evidence、原因、状态、proposal 协议及 Dream audit envelope；发布关系沿精确 Artifact Revision 地址核验完整来源链，拒绝链中的环、digest 不一致以及归档未声明的目标冲突关系（存在冲突时不覆盖目标，损坏的历史需通过有效备份恢复至干净目标）。
+- **标签上限校验**：每个标签目标最多 32 个标签，归档内超限或与目标合并后超限均会在写入前拒绝。
+- **Source 与远程定义校验**：原生 Source 需目标环境已安装对应 Python adapter（校验 payload 结构、索引 identity 及支持的 legacy payload）；远程 worker 预先生成的 `SourceObservation` 自带捕获内容与投影，仅依赖归档随附的 Source Definition manifest 进行身份、指纹与 schema 校验，不额外请求远程 schema 或加载 worker adapter。
+- **SQLite 路径校验**：对已有 SQLite 库采用只读校验，支持带 `uri=true` 的 `file:` URI（含 Windows 绝对 `file:///C:/...` 及百分号编码文件名）；目标不存在时 `dry-run` 不创建文件或父目录，非法的 URI authority、目录目标或非目录父路径均直接报错。
 
-发布关系验证会沿精确的 Artifact Revision 地址检查完整来源链。即使所有端点和 checksum 都有效，链中的环和不一致的
-content digest 仍会在领域写入前被拒绝。兼容性检查也会比对待恢复 Revision 在目标中已有的发布关系。归档未声明的目标发布
-关系即使自身合法，也会作为冲突拒绝，防止恢复后的原始来源被改变。关系图使用本地临时存储建立索引，目标关系按批读取，
-不扫描无关的发布历史。存在冲突时不会覆盖目标历史；已经损坏的历史需要使用有效备份恢复到干净目标。
+### 执行写恢复
 
-标签及完整标签集合使用正常领域校验，每个标签目标最多包含 32 个标签。新标签 identity 会追加到目标，不删除已有标签，
-合并后的集合也必须满足同一上限。归档内的标签集合超限会作为无效输入拒绝；与目标合并后超限则作为冲突在写入前拒绝。
+对于受管 Server 部署，写恢复前须先按 `powercontext server db-migrate` 完成目标库初始化或迁移（逻辑恢复不初始化受管 schema，也不迁移访问绑定，使用恢复后的 Scope 前须配置目标端访问权限）。
 
-原生 Source 需要目标环境安装对应的 Python adapter。验证会在写入前使用正常读取路径的已注册 Source 解码器，检查 payload
-结构与索引 identity 是否一致，也覆盖受支持的 legacy payload。远程 worker 已物化的 `SourceObservation` 自带捕获内容和投影，
-其存储 envelope 也使用同一解码器验证，但不需要加载 worker adapter。归档只携带所选 scope 实际引用的 Source Definition
-manifest，并在恢复前校验 observation
-的身份和定义指纹。缺失定义或与目标定义冲突会阻止恢复；未引用的全局定义不会随包导出。
-Observation 的 payload 和每个 projection 还必须通过正常写入路径所使用的 manifest schema 校验。恢复不会请求远程 schema。
-
-对于 Server 部署，写恢复前须按 `powercontext server db-migrate` 文档流程初始化或迁移目标库。
-逻辑恢复不会初始化受管 Server schema，也不会迁移访问绑定；使用恢复的 Scope 前须配置目标端访问权限。
-
-要执行写恢复，必须显式确认：
+确认预检无冲突后，传入 `--yes` 执行写恢复：
 
 ```bash
 powercontext archive restore ./backups/payments.pcb --yes
 ```
 
-结果为 JSON，包含 `inserted`、`already_present` 和 `projections_ready`。只有 `projections_ready` 为 `true`
-时才能宣称搜索已就绪。Runtime 会在恢复权威数据后重建 Memory、Topic Memory 和 Experience 搜索投影，
-包括已配置的 Memory 和 Topic Memory 向量投影。
+输出 JSON 包含 `inserted`、`already_present` 与 `projections_ready`。当 `projections_ready` 为 `true` 时，表示 Memory、Topic Memory 与 Experience 的搜索投影（含已配置的向量投影）已重建完成并可提供检索。
 
-## 归档保留的内容
+## 归档保留的内容边界
 
-格式版本 1 支持以下可移植关系记录：
+格式版本 `1` 支持以下可移植记录与排除项：
 
-| 会保留 | 不可移植 |
+| 归档保留 | 不随归档迁移（非可移植状态） |
 | --- | --- |
-| Scope identity、层级、context/external reference 和创建 identity | Scope access binding 和 host-local default selection |
-| Source journal head、Source record 和引用的远程 Source Definition manifest | 搜索 projection 和 index |
-| 已接受的 Memory evidence：逐 Source 的 declaration binding、其引用的 Definition manifest 和精确 revision 的 evidence snapshot | 当前 registry 的 declaration，它不会覆盖已保存的快照 |
-| Artifact Revision 及其时间戳、actor、回滚元数据；稳定句柄、lineage、跨 Scope 发布来源和 head | Source cursor 和 scheduler state |
-| Atomic Memory 合并关系和带合并输入标记的 lineage | External Skill registration 和 host-local installation state |
-| Candidate version、decision head 及其 evidence reference | Audit event、usage fact、evaluation receipt 和 restore receipt |
-| 托管 Skill 包的文件内容与 manifest；Artifact 标签 | 下载地址和主机本地 Skill 路径 |
-| Profile policy、Prompt revision 和 Topic Memory 发布元数据 | 目标环境的 embedding 配置 |
-| 作为 Source 保存的 Work contract、task outcome、Handoff boundary 和 receipt | Credential、bearer token、provider secret 和 host-local Skill 安装状态 |
+| Scope identity、层级、context/external reference 与创建 identity | Scope access binding 与宿主本地默认选择 |
+| Source journal head、Source record 与引用的远程 Source Definition manifest | 搜索投影（projection）与索引 |
+| 已接受的 Memory evidence：逐 Source 的 declaration binding、引用 Definition manifest 及精确 revision 的 evidence snapshot | 目标环境当前 registry 声明（不覆盖已保存快照） |
+| Artifact Revision 及其时间戳、actor、回滚元数据；稳定句柄、lineage、跨 Scope 发布来源与 head | Source cursor 与 scheduler 状态 |
+| Atomic Memory 合并关系与带合并输入标记的 lineage | External Skill 注册与宿主本地安装状态 |
+| Candidate version、decision head 及 evidence reference | Audit event、usage fact、evaluation receipt 与 restore receipt |
+| 托管 Skill 包的文件内容与 manifest；Artifact 标签 | 下载地址与主机本地 Skill 路径 |
+| Profile policy、Prompt revision 与 Topic Memory 发布元数据 | 目标环境的 embedding 配置 |
+| 作为 Source 保存的 Work contract、task outcome、Handoff boundary 与 receipt | Credential、bearer token、provider secret 与宿主本地 Skill 安装状态 |
 
-Source record 作为 evidence 原样保留，包括 capture metadata，例如 Agent 集成随每条 prompt 记录的绝对工作目录（`cwd`）。
-分享归档前，请把这些路径视为归档内容的一部分。
-导出和恢复会拒绝任何 record 中形似 credential 的字段，以及 Source 以外 record 中的主机绝对路径。
+- **隐私与路径规范**：Source record 作为证据原样保留 capture metadata（如 Agent 写入的绝对工作目录 `cwd`），分享归档前请知悉其中包含的路径信息。导出与恢复均会拒绝任何 record 中形似凭据的字段，以及 Source 之外 record 中的主机绝对路径。
+- **Manifest 与版本化校验**：归档包含版本化 manifest（`format_version`、producer version、scope、计数、排除项与总 checksum）及 NDJSON record，逐条 digest 用于内容冲突比对，总 digest 用于校验流完整性。CSV 仅可用于有限分析，不可用于恢复。
+- **Recurrence 与合并 Lineage**：归档保留已冻结的 recurrence 匹配决策与事件（含幂等键、Source 位置与精确 revision），后续 Experience 版本演进不改变历史决策。已合并输入及合并输入 lineage 参与冲突校验并保持冻结，恢复后仍支持撤销合并。
+- **Atomic Memory 历史**：归档保留迁移后的 Atomic Memory identity、不可变 revision 与 lineage；已退出公共读路径的旧 entry 表及离线 collection archive 不属于可移植状态，如需保留请使用部署原生备份。
 
-归档包含带版本的 manifest（`format_version`、producer version、scope、数量、排除项和总 checksum）以及 NDJSON record。
-逐条 digest 用于比较 canonical 内容是否冲突，总 digest 用于校验 record 流。
-它是权威的 round-trip 格式。CSV 可以单独用于有边界的分析，但无法保留不可变 revision、lineage 或 evidence reference，
-不得用于恢复。
+## 幂等性、冲突处理与中断恢复
 
-归档保留已冻结的 recurrence 匹配决策与事件，包括原始幂等键、Source 位置和精确 Artifact revision。
-恢复前会校验候选 revision、Handoff/receipt 引用及事件关联的匹配记录。Experience 当前版本推进后，
-历史决策仍保持不变；恢复后的重放复用已保存的决策。
+- **幂等与严格冲突保护**：重复恢复同一归档时，完全一致的记录计入 `already_present`；若同一不可变 identity 对应不同 payload，恢复立即回滚事务并以退出码 `3` 退出，绝不静默覆盖。解决冲突或换用干净目标后重试即可。
+- **维护模式限制**：`restore` 以维护模式打开 Runtime，不预先创建默认 Scope（使含规范默认 Scope 的归档可在干净库中还原原始 identity 与创建幂等键，后续启动自动复用），且不启动后台 Artifact 处理 supervisor。
+- **中断恢复与 Durable Receipt**：若写入事务前中断，权威数据不会部分落盘；目标库会按 `bundle_id` 持久化保存恢复回执（`authoritative_restored` 表示权威数据已提交但投影未就绪，`ready` 表示投影重建完成）。若投影重建中断，使用相同目标 embedding 配置重新运行同一归档的 `restore --yes` 即可跳过已写入记录并补完重建，直到 `projections_ready=true`。存在未完成回执时，正常 Server/Runtime 启动、`worker` 启动与 `export`（返回退出码 `3`）均会被拒绝。
+- **磁盘空间与 MySQL 时间戳升级**：写事务开始前会在临时磁盘索引中暂存记录，请为归档副本与解压内容预留充足临时空间。部分早期 MySQL 模式库可能在启动时需将时间戳列由 `DATETIME` 升级为 `DATETIME(6)`，请提前备份并确保账号具备 DDL 权限。
 
-恢复后，已合并输入仍保持冻结，带标记的合并输入 lineage 仍可用于撤销合并。这些字段也参与冲突检查：
-相同 revision 但合并关系不同的记录，不会被误判为相同内容。
+## 跨后端迁移示例（SQLite 至 OceanBase）
 
-Atomic Memory 迁移后，归档保留迁移后的 Atomic Memory identity、不可变 revision 和 lineage。
-原 collection 已退出公共读路径的旧 entry 表记录，以及离线 Memory collection archive，不属于可移植 Runtime 状态。
-导出不会修改或删除源数据库中保留的这些历史。若需要原始迁移前 collection 快照、迁移记录或访问控制历史，
-请同时保留部署原生备份。
-
-## 恢复和冲突处理
-
-恢复是幂等的。重复回放同一归档时，内容相同的 record 会计入 `already_present`。已有不可变 identity 对应不同 payload
-时，恢复绝不会覆盖它：命令以退出码 `3` 结束，并回滚本次写 transaction。解决目标数据冲突，或选择一个干净的目标后，
-再次运行同一个恢复命令。
-
-restore 命令会以维护模式打开 Runtime，不预先创建新的默认 scope。因此，包含规范默认 scope 的归档可以在干净的目标中恢复
-原始 identity 和创建幂等键；下次正常启动时，默认 scope 初始化会复用该创建 identity。默认选择绑定仍属于部署本地状态，
-恢复不会覆盖现有部署的选择，也不会覆盖冲突的 scope。
-维护 Runtime 不会启动后台 Artifact 处理 supervisor，即使目标部署配置了后台处理。完成恢复后，再启动正常部署以继续后台工作。
-
-如果命令在完成前中断，不能宣称恢复已成功。权威 record 会在 transaction 中写入；失败的写入不会留下看似成功的部分
-恢复。先确认上一次命令已经停止，再对同一目标重新运行同一个归档。
-
-目标数据库会按 `bundle_id` 保存 durable receipt。`authoritative_restored` 表示逻辑数据已经提交但搜索尚未重建完成；
-`ready` 表示 projection rebuild 已完成。若重建失败，重新恢复同一 bundle 会跳过相同记录，只有验证完成后才把 receipt
-推进为 `ready`。
-只要存在 `projections_ready=false` 的回执，正常 Runtime/Server 启动与 worker 启动都会被拒绝，即使归档仅包含 Atomic Memory
-或 Experience。显式 restore 路径可以重新打开目标及未完成的 Topic Memory 投影，以继续恢复。请使用相同的目标 embedding
-配置重跑同一归档，完成后再提供服务。恢复未完成时，export 返回退出码 `3`，要求先完成恢复。
-
-恢复会在目标写事务开始前将记录存入临时磁盘索引，请为归档副本及解压后的记录预留临时磁盘空间。
-已有 MySQL 模式数据库可能需要在 Runtime 启动时将可移植时间戳从 `DATETIME` 升级为 `DATETIME(6)`；
-升级前备份数据库，并为升级提供修改表结构的权限。
-
-## 从 SQLite 迁移到 OceanBase
-
-分别创建环境文件，数据库凭据不会写入 bundle：
+分别准备源库与目标库的环境文件（配置 `POWERCONTEXT_SERVER_DATABASE_KIND` 与 `POWERCONTEXT_SERVER_DATABASE_URL`，凭据不会写入归档）：
 
 ```bash
 powercontext archive export --env-file ./sqlite.env \
@@ -183,92 +115,24 @@ powercontext archive restore ./payments.pcb --env-file ./oceanbase.env --dry-run
 powercontext archive restore ./payments.pcb --env-file ./oceanbase.env --yes
 ```
 
-环境文件使用 Server 配置文档中的 `POWERCONTEXT_SERVER_DATABASE_KIND` 和
-`POWERCONTEXT_SERVER_DATABASE_URL`。写入前，dry-run 应报告不存在不支持的 family，且冲突数为零。
+执行 `--yes` 写入前，确认 `--dry-run` 输出中无不支持的 family 且冲突数为零。
 
-## 格式兼容窗口
+## 格式限制与兼容窗口
 
-恢复包含插件 Artifact 的归档时，目标环境须通过 `POWERCONTEXT_SERVER_PLUGINS_DIR` 配置对应插件，
-`--dry-run` 也需要此配置。恢复命令在子进程中检查声明，不启动插件 host、不运行 `setup`，也不调度生成。
-Core 校验 Artifact 的不透明存储封装；插件 Source observation 根据归档内携带的不可变 Source 定义校验。
-恢复保留版本元数据、历史和出处。插件独立存储仍不包含在归档内。导出直接读取已存储的 core 记录，不加载插件，
-因此插件不可用时仍能创建备份。
+- **插件 Artifact**：恢复包含插件 Artifact 的归档时，目标环境需配置 `POWERCONTEXT_SERVER_PLUGINS_DIR`（`--dry-run` 同样需要）；命令在子进程校验声明及归档携带的不可变 Source 定义，不启动插件 host、不触发 `setup` 也不调度生成，插件独立外部存储不包含在归档内。导出直接读取 Core 记录，无需加载插件。
+- **大小与编码约束**：Bundle ID 须为标准小写带连字符 UUID；归档总文件上限 **512 MiB**、manifest 上限 **256 KiB**、解压后 record 流上限 **2 GiB**（最多 **2,000,000** 条 record，单行 NDJSON 不超过 **8 MiB**）。二进制字段采用 canonical Base64，时间戳采用无时区规范 ISO 文本（不接受替代编码、带时区偏移或越界值）。
+- **Schema 演进规则**：Reader 拒绝未知的 archive/record schema version（`writer` 仅产出格式 `1`，不支持降级至 `0`）。`artifact_revision` 当前使用 schema version `3`（较 `2` 新增 `metadata` 字段，兼容读取旧版 `2` 记录并将 `metadata` 设为 `null`）；`artifact_head`、`artifact_lineage_artifact` 与 `candidate_head` 要求 schema version `2`，拒绝不完整的 `1` 表示。若源库历史 revision 元数据为空，导出保留 `null` 不自动补造。跨大版本升级前，请保留旧版二进制直至完成恢复演练。
 
-Bundle ID 必须使用带连字符、小写的标准 UUID 表示。完整归档文件连同 ZIP 前缀或尾随字节不得超过 512 MiB；manifest
-上限为 256 KiB，解压后的 record 流上限为 2 GiB，最多包含 2,000,000 条 record，每行 NDJSON 不超过 8 MiB。
-超限文件会在恢复复制前被拒绝；复制 snapshot 时也会执行相同上限，防止读取期间源文件变化绕过限制。
+## 部署原生备份建议
 
-格式版本 `1` reader 还必须支持归档中出现的全部 record type。即使归档使用格式版本 `1`，旧 reader 也可能拒绝新增的
-record type。producer version 仅用于诊断，不能替代 archive schema version 或记录类型兼容性检查。
-writer 只生成版本 `1`，不支持降级到格式 `0`。遇到未知 archive 或 record schema
-version 时，reader 会在目标写入前拒绝。跨 PowerContext 大版本升级时，应保留旧二进制，直到恢复演练通过。
+需要 crash-consistent 的全库物理备份时，请使用部署原生方案：
 
-`artifact_revision` 使用 record schema version `3`，比版本 `2` 多出 `metadata`，记录写入该 revision 的插件及其版本。
-reader 也接受此前版本导出的 schema version `2` 记录，恢复时 `metadata` 为 null，重复恢复不会把它们视为冲突。
-`artifact_head`、`artifact_lineage_artifact` 和 `candidate_head` 要求 record schema version `2`。
-reader 会拒绝这些记录不完整的 schema version `1` 表示，而不是丢弃 revision 元数据或补上默认合并状态、Candidate 类型。
-旧数据库中 revision 元数据为空时，归档保留显式 null，不会编造 actor、时间戳或回滚历史。目标缺少归档所需列时，
-应先用当前 Runtime 升级；dry-run 会报告不兼容，不会修改目标数据库。
-归档不满足兼容检查时，请用当前二进制从源数据库重新导出。
-二进制字段使用 canonical Base64；时间戳使用受支持数据库 profile 输出的 canonical、无时区 ISO 文本。恢复会在写入前拒绝
-替代编码、携带时区偏移的时间戳及超出存储范围的值，不会接受读回后 digest 改变、再次恢复却产生冲突的表示。
+- **SQLite**：复制前停止所有 PowerContext 写入进程，或使用 online backup API：
+  `sqlite3 powercontext.db ".backup './backups/powercontext.db'"`，随后运行 `sqlite3 ./backups/powercontext.db "PRAGMA integrity_check"` 并测试重新打开。
+- **OceanBase**：按部署版本启用租户级数据备份与日志归档，独立保管备份目录与加密密钥，并在隔离租户中定期演练时间点恢复（PITR）。
 
-## 部署原生备份
+## 性能与内存工作集边界
 
-逻辑导出不能替代 crash-consistent 部署备份：
-
-- SQLite：复制数据库前停止所有 PowerContext writer，或使用 SQLite online backup API，例如
-  `sqlite3 powercontext.db ".backup './backups/powercontext.db'"`。随后执行
-  `sqlite3 ./backups/powercontext.db "PRAGMA integrity_check"`，按源数据库等级保护备份，并测试重新打开。
-- OceanBase：根据实际部署版本启用 tenant data backup 和 log archiving，独立保管备份目标与加密材料，并在隔离 tenant
-  进行恢复演练。point-in-time recovery 使用原生备份；逻辑跨后端迁移使用 portable bundle。
-
-## 当前边界
-
-目标兼容性检查按记录类型分组，每条 SQL 最多检查 100 条记录。待处理分组总计最多使用 900 个绑定参数，
-编码后的查询键和预期摘要总计最多 1 MiB；较宽的复合键会使批次提前拆分。缓存只保留键和摘要，不保留记录正文。
-结果游标每次读取一条目标记录，内存峰值仍包含单条已解码归档记录、单条目标记录、规范编码缓冲和数据库驱动开销。
-因此，目标中的大正文不会按批次条数成倍驻留内存。这是工作集边界，不是固定的进程内存上限。
-
-批量查询保留目标数据库的键比较规则，同时检查逻辑身份和其他物理唯一键。任何命中项内容不同，都将该归档记录
-计为一次冲突；可空唯一键继续遵循 SQL 的 null 语义。dry-run 结果不会缓存给后续恢复使用：restore 会重新检查
-当前目标，写入阶段的冲突仍会回滚整个事务。记录检查完成后，继续执行发布链和合并标签集合的完整性检查。
-
-目标检查每完成一批就报告一次进度，即使累计记录数跨过了 1,000 条记录的报告阈值。目标表不存在的记录仍按逐条处理的周期报告进度。
-
-对于一个 Scope、一个日志头和 N 条小 Source 组成的代表性归档，目标表已初始化时，兼容性查询预算为
-`ceil(N / 100) + 2`：100、1,000、5,000 条 Source 分别最多执行 3、12、52 条查询。
-目标表不存在时，不执行对应记录的兼容性查询。表结构探测、本地依赖索引查询、发布链和标签完整性查询单独计算。
-
-运行 `uv run python scripts/benchmark_archive_validation.py --sources 100 1000 5000 --runs 3`，
-可在临时文件型 SQLite 数据库上测量完整校验耗时和查询次数。计时不包含数据准备和导出。
-单独报告的恢复耗时包含重新校验、记录暂存、权威数据写入和回执，未配置投影重建器，不能解释成纯写入或搜索重建耗时。
-跨提交比较时使用同一脚本和环境。SQL 执行次数减少不代表完整校验耗时同比下降，归档解析、依赖检查、解码和摘要计算
-仍需要逐条完成。嵌入式 SeekDB 在本地运行；远程 OceanBase 的成本与部署拓扑有关，需要在真实后端上测量。
-
-2026-10-23 在 Windows 11 build 26200、CPython 3.12.13、SQLite 3.50.4 上，对基线 `4a21da08`
-（PR #1561 与当前 master 的合并代码）和批处理实现运行上述脚本。使用默认 SQLiteProfile 配置，Source 正文为
-256 字节，未注入网络延迟。以下耗时为三次完整校验的中位数，每次查询计数一致，不包含表结构探测。
-
-| 记录数 | 目标状态 | 查询数：基线 → 批处理 | 秒：基线 → 批处理 |
-| ---: | --- | ---: | ---: |
-| 102 | 空表 | 102 → 3 | 0.3469 → 0.2828 |
-| 102 | 已有相同数据 | 102 → 3 | 0.3755 → 0.3039 |
-| 1,002 | 空表 | 1,002 → 12 | 2.6401 → 1.9954 |
-| 1,002 | 已有相同数据 | 1,002 → 12 | 3.2584 → 2.3064 |
-| 5,002 | 空表 | 5,002 → 52 | 16.3445 → 9.1713 |
-| 5,002 | 已有相同数据 | 5,002 → 52 | 16.9955 → 10.7552 |
-| 5,002 | 表不存在 | 0 → 0 | 7.9935 → 7.5444 |
-
-不执行兼容性查询的缺表对照也有耗时波动，因此这些本地诊断数据不能作为吞吐量保证。
-5,002 条记录的一次不含投影重建的恢复，基线耗时 17.6685 秒，批处理耗时 10.5197 秒，均包含内部校验和暂存。
-本次未测量投影重建，也未在该环境执行原生 SeekDB 或 OceanBase。针对这些配置，仍需运行参数化归档验收测试，
-取得真实后端执行结果后才能确认本优化的适用性。
-
-导出会把数据库 row 流式写到临时 NDJSON 文件。验证在临时磁盘 index 中保存 record identity 和 Candidate version，
-用于校验每个 head 对应的精确版本。恢复则按依赖层流式
-回放，因此归档的聚合 payload 不会常驻进程内存；Scope metadata 由 manifest scope list 约束。命令不是远程 Server
-API，也不会把部署配置或数据库凭据写入归档。
-
-归档支持 Artifact Candidate；tag-change Candidate 会在导出发布文件或恢复写入记录前被明确拒绝，
-不会被静默丢弃或错误解释成 Artifact Candidate。
+- **批量校验预算**：目标兼容性检查按记录类型分组批量查询，每条 SQL 最多检查 **100** 条记录（最多 **900** 个绑定参数，编码键与预期摘要上限 **1 MiB**），缓存仅保存键与摘要而不常驻记录正文，结果游标逐条读取（峰值内存仅包含单条解码记录、单条目标记录、编码缓冲与驱动开销）。对含 1 个 Scope、1 个日志头与 `N` 条小 Source 的典型归档，目标表已就绪时兼容性查询预算为 `ceil(N / 100) + 2`（100 / 1,000 / 5,000 条 Source 分别最多 3 / 12 / 52 次查询；目标表不存在时不触发兼容性查询）。
+- **键比对与进度报告**：批量查询严格沿用目标数据库键排序与 SQL `NULL` 语义检查逻辑及物理唯一键，`dry-run` 结果不缓存给后续 `restore` 复用，写入阶段仍会复核并整事务回滚冲突。每完成一批即汇报一次进度；`export` 流式写入临时 NDJSON，`restore` 按依赖层流式回放，归档聚合 payload 不会常驻进程内存。归档支持 Artifact Candidate，会在导出或恢复前明确拒绝 tag-change Candidate。
+- **本地测量基准**：如需评估本地校验耗时与 SQL 查询次数，可在临时 SQLite 库运行 `uv run python scripts/benchmark_archive_validation.py --sources 100 1000 5000 --runs 3`（计时不含数据准备与导出；若统计恢复耗时，则包含重新校验、暂存、权威数据写入与回执，不含投影重建）。由于归档解析、依赖索引、解码与摘要计算仍需逐条完成，远程 OceanBase 等真实拓扑的耗时建议直接在目标环境实测。
