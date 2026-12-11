@@ -556,23 +556,17 @@ def _format_table_header(headers: tuple[str, ...]) -> str:
 def _oversized_row_cells(headers: tuple[str, ...], row: tuple[str, ...], maximum: int) -> list[tuple[str, str]]:
     limit = max(8, min(32, maximum // 6))
     names = [headers[i] if i < len(headers) else f"col{i}" for i in range(len(row))]
-    labels = [_trim_prefix(name, limit) for name in names]
-    representative = dict(zip(labels, names, strict=True))
-    if len(representative) == len(set(names)):
-        return list(zip(labels, row, strict=True))
+    if all(len(name) <= limit for name in names):
+        return list(zip(names, row, strict=True))
 
-    # Different source headers now look identical. Keep their meaning and bind
-    # every continuation to its column even when a header itself needs splitting.
-    ambiguous = {label for label, name in zip(labels, names, strict=True) if representative[label] != name}
+    # Keep full column names in searchable evidence. If the label itself takes
+    # too much of the row budget, split it with its value under a stable ordinal.
     cells = []
-    for index, (name, label, value) in enumerate(zip(names, labels, row, strict=True), start=1):
-        column = f"Column {index}"
-        if label not in ambiguous:
-            name = label
+    for index, (name, value) in enumerate(zip(names, row, strict=True), start=1):
         if len(name) <= maximum // 3:
-            cells.append((f"{column} {name}", value))
+            cells.append((name, value))
         else:
-            cells.append((column, f"{name}: {value}"))
+            cells.append((f"Column {index}", f"{name}: {value}"))
     return cells
 
 
@@ -1265,10 +1259,15 @@ def chunk_document(document: ParsedDocument, config, *, structured=True):  # noq
                 "manually_modified": False,
                 "length": len(text),
             }
+            next_start = max(start + 1, end - overlap)
             if positioned is not None:
                 links = []
                 while next_link is not None and next_link[0] < end:
-                    links.append(next_link[2])
+                    begin, finish, link = next_link
+                    if finish > end and next_start <= begin:
+                        # The overlap can still place the entire occurrence in a later slice.
+                        break
+                    links.append(link)
                     next_link = next(positioned, None)
                 item["source_links"] = links
             if not legacy:
@@ -1281,7 +1280,7 @@ def chunk_document(document: ParsedDocument, config, *, structured=True):  # noq
                 raise ContentError(f"Document exceeds {max_chunks} chunks; split the input document")  # noqa: TRY003
             if end == len(value):
                 break
-            start = max(start + 1, end - overlap)
+            start = next_start
         if references.keys() - included_references:
             raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
     return chunks

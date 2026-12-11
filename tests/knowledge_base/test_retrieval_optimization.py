@@ -21,6 +21,7 @@ import asyncio
 import hashlib
 import json
 import os
+import subprocess
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -400,8 +401,8 @@ async def indexed_library(tmp_path, storage=None):
     kb = KnowledgeBase(FakeCtx(docs), store, None, StubEmbed())
     try:
 
-        async def ingest(doc_id, coll_id, rel_path, body):
-            blocks = parse(body.encode(), rel_path, {"max_chars": 360, "overlap": 40})
+        async def ingest(doc_id, coll_id, rel_path, body, **chunking):
+            blocks = parse(body.encode(), rel_path, {"max_chars": 360, "overlap": 40, **chunking})
             manifest = await kb.prepare(
                 "s1",
                 doc_id,
@@ -1022,3 +1023,99 @@ def test_search_reuses_checked_reader_only_within_request(tmp_path, monkeypatch)
             assert hits[0]["related_links"][0]["target_revision"] is None
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+def test_full_column_name_retrieves_its_own_value(tmp_path, mode):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, _, ingest):
+            names = [
+                "daily_settlement_amount_in_local_currency_forecast_after_tax_in_cents",
+                "daily_settlement_amount_in_local_currency_actual_after_tax_in_cents",
+                "monthly_settlement_amount_in_local_currency_adjusted_after_tax_in_cents",
+            ]
+            values = ["estimate", "booked", "revised"]
+            table = "| " + " | ".join(names) + " |\n| --- | --- | --- |\n| " + " | ".join(v * 80 for v in values) + " |"
+            await ingest("amounts", "c", "amounts.md", table, table_row_mode=mode)
+            for name, expected in zip(names, values, strict=True):
+                hits, _ = await kb.search_with_signals(["s1"], name, "fts", 1)
+                assert hits and hits[0]["text"].startswith(f"{name}: ") and expected in hits[0]["text"]
+
+    asyncio.run(scenario())
+
+
+def test_paragraph_link_points_to_complete_evidence_in_overlap(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            link = "[orders_daily](b.md)"
+            await ingest("src", "c", "a.md", "x" * 354 + " " + link + " " + "y" * 400)
+            head = await kb.ctx.reads("s1").get("src")
+            result = head.content["result_id"]
+            blocks = await store.blocks("s1", "src", result)
+            (edge,) = await store.links_out("s1", "src", result)
+            assert link not in blocks[0]["text"] and link in blocks[1]["text"]
+            assert edge["source_chunk_id"] == blocks[1]["chunk_id"]
+
+    asyncio.run(scenario())
+
+
+def test_per_row_skips_section_metadata_except_when_requested(tmp_path, monkeypatch):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest(
+                "table",
+                "c",
+                "table.md",
+                "| Role | Value |\n| --- | --- |\n| clerk | needle |",
+                table_row_mode="per_row",
+            )
+            read = store.doc_index_rows
+            reads = []
+
+            async def traced(keys):
+                reads.extend(key[1] for key in keys)
+                return await read(keys)
+
+            monkeypatch.setattr(store, "doc_index_rows", traced)
+            hits, _ = await kb.search_with_signals(["s1"], "needle", "fts", 10, expand_section=True)
+            assert len(hits) == 1 and "expanded_chunks" not in hits[0]
+            assert reads == []
+            await ingest("text", "c", "text.md", "# Example\n\nneedle")
+            await kb.search_with_signals(["s1"], "needle", "fts", 10, expand_section=True)
+            assert reads == ["text"]
+            reads.clear()
+            hits, _ = await kb.search_with_signals(
+                ["s1"], "needle", "fts", 10, expand_section=True, include_outline=True
+            )
+            assert set(reads) == {"text", "table"} and all(hit["outline"] for hit in hits)
+
+    asyncio.run(scenario())
+
+
+async def _alias_ranking(directory):
+    async with indexed_library(directory) as (kb, _, ingest):
+        aliases = [f"alias_{word}" for word in ("one", "two", "three", "four", "five", "six")]
+        for i, alias in enumerate(aliases):
+            await ingest(f"src{i}", "c", f"a{i}.md", f"common [{alias}](b{i}.md)")
+            await ingest(f"target{i}", "c", f"b{i}.md", "common metadata")
+        hits, _ = await kb.search_with_signals(["s1"], "common " + " ".join(aliases), "fts", 20)
+        boosted = sorted(hit["relative_path"] for hit in hits if "anchor_alias_chunk" in hit["match_reasons"])
+        assert boosted == [f"a{i}.md" for i in range(5)]
+        return [hit["relative_path"] for hit in hits]
+
+
+def test_alias_ranking_is_stable_across_worker_hash_seeds(tmp_path):
+    invocation = (
+        "import asyncio,json,sys; from pathlib import Path; "
+        "from tests.knowledge_base.test_retrieval_optimization import _alias_ranking; "
+        "print(json.dumps(asyncio.run(_alias_ranking(Path(sys.argv[1])))))"
+    )
+    rankings = []
+    for seed in ("1", "2", "3"):
+        directory = tmp_path / seed
+        directory.mkdir()
+        output = subprocess.check_output(
+            [sys.executable, "-c", invocation, str(directory)], env={**os.environ, "PYTHONHASHSEED": seed}, text=True
+        )
+        rankings.append(json.loads(output))
+    assert rankings[0] == rankings[1] == rankings[2]

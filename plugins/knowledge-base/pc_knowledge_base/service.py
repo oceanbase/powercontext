@@ -1035,7 +1035,7 @@ class KnowledgeBase:
         if not scopes:
             return [], []
         vector = [] if mode == "fts" else (await self.embedding.embed([query_text], query=True))[0]
-        query_ids = set(extract_identifiers(query_text))
+        query_ids = extract_identifiers(query_text)
         heads = {}
         # Reuse the host's checked reader per scope for this invocation. Every
         # distinct document still goes through the normal current-head read.
@@ -1053,7 +1053,7 @@ class KnowledgeBase:
         alias_boost_docs: set[tuple[str, str]] = set()
         alias_boost_chunks: set[tuple[str, str, str]] = set()
         if mode != "vector" and query_ids:
-            for ident in list(query_ids)[:5]:
+            for ident in query_ids[:5]:
                 for lrow in await self.store.links_by_anchor(
                     scopes, ident, collection_id=collection_id, path_prefix=path_prefix, limit=50
                 ):
@@ -1135,16 +1135,22 @@ class KnowledgeBase:
             if len(hits) >= limit or len(candidates) < candidate_limit:
                 break
 
-        doc_index_by_key = {}
-        if hits and (query_ids or include_outline or expand_section):
-            doc_index_by_key = await self.store.doc_index_rows(hit_di_keys)
+        sections: dict[tuple[str, str, str, str], list[RetrievalHit]] = {}
+        if expand_section:
+            for hit, key in zip(hits, hit_di_keys, strict=True):
+                if (section_key := hit.get("section_key")) and hit.get("table_row_mode") != "per_row":
+                    sections.setdefault((*key, section_key), []).append(hit)
+
+        index_keys = hit_di_keys if query_ids or include_outline else [key[:3] for key in sections]
+        doc_index_by_key = await self.store.doc_index_rows(index_keys) if index_keys else {}
+        if query_ids or include_outline:
             for hit, di_key in zip(hits, hit_di_keys, strict=True):
                 di = doc_index_by_key.get(di_key)
                 if not di:
                     continue
                 if query_ids:
                     doc_ids = set(di.get("identifiers_json") or [])
-                    if query_ids & doc_ids:
+                    if not doc_ids.isdisjoint(query_ids):
                         hit["match_reasons"].append("exact_identifier")
                 if include_outline:
                     hit["outline"] = di.get("outline_json") or []
@@ -1153,25 +1159,20 @@ class KnowledgeBase:
             await self._add_document_matches(hits, heads, query_text, vector, mode)
 
         # Bounded same-section expansion (disabled for per_row large tables to avoid token explosion).
-        if expand_section and hits:
+        if sections:
             max_expanded = 8
-            sizes = {
-                (*key, entry["section_key"]): entry["chunk_count"]
-                for key, di in doc_index_by_key.items()
-                for entry in di.get("outline_json") or ()
-                if "section_key" in entry and isinstance(entry.get("chunk_count"), int)
-            }
-            groups: dict[tuple[str, str, str, str], list[RetrievalHit]] = {}
-            for hit, key in zip(hits, hit_di_keys, strict=True):
-                sec_key = hit.get("section_key")
-                if not sec_key or hit.get("table_row_mode") == "per_row":
-                    continue
-                section = (*key, sec_key)
-                # Missing legacy outlines take the same bounded read as before.
+            sizes = {}
+            for key in dict.fromkeys(section[:3] for section in sections):
+                di = doc_index_by_key.get(key)
+                for entry in (di or {}).get("outline_json") or ():
+                    section = (*key, entry.get("section_key"))
+                    if section in sections and isinstance(entry.get("chunk_count"), int):
+                        sizes[section] = entry["chunk_count"]
+            for section, group in sections.items():
                 size = sizes.get(section)
-                if size is None or 1 < size <= max_expanded:
-                    groups.setdefault(section, []).append(hit)
-            for section, group in groups.items():
+                # Missing legacy outlines take the same bounded read as before.
+                if size is not None and not 1 < size <= max_expanded:
+                    continue
                 sec_rows, total = await self.store.section_chunks(*section, offset=0, limit=max_expanded + 1)
                 if 1 < total <= max_expanded:
                     seen_parts = set()
