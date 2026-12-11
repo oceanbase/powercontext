@@ -48,6 +48,7 @@ tests = [
   "scripts/check_atomic_memory_migration_shards.py",
   "scripts/oceanbase_ci.py", ".github/oceanbase-migration-durations.json",
   "scripts/ci_role_smoke.py", "scripts/ci_installation_roles.py",
+  "scripts/ci_docker_release.py", ".github/workflows/publish-docker.yml",
   ".github/workflows/gateway-distribution.yml", "scripts/gateway_distribution.py",
   # Release tooling is covered by unit tests; the packaging and publication workflows are manual.
   ".github/workflows/desktop-candidate.yml", "scripts/desktop_candidate.py",
@@ -183,7 +184,8 @@ packaging = [
   "tests/test_installation.py", "tests/test_upgrade_publication.py", "scripts/ci_role_smoke.py",
   "scripts/ci_installation_roles.py", "tests/test_ci_installation_roles.py", "release/**",
   ".github/workflows/release.yml", ".github/workflows/build-artifacts.yml",
-  ".github/workflows/build-docker.yml", "docker/**",
+  ".github/workflows/build-docker.yml", ".github/workflows/publish-docker.yml",
+  "scripts/ci_docker_release.py", "docker/**",
 ]
 desktop = [
   "desktop/**", "tests/test_desktop_fixture_qualification.py", "tests/test_desktop_linux_installed.py", "website/assets/**",
