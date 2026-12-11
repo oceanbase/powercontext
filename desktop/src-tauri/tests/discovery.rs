@@ -71,7 +71,11 @@ async fn fixture(status: u16, document: Value) -> Fixture {
     let response_status = status.clone();
     let identity_status = Arc::new(AtomicU16::new(200));
     let identity_reply = identity_status.clone();
-    let capabilities = Arc::new(std::sync::Mutex::new((403, json!({}))));
+    let capabilities = Arc::new(std::sync::Mutex::new((
+        200,
+        json!({"source_types": [], "artifact_families": ["atomic-memory"],
+    "memory_extraction":false,"handoff_generation":false,"search_modes":["fts"],"context_versions":[]}),
+    )));
     let capabilities_reply = capabilities.clone();
     let scope_status = Arc::new(AtomicU16::new(200));
     let hold_scope = Arc::new(AtomicBool::new(false));
@@ -328,12 +332,13 @@ async fn discovery_distinguishes_missing_discovery_from_denied_observation() {
     );
     assert_eq!(
         result.operations["remember_memory"].status,
-        CompatibilityStatus::Supported
+        CompatibilityStatus::Attemptable
     );
     assert_eq!(
         result.operations["remember_memory"].reason,
-        CompatibilityReason::VerifiedIdentity
+        CompatibilityReason::DiscoveryDenied
     );
+    assert_eq!(result.supported_operations(), ["get_connection_identity"]);
     // 403 on server-info when connection_identity fails stays fail-closed.
     let denied = fixture(403, json!({})).await;
     denied.identity_status.store(404, Ordering::Relaxed);
@@ -385,6 +390,35 @@ async fn capabilities_restrict_artifact_and_search_operations_without_blocking_o
             .is_ok()
     );
 
+    for discovery_status in [200, 403] {
+        fixture.status.store(discovery_status, Ordering::Relaxed);
+        *fixture.capabilities.lock().unwrap() =
+            (503, json!({"error":{"code":"runtime_not_ready"}}));
+        let state = fixture.manager.check(&fixture.id, true).await.unwrap();
+        let report = state.active.unwrap().report;
+        assert!(report.compatibility_verified);
+        for operation in [
+            "search_memory",
+            "list_atomic_memories",
+            "get_artifact_revision",
+        ] {
+            assert_eq!(
+                report.discovery.as_ref().unwrap().operations[operation].status,
+                CompatibilityStatus::Unverified
+            );
+            assert!(!report.supported_operations.iter().any(|op| op == operation));
+        }
+        assert_eq!(
+            fixture
+                .manager
+                .search_memory(state.generation, "example")
+                .await
+                .err()
+                .unwrap()
+                .code,
+            SafeError::CompatibilityUnverified
+        );
+    }
     // Malformed capabilities JSON must fail closed for all operations.
     *fixture.capabilities.lock().unwrap() = (200, json!({"unexpected": true}));
     let state = fixture.manager.check(&fixture.id, true).await.unwrap();

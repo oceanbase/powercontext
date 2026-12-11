@@ -19,6 +19,8 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -84,3 +86,16 @@ def test_real_server_probe_requires_discovery_source_and_scoped_authorization(re
     assert real_server.probe_measurement(json.dumps(discovered_probe), require_scoped_authorization=True) == {
         "samples": []
     }
+
+
+def test_fixture_server_rejects_wheel_without_server_package(tmp_path: Path) -> None:
+    config = tmp_path / "server.json"
+    config.write_text(json.dumps({"wheel_root": str(tmp_path)}), encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-I", str(ROOT / "desktop/tests/real_server.py"), "--serve", str(config)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "Desktop isolated fixture failed (server_package_missing_from_wheel)" in result.stderr

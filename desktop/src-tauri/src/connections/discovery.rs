@@ -50,6 +50,7 @@ pub enum CompatibilityReason {
     InvalidDiscovery,
     DiscoveredContract,
     VerifiedIdentity,
+    CapabilitiesUnavailable,
     FeatureMissing,
     FeatureVersion,
     OperationMissing,
@@ -59,6 +60,7 @@ pub enum CompatibilityReason {
 #[serde(rename_all = "snake_case")]
 pub enum CompatibilityStatus {
     Supported,
+    Attemptable,
     Unsupported,
     Unverified,
 }
@@ -90,22 +92,34 @@ struct Requirements {
 
 fn capability_restriction(
     operation: &str,
-    capabilities: Option<&Capabilities>,
-) -> Option<CompatibilityReason> {
-    let capabilities = capabilities?;
-    match operation {
-        "get_artifact_revision"
-            if !capabilities
+    capabilities: Result<&Capabilities, SafeError>,
+) -> Option<(CompatibilityStatus, CompatibilityReason)> {
+    let available = match operation {
+        "get_artifact_revision" | "list_atomic_memories" => capabilities.map(|value| {
+            value
                 .artifact_families
                 .iter()
-                .any(|family| family == "atomic-memory") =>
-        {
-            Some(CompatibilityReason::FeatureMissing)
+                .any(|family| family == "atomic-memory")
+        }),
+        "search_memory" => {
+            capabilities.map(|value| value.search_modes.contains(&MemorySearchMode::Fts))
         }
-        "search_memory" if !capabilities.search_modes.contains(&MemorySearchMode::Fts) => {
-            Some(CompatibilityReason::FeatureMissing)
-        }
-        _ => None,
+        _ => return None,
+    };
+    match available {
+        Ok(true) => None,
+        Ok(false) => Some((
+            CompatibilityStatus::Unsupported,
+            CompatibilityReason::FeatureMissing,
+        )),
+        Err(SafeError::Forbidden) => Some((
+            CompatibilityStatus::Attemptable,
+            CompatibilityReason::DiscoveryDenied,
+        )),
+        Err(_) => Some((
+            CompatibilityStatus::Unverified,
+            CompatibilityReason::CapabilitiesUnavailable,
+        )),
     }
 }
 
@@ -113,7 +127,7 @@ impl DiscoveryResult {
     /// Assess Server protocol and operation compatibility from discovery and capabilities.
     pub fn assess(
         response: Result<DiscoveryDocument, ApiFailure>,
-        capabilities: Option<&Capabilities>,
+        capabilities: Result<&Capabilities, SafeError>,
         verified_denied_identity: bool,
     ) -> Self {
         let manifest: serde_json::Value =
@@ -205,28 +219,26 @@ impl DiscoveryResult {
                                 _ => None,
                             }
                         })
+                        .map(|reason| (CompatibilityStatus::Unsupported, reason))
                         .or_else(|| capability_restriction(operation, capabilities));
-                    match restriction {
-                        Some(restriction) => (CompatibilityStatus::Unsupported, restriction),
-                        None => (
-                            CompatibilityStatus::Supported,
-                            CompatibilityReason::DiscoveredContract,
-                        ),
-                    }
+                    restriction.unwrap_or((
+                        CompatibilityStatus::Supported,
+                        CompatibilityReason::DiscoveredContract,
+                    ))
                 } else if verified_observation_denial {
-                    if operation == "get_server_info" {
-                        (
+                    match operation.as_str() {
+                        "get_server_info" => (
                             CompatibilityStatus::Unverified,
                             CompatibilityReason::DiscoveryDenied,
-                        )
-                    } else {
-                        match capability_restriction(operation, capabilities) {
-                            Some(restriction) => (CompatibilityStatus::Unsupported, restriction),
-                            None => (
-                                CompatibilityStatus::Supported,
-                                CompatibilityReason::VerifiedIdentity,
-                            ),
-                        }
+                        ),
+                        "get_connection_identity" => (
+                            CompatibilityStatus::Supported,
+                            CompatibilityReason::VerifiedIdentity,
+                        ),
+                        _ => capability_restriction(operation, capabilities).unwrap_or((
+                            CompatibilityStatus::Attemptable,
+                            CompatibilityReason::DiscoveryDenied,
+                        )),
                     }
                 } else {
                     let op_status = if matches!(
@@ -261,7 +273,10 @@ impl DiscoveryResult {
     }
     pub fn mark_unverified(&mut self, reason: CompatibilityReason) {
         for operation in self.operations.values_mut() {
-            if operation.status == CompatibilityStatus::Supported {
+            if matches!(
+                operation.status,
+                CompatibilityStatus::Supported | CompatibilityStatus::Attemptable
+            ) {
                 operation.status = CompatibilityStatus::Unverified;
                 operation.reason = reason;
             }

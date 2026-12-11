@@ -1194,7 +1194,7 @@ async fn principal_revocation_while_reading_discards_private_results() {
 fn runtime_capabilities() -> Value {
     json!({
         "source_types": ["private-type"],
-        "artifact_families": ["private-family"],
+        "artifact_families": ["atomic-memory", "private-family"],
         "memory_extraction": false,
         "handoff_generation": false,
         "search_modes": ["fts"],
@@ -1408,6 +1408,7 @@ async fn runtime_drops_late_results_on_replacement_disconnect_or_cancel() {
 async fn local_handoff_fences_default_and_exact_scope_reads_with_the_observed_deployment() {
     for path in ["/v1/scopes/default", "/v1/scopes/scope-a"] {
         let fixture = Fixture::new(false).await;
+        fixture.state.lock().unwrap().capabilities = (200, runtime_capabilities());
         let before = fixture.manager.state().unwrap();
         let endpoint = before.profiles[0].endpoint.clone();
         fixture.state.lock().unwrap().pause = Some(path.into());
@@ -1447,6 +1448,7 @@ async fn local_handoff_fences_default_and_exact_scope_reads_with_the_observed_de
 async fn local_scope_retention_requires_the_same_deployment_and_rechecks_it_after_the_exact_read() {
     for replace_during_read in [false, true] {
         let fixture = Fixture::new(false).await;
+        fixture.state.lock().unwrap().capabilities = (200, runtime_capabilities());
         let before = fixture.manager.state().unwrap();
         let selected = fixture
             .manager

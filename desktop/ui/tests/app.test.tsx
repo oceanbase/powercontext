@@ -1247,6 +1247,20 @@ test.each([
       );
       vi.mocked(desktopApi.selectScope).mockResolvedValueOnce(selected);
     } else if (outcome === "restricted" || outcome === "dismissed") {
+      checked.active.report.supportedOperations = ["get_connection_identity"];
+      checked.active.report.discovery = {
+        status: "denied",
+        reason: "discovery_denied",
+        error: { code: "forbidden", requestId: null, dispatched: true },
+        server: null,
+        operations: {
+          get_scope: { status: "attemptable", reason: "discovery_denied" },
+          get_default_scope: {
+            status: "attemptable",
+            reason: "discovery_denied",
+          },
+        },
+      };
       vi.mocked(desktopApi.check).mockResolvedValueOnce(checked);
       vi.mocked(desktopApi.defaultScope).mockRejectedValueOnce({
         code: "forbidden",

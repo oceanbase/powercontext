@@ -49,7 +49,7 @@ import {
   connectionCheckReport,
   connectionEndpointKey,
   isActiveReportVerified,
-  operationSupported,
+  canAttemptOperation,
   refreshConnectionState,
 } from "./context";
 import {
@@ -1048,7 +1048,7 @@ export function ConnectionFailureEmptyState({
 export function Overview(props: Props) {
   if (!props.state) return null;
   const { active, retryGeneration } = props.state;
-  if (!active?.scope && operationSupported(active?.report, "list_scopes")) {
+  if (!active?.scope && canAttemptOperation(active?.report, "list_scopes")) {
     return (
       <PageFeedback kind="empty" title={messages[props.language].chooseSpace}>
         <p>{messages[props.language].chooseSpaceHint}</p>
@@ -1296,10 +1296,10 @@ export function QuickConnectDialog({
         );
       }
       const { generation, report } = checked.active;
-      const canChooseById = operationSupported(report, "get_scope");
+      const canChooseById = canAttemptOperation(report, "get_scope");
       let defaultScope: ScopeDescriptor | null = null;
       let activeState = checked;
-      if (operationSupported(report, "get_default_scope") || !canChooseById) {
+      if (canAttemptOperation(report, "get_default_scope") || !canChooseById) {
         defaultScope = await desktopApi
           .defaultScope(generation)
           .catch(async (cause: unknown) => {
@@ -1706,7 +1706,7 @@ function UsageDashboard({ state, language, contextPending, onState }: Props) {
   const enabled =
     !contextPending &&
     !!active?.scope &&
-    (preview || !!report?.supportedOperations.includes("get_stats"));
+    (preview || canAttemptOperation(report, "get_stats"));
   const [reload, setReload] = useState(0);
   const [period, setPeriod] = useState<HomeStatsPeriod>("30d");
   const [data, setData] = useState<ExactScopeStatistics | null>(null);

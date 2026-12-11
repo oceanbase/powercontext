@@ -49,7 +49,7 @@ import {
   activeCheckReport,
   connectionCheckReport,
   connectionVerified,
-  operationSupported,
+  canAttemptOperation,
   refreshConnectionState,
 } from "./context";
 import { messages, type Language } from "./messages";
@@ -102,11 +102,11 @@ export function TopBar({
     (profile) => profile.id === active?.connectionId,
   );
   const hasService = !!activeProfile;
-  const canListSpaces = operationSupported(active?.report, "list_scopes");
+  const canListSpaces = canAttemptOperation(active?.report, "list_scopes");
   const canSelectById =
     !preview &&
     !!onSelectScope &&
-    operationSupported(active?.report, "get_scope");
+    canAttemptOperation(active?.report, "get_scope");
   const hasScopeMenu =
     hasService && (!!active?.scope || canListSpaces || canSelectById);
   const scopeTitle =

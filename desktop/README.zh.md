@@ -89,11 +89,11 @@ pnpm --dir desktop desktop:dev
 
 ## 原生发现结果
 
-连接检查通过现有原生传输调用公开的 `get_server_info` 和 `get_capabilities`。`CheckReport.discovery` 返回 `supported`、`missing`、`denied`、`unavailable`、`invalid` 或 `incompatible`，并包含观察到的 Server 元数据、安全错误，以及逐项操作的 `supported`／`unsupported`／`unverified` 状态和原因。兼容的发现协议 minor 版本可增加响应及其嵌套版本、功能对象的可选字段。
+连接检查通过现有原生传输调用公开的 `get_server_info` 和 `get_capabilities`。`CheckReport.discovery` 返回 `supported`、`missing`、`denied`、`unavailable`、`invalid` 或 `incompatible`，并包含观察到的 Server 元数据、安全错误，以及逐项操作的 `supported`／`attemptable`／`unsupported`／`unverified` 状态和原因。兼容的发现协议 minor 版本可增加响应及其嵌套版本、功能对象的可选字段。
 
 兼容性直接根据 Server 宣告的协议元数据、功能契约、能力及 `get_connection_identity` 验证结果判定，不再使用静态兼容表。发现接口返回 404、401、503、无效响应、不兼容产品或必要 major 版本时默认关闭，不启用业务操作。缺失功能组、不支持的功能版本、缺失能力或缺失 operation ID 分别限制受影响的操作。发现元数据不授予权限，也不证明远端二进制身份。
 
-已验证连接必须使用 `get_connection_identity`；未声明身份操作时，不能降级为仅检查 Principal。当已认证用户缺少 `server.observe` 导致 `get_server_info` 返回 403 时，成功的 `get_connection_identity` 检查仍可保留独立获授权的操作。Scope 列举、默认范围查找、范围选择、Memory 和统计均通过 `get_connection_identity`，在发送请求前和返回私有结果前复核部署、Principal、认证和 Access 模式。身份变化或复核失败会清除活动上下文，使 Scope 选择、游标和进行中的读取失效。须明确重新连接以建立新上下文。仅软件包版本变化不视为部署变化。
+已验证连接必须使用 `get_connection_identity`；未声明身份操作时，不能降级为仅检查 Principal。当已认证用户缺少 `server.observe` 导致 `get_server_info` 返回 403 时，成功的 `get_connection_identity` 检查将独立授权的操作标记为 `attemptable`。此时仅已验证的身份操作进入 `supportedOperations`。能力观察返回 403 时可独立尝试操作；其他能力查询失败会使全文搜索、原子记忆列表和精确修订读取保持不可用，直至重新检查成功。Scope 列举、默认范围查找、范围选择、Memory 和统计均通过 `get_connection_identity`，在发送请求前和返回私有结果前复核部署、Principal、认证和 Access 模式。身份变化或复核失败会清除活动上下文，使 Scope 选择、游标和进行中的读取失效。须明确重新连接以建立新上下文。仅软件包版本变化不视为部署变化。
 
 已提交写入保留原始端点、`serverId`、Principal、Scope 和代次。写入后的身份复核失败时，即使 HTTP 返回成功也按结果未知处理：不返回私有正文或引用，不自动重放。写入恢复反馈显示原部署；断连后原始输入在当前窗口内作为只读恢复草稿保留，可明确复制或丢弃，不会填入新目标的表单，也不持久化；关闭窗口会丢失草稿。确认离开页面会丢弃草稿，晚到响应不能恢复已明确丢弃的输入。旧写入晚到不会使新激活的上下文失效。连接复查失败会移除旧缓存报告，避免继续显示过期的验证结果。
 
@@ -107,7 +107,7 @@ pnpm --dir desktop desktop:dev
 
 工程边界：
 
-- OpenAPI 自动派生的 TypeScript schema 和十三项 operation 映射，包含契约摘要及漂移检查。
+- OpenAPI 自动派生的 TypeScript schema 和十四项 operation 映射，包含契约摘要及漂移检查。
 - `desktop/openapitools.json` 固定 OpenAPI Generator CLI 版本，Rust 模板位于 `desktop/scripts/openapi-generator/rust/`。修改 OpenAPI 合同或模板后，在仓库根目录执行 `pnpm --dir desktop generate`，不要手动编辑生成的 `src-tauri/src/transport/wire.rs`；CI 通过 `pnpm --dir desktop generate:check` 检查生成结果是否漂移。
 - Rust 自动派生的 IPC 类型与安全错误；凭据只写请求必须显式选择持久化或仅会话，成功回执只含存储模式，不含秘密或凭据标识。
 - Windows Credential Manager、macOS Keychain 和 Linux Secret Service 原生适配器；保存失败直接报错，只有显式选择才采用仅会话内存，绝不把秘密降级写入连接配置。秘密类型不支持序列化，不实现 Debug。
@@ -126,7 +126,7 @@ pnpm --dir desktop desktop:dev
 
 ## 保存、搜索和阅读记忆
 
-在「记忆」中点击「录入记忆」，确认目标服务和空间后保存。输入关键词可搜索当前空间，服务每次最多返回十条结果。打开结果可读取对应的精确版本。点击「复制内容」可复制原文，「记忆来源」会列出关联的来源。展开「版本详情」并点击「复制引用」，可将制品类型、标识和版本以 JSON 格式复制。如果保存结果未知，先在原空间搜索确认是否已经写入，再决定是否重试。
+打开「记忆」即可浏览当前空间。使用「状态」筛选，并通过「加载更多记忆」继续查看。关键词搜索最多返回十条使用中的记忆。打开任一列表项可读取精确版本，点击「复制内容」可复制原文，展开「版本详情」可复制引用。「记忆来源」会列出关联的来源。要保存一条记忆，点击「录入记忆」并确认服务和空间。如果保存结果未知，先在原空间搜索再决定是否重试。
 
 ## 当前范围的存量与用量
 

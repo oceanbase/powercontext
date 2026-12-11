@@ -16,7 +16,7 @@
 
 import type { CheckReport, DiscoveryResult } from "../generated/ipc";
 import type { operations } from "../generated/operations";
-import { connectionProbeError, operationSupported } from "./context";
+import { connectionProbeError, canAttemptOperation } from "./context";
 
 export const connectionMessages = {
   zh: {
@@ -56,7 +56,7 @@ export const connectionMessages = {
     discovery_denied:
       "Server 拒绝访问发现接口。请核对凭据与访问权限，然后重新检查连接。",
     discovery_denied_verified:
-      "Server 发现观察被拒绝；连接身份已验证，支持的操作仍按各自权限执行。",
+      "Server 发现观察被拒绝；连接身份已验证。可尝试单项操作，由 Server 分别检查权限与支持情况。",
     discovery_unavailable:
       "Server 发现暂时不可用。请检查服务和网络，然后重新检查连接；兼容性确认前业务操作不可用。",
     discovery_invalid:
@@ -70,6 +70,7 @@ export const connectionMessages = {
     operation_feature_version:
       "此操作所需的功能版本不受支持，请核对 Server 版本。",
     operation_missing: "Server 未声明支持此操作，其他受支持的操作仍可使用。",
+    operation_capabilities_unavailable: "Server 能力查询失败。请重新检查连接。",
     operation_unverified:
       "此连接的该项操作尚未验证，请检查 Server 连接与协议支持情况。",
     save: "保存配置",
@@ -199,7 +200,7 @@ export const connectionMessages = {
     discovery_denied:
       "Server discovery access was denied. Check credentials and access permissions, then check this connection again.",
     discovery_denied_verified:
-      "Server discovery observation was denied; connection identity is verified and supported operations retain their own authorization.",
+      "Server discovery observation was denied; connection identity is verified. Individual operations can be tried and the Server checks each request.",
     discovery_unavailable:
       "Server discovery is temporarily unavailable. Check the service and network, then check this connection again; business operations remain unavailable until compatibility is verified.",
     discovery_invalid:
@@ -217,6 +218,8 @@ export const connectionMessages = {
       "The feature version required for this operation is unsupported. Check the Server version.",
     operation_missing:
       "The Server does not declare support for this operation. Other supported operations remain available.",
+    operation_capabilities_unavailable:
+      "Server capabilities could not be read. Check the connection again.",
     operation_unverified:
       "This operation is unverified for this connection. Check the Server connection and protocol support.",
     save: "Save configuration",
@@ -311,7 +314,8 @@ export const connectionMessages = {
     invalid_response: "The response does not match the verified contract.",
     busy: "Another operation is in progress. Try again shortly.",
     not_found: "The target does not exist or is inaccessible.",
-    cursor_expired: "Pagination expired. Start again from the first page.",
+    cursor_expired:
+      "This pagination cursor is no longer valid. Start again from the first page.",
   },
 };
 export function connectionError(error: unknown, language: "zh" | "en"): string {
@@ -356,10 +360,12 @@ export function operationRestriction(
   operation: keyof typeof operations,
   language: "zh" | "en",
 ): string | null {
-  if (operationSupported(report, operation)) return null;
+  if (canAttemptOperation(report, operation)) return null;
   const text = connectionMessages[language];
   const reason = report?.discovery?.operations[operation]?.reason;
   switch (reason) {
+    case "capabilities_unavailable":
+      return text.operation_capabilities_unavailable;
     case "feature_missing":
       return text.operation_feature_missing;
     case "feature_version":

@@ -47,6 +47,7 @@ fn main() {
             "ops_save_local_model_config",
             "ops_check_agent_model_config",
             "remember_memory",
+            "list_atomic_memories",
             "search_memory",
             "atomic_memory_entry",
             "cancel_memory_reads",

@@ -350,13 +350,14 @@ export function connectionEndpointKey(input: string): string {
   }
 }
 
-export function operationSupported(
+export function canAttemptOperation(
   report: CheckReport | undefined,
   operation: keyof typeof operations,
 ): boolean {
   return (
     !!report?.compatibilityVerified &&
-    report.supportedOperations.includes(operation)
+    (report.supportedOperations.includes(operation) ||
+      report.discovery?.operations[operation]?.status === "attemptable")
   );
 }
 

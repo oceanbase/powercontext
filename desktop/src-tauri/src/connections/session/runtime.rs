@@ -104,10 +104,7 @@ impl ConnectionManager {
                 .as_ref()
                 .and_then(|fact| fact.value.clone())
                 .map(NativeIdentity::Connection),
-            readiness_supported: report
-                .supported_operations
-                .iter()
-                .any(|op| op == "get_readiness"),
+            readiness_supported: report.can_attempt("get_readiness"),
             changed: self.changed.subscribe(),
             cancelled: self.runtime_reads.subscribe(),
         })

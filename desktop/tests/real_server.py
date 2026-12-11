@@ -194,15 +194,20 @@ def measured_requests(app):
 
 def serve(config_path: Path) -> None:
     config = json.loads(config_path.read_text(encoding="utf-8"))
-    sys.path.insert(0, config["wheel_root"])
+    wheel_root = Path(config["wheel_root"]).resolve()
+    if not (wheel_root / "powercontext/__init__.py").is_file():
+        raise HarnessFailure("server_package_missing_from_wheel")
+    sys.path.insert(0, str(wheel_root))
     import uvicorn
     from pydantic import SecretStr
 
     from powercontext.builtin.persistence.sqlite import SQLiteConfig
     from powercontext.builtin.runtime.config import ExternalSkillsConfig, InferenceConfig
-    from powercontext.server.factory import create_server_app
+    from powercontext.server import factory
     from powercontext.server.settings import BearerAuthConfig, McpConfig, ServerLoggingConfig, ServerSettings
 
+    if Path(factory.__file__).resolve() != wheel_root / "powercontext/server/factory.py":
+        raise HarnessFailure("server_import_outside_wheel")
     settings = ServerSettings(
         workspace=Path(config["workspace"]),
         database=SQLiteConfig(url=config["database"]),
@@ -214,7 +219,7 @@ def serve(config_path: Path) -> None:
         mcp=McpConfig(enabled=False),
         logging=ServerLoggingConfig(level="CRITICAL", access=False),
     )
-    app = create_server_app(settings=settings)
+    app = factory.create_server_app(settings=settings)
 
     async def proxy(scope, receive, send):
         if scope["type"] == "http":
@@ -267,7 +272,7 @@ def serve(config_path: Path) -> None:
         async with open_builtin_access_control(
             settings.database, bootstrap_administrators=(admin,), deployment_id="desktop-fixture"
         ) as access:
-            app = create_server_app(
+            app = factory.create_server_app(
                 settings=settings.model_copy(
                     update={"access": AccessControlConfig(mode="enforced", deployment_id="desktop-fixture")}
                 ),

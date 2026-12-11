@@ -255,6 +255,15 @@ async fn run() {
     assert_eq!(result.records.len(), 1);
     let entry = &result.records[0];
     assert_eq!(entry.text, expected);
+    let page = manager
+        .list_atomic_memories(generation, None, None)
+        .await
+        .unwrap();
+    assert!(
+        page.items
+            .iter()
+            .any(|record| record.artifact == entry.artifact)
+    );
     let matches = manager.search_memory(generation, &keyword).await.unwrap();
     assert!(
         matches
