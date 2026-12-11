@@ -25,7 +25,7 @@ from typing import Any, Literal
 import pytest
 
 from powercontext.builtin.artifacts.atomic_memory.extraction import AtomicMemoryGenerationPipeline
-from powercontext.builtin.artifacts.prompt import PromptContent, PromptRegistry, SystemPromptEntry
+from powercontext.builtin.artifacts.prompt import PromptContent, PromptError, PromptRegistry, SystemPromptEntry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
 from powercontext.builtin.inference import GenerationResult, InvalidInferenceOutputError, character_token_estimator
 from powercontext.builtin.inference.models import ConversationReply, ConversationTurn
@@ -182,6 +182,61 @@ def test_one_pass_uses_the_bound_reconciliation_system_prompt(tmp_path: Path, mo
         assert instructions.index(deployment_rules) < instructions.index(user_guidance)
     else:
         assert user_guidance not in instructions
+
+
+@pytest.mark.parametrize("recovery", ["clear", "restore"])
+def test_missing_deployment_entry_blocks_dispatch_and_recovers(tmp_path: Path, recovery: str) -> None:
+    key = "atomic_memory.reconcile"
+    entry = SystemPromptEntry(version=1, keys={key: "Review exact quantities."})
+    definitions = builtin_prompt_definitions()
+    registry = PromptRegistry(definitions, supported=frozenset({key}), system_prompts={"baseline": entry})
+    missing = PromptRegistry(definitions, supported=frozenset({key}))
+    conversation = _Conversation(_facts("rollout budget"), {"operations": [_write("create", BUDGET_100)]})
+
+    async def seed(contexts, memory) -> None:
+        await contexts.prompts.write_assignment(SCOPE, "baseline", 0)
+        await contexts.records.capture_source(SCOPE, "content", "first", BUDGET_100, {})
+
+    async def process(contexts, memory) -> None:
+        assert (await contexts.process_memory(SCOPE, 1)).processed
+        assert await _texts(memory) == {BUDGET_100}
+
+    async def blocked(contexts, memory) -> None:
+        with pytest.raises(PromptError) as caught:
+            await contexts.process_memory(SCOPE, 1)
+        assert caught.value.code == "system_prompt_entry_missing"
+        assert not conversation.turns
+        assert not await _texts(memory)
+        if recovery == "clear":
+            await contexts.prompts.write_assignment(SCOPE, None, 1)
+            await process(contexts, memory)
+
+    _run(tmp_path, conversation, seed, prompt_registry=registry)
+    _run(tmp_path, conversation, blocked, prompt_registry=missing)
+    if recovery == "restore":
+        _run(tmp_path, conversation, process, prompt_registry=registry)
+
+
+def test_bound_auto_skips_reconciliation_for_an_unrelated_candidate(tmp_path: Path, monkeypatch) -> None:
+    key = "atomic_memory.reconcile"
+    registry = PromptRegistry(
+        builtin_prompt_definitions(),
+        supported=frozenset({"atomic_memory.extract", key}),
+        system_prompts={"baseline": SystemPromptEntry(version=1, keys={key: "Review exact quantities."})},
+    )
+
+    async def reject_reconciliation(*args) -> None:
+        pytest.fail("No reconciliation request is needed for this unrelated Auto candidate")
+
+    monkeypatch.setattr(_IndependentMemoryReconciler, "generate", reject_reconciliation)
+
+    async def scenario(contexts, memory) -> None:
+        await contexts.prompts.write_assignment(SCOPE, "baseline", 0)
+        await contexts.records.capture_source(SCOPE, "content", "first", BUDGET_100, {})
+        assert (await contexts.process_memory(SCOPE, 1)).processed
+        assert await _texts(memory) == {BUDGET_100}
+
+    _run(tmp_path, _Conversation(), scenario, mode="per_candidate", prompt_registry=registry)
 
 
 def test_noop_publishes_nothing_and_advances_the_cursor(tmp_path: Path) -> None:

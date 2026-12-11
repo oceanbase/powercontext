@@ -33,7 +33,8 @@ from sqlalchemy.exc import OperationalError
 
 from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
-from powercontext.builtin.artifacts.prompt import PromptContent
+from powercontext.builtin.artifacts.prompt import PromptContent, PromptRegistry, SystemPromptEntry
+from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
 from powercontext.builtin.artifacts.search import analyze_text
 from powercontext.builtin.artifacts.skill import ExternalSkillRegistration, ExternalSkillSnapshot, SkillPackageRef
 from powercontext.builtin.artifacts.topic_memory import (
@@ -2295,16 +2296,23 @@ class _EmptyProbeHandler(BaseHTTPRequestHandler):
         return
 
 
-def test_worker_sizes_windows_against_the_scope_custom_probe_prompt(tmp_path) -> None:
+@pytest.mark.parametrize("bound", [False, True])
+def test_worker_sizes_windows_against_the_scope_custom_probe_prompt(tmp_path, bound: bool) -> None:
     # The Scope's custom probe guidance adds about 2,000 tokens to the probe request.
     # Windows sized against the built-in Prompt would not fit one request under it.
     guidance = " ".join(["Keep only durable topics."] * 320)
+    deployment_guidance = "Prioritize durable decisions and corrections."
     server = _EmptyProbeServer()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
         config = BuiltinConfig(
             database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'custom-probe-window.db'}"),
+            system_prompts={
+                "topic-rules": SystemPromptEntry(version=1, keys={"topic_memory.probe": deployment_guidance})
+            }
+            if bound
+            else {},
             inference=InferenceConfig(
                 generation_model="openai-chat:probe-window",
                 generation_base_url=AnyHttpUrl(f"http://127.0.0.1:{server.server_address[1]}/v1"),
@@ -2313,8 +2321,15 @@ def test_worker_sizes_windows_against_the_scope_custom_probe_prompt(tmp_path) ->
         )
 
         async def prepare() -> ScopeAssignment:
-            async with open_builtin_contexts(config) as contexts:
+            registry = PromptRegistry(
+                builtin_prompt_definitions(),
+                supported=frozenset({"topic_memory.probe"}),
+                system_prompts=config.system_prompts,
+            )
+            async with open_builtin_contexts(config, prompt_registry=registry) as contexts:
                 scope = await contexts.get("scope-a")
+                if bound:
+                    await contexts.prompts.write_assignment("scope-a", "topic-rules", 0)
                 async with contexts.database.transaction() as connection:
                     await contexts.repositories.artifacts.create(
                         connection,
@@ -2366,7 +2381,15 @@ def test_worker_sizes_windows_against_the_scope_custom_probe_prompt(tmp_path) ->
     contents: list[str] = []
     for request in server.requests:
         messages = request["messages"]
-        assert any(guidance in message["content"] for message in messages if message["role"] == "system")
+        instructions = next(message["content"] for message in messages if message["role"] == "system")
+        assert guidance in instructions
+        if bound:
+            assert (
+                instructions.index("Each probe cites one or more supplied evidence_id values.")
+                < instructions.index(deployment_guidance)
+                < instructions.index(guidance)
+            )
+            assert "Probes are retrieval queries" not in instructions
         user = next(message["content"] for message in messages if message["role"] == "user")
         evidence = json.loads(user)["evidence"]
         # Evidence identifiers restart in every Window: a split Window sends a second

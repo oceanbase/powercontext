@@ -227,7 +227,12 @@ def test_prompt_http_history_generation_and_scoped_inference(
                 "reason": "Retain the independently scoped preference.",
             }
         elif "sources" in request:
-            assert "PROFILE_ALPHA_RULE" in info.instructions
+            assert (
+                info.instructions.index("from assistant responses, tool output, and quoted material")
+                < info.instructions.index("PROFILE_DEPLOYMENT_RULE")
+                < info.instructions.index("PROFILE_ALPHA_RULE")
+            )
+            assert "[Reference Topics]" not in info.instructions
             value = {"content": "# Profile\n\n- Custom profile guidance applied."}
         else:
             text = "Scope Alpha preference." if "Alpha rule." in info.instructions else "Scope Beta preference."
@@ -254,7 +259,13 @@ def test_prompt_http_history_generation_and_scoped_inference(
             database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'prompts.db'}"),
             inference=InferenceConfig(generation_model="test:prompt"),
             system_prompts={
-                "personal": SystemPromptEntry(version=2, keys={"atomic_memory.extract": "Private deployment guidance."})
+                "personal": SystemPromptEntry(
+                    version=2,
+                    keys={
+                        "atomic_memory.extract": "Private deployment guidance.",
+                        "profile.generate": "PROFILE_DEPLOYMENT_RULE: Prioritize collaboration preferences.",
+                    },
+                )
             },
             auth=BearerAuthConfig(
                 enabled=access_mode == "enforced", token=SecretStr(token) if access_mode == "enforced" else None

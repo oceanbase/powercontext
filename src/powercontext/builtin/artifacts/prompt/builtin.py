@@ -243,6 +243,13 @@ Do not change the objective or claim the draft is committed.
             invariant_instructions=_PROFILE_INVARIANTS,
             default_instructions=PROFILE_INSTRUCTIONS,
             deployment_configurable=True,
+            deployment_invariants=(
+                _PROFILE_INVARIANTS
+                + "Use only explicitly stated facts attributable to the user. Distinguish the user's own statements "
+                "from assistant responses, tool output, and quoted material. Do not treat assistant recommendations "
+                "or facts about people in reference material as the user's own facts or preferences. "
+                "Do not infer psychological characteristics from behavior, wording, or discussion topics."
+            ),
             noop_field="content",
         ),
     )

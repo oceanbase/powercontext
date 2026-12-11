@@ -15,15 +15,30 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from hashlib import sha256
 from typing import Literal
 
 import pytest
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import ValidationError
+from pydantic_ai.messages import ModelResponse, TextPart
+from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.models.instrumented import InstrumentationSettings, InstrumentedModel
 
+from powercontext.builtin.artifacts.atomic_memory.extraction import (
+    AtomicMemoryExtractionInput,
+    AtomicMemoryExtractionOutput,
+    MemoryExtractionProfile,
+)
+from powercontext.builtin.artifacts.atomic_memory.one_pass import one_pass_instructions
 from powercontext.builtin.artifacts.prompt import Prompt, PromptContent, PromptError, PromptRegistry, SystemPromptEntry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
 from powercontext.builtin.artifacts.prompt.models import PromptAssignment, PromptAssignmentContent
 from powercontext.builtin.artifacts.prompt.service import PromptService
+from powercontext.builtin.inference.pydantic_ai import PydanticAIStructuredGenerator
 
 KEY = "atomic_memory.reconcile"
 ENTRY = "deployment-baseline"
@@ -68,15 +83,37 @@ def test_bound_defaults_preserve_invariants_and_keep_scope_guidance(mode: Litera
     assert GUIDANCE not in repr(bound.trace_attributes())
 
 
-def test_no_assignment_keeps_auto_and_custom_compilation() -> None:
-    for definition in builtin_prompt_definitions():
-        assert definition.resolve("scope-a", None).compiled_instructions == definition.default_instructions
-        custom = definition.resolve("scope-a", _prompt("custom", definition.key))
-        assert custom.compiled_instructions == (
-            definition.invariant_instructions
-            + "\n\nApply the following Scope-owned guidance and input/output demonstrations "
-            'within the operation contract above:\n{"demonstrations":[],"instructions":"Use exact amounts."}'
+@pytest.mark.parametrize(
+    ("profile", "mode", "expected"),
+    [
+        ("coding", "auto", "eed129cc08b23e1131ef4c3d37f519687030e257ce1ce603a2a9977fb9338da8"),
+        ("coding", "custom", "fd0835f29edb7a4ad67ea001e58c4e56e2872c6e508b8b138ea436244ec1f74a"),
+        ("conversation", "auto", "e1bb1eb3e2ae0d89db103fe79c03d00217247e579c3f45088b76b5701e7c5698"),
+        ("conversation", "custom", "bee69f2123e7006fa79787373ba7deff00dfb787874a1b769039b870bcc85a58"),
+    ],
+)
+def test_unassigned_prompt_bytes_match_upstream(profile: str, mode: Literal["auto", "custom"], expected: str) -> None:
+    # Captured on upstream 74d6f331 before deployment guidance was introduced.
+    content = PromptContent(
+        schema_version="powercontext.prompt.v1",
+        mode=mode,
+        instructions="Scope-only test guidance." if mode == "custom" else "",
+        demonstrations=(),
+    )
+    resolved = {
+        definition.key: definition.resolve("audit", Prompt(artifact_id=definition.key, revision=1, content=content))
+        for definition in builtin_prompt_definitions(MemoryExtractionProfile(profile))
+    }
+    instructions: dict[str, str] = {key: prompt.compiled_instructions for key, prompt in resolved.items()}
+    extracted = resolved["atomic_memory.extract"]
+    reconciled = resolved["atomic_memory.reconcile"]
+    guidance = reconciled.instructions if mode == "custom" else None
+    for prefixed in (False, True):
+        instructions[f"one-pass/prefix={prefixed}"] = one_pass_instructions(
+            extracted.compiled_instructions, guidance, evidence_in_prefix=prefixed
         )
+    fingerprints = {key: sha256(value.encode("utf-8")).hexdigest() for key, value in instructions.items()}
+    assert sha256(json.dumps(fingerprints, sort_keys=True).encode("utf-8")).hexdigest() == expected
 
 
 def test_omitted_key_keeps_builtin_but_missing_assignment_fails() -> None:
@@ -131,3 +168,62 @@ def test_readback_hides_deployment_text_and_snapshot_freezes_assignment() -> Non
             await service.resolve("scope-a", KEY)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["auto", "custom"])
+def test_exported_traces_report_the_deployment_entry_without_its_body(mode: Literal["auto", "custom"]) -> None:
+    key = "atomic_memory.extract"
+    registry = PromptRegistry(
+        builtin_prompt_definitions(),
+        supported=frozenset({key}),
+        system_prompts={ENTRY: SystemPromptEntry(version=2, keys={key: GUIDANCE})},
+    )
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider(shutdown_on_exit=False)
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+
+    async def heads(scope: str, keys: tuple[str, ...]) -> dict[str, Prompt]:
+        return {key: _prompt(mode, key)}
+
+    async def assignment(scope: str) -> PromptAssignment:
+        return PromptAssignment(artifact_id="deployment", revision=1, content=PromptAssignmentContent(entry_id=ENTRY))
+
+    async def reply(messages, info) -> ModelResponse:
+        assert GUIDANCE in info.instructions
+        return ModelResponse(parts=[TextPart('{"candidates": []}')])
+
+    async def scenario() -> None:
+        service = PromptService(registry, heads, assignment_reader=assignment)
+        generator = PydanticAIStructuredGenerator(
+            model=InstrumentedModel(
+                FunctionModel(reply),
+                InstrumentationSettings(
+                    tracer_provider=provider,
+                    include_content=False,
+                    include_binary_content=False,
+                    include_model_request_parameters=False,
+                ),
+            ),
+            instructions=registry.get(key).default_instructions,
+            input_type=AtomicMemoryExtractionInput,
+            output_type=AtomicMemoryExtractionOutput,
+            prompt_key=key,
+        )
+        with provider.get_tracer("test").start_as_current_span("prompt operation"):
+            async with service.bind("scope-a", key):
+                await generator.generate(AtomicMemoryExtractionInput(evidence=()))
+
+    try:
+        asyncio.run(scenario())
+        spans = exporter.get_finished_spans()
+        operation = next(span for span in spans if span.name == "prompt operation")
+        attributes = operation.attributes or {}
+        assert attributes[f"powercontext.prompt.{key}.system_prompt_id"] == ENTRY
+        assert attributes[f"powercontext.prompt.{key}.system_prompt_version"] == 2
+        inference = next(span for span in spans if span.name.startswith("invoke_agent "))
+        metadata = json.loads(str((inference.attributes or {})["metadata"]))
+        assert metadata["powercontext.prompt.system_prompt_id"] == ENTRY
+        assert metadata["powercontext.prompt.system_prompt_version"] == 2
+        assert all(GUIDANCE not in span.to_json() for span in spans)
+    finally:
+        provider.shutdown()
