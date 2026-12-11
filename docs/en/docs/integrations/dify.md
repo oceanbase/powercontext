@@ -1,6 +1,7 @@
 ---
 title: Dify
 description: Experimental Dify tools for a separate PowerContext Server.
+icon: dify
 ---
 
 # Dify

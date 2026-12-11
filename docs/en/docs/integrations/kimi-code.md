@@ -2,6 +2,7 @@
 title: Kimi Code
 description: Project memory, task handoffs and reviewed Experience/Skill workflows through Kimi Code native MCP.
 status: community
+icon: kimi
 ---
 
 # Kimi Code

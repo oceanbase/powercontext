@@ -16,7 +16,6 @@
 
 import asyncio
 import os
-import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -24,14 +23,14 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from tests.e2e.plugin_server import ADMIN_AUTHORIZATION_VALUE, running_server, wait_for
-from tests.e2e.test_knowledge_base import FIXTURE_EMBEDDING, PLUGIN, P
+from tests.e2e.test_knowledge_base import FIXTURE_EMBEDDING, P, stage_kb_plugin
 
 
 @asynccontextmanager
 async def dashboard(tmp_path, extra_plugin="", *, extra_env=None):
     playwright = pytest.importorskip("playwright.async_api")
     plugins = tmp_path / "plugins"
-    shutil.copytree(PLUGIN, plugins / "knowledge-base")
+    stage_kb_plugin(plugins / "knowledge-base")
     entry = plugins / "knowledge-base" / "plugin.py"
     entry.write_text(entry.read_text() + FIXTURE_EMBEDDING + extra_plugin)
     async with (
@@ -65,7 +64,7 @@ async def dashboard(tmp_path, extra_plugin="", *, extra_env=None):
             page = await context.new_page()
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
-            await context.tracing.start(screenshots=True, snapshots=True)
+            await context.tracing.start(screenshots=False, snapshots=True)
             try:
                 yield call, page, page.frame_locator("iframe"), origin, playwright.expect
                 assert not errors, errors
