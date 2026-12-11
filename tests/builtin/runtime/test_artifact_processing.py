@@ -22,7 +22,8 @@ import socket
 import sys
 import threading
 import time
-from contextlib import suppress
+from collections.abc import Callable
+from contextlib import AbstractContextManager, suppress
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import Mock
@@ -91,6 +92,43 @@ def _ignore_sigterm(assignment: ArtifactProcessingWorkAssignment) -> ArtifactPro
     Path(assignment.scope_id).touch()
     while True:
         time.sleep(0.1)
+
+
+class _InitializerCleanupError(RuntimeError):
+    pass
+
+
+def _noop_initializer() -> None:
+    pass
+
+
+class _RaisingInitializerContext:
+    """Fail the parent-side initializer cleanup after the child is ready."""
+
+    def __init__(self, ready: Path, start_task: asyncio.Task[Any] | None) -> None:
+        self._ready = ready
+        self._start_task = start_task
+
+    def __enter__(self) -> Callable[[], None]:
+        return _noop_initializer
+
+    def __exit__(self, *_exc: object) -> None:
+        deadline = time.monotonic() + SPAWN_STARTUP_TIMEOUT_SECONDS
+        while not self._ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert self._ready.exists()
+        if self._start_task is not None:
+            self._start_task.cancel("stop artifact worker launch")
+        raise _InitializerCleanupError
+
+
+class _FailingInitializerCleanup:
+    def __init__(self, ready: Path) -> None:
+        self._ready = ready
+        self.start_task: asyncio.Task[Any] | None = None
+
+    def prepare(self) -> AbstractContextManager[Callable[[], None]]:
+        return _RaisingInitializerContext(self._ready, self.start_task)
 
 
 if sys.platform == "win32":
@@ -886,5 +924,73 @@ def test_cancelled_spawn_start_reaps_the_published_child_before_returning(tmp_pa
 
         assert child_pid is not None
         _assert_child_exited(child_pid)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("cancel_during_cleanup", [False, True], ids=["initializer-failure", "cancelled-cleanup"])
+def test_spawn_launcher_reaps_child_when_initializer_cleanup_fails_before_handoff(
+    tmp_path, monkeypatch, cancel_during_cleanup
+) -> None:
+    async def scenario() -> None:
+        ready = tmp_path / f"worker-ready-{cancel_during_cleanup}"
+        tracked_sockets: list[socket.socket] = []
+        child_pid: int | None = None
+        process: Any = None
+        real_socketpair = socket.socketpair
+        real_start = artifact_processing_module._start_owned_spawn_process
+
+        def tracking_socketpair():
+            channels = real_socketpair()
+            tracked_sockets.extend(channels)
+            return channels
+
+        def recording_start(spawn_process, owner):
+            nonlocal child_pid, process
+            real_start(spawn_process, owner)
+            process = spawn_process
+            child_pid = spawn_process.pid
+
+        monkeypatch.setattr(socket, "socketpair", tracking_socketpair)
+        monkeypatch.setattr(artifact_processing_module, "_start_owned_spawn_process", recording_start)
+
+        assignment = ArtifactProcessingWorkAssignment(
+            binding_name=BINDING,
+            scope_id=str(ready),
+            artifact_family="topic-memory",
+            claimed_request_generation=1,
+            fence=ArtifactProcessingFence(
+                supervisor_group="global",
+                holder_id="holder-a",
+                supervisor_generation=1,
+                lease_mode="single-process",
+            ),
+            worker_id="00000000-0000-4000-8000-000000000001",
+        )
+        initializer = _FailingInitializerCleanup(ready)
+        start_task = asyncio.create_task(
+            SpawnArtifactProcessingWorkerLauncher(_ignore_sigterm, initializer=initializer).start(assignment)
+        )
+        # The initializer requests cancellation just before termination cleanup starts.
+        initializer.start_task = start_task if cancel_during_cleanup else None
+        try:
+            expected_error = asyncio.CancelledError if cancel_during_cleanup else _InitializerCleanupError
+            with pytest.raises(expected_error) as error:
+                await asyncio.wait_for(start_task, timeout=SPAWN_STARTUP_TIMEOUT_SECONDS + SPAWN_TEST_TIMEOUT_SECONDS)
+
+            assert start_task.cancelled() is cancel_during_cleanup
+            if cancel_during_cleanup:
+                assert error.value.args == ("stop artifact worker launch",)
+            assert child_pid is not None
+            _assert_child_reaped(child_pid)
+            assert len(tracked_sockets) == 2 and all(channel.fileno() == -1 for channel in tracked_sockets)
+        finally:
+            if process is not None:
+                with suppress(Exception):
+                    if process.is_alive():
+                        process.kill()
+                        process.join(timeout=SPAWN_TEST_TIMEOUT_SECONDS)
+                with suppress(Exception):
+                    process.close()
 
     asyncio.run(scenario())

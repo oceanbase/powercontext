@@ -2,6 +2,7 @@
 title: Codex
 description: Connect Codex to PowerContext for automatic context recall, prompt capture, and explicit Memory and Handoff operations.
 status: official
+icon: codex
 ---
 
 # Codex

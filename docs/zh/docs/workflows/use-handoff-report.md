@@ -5,7 +5,7 @@ description: 通过 HTTP API 选择 Scope，并请求 JSON 或 Markdown Handoff 
 
 # 使用 Handoff Report
 
-Handoff Report 是各个选中 Scope 最新 committed Handoff 的只读投影。它不会创建或编辑 Scope、Handoff。
+本指南面向需要汇总跨 Scope 交接进度的团队负责人与集成开发者。Handoff Report 提供各个选中 Scope 当前 committed Handoff 的只读汇总视图，用于统一查看交接状态，不会创建或修改 Scope 与 Handoff。
 
 ## 开始之前
 
@@ -44,7 +44,7 @@ Handoff 时，返回明确的 `no_handoff` 结果。
 
 ## 3. 请求 JSON 或 Markdown
 
-请求 canonical JSON projection：
+请求 JSON 报告：
 
 ```bash
 curl --fail \
@@ -54,7 +54,7 @@ curl --fail \
   "$POWERCONTEXT_URL/v1/handoff-reports/get"
 ```
 
-为一个精确 Scope 请求 Markdown projection：
+为一个精确 Scope 请求 Markdown 报告：
 
 ```bash
 curl --fail \
@@ -65,7 +65,7 @@ curl --fail \
   "$POWERCONTEXT_URL/v1/handoff-reports/get"
 ```
 
-两种 projection 都带有 selection digest 和 report digest，便于使用方识别本次生成的精确结果。
+两种格式都带有 selection digest 和 report digest，便于使用方识别本次生成的精确结果。
 
 ## 关闭 Handoff Report
 

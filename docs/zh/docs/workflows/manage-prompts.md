@@ -5,17 +5,18 @@ description: 按 Scope 修改操作提示词、检查示例并恢复 Prompt 版�
 
 # 管理 Prompt
 
-Prompt 自定义功能位于当前 `master`。它修改一个 Scope 内的操作提示词，不能改变输出结构、工具可用性或权限。
-采集的用户 Prompt 属于 [Source 证据](sources.md)，是另一条工作流。
+本指南说明如何按 Scope 自定义后台处理阶段的操作提示词、检查示例并恢复历史版本。自定义 Prompt 可调整提取和总结口径，而输出结构、工具可用性与访问权限仍由服务端契约固定。
 
-`profile.generate` 用于自定义自动或手动 flush 时的画像生成指令。自定义内容只影响后续处理窗口；
-画像的证据边界、人物归属、敏感属性禁止推断和输出契约仍由服务端固定。
+> [!NOTE]
+> 用户在对话中提交的 Prompt 文本属于 [Source 证据](sources.md)，请在独立工作流中管理。
 
-`atomic_memory.reconcile` 用于自定义提取出的 Memory 候选与相关记忆及同一窗口内先前候选的比较方式。
-`atomic_memory.extract` 与 `atomic_memory.reconcile` 都为 Auto 时，先前候选只有满足选取已发布相关记忆的同一门槛时
-才进入比较，没有可比较对象的候选按提取结果保留，不发起 reconcile 请求；任一 Prompt 为 Custom 时，每个候选都会与同窗口
-的全部先前候选一起经过 reconcile。哪些事实值得保留由提取决定。内置 reconcile 也可能丢弃它认为不值得保留的候选，但只
-发生在比较过程中；因此没有相关记忆、也没有相关先前候选的候选不会经过这第二次判断。
+### 关键 Prompt 行为说明
+
+- **`profile.generate`**：自定义自动或手动 flush 时的画像生成指令，仅影响后续处理窗口。画像的证据边界、人物归属、敏感属性禁止推断和输出契约仍由服务端固定。
+- **`atomic_memory.reconcile`**：自定义提取出的 Memory 候选与相关记忆及同窗口先前候选的比较方式：
+  - **均为 Auto**：`atomic_memory.extract` 与 `atomic_memory.reconcile` 均为 Auto 时，只有达到已发布相关记忆门槛的先前候选才参与比较；无比较对象的候选直接保留，不发起 reconcile。
+  - **任一为 Custom**：每个候选都会与同窗口的全部先前候选一起执行 reconcile。
+  - **保留边界**：事实筛选由提取阶段负责；内置 reconcile 仅在比较过程中可能丢弃候选，无比较对象的候选不会经过这第二次判断。
 
 ## 编辑与验证
 
@@ -25,13 +26,12 @@ Prompt 自定义功能位于当前 `master`。它修改一个 Scope 内的操作
 3. 通过 Artifact API 创建或条件替换 Prompt。保存成功产生不可变 Revision；遇到版本冲突时重新读取后再协调修改。
 4. 再次运行目标操作并检查输出。保存 Prompt 不会重新处理历史 Sources 或重跑先前操作。
 
-下面用 `memory.extract` 演示首次创建和条件替换。可用的 key 包括 `profile.generate`、`memory.extract`、`memory.rerank`、
-`experience.incubate`、`experience.generate`、`skill.generate` 和 `handoff.generate`；先用 GET 检查目标操作是否
-支持自定义。
+下面以 `memory.extract` 为例演示首次创建和条件替换。
 
-只有当 GET 返回的操作状态表示支持自定义时才继续 POST/PUT。如果状态为 `disabled`、`unsupported`，或响应说明当前
-运行时没有可用的 Prompt customization provider，保存会返回 `prompt_customization_unavailable`；此时请继续使用内置
-Auto 模式，或先配置支持该操作的运行时，不要把失败响应当作已保存。
+常见 `prompt_key` 包括：`profile.generate`、`memory.extract`、`memory.rerank`、`experience.incubate`、`experience.generate`、`skill.generate` 和 `handoff.generate`。
+
+> [!IMPORTANT]
+> 提交 POST 或 PUT 前，请先调用 GET 检查目标操作状态。如果状态为 `disabled`、`unsupported`，或当前运行时未配置 Prompt customization provider，保存会返回 `prompt_customization_unavailable`；此时请改用内置 Auto 模式，或先配置支持的运行时。
 
 首次创建 Custom Prompt：
 
@@ -57,22 +57,20 @@ curl --fail --request PUT \
   "$POWERCONTEXT_URL/v1/scopes/$POWERCONTEXT_SCOPE_ID/artifacts/prompt/memory.extract"
 ```
 
-首次创建不存在时，GET 的 `artifact_etag` 为 `null`，此时使用 POST；不要用空的 `If-Match` 代替。Auto 模式必须把
-`instructions` 和 `demonstrations` 都设为空字符串/数组，使用当前部署的内置指令。保存成功后重新运行目标操作并
-检查输出；如果返回 `409` 或 `412`，先重新 GET 再协调修改。
+写入与版本恢复遵循以下规则：
 
-保存 Auto 模式可使用当前部署的内置指令。恢复历史内容时创建新的 Revision，保留中间历史；
-恢复 Auto 模式会使用当前内置指令。Dashboard `/dashboard/prompts` 页面为 `profile.generate` 提供编辑入口，
-可从 **Profile → 画像生成提示词** 进入：选择 Scope，查看 Auto/Custom 模式、当前生效指令、内置默认值、
-能力状态及已保存版本；首次切换到 Custom 以内置默认值为起点；保存新版本不会调用推理、启用生成或重处理历史
-Source。enforced 模式下写入需要当前 `scope.admin`；`disabled` 模式无强制检查。只有能力状态为
-`supported` 时才允许保存 Custom 指令；能力为 `disabled` 时仍可查看且已有 Custom 配置仍可切回 Auto，但不能在 Dashboard 保存新的 Custom 指令；
-没有指令的外部管理 Prompt 显示为不可用。编辑指令会保留已有 demonstrations。创建冲突（`409`）和版本冲突（`412`）会保留草稿并
-把提交目标对准最新 ETag 供协调修改。切换回 Auto 时显式保存空 `instructions` 和 `demonstrations` 以使用部署内置默认值。
-版本历史不可变，历史内容可作为新 Revision 恢复。其他 Prompt key 在 Dashboard 中仍为只读。
+- **首次创建与条件更新**：Prompt 尚不存在时，GET 返回的 `artifact_etag` 为 `null`，应直接调用 POST，不要传空的 `If-Match`。若返回 `409` 或 `412`，请重新 GET 协调后再提交。
+- **切回 Auto 模式**：将 `instructions` 设为空字符串、`demonstrations` 设为空数组，系统会自动沿用当前部署的内置指令。
+- **恢复历史版本**：系统基于所选历史内容新建不可变 Revision 并保留中间历史；恢复到 Auto 模式时同样应用当前内置指令。
 
-在 enforced 模式下，创建、替换、切换 Auto 和恢复都需要当前 `scope.admin` 权限。
-Scope 角色被撤销后，拥有 Prompt Artifact 也不能继续修改它。
+Dashboard 在 `/dashboard/prompts`（可通过 **Profile → 画像生成提示词** 进入）提供 `profile.generate` 的可视化编辑入口，其他 Prompt key 目前在 Dashboard 中为只读：
+
+- 选择 Scope 后，可查看 Auto/Custom 模式、当前生效指令、内置默认值、能力状态以及已保存版本；首次切换到 Custom 模式时以内置默认值为起点。
+- 只有当能力状态为 `supported` 时才允许保存新的 Custom 指令；能力为 `disabled` 时仍可查看配置，并可将已有 Custom 配置切回 Auto（保存空 `instructions` 和 `demonstrations`），但无法保存新的 Custom 指令。外部管理的无指令 Prompt 显示为不可用。
+- 在 Dashboard 编辑指令会保留已有的 `demonstrations`；保存新版本不会触发模型推理、自动启用生成或重处理历史 Source。
+- 遇到创建冲突（`409`）或版本冲突（`412`）时，界面会保留当前草稿并将提交目标刷新为当前 ETag，以便核对后重试。
+
+在 enforced 模式下，创建、替换、切换 Auto 和恢复版本均要求调用者拥有当前 `scope.admin` 权限。Scope 管理角色被撤销后，即使仍拥有 Prompt Artifact 所有权，也不能继续修改它。
 
 要在另一个 Scope 中复用指令，请使用已注册的 `prompt_key` 创建或替换目标 Scope 的 Prompt。
 通用 Artifact 发布接口会拒绝 Prompt，返回 `422 / artifact_publication_unsupported`，目标 Scope 保持不变。
@@ -103,10 +101,9 @@ Scope 的 Prompt 编辑、审查和回滚继续使用 `powercontext.prompt.v1`�
 
 ## Topic Memory 内容要求
 
-Topic Memory 内置阶段指令使用 `v2`。Auto 和自定义生成都必须基于所提供材料输出具体业务内容，在更新时保留仍然有效的历史信息，
-并将不透明 ID 限于路由字段。数量为上限，无需凑满。Probe/global 可以返回空结果，evolve 可以返回 `proposal: null`；
-temporary 和 reduction 阶段仍需遵守现有的非空及证据保留契约。
+Topic Memory 内置阶段指令使用 `v2`，Auto 和自定义生成均需满足以下契约：
 
-包含可识别占位模板或纯协调说明输出的自定义示例会以 `prompt_definition_incompatible` 被拒绝，
-包括在推理前解析已有自定义 revision 的场景。持久化 Prompt revision 不会被改写。
-自定义 Prompt 不能关闭运行时内容准入。仅提供指令的自定义 Prompt 仍受支持，其生成结果需通过与 Auto 相同的准入检查。
+- **内容与更新**：基于所提供材料输出具体业务内容，更新时保留仍然有效的历史信息，并将不透明 ID 限制在路由字段内。
+- **数量与空值**：数量限制为上限，无需凑满。`probe`/`global` 可返回空结果，`evolve` 可返回 `proposal: null`；`temporary` 和 `reduction` 仍需遵守非空及证据保留契约。
+- **示例准入校验**：包含可识别占位模板或纯协调说明输出的自定义示例会被拒绝并返回 `prompt_definition_incompatible`（包括推理前解析已有自定义 revision 的场景），持久化 Prompt revision 保持不变。
+- **运行时检查**：自定义 Prompt 无法关闭运行时内容准入；仅提供指令的自定义 Prompt 仍受支持，其输出需通过与 Auto 相同的检查。
