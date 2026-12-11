@@ -107,7 +107,8 @@
 当前本地修复及验证范围见 [PR_DESCRIPTION.zh.md](PR_DESCRIPTION.zh.md#how-was-this-change-tested)。
 最终隔离合并固定上游 `bfd1a029c` 后，完整评估目标为 1779 passed、48 skipped、2 deselected，
 根环境 recovery/budget 阶段另有 137 passed，完整 UDS 文件 34 passed。
-该验证使用 Python 3.14.5；实际分支尚未合入该上游，不能当作当前提交或全部 Python 版本的 CI 通过。
+该验证使用 Python 3.14.5；实际分支已通过 `50f15bebe` 合入该上游，完整 Git 树与隔离验证树一致。
+之后仅更新发布状态文档；这不能代替当前 PR 或全部 Python 版本的 CI。
 模拟 provider 回归不证明历史重评分、独立人工语义判定或新增真实 provider 验收。
 
 上游整合基线、隔离验证与历史整合记录见 [UPSTREAM_INTEGRATION.zh.md](UPSTREAM_INTEGRATION.zh.md)。

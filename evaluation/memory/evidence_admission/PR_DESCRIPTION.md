@@ -197,10 +197,11 @@ GitHub Actions Python 3.12 environment or a passing remote merge run.
 - Native Git regression fixtures now isolate their committed baseline. An initial two-test failure on the uncommitted
   merge is retained in local logs; real HEAD-blob checks still reject modified, staged-only and untracked bytes.
 
-The actual delivery branch remains at the base revision with uncommitted corrections; upstream was merged only in
-an isolated directory. No project commit, push, GitHub body/review update, real-provider request or historical rescoring
-was performed. Full root `make check`, `make test`, tox and current-PR CI are not claimed. Local assistant code inspection
-is not maintainer approval or independent human semantic acceptance.
+The corrections are committed as `67f6e975b`; upstream `bfd1a029c` is integrated in merge commit `50f15bebe`.
+The complete merge tree was verified identical to the isolated tree above (Git tree
+`b2f9a4933453670e9f7892facc0e12824a7a1705`). Subsequent publication-status edits affect documentation only.
+Current-PR CI and full root `make check`, `make test` and tox are not claimed. No real-provider request or historical
+rescoring was performed. Local assistant code inspection is not maintainer approval or independent human semantic acceptance.
 
 Earlier source-worktree checks, before this isolated integration, were:
 

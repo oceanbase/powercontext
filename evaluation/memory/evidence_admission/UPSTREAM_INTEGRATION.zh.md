@@ -7,13 +7,14 @@
 当前能力及人工检查步骤见 [审阅交付](REVIEW_HANDOFF.zh.md)。
 
 2026-12-11 实际获取的 `upstream/master` 为 `bfd1a029c07169b643634275fbcff417b913c6a0`。
-工作分支基础提交仍为 `a0c7af475e6b20038367981d2ea502922cf86279`，本地修复尚未提交。
-隔离目录已完成这两个修订的无提交合并，并成功应用本地修复，没有文本冲突。
-该检查没有将上游合入实际工作分支，也没有创建合并提交或推送。
+修复提交为 `67f6e975b`，实际工作分支已通过 `50f15bebe` 合入该上游，没有文本冲突。
+该合并的完整 Git 树 `b2f9a4933453670e9f7892facc0e12824a7a1705` 与基于
+`a0c7af475e6b20038367981d2ea502922cf86279`、修复及该上游构建的隔离验证树完全一致。
+之后的发布状态修改仅涉及文档。
 最终隔离组合在 Python 3.14.5 下完整运行 `make evaluation-unit-test`：
 评估环境 1779 passed、48 skipped、2 deselected，根环境 137 passed；
 完整 UDS 文件 34 passed，锁文件、固定上游迁移比较、冻结 JSON、相关 lint/format/类型检查通过。
-最终工作分支提交和 GitHub 测试合并结果的 CI 仍须分别确认，不能将隔离检查称为当前 PR 已通过 CI。
+工作分支合并树已核对；GitHub 测试合并结果的 CI 仍须确认，不能将隔离检查称为当前 PR 已通过 CI。
 
 当前验证范围及限制见 [PR 说明的验证部分](PR_DESCRIPTION.zh.md#how-was-this-change-tested)。
 历史 provider 结果和 `insufficient_evidence` 不因代码整合而改变。
