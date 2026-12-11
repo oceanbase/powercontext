@@ -43,9 +43,11 @@ use pc_gateway_transport::{
 };
 use pc_gateway_types::{
     parse_rfc3339_ms, CaptureContentSource, CaptureContentSourcesRequest, CheckDecision,
-    CheckPhase, ContextCheckRequest, ContextCheckResult, ModelJsonPayload, ModelJsonTextLocation,
-    PrepareContextRequest, PreparedContextLocation, TurnKind,
+    CheckPhase, ContextAssembly, ContextCheckRequest, ContextCheckResult, ExpectedGatewayIdentity,
+    ModelJsonPayload, ModelJsonTextLocation, PrepareContextRequest, PreparedContextLocation,
+    TurnKind,
 };
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::{
@@ -199,6 +201,29 @@ enum CallPurpose<'a> {
     Disambiguation,
 }
 
+#[derive(Clone)]
+pub struct GatewayDeploymentIdentity {
+    core: Option<ExpectedGatewayIdentity>,
+    generation: String,
+}
+
+impl GatewayDeploymentIdentity {
+    pub fn generate(core: Option<ExpectedGatewayIdentity>) -> Result<Self, getrandom::Error> {
+        let mut random = [0; 16];
+        getrandom::fill(&mut random)?;
+        let generation = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        Ok(Self { core, generation })
+    }
+
+    pub fn core(&self) -> Option<&ExpectedGatewayIdentity> {
+        self.core.as_ref()
+    }
+
+    pub fn generation(&self) -> &str {
+        &self.generation
+    }
+}
+
 impl RecallPolicy<'_> {
     fn record_query(&mut self, path: RecallQueryPath) {
         if let Some(evidence) = self.query_evidence.take() {
@@ -214,6 +239,8 @@ impl RecallPolicy<'_> {
 pub struct Executor<G, T> {
     gate: G,
     transport: T,
+    deployment: Option<GatewayDeploymentIdentity>,
+    recall_assembly: ContextAssembly,
     max_attempts: NonZeroU32,
     model_admission: ModelAdmission,
     handoff: Mutex<()>,
@@ -322,6 +349,8 @@ where
         Self {
             gate,
             transport,
+            deployment: None,
+            recall_assembly: ContextAssembly::memory_only(),
             max_attempts,
             model_admission: ModelAdmission::default(),
             handoff: Mutex::new(()),
@@ -337,10 +366,24 @@ where
         }
     }
 
-    /// Enforce Core target resolution on initial and retry admission, independently
-    /// of the host's local URL. Required mode never permits degraded sends.
+    /// Replay and prefix stores are private to this executor's immutable deployment identity.
+    pub fn with_deployment_identity(mut self, deployment: GatewayDeploymentIdentity) -> Self {
+        self.deployment = Some(deployment);
+        self
+    }
+
+    pub fn deployment_identity(&self) -> Option<&GatewayDeploymentIdentity> {
+        self.deployment.as_ref()
+    }
+
+    /// Require a Core-approved target on initial and retry admission.
     pub fn with_target_binding(mut self, required: bool) -> Self {
         self.require_target_binding = required;
+        self
+    }
+
+    pub fn with_recall_limit(mut self, limit: u32) -> Self {
+        self.recall_assembly = ContextAssembly::memory_only_with_limit(limit);
         self
     }
 
@@ -574,10 +617,16 @@ where
         };
 
         let conversation = call.conversation_id.clone();
-        let replay = conversation
+        let replay_conversation = conversation
             .as_deref()
             .or(replay_identity)
             .filter(|_| call.inject_context)
+            .map(|id| match &self.deployment {
+                Some(deployment) => Cow::Owned(format!("{}:{id}", deployment.generation())),
+                None => Cow::Borrowed(id),
+            });
+        let replay = replay_conversation
+            .as_deref()
             .and_then(|id| Some((id, message_anchor(&pristine_request)?)));
         let mut refreshed = false;
         // Core 使已重放的块失效后，本请求需要重新准备一次；`refreshed` 保证每个请求至多刷新一次。
@@ -597,15 +646,19 @@ where
             }
             let enrich = StageTimer::new(evidence, CallStage::Enrich);
             if call.inject_context {
-                self.enrich(
-                    &mut call,
-                    &mut recall,
-                    replay,
-                    renderer,
-                    recording,
-                    execution,
-                )
-                .await;
+                if let Err(outcome) = self
+                    .enrich(
+                        &mut call,
+                        &mut recall,
+                        replay,
+                        renderer,
+                        recording,
+                        execution,
+                    )
+                    .await
+                {
+                    return outcome;
+                }
             } else {
                 recall.record_query(RecallQueryPath::Bypass);
                 evidence.record_prepare(PrepareResult::Skipped);
@@ -1189,7 +1242,7 @@ where
         renderer: &R,
         recording: &mut CallRecorder<'_>,
         execution: &Execution,
-    ) {
+    ) -> Result<(), ManagedOutcome> {
         let cached = replay.and_then(|(conversation, anchor)| {
             self.replays
                 .get(&call.scope_id, conversation, anchor, now_ms())
@@ -1202,7 +1255,7 @@ where
                 turn_kind = policy.kind.as_str(),
                 "skipping prepare for a non-user turn without a replay entry"
             );
-            return;
+            return Ok(());
         }
         let prepared = match cached {
             Some(prepared) => {
@@ -1213,7 +1266,7 @@ where
             None => {
                 let Some(original) = last_user_text(&call.request) else {
                     policy.record_query(RecallQueryPath::Bypass);
-                    return;
+                    return Ok(());
                 };
                 let decision = if self.context_disambiguation
                     && !policy.reprepare
@@ -1227,9 +1280,7 @@ where
                 } else {
                     None
                 };
-                if execution.checkpoint().is_err() {
-                    return;
-                }
+                execution.checkpoint()?;
                 let (prepared, expires_at) = match decision {
                     Some(RecallDecision::Skip) => {
                         policy.record_query(RecallQueryPath::Skip);
@@ -1254,9 +1305,9 @@ where
                         let query = policy.rewritten_query.clone().unwrap_or(original);
                         let Some((mut prepared, expires_at)) = self
                             .prepare_turn(call, query, rewritten, recording, execution)
-                            .await
+                            .await?
                         else {
-                            return;
+                            return Ok(());
                         };
                         if let Some(block) = &mut prepared {
                             block.rewritten_query = policy.rewritten_query.clone();
@@ -1289,10 +1340,11 @@ where
             rewritten_query,
         }) = prepared
         else {
-            return;
+            return Ok(());
         };
         policy.rewritten_query = rewritten_query;
         self.inject(call, &block, &binding, renderer.message_list_key());
+        Ok(())
     }
 
     async fn disambiguate<R: WireRenderer>(
@@ -1357,7 +1409,7 @@ where
         decision
     }
 
-    /// 调用 prepare：失败返回 None（不缓存、不阻塞主请求）；
+    /// 已绑定部署的认证或授权失败会暂停请求；其他 prepare 失败不注入也不缓存。
     /// 成功返回（可注入的块，复用绑定到期时间）。
     async fn prepare_turn(
         &self,
@@ -1366,11 +1418,9 @@ where
         rewritten: bool,
         recording: &mut CallRecorder<'_>,
         execution: &Execution,
-    ) -> Option<(Option<PreparedBlock>, Option<String>)> {
+    ) -> Result<Option<(Option<PreparedBlock>, Option<String>)>, ManagedOutcome> {
         let evidence = recording.sink();
-        if execution.checkpoint().is_err() {
-            return None;
-        }
+        execution.checkpoint()?;
         let timer = StageTimer::new(evidence, CallStage::Prepare);
         let prepared = self
             .gate
@@ -1382,23 +1432,29 @@ where
                 include_code: call.include_code,
                 // P2 review：限定 memory-only（#2313 reuse 只支持 atomic-memory），
                 // 防止 Experience/Topic 加入后 check 拒绝导致注入静默失效。
-                assembly: Some(pc_gateway_types::ContextAssembly::memory_only()),
+                assembly: Some(self.recall_assembly.clone()),
             })
             .await;
         drop(timer);
-        if execution.checkpoint().is_err() {
-            return None;
-        }
+        execution.checkpoint()?;
         let prepared = match prepared {
             Ok(p) => p,
-            Err(_) => {
+            Err(error) => {
                 evidence.record_prepare(PrepareResult::Failed);
                 if rewritten {
                     evidence.record_rewritten_prepare(PrepareResult::Failed, 0);
                 }
                 recording.prepare_failed();
+                if self
+                    .deployment_identity()
+                    .and_then(GatewayDeploymentIdentity::core)
+                    .is_some()
+                    && matches!(error, GateError::GateRejected(ref rejection) if matches!(rejection.status, 401 | 403))
+                {
+                    return Err(ManagedOutcome::GatePaused(classify_gate_error(error)));
+                }
                 tracing::warn!("prepare failed; injecting nothing");
-                return None;
+                return Ok(None);
             }
         };
         let expires_at = prepared.expires_at().map(str::to_owned);
@@ -1420,7 +1476,7 @@ where
             let bytes = block.as_ref().map_or(0, |block| block.block.len() as u64);
             evidence.record_rewritten_prepare(result, bytes);
         }
-        Some((block, expires_at))
+        Ok(Some((block, expires_at)))
     }
 
     /// 把准备好的块注入最后一条用户消息，并声明它在渲染后请求体中的位置。
@@ -1734,6 +1790,7 @@ fn classify_gate_error(e: GateError) -> String {
         GateError::GateUnavailable(_) => "gate_unavailable".into(),
         GateError::Malformed(_) => "malformed_gate_response".into(),
         GateError::GateRejected(rejection) => format!("gate rejected: HTTP {}", rejection.status),
+        GateError::GatewayIdentityMismatch => "gateway_identity_mismatch".into(),
     }
 }
 
@@ -1789,6 +1846,15 @@ fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deployment_generation_is_preserved_by_cloning_but_not_by_new_startup() {
+        let deployment = GatewayDeploymentIdentity::generate(None).unwrap();
+        let restarted = GatewayDeploymentIdentity::generate(None).unwrap();
+        assert_eq!(deployment.generation(), deployment.clone().generation());
+        assert_ne!(deployment.generation(), restarted.generation());
+    }
+
     use pc_gateway_evidence::{fingerprint, BufferedEvidenceSink};
     use pc_gateway_transport::NotSentReason;
     use std::future::Future;

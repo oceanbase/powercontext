@@ -24,19 +24,12 @@ use hyper::Uri as HyperUri;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use tokio::net::UnixStream;
 
 pub type SharedProxy = (Arc<AppState>, ProxyState);
-
-fn default_body_limit() -> usize {
-    std::env::var("PC_GATEWAY_MAX_BODY_BYTES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(16 * 1024 * 1024)
-}
 
 #[derive(Clone)]
 pub struct ProxyState {
@@ -55,28 +48,19 @@ impl ProxyState {
         self.inner.is_some()
     }
 
-    pub fn from_env() -> Self {
-        match std::env::var("PC_GATEWAY_CORE_UDS") {
-            Ok(sock) => {
-                let client = Client::builder(TokioExecutor::new()).build(UnixConnector {
-                    socket: PathBuf::from(&sock),
-                });
-                tracing::info!("proxy: forwarding non-gateway routes to Python UDS");
-                Self {
-                    inner: Some(Arc::new(ProxyInner {
-                        socket: PathBuf::from(sock),
-                        client,
-                    })),
-                    max_body_bytes: default_body_limit(),
-                }
-            }
-            Err(_) => {
-                tracing::info!("proxy: no UDS configured; standalone mode");
-                Self {
-                    inner: None,
-                    max_body_bytes: default_body_limit(),
-                }
-            }
+    pub fn from_config(socket: Option<&Path>, max_body_bytes: usize) -> Self {
+        let inner = socket.map(|socket| {
+            let client = Client::builder(TokioExecutor::new()).build(UnixConnector {
+                socket: socket.to_path_buf(),
+            });
+            Arc::new(ProxyInner {
+                socket: socket.to_path_buf(),
+                client,
+            })
+        });
+        Self {
+            inner,
+            max_body_bytes,
         }
     }
 }
@@ -112,7 +96,7 @@ pub async fn fallback(State((_, proxy)): State<SharedProxy>, req: Request) -> Re
             StatusCode::NOT_FOUND,
             axum::Json(serde_json::json!({
                 "error": "not_found",
-                "hint": "standalone mode: only /gateway/v1 and /healthz are served",
+                "hint": "standalone mode: only /gateway/v1, /healthz and /readyz are served",
             })),
         )
             .into_response();

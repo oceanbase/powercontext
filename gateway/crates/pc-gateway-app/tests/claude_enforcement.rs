@@ -51,6 +51,8 @@ async fn enforcing_or_unknown_core_never_starts_a_model_cli() {
             .env("PC_GATEWAY_CORE_BASE", base)
             .env("PC_GATEWAY_LISTEN", "127.0.0.1:0")
             .env("PC_GATEWAY_SUBSCRIPTION", "claude")
+            .env("PC_GATEWAY_API_KEY", "gateway-key")
+            .env("PC_GATEWAY_CORE_TOKEN", "core-key")
             .env("CLAUDE_CLI_EXECUTABLE", &executable)
             .env("PC_GATEWAY_EVIDENCE", "off")
             .stdout(Stdio::piped())

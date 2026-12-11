@@ -297,6 +297,16 @@ def kimi_gateway(tmp_path: Path, short_tmp_path: Path, monkeypatch: pytest.Monke
         )
         assert created.status_code == 201, created.text
         scope_id = created.json()["scope_id"]
+        granted = core.post(
+            "/v1/access/bindings/create",
+            json={
+                "subject": {"type": "service", "id": "server-token"},
+                "resource": {"type": "scope", "scope_id": scope_id},
+                "role": "gateway.user",
+                "idempotency_key": "kimi-gw-gateway-user",
+            },
+        )
+        assert granted.status_code == 201, granted.text
         remembered = core.post("/v1/memory/remember", json={"scope_id": scope_id, "kind": "decision", "text": FACT})
         assert remembered.status_code in {200, 201}, remembered.text
         gateway = stack.enter_context(

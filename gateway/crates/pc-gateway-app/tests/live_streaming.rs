@@ -34,6 +34,9 @@ use tokio::{
 mod gateway_process;
 use gateway_process::GatewayFiles;
 
+#[path = "support/core_discovery.rs"]
+mod core_discovery;
+
 const ROLE: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}]}\n\n";
 const TEXT: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"forwarded\"}}]}\n\n";
 const STOP: &str =
@@ -180,7 +183,7 @@ impl Gateway {
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let core_base = format!("http://{}", listener.local_addr().unwrap());
-        let router = Router::new()
+        let router = core_discovery::discovery(Router::new())
             .route(
                 "/v1/access/me",
                 axum::routing::get(|| async {
@@ -209,6 +212,7 @@ impl Gateway {
                     }}))
                 }),
             )
+            .layer(axum::middleware::from_fn(core_discovery::acknowledge))
             .with_state(core.clone());
         let core_server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
 
@@ -289,6 +293,7 @@ impl Gateway {
         command
             .env_clear()
             .env("PC_GATEWAY_CORE_BASE", &core_base)
+            .env("PC_GATEWAY_CORE_TOKEN", "core-test-key")
             .env(
                 "PC_GATEWAY_UPSTREAM_URL_CHAT",
                 if follow_up_on_bound_target {
@@ -310,7 +315,6 @@ impl Gateway {
             .envs(
                 follow_up_on_bound_target
                     .then_some([
-                        ("PC_GATEWAY_CORE_TOKEN", "core-test-key"),
                         ("PC_GATEWAY_TARGET_BINDING", "required"),
                         ("PC_GATEWAY_CONTEXT_DISAMBIGUATION", "on"),
                     ])

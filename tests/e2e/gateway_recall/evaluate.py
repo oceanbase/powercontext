@@ -94,6 +94,7 @@ def observe_core(core_base, client):
                     "authorization",
                     "content-type",
                     "x-powercontext-scope-mode",
+                    "x-powercontext-expected-gateway-identity",
                 )
                 if name in self.headers
             }
@@ -110,6 +111,9 @@ def observe_core(core_base, client):
                 ))
             self.send_response(response.status_code)
             self.send_header("content-type", response.headers.get("content-type", "application/json"))
+            for name in ("x-powercontext-gateway-identity-bound", "cache-control"):
+                if name in response.headers:
+                    self.send_header(name, response.headers[name])
             self.send_header("content-length", str(len(response.content)))
             self.end_headers()
             self.wfile.write(response.content)

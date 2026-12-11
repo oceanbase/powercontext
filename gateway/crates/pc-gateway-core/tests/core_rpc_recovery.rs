@@ -15,10 +15,11 @@
 //! UDS 连接池正确性回归：keep-alive 连接上的连续响应必须逐次正确解析。
 //! 覆盖三个场景：content-length 精确、chunked（含 trailer）、content-length 超读截断。
 
-use pc_gateway_core::{GateClient, GateError, HttpGateClient, UdsGateClient};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use pc_gateway_core::{CoreDiscovery, GateClient, GateError, HttpGateClient, UdsGateClient};
 use pc_gateway_types::{
-    CaptureContentSource, CaptureContentSourcesRequest, ContextCheckRequest, ModelJsonPayload,
-    PrepareContextRequest,
+    CaptureContentSource, CaptureContentSourcesRequest, ContextCheckRequest,
+    ExpectedGatewayIdentity, GatewayPrincipal, ModelJsonPayload, PrepareContextRequest,
 };
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -87,6 +88,27 @@ async fn invoke(client: &impl GateClient, operation: &str) -> Result<Value, Gate
 }
 
 async fn scenario(uds: bool, operation: &str, failure: &[u8], retry: bool) {
+    let result = scenario_with_response(uds, operation, &[failure], retry).await;
+    if retry {
+        let result = result.unwrap();
+        if operation == "check" {
+            assert_eq!(result["binding"], "received-binding");
+        } else {
+            assert_eq!(result["journal_position"], 7);
+        }
+    } else if operation == "resolve-scope" {
+        assert!(matches!(result, Err(GateError::Malformed(_))));
+    } else {
+        assert!(result.is_err());
+    }
+}
+
+async fn scenario_with_response(
+    uds: bool,
+    operation: &str,
+    fragments: &[&[u8]],
+    retry: bool,
+) -> Result<Value, GateError> {
     static NEXT_SOCKET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let socket_id = NEXT_SOCKET.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let socket_path = std::env::temp_dir().join(format!(
@@ -101,7 +123,7 @@ async fn scenario(uds: bool, operation: &str, failure: &[u8], retry: bool) {
     };
     let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", tcp.local_addr().unwrap());
-    let failure = failure.to_vec();
+    let fragments: Vec<_> = fragments.iter().map(|fragment| fragment.to_vec()).collect();
     let operation_owned = operation.to_owned();
     let server = tokio::spawn(async move {
         let accept = || async {
@@ -113,8 +135,15 @@ async fn scenario(uds: bool, operation: &str, failure: &[u8], retry: bool) {
         };
         let mut first = accept().await;
         let original = request(&mut first).await;
-        first.write_all(&failure).await.unwrap();
-        first.shutdown().await.unwrap();
+        for (index, fragment) in fragments.iter().enumerate() {
+            if index > 0 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if first.write_all(fragment).await.is_err() {
+                break;
+            }
+        }
+        let _ = first.shutdown().await;
         drop(first);
         if !retry {
             assert!(
@@ -154,21 +183,20 @@ async fn scenario(uds: bool, operation: &str, failure: &[u8], retry: bool) {
             "at most one retry"
         );
     });
-    let result = if uds {
-        invoke(&UdsGateClient::with_token(&socket_path, None), operation).await
-    } else {
-        invoke(&HttpGateClient::with_token(base, None), operation).await
-    };
-    if retry {
-        let result = result.unwrap();
-        if operation == "check" {
-            assert_eq!(result["binding"], "received-binding");
-        } else {
-            assert_eq!(result["journal_position"], 7);
+    let result = match (uds, operation) {
+        (true, "resolve-scope") => {
+            UdsGateClient::with_token(&socket_path, None)
+                .discover(CoreDiscovery::ResolveScope("scope"))
+                .await
         }
-    } else {
-        assert!(result.is_err());
-    }
+        (false, "resolve-scope") => {
+            HttpGateClient::with_token(base, None)
+                .discover(CoreDiscovery::ResolveScope("scope"))
+                .await
+        }
+        (true, _) => invoke(&UdsGateClient::with_token(&socket_path, None), operation).await,
+        (false, _) => invoke(&HttpGateClient::with_token(base, None), operation).await,
+    };
     tokio::time::timeout(Duration::from_secs(3), server)
         .await
         .unwrap()
@@ -176,6 +204,98 @@ async fn scenario(uds: bool, operation: &str, failure: &[u8], retry: bool) {
     if uds {
         std::fs::remove_file(socket_path).unwrap();
     }
+    result
+}
+
+fn header_value(request: &[u8], name: &str) -> Option<String> {
+    let text = String::from_utf8_lossy(request);
+    let head = text.split("\r\n\r\n").next()?;
+    head.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case(name)
+            .then(|| value.trim().to_owned())
+    })
+}
+
+async fn identity_discovery_scenario(
+    uds: bool,
+    status_line: &str,
+    confirmation: Option<&str>,
+    body: &str,
+) -> Result<Value, GateError> {
+    static NEXT_SOCKET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let socket_id = NEXT_SOCKET.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let socket_path = std::env::temp_dir().join(format!(
+        "pc-rpc-identity-{}-{socket_id}.sock",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&socket_path);
+    let unix = if uds {
+        Some(tokio::net::UnixListener::bind(&socket_path).unwrap())
+    } else {
+        None
+    };
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", tcp.local_addr().unwrap());
+    let identity = ExpectedGatewayIdentity {
+        server_id: "synthetic-core".into(),
+        principal: GatewayPrincipal {
+            kind: "service".into(),
+            id: "synthetic-service".into(),
+        },
+    };
+    let encoded = STANDARD.encode(serde_json::to_vec(&identity).unwrap());
+    let status_line = status_line.to_owned();
+    let confirmation = confirmation.map(str::to_owned);
+    let body = body.to_owned();
+    let server = tokio::spawn(async move {
+        let accept = || async {
+            if let Some(unix) = &unix {
+                Box::new(unix.accept().await.unwrap().0) as Box<dyn Socket>
+            } else {
+                Box::new(tcp.accept().await.unwrap().0) as Box<dyn Socket>
+            }
+        };
+        let mut stream = accept().await;
+        let request = request(&mut stream).await;
+        assert_eq!(
+            header_value(&request, "x-powercontext-expected-gateway-identity"),
+            Some(encoded),
+            "discovery request must carry the bound identity"
+        );
+        let mut response = format!(
+            "HTTP/1.1 {status_line}\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        if let Some(confirmation) = confirmation {
+            response.push_str(&format!(
+                "x-powercontext-gateway-identity-bound: {confirmation}\r\n"
+            ));
+        }
+        response.push_str("Connection: close\r\n\r\n");
+        response.push_str(&body);
+        stream.write_all(response.as_bytes()).await.unwrap();
+        stream.shutdown().await.unwrap();
+    });
+    let result = if uds {
+        UdsGateClient::with_token(&socket_path, None)
+            .bind_identity(identity)
+            .discover(CoreDiscovery::ServerInfo)
+            .await
+    } else {
+        HttpGateClient::with_token(base, None)
+            .bind_identity(identity)
+            .discover(CoreDiscovery::ServerInfo)
+            .await
+    };
+    tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .unwrap()
+        .unwrap();
+    if uds {
+        std::fs::remove_file(socket_path).unwrap();
+    }
+    result
 }
 
 #[tokio::test]
@@ -191,6 +311,46 @@ async fn readonly_and_exact_capture_recover_from_response_loss_over_http_and_uds
             )
             .await;
         }
+    }
+}
+
+#[tokio::test]
+async fn discovery_identity_binding_is_enforced_over_http_and_uds() {
+    for uds in [false, true] {
+        let result = identity_discovery_scenario(
+            uds,
+            "200 OK",
+            Some("true"),
+            r#"{"server_id":"synthetic-core"}"#,
+        )
+        .await;
+        assert!(result.is_ok(), "{result:?}");
+
+        let result =
+            identity_discovery_scenario(uds, "200 OK", None, r#"{"server_id":"synthetic-core"}"#)
+                .await;
+        assert!(matches!(result, Err(GateError::Malformed(_))), "{result:?}");
+
+        let result = identity_discovery_scenario(
+            uds,
+            "200 OK",
+            Some("mismatch"),
+            r#"{"server_id":"synthetic-core"}"#,
+        )
+        .await;
+        assert!(matches!(result, Err(GateError::Malformed(_))), "{result:?}");
+
+        let result = identity_discovery_scenario(uds, "403 Forbidden", Some("mismatch"), "").await;
+        assert!(
+            matches!(result, Err(GateError::GatewayIdentityMismatch)),
+            "{result:?}"
+        );
+
+        let result = identity_discovery_scenario(uds, "403 Forbidden", None, "").await;
+        assert!(
+            matches!(result, Err(GateError::GateRejected(ref rejection)) if rejection.status == 403),
+            "{result:?}"
+        );
     }
 }
 
@@ -216,6 +376,66 @@ async fn prepare_handoff_rejections_and_malformed_json_are_never_replayed() {
                 false,
             )
             .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn incomplete_scope_resolution_rejection_is_not_replayed() {
+    for uds in [false, true] {
+        scenario(
+            uds,
+            "resolve-scope",
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 100\r\n\r\n{",
+            false,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn scope_resolution_distinguishes_a_complete_close_delimited_rejection() {
+    for uds in [false, true] {
+        let headers = b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n";
+        for (code, missing) in [("scope_not_found", true), ("not_found", false)] {
+            let body = json!({"error": {"code": code}}).to_string();
+            let fragments: &[&[u8]] = &[headers, body.as_bytes()];
+            let result = scenario_with_response(uds, "resolve-scope", fragments, false).await;
+            if missing {
+                assert!(
+                    matches!(result, Err(GateError::GateRejected(ref rejection)) if rejection.status == 404),
+                    "{result:?}"
+                );
+            } else {
+                assert!(matches!(result, Err(GateError::Malformed(_))), "{result:?}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn oversized_scope_resolution_rejection_is_not_accepted_or_replayed() {
+    let body =
+        json!({"error": {"code": "scope_not_found", "message": "x".repeat(64 * 1024)}}).to_string();
+    let fixed = format!(
+        "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let mut chunked = "HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\n\r\n".to_owned();
+    for chunk in body.as_bytes().chunks(4096) {
+        use std::fmt::Write as _;
+        write!(
+            &mut chunked,
+            "{:x}\r\n{}\r\n",
+            chunk.len(),
+            std::str::from_utf8(chunk).unwrap()
+        )
+        .unwrap();
+    }
+    chunked.push_str("0\r\n\r\n");
+    for uds in [false, true] {
+        for response in [&fixed, &chunked] {
+            scenario(uds, "resolve-scope", response.as_bytes(), false).await;
         }
     }
 }
