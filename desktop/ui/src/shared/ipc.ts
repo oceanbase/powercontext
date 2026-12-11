@@ -24,6 +24,8 @@ import type {
   AtomicMemoryEditOutcome,
   AtomicMemoryStateResponse,
   ArtifactReference,
+  AtomicMemoryState,
+  ListAtomicMemoryResponse,
   MemorySearchResponse,
   RuntimeFact,
   RuntimeCapabilities,
@@ -67,6 +69,16 @@ export const desktopApi = {
     invoke<string>("preview_session_diagnostics"),
   remember: (generation: number, text: string) =>
     invoke<WriteOutcome>("remember_memory", { generation, text }),
+  listMemories: (
+    generation: number,
+    lifecycle: AtomicMemoryState | null,
+    cursor: string | null,
+  ) =>
+    invoke<ListAtomicMemoryResponse>("list_atomic_memories", {
+      generation,
+      lifecycle,
+      cursor,
+    }),
   search: (generation: number, query: string) =>
     invoke<MemorySearchResponse>("search_memory", { generation, query }),
   atomicEntry: (generation: number, artifact: ArtifactReference) =>

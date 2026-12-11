@@ -1,30 +1,90 @@
 ---
 status: community
 title: MiniMax Code
-description: Install the native MiniMax plugin and distinguish package discovery from Server access.
+description: Connect the MiniMax Desktop marketplace plugin to PowerContext, or manage a local plugin with the CLI.
 ---
 
 # MiniMax Code
 
 `community` · experimental
 
-PowerContext installs a native MiniMax plugin containing the `powercontext-project-context` Skill and a streamable HTTP MCP connection. MiniMax owns the MCP session. The plugin does not start the Server or automatically capture conversations.
+The PowerContext plugin provides the `powercontext-project-context` Skill and an MCP connection. MiniMax owns the MCP session. The plugin does not start the Server or automatically capture conversations. Desktop users can install it from the marketplace and add a personal MCP connection in the app; local CLI installation is covered separately below.
 
 ## Prerequisites and versions
 
-Use Python 3.11+, the PowerContext CLI, and a running PowerContext Server. Install the CLI, Server, and plugin from the same repository revision. For a pinned release, use its matching repository tag with `--ref`; the plugin manifest version is independent of the Python package version. Remote refs follow the existing branch/tag convention. To install a specific commit, check it out locally and use `--source`.
+Start a [PowerContext Server](../get-started/install-and-run.md) first, and make sure MiniMax can already run a model conversation. The instructions below use a Server on the same computer at `http://127.0.0.1:8000`. For a remote Server, use its actual HTTPS address and append `/mcp`.
 
-Native tests cover the official npm CLI `@minimax-ai/code` versions 0.6.9 and 0.7.2 on Linux x86_64 with Node.js 22.23.3. Plugin-only MCP tool injection is not reliably qualified in either version: the host can report a connected plugin without making its tools available to the model, including through `tool_search`. Upgrading to 0.7.2, or passing setup or doctor, does not resolve this limitation. Desktop discovery and other platforms require separate qualification. See the [acceptance record](https://github.com/oceanbase/powercontext/blob/master/integrations/minimax/acceptance.md) for commands, diagnostic artifacts, and the evidence boundary.
+If Server authentication is enabled, have its access token ready. For a personal service, the installation summary identifies the environment file containing `POWERCONTEXT_SERVER_AUTH_TOKEN`; see [personal Server configuration](../operate/deploy-server.md). Use this Server token, not a model provider API key. Keep it out of chat messages and screenshots. If authentication is disabled, leave the request headers empty.
 
-The verified official 0.7.2 installation flow keeps the private `powercontext` MCP entry created by setup enabled together with the complete plugin. This provides MCP tools through the private connection and retains the plugin Skill. Removing or disabling the private entry in the official npm versions relies on the unqualified plugin-only path. Setup preserves an existing disabled preference; explicitly enable that private entry in `mcp.json` if you choose to use this verified path, then run `powercontext config agent minimax` and restart MiniMax.
+The Desktop check used macOS, MiniMax Desktop 3.1.23, marketplace plugin 0.2.1, and PowerContext Server 1.6.1. The plugin manifest version is independent of the Server version. Other Desktop versions and platforms need their own checks. The Linux CLI qualification below is a separate result.
 
 ## Use the plugin marketplace
 
-PowerContext is also available in the MiniMax plugin marketplace. Start a compatible PowerContext Server, enable PowerContext in the marketplace, then select it with `@` in a MiniMax Code message. Ask it to save a project decision and return the saved reference, then search for that decision in a new session. The default plugin endpoint is `http://127.0.0.1:8000/mcp`; the plugin does not start the Server. The [MiniMax walkthrough](https://powercontext.oceanbase.io/en/blog/building-durable-project-context/) illustrates these steps.
+The screenshots use MiniMax's Chinese interface; menu labels change with the selected language.
 
-Marketplace availability does not extend the version or platform qualification above. In particular, the verified official CLI 0.7.2 path keeps the private MCP connection enabled alongside the plugin. For a protected or remote Server, follow the connection section below and verify a real tool result. Keep an existing marketplace installation distinct from a managed local installation; follow the upgrade and recovery section before replacing an existing local package.
+### 1. Install and enable PowerContext
+
+Open MiniMax Desktop's plugin marketplace, search for **PowerContext**, and install it. Confirm that it is enabled in the installed plugin list. Keep this marketplace plugin enabled so its Skill remains available.
+
+![PowerContext enabled on MiniMax Desktop's Manage page](../../../assets/integrations/minimax/market-plugin.png)
+
+### 2. Add your MCP connection
+
+Open **Plugins & Skills → Manage → MCP → Add server**, then select **Form**. If a `powercontext` connection already exists in this list, use its ellipsis menu to **Edit** it instead of adding another entry.
+
+| Field | Value |
+| --- | --- |
+| Server name | `powercontext` |
+| Transport | `Streamable HTTP` |
+| URL | `http://127.0.0.1:8000/mcp` |
+| Enabled | On |
+
+![Basic fields in the MiniMax MCP form: name, Streamable HTTP transport, and Server URL](../../../assets/integrations/minimax/mcp-connection-form.png)
+
+For a Server with authentication enabled, scroll down in the same form, expand **Advanced options → Headers**, and select **Add header**:
+
+| Field | Value |
+| --- | --- |
+| Key | `Authorization` |
+| Value | `Bearer <PowerContext Server access token>` |
+
+Replace the placeholder with the actual token, retaining `Bearer` and the space after it. Leave the OAuth fields empty when using this Bearer header. The value field can hide its contents; keep it hidden when taking a screenshot. Save the connection with **Add server** or **Save changes**. This form stores the personal MCP configuration; you do not need to edit `mcp.json` by hand.
+
+![Authorization header in the MCP advanced options, with its value hidden](../../../assets/integrations/minimax/mcp-auth-form.png)
+
+The screenshot uses a hidden example value. Enter your actual Server token when configuring your connection.
+
+### 3. Test the connection and a real tool call
+
+In the MCP list, open the `powercontext` entry's ellipsis menu and select **Test connection**. A successful test confirms that MiniMax can connect and obtain tools.
+
+![Testing the personal PowerContext MCP connection in MiniMax Desktop](../../../assets/integrations/minimax/test-connection.png)
+
+Then start a conversation, select PowerContext with `@` if needed, and ask:
+
+> Use the configured PowerContext MCP connection to call `list_scopes` and show the available Scopes. Do not create or modify anything. If the call fails, report the actual error.
+
+Check that MiniMax shows a real tool call and its result. An empty Scope list can be a successful response from a new Server. A model's statement that it is connected is not a substitute for the tool result. After this check, the [MiniMax walkthrough](https://powercontext.oceanbase.io/en/blog/building-durable-project-context/) shows how to save and recall project decisions.
+
+With the versions listed above, the personal connection exposed 63 tools, passed **Test connection** in the UI, and completed real `list_scopes` and `continue_handoff` calls. See the [acceptance record](https://github.com/oceanbase/powercontext/blob/master/integrations/minimax/acceptance.md#desktop-marketplace-acceptance) for the exact scope and remaining unverified paths.
+
+### If the official plugin still reports 401
+
+Marketplace plugin 0.2.1 declares the local MCP URL without an Authorization header. Desktop 3.1.23 loads that connection separately from your personal MCP connection: adding the personal entry does not override the official one. The official connection can therefore return `401` from a protected Server while the personal connection works and the marketplace Skill remains available.
+
+Test the personal entry and check its real tool result. If MiniMax exposes multiple PowerContext tool namespaces, use the namespace shown by the current tool list for the working personal connection; names and numeric suffixes are not fixed. If the personal connection also returns `401`, check its URL and Server token.
+
+Do not edit the marketplace package cache or put credentials in the distributed plugin. Manage marketplace updates in MiniMax. The `setup` and `config agent minimax` synchronization described below manages a local installation under `plugins/powercontext`; it does not update the marketplace package.
 
 ## Install and select a target
+
+This section and the CLI configuration, upgrade, and diagnostic sections below apply to local installations managed by `powercontext setup minimax`. They are not required for the Desktop marketplace procedure above.
+
+Use Python 3.11+ and the PowerContext CLI. Install the CLI, Server, and local plugin from the same repository revision. For a pinned release, use its matching repository tag with `--ref`. Remote refs follow the existing branch/tag convention. To install a specific commit, check it out locally and use `--source`.
+
+Native CLI tests cover the official npm `@minimax-ai/code` versions 0.6.9 and 0.7.2 on Linux x86_64 with Node.js 22.23.3. Plugin-only MCP tool injection is not reliably qualified in either version: the host can report a connected plugin without making its tools available to the model, including through `tool_search`. Upgrading to 0.7.2, or passing setup or doctor, does not resolve this limitation. These CLI findings do not establish the behavior of Desktop 3.1.23. See the [acceptance record](https://github.com/oceanbase/powercontext/blob/master/integrations/minimax/acceptance.md) for commands, diagnostic artifacts, and the evidence boundary.
+
+The verified official CLI 0.7.2 installation flow keeps the private `powercontext` MCP entry created by setup enabled together with the complete local plugin. This provides MCP tools through the private connection and retains the plugin Skill. Removing or disabling the private entry in those official npm versions relies on the unqualified plugin-only path. Setup preserves an existing disabled preference; explicitly enable that private entry in `mcp.json` if you choose to use this verified path, then run `powercontext config agent minimax` and restart MiniMax.
 
 ```bash
 powercontext setup minimax
@@ -73,7 +133,7 @@ Launch this same `dist/cli.js` with `MINIMAX_DATA_DIR` set to the selected data 
 
 ## Configure a protected or remote Server
 
-Setup defaults to the local Server or preserves an existing native MCP endpoint. To select a different endpoint:
+Local setup defaults to the local Server or preserves an existing native MCP endpoint. To select a different endpoint:
 
 ```bash
 powercontext setup minimax --source /path/to/powercontext \
@@ -101,7 +161,9 @@ Package publication restores the prior package and ownership record on failure. 
 - `server_liveness` / `server_readiness`: the selected Server responds and reports its readiness.
 - `server_access`: the CLI accesses Server info with the effective native headers. It does not prove that MiniMax established a connection or invoked a tool.
 
-Files copied with no CLI are reported as installed with degraded native verification and a nonzero overall exit. For a desktop installation, install the supported CLI or pass an existing executable launcher with `--minimax-command`; package copying alone is not desktop qualification. Doctor does not install, rewrite configuration, enable plugins, or initialize the real data directory. The CLI writes runtime records only inside a private temporary snapshot, which is removed afterward. Verification needs temporary space for the plugin and a copy of the native state database/WAL used to read enablement; unrelated sessions and provider state are not imported into the diagnostic runtime. Unsupported native state formats fail explicitly. Before the first setup, supply `--minimax-data-dir` or a directory environment override when using a native launcher; doctor does not start that launcher against the real home directory to discover a target.
+These checks inspect the local installation and require `mcode` or an executable supplied through `--minimax-command` for native verification. Files copied with no CLI are reported as installed with degraded native verification and a nonzero overall exit. A missing CLI or local `plugins/powercontext` directory does not establish that a Desktop marketplace installation failed; use its UI connection test and a real tool call instead.
+
+Doctor does not install, rewrite configuration, enable plugins, or initialize the real data directory. The CLI writes runtime records only inside a private temporary snapshot, which is removed afterward. Verification needs temporary space for the plugin and a copy of the native state database/WAL used to read enablement; unrelated sessions and provider state are not imported into the diagnostic runtime. Unsupported native state formats fail explicitly. Before the first setup, supply `--minimax-data-dir` or a directory environment override when using a native launcher; doctor does not start that launcher against the real home directory to discover a target.
 
 Refresh the Local catalog with `Ctrl+R` in `/plugins`, or restart MiniMax, using the same data directory. Preserve user disablement during upgrades. To enable it deliberately, run the selected launcher's `plugin enable powercontext@local --json`, with the target data directory in `MINIMAX_DATA_DIR`, then rerun doctor. Restart after changing a connection that has already been used. Verify a real MCP tool result in MiniMax separately from the CLI checks.
 

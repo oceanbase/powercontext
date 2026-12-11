@@ -39,6 +39,7 @@ const wanted = [
   "get_scope",
   "get_default_scope",
   "remember_memory",
+  "list_atomic_memories",
   "search_memory",
   "get_artifact_revision",
   "replace_artifact",

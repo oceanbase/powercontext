@@ -360,6 +360,12 @@ async fn authenticated_legacy_profile_keeps_its_operations_and_principal_fence()
             .any(|op| op == "change_atomic_memory_lifecycle")
     );
     assert!(
+        report
+            .supported_operations
+            .iter()
+            .any(|op| op == "list_atomic_memories")
+    );
+    assert!(
         !report
             .supported_operations
             .iter()
@@ -484,6 +490,34 @@ async fn legacy_client_contract_requires_bearer_mode_and_a_valid_principal() {
             SafeError::CompatibilityUnverified
         );
     }
+}
+
+#[tokio::test]
+async fn published_1_6_1_loopback_browsing_requires_deployment_discovery() {
+    let fixture = Fixture::with_profile(false, Some("sqlite-pypi-1-6-1-25f300ad-v1")).await;
+    fixture.select().await;
+    let report = fixture.manager.state().unwrap().active.unwrap().report;
+    assert!(report.anonymous_access);
+    assert!(
+        report
+            .supported_operations
+            .iter()
+            .any(|op| op == "list_atomic_memories")
+    );
+
+    fixture.state.lock().unwrap().discovery = (404, json!({}));
+    let state = fixture.manager.check(&fixture.id, true).await.unwrap();
+    assert!(!state.active.unwrap().report.compatibility_verified);
+    assert_eq!(
+        fixture
+            .manager
+            .scopes(state.generation, "", None)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        SafeError::CompatibilityUnverified
+    );
 }
 
 #[tokio::test]

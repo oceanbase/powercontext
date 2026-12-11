@@ -21,13 +21,13 @@ Every record declares `unit` and the owning operation ID in `operation`.
 | `user_operation` | One native Memory, Scope or statistics action invocation, including rejected invocations | Monotonic time from entering the native action through context/identity checks, response validation and result construction, or failure/cancellation |
 
 HTTP coverage includes `get_server_info`, `get_liveness`, `get_readiness`, `get_capabilities`,
-`get_access_principal`, `get_connection_identity`, `list_scopes`, `get_scope`, `get_default_scope`, `get_stats`, `remember_memory`, `search_memory`, `get_artifact_revision`, `replace_artifact`, `get_atomic_memory_state`, and `change_atomic_memory_lifecycle`. Native connection
+`get_access_principal`, `get_connection_identity`, `list_scopes`, `get_scope`, `get_default_scope`, `get_stats`, `remember_memory`, `list_atomic_memories`, `search_memory`, `get_artifact_revision`, `replace_artifact`, `get_atomic_memory_state`, and `change_atomic_memory_lifecycle`. Native connection
 checks contribute their individual HTTP requests, not an additional user operation. Identity revalidation and its
 lightweight anonymous identity checks also contribute HTTP requests. Readiness requests occur only for explicit diagnostics, not identity fallback. A user action can therefore issue multiple
 HTTP requests. The summary's `coverage.httpOperations` and `coverage.identityChecksIncluded` disclose that coverage.
 
-User-operation coverage is the ten Memory/Scope/statistics operations listed in `coverage.userOperations`: `list_scopes`,
-`get_scope`, `get_default_scope`, `get_stats`, `remember_memory`, `search_memory`, `get_artifact_revision`, `replace_artifact`, `get_atomic_memory_state`, and `change_atomic_memory_lifecycle`. It does not include
+User-operation coverage is the eleven Memory/Scope/statistics operations listed in `coverage.userOperations`: `list_scopes`,
+`get_scope`, `get_default_scope`, `get_stats`, `remember_memory`, `list_atomic_memories`, `search_memory`, `get_artifact_revision`, `replace_artifact`, `get_atomic_memory_state`, and `change_atomic_memory_lifecycle`. It does not include
 profile editing, connection checks, renderer debounce, UI confirmation time, or clipboard actions. Native pre-dispatch
 validation/concurrency refusals can produce a failed user operation without an HTTP record. HTTP latency is client
 request time, not Server processing time; user-operation latency is native action time, not the entire UI journey.

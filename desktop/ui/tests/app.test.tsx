@@ -1206,6 +1206,49 @@ function qualifiedMemoryState() {
   return state;
 }
 
+test("uses the matching release profile for an unauthenticated loopback connection", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = qualifiedMemoryState();
+  vi.mocked(desktopApi.state).mockResolvedValue({
+    ...connected,
+    profiles: [],
+    reports: [],
+    active: null,
+    compatibilityProfiles: [
+      {
+        ...connected.compatibilityProfiles[0],
+        id: "qualified-loopback",
+        contractSha256: "release-contract",
+        loopbackClients: [contractSha256],
+      },
+    ],
+  });
+  vi.mocked(desktopApi.save).mockRejectedValueOnce({ code: "network" });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(
+    await screen.findByRole("button", { name: /Connect an existing service/ }),
+  );
+  const dialog = within(
+    screen.getByRole("dialog", { name: "Connect service" }),
+  );
+  expect(
+    dialog.queryByRole("option", { name: "qualified-loopback" }),
+  ).toBeNull();
+  await user.selectOptions(
+    dialog.getByRole("combobox", { name: "Authentication" }),
+    "unauthenticated_loopback",
+  );
+  await user.type(dialog.getByLabelText("Connection name"), "Loopback service");
+  await user.click(dialog.getByRole("button", { name: "Confirm and connect" }));
+  expect(desktopApi.save).toHaveBeenCalledWith(
+    expect.objectContaining({
+      authentication: "unauthenticated_loopback",
+      compatibility: "qualified-loopback",
+    }),
+  );
+});
+
 async function submitQuickConnect(
   user: ReturnType<typeof userEvent.setup>,
   dialog: HTMLElement,

@@ -281,6 +281,18 @@ pub async fn remember_memory<R: tauri::Runtime>(
     manager(&window, &state)?.remember(generation, &text).await
 }
 #[tauri::command]
+pub async fn list_atomic_memories<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+    lifecycle: Option<crate::transport::wire::AtomicMemoryState>,
+    cursor: Option<String>,
+) -> Result<crate::transport::wire::ListAtomicMemoryResponse, ApiFailure> {
+    manager(&window, &state)?
+        .list_atomic_memories(generation, lifecycle, cursor.as_deref())
+        .await
+}
+#[tauri::command]
 pub async fn search_memory<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     state: tauri::State<'_, HostState>,
