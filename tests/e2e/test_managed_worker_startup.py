@@ -17,23 +17,26 @@
 import asyncio
 import json
 import sqlite3
-from contextlib import closing
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import closing, contextmanager, nullcontext
 from functools import partial
-from unittest.mock import patch
+from multiprocessing import get_context
 
 import pytest
+from sqlalchemy import Engine, event
+from sqlalchemy.engine import make_url
 
-from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
-from powercontext.builtin.persistence.dream import DreamRepository
+from powercontext.builtin.artifacts.topic_memory import (
+    TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
+    TopicMemoryCapabilityError,
+    TopicMemoryStorageInvariantError,
+)
 from powercontext.builtin.persistence.migrations.deployment import deployment_runner
-from powercontext.builtin.persistence.migrations.domains import DomainRegistry
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.processing_migration import ProcessingSchemaNotReadyError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
-from powercontext.builtin.persistence.sqlite.atomic_memory_index import SQLiteAtomicMemoryIndex
-from powercontext.builtin.persistence.topic_memory import TopicMemoryRepository
 from powercontext.builtin.portability import BundleRecoveryRequiredError
 from powercontext.builtin.runtime import BuiltinConfig, open_builtin_contexts
 from powercontext.builtin.runtime.artifact_processing import SpawnArtifactProcessingWorkerLauncher
@@ -42,31 +45,41 @@ from powercontext.builtin.runtime.family_processing import FAMILY_BINDINGS, Fami
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
 from powercontext.builtin.runtime.topic_memory_processing import TopicMemoryWorkerSpec, run_topic_memory_worker
 from powercontext.server.settings import ServerSettings
+from tests.builtin.persistence.test_server_vector_migrations import ControlledEmbedding, profile
 from tests.e2e.server_storage import prepare_server_database
 
 
-def _observe_worker(entrypoint, probe_dream, assignment):
-    # Install observers in the spawned interpreter and let the real checks run if called.
-    with (
-        patch.object(DomainRegistry, "validate", autospec=True, side_effect=DomainRegistry.validate) as domains,
-        patch.object(
-            SQLiteAtomicMemoryIndex,
-            "validate_current",
-            autospec=True,
-            side_effect=SQLiteAtomicMemoryIndex.validate_current,
-        ) as atomic,
-        patch.object(
-            TopicMemoryRepository, "initialize", autospec=True, side_effect=TopicMemoryRepository.initialize
-        ) as topics,
-        patch.object(DreamRepository, "next_pending", autospec=True, side_effect=DreamRepository.next_pending) as dream,
-    ):
+@contextmanager
+def _worker_table_reads(config):
+    database = make_url(config.database.url).database
+    reads = set()
+
+    def record(action, table, _column, _database, _trigger):
+        if action == sqlite3.SQLITE_READ and table.startswith("pc_"):
+            reads.add(table)
+        return sqlite3.SQLITE_OK
+
+    def observe(connection):
+        if connection.engine.url.database != database:
+            return
+        dbapi = connection.connection.dbapi_connection
+        if isinstance(dbapi, sqlite3.Connection):
+            dbapi.set_authorizer(record)
+        else:
+            dbapi.run_async(lambda driver: driver.set_authorizer(record))
+
+    event.listen(Engine, "engine_connect", observe)
+    try:
+        yield reads
+    finally:
+        event.remove(Engine, "engine_connect", observe)
+
+
+def _observe_dream_work(entrypoint, config, assignment):
+    with _worker_table_reads(config) as reads:
         result = entrypoint(assignment)
-        domains.assert_not_called()
-        atomic.assert_not_called()
-        assert not any(call.kwargs.get("validate_only") for call in topics.call_args_list)
-        if probe_dream:
-            dream.assert_awaited()
-        return result
+    assert "pc_dream_runs" in reads
+    return result
 
 
 @pytest.mark.parametrize(
@@ -86,6 +99,8 @@ def test_spawned_worker_completes_with_unregistered_intent(tmp_path, family, dre
     else:
         binding = FAMILY_BINDINGS[family]
         entrypoint = partial(run_family_worker, FamilyWorkerSpec(config=config))
+    if dream_enabled:
+        entrypoint = partial(_observe_dream_work, entrypoint, config)
 
     async def run():
         intents = ArtifactProcessingIntentRepository()
@@ -103,7 +118,7 @@ def test_spawned_worker_completes_with_unregistered_intent(tmp_path, family, dre
                 claimed_request_generation=accepted.requested_generation,
                 fence=term.fence("single-process"),
             )
-            launcher = SpawnArtifactProcessingWorkerLauncher(partial(_observe_worker, entrypoint, dream_enabled))
+            launcher = SpawnArtifactProcessingWorkerLauncher(entrypoint)
             handle = await launcher.start(assignment)
             try:
                 completion = await asyncio.wait_for(handle.wait(), timeout=60)
@@ -149,8 +164,72 @@ def test_worker_rejects_unready_database(tmp_path, sql, error, match):
         asyncio.run(_open_worker(config))
 
 
-async def _open_worker(config, *, recovery=False):
-    async with open_builtin_contexts(config, _topic_memory_worker=True, _archive_recovery=recovery):
+def _observe_admission(config, embedding, error, match):
+    # Stop at admission so legitimate queries for an assigned job are outside the observation.
+    with _worker_table_reads(config) as reads, pytest.raises(error, match=match) if error else nullcontext():
+        asyncio.run(_open_worker(config, embedding=embedding))
+    return reads
+
+
+@pytest.mark.parametrize(
+    ("vector", "sql", "error", "match"),
+    [
+        (False, None, None, None),
+        (True, None, None, None),
+        (
+            False,
+            "DELETE FROM pc_topic_memory_retrieval_shape",
+            TopicMemoryStorageInvariantError,
+            "missing-retrieval-shape",
+        ),
+        (
+            True,
+            "UPDATE pc_topic_memory_retrieval_shape SET shape='fts', profile_fingerprint=NULL",
+            TopicMemoryCapabilityError,
+            "retrieval-shape",
+        ),
+        (
+            True,
+            "UPDATE pc_topic_memory_retrieval_shape SET profile_fingerprint='other'",
+            TopicMemoryCapabilityError,
+            "retrieval-shape",
+        ),
+    ],
+    ids=["fts", "hybrid", "missing", "wrong-shape", "wrong-fingerprint"],
+)
+def test_spawned_worker_checks_shape_without_business_table_reads(tmp_path, vector, sql, error, match):
+    path = tmp_path / "worker.db"
+    config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"))
+    embedding = ControlledEmbedding(profile(3)) if vector else None
+    prepare_server_database(
+        ServerSettings(database=config.database), embedding_profile=embedding.profile if embedding else None
+    )
+    if sql:
+        with closing(sqlite3.connect(path)) as connection, connection:
+            connection.execute(sql)
+    with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as executor:
+        reads = executor.submit(_observe_admission, config, embedding, error, match).result(timeout=60)
+
+    assert "pc_topic_memory_retrieval_shape" in reads
+    assert reads <= {
+        "pc_schema_revision",
+        "pc_server_storage_profile",
+        "pc_portable_restore_receipts",
+        "pc_artifact_processing_schema",
+        "pc_topic_memory_retrieval_shape",
+        # Opening contexts also bootstraps the default Scope.
+        "pc_scopes",
+        "pc_scope_settings",
+        "pc_scope_creation_requests",
+        "pc_scope_context_references",
+        "pc_scope_external_references",
+    }
+
+
+async def _open_worker(config, *, recovery=False, embedding=None):
+    async with open_builtin_contexts(
+        config, embedding_model=embedding, _topic_memory_worker=True, _archive_recovery=recovery
+    ):
         pass
 
 

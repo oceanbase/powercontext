@@ -1286,7 +1286,9 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                     managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
                 if managed:
                     await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                    if not _topic_memory_worker:
+                    if _topic_memory_worker:
+                        await TopicMemoryRepository(index=topic_index).check_retrieval_shape(connection)
+                    else:
                         await atomic_index.validate_current(connection)
                         await _initialize_archive_aware_topics(
                             connection,
@@ -1390,7 +1392,9 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
             if managed:
                 await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                if not _topic_memory_worker:
+                if _topic_memory_worker:
+                    await TopicMemoryRepository(index=topic_index).check_retrieval_shape(connection)
+                else:
                     await atomic_index.validate_current(connection)
                     await _initialize_archive_aware_topics(
                         connection, topic_index, worker=False, recovery=_archive_recovery, validate_only=True

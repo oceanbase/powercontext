@@ -22,7 +22,7 @@ PowerContext 使用 Alembic 管理受管数据库版本，仅在目标库中新�
 
 只有结构、领域数据、搜索视图与任务校验全部通过，迁移才会返回 `state=ready`、`readiness_scope=server` 与 `server_ready=true`。具体平台与后端组合的发布支持状态见[安装与运行](../get-started/install-and-run.md)。
 
-使用受管存储时，Server 父进程、SDK 和 `db-migrate verify` 会完整校验领域业务表。内置后台工作子进程在冷启动时跳过领域业务表和运行时投影扫描，仍会检查数据库布局、Schema 修订版本、可移植恢复收据和 Processing Schema 就绪状态。SQLite 工作子进程还会检查本地维护历史。
+使用受管存储时，Server 父进程、SDK 和 `db-migrate verify` 会完整校验领域业务表。内置后台工作子进程在冷启动时跳过领域业务表和运行时投影扫描，仍会检查数据库布局、Schema 修订版本、可移植恢复收据和 Processing Schema 就绪状态。如果 Topic 检索形态的单例记录缺失，或与当前检索形态、嵌入配置不符，工作子进程会拒绝启动。SQLite 工作子进程还会检查本地维护历史。
 
 ### 1.3.0 与 1.4.0 来源路径差异
 
@@ -185,7 +185,7 @@ make release-check
 | Runtime composition：Skill 分发、标签 Family、Scope 搜索、revision 元数据和 Artifact Head 列 | 跳过兼容性 DDL 与回填，由已登记的 Server 版本链负责 | 保留既有兼容辅助函数 |
 | Runtime Atomic Memory 权威记录、current 索引和 SQLite FTS 辅助对象 | 校验 current 数据；结构准入后通过 `db-migrate --bundle atomic-projection` 修复 | 保留领域初始化与离线索引修复 |
 | Runtime Experience/Skill 搜索文本与 FTS 索引 | 由已登记的 Server 领域步骤构建和校验；启动不重建 | 保留领域初始化与索引恢复 |
-| Runtime Topic Memory 索引、恢复表和检索配置 | 使用 `validate_only=True` 初始化；局部 Topic 恢复拒绝受管库 | 保留领域初始化；局部恢复只覆盖其登记的布局 |
+| Runtime Topic Memory 索引、恢复表和检索配置 | 工作子进程校验检索形态的单例记录。其他运行时使用 `validate_only=True` 初始化；局部 Topic 恢复拒绝受管库 | 保留领域初始化；局部恢复只覆盖其登记的布局 |
 | Processing 结构与所有权配置 | 启动时校验；配置变更走 `db-migrate --bundle processing` | 保留领域 bootstrap 和 `processing-migrate` |
 | `ServerIdentityRepository.initialize` | 检查 identity 表，不执行 DDL；创建 identity 值和显式轮换仍使用普通事务 | 保留支持并发的 identity 表初始化 |
 | 离线 Memory 归档 | Server 版本链在 `s1401` 登记结构，运行时准入检查该结构 | 旧 Memory 离线转换负责其归档和转换回执 |
