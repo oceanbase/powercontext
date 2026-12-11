@@ -454,9 +454,9 @@ def _fenced_code(text, language):
 
 def _markdown_literal(text):
     """Serialize extracted prose as literal text for the shared Markdown reader."""
-    text = re.sub(r"([\\`*_~\[\]&#<>])", r"\\\1", text)
-    text = re.sub(r"(?m)^([ \t]*)([-+=])", r"\1\\\2", text)
-    return re.sub(r"(?m)^([ \t]*)([0-9]+)([.)])(?=\s)", r"\1\2\\\3", text)
+    # Any position may become the beginning of a chunk, including inside a numbered list marker.
+    text = re.sub(r"([\\`*_~\[\]&#<>+=-])", r"\\\1", text)
+    return re.sub(r"(?<=[0-9])([.)])(?=\s)", r"\\\1", text)
 
 
 def _render(element, collapse):
@@ -875,7 +875,112 @@ def pack_markup(blocks: tuple[ParsedBlock, ...], maximum: int) -> list[ParsedBlo
     return packed
 
 
-def chunk_document(document: ParsedDocument, config, *, structured=True):  # noqa: C901
+def _escape_boundary(value, position):
+    """Keep a Markdown escape and its escaped character in the same fragment."""
+    beginning = position
+    while beginning and value[beginning - 1] == "\\":
+        beginning -= 1
+    return position - (position - beginning) % 2
+
+
+def _text_chunks(value, maximum, overlap, references=None, *, literal=False):  # noqa: C901
+    references = references or {}
+    included_references = set()
+    environment = {}
+    if references:
+        MarkdownIt("commonmark").parse("\n".join(references.values()), environment)
+    start = 0
+    while start < len(value):
+        end = min(len(value), start + maximum)
+        if end < len(value):
+            cuts = [
+                value.rfind(delimiter, start + maximum // 2, end)
+                for delimiter in ("\n\n", "\n", "。", ". ", "；", "; ")  # noqa: RUF001
+            ]
+            boundary = max(cuts)
+            if boundary > start:
+                end = boundary + 1
+        if literal and end < len(value):
+            end = _escape_boundary(value, end)
+            if end <= start:
+                raise ContentError("An escaped character does not fit the chunk size")  # noqa: TRY003
+        text = value[start:end]
+        if references:
+            while True:
+                needed = required_references(value[start:end], environment)
+                suffix = "\n\n" + "\n".join(needed.values()) if needed else ""
+                text = value[start:end] + suffix
+                excess = len(text) - maximum
+                if excess <= 0:
+                    break
+                end = max(start + 1, end - excess)
+            included_references.update(needed)
+        yield start, end, text
+        if end == len(value):
+            break
+        next_start = max(start + 1, end - overlap)
+        if literal:
+            next_start = _escape_boundary(value, next_start)
+        start = next_start if next_start > start else end
+    if references.keys() - included_references:
+        raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
+
+
+def _code_chunks(value, start, stop, language, maximum, overlap):
+    while start < stop:
+        # Serialized size grows monotonically with the payload. Binary search also bounds work
+        # for adversarial backtick runs that require a fence wider than the usual three ticks.
+        low, high, end = start + 1, min(stop, start + maximum), start
+        while low <= high:
+            middle = (low + high) // 2
+            if len(_fenced_code(value[start:middle], language)) <= maximum:
+                end, low = middle, middle + 1
+            else:
+                high = middle - 1
+        if end == start:
+            raise ContentError("A code fence does not fit the chunk size; increase max_chars")  # noqa: TRY003
+        if end < stop:
+            boundary = value.rfind("\n", start + (end - start) // 2, end)
+            if boundary > start:
+                end = boundary + 1
+        yield start, end, _fenced_code(value[start:end], language)
+        if end == stop:
+            break
+        start = max(start + 1, end - overlap)
+
+
+def _html_chunks(value, maximum, overlap):
+    """Split rendered HTML by Markdown structure, closing every code fragment independently."""
+    if len(value) <= maximum:
+        yield 0, len(value), value
+        return
+    lines = io.StringIO(value, newline="").readlines()
+    offsets = [0]
+    for line in lines:
+        offsets.append(offsets[-1] + len(line))
+    cursor = 0
+    for token in MarkdownIt("commonmark").parse(value):
+        if token.type != "fence" or token.map is None:
+            continue
+        first, last = token.map
+        opening, closing = offsets[first], offsets[last]
+        if value[cursor:opening].strip():
+            for start, end, text in _text_chunks(value[cursor:opening], maximum, overlap, literal=True):
+                yield cursor + start, cursor + end, text
+        if closing - opening <= maximum:
+            yield opening, closing, value[opening:closing]
+        else:
+            # HTML code is serialized by _fenced_code: remove its original opening/closing lines
+            # and the structural newline before the closing fence, then budget new fences.
+            payload_start, payload_end = offsets[first + 1], offsets[last - 1] - 1
+            yield from _code_chunks(value, payload_start, payload_end, token.info, maximum, overlap)
+        cursor = closing
+    if value[cursor:].strip():
+        for start, end, text in _text_chunks(value[cursor:], maximum, overlap, literal=True):
+            yield cursor + start, cursor + end, text
+
+
+def chunk_document(document: ParsedDocument, config, *, structured=True):
     maximum, overlap = config["max_chars"], config["overlap"]
     if overlap >= maximum:
         raise ContentError("Overlap must be smaller than chunk size")  # noqa: TRY003
@@ -888,39 +993,13 @@ def chunk_document(document: ParsedDocument, config, *, structured=True):  # noq
         packed = document.blocks
     chunks = []
     for block in packed:
-        value = block.text
         legacy = legacy_location(block.locator, legacy_lines=markdown)
-        references = dict(block.references)
-        included_references = set()
-        environment = {}
-        if references:
-            MarkdownIt("commonmark").parse("\n".join(references.values()), environment)
-        body_limit = maximum
-        start = 0
-        while start < len(value):
-            end = min(len(value), start + body_limit)
-            if end < len(value):
-                # Prefer paragraph/sentence boundaries; hard split only oversized individual blocks.
-                cuts = [
-                    value.rfind(delimiter, start + body_limit // 2, end)
-                    for delimiter in ("\n\n", "\n", "。", ". ", "；", "; ")  # noqa: RUF001
-                ]
-                boundary = max(cuts)
-                if boundary > start:
-                    end = boundary + 1
-            text = value[start:end]
-            if references:
-                # Only attach definitions used by this slice. Reserve their space in
-                # the configured limit instead of rejecting a link-heavy document.
-                while True:
-                    needed = required_references(value[start:end], environment)
-                    suffix = "\n\n" + "\n".join(needed.values()) if needed else ""
-                    text = value[start:end] + suffix
-                    excess = len(text) - maximum
-                    if excess <= 0:
-                        break
-                    end = max(start + 1, end - excess)
-                included_references.update(needed)
+        slices = (
+            _html_chunks(block.text, maximum, overlap)
+            if document.format == "html"
+            else _text_chunks(block.text, maximum, overlap, dict(block.references))
+        )
+        for start, end, text in slices:
             item = {
                 "text": text,
                 "heading_path": list(block.heading_path),
@@ -936,9 +1015,4 @@ def chunk_document(document: ParsedDocument, config, *, structured=True):  # noq
             chunks.append(item)
             if len(chunks) > 2000:
                 raise ContentError("Document exceeds 2000 chunks; split the input document")  # noqa: TRY003
-            if end == len(value):
-                break
-            start = max(start + 1, end - overlap)
-        if references.keys() - included_references:
-            raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
     return chunks

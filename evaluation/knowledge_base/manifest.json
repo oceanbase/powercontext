@@ -446,14 +446,14 @@
   },
   "parser_profiles": {
     ".htm": {
-      "config_digest": "9f8ad6e4b7bd1f9154ee154a106f7a8f12731b958bf498cd18e415fa105d5e15",
+      "config_digest": "8995d798a957564150c00c700ae6bb241ae239d8342dce2de7b623d5b42e6de9",
       "locator_version": 1,
       "model_digest": null,
       "parser": "trafilatura",
       "version": "2.4.0"
     },
     ".html": {
-      "config_digest": "9f8ad6e4b7bd1f9154ee154a106f7a8f12731b958bf498cd18e415fa105d5e15",
+      "config_digest": "8995d798a957564150c00c700ae6bb241ae239d8342dce2de7b623d5b42e6de9",
       "locator_version": 1,
       "model_digest": null,
       "parser": "trafilatura",

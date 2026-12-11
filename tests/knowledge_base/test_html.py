@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import sys
+from html import escape
 from pathlib import Path
 
 import pytest
@@ -643,3 +644,64 @@ def test_preformatted_wrapper_around_structured_children_leaves_no_empty_code_ch
 def test_whitespace_only_preformatted_body_leaves_no_code_chunk():
     blocks = parse_html(b"<html><body><article><p>Deploy the service.</p><pre>   </pre></article></body></html>")
     assert [block.locator.block for block in blocks] == ["paragraph"]
+
+
+@pytest.mark.parametrize("overlap", [0, 20])
+@pytest.mark.parametrize(
+    "code", ["\n".join(f"# step {i}\nmake build TARGET={i}" for i in range(30)), "`" * 150 + "# literal <img> " * 30]
+)
+def test_each_fragment_of_a_long_code_block_is_independently_fenced(code, overlap):
+    source = f"<html><body><article><pre>{escape(code)}</pre></article></body></html>".encode()
+    document = content.parse_document(source, "guide.html")
+    chunks = content.chunk_document(document, {"max_chars": 80, "overlap": overlap}, structured=False)
+    assert len(chunks) > 1
+    recovered = ""
+    covered = chunks[0]["locator"]["block_char_start"]
+    for chunk in chunks:
+        assert len(chunk["text"]) <= 80
+        tokens = MarkdownIt("commonmark").parse(chunk["text"])
+        assert [token.type for token in tokens] == ["fence"]
+        payload = tokens[0].content.removesuffix("\n")
+        start, end = (chunk["locator"][key] for key in ("block_char_start", "block_char_end"))
+        assert payload == document.blocks[0].text[start:end]
+        assert start <= covered < end
+        recovered += payload[covered - start :]
+        covered = end
+    assert recovered == code
+
+
+def test_long_mixed_quote_preserves_prose_and_fenced_code_in_separate_chunks():
+    code = "\n".join(f"# comment {i}\nmake test {i}" for i in range(20))
+    source = (
+        f"<html><body><article><blockquote><p>Before.</p><pre>{code}</pre><p>After.</p></blockquote></article></body></html>"
+    ).encode()
+    chunks = parse(source, "guide.html", {"max_chars": 80, "overlap": 0})
+    assert chunks[0]["text"].strip() == "Before."
+    assert chunks[-1]["text"].strip() == "After."
+    assert all(chunk["source_locator"]["block"] == "quote" for chunk in chunks)
+    for chunk in chunks[1:-1]:
+        assert [token.type for token in MarkdownIt("commonmark").parse(chunk["text"])] == ["fence"]
+
+
+@pytest.mark.parametrize("overlap", [0, 17, 79])
+def test_splitting_literal_html_prose_cannot_create_markdown_syntax(overlap):
+    prose = r"\*literal* _label_ [link](url) <img> &copy; `ticks` 12. item + item - item = end " * 3
+    source = f"<html><body><article><p>{escape(prose)}</p></article></body></html>".encode()
+    document = content.parse_document(source, "guide.html")
+    chunks = content.chunk_document(document, {"max_chars": 80, "overlap": overlap}, structured=False)
+    assert len(chunks) > 1
+    recovered = ""
+    covered = 0
+    for chunk in chunks:
+        assert len(chunk["text"]) <= 80
+        tokens = MarkdownIt("commonmark").parse(chunk["text"])
+        assert [token.type for token in tokens] == ["paragraph_open", "inline", "paragraph_close"]
+        children = tokens[1].children
+        assert children is not None
+        assert {token.type for token in children} == {"text"}
+        start, end = (chunk["locator"][key] for key in ("block_char_start", "block_char_end"))
+        assert chunk["text"] == document.blocks[0].text[start:end]
+        assert start < end and start <= covered <= end
+        recovered += chunk["text"][covered - start :]
+        covered = end
+    assert recovered == document.blocks[0].text
