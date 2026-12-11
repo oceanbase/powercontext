@@ -1195,7 +1195,11 @@ impl ConnectionManager {
                 &mut cancelled,
                 self.identity_unchanged(&api, &identity, server_id.as_deref(), generation),
             )
-            .await?;
+            .await
+            .map_err(|error| ApiFailure {
+                dispatched: false,
+                ..error
+            })?;
             {
                 let inner = self.lock()?;
                 if inner.generation != generation {
@@ -1301,7 +1305,11 @@ impl ConnectionManager {
                 &mut cancelled,
                 self.identity_unchanged(&api, &identity, server_id.as_deref(), generation),
             )
-            .await?;
+            .await
+            .map_err(|error| ApiFailure {
+                dispatched: false,
+                ..error
+            })?;
             let (effective_context_references, effective_external_references) = {
                 let inner = self.lock()?;
                 if inner.generation != generation {

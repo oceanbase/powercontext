@@ -856,7 +856,7 @@ pub fn validate_external_references(
         if reference.kind.trim().is_empty()
             || reference.kind.chars().count() > 128
             || reference.value.trim().is_empty()
-            || reference.value.chars().count() > 256
+            || reference.value.chars().count() > 2000
             || !seen.insert((reference.kind.as_str(), reference.value.as_str()))
         {
             return Err(SafeError::InvalidInput);

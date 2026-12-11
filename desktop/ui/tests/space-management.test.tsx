@@ -418,78 +418,198 @@ test("App wires TopBar create and rename actions on native connections and hides
   expect(screen.queryByRole("menuitem", { name: "重命名当前空间" })).toBeNull();
 });
 
-test("RenameSpaceDialog uses refreshed generation without parent rerender and offers refresh on uncertain timeout", async () => {
+test.each(["timeout", "invalid_response", "response_too_large"])(
+  "RenameSpaceDialog requires refresh after dispatched %s and uses the refreshed generation",
+  async (code) => {
+    const user = userEvent.setup();
+    const initialState = connectedState();
+    const initialScope = initialState.active!.scope!;
+    const refreshedScope: ScopeDescriptor = {
+      ...initialScope,
+      title: "Updated on Server",
+      version: 4,
+    };
+    const refreshedState = connectedState(undefined, refreshedScope, 3);
+    const finalScope: ScopeDescriptor = {
+      ...refreshedScope,
+      title: "Confirmed Title",
+      version: 5,
+    };
+    const finalState = connectedState(undefined, finalScope, 4);
+
+    vi.mocked(desktopApi.updateScope)
+      .mockRejectedValueOnce({
+        code,
+        requestId: null,
+        dispatched: true,
+      })
+      .mockResolvedValueOnce({ scope: finalScope, state: finalState });
+    vi.mocked(desktopApi.selectScope).mockResolvedValueOnce(refreshedState);
+
+    const onUpdated = vi.fn();
+    render(
+      <RenameSpaceDialog
+        language="en"
+        state={initialState}
+        scope={initialScope}
+        preview={false}
+        onClose={() => {}}
+        onUpdated={onUpdated}
+        returnFocus={() => null}
+      />,
+    );
+
+    const titleInput = screen.getByLabelText("Space name");
+    await user.clear(titleInput);
+    await user.type(titleInput, "Confirmed Title");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect((await screen.findByRole("alert")).textContent).toMatch(
+      /uncertain/i,
+    );
+    await user.type(titleInput, "{end}{backspace}e");
+    const save = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Save changes",
+    });
+    expect(save.disabled).toBe(true);
+    await user.click(save);
+    expect(desktopApi.updateScope).toHaveBeenCalledTimes(1);
+    await user.click(
+      screen.getByRole("button", { name: "Refresh latest space" }),
+    );
+    await waitFor(() =>
+      expect(desktopApi.selectScope).toHaveBeenCalledWith(2, "scope-default"),
+    );
+
+    // Even without parent rerendering `state`, Save sends the refreshed generation 3 and version 4.
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() =>
+      expect(onUpdated).toHaveBeenCalledWith(finalScope, finalState),
+    );
+    expect(desktopApi.updateScope).toHaveBeenLastCalledWith(
+      3,
+      "scope-default",
+      4,
+      "Confirmed Title",
+      "Initial space summary",
+      "scope-root",
+      ["ctx-1"],
+      [{ kind: "repo", value: "oceanbase/powercontext" }],
+    );
+  },
+);
+
+test("CreateSpaceDialog can create a same-named space under a parent beyond the first 50", async () => {
   const user = userEvent.setup();
-  const initialState = connectedState();
-  const initialScope = initialState.active!.scope!;
-  const refreshedScope: ScopeDescriptor = {
-    ...initialScope,
-    title: "Updated on Server",
-    version: 4,
-  };
-  const refreshedState = connectedState(undefined, refreshedScope, 3);
-  const finalScope: ScopeDescriptor = {
-    ...refreshedScope,
-    title: "Confirmed Title",
-    version: 5,
-  };
-  const finalState = connectedState(undefined, finalScope, 4);
-
-  vi.mocked(desktopApi.updateScope)
-    .mockRejectedValueOnce({
-      code: "timeout",
-      requestId: null,
-      dispatched: true,
-    })
-    .mockResolvedValueOnce({ scope: finalScope, state: finalState });
-  vi.mocked(desktopApi.selectScope).mockResolvedValueOnce(refreshedState);
-
-  const onUpdated = vi.fn();
+  const state = connectedState();
+  const scope = state.active!.scope!;
+  const firstPage = Array.from({ length: 50 }, (_, index) => ({
+    ...scope,
+    scope_id: `s-${index}`,
+    title: `Space ${index}`,
+  }));
+  const parent = { ...scope, scope_id: "s-50", title: "Another parent" };
+  vi.mocked(desktopApi.scopes)
+    .mockResolvedValueOnce({ items: firstPage, next_cursor: "next" })
+    .mockRejectedValueOnce({ code: "network" })
+    .mockResolvedValueOnce({ items: [parent], next_cursor: null });
+  vi.mocked(desktopApi.createScope).mockResolvedValueOnce({ scope, state });
   render(
-    <RenameSpaceDialog
+    <CreateSpaceDialog
       language="en"
-      state={initialState}
-      scope={initialScope}
+      state={state}
       preview={false}
-      onClose={() => {}}
-      onUpdated={onUpdated}
+      onClose={vi.fn()}
+      onCreated={vi.fn()}
       returnFocus={() => null}
     />,
   );
-
-  const titleInput = screen.getByLabelText("Space name");
-  await user.clear(titleInput);
-  await user.type(titleInput, "Confirmed Title");
-  await user.click(screen.getByRole("button", { name: "Save changes" }));
-
-  expect((await screen.findByRole("alert")).textContent).toMatch(/uncertain/i);
-  await user.type(titleInput, "{end}{backspace}e");
-  const save = screen.getByRole<HTMLButtonElement>("button", {
-    name: "Save changes",
-  });
-  expect(save.disabled).toBe(true);
-  await user.click(save);
-  expect(desktopApi.updateScope).toHaveBeenCalledTimes(1);
   await user.click(
-    screen.getByRole("button", { name: "Refresh latest space" }),
+    await screen.findByRole("button", { name: "Load more parent spaces" }),
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "Retry loading parent spaces" }),
   );
   await waitFor(() =>
-    expect(desktopApi.selectScope).toHaveBeenCalledWith(2, "scope-default"),
+    expect(
+      screen.queryByRole("button", { name: "Load more parent spaces" }),
+    ).toBeNull(),
   );
+  expect(desktopApi.scopes).toHaveBeenLastCalledWith(2, "", "next");
+  expect(screen.getByRole("option", { name: "Space 0" })).toBeTruthy();
+  await user.selectOptions(
+    screen.getByRole("combobox", { name: "Parent space (optional)" }),
+    await screen.findByRole("option", { name: "Another parent" }),
+  );
+  await user.type(screen.getByLabelText("Space name"), "Space 0");
+  await user.type(
+    screen.getByLabelText("Space description"),
+    "Different project",
+  );
+  await user.click(screen.getByRole("button", { name: "Create space" }));
+  expect(desktopApi.createScope).toHaveBeenCalledWith(
+    2,
+    "Space 0",
+    "Different project",
+    expect.any(String),
+    "s-50",
+  );
+});
 
-  // Even without parent rerendering `state`, Save sends the refreshed generation 3 and version 4.
+test("RenameSpaceDialog refreshes the connection after an identity read fails before the write", async () => {
+  const user = userEvent.setup();
+  const state = connectedState();
+  const disconnected = {
+    ...state,
+    active: null,
+    generation: state.generation + 1,
+  };
+  const onState = vi.fn();
+  vi.mocked(desktopApi.state).mockResolvedValue(disconnected);
+  vi.mocked(desktopApi.updateScope).mockRejectedValue({
+    code: "network",
+    dispatched: false,
+  });
+  render(
+    <RenameSpaceDialog
+      language="en"
+      state={state}
+      scope={state.active!.scope!}
+      preview={false}
+      onClose={vi.fn()}
+      onUpdated={vi.fn()}
+      onState={onState}
+      returnFocus={() => null}
+    />,
+  );
+  await user.type(screen.getByLabelText("Space name"), " edit");
   await user.click(screen.getByRole("button", { name: "Save changes" }));
-  await waitFor(() =>
-    expect(onUpdated).toHaveBeenCalledWith(finalScope, finalState),
+  await waitFor(() => expect(onState).toHaveBeenCalledWith(disconnected));
+  expect(screen.getByRole("alert").textContent).not.toMatch(/uncertain/i);
+  expect(
+    screen.queryByRole("button", { name: "Refresh latest space" }),
+  ).toBeNull();
+});
+
+test("CreateSpaceDialog preserves preview-only duplicate-title validation", async () => {
+  const user = userEvent.setup();
+  const state = connectedState();
+  render(
+    <CreateSpaceDialog
+      language="en"
+      state={state}
+      preview
+      onClose={vi.fn()}
+      onCreated={vi.fn()}
+      returnFocus={() => null}
+    />,
   );
-  expect(desktopApi.updateScope).toHaveBeenLastCalledWith(
-    3,
-    "scope-default",
-    4,
-    "Confirmed Title",
-    "Initial space summary",
-    "scope-root",
-    ["ctx-1"],
-    [{ kind: "repo", value: "oceanbase/powercontext" }],
+  await user.type(
+    screen.getByLabelText("Space name"),
+    state.active!.scope!.title,
   );
+  await user.click(screen.getByRole("button", { name: "Create space" }));
+  expect(screen.getByText(/already exists in this connection/i)).toBeTruthy();
+  expect(desktopApi.scopes).not.toHaveBeenCalled();
+  expect(desktopApi.createScope).not.toHaveBeenCalled();
 });

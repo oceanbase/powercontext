@@ -745,3 +745,46 @@ async fn update_scope_sends_put_with_expected_version_and_maps_409_and_403() {
     assert_eq!(bad.code, SafeError::InvalidInput);
     assert!(!bad.dispatched);
 }
+
+#[tokio::test]
+async fn scope_update_preserves_long_external_values_and_reports_unreadable_receipt() {
+    use powercontext_desktop::transport::wire::ScopeExternalReference;
+    let (api, request) = fixture(200, "incomplete response").await;
+    let mut reference = ScopeExternalReference {
+        kind: "document".into(),
+        value: "界".repeat(2001),
+    };
+    let rejected = api
+        .update_scope(
+            "s",
+            1,
+            "Renamed",
+            "Summary",
+            None,
+            None,
+            Some(std::slice::from_ref(&reference)),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(rejected.code, SafeError::InvalidInput);
+    assert!(!rejected.dispatched);
+    reference.value.pop();
+    let uncertain = api
+        .update_scope(
+            "s",
+            1,
+            "Renamed",
+            "Summary",
+            None,
+            None,
+            Some(std::slice::from_ref(&reference)),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(uncertain.code, SafeError::InvalidResponse);
+    assert!(uncertain.dispatched);
+    let raw = request.await.unwrap();
+    let body: serde_json::Value =
+        serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(body["external_references"][0]["value"], reference.value);
+}

@@ -91,7 +91,13 @@ function mergeUniqueScopes(
 function isUncertainDispatchedFailure(error: unknown): boolean {
   if (!isDispatchedFailure(error)) return false;
   const code = connectionErrorCode(error);
-  return code === "timeout" || code === "network" || code === "server";
+  return (
+    code === "timeout" ||
+    code === "network" ||
+    code === "server" ||
+    code === "invalid_response" ||
+    code === "response_too_large"
+  );
 }
 
 function localizedLabel(
@@ -127,7 +133,12 @@ function getCreateTitleError(
 function createScopeErrorMessage(error: unknown, language: Language): string {
   const zh = language === "zh";
   const code = connectionErrorCode(error);
-  const dispatched = isDispatchedFailure(error);
+
+  if (isUncertainDispatchedFailure(error)) {
+    return zh
+      ? "请求结果尚不确定，记忆空间可能已在服务端创建。直接重试将复用同一幂等键，不会重复创建。"
+      : "The request outcome is uncertain and the space may already exist on the Server. Retrying now reuses the same idempotency key to avoid duplicates.";
+  }
   switch (code) {
     case "forbidden":
       return zh
@@ -149,15 +160,6 @@ function createScopeErrorMessage(error: unknown, language: Language): string {
       return zh
         ? "当前连接或上下文已变化，请确认目标服务后重新创建。"
         : "The active connection or context changed. Confirm the target service and try again.";
-    case "timeout":
-    case "network":
-    case "server":
-      if (dispatched) {
-        return zh
-          ? "请求结果尚不确定，记忆空间可能已在服务端创建。直接重试将复用同一幂等键，不会重复创建。"
-          : "The request outcome is uncertain and the space may already exist on the Server. Retrying now reuses the same idempotency key to avoid duplicates.";
-      }
-      return connectionError(error, language);
     default:
       return connectionError(error, language);
   }
@@ -166,7 +168,12 @@ function createScopeErrorMessage(error: unknown, language: Language): string {
 function updateScopeErrorMessage(error: unknown, language: Language): string {
   const zh = language === "zh";
   const code = connectionErrorCode(error);
-  const dispatched = isDispatchedFailure(error);
+
+  if (isUncertainDispatchedFailure(error)) {
+    return zh
+      ? "更新结果尚不确定，请刷新最新空间信息确认服务端状态后再试。"
+      : "The update outcome is uncertain. Refresh the latest space details to confirm Server state before retrying.";
+  }
   switch (code) {
     case "forbidden":
       return zh
@@ -188,18 +195,117 @@ function updateScopeErrorMessage(error: unknown, language: Language): string {
       return zh
         ? "当前连接或记忆空间已切换，请重新打开当前空间后再编辑。"
         : "The active connection or memory space changed. Reopen the current space before editing.";
-    case "timeout":
-    case "network":
-    case "server":
-      if (dispatched) {
-        return zh
-          ? "更新结果尚不确定，请刷新最新空间信息确认服务端状态后再试。"
-          : "The update outcome is uncertain. Refresh the latest space details to confirm Server state before retrying.";
-      }
-      return connectionError(error, language);
     default:
       return connectionError(error, language);
   }
+}
+
+function ParentSpaceField({
+  language,
+  activeScope,
+  preview,
+  generation,
+  value,
+  onChange,
+}: {
+  language: Language;
+  activeScope?: ScopeDescriptor | null;
+  preview: boolean;
+  generation?: number;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const zh = language === "zh";
+  const [items, setItems] = useState<ScopeDescriptor[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [request, setRequest] = useState<{ cursor: string | null }>({
+    cursor: null,
+  });
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<{ reason: unknown } | null>(null);
+  useEffect(() => {
+    if (generation === undefined) return;
+    let current = true;
+    setLoading(true);
+    setLoadError(null);
+    void desktopApi.scopes(generation, "", request.cursor).then(
+      (page) => {
+        if (!current) return;
+        setItems((previous) =>
+          request.cursor ? [...previous, ...page.items] : page.items,
+        );
+        setNextCursor(page.next_cursor ?? null);
+        setLoading(false);
+      },
+      (error: unknown) => {
+        if (!current) return;
+        setLoadError({ reason: error });
+        setLoading(false);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [generation, request]);
+
+  const choices = mergeUniqueScopes(
+    preview ? previewScopes(language) : items,
+    activeScope,
+  );
+  if (!choices.length && !loadError && !nextCursor) return null;
+  return (
+    <>
+      <Field>
+        <FieldLabel htmlFor="create-space-parent">
+          {zh ? "父级空间（可选）" : "Parent space (optional)"}
+        </FieldLabel>
+        <Select value={value} onValueChange={onChange}>
+          <SelectTrigger
+            id="create-space-parent"
+            aria-label={zh ? "父级空间（可选）" : "Parent space (optional)"}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={NO_PARENT_VALUE}>
+              {zh ? "无（顶层独立空间）" : "None (top-level space)"}
+            </SelectItem>
+            {choices.map((candidate) => (
+              <SelectItem key={candidate.scope_id} value={candidate.scope_id}>
+                {candidate.title}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </Field>
+      {loadError && (
+        <PageFeedback
+          compact
+          kind="error"
+          title={connectionError(loadError.reason, language)}
+        />
+      )}
+      {(nextCursor || loadError) && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={loading}
+          onClick={() =>
+            setRequest({ cursor: loadError ? request.cursor : nextCursor })
+          }
+        >
+          {loadError
+            ? zh
+              ? "重试加载父级空间"
+              : "Retry loading parent spaces"
+            : zh
+              ? "加载更多父级空间"
+              : "Load more parent spaces"}
+        </Button>
+      )}
+    </>
+  );
 }
 
 export function CreateSpaceDialog({
@@ -240,7 +346,6 @@ export function CreateSpaceDialog({
   const [title, setTitle] = useState("");
   const [summary, setSummary] = useState("");
   const [parentScopeId, setParentScopeId] = useState<string>(NO_PARENT_VALUE);
-  const [availableScopes, setAvailableScopes] = useState<ScopeDescriptor[]>([]);
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -252,34 +357,19 @@ export function CreateSpaceDialog({
   useEffect(() => {
     if (previousGeneration.current !== activeGeneration) {
       previousGeneration.current = activeGeneration;
+      setParentScopeId(NO_PARENT_VALUE);
       idempotencyKeyRef.current = null;
     }
   }, [activeGeneration]);
 
-  useEffect(() => {
-    if (!canListScopes || activeGeneration === undefined) return;
-    let mounted = true;
-    void desktopApi.scopes(activeGeneration, "", null).then(
-      (page) => {
-        if (mounted) setAvailableScopes(page.items);
-      },
-      () => {
-        // Parent selection and duplicate hints are best-effort; creation remains server-validated.
-      },
-    );
-    return () => {
-      mounted = false;
-    };
-  }, [activeGeneration, canListScopes]);
-
   const normalizedTitle = title.trim();
   const normalizedSummary = summary.trim();
-  const existingScopes = previewScope
-    ? mergeUniqueScopes(previewScopes(language), active?.scope)
-    : mergeUniqueScopes(availableScopes, active?.scope);
   const duplicateTitle =
+    previewScope &&
     normalizedTitle.length > 0 &&
-    existingScopes.some((scope) => scope.title.trim() === normalizedTitle);
+    mergeUniqueScopes(previewScopes(language), active?.scope).some(
+      (scope) => scope.title.trim() === normalizedTitle,
+    );
 
   const titleError = getCreateTitleError(
     submitted,
@@ -363,7 +453,8 @@ export function CreateSpaceDialog({
       setError(createScopeErrorMessage(reason, language));
       if (
         onState &&
-        (code === "stale_context" ||
+        (!isDispatchedFailure(reason) ||
+          code === "stale_context" ||
           code === "unauthorized" ||
           code === "not_connected")
       ) {
@@ -459,42 +550,18 @@ export function CreateSpaceDialog({
                   </FieldError>
                 )}
               </Field>
-              {existingScopes.length > 0 && (
-                <Field>
-                  <FieldLabel htmlFor="create-space-parent">
-                    {zh ? "父级空间（可选）" : "Parent space (optional)"}
-                  </FieldLabel>
-                  <Select
-                    value={parentScopeId}
-                    onValueChange={(value) => {
-                      setParentScopeId(value);
-                      resetSubmissionKey();
-                    }}
-                  >
-                    <SelectTrigger
-                      id="create-space-parent"
-                      aria-label={
-                        zh ? "父级空间（可选）" : "Parent space (optional)"
-                      }
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={NO_PARENT_VALUE}>
-                        {zh ? "无（顶层独立空间）" : "None (top-level space)"}
-                      </SelectItem>
-                      {existingScopes.map((candidate) => (
-                        <SelectItem
-                          key={candidate.scope_id}
-                          value={candidate.scope_id}
-                        >
-                          {candidate.title}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </Field>
-              )}
+              <ParentSpaceField
+                key={activeGeneration}
+                language={language}
+                activeScope={active?.scope}
+                preview={previewScope}
+                generation={canListScopes ? activeGeneration : undefined}
+                value={parentScopeId}
+                onChange={(value) => {
+                  setParentScopeId(value);
+                  resetSubmissionKey();
+                }}
+              />
             </fieldset>
           </DialogBody>
           <DialogFooter>
@@ -635,7 +702,7 @@ export function RenameSpaceDialog({
           : `Loaded the latest Server version (v${latest.version}): name "${latest.title}"${latest.summary ? `, description "${latest.summary}"` : ""}. Review your changes before saving again.`,
       );
     } catch (reason: unknown) {
-      setError(updateScopeErrorMessage(reason, language));
+      setError(connectionError(reason, language));
       if (onState) void refreshConnectionState(onState);
     } finally {
       setRefreshing(false);
@@ -692,7 +759,8 @@ export function RenameSpaceDialog({
       setError(updateScopeErrorMessage(reason, language));
       if (
         onState &&
-        (code === "stale_context" ||
+        (!isDispatchedFailure(reason) ||
+          code === "stale_context" ||
           code === "unauthorized" ||
           code === "not_connected")
       ) {

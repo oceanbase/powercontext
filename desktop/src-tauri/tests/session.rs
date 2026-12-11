@@ -565,6 +565,44 @@ async fn mutation_fixture() -> MutationFixture {
 }
 
 #[tokio::test]
+async fn failed_identity_read_does_not_report_a_dispatched_scope_write() {
+    for create in [true, false] {
+        let server = mutation_fixture().await;
+        let dir = tempfile::tempdir().unwrap();
+        let manager = manager(&dir);
+        let id = add(&manager, "A", &server.endpoint);
+        let generation = manager.check(&id, true).await.unwrap().generation;
+        // Stop the fixture after activation; only the identity GET can reach the transport.
+        server.task.abort();
+        while !server.task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        let result = if create {
+            manager
+                .create_scope(generation, "New", "Summary", "idem", None, None)
+                .await
+        } else {
+            manager
+                .update_scope(
+                    generation,
+                    "scope-existing",
+                    1,
+                    "New",
+                    "Summary",
+                    None,
+                    None,
+                    None,
+                )
+                .await
+        };
+        let error = result.err().unwrap();
+        assert_eq!(error.code, SafeError::Network);
+        assert!(!error.dispatched);
+        assert!(server.captured_bodies.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn create_scope_updates_active_state_enforces_403_and_isolates_stale_generations() {
     let server = mutation_fixture().await;
     let dir = tempfile::tempdir().unwrap();
