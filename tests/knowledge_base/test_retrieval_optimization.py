@@ -861,3 +861,45 @@ def test_store_prepare_offloads_row_building_to_worker_thread(tmp_path, monkeypa
         assert all(tid != main_tid for tid in observed_threads)
 
     asyncio.run(scenario())
+
+
+def test_independent_identifier_mentions_and_empty_document(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, _, ingest):
+            await ingest("empty", "c", "customer_order.md", "")
+            await ingest("full", "c", "prod.customer_orders.md", "orders data")
+            hits, signals = await kb.search_with_signals(
+                ["s1"], "比较 prod.customer_orders 和 customer_order", "fts", 10, include_identifier_signals=True
+            )
+            assert hits and [s["identifier"] for s in signals] == ["prod.customer_orders", "customer_order"]
+            assert [s["candidates"][0]["document_id"] for s in signals] == ["full", "empty"]
+            assert all(s["status"] == "resolved_object" for s in signals)
+            assert extract_high_confidence_identifiers("prod.customer_orders") == ["prod.customer_orders"]
+
+    asyncio.run(scenario())
+
+
+def test_alias_limits_apply_within_path_and_probe_batches_document_versions(tmp_path, monkeypatch):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("target", "c", "guide/info.md", "# Info\n\nInfo prod.orders")
+            await ingest("outside", "c", "archive/src.md", "[prod.orders](../guide/info.md) " * 120)
+            hits, _ = await kb.search_with_signals(["s1"], "prod.orders", "fts", 10, path_prefix="guide/")
+            assert hits and all("anchor_alias" not in h["match_reasons"] for h in hits)
+            await ingest("inside", "c", "guide/src.md", "[prod.orders](info.md)")
+            rows = await store.links_by_anchor(["s1"], "prod.orders", path_prefix="guide/", limit=1)
+            assert len(rows) == 1 and rows[0]["source_document_id"] == "inside"
+            await ingest("mention", "c", "many.md", "\n\n".join(f"## {i}\n\nwidget.service" for i in range(510)))
+            original = store.doc_index_rows
+            batches = []
+
+            async def counted(keys):
+                batches.append(keys)
+                return await original(keys)
+
+            monkeypatch.setattr(store, "doc_index_rows", counted)
+            (signal,) = await kb._probe_identifier_signals(["s1"], "widget.service", "fts", {})
+            assert signal["status"] == "unverified"
+            assert len(batches) == 1 and len(batches[0]) == 1
+
+    asyncio.run(scenario())

@@ -864,6 +864,25 @@ class KnowledgeBase:
 
         signals = []
         max_candidates = 10
+        index_cache = {}
+
+        def record_definition(row, head, via):
+            nonlocal truncated
+            key = (row["scope_id"], row["document_id"])
+            if key in resolved_keys:
+                return
+            if len(resolved_docs) >= max_candidates:
+                truncated = True
+                return
+            resolved_keys.add(key)
+            resolved_docs.append({
+                "scope_id": key[0],
+                "document_id": key[1],
+                "revision": head.ref.revision,
+                "relative_path": row["relative_path"],
+                "via": via,
+            })
+
         for ident in high_conf:
             if mode == "vector":
                 signals.append({"identifier": ident, "status": "unverified", "reason": "vector_mode_skips_exact"})
@@ -873,7 +892,9 @@ class KnowledgeBase:
             truncated = False
 
             # 1. Check active explicit link aliases by anchor_identifier.
-            alias_rows = await self.store.links_by_anchor(scopes, ident, collection_id=collection_id, limit=100)
+            alias_rows = await self.store.links_by_anchor(
+                scopes, ident, collection_id=collection_id, path_prefix=path_prefix, limit=100
+            )
             for lrow in alias_rows:
                 src_head = await self._active_head(heads, lrow["scope_id"], lrow["source_document_id"])
                 if src_head is None or src_head.content.get("result_id") != lrow["result_id"]:
@@ -889,19 +910,7 @@ class KnowledgeBase:
                     tgt_head = await self._active_head(heads, trow["scope_id"], trow["document_id"])
                     if tgt_head is None or tgt_head.content.get("result_id") != trow["result_id"]:
                         continue
-                    rk = (trow["scope_id"], trow["document_id"])
-                    if rk not in resolved_keys:
-                        if len(resolved_docs) >= max_candidates:
-                            truncated = True
-                            break
-                        resolved_keys.add(rk)
-                        resolved_docs.append({
-                            "scope_id": trow["scope_id"],
-                            "document_id": trow["document_id"],
-                            "revision": tgt_head.ref.revision,
-                            "relative_path": trow["relative_path"],
-                            "via": "anchor_alias",
-                        })
+                    record_definition(trow, tgt_head, "anchor_alias")
 
             # 2. Batched FTS short-hash probe for object identifiers and text mentions.
             token = identifier_token(ident)
@@ -909,35 +918,36 @@ class KnowledgeBase:
             exhausted = False
             for probe_limit in (100, 500):
                 fts_rows = await self.store.fts_rows_for_token(scopes, token, limit=probe_limit)
-                for frow in fts_rows:
-                    head = await self._active_head(heads, frow["scope_id"], frow["document_id"])
-                    if head is None or head.content.get("result_id") != frow["result_id"]:
+                keys = dict.fromkeys((r["scope_id"], r["document_id"], r["result_id"]) for r in fts_rows)
+                pending = [key for key in keys if key not in index_cache]
+                if pending:
+                    batch = await self.store.doc_index_rows(pending)
+                    index_cache.update((key, batch.get(key)) for key in pending)
+                for key in keys:
+                    scope, document, result = key
+                    head = await self._active_head(heads, scope, document)
+                    if head is None or head.content.get("result_id") != result:
                         continue
-                    di = await self.store.doc_index_row(frow["scope_id"], frow["document_id"], frow["result_id"])
+                    di = index_cache[key]
                     if not in_range(di or head.content):
                         continue
                     text_mention_hit = True
-                    if di and ident in (di.get("identifiers_json") or []):
-                        rk = (frow["scope_id"], frow["document_id"])
-                        if rk not in resolved_keys:
-                            if len(resolved_docs) >= max_candidates:
-                                truncated = True
-                                break
-                            resolved_keys.add(rk)
-                            resolved_docs.append({
-                                "scope_id": frow["scope_id"],
-                                "document_id": frow["document_id"],
-                                "revision": head.ref.revision,
-                                "relative_path": di["relative_path"],
-                                "via": "doc_identifier",
-                            })
+                    if di and ident in di["identifiers_json"]:
+                        record_definition(di, head, "doc_identifier")
                 if len(fts_rows) < probe_limit:
                     exhausted = True
                     break
                 if resolved_docs and truncated:
                     break
 
-            complete = exhausted and not has_legacy and len(alias_rows) < 100
+            empty_rows = await self.store.empty_identifier_docs(
+                scopes, ident, collection_id=collection_id, path_prefix=path_prefix, limit=100
+            )
+            for row in empty_rows:
+                head = await self._active_head(heads, row["scope_id"], row["document_id"])
+                if head is not None and head.content.get("result_id") == row["result_id"]:
+                    record_definition(row, head, "doc_identifier")
+            complete = exhausted and not has_legacy and len(alias_rows) < 100 and len(empty_rows) < 100
             if resolved_docs:
                 signals.append({
                     "identifier": ident,
@@ -1034,7 +1044,9 @@ class KnowledgeBase:
         alias_boost_chunks: set[tuple[str, str, str]] = set()
         if mode != "vector" and query_ids:
             for ident in list(query_ids)[:5]:
-                for lrow in await self.store.links_by_anchor(scopes, ident, collection_id=collection_id, limit=50):
+                for lrow in await self.store.links_by_anchor(
+                    scopes, ident, collection_id=collection_id, path_prefix=path_prefix, limit=50
+                ):
                     src_head = await self._active_head(heads, lrow["scope_id"], lrow["source_document_id"])
                     if src_head is None or src_head.content.get("result_id") != lrow["result_id"]:
                         continue

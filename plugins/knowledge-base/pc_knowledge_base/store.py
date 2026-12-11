@@ -722,7 +722,7 @@ class Store:
         async with self.engine.connect() as c:
             return [dict(row) for row in (await c.execute(stmt)).mappings()]
 
-    async def links_by_anchor(self, scopes, anchor_identifier, *, collection_id=None, limit=50):
+    async def links_by_anchor(self, scopes, anchor_identifier, *, collection_id=None, path_prefix=None, limit=50):
         if not scopes or not anchor_identifier:
             return []
         stmt = select(links).where(
@@ -731,7 +731,37 @@ class Store:
         )
         if collection_id:
             stmt = stmt.where(links.c.collection_id == collection_id)
+        if path_prefix:
+            stmt = stmt.join(
+                doc_index,
+                and_(
+                    doc_index.c.scope_id == links.c.scope_id,
+                    doc_index.c.document_id == links.c.source_document_id,
+                    doc_index.c.result_id == links.c.result_id,
+                ),
+            ).where(
+                self._path_prefix_filter(doc_index.c.relative_path, path_prefix),
+                self._path_prefix_filter(links.c.target_path, path_prefix),
+            )
         stmt = stmt.order_by(links.c.link_id).limit(limit)
+        async with self.engine.connect() as c:
+            return [dict(row) for row in (await c.execute(stmt)).mappings()]
+
+    async def empty_identifier_docs(self, scopes, identifier, *, collection_id, path_prefix, limit):
+        # A zero-chunk revision has no first lexical row to carry its document identifiers.
+        if self.backend == "sqlite":
+            identifiers = func.json_each(doc_index.c.identifiers_json).table_valued("value")
+            matches = select(1).select_from(identifiers).where(identifiers.c.value == identifier).exists()
+            empty = func.json_array_length(doc_index.c.outline_json) == 0
+        else:
+            matches = func.json_contains(doc_index.c.identifiers_json, func.json_quote(identifier))
+            empty = func.json_length(doc_index.c.outline_json) == 0
+        stmt = select(doc_index).where(doc_index.c.scope_id.in_(scopes), empty, matches)
+        if collection_id:
+            stmt = stmt.where(doc_index.c.collection_id == collection_id)
+        if path_prefix:
+            stmt = stmt.where(self._path_prefix_filter(doc_index.c.relative_path, path_prefix))
+        stmt = stmt.order_by(doc_index.c.scope_id, doc_index.c.document_id, doc_index.c.result_id).limit(limit)
         async with self.engine.connect() as c:
             return [dict(row) for row in (await c.execute(stmt)).mappings()]
 

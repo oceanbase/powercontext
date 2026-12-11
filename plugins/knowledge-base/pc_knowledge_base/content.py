@@ -22,6 +22,7 @@ import json
 import os
 import posixpath
 import re
+from bisect import bisect_right
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from importlib.metadata import version
@@ -32,6 +33,7 @@ from urllib.parse import unquote
 from uuid import uuid4
 
 from markdown_it import MarkdownIt
+from markdown_it.rules_inline import link as parse_inline_link
 from PIL import Image
 from pydantic import Field, FiniteFloat, TypeAdapter
 
@@ -434,6 +436,7 @@ def extract_high_confidence_identifiers(text: str, *, limit: int = 5) -> list[st
     """Extract high-confidence structured identifiers (dotted names or >=6-char snake_case)."""
     seen: set[str] = set()
     ordered: list[str] = []
+    dotted_spans = [match.span(1) for match in _DOTTED_ID_RE.finditer(text)]
     for match in _DOTTED_ID_RE.finditer(text):
         raw = match.group(1).strip().lower()
         if raw and raw not in seen:
@@ -444,7 +447,7 @@ def extract_high_confidence_identifiers(text: str, *, limit: int = 5) -> list[st
     for match in _SNAKE_ID_RE.finditer(text):
         raw = match.group(1).strip().lower()
         if len(raw) >= 6 and raw not in seen:
-            if any(f".{raw}" in dotted or dotted.startswith(f"{raw}.") for dotted in seen):
+            if any(start <= match.start(1) < end for start, end in dotted_spans):
                 continue
             seen.add(raw)
             ordered.append(raw)
@@ -608,17 +611,60 @@ class MarkdownLink(TypedDict):
     href: str
 
 
+def _link_at(tokens, index):
+    parts = []
+    for pos in range(index + 1, len(tokens)):
+        if tokens[pos].type == "link_close":
+            break
+        parts.append(tokens[pos].content)
+    return MarkdownLink(anchor="".join(parts).strip(), href=tokens[index].attrGet("href") or "")
+
+
 def _inline_links(tokens) -> Iterator[MarkdownLink]:
     for i, token in enumerate(tokens):
         if token.type == "link_open":
-            parts = []
-            j = i + 1
-            while j < len(tokens) and tokens[j].type != "link_close":
-                parts.append(tokens[j].content)
-                j += 1
-            yield {"anchor": "".join(parts).strip(), "href": token.attrGet("href") or ""}
+            yield _link_at(tokens, i)
         if token.children:
             yield from _inline_links(token.children)
+
+
+def _positioned_link(state, silent):
+    start, count = state.pos, len(state.tokens)
+    matched = parse_inline_link(state, silent)
+    if matched and not silent:
+        token = next(t for t in state.tokens[count:] if t.type == "link_open")
+        token.meta["source_span"] = (start, state.pos)
+    return matched
+
+
+_SOURCE_MD = MarkdownIt("commonmark")
+_SOURCE_MD.inline.ruler.at("link", _positioned_link)
+
+
+def _source_links(value, environment):
+    """Map CommonMark inline positions back through heading/list prefixes to original lines."""
+    lines = value.splitlines(keepends=True)
+    offsets = [0]
+    for line in lines:
+        offsets.append(offsets[-1] + len(line))
+    for token in _SOURCE_MD.parse(value, environment):
+        if not token.map or not token.children:
+            continue
+        children = token.children
+        starts, bases = [], []
+        cursor = 0
+        for i, line in enumerate(token.content.split("\n"), token.map[0]):
+            if i >= len(lines):
+                break
+            bases.append(offsets[i] + max(0, lines[i].find(line)))
+            starts.append(cursor)
+            cursor += len(line) + 1
+        for i, child in enumerate(children):
+            if span := child.meta.get("source_span"):
+                begin, finish = span
+                line = bisect_right(starts, begin) - 1
+                last = bisect_right(starts, finish - 1) - 1
+                yield bases[line] + begin - starts[line], bases[last] + finish - starts[last], _link_at(children, i)
 
 
 class TableChunk(TypedDict):
@@ -661,10 +707,32 @@ def _chunk_table(  # noqa: C901
     header_origin = {"table_header_links": header_links} if header_links else {}
 
     def definition_suffix(text):
-        if not references:
+        if not references or "[" not in text:
             return ""
         definitions = required_references(text, environment)
         return "\n\n" + "\n".join(definitions.values()) if definitions else ""
+
+    def missing_reference_snippets(row, suffix, resolved):
+        included = {line for text, _, _ in resolved for line in text.splitlines()}
+        missing = set(suffix.strip().splitlines()) - included
+        supplements = []
+        if missing:
+            for cell in (*table.headers, *row):
+                if "[" not in cell:
+                    continue
+                for start, end, _ in _source_links(cell, environment):
+                    spelling = cell[start:end]
+                    definitions = definition_suffix(spelling)
+                    if missing.intersection(definitions.strip().splitlines()):
+                        snippet = spelling + definitions
+                        if len(snippet) > maximum:
+                            raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
+                        supplements.append(snippet)
+                        missing.difference_update(definitions.strip().splitlines())
+            if missing:
+                raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
+            return supplements
+        return []
 
     def oversized_parts(row, row_id, suffix, *, first_slice):
         budget = maximum - len(suffix)
@@ -672,12 +740,9 @@ def _chunk_table(  # noqa: C901
             raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
         parts = _split_oversized_row(table.headers, row, budget, row_id)
         resolved = [(text + definition_suffix(text), idx, total) for text, idx, total in parts]
-        if suffix and any(
-            line not in "\n".join(text for text, _, _ in resolved).splitlines() for line in suffix.strip().splitlines()
-        ):
-            raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
-        if not header_links:
-            return [(text, idx, total, {}) for text, idx, total in resolved]
+        if suffix and (extra := missing_reference_snippets(row, suffix, resolved)):
+            texts = extra + [text for text, _, _ in resolved]
+            resolved = [(text, idx, len(texts)) for idx, text in enumerate(texts)]
         # A long row can split a link across chunks. Its first part remains a
         # valid row locator; prefer the actual part when the link is intact.
         row_links = cell_links(row)
@@ -741,16 +806,20 @@ def _chunk_table(  # noqa: C901
 
     current_rows: list[tuple[int, str]] = []
     slice_idx = 0
+    body_size = len(header_md)
+    header_defs = required_references(header_md, environment) if references else {}
+    current_defs = header_defs.copy()
+    defs_size = sum(len(value) + 1 for value in current_defs.values())
 
     def build_packed() -> TableChunk | None:
-        nonlocal slice_idx, current_rows
+        nonlocal slice_idx, current_rows, body_size, current_defs, defs_size
         if not current_rows:
             return None
-        prefix = f"{leading_heading}\n\n" if (slice_idx == 0 and leading_heading) else ""
-        body = f"{prefix}{header_md}\n" + "\n".join(line for _, line in current_rows)
-        suffix = definition_suffix(body)
-        if len(body) + len(suffix) > maximum and prefix:
-            body = f"{header_md}\n" + "\n".join(line for _, line in current_rows)
+        prefix = f"{leading_heading}\n\n" if slice_idx == 0 and leading_heading else ""
+        body = f"{header_md}\n" + "\n".join(line for _, line in current_rows)
+        suffix = "\n\n" + "\n".join(current_defs.values()) if current_defs else ""
+        if len(prefix) + len(body) + len(suffix) <= maximum:
+            body = prefix + body
         first_row = current_rows[0][0]
         last_row = current_rows[-1][0]
         chunk: TableChunk = {
@@ -770,12 +839,20 @@ def _chunk_table(  # noqa: C901
         }
         slice_idx += 1
         current_rows = []
+        body_size = len(header_md)
+        current_defs = header_defs.copy()
+        defs_size = sum(len(value) + 1 for value in current_defs.values())
         return chunk
 
     for row_idx, row in enumerate(table.rows):
         row_line = _format_table_row(row)
-        prefix_len = (len(leading_heading) + 2) if (slice_idx == 0 and leading_heading and not current_rows) else 0
-        suffix = definition_suffix(header_md + "\n" + row_line)
+        row_defs = {}
+        if references:
+            for cell in row:
+                if "[" in cell:
+                    row_defs.update(required_references(cell, environment))
+        single_defs = header_defs | row_defs
+        suffix = "\n\n" + "\n".join(single_defs.values()) if single_defs else ""
         single_len = len(header_md) + 1 + len(row_line) + len(suffix)
         if single_len > maximum:
             flushed = build_packed()
@@ -798,15 +875,18 @@ def _chunk_table(  # noqa: C901
                 }
             slice_idx += 1
             continue
-        candidate_len = prefix_len + len(header_md) + 1 + sum(len(line) + 1 for _, line in current_rows) + len(row_line)
-        if references:
-            candidate_len += len(
-                definition_suffix("\n".join([header_md, *(line for _, line in current_rows), row_line]))
-            )
+        added = sum(len(v) + 1 for k, v in row_defs.items() if k not in current_defs)
+        candidate_len = body_size + 1 + len(row_line) + defs_size + added + bool(current_defs or row_defs)
+        if slice_idx == 0 and leading_heading:
+            candidate_len += len(leading_heading) + 2
         if current_rows and candidate_len > maximum:
             flushed = build_packed()
             if flushed is not None:
                 yield flushed
+            added = sum(len(v) + 1 for k, v in row_defs.items() if k not in current_defs)
+        defs_size += added
+        current_defs.update(row_defs)
+        body_size += 1 + len(row_line)
         current_rows.append((row_idx, row_line))
     flushed = build_packed()
     if flushed is not None:
@@ -918,6 +998,9 @@ def _header_occurrences(table_id, links, seen) -> Iterator[MarkdownLink]:
 
 def _block_links(block, seen_headers) -> Iterator[MarkdownLink]:
     text = block["text"]
+    if "source_links" in block and not block.get("manually_modified"):
+        yield from block["source_links"]
+        return
     table_id = block.get("table_id")
     if "table_body_links" in block and not block.get("manually_modified"):
         # Split rows render column labels as ordinary inline text.
@@ -1017,6 +1100,7 @@ def _pack_markdown_with_tables(
                 isinstance(previous.locator, LineLocator)
                 and previous.heading_path == block.heading_path
                 and _is_heading_only(previous.text)
+                and not (table_obj is not None and "[" in previous.text)
             ):
                 packed.pop()
                 merged_locator = LineLocator(
@@ -1120,6 +1204,10 @@ def chunk_document(document: ParsedDocument, config, *, structured=True):  # noq
         environment = {}
         if references:
             _COMMONMARK_MD.parse("\n".join(references.values()), environment)
+        positioned = None
+        if markdown and "[" in value and len(value) + sum(map(len, references.values())) + 2 > maximum:
+            positioned = iter(_source_links(value, environment))
+        next_link = next(positioned, None) if positioned is not None else None
         body_limit = maximum
         start = 0
         while start < len(value):
@@ -1154,6 +1242,12 @@ def chunk_document(document: ParsedDocument, config, *, structured=True):  # noq
                 "manually_modified": False,
                 "length": len(text),
             }
+            if positioned is not None:
+                links = []
+                while next_link is not None and next_link[0] < end:
+                    links.append(next_link[2])
+                    next_link = next(positioned, None)
+                item["source_links"] = links
             if not legacy:
                 item["source_locator"] = block.locator.model_dump(mode="json", exclude_none=True)
             item["chunk_id"] = identity("parsed", len(chunks), item)

@@ -158,3 +158,75 @@ def test_reprocessing_legacy_table_replaces_duplicate_edges_in_active_outline(tm
             assert not hit["links_truncated"]
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+@pytest.mark.parametrize("maximum", [360, 12000])
+def test_long_header_reference_survives_ingestion(tmp_path, monkeypatch, mode, maximum):
+    async def scenario():
+        async with fixtures.indexed_library(tmp_path) as (kb, store, ingest):
+            monkeypatch.setattr(
+                fixtures,
+                "parse",
+                lambda data, path, _: parse(data, path, {"max_chars": maximum, "overlap": 0, "table_row_mode": mode}),
+            )
+            header = "a" * 38 + " [dict][r] " + "b" * 38
+            source = f"| id | {header} |\n| --- | --- |\n| [row](row.md) | {'w' * 13000} |\n\n[r]: dict.md"
+            await ingest("src", "c", "wide.md", source)
+            head = await kb.ctx.reads("s1").get("src")
+            result = head.content["result_id"]
+            blocks = await store.blocks("s1", "src", result)
+            assert len(blocks) > 1 and all(len(b["text"]) <= maximum for b in blocks)
+            assert any("[dict][r]" in b["text"] and "dict.md" in b["text"] for b in blocks)
+            links = await store.links_out("s1", "src", result)
+            assert Counter(r["target_path"] for r in links) == {"dict.md": 1, "row.md": 1}
+            for target in ("row.md", "dict.md"):
+                assert len(await store.links_in("s1", "c", hashlib.sha256(target.encode()).hexdigest())) == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+def test_heading_references_and_plain_header_row_anchor(mode):
+    source = (
+        "# [Catalog][ref]\n\n| id | body |\n| --- | --- |\n| [one](one.md) | "
+        + "z" * 4100
+        + " |\n\n[ref]: "
+        + "a" * 35
+        + ".md"
+    )
+    blocks = parse(source.encode(), "a.md", {"max_chars": 80, "overlap": 0, "table_row_mode": mode})
+    assert all(len(b["text"]) <= 80 for b in blocks)
+    assert Counter(r["anchor_text"] for r in extract_markdown_links(blocks, "a.md")) == {"Catalog": 1, "one": 1}
+
+
+def test_authored_paragraph_links_ignore_overlap_hard_cuts_and_code_fences():
+    para = "z" * 76 + " [one](b.md) " + "z" * 95 + " [two](" + "x" * 100 + ".md)"
+    source = para + "\n\n" + "```\n" + "z" * 126 + "\n[fake](bad.md)\n" + "z" * 100 + "\n```"
+    blocks = parse(source.encode(), "a.md", {"max_chars": 100, "overlap": 30})
+    links = extract_markdown_links(blocks, "a.md")
+    assert [r["anchor_text"] for r in links] == ["one", "two"]
+    for link in links:
+        block = next(b for b in blocks if b["chunk_id"] == link["source_chunk_id"])
+        assert (
+            block["locator"]["block_char_start"]
+            <= para.index("[" + link["anchor_text"])
+            < block["locator"]["block_char_end"]
+        )
+
+
+def test_packed_table_reference_parsing_work_is_linear(monkeypatch):
+    from pc_knowledge_base import content
+
+    original = content.required_references
+    sizes = []
+
+    def counted(value, environment):
+        sizes.append(len(value))
+        return original(value, environment)
+
+    monkeypatch.setattr(content, "required_references", counted)
+    source = "| H |\n| --- |\n| [one][r] |\n" + "| ordinary row |\n" * 540 + "\n[r]: a.md"
+    blocks = parse(source.encode(), "t.md", {"max_chars": 12000, "overlap": 0})
+    assert len(blocks) == 1 and len(extract_markdown_links(blocks, "t.md")) == 1
+    assert sum(sizes) < 5 * len(source)
