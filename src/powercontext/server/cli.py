@@ -1001,9 +1001,8 @@ async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
         inference=settings.inference,
         external_skills=settings.external_skills,
     )
-    from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
+    from powercontext.builtin.persistence.migrations.server_readiness import server_startup_storage
 
-    await asyncio.to_thread(prepare_server_storage, settings)
     metrics = ServerMetrics(role="background") if settings.metrics.enabled else None
     stopped = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -1016,43 +1015,44 @@ async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
         installed.append(signum)
     try:
         async with AsyncExitStack() as resources:
-            configured_target = tracing.provider.resource.attributes.get("powercontext.service.target")
-            worker_target = configured_target if isinstance(configured_target, str) else None
-            logging_bootstrap = resources.enter_context(
-                worker_logging(settings.logging, role="background", target=worker_target, owner_role="background")
-            )
-            principal = (
-                PrincipalRef(type="service", id="server-token", description="PowerContext static bearer")
-                if settings.auth.token is not None
-                else None
-            )
-            access = None
-            if settings.access.mode == "enforced":
-                access = await resources.enter_async_context(
-                    open_builtin_access_control(
-                        settings.database,
-                        bootstrap_administrators=() if principal is None else (principal,),
-                        deployment_id=settings.access.deployment_id,
+            async with server_startup_storage(settings):
+                configured_target = tracing.provider.resource.attributes.get("powercontext.service.target")
+                worker_target = configured_target if isinstance(configured_target, str) else None
+                logging_bootstrap = resources.enter_context(
+                    worker_logging(settings.logging, role="background", target=worker_target, owner_role="background")
+                )
+                principal = (
+                    PrincipalRef(type="service", id="server-token", description="PowerContext static bearer")
+                    if settings.auth.token is not None
+                    else None
+                )
+                access = None
+                if settings.access.mode == "enforced":
+                    access = await resources.enter_async_context(
+                        open_builtin_access_control(
+                            settings.database,
+                            bootstrap_administrators=() if principal is None else (principal,),
+                            deployment_id=settings.access.deployment_id,
+                        )
+                    )
+                worker_security = build_worker_security(settings, access, legacy_static_principal=principal)
+                runtime = await resources.enter_async_context(
+                    open_builtin_runtime(
+                        config,
+                        instrumentation=tracing.instrumentation,
+                        tracing=tracing,
+                        worker_security=worker_security,
+                        model_usage_observer=None if metrics is None else metrics.observe_model_usage,
+                        worker_model_usage_observer=None if metrics is None else metrics.observe_worker_model_usage,
+                        provider_observer=None if metrics is None else metrics.observe_provider,
+                        worker_provider_observer=None if metrics is None else metrics.observe_worker_provider,
+                        processing_observer=None if metrics is None else metrics.observe_processing,
+                        worker_initializer=logging_bootstrap,
+                        worker_entrypoint_wrapper=WorkerTracing(
+                            settings.tracing, target=worker_target, owner_role="background"
+                        ).wrap,
                     )
                 )
-            worker_security = build_worker_security(settings, access, legacy_static_principal=principal)
-            runtime = await resources.enter_async_context(
-                open_builtin_runtime(
-                    config,
-                    instrumentation=tracing.instrumentation,
-                    tracing=tracing,
-                    worker_security=worker_security,
-                    model_usage_observer=None if metrics is None else metrics.observe_model_usage,
-                    worker_model_usage_observer=None if metrics is None else metrics.observe_worker_model_usage,
-                    provider_observer=None if metrics is None else metrics.observe_provider,
-                    worker_provider_observer=None if metrics is None else metrics.observe_worker_provider,
-                    processing_observer=None if metrics is None else metrics.observe_processing,
-                    worker_initializer=logging_bootstrap,
-                    worker_entrypoint_wrapper=WorkerTracing(
-                        settings.tracing, target=worker_target, owner_role="background"
-                    ).wrap,
-                )
-            )
             if metrics is None or stopped.is_set():
                 await stopped.wait()
             else:

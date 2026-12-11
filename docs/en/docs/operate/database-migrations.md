@@ -304,13 +304,19 @@ The following inventory identifies the owners of schema changes and projection r
 database contains `pc_schema_revision`, including an unknown revision. Passing a partial domain check does not admit
 that database for Server use. Full profile admission checks the registered Server layout and domain state first.
 
+When reopening initialized storage, Server startup performs one full business-data validation and shares its success
+with the built-in Access and runtime initializers in that startup. Each opener still checks the live schema, maintenance
+and recovery state; runtime configuration must match the validated configuration. The result is bound to that database
+and process and expires after initialization, including failed initialization. A restart or an independent SDK/worker
+open validates storage again. Explicit migration and repair verification retain their full checks.
+
 | Entry point or helper | Managed storage | Unmanaged storage |
 | --- | --- | --- |
 | `SQLiteProfile.open`, `SeekDBProfile.open`, `OceanBaseProfile.open`; `schema.create_tables` | Full profile readiness checks precede use; selected tables must already exist | Retain selected-table creation and domain admission |
 | Runtime composition: Skill distribution, tag families, Scope search, revision metadata and Artifact head columns | Skip compatibility DDL and backfills; the registered Server chain owns these objects | Retain the existing compatibility helpers |
 | Runtime Atomic Memory authority/current indexes and SQLite FTS helpers | Validate current data; repair through `db-migrate --bundle atomic-projection` after layout admission | Retain domain initialization and offline projection repair |
 | Runtime Experience/Skill searchable text and FTS indexes | The registered Server domain step builds and validates projections; startup does not rebuild them | Retain domain initialization and projection recovery |
-| Runtime Topic Memory indexes, recovery tables and retrieval shape | Initialize with `validate_only=True`; partial Topic recovery rejects managed storage | Retain domain initialization; registered partial recovery covers only its declared layouts |
+| Runtime Topic Memory indexes, recovery tables and retrieval shape | Validate without repair, reusing completed Server checks when available; partial Topic recovery rejects managed storage | Retain domain initialization; registered partial recovery covers only its declared layouts |
 | Processing schema and ownership configuration | Validate at startup; change configuration through `db-migrate --bundle processing` | Retain domain bootstrap and `processing-migrate` |
 | `ServerIdentityRepository.initialize` | Check the identity table without DDL; identity value creation and explicit rotation are ordinary transactions | Retain concurrent-safe identity table initialization |
 | Offline Memory archive | The Server chain registers its structure at `s1401`; runtime admission checks it | Legacy offline Memory conversion owns its archive and conversion receipts |

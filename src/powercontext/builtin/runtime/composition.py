@@ -116,6 +116,7 @@ from powercontext.builtin.inference.usage import (
     UsageReportingStructuredGenerator,
 )
 from powercontext.builtin.persistence.atomic_memory_index import (
+    AtomicMemoryIndex,
     AtomicMemoryIndexCapabilities,
 )
 from powercontext.builtin.persistence.atomic_memory_readiness import (
@@ -1284,14 +1285,13 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                     await connection.exec_driver_sql("BEGIN IMMEDIATE")
                     managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
                 if managed:
-                    await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                    await atomic_index.validate_current(connection)
-                    await _initialize_archive_aware_topics(
+                    await _validate_managed_runtime_storage(
                         connection,
+                        config,
+                        atomic_index,
                         topic_index,
                         worker=_topic_memory_worker,
                         recovery=_archive_recovery,
-                        validate_only=True,
                     )
                 else:
                     await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
@@ -1383,10 +1383,13 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             await ensure_supported_atomic_memory_schema(connection)
             managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
             if managed:
-                await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                await atomic_index.validate_current(connection)
-                await _initialize_archive_aware_topics(
-                    connection, topic_index, worker=_topic_memory_worker, recovery=_archive_recovery, validate_only=True
+                await _validate_managed_runtime_storage(
+                    connection,
+                    config,
+                    atomic_index,
+                    topic_index,
+                    worker=_topic_memory_worker,
+                    recovery=_archive_recovery,
                 )
             else:
                 await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
@@ -1465,6 +1468,37 @@ async def _contexts_lifecycle(contexts: RelationalContexts, /, *, recovery: bool
         yield
     finally:
         await contexts.aclose_usage_recorder()
+
+
+async def _validate_managed_runtime_storage(
+    connection: AsyncConnection,
+    config: BuiltinConfig,
+    atomic_index: AtomicMemoryIndex,
+    topic_index: TopicMemoryIndex,
+    *,
+    worker: bool,
+    recovery: bool,
+) -> None:
+    from powercontext.builtin.persistence.migrations.server_readiness import startup_data_validated
+
+    await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
+    if (
+        not recovery
+        and not worker
+        and await connection.run_sync(
+            startup_data_validated,
+            embedding_profile=atomic_index.capabilities.embedding_profile,
+        )
+    ):
+        return
+    await atomic_index.validate_current(connection)
+    await _initialize_archive_aware_topics(
+        connection,
+        topic_index,
+        worker=worker,
+        recovery=recovery,
+        validate_only=True,
+    )
 
 
 async def _initialize_archive_aware_topics(

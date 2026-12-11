@@ -128,7 +128,7 @@ def test_dialect_terminates_connections_on_close() -> None:
 @pytest.mark.parametrize("database", [None, "test", "custom"])
 def test_engine_uses_the_local_socket(tmp_path, monkeypatch: pytest.MonkeyPatch, database: str | None) -> None:
     captured: dict[str, object] = {}
-    expected_engine = cast(AsyncEngine, object())
+    expected_engine = cast(AsyncEngine, SimpleNamespace(sync_engine=_TrackedEngine([])))
 
     def create_engine(url: object, **options: object) -> AsyncEngine:
         captured["url"] = url

@@ -251,13 +251,18 @@ Source 采集迁移以 `v1_5_0_006` 接在其后。使用原 PR 编号命名的 
 下表列出结构变更与投影修复的执行入口。含有 `pc_schema_revision` 的数据库均视为受管库，包括未知 revision；
 局部领域检查通过不代表整个 Server 可以使用该库。Profile 准入先验证已登记的整库结构与领域状态。
 
+重新打开已初始化的存储时，Server 启动执行一次完整业务数据校验，并将通过结果共享给本次启动的内置 Access
+和 runtime 初始化。每个入口仍检查实时结构、维护与恢复状态；runtime 配置必须与已校验的配置一致。
+结果绑定到该数据库和进程，在初始化结束或失败后失效。重启或独立的 SDK/worker 打开操作会重新校验存储。
+显式迁移和修复验证保留完整检查。
+
 | 入口或辅助函数 | 受管数据库 | 未受管数据库 |
 | --- | --- | --- |
 | `SQLiteProfile.open`、`SeekDBProfile.open`、`OceanBaseProfile.open`；`schema.create_tables` | 使用前先做整库就绪检查；所选表必须已经存在 | 保留所选表创建和领域准入 |
 | Runtime composition：Skill 分发、标签 Family、Scope 搜索、revision 元数据和 Artifact Head 列 | 跳过兼容性 DDL 与回填，由已登记的 Server 版本链负责 | 保留既有兼容辅助函数 |
 | Runtime Atomic Memory 权威记录、current 索引和 SQLite FTS 辅助对象 | 校验 current 数据；结构准入后通过 `db-migrate --bundle atomic-projection` 修复 | 保留领域初始化与离线投影修复 |
 | Runtime Experience/Skill 搜索文本与 FTS 索引 | 由已登记的 Server 领域步骤构建和校验；启动不重建 | 保留领域初始化与投影恢复 |
-| Runtime Topic Memory 索引、恢复表和检索配置 | 使用 `validate_only=True` 初始化；局部 Topic 恢复拒绝受管库 | 保留领域初始化；局部恢复只覆盖其登记的布局 |
+| Runtime Topic Memory 索引、恢复表和检索配置 | 只校验不修复，可复用 Server 已完成的检查；局部 Topic 恢复拒绝受管库 | 保留领域初始化；局部恢复只覆盖其登记的布局 |
 | Processing 结构与所有权配置 | 启动时校验；配置变更走 `db-migrate --bundle processing` | 保留领域 bootstrap 和 `processing-migrate` |
 | `ServerIdentityRepository.initialize` | 检查 identity 表，不执行 DDL；创建 identity 值和显式轮换仍使用普通事务 | 保留支持并发的 identity 表初始化 |
 | 离线 Memory 归档 | Server 版本链在 `s1401` 登记结构，运行时准入检查该结构 | 旧 Memory 离线转换负责其归档和转换回执 |
