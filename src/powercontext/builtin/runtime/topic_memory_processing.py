@@ -19,12 +19,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from typing import Any, Generic, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
@@ -95,7 +95,6 @@ from powercontext.builtin.inference.errors import InferenceBudgetExceededError
 from powercontext.builtin.inference.usage import bind_usage_reporter
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
-from powercontext.builtin.persistence.dream import DreamRepository
 from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError, GenerationConflictError
 from powercontext.builtin.persistence.sources import SourceRepository, StoredSource
 from powercontext.builtin.persistence.supervision import ArtifactProcessingFence, ArtifactProcessingLeaseRepository
@@ -122,7 +121,6 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkerCompletion,
     ArtifactProcessingWorkerOutcome,
 )
-from powercontext.builtin.runtime.protocols import RuntimeTracing
 from powercontext.builtin.runtime.worker_observability import worker_observability
 from powercontext.builtin.source_eligibility import is_generation_eligible
 from powercontext.builtin.sources import (
@@ -139,6 +137,12 @@ from powercontext.builtin.sources import (
 from powercontext.builtin.statistics import ModelUsageOperation, ModelUsagePurpose
 from powercontext.errors import RevisionConflictError
 from powercontext.sources import TEXT_EVIDENCE_PROJECTION_KEY, SourceObservation, TextEvidence
+
+if TYPE_CHECKING:
+    from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryStageBudget
+    from powercontext.builtin.runtime.protocols import RuntimeTracing
+    from powercontext.builtin.runtime.relational import RelationalContexts
+
 
 logger = logging.getLogger(__name__)
 
@@ -1818,47 +1822,48 @@ async def _run_topic_memory_worker(
     spec: TopicMemoryWorkerSpec,
     assignment: ArtifactProcessingWorkAssignment,
 ) -> ArtifactProcessingWorkerCompletion:
-    if await _process_topic_dream_if_pending(spec, assignment):
-        return ArtifactProcessingWorkerCompletion()
-    async with _open_topic_memory_processor(spec, assignment.scope_id) as processor:
-        return await processor.process(assignment)
+    from powercontext.builtin.dream.bindings import operations_for_binding
+
+    operations = operations_for_binding(assignment.binding_name) if spec.config.runtime.dream_enabled else ()
+    if not operations:
+        async with _open_topic_memory_processor(spec, assignment.scope_id) as processor:
+            return await processor.process(assignment)
+
+    async with _open_topic_memory_contexts(spec.config) as (contexts, embedding):
+        if await _process_topic_dream_if_pending(spec, assignment, operations, contexts):
+            return ArtifactProcessingWorkerCompletion()
+        budget = _topic_memory_worker_budget(spec.config.inference)
+        async with _topic_memory_processor(spec, assignment.scope_id, contexts, embedding, budget) as processor:
+            return await processor.process(assignment)
 
 
 async def _process_topic_dream_if_pending(
-    spec: TopicMemoryWorkerSpec, assignment: ArtifactProcessingWorkAssignment
+    spec: TopicMemoryWorkerSpec,
+    assignment: ArtifactProcessingWorkAssignment,
+    operations: tuple[str, ...],
+    contexts: RelationalContexts,
 ) -> bool:
     """Dispatch explicit Dream work without consuming the Topic Source cursor."""
 
-    from powercontext.builtin.dream.bindings import operations_for_binding
-    from powercontext.builtin.inference.usage import UsageReportingEmbeddingModel
-    from powercontext.builtin.runtime.composition import _dream_generator, _embedding_models, open_builtin_contexts
+    from powercontext.builtin.persistence.dream import DreamRepository
+
+    async with contexts.database.transaction() as connection:
+        record = await DreamRepository().next_pending(
+            connection,
+            assignment.scope_id,
+            operations,
+            through_generation=assignment.claimed_request_generation,
+            binding=assignment.binding_name,
+        )
+    if record is None:
+        return False
+
+    from powercontext.builtin.runtime.composition import _dream_generator
     from powercontext.builtin.runtime.dream_processing import process_dream_invocation
 
-    operations = operations_for_binding(assignment.binding_name)
-    if not operations or not spec.config.runtime.dream_enabled:
-        return False
-    # Mirror the Memory family worker: the dream branch stays observable when the
-    # spawn entrypoint supplied worker tracing or model instrumentation.
     observation = worker_observability.get()
     instrumentation = None if observation is None else observation.instrumentation
-    tracing = None if observation is None else observation.tracing
     async with AsyncExitStack() as resources:
-        raw_embedding, _ = await _embedding_models(
-            spec.config.inference, resources, instrumentation, disable_provider_retries=True
-        )
-        embedding = None if raw_embedding is None else UsageReportingEmbeddingModel(raw_embedding)
-        contexts = await resources.enter_async_context(
-            open_builtin_contexts(spec.config, embedding_model=embedding, tracing=tracing, _topic_memory_worker=True)
-        )
-        async with contexts.database.transaction() as connection:
-            record = await DreamRepository().next_pending(
-                connection,
-                assignment.scope_id,
-                operations,
-                through_generation=assignment.claimed_request_generation,
-            )
-        if record is None:
-            return False
         generator = await _dream_generator(spec.config.inference, record.run.budget, resources, instrumentation)
         security = None
         if spec.worker_security is not None:
@@ -1883,14 +1888,82 @@ async def _process_topic_dream_if_pending(
                 await contexts.flush_model_usage()
 
 
+def _topic_memory_worker_budget(inference: InferenceConfig) -> TopicMemoryStageBudget:
+    from powercontext.builtin.artifacts.topic_memory.generation import (
+        topic_memory_stage_budget,
+        validate_topic_memory_stage_capacity,
+    )
+    from powercontext.builtin.runtime.composition import BuiltinConfigurationError
+
+    if inference.generation_model is None:
+        raise BuiltinConfigurationError("topic-memory-generation")
+    validate_topic_memory_provider_settings(inference)
+    budget = topic_memory_stage_budget(
+        context_window_tokens=inference.generation_model_context_window_tokens,
+        max_requests=inference.generation_max_requests,
+        model_settings=inference.generation_model_settings,
+    )
+    validate_topic_memory_stage_capacity(budget, character_token_estimator())
+    return budget
+
+
+_TOPIC_STAGES = ("probe", "global", "planner", "evolve", "temporary", "reduce", "reconcile")
+
+
+@asynccontextmanager
+async def _open_topic_memory_contexts(
+    config: BuiltinConfig,
+) -> AsyncIterator[tuple[RelationalContexts, EmbeddingModel | None]]:
+    from powercontext.builtin.artifacts.prompt import PromptRegistry
+    from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
+    from powercontext.builtin.inference.usage import UsageReportingEmbeddingModel
+    from powercontext.builtin.runtime.composition import _embedding_models, open_builtin_contexts
+
+    observation = worker_observability.get()
+    instrumentation = None if observation is None else observation.instrumentation
+    tracing = None if observation is None else observation.tracing
+    async with AsyncExitStack() as resources:
+        raw_embedding, _ = await _embedding_models(
+            config.inference, resources, instrumentation, disable_provider_retries=True
+        )
+        embedding = None if raw_embedding is None else UsageReportingEmbeddingModel(raw_embedding)
+        async with open_builtin_contexts(
+            config,
+            embedding_model=embedding,
+            tracing=tracing,
+            _topic_memory_worker=True,
+            prompt_registry=PromptRegistry(
+                builtin_prompt_definitions(config.runtime.memory_extraction_profile),
+                supported=frozenset(f"topic_memory.{stage}" for stage in _TOPIC_STAGES),
+            ),
+        ) as contexts:
+            yield contexts, embedding
+
+
 @asynccontextmanager
 async def _open_topic_memory_processor(spec: TopicMemoryWorkerSpec, scope_id: str):
-    """Reconstruct only the DB, index and inference resources needed by one child."""
+    """Open the Source-only child lifecycle after budget validation."""
+
+    budget = _topic_memory_worker_budget(spec.config.inference)
+    async with (
+        _open_topic_memory_contexts(spec.config) as (contexts, embedding),
+        _topic_memory_processor(spec, scope_id, contexts, embedding, budget) as processor,
+    ):
+        yield processor
+
+
+@asynccontextmanager
+async def _topic_memory_processor(
+    spec: TopicMemoryWorkerSpec,
+    scope_id: str,
+    contexts: RelationalContexts,
+    embedding: EmbeddingModel | None,
+    budget: TopicMemoryStageBudget,
+):
+    """Bind Source processing to the contexts shared with Dream admission."""
 
     from pydantic_ai.settings import ModelSettings
 
-    from powercontext.builtin.artifacts.prompt import PromptRegistry
-    from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
     from powercontext.builtin.artifacts.topic_memory.generation import (
         TOPIC_MEMORY_EVOLVE_INSTRUCTIONS,
         TOPIC_MEMORY_GLOBAL_INSTRUCTIONS,
@@ -1901,17 +1974,13 @@ async def _open_topic_memory_processor(spec: TopicMemoryWorkerSpec, scope_id: st
         TOPIC_MEMORY_TEMPORARY_INSTRUCTIONS,
         BudgetedTopicMemoryGenerator,
         narrow_stage_budget,
-        topic_memory_stage_budget,
         topic_memory_stage_fixed_prompt,
-        validate_topic_memory_stage_capacity,
     )
     from powercontext.builtin.inference.pydantic_ai import InferenceLimits, PydanticAIStructuredGenerator
-    from powercontext.builtin.inference.usage import UsageReportingEmbeddingModel, UsageReportingStructuredGenerator
+    from powercontext.builtin.inference.usage import UsageReportingStructuredGenerator
     from powercontext.builtin.runtime.composition import (
         BuiltinConfigurationError,
-        _embedding_models,
         _open_pydantic_ai_model,
-        open_builtin_contexts,
     )
 
     observation = worker_observability.get()
@@ -1921,13 +1990,6 @@ async def _open_topic_memory_processor(spec: TopicMemoryWorkerSpec, scope_id: st
     inference = config.inference
     if inference.generation_model is None:
         raise BuiltinConfigurationError("topic-memory-generation")
-    validate_topic_memory_provider_settings(inference)
-    budget = topic_memory_stage_budget(
-        context_window_tokens=inference.generation_model_context_window_tokens,
-        max_requests=inference.generation_max_requests,
-        model_settings=inference.generation_model_settings,
-    )
-    validate_topic_memory_stage_capacity(budget, character_token_estimator())
     settings = cast(ModelSettings, dict(inference.generation_model_settings))
     async with AsyncExitStack() as resources:
         _, model = await _open_pydantic_ai_model(
@@ -1941,25 +2003,7 @@ async def _open_topic_memory_processor(spec: TopicMemoryWorkerSpec, scope_id: st
             stream_idle_timeout_seconds=inference.generation_stream_idle_timeout_seconds,
             protection=inference.protection,
         )
-        raw_embedding, _ = await _embedding_models(inference, resources, instrumentation, disable_provider_retries=True)
-        embedding = None if raw_embedding is None else UsageReportingEmbeddingModel(raw_embedding)
-        contexts = await resources.enter_async_context(
-            open_builtin_contexts(
-                config,
-                embedding_model=embedding,
-                tracing=tracing,
-                _topic_memory_worker=True,
-                prompt_registry=PromptRegistry(
-                    builtin_prompt_definitions(config.runtime.memory_extraction_profile),
-                    supported=frozenset(
-                        f"topic_memory.{stage}"
-                        for stage in ("probe", "global", "planner", "evolve", "temporary", "reduce", "reconcile")
-                    ),
-                ),
-            )
-        )
-
-        for stage_name in ("probe", "global", "planner", "evolve", "temporary", "reduce", "reconcile"):
+        for stage_name in _TOPIC_STAGES:
             await resources.enter_async_context(contexts.prompts.bind(scope_id, f"topic_memory.{stage_name}"))
 
         fixed_prompts: dict[str, str] = {}

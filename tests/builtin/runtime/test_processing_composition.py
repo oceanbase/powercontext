@@ -25,7 +25,7 @@ import pytest
 from pydantic import SecretStr
 from sqlalchemy import insert, select
 
-from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
+from powercontext.builtin.persistence.oceanbase import OceanBaseConfig, OceanBaseProfile
 from powercontext.builtin.persistence.processing_migration import (
     ProcessingSchemaNotReadyError,
     apply_processing_migration,
@@ -198,7 +198,7 @@ def test_partial_migration_refuses_split_role_startup(
             async with SQLiteProfile.open(database, tables=tables, _archive_recovery=_archive_recovery) as profile:
                 yield profile
 
-        monkeypatch.setattr(composition.OceanBaseProfile, "open", local_profile)
+        monkeypatch.setattr(OceanBaseProfile, "open", local_profile)
         config = BuiltinConfig(database=_OCEANBASE, runtime=RuntimeConfig(artifact_processing_role=role))
         with pytest.raises(ProcessingSchemaNotReadyError, match="not ready"):
             async with open_builtin_runtime(config):
