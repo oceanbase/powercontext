@@ -91,7 +91,7 @@ Gateway 证据沿用[可观测性契约](observability.md)与[参考监控栈](r
 `call` 记录包含 `terminal`、`sending`、`attempts`、`upstream_status`、归一化 `usage`、`internal`、`early_release`、`core_status`、`core_error_code`、`core_reason`、可选 `interruption` 与计时字段。
 
 - **`internal`**：为 true 时，表示宿主用 `X-PowerContext-Turn: internal` 标记了请求，或网关发起了追问消歧调用。两类调用都经过模型检查，并跳过准备、注入、重放与回合捕获。消歧调用有独立的 `call_id`；父请求有请求 ID 时共享同一请求指纹，其 `turn_kind` 为 `null`。
-- **Core 拒绝字段**：`core_status`、`core_error_code`、`core_reason` 始终存在。只有 Core 以 HTTP 400 或 422 拒绝上下文检查时，才填入 HTTP 状态、Core 错误码和有界原因码，不含请求内容；其余情况为 `null`。
+- **Core 拒绝字段**：`core_status`、`core_error_code`、`core_reason` 始终存在。只有 Core 以 HTTP 400 或 422 拒绝上下文检查，或以 HTTP 401/403 回应检查且带有 Core 错误信封时，才填入 HTTP 状态、Core 错误码和有界原因码，不含请求内容；其余情况为 `null`。401/403 仍是可重试的 `gate_paused` 终态，但其 `core_*` 字段和一条网关日志会指明凭据或访问失败。
 - **`terminal` 取值**：`release_authorized`、`blocked`、`withheld`、`send_indeterminate`、`not_sent`、`gate_paused`、`gate_rejected`、`degraded`、`admission_expired`、`abandoned`，以及 `{"stopped":"deadline_exceeded"}`、`{"stopped":"gateway_shutdown"}`、`{"stopped":"request_cancelled"}`。`gate_rejected` 是 Core 带请求级原因码的不可重试 400/422 拒绝，归入 `blocked`；只有 access 层错误码的 400/422 仍为 `gate_paused`。生命周期快照与证据共享 `pc-gateway-types` 中的 `ExecutionTerminal`、`ModelSendState`。`ManagedOutcome` 只保留一处终态映射；core 与 evidence 现有 Rust 导入名称继续通过重导出提供。
 - **`sending`**：独立记录 `no_send`、`definitely_not_sent`、`possibly_sent` 或 `response_received`。取得响应后再发生释放拒绝或期限过期，仍保留 `response_received` 与已上报的 usage。
 - **销毁观测**：执行所有者记录已确认的期限、停机或取消。pending future 被销毁时，证据保留所有者已确认的终态和发送事实；没有已知停止原因的销毁记为 `abandoned`。此时 `interruption` 只描述销毁瞬间看到的信号：共享取消信号已设置时为 `cancellation_requested`，否则宿主期限已过时为 `deadline_elapsed`，其余为 `future_dropped`。已确认的停止原因看共享执行终态。证据层不新增取消权或定时器。传输途中取消保持 `possibly_sent` 与未知 usage，不能记成 `not_sent`。

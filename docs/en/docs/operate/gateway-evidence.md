@@ -156,8 +156,10 @@ The `call` record contains `terminal`, `sending`, `attempts`, `upstream_status`,
 the model checks and bypass preparation, injection, replay and capture. The auxiliary call has its own
 `call_id`, shares the parent request fingerprint when present, and has a null `turn_kind`.
 `core_status`, `core_error_code` and `core_reason` are always present; they are `null` unless Core rejected a context
-check with HTTP 400 or 422. When present they carry the HTTP status, Core's error code and its bounded reason code,
-never request content. Terminal values are `release_authorized`, `blocked`, `withheld`, `send_indeterminate`,
+check with HTTP 400 or 422, or answered it with HTTP 401 or 403 carrying Core's error envelope. When present they carry
+the HTTP status, Core's error code and its bounded reason code, never request content. A 401/403 rejection remains a
+retryable `gate_paused` terminal, but its `core_*` fields and one gateway log line still identify the credential or
+access failure. Terminal values are `release_authorized`, `blocked`, `withheld`, `send_indeterminate`,
 `not_sent`, `gate_paused`, `gate_rejected`, `degraded`, `admission_expired`, and `abandoned`.
 `gate_rejected` is Core's non-retryable 400/422 request rejection with a request-level reason code; it is classified as
 `blocked`, not as a retryable pause. A 400/422 with only an access-layer error code stays `gate_paused`.

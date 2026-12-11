@@ -1703,12 +1703,15 @@ fn check_outcome(
     target_profile: &str,
 ) -> ManagedOutcome {
     if let GateError::GateRejected(rejection) = &error {
-        if rejection.core
+        let request_rejection = rejection.core
             && rejection.reason.is_some()
-            && crate::is_request_rejection(rejection.status)
-        {
+            && crate::is_request_rejection(rejection.status);
+        let auth_rejection = rejection.core && matches!(rejection.status, 401 | 403);
+        if request_rejection || auth_rejection {
             recording.gate_rejected(rejection);
-            recording.sink().record_core_block();
+            if request_rejection {
+                recording.sink().record_core_block();
+            }
             let call_id = recording.call_id().to_owned();
             tracing::warn!(
                 call_id,
@@ -1719,11 +1722,13 @@ fn check_outcome(
                 reason = rejection.reason.as_deref().unwrap_or(""),
                 "Core rejected the context check"
             );
-            return ManagedOutcome::GateRejected {
-                status: rejection.status,
-                code: rejection.code.clone(),
-                reason_codes: rejection.reason_codes(),
-            };
+            if request_rejection {
+                return ManagedOutcome::GateRejected {
+                    status: rejection.status,
+                    code: rejection.code.clone(),
+                    reason_codes: rejection.reason_codes(),
+                };
+            }
         }
     }
     ManagedOutcome::GatePaused(classify_gate_error(error))

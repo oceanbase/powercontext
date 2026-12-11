@@ -870,6 +870,61 @@ async fn an_unknown_turn_marker_is_rejected_instead_of_silently_captured() {
 }
 
 #[tokio::test]
+async fn auth_rejections_are_logged_and_recorded_but_stay_retryable() {
+    use std::time::{Duration, Instant};
+
+    let reply = Reply::fixture("fantasy_chat_simple_streaming", 0);
+    let body = request("chat", "simple", true);
+    let settings = [
+        ("PC_GATEWAY_INJECTION", "off"),
+        ("PC_GATEWAY_SEDIMENT", "off"),
+    ];
+    let gateway = Gateway::start_with_env(vec![reply], None, &settings, true).await;
+
+    for (status, code) in [(401_u16, "unauthorized"), (403_u16, "forbidden")] {
+        *gateway.peers.reject_check.lock().unwrap() = Some((
+            status,
+            json!({"error": {"code": code, "message": "access denied"}}),
+        ));
+        let response = gateway.post("chat/completions", &body).await;
+        assert_eq!(response.status(), 503, "status {status}");
+        let payload: Value = response.json().await.unwrap();
+        assert_eq!(payload["decision"], "gate_paused", "status {status}");
+        assert!(gateway.peers.sent.lock().unwrap().is_empty());
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let log = std::fs::read_to_string(gateway.files.path().join("stdout.jsonl")).unwrap();
+            let recorded = log.lines().any(|line| {
+                serde_json::from_str::<Value>(line)
+                    .ok()
+                    .is_some_and(|value| {
+                        value["evidence"]["terminal"] == "gate_paused"
+                            && value["evidence"]["core_status"] == status
+                            && value["evidence"]["core_error_code"] == code
+                    })
+            });
+            if recorded {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "auth rejection evidence was not exported: {log}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    let log = gateway.files.read_log();
+    assert!(log.contains("core_status=401"), "missing 401 log: {log}");
+    assert!(log.contains("core_status=403"), "missing 403 log: {log}");
+    assert!(
+        log.contains("error_code=\"forbidden\""),
+        "missing 403 code: {log}"
+    );
+}
+
+#[tokio::test]
 async fn a_check_rejection_names_core_reason_and_does_not_retry() {
     let reply = Reply::fixture("fantasy_chat_simple_streaming", 0);
     let body = request("chat", "simple", true);
