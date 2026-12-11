@@ -65,6 +65,7 @@ JSON 与 console 日志共用相同的字段白名单，未登记的 extras 不�
 | `receipt_id` | 单次可选 PreparedContext Receipt 的不透明 UUID，通过 `request_id` 关联 |
 | `worker_id`、`family`、`binding`、`request_generation`、`supervisor_group` | 单次 Worker attempt 及其工作，用于关联子进程与 Supervisor 日志。`worker_id` 同时是该 attempt 在 Scope 的处理 intent 上持有的登记 |
 | `duration_ms`、`error_code`、`error_category` | 毫秒耗时、诊断码与有限取值的错误分类 |
+| `deleted_rows`、`deleted_bytes`、`remaining_rows` | prepare 诊断清理计数：删除的行数、删除的存储 payload 字节数和剩余行数；仅在 prepare 诊断清理事件中出现 |
 | `read_started_monotonic`、`read_finished_monotonic` | Dashboard 处理状态读取 await 的起止时间（日志进程时钟的单调秒），用于对应同一时钟域暂停，不可当作日历时间或跨主机直接比较 |
 | `stage`、`processing_stage`、`failure_reason`、`input_item_count`、`estimated_input_tokens`、`token_estimator_id`、`effective_budget`、`provider_request_id`、`finish_reason`、`failure_location`、`cause_exception_type` | 处理失败阶段、原因与安全计数字段，详见[处理失败诊断](../../development/processing-failures.md) |
 | `queue_wait_ms` | Processing 排队时长（从 Scope 放入处理队列到被登记的非负毫秒数，按数据库时钟计算，不含放入之前的策略等待与退避） |
