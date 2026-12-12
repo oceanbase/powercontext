@@ -75,6 +75,8 @@ fn main() {
             "disconnect",
             "invalidate_profile",
             "list_scopes",
+            "create_scope",
+            "update_scope",
             "cancel_scope_reads",
             "default_scope",
             "select_scope",

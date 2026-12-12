@@ -83,6 +83,16 @@ async fn run() {
         .operations
         .iter()
         .any(|op| op == "get_stats");
+    let has_scope_mutations = fixture
+        .compatibility_profile
+        .operations
+        .iter()
+        .any(|op| op == "create_scope")
+        && fixture
+            .compatibility_profile
+            .operations
+            .iter()
+            .any(|op| op == "update_scope");
     let endpoint = Endpoint::parse(&fixture.endpoint).unwrap();
     let api = ServerApi::new(
         endpoint.clone(),
@@ -271,6 +281,82 @@ async fn run() {
         .await
         .unwrap()
         .generation;
+    let generation = if has_scope_mutations {
+        let idem_key = format!("desktop-probe-{}", uuid::Uuid::new_v4().simple());
+        let created = manager
+            .create_scope(
+                generation,
+                "Desktop Probe Space",
+                "Created by isolated real-Server qualification",
+                &idem_key,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(created.scope.title, "Desktop Probe Space");
+        assert_eq!(created.scope.version, 1);
+        assert_eq!(
+            created
+                .state
+                .active
+                .as_ref()
+                .unwrap()
+                .scope
+                .as_ref()
+                .unwrap()
+                .scope_id,
+            created.scope.scope_id
+        );
+        let replayed = api
+            .create_scope(
+                "Desktop Probe Space",
+                "Created by isolated real-Server qualification",
+                &idem_key,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(replayed.scope_id, created.scope.scope_id);
+        let updated = manager
+            .update_scope(
+                created.state.generation,
+                &created.scope.scope_id,
+                created.scope.version,
+                "Desktop Probe Space Renamed",
+                "Updated by isolated real-Server qualification",
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.scope.title, "Desktop Probe Space Renamed");
+        assert_eq!(updated.scope.version, 2);
+        let conflict = manager
+            .update_scope(
+                updated.state.generation,
+                &created.scope.scope_id,
+                1,
+                "Stale Rename",
+                "Must fail with 409 conflict",
+                None,
+                None,
+                None,
+            )
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(conflict.code, SafeError::Conflict);
+        manager
+            .select_scope(updated.state.generation, &fixture.scope_id)
+            .await
+            .unwrap()
+            .generation
+    } else {
+        generation
+    };
     let keyword = format!("context{}", uuid::Uuid::new_v4().simple());
     if has_stats {
         for period in [

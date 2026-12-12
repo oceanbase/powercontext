@@ -258,7 +258,10 @@ impl Fixture {
                     std::mem::replace(&mut profile.contract_sha256, "0".repeat(64));
                 profile.authenticated_clients = Some([client_contract].into());
                 profile.operations.retain(|operation| {
-                    !matches!(operation.as_str(), "get_connection_identity" | "get_stats")
+                    !matches!(
+                        operation.as_str(),
+                        "get_connection_identity" | "get_stats" | "create_scope" | "update_scope"
+                    )
                 });
                 ConnectionManager::with_compatibility(repository, vec![profile])
             }

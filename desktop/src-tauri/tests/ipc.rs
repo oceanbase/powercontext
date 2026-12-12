@@ -203,6 +203,8 @@ fn connection_commands_reject_untrusted_callers_before_accessing_the_connection(
             commands::search_memory,
             commands::atomic_memory_entry,
             commands::cancel_memory_reads,
+            commands::create_scope,
+            commands::update_scope,
             commands::get_stats,
             commands::observe_runtime_liveness,
             commands::observe_runtime_capabilities,
@@ -217,13 +219,20 @@ fn connection_commands_reject_untrusted_callers_before_accessing_the_connection(
         "period": "today",
         "text": "synthetic permission test",
         "query": "synthetic",
-        "artifact": {"family":"atomic-memory", "artifact_id":"test", "revision":1}
+        "artifact": {"family":"atomic-memory", "artifact_id":"test", "revision":1},
+        "title": "Synthetic space",
+        "summary": "Synthetic summary",
+        "idempotencyKey": "idem-permission-test",
+        "scopeId": "scope-1",
+        "expectedVersion": 1
     });
     for command in [
         "remember_memory",
         "search_memory",
         "atomic_memory_entry",
         "cancel_memory_reads",
+        "create_scope",
+        "update_scope",
         "get_stats",
         "observe_runtime_liveness",
         "observe_runtime_capabilities",

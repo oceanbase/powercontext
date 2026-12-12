@@ -306,7 +306,12 @@ impl ServerApi {
                 .map(str::to_owned);
             let status = response.status().as_u16();
             observation.http_status(status);
-            if status != 200 && !(allow_not_ready && status == 503) {
+            let expected_status = if operation == ObservedOperation::CreateScope {
+                201
+            } else {
+                200
+            };
+            if status != expected_status && !(allow_not_ready && status == 503) {
                 let code = match status {
                     300..=399 => SafeError::Redirect,
                     401 => SafeError::Unauthorized,
@@ -470,6 +475,89 @@ impl ServerApi {
             .await?;
         if result.scope_id != id {
             return Err(SafeError::InvalidResponse.into());
+        }
+        Ok(result)
+    }
+    pub async fn create_scope(
+        &self,
+        title: &str,
+        summary: &str,
+        idempotency_key: &str,
+        parent_scope_id: Option<&str>,
+        context_references: Option<&[String]>,
+    ) -> Result<ScopeDescriptor, ApiFailure> {
+        validate_scope_title(title)?;
+        validate_scope_summary(summary)?;
+        validate_idempotency_key(idempotency_key)?;
+        if let Some(parent) = parent_scope_id {
+            validate_scope(parent)?;
+        }
+        if let Some(references) = context_references {
+            validate_context_references(references)?;
+        }
+        let request = CreateScopeRequest {
+            title: title.to_owned(),
+            summary: summary.to_owned(),
+            parent_scope_id: parent_scope_id.map(|id| Some(id.to_owned())),
+            context_references: context_references.map(|refs| refs.to_vec()),
+            external_references: None,
+            idempotency_key: idempotency_key.to_owned(),
+        };
+        let body = serde_json::to_value(request)
+            .map_err(|_| ApiFailure::before(SafeError::InvalidInput))?;
+        let result: ScopeDescriptor = self
+            .execute(ObservedOperation::CreateScope, None, &[], Some(body), false)
+            .await?;
+        if !valid_scope_descriptor(&result) {
+            return Err(invalid_received());
+        }
+        Ok(result)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_scope(
+        &self,
+        scope_id: &str,
+        expected_version: i64,
+        title: &str,
+        summary: &str,
+        parent_scope_id: Option<&str>,
+        context_references: Option<&[String]>,
+        external_references: Option<&[ScopeExternalReference]>,
+    ) -> Result<ScopeDescriptor, ApiFailure> {
+        validate_scope(scope_id)?;
+        validate_expected_version(expected_version)?;
+        validate_scope_title(title)?;
+        validate_scope_summary(summary)?;
+        if let Some(parent) = parent_scope_id {
+            validate_scope(parent)?;
+        }
+        if let Some(references) = context_references {
+            validate_context_references(references)?;
+        }
+        if let Some(external) = external_references {
+            validate_external_references(external)?;
+        }
+        let request = UpdateScopeRequest {
+            expected_version,
+            title: title.to_owned(),
+            summary: summary.to_owned(),
+            parent_scope_id: Some(parent_scope_id.map(str::to_owned)),
+            context_references: context_references.map(|refs| refs.to_vec()),
+            external_references: external_references.map(|refs| refs.to_vec()),
+        };
+        let body = serde_json::to_value(request)
+            .map_err(|_| ApiFailure::before(SafeError::InvalidInput))?;
+        let result: ScopeDescriptor = self
+            .execute(
+                ObservedOperation::UpdateScope,
+                Some(scope_id),
+                &[],
+                Some(body),
+                false,
+            )
+            .await?;
+        if result.scope_id != scope_id || !valid_scope_descriptor(&result) {
+            return Err(invalid_received());
         }
         Ok(result)
     }
@@ -723,6 +811,63 @@ pub fn validate_scope(id: &str) -> Result<(), SafeError> {
         return Err(SafeError::InvalidInput);
     }
     Ok(())
+}
+pub fn validate_scope_title(title: &str) -> Result<(), SafeError> {
+    if title.trim().is_empty() || title.chars().count() > 256 {
+        return Err(SafeError::InvalidInput);
+    }
+    Ok(())
+}
+pub fn validate_scope_summary(summary: &str) -> Result<(), SafeError> {
+    if summary.trim().is_empty() || summary.chars().count() > 2000 {
+        return Err(SafeError::InvalidInput);
+    }
+    Ok(())
+}
+pub fn validate_idempotency_key(key: &str) -> Result<(), SafeError> {
+    if key.trim().is_empty() || key.chars().count() > 256 {
+        return Err(SafeError::InvalidInput);
+    }
+    Ok(())
+}
+pub fn validate_expected_version(version: i64) -> Result<(), SafeError> {
+    if !(1..=9_007_199_254_740_991).contains(&version) {
+        return Err(SafeError::InvalidInput);
+    }
+    Ok(())
+}
+pub fn validate_context_references(references: &[String]) -> Result<(), SafeError> {
+    let mut seen = std::collections::BTreeSet::new();
+    for reference in references {
+        if reference.trim().is_empty()
+            || reference.chars().count() > 256
+            || !seen.insert(reference.as_str())
+        {
+            return Err(SafeError::InvalidInput);
+        }
+    }
+    Ok(())
+}
+pub fn validate_external_references(
+    references: &[ScopeExternalReference],
+) -> Result<(), SafeError> {
+    let mut seen = std::collections::BTreeSet::new();
+    for reference in references {
+        if reference.kind.trim().is_empty()
+            || reference.kind.chars().count() > 128
+            || reference.value.trim().is_empty()
+            || reference.value.chars().count() > 2000
+            || !seen.insert((reference.kind.as_str(), reference.value.as_str()))
+        {
+            return Err(SafeError::InvalidInput);
+        }
+    }
+    Ok(())
+}
+fn valid_scope_descriptor(scope: &ScopeDescriptor) -> bool {
+    validate_scope(&scope.scope_id).is_ok()
+        && !scope.title.trim().is_empty()
+        && (1..=9_007_199_254_740_991).contains(&scope.version)
 }
 pub fn validate_text(text: &str) -> Result<(), SafeError> {
     // Conservative raw UTF-8 budget; do not alter or truncate user content before the Server normalizes it.

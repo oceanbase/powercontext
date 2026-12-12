@@ -31,6 +31,8 @@ import type {
   ReadinessStatus,
   DesktopState,
   ProfileInput,
+  ScopeExternalReference,
+  ScopeMutationResult,
   ScopePage,
   ScopeDescriptor,
   SessionSummary,
@@ -105,4 +107,40 @@ export const desktopApi = {
     invoke<void>("cancel_scope_reads", { generation }),
   selectScope: (generation: number, id: string) =>
     invoke<DesktopState>("select_scope", { generation, id }),
+  createScope: (
+    generation: number,
+    title: string,
+    summary: string,
+    idempotencyKey: string,
+    parentScopeId?: string | null,
+    contextReferences?: string[],
+  ) =>
+    invoke<ScopeMutationResult>("create_scope", {
+      generation,
+      title,
+      summary,
+      idempotencyKey,
+      parentScopeId: parentScopeId ?? null,
+      contextReferences,
+    }),
+  updateScope: (
+    generation: number,
+    scopeId: string,
+    expectedVersion: number,
+    title: string,
+    summary: string,
+    parentScopeId?: string | null,
+    contextReferences?: string[],
+    externalReferences?: ScopeExternalReference[],
+  ) =>
+    invoke<ScopeMutationResult>("update_scope", {
+      generation,
+      scopeId,
+      expectedVersion,
+      title,
+      summary,
+      parentScopeId: parentScopeId ?? null,
+      contextReferences,
+      externalReferences,
+    }),
 };

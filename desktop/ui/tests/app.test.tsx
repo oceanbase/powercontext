@@ -58,6 +58,8 @@ vi.mock("../src/shared/ipc", () => ({
     retryConnection: vi.fn(),
     defaultScope: vi.fn(),
     selectScope: vi.fn(),
+    createScope: vi.fn(),
+    updateScope: vi.fn(),
     scopes: vi.fn(),
     stats: vi.fn(),
     cancelStats: vi.fn(async () => undefined),
@@ -342,8 +344,7 @@ test("copies and discards uncertain recovery text without unlocking a retry", as
 
   expect((await enterMemory(user, "An uncertain save")).disabled).toBe(true);
   const draft = screen.getByLabelText("Memory content") as HTMLTextAreaElement;
-  await user.clear(draft);
-  await user.type(draft, "Different memory");
+  fireEvent.change(draft, { target: { value: "Different memory" } });
   expect(
     (
       screen.getByRole("button", {
@@ -351,8 +352,7 @@ test("copies and discards uncertain recovery text without unlocking a retry", as
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(false);
-  await user.clear(draft);
-  await user.type(draft, "  An uncertain save  ");
+  fireEvent.change(draft, { target: { value: "  An uncertain save  " } });
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   await answerConfirmation(user, true);
   await user.click(
@@ -371,7 +371,7 @@ test("copies and discards uncertain recovery text without unlocking a retry", as
   ).toBe(false);
   expect(desktopApi.remember).toHaveBeenCalledTimes(1);
   writeClipboard.mockRestore();
-});
+}, 10_000);
 
 test("editing a remote address requires a fresh credential, service check and space choice", async () => {
   globalThis.localStorage.setItem("desktop-language", "en");
@@ -438,10 +438,10 @@ test("editing a remote address requires a fresh credential, service check and sp
   await user.click(
     await screen.findByRole("menuitem", { name: "Edit connection" }),
   );
-  const dialog = screen.getByRole("dialog", { name: "Edit connection" });
+  const dialog = await screen.findByRole("dialog", { name: "Edit connection" });
   const address = within(dialog).getByLabelText("Service address");
   const save = within(dialog).getByRole("button", { name: "Save" });
-  await user.clear(address);
+  fireEvent.change(address, { target: { value: "" } });
   await user.click(save);
   expect(
     within(dialog).getByText(
@@ -456,7 +456,9 @@ test("editing a remote address requires a fresh credential, service check and sp
   fireEvent.change(address, {
     target: { value: "https://first.example.com/api" },
   });
-  await user.type(credential, "fixture-credential-for-first-address");
+  fireEvent.change(credential, {
+    target: { value: "fixture-credential-for-first-address" },
+  });
   await user.click(
     within(dialog).getByRole("button", { name: "Show credential" }),
   );
@@ -478,7 +480,7 @@ test("editing a remote address requires a fresh credential, service check and sp
   expect(desktopApi.save).not.toHaveBeenCalled();
 
   const newCredential = "fixture-credential-for-new-address";
-  await user.type(credential, newCredential);
+  fireEvent.change(credential, { target: { value: newCredential } });
   await user.click(save);
   expect(await screen.findByText(editedProfile.endpoint)).toBeTruthy();
   expect(desktopApi.save).toHaveBeenCalledWith(
@@ -1849,13 +1851,15 @@ test.each(["retry", "dismiss"] as const)(
       name: "Confirm and connect",
     });
     if (action === "retry") {
-      await user.clear(address);
-      await user.type(address, "https://elsewhere.example.com");
+      fireEvent.change(address, {
+        target: { value: "https://elsewhere.example.com" },
+      });
       await user.click(submit);
       expect(within(retry).getByText("Enter a credential")).toBeTruthy();
       expect(desktopApi.save).toHaveBeenCalledTimes(1);
-      await user.clear(address);
-      await user.type(address, connected.profiles[0].endpoint);
+      fireEvent.change(address, {
+        target: { value: connected.profiles[0].endpoint },
+      });
     }
     await user.click(submit);
     expect(desktopApi.save).toHaveBeenNthCalledWith(

@@ -545,6 +545,7 @@ type Props = {
   onDeployLocal?: () => void;
   onDeploymentComplete?: () => void;
   onCreateSpace?: (trigger: HTMLElement) => void;
+  onRenameSpace?: (trigger: HTMLElement) => void;
   model?: ServiceAgentWorkspaceModel;
   startOnLogin?: boolean;
   onStartOnLoginChange?: (enabled: boolean) => void;
@@ -569,6 +570,7 @@ export function ServiceAgentWorkspace({
   onDeployLocal,
   onDeploymentComplete,
   onCreateSpace,
+  onRenameSpace,
   model = buildServiceAgentWorkspaceModel(state),
   startOnLogin: controlledStartOnLogin,
   onStartOnLoginChange,
@@ -1644,6 +1646,7 @@ export function ServiceAgentWorkspace({
                   )
                 }
                 onCreateSpace={onCreateSpace}
+                onRenameSpace={onRenameSpace}
               />
             ))}
           </div>
@@ -1881,6 +1884,7 @@ function SavedService({
   onAgentDeleted,
   onCaptureSaved,
   onCreateSpace,
+  onRenameSpace,
 }: {
   profile: ProfileView;
   kind: "local" | "remote";
@@ -1896,6 +1900,7 @@ function SavedService({
   onAgentDeleted: () => void;
   onCaptureSaved: (agentName: string, enabled: boolean) => void;
   onCreateSpace?: (trigger: HTMLElement) => void;
+  onRenameSpace?: (trigger: HTMLElement) => void;
 }) {
   const t = copy[language];
   const { confirm, confirmation } = useConfirmation(language);
@@ -1905,6 +1910,7 @@ function SavedService({
   >("idle");
   const [editOpen, setEditOpen] = useState(false);
   const [actionError, setActionError] = useState<unknown>(null);
+  const moreActionsTrigger = useRef<HTMLButtonElement>(null);
   const [previewEdits, setPreviewEdits] =
     useState<Pick<ProfileView, "name" | "endpoint">>();
   const displayProfile =
@@ -1981,6 +1987,7 @@ function SavedService({
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
+                    ref={moreActionsTrigger}
                     size="icon-sm"
                     variant="outline"
                     aria-label={t.moreActions}
@@ -2000,21 +2007,45 @@ function SavedService({
                         {t.useConnection}
                       </DropdownMenuItem>
                     )}
-                  {onCreateSpace && (
-                    <>
-                      <DropdownMenuItem
-                        onSelect={(event) => {
-                          if (event.currentTarget instanceof HTMLElement)
-                            onCreateSpace?.(event.currentTarget);
-                        }}
-                      >
-                        {language === "zh"
-                          ? "创建记忆空间"
-                          : "Create memory space"}
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator className="service-menu-separator" />
-                    </>
-                  )}
+                  {state?.active?.connectionId === profile.id &&
+                    (onCreateSpace ||
+                      (onRenameSpace && state.active.scope)) && (
+                      <>
+                        {onCreateSpace && (
+                          <DropdownMenuItem
+                            onSelect={(event) => {
+                              const trigger =
+                                moreActionsTrigger.current ??
+                                (event.currentTarget instanceof HTMLElement
+                                  ? event.currentTarget
+                                  : null);
+                              if (trigger) onCreateSpace(trigger);
+                            }}
+                          >
+                            {language === "zh"
+                              ? "创建记忆空间"
+                              : "Create memory space"}
+                          </DropdownMenuItem>
+                        )}
+                        {onRenameSpace && state.active.scope && (
+                          <DropdownMenuItem
+                            onSelect={(event) => {
+                              const trigger =
+                                moreActionsTrigger.current ??
+                                (event.currentTarget instanceof HTMLElement
+                                  ? event.currentTarget
+                                  : null);
+                              if (trigger) onRenameSpace(trigger);
+                            }}
+                          >
+                            {language === "zh"
+                              ? "重命名当前空间"
+                              : "Rename current space"}
+                          </DropdownMenuItem>
+                        )}
+                        <DropdownMenuSeparator className="service-menu-separator" />
+                      </>
+                    )}
                   <DropdownMenuItem onSelect={() => setEditOpen(true)}>
                     {t.editConnection}
                   </DropdownMenuItem>
