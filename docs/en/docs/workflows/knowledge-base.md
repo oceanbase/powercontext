@@ -24,9 +24,8 @@ You can stage the whole `plugins/knowledge-base/` directory as below, or point t
 
 ```bash
 uv sync --locked --extra knowledge-base --extra server --extra cli
-mkdir -p "$PWD/.powercontext/kb-demo/plugins"
-mkdir -p "$PWD/.powercontext/kb-demo/plugins"
-cp -R plugins/knowledge-base "$PWD/.powercontext/kb-demo/plugins/knowledge-base"
+mkdir -p "$PWD/.powercontext/kb-demo/plugins/knowledge-base"
+cp -R plugins/knowledge-base/. "$PWD/.powercontext/kb-demo/plugins/knowledge-base/"
 export POWERCONTEXT_KB_DATA_DIR="$PWD/.powercontext/kb-demo/data"
 export POWERCONTEXT_KB_IMPORT_ROOTS="$PWD/docs"
 export POWERCONTEXT_SERVER_PLUGINS_DIR="$PWD/.powercontext/kb-demo/plugins"

@@ -15,15 +15,14 @@
 """Document search preserves matching chunks when the framework assembles context."""
 
 import asyncio
-import shutil
 
 from tests.e2e.plugin_server import running_server, wait_for
-from tests.e2e.test_knowledge_base import FIXTURE_EMBEDDING, PLUGIN, P, stage_kb_plugin
+from tests.e2e.test_knowledge_base import FIXTURE_EMBEDDING, P, stage_kb_plugin
 
 
 def test_document_context_keeps_all_matched_chunks_and_current_versions(tmp_path):
     plugins = tmp_path / "plugins"
-    shutil.copytree(PLUGIN, plugins / "knowledge-base")
+    stage_kb_plugin(plugins / "knowledge-base")
     entry = plugins / "knowledge-base" / "plugin.py"
     entry.write_text(entry.read_text() + FIXTURE_EMBEDDING)
 
