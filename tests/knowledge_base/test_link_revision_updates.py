@@ -26,7 +26,8 @@ from tests.knowledge_base.test_revision_evidence import edit_chunk
 
 @pytest.mark.parametrize("mode", ["packed", "per_row"])
 @pytest.mark.parametrize("extra_row", ["", "\n| next | OK |"])
-def test_edit_header_retires_copies_without_changing_history(tmp_path, mode, extra_row):
+@pytest.mark.parametrize("remove_owner", [False, True])
+def test_edit_header_retires_copies_without_changing_history(tmp_path, mode, extra_row, remove_owner):
     async def scenario():
         async with indexed_library(tmp_path) as (kb, store, ingest):
             await ingest("old", "c", "d.md", "# Destination")
@@ -34,13 +35,17 @@ def test_edit_header_retires_copies_without_changing_history(tmp_path, mode, ext
             source = "| [dict_alias](d.md) | Notes |\n| --- | --- |\n| row | " + "x" * 910 + " |" + extra_row
             await ingest("src", "c", "guide.md", source, table_row_mode=mode)
             prior = (await kb.ctx.reads("s1").get("src")).content["result_id"]
+            previous = {prior}
+            if remove_owner:
+                prior = await edit_chunk(kb, store)
+                previous.add(prior)
             result = await edit_chunk(kb, store, new=lambda s: s.replace("[dict_alias](d.md)", "[new_alias](alt.md)"))
             (edge,) = await store.links_out("s1", "src", result)
             assert (edge["anchor_text"], edge["target_path"]) == ("new_alias", "alt.md")
             (old,) = await store.links_out("s1", "src", prior)
             assert old["target_path"] == "d.md"
             incoming = await store.links_in("s1", "c", hashlib.sha256(b"d.md").hexdigest())
-            assert [row["result_id"] for row in incoming] == [prior]
+            assert {row["result_id"] for row in incoming} == previous
             _, signals = await kb.search_with_signals(
                 ["s1"], "dict_alias new_alias", "fts", 10, include_identifier_signals=True
             )
@@ -50,6 +55,20 @@ def test_edit_header_retires_copies_without_changing_history(tmp_path, mode, ext
             }
             result = await edit_chunk(kb, store)
             assert not await store.links_out("s1", "src", result)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+def test_surviving_whole_row_header_edit_keeps_other_links_once(tmp_path, mode):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            source = "| [one](a.md) [two](b.md) | Notes |\n| --- | --- |\n" + ("| row | " + "x" * 250 + " |\n") * 3
+            await ingest("src", "c", "guide.md", source, table_row_mode=mode)
+            await edit_chunk(kb, store)
+            result = await edit_chunk(kb, store, new=lambda s: s.replace("[one](a.md)", ""))
+            (edge,) = await store.links_out("s1", "src", result)
+            assert edge["target_path"] == "b.md"
 
     asyncio.run(scenario())
 

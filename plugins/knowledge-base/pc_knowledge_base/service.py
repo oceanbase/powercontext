@@ -21,6 +21,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 from functools import cache, partial
 from pathlib import Path
 from typing import Any, NoReturn, NotRequired, TypedDict
@@ -43,6 +44,7 @@ from pc_knowledge_base.content import (
     parser_profile,
     project_legacy_chunk_locator,
     reconcile_heading_edit,
+    reconcile_heading_removals,
     reconcile_link_continuations,
     reconcile_paragraph_link_edit,
     reconcile_table_link_edit,
@@ -91,8 +93,11 @@ class RetrievalHit(TypedDict):
 HeadCache = dict[tuple[str, str], ArtifactSnapshot | None]
 
 
-def _link_terms(text: str) -> set[str]:
-    return {word.casefold() for word in jieba.cut_for_search(text) if len(word) > 1 and word.isalpha()}
+def _link_heading_pattern(query: str) -> re.Pattern[str] | None:
+    # Segment only the question, not every heading of a potentially large outline.
+    terms = [word for word in jieba.cut_for_search(query) if len(word) > 1 and word.isalpha()]
+    patterns = [rf"(?a:\b{word}\b)" if word.isascii() else word for word in terms]
+    return re.compile("|".join(patterns), re.IGNORECASE) if patterns else None
 
 
 def _link_evidence(row, target_path, heading=None):
@@ -756,14 +761,17 @@ class KnowledgeBase:
             if not ids.issubset({block["chunk_id"] for block in blocks}):
                 raise ContentError("Chunk not found in the current revision")  # noqa: TRY003
             reconcile_link_continuations(blocks, ids, edit.text if edit.operation == "edit_chunk" else None)
+            markdown = current.content["relative_path"].lower().endswith((".md", ".markdown"))
             if edit.operation in {"remove_chunk", "remove_chunks"}:
+                if markdown:
+                    reconcile_heading_removals(blocks, ids)
                 recover_header_copies(blocks, ids)
                 blocks = [block for block in blocks if block["chunk_id"] not in ids]
             else:
                 if edit.text is None:
                     raise ContentError("edit_chunk requires text")  # noqa: TRY003
                 match = next(block for block in blocks if block["chunk_id"] == edit.chunk_id)
-                if current.content["relative_path"].lower().endswith((".md", ".markdown")):
+                if markdown:
                     reconcile_heading_edit(blocks, match, edit.text)
                 reconcile_paragraph_link_edit(match, edit.text)
                 reconcile_table_link_edit(blocks, match, edit.text)
@@ -1293,7 +1301,8 @@ class KnowledgeBase:
                     sections.setdefault((*key, section_key), []).append(hit)
 
         auto_links = expand_links == "auto"
-        auto_docs = list(dict.fromkeys(hit_di_keys))[:2] if auto_links else []
+        pattern = _link_heading_pattern(query_text) if auto_links and hits else None
+        auto_docs = list(dict.fromkeys(hit_di_keys))[:2] if pattern else []
         index_keys = hit_di_keys if query_ids or include_outline else [key[:3] for key in sections] + auto_docs
         doc_index_by_key = await self.store.doc_index_rows(index_keys) if index_keys else {}
         if query_ids or include_outline:
@@ -1344,7 +1353,6 @@ class KnowledgeBase:
 
         # Bounded 1-hop intra-scope & intra-collection link expansion.
         if expand_links and hits:
-            terms = _link_terms(query_text) if auto_links else set()
             max_links = 10
             document_hits: dict[tuple[str, str, str], list[RetrievalHit]] = {}
             for hit, key in zip(hits, hit_di_keys, strict=True):
@@ -1361,7 +1369,7 @@ class KnowledgeBase:
                     index = doc_index_by_key.get((scope_id, doc_id, res_id))
                     for entry in (index or {}).get("outline_json") or ():
                         path = entry.get("heading_path")
-                        if terms and path and not terms.isdisjoint(_link_terms(path[-1])):
+                        if pattern and path and pattern.search(path[-1]):
                             headings[entry["section_key"]] = path[-1]
                     if not headings:
                         continue

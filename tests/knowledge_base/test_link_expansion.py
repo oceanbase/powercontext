@@ -24,6 +24,7 @@ from pydantic import ValidationError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
 from pc_knowledge_base.models import Retrieve
+from pc_knowledge_base.service import _link_heading_pattern
 
 from tests.knowledge_base.test_retrieval_optimization import indexed_library
 
@@ -34,6 +35,14 @@ def test_link_expansion_options():
     assert Retrieve(query="ref", expand_links="auto").expand_links == "auto"
     with pytest.raises(ValidationError):
         Retrieve.model_validate({"query": "ref", "expand_links": 2})
+
+
+def test_auto_matches_query_words_not_numbers_or_english_substrings():
+    assert _link_heading_pattern("12500") is None
+    pattern = _link_heading_pattern("log 12500 中文")
+    assert pattern and pattern.search("LOG folder") and pattern.search("中文说明")
+    assert pattern.search("查看Log文件")
+    assert not pattern.search("catalog 12500")
 
 
 def test_auto_selects_source_headings_before_limiting_and_preserves_scope(tmp_path):

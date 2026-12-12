@@ -164,6 +164,8 @@ processing profile. Chunk text lives in separate immutable rows and is fetched t
 
 The tree reports `partial` if the knowledge base contains unindexed chunks, unfinished lexical postings, or an active empty revision with no document index. This can happen when an older worker removes the last chunk during a rolling upgrade. Coverage includes retained historical chunks. Reprocessing an active document creates or reuses its result and leaves missing indexes on older results visible as `partial`. Directory reads check coverage without writing to the database. When coverage is partial, an exact identifier probe can return `unverified`. Vector-only retrieval skips the exact probe.
 
+Collection and path filters and automatic link expansion use the document index. Reprocess older documents that have no document index before relying on these features. Review any manual edits before replacing them.
+
 An exact revision never falls back to the current revision. To edit, use the generic
 `PUT /v1/scopes/{s}/artifacts/document/{d}` with `If-Match: "revision:3"`:
 

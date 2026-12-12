@@ -66,6 +66,41 @@ def test_demoted_title_removes_old_parent_from_peer_and_link(tmp_path):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("remove", [True, False])
+def test_removing_heading_or_replacing_split_setext_with_prose_drops_old_title(tmp_path, remove):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            heading = "# original_table" if remove else "original_table " + "长" * 400 + "\n==="
+            await ingest("src", "c", "guide.md", heading + "\n\nbody\n\n## Status\n\n[see](d.md)")
+            result = await edit_chunk(kb, store, new=None if remove else lambda _: "plain text")
+            index = await store.doc_index_row("s1", "src", result)
+            assert index["doc_title"] == "Status"
+            assert index["outline_json"][-1]["section_key"] == "Status#0"
+            (edge,) = await store.links_out("s1", "src", result)
+            assert edge["source_section_key"] == "Status#0"
+            _, signals = await kb.search_with_signals(
+                ["s1"], "original_table", "fts", 10, include_identifier_signals=True
+            )
+            assert signals[0]["status"] == "not_found"
+
+    asyncio.run(scenario())
+
+
+def test_removing_multiple_headings_reparents_descendants_and_preserves_omitted_table_title():
+    from pc_knowledge_base.content import parse, reconcile_heading_removals
+
+    source = "# Guide\n\n## Gone\n\n### Child\n\n# Deleted\n\n## Table\n\n| A |\n| --- |\n| 1 |\n| 2 |\n\n# Next"
+    blocks = parse(source.encode(), "guide.md", {"max_chars": 360, "overlap": 40, "table_row_mode": "per_row"})
+    removed = {blocks[i]["chunk_id"] for i in (1, 3, 4)}
+    reconcile_heading_removals(blocks, removed)
+    assert [block["heading_path"] for block in blocks if block["chunk_id"] not in removed] == [
+        ["Guide"],
+        ["Guide", "Child"],
+        ["Guide", "Table"],
+        ["Next"],
+    ]
+
+
 @pytest.mark.parametrize("mode", ["packed", "per_row"])
 @pytest.mark.parametrize("width", [317, 480])
 def test_table_heading_keeps_its_level_for_title_and_inserted_parent(tmp_path, mode, width):

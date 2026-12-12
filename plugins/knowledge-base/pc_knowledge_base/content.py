@@ -1110,12 +1110,48 @@ def _preceding_headings(blocks, start):
     return stack
 
 
+def _place_section(stack, section, heading):
+    if heading:
+        while stack and stack[-1][0] >= heading[0]:
+            stack.pop()
+        stack.append(heading)
+    path = [title for _, title in stack]
+    for part in section:
+        part["heading_path"] = path
+        if part.get("table_id"):
+            if stack:
+                part["heading_level"] = stack[-1][0]
+            else:
+                part.pop("heading_level", None)
+
+
+def reconcile_heading_removals(blocks, removed):
+    """Reparent all affected sections in one pass, even for multi-chunk removal."""
+    stack = None
+    start = 0
+    for section in _section_runs(blocks):
+        block = section[0]
+        path = _heading_path(block)
+        drop = block["chunk_id"] in removed and bool(path)
+        # An omitted table heading belongs to the section, not its first data row.
+        if drop and block.get("table_id") and not _leading_heading(block["text"]):
+            drop = all(part["chunk_id"] in removed for part in section)
+        if drop and stack is None:
+            stack = _preceding_headings(blocks, start)
+        if stack is not None and path:
+            _place_section(stack, section, None if drop else (_section_level(block), path[-1]))
+        start += len(section)
+
+
 def reconcile_heading_edit(blocks, match, edited_text):
     """Update affected section paths after editing a leading Markdown heading."""
     old = _leading_heading(match["text"])
     new = _leading_heading(edited_text)
     path = _heading_path(match)
-    if old == new:
+    # A Setext underline can be on the next slice, so the old first slice
+    # parses as plain text even when it owns a heading.
+    split_heading = match.get("heading_level") and not match.get("table_id")
+    if old == new and not (old is None and split_heading):
         return
     start = blocks.index(match)
     # An ATX heading can be cut mid-title. Only its first slice owns the
@@ -1135,14 +1171,7 @@ def reconcile_heading_edit(blocks, match, edited_text):
             if level <= stop_level:
                 break
             heading = level, _heading_path(block)[-1]
-        if heading:
-            while stack and stack[-1][0] >= heading[0]:
-                stack.pop()
-            stack.append(heading)
-        for part in section:
-            part["heading_path"] = [name for _, name in stack]
-            if part.get("table_id") and stack:
-                part["heading_level"] = stack[-1][0]
+        _place_section(stack, section, heading)
 
 
 def assign_section_keys(blocks: list[dict[str, object]]) -> None:
@@ -1393,14 +1422,38 @@ def _retire_header_copies(blocks, owner, retired):
             block.setdefault("retired_header_links", []).extend(retired.items())
 
 
+def _promoted_header_copies(blocks, block):
+    """After a removal, the first surviving occurrence is the source for later edits."""
+    copies = dict(block.get("table_header_copies", ()))
+    if "table_body_links" not in block and block.get("synthetic_prefix") and not block.get("table_header_links"):
+        copies = dict(enumerate(_table_header_links(block["text"])))
+    if not copies:
+        return {}
+    for earlier in blocks:
+        if earlier is block:
+            break
+        if earlier.get("table_id") != block["table_id"]:
+            continue
+        if "table_body_links" not in earlier:
+            return {}  # A whole row contains the complete header.
+        for index in earlier.get("table_header_indices", range(len(earlier.get("table_header_links", ())))):
+            copies.pop(index, None)
+        for index, _ in earlier.get("table_header_copies", ()):
+            copies.pop(index, None)
+        if not copies:
+            break
+    return copies
+
+
 def reconcile_table_link_edit(blocks, block, edited_text, *, discard_fragment=False):
     """Keep copied links synthetic on edit, while treating new visible occurrences as authored."""
     header_links = block.get("table_header_links", ())
     indices = block.get("table_header_indices", range(len(header_links)))
     original = dict(zip(indices, header_links, strict=True))
-    if "table_body_links" not in block and original:
+    promoted = _promoted_header_copies(blocks, block)
+    if "table_body_links" not in block and (original or promoted):
         revised = list(_table_header_links(edited_text))
-        retired = {i: link for i, link in original.items() if i >= len(revised) or revised[i] != link}
+        retired = {i: link for i, link in (original | promoted).items() if i >= len(revised) or revised[i] != link}
         _retire_header_copies(blocks, block, retired)
         block["table_header_links"] = revised
         return
@@ -1436,7 +1489,8 @@ def reconcile_table_link_edit(blocks, block, edited_text, *, discard_fragment=Fa
         elif owner is not None:
             headers[owner] = link
     indices = sorted(headers)
-    _retire_header_copies(blocks, block, {i: link for i, link in original.items() if i not in headers})
+    surviving = headers.keys() | dict(block.get("table_header_copies", ())).keys()
+    _retire_header_copies(blocks, block, {i: link for i, link in (original | promoted).items() if i not in surviving})
     block.update(
         table_edit_origins=edited_origins,
         table_header_indices=indices,
