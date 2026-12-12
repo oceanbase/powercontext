@@ -89,3 +89,14 @@ def test_access_request_details_expose_the_reason_code() -> None:
         "The Access request is invalid.",
         {"reason": "artifact-family"},
     )
+
+
+def test_access_request_details_omit_the_generic_resource_reason() -> None:
+    mapped = _map_access_error(AccessInvalidRequestError("resource"))
+
+    assert mapped == (
+        422,
+        "invalid_access_request",
+        "The Access request is invalid.",
+        None,
+    )
