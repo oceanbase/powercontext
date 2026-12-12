@@ -276,6 +276,7 @@ powercontext --server-url http://powercontext.internal.example:8765 \
   - `configuration`：本地已装配模型/管道/Worker 时为 `configured`，否则 `unconfigured`（外部执行为 `unknown`）。
   - `background.location`：`local`、`external` 或 `none`；本地 Supervisor 的 `role`（`leader`/`standby`）与 `state`（`running`/`degraded`/`stopped`）独立。
   - `observation.since`：本次 Runtime 观察起点；`status` 为 `unverified` 或 `observed`，按 Scope 独立记录 `last_success_at` 与 `last_failure`（重启清空）。
+  - `last_failure.stage`：`inference`、`flush`、`worker` 等观测边界；Worker 授权失败与未持久确认的 Worker 结果也报告为 `worker`，具体类别见 `code`（如 `access_denied`、`missing_durable_acknowledgement`）。
 
 指定文件 SQLite 并启用定时提取示例：
 

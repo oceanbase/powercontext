@@ -444,6 +444,8 @@ current health verdict. `--json` returns the Server payload unchanged.
   `last_success_at` records a successful nonempty flush or acknowledged worker invocation. `last_failure` records a safe
   `code`, `stage`, and `occurred_at`, such as `model_timeout` at `inference` or `worker_crash` at `worker`.
   Generic failures retain the observing boundary (`flush` or `worker`) without assuming a model failure.
+  Worker authorization failures and Worker results without a durable acknowledgement also report `worker`;
+  `code` names the category, such as `access_denied` or `missing_durable_acknowledgement`.
 
 Success and failure records are independent: Scope B succeeding does not clear Scope A's failure or prove its recovery.
 A historical failure also does not mean an incident is still unresolved. Observations reset on Runtime restart and do
