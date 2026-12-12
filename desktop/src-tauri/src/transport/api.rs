@@ -314,7 +314,10 @@ impl ServerApi {
                     404 => SafeError::NotFound,
                     409 => SafeError::Conflict,
                     410 => SafeError::CursorExpired,
-                    400 if operation == ObservedOperation::ListAtomicMemories => {
+                    400 if operation == ObservedOperation::ListAtomicMemories
+                        || (operation == ObservedOperation::ListScopes
+                            && query.iter().any(|(name, _)| name == "cursor")) =>
+                    {
                         match read_error_code(&mut response).await.as_deref() {
                             Some("invalid_cursor") => SafeError::CursorExpired,
                             _ => SafeError::InvalidInput,
