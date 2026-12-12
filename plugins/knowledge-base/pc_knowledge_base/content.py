@@ -571,7 +571,8 @@ def html_blocks(xml_text, preformatted=(), pattern=None):
         if preformatted and pattern is not None and pattern.search(block.text):
             # A long body may be recognized as code by the extractor. Restore its raw text,
             # before the generic mapper's outer fence, so the provenance fence is added once.
-            masked = _render(element, block.locator.block != "code").strip()
+            # Other mapped blocks already carry their list and table separators.
+            masked = _render(element, False).strip() if block.locator.block == "code" else block.text
             text, prose = unmask_preformatted(masked, preformatted, pattern)
             block = block.model_copy(update={"text": text})
             if not block.text:

@@ -147,6 +147,32 @@ def test_table_columns_count_empty_cells():
     assert blocks[0].locator.columns == 3
 
 
+@pytest.mark.parametrize(
+    ("table", "expected", "columns"),
+    [
+        (
+            "<tr><th>Command</th><th>Meaning</th></tr><tr><td><pre>make test</pre></td><td>Run tests</td></tr>",
+            "Command | Meaning\n```\nmake test\n```\n| Run tests",
+            2,
+        ),
+        (
+            "<tr><th>Before</th><th>Command</th><th>After</th></tr>"
+            "<tr><td>First</td><td><pre>def run():\n    return 1</pre></td><td></td></tr>",
+            "Before | Command | After\nFirst |\n```\ndef run():\n    return 1\n```\n|",
+            3,
+        ),
+    ],
+)
+def test_preformatted_table_cells_keep_column_boundaries_in_published_chunks(table, expected, columns):
+    source = f"<html><body><article><table>{table}</table></article></body></html>".encode()
+    chunks = parse(source, "guide.html", {"max_chars": 12000, "overlap": 0})
+    assert len(chunks) == 1
+    assert chunks[0]["text"] == expected
+    assert chunks[0]["source_locator"]["block"] == "table"
+    assert chunks[0]["source_locator"]["columns"] == columns
+    assert chunks[0]["source_locator"]["rows"] == 2
+
+
 def test_list_items_separate_preformatted_code_from_inline_code():
     blocks = parse_html(
         b"<html><body><article><ul><li>Use <code>make build</code> locally.</li>"
