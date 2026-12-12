@@ -16,10 +16,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 from collections import Counter
+from contextlib import closing
 from datetime import timedelta
 
 import pytest
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from powercontext.builtin import processing_diagnostics
 from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError
@@ -46,6 +51,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkerCompletion,
     ArtifactProcessingWorkerOutcome,
 )
+from powercontext.server.tracing import ServerTracing
 
 
 async def _wait(predicate, timeout_seconds=5):
@@ -305,6 +311,60 @@ def test_success_without_durable_acknowledgement_is_a_failure_and_retries(tmp_pa
                 assert (await _intent(profile.database, "memory-binding", "scope")).handled_generation == 1
 
     asyncio.run(scenario())
+
+
+def test_acknowledgement_lock_conflict_has_matching_spans_and_metric(tmp_path):
+    path = tmp_path / "locked-ack.db"
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{path}", journal_mode="DELETE", busy_timeout_ms=0)
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider(shutdown_on_exit=False)
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracing = ServerTracing(provider)
+
+    async def scenario():
+        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+            await _request(profile.database, "memory-binding", "scope")
+            with closing(sqlite3.connect(path)) as locker:
+
+                async def lock_before_worker_returns(_work):
+                    locker.execute("BEGIN EXCLUSIVE")
+                    return ArtifactProcessingWorkerCompletion()
+
+                launcher = _Launcher(profile.database, on_work=lock_before_worker_returns)
+                async with ArtifactProcessingSupervisor(
+                    database=profile.database,
+                    bindings=(ArtifactProcessingBinding("memory-binding", "memory", launcher),),
+                    lease_mode="single-process",
+                    tracing=tracing,
+                    retry_base_seconds=60,
+                    retry_cap_seconds=60,
+                ) as supervisor:
+                    try:
+                        await _wait(
+                            lambda: any(s.name == "artifact_processing.worker" for s in exporter.get_finished_spans())
+                        )
+                    finally:
+                        locker.rollback()
+                    await _wait(lambda: supervisor.family_status["memory"]["last_error"] == "storage_lock_contention")
+                    counts = dict(supervisor.processing_observations["memory"].error_counts)
+                    assert counts.get("conflict", 0) >= 1
+                    observed = {
+                        span.name: (
+                            (span.attributes or {})["powercontext.operation.outcome"],
+                            (span.attributes or {})["powercontext.error.category"],
+                        )
+                        for span in exporter.get_finished_spans()
+                        if span.name in {"artifact_processing.worker", "artifact_processing.worker.acknowledge"}
+                    }
+                    assert observed == {
+                        "artifact_processing.worker": ("failure", "conflict"),
+                        "artifact_processing.worker.acknowledge": ("failure", "conflict"),
+                    }
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        tracing.shutdown()
 
 
 def test_retry_backoff_is_quiet_and_failure_does_not_starve_other_scopes(tmp_path, monkeypatch):

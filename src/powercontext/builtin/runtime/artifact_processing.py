@@ -1625,9 +1625,14 @@ class ArtifactProcessingSupervisor:
                         # Check the durable acknowledgement before finishing the trace;
                         # the reaper still checks the current fence before dispatching a successor.
                         with (
-                            nullcontext()
-                            if self._tracing is None
-                            else self._tracing.stage("artifact_processing.worker.acknowledge", attributes=attributes)
+                            (
+                                nullcontext()
+                                if self._tracing is None
+                                else self._tracing.stage(
+                                    "artifact_processing.worker.acknowledge", attributes=attributes
+                                )
+                            ) as acknowledgement_span,
+                            _observe_worker_error(acknowledgement_span),
                         ):
                             await self._verify_acknowledgement(assignment)
                         log_safely(
@@ -2278,23 +2283,16 @@ def _safe_error_attribute(error: BaseException, name: str, fallback: str) -> str
 
 @contextmanager
 def _observe_worker_error(span: RuntimeSpan | None) -> Iterator[None]:
-    """Keep child failure semantics across the worker transport wrapper."""
+    """Record the same failure classification on attempt spans and metrics."""
 
     try:
         yield
     except BaseException as error:
-        if span is not None and isinstance(error, (_WorkerExecutionError, ArtifactProcessingBlockedError)):
+        if span is not None:
             with suppress(Exception):
-                outcome = "failure"
-                if isinstance(error, ArtifactProcessingBlockedError) or error.failure.block is not None:
-                    outcome = category = "blocked"
-                elif error.failure.cancelled:
-                    outcome = category = "cancelled"
-                else:
-                    code = processing_error_code(error.failure.exception_type, error.failure.error_code)
-                    category = error_category(code, outcome=outcome)
-                span.set_outcome(outcome)
-                if category is not None:
+                outcome, category = _attempt_failure_observation(error)
+                if category:
+                    span.set_outcome(outcome)
                     span.set_attributes({"powercontext.error.category": category})
         raise
 
