@@ -281,6 +281,12 @@ class _Reads:
         self._seen(items)
         return ArtifactPage(items=items, next_cursor=identities[limit - 1] if len(identities) > limit else None)
 
+    def _projected_values(self, rows) -> tuple[tuple[str, str], ...]:
+        if self is self._owner:
+            for document, _, revision, governance in rows:
+                self._owner._observe_revision(document, revision, governance)
+        return tuple((document, value) for document, value, _, _ in rows)
+
     async def active_content_values(
         self, *, integer_field: str, equals: int, string_field: str, after: str | None = None, limit: int = 100
     ) -> tuple[tuple[str, str], ...]:
@@ -304,7 +310,7 @@ class _Reads:
             cache = await _sqlite_projection_cache(connection) if sqlite and self is owner else None
             cache_key = (owner.scope_id, owner.family, integer_field, equals, string_field, after, limit)
             if cache is not None and cache_key in cache:
-                return cache[cache_key]
+                return self._projected_values(cache[cache_key])
 
             content = sql_cast(revisions.c.content, String)
             predicate = func.json_extract(content, "$.content." + integer_field)
@@ -315,7 +321,7 @@ class _Reads:
                 field_type, string_type = func.json_type(predicate), func.json_type(value)
                 value = func.json_unquote(value)
             statement = (
-                select(heads.c.artifact_id, value)
+                select(heads.c.artifact_id, value, heads.c.revision, heads.c.governance_generation)
                 .select_from(join)
                 .where(
                     *scope,
@@ -327,12 +333,12 @@ class _Reads:
             if after is not None:
                 statement = statement.where(heads.c.artifact_id > after)
             rows = await connection.execute(statement.order_by(heads.c.artifact_id).limit(limit))
-            result = tuple((str(doc), str(value)) for doc, value in rows)
-            if cache is not None and sum(len(doc) + len(value) for doc, value in result) <= 16_384:
+            result = tuple((str(doc), str(val), int(rev), int(gen)) for doc, val, rev, gen in rows)
+            if cache is not None and sum(len(doc) + len(val) for doc, val, _, _ in result) <= 16_384:
                 if len(cache) >= 64:
                     cache.pop(next(iter(cache)))
                 cache[cache_key] = result
-            return result
+            return self._projected_values(result)
 
     async def by_source(self, ref: SourceRef, /) -> tuple[ArtifactSnapshot, ...]:
         owner = self._owner
@@ -839,11 +845,14 @@ class PluginArtifactWriter(_Reads):
 
         super().__init__(self, committed_read)
 
+    def _observe_revision(self, document: str, revision: int, governance_generation: int) -> None:
+        self.observed.setdefault(document, revision)
+        self.observed_governance.setdefault(document, governance_generation)
+
     @override
     def _seen(self, snapshots: Sequence[ArtifactSnapshot]) -> None:
         for snapshot in snapshots:
-            self.observed.setdefault(snapshot.ref.artifact_id, snapshot.ref.revision)
-            self.observed_governance.setdefault(snapshot.ref.artifact_id, snapshot.governance_generation)
+            self._observe_revision(snapshot.ref.artifact_id, snapshot.ref.revision, snapshot.governance_generation)
 
     @property
     def family(self) -> str:

@@ -483,6 +483,9 @@ def test_active_content_projection_tracks_rolling_writes_and_lifecycle(runtime):
 
     from sqlalchemy import event
 
+    from powercontext.builtin.artifacts.merge_models import ArtifactMergeConflictError
+    from powercontext.errors import RevisionConflictError
+
     async def scenario():
         async with open_builtin_contexts(runtime) as contexts:
             database = contexts.database
@@ -524,5 +527,19 @@ def test_active_content_projection_tracks_rolling_writes_and_lifecycle(runtime):
                     assert await tx.active_content_values(**fields) == ()
                     raise RuntimeError("abort")
             assert await writer.active_content_values(**fields) == (("b", "other"),)
+
+            # Materialized and cached projections both pin optimistic write dependencies.
+            for governance_only in (False, True):
+                stale = _writer(database, scope)
+                assert await stale.active_content_values(**fields) == (("b", "other"),)
+                async with _writer(database, scope).transaction() as tx:
+                    if governance_only:
+                        await tx.set_lifecycle("b", "deprecated")
+                        await tx.set_lifecycle("b", "active")
+                    else:
+                        await tx.put("b", content={"count": 0, "result": "other", "updated": True})
+                with pytest.raises(ArtifactMergeConflictError if governance_only else RevisionConflictError):
+                    async with stale.transaction() as tx:
+                        await tx.put("b", content={"count": 1, "result": "stale"})
 
     asyncio.run(scenario())
