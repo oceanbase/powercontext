@@ -388,3 +388,30 @@ def test_replace_oversized_inline_link_drops_only_removed_evidence(tmp_path, mod
             assert edge["target_path"] == "other.md"
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+@pytest.mark.parametrize("size", [334, 340])
+def test_edit_split_link_keeps_label_like_text_in_the_anchor(tmp_path, mode, size):
+    async def scenario():
+        async with fixtures.indexed_library(tmp_path) as (kb, store, ingest):
+            anchor = "orders_daily " + "x" * size + " See: tail"
+            source = f"| Name |\n| --- |\n| See: [{anchor}](d.md) |"
+            await ingest("src", "c", "guide.md", source, table_row_mode=mode)
+            await edit_chunk(kb, store, new=lambda s: s.replace("orders_daily", "new_orders"))
+            result = await edit_chunk(kb, store, index=1, new=lambda s: s.replace("d.md", "new.md"))
+            (edge,) = await store.links_out("s1", "src", result)
+            assert edge["anchor_text"] == anchor.replace("orders_daily", "new_orders")
+            assert edge["target_path"] == "new.md"
+
+    asyncio.run(scenario())
+
+
+def test_following_slices_stop_at_a_paragraph_with_a_deleted_first_chunk():
+    from pc_knowledge_base.content import _following_slices, parse
+
+    text = "a" * 300 + " [item " + "b" * 100 + "](d.md)\n\n" + "c" * 600
+    blocks = parse(text.encode(), "guide.md", {"max_chars": 360, "overlap": 40})
+    assert len(blocks) == 4
+    del blocks[2]
+    assert [b for _, b in _following_slices(blocks, 0)] == [blocks[1]]

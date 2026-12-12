@@ -292,3 +292,32 @@ def test_edit_split_link_with_definition_only_in_closing_slice(tmp_path):
             assert (edge["anchor_text"], edge["target_path"]) == ("new_orders " + "x" * 100, "alt.md")
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+@pytest.mark.parametrize("edit", ["owner", "copy", "promoted"])
+def test_split_table_reference_edits_preserve_link_ownership(tmp_path, mode, edit):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            source = "| [hdr][r] | Notes |\n| --- | --- |\n| [ok][r] | " + "x" * 500 + " [tail][r] |\n\n[r]: a.md"
+            await ingest("src", "c", "guide.md", source, table_row_mode=mode)
+            if edit == "promoted":
+                await edit_chunk(kb, store)
+            result = await edit_chunk(kb, store, index=int(edit == "copy"), new=lambda s: s.replace("a.md", "b.md"))
+            blocks = await store.blocks("s1", "src", result)
+            edges = await store.links_out("s1", "src", result)
+            header_target = "a.md" if edit == "copy" else "b.md"
+            tail_target = "a.md" if edit == "owner" else "b.md"
+            expected = [
+                ("hdr", header_target, blocks[0]["chunk_id"]),
+                ("tail", tail_target, blocks[-1]["chunk_id"]),
+            ]
+            if edit != "promoted":
+                expected.append(("ok", header_target, blocks[0]["chunk_id"]))
+            assert sorted((e["anchor_text"], e["target_path"], e["source_chunk_id"]) for e in edges) == sorted(expected)
+            assert [link["anchor"] for link in blocks[-1]["table_body_links"]] == ["tail"]
+            if edit == "owner":
+                assert blocks[0]["table_header_links"] == [{"anchor": "hdr", "href": "b.md"}]
+                assert not blocks[1]["table_header_copies"]
+
+    asyncio.run(scenario())

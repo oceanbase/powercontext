@@ -251,3 +251,27 @@ def test_synthetic_heading_prefix_is_not_an_exact_mention(tmp_path):
             assert signals[0]["status"] == "not_found"
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("prefix", ["", "# Before\n\n"])
+def test_replacing_setext_tail_after_removing_its_first_slice_inserts_heading(tmp_path, prefix):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            title = "original_table " + "长" * 400
+            await ingest("src", "c", "guide.md", prefix + title + "\n===\n\nbody\n\n### Status\n\n[see](d.md)")
+            pos = 1 if prefix else 0
+            await edit_chunk(kb, store, index=pos)
+            heading = "## clean_sub" if prefix else "# clean_title"
+            result = await edit_chunk(kb, store, index=pos, new=lambda _: heading + "\n\nbody")
+            index = await store.doc_index_row("s1", "src", result)
+            path = "Before > clean_sub" if prefix else "clean_title"
+            expected = ["Before#0"] if prefix else []
+            expected.extend([f"{path}#0", f"{path} > Status#0"])
+            assert [s["section_key"] for s in index["outline_json"]] == expected
+            assert index["doc_title"] == ("Before" if prefix else "clean_title")
+            assert ("clean_title" in index["identifiers_json"]) == (not prefix)
+            assert "original_table" not in index["identifiers_json"]
+            (edge,) = await store.links_out("s1", "src", result)
+            assert edge["source_section_key"] == expected[-1]
+
+    asyncio.run(scenario())
