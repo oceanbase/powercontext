@@ -37,7 +37,7 @@ from powercontext.ops import Ops, TargetBinding
 from powercontext.service.controller import ServiceController
 from powercontext.service.environment import protect_directory, read_protected_file, write_protected_file
 from powercontext.service.model import ManagerState, ProbeResult, ProbeState, ServiceError, ServiceTarget
-from tests.test_ops import _apply_request, _plan, _request
+from tests.test_ops import _apply_request, _request
 from tests.test_service import FakeAdapter
 
 pytestmark = pytest.mark.skipif(
@@ -199,9 +199,30 @@ class _RealServerAdapter(FakeAdapter):
         super().__init__(tmp_path)
         self.process: subprocess.Popen[bytes] | None = None
         self.log_path = tmp_path / "live-server.log"
+        self.start_error: str | None = None
+
+    def _log_tail(self, *, limit: int = 4000) -> str:
+        try:
+            content = self.log_path.read_text(encoding="utf-8", errors="ignore")
+        except OSError as exc:
+            return f"<cannot read {self.log_path}: {exc}>"
+        return content[-limit:] if content else "<empty>"
+
+    def failure_detail(self) -> str:
+        start_error = self.start_error or "<none>"
+        return f"adapter.start_error: {start_error}\nlive-server.log ({self.log_path}):\n{self._log_tail()}"
 
     def start(self, *, reload_definition: bool) -> None:
         self.events.append(f"start:{reload_definition}")
+        try:
+            self._start_server()
+        except (ServiceError, OSError) as exc:
+            # A config rollback can start the previous definition during the same apply.
+            if self.start_error is None:
+                self.start_error = str(exc)
+            raise
+
+    def _start_server(self) -> None:
         if self.fail_start:
             raise ServiceError("simulated start failure")  # noqa: TRY003
         assert self.definition is not None and self.definition.env_file is not None
@@ -223,9 +244,10 @@ class _RealServerAdapter(FakeAdapter):
         deadline = time.monotonic() + 30.0
         with httpx.Client(trust_env=False, timeout=2.0) as client:
             while time.monotonic() < deadline:
-                if self.process.poll() is not None:
-                    log_tail = self.log_path.read_text(encoding="utf-8", errors="ignore")[-1500:]
-                    raise ServiceError(f"Server exited unexpectedly: {log_tail}")  # noqa: TRY003
+                exit_code = self.process.poll()
+                if exit_code is not None:
+                    reason = f"Server exited unexpectedly (exit={exit_code}):\n{self._log_tail()}"
+                    raise ServiceError(reason)
                 try:
                     if client.get(f"{endpoint}/health/ready").status_code == 200:
                         self.manager = ManagerState.ACTIVE
@@ -235,7 +257,8 @@ class _RealServerAdapter(FakeAdapter):
                     pass
                 time.sleep(0.1)
         self._terminate_process()
-        raise ServiceError("Server failed readiness timeout")  # noqa: TRY003
+        reason = f"Server failed readiness timeout (30.0s):\n{self._log_tail()}"
+        raise ServiceError(reason)
 
     def stop(self) -> None:
         self.events.append("stop")
@@ -265,15 +288,30 @@ def _live_probe(adapter: _RealServerAdapter):
     return probe
 
 
-def _plan_online(ops: Ops, operation: str, **options: Any) -> dict[str, Any]:
-    """Retry preflight only when a live Server triggers a trailing SQLite WAL write."""
-    for attempt in range(5):
+def _step_failure(step: str, result: dict[str, Any], adapter: _RealServerAdapter) -> str:
+    """Format full Ops failure result and adapter log tail as a single string for pytest."""
+    rendered_result = json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False, default=str)
+    return f"Ops step {step!r} failed:\n{rendered_result}\n\n{adapter.failure_detail()}"
+
+
+def _plan_step(
+    ops: Ops,
+    adapter: _RealServerAdapter,
+    operation: str,
+    *,
+    retry_admission: bool = False,
+    **options: Any,
+) -> dict[str, Any]:
+    """Build an Ops plan and include live diagnostics if preflight fails."""
+    attempts = 5 if retry_admission else 1
+    for attempt in range(attempts):
         result = ops.handle(_request("preflight", operation=operation, options=options))
         if result["outcome"] == "succeeded":
+            adapter.start_error = None  # The upcoming apply gets its own startup diagnostics.
             return result["plan"]
         code = (result.get("error") or {}).get("code")
-        if code != "database_changed_during_admission" or attempt == 4:
-            raise AssertionError(result)
+        if code != "database_changed_during_admission" or attempt + 1 == attempts:
+            raise AssertionError(_step_failure(f"preflight:{operation}", result, adapter))
         time.sleep(0.25)
     raise AssertionError("unreachable")
 
@@ -310,11 +348,8 @@ def _build_live_workspace(tmp_path: Path, name: str, port: int, *, start_immedia
         adapter.write(adapter.render(controller.preview_definition(env_file)))
         controller.maintenance_path.write_text('{"phase":"manual_stopped"}', encoding="utf-8")
         return target, adapter, ops, data_dir, env_file, f"http://127.0.0.1:{port}"
-    register_result = ops.handle(_apply_request(_plan(ops, "register"), "register-init"))
-    assert register_result["outcome"] == "succeeded", (
-        register_result,
-        adapter.log_path.read_text(encoding="utf-8", errors="ignore") if adapter.log_path.exists() else "",
-    )
+    register_result = ops.handle(_apply_request(_plan_step(ops, adapter, "register"), "register-init"))
+    assert register_result["outcome"] == "succeeded", _step_failure("register-init", register_result, adapter)
     return target, adapter, ops, data_dir, env_file, f"http://127.0.0.1:{port}"
 
 
@@ -389,8 +424,9 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
                 },
             )
         )
-        assert mig_blocked["outcome"] == "rejected", mig_blocked
-        assert mig_blocked["error"]["code"] == "database_processing_migration_required"
+        assert mig_blocked.get("outcome") == "rejected" and (mig_blocked.get("error") or {}).get("code") == (
+            "database_processing_migration_required"
+        ), _step_failure("migration-gate", mig_blocked, modelfree_adapter)
         assert read_protected_file(Path(modelfree_adapter.definition.env_file.path)).content == working_modelfree_env
         with httpx.Client(base_url=modelfree_url, trust_env=False, timeout=15.0) as client:
             still_works = client.post(
@@ -410,9 +446,12 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
                 secrets={"api_key": provider_state.generation_key},
             )
         )
-        assert gen_check["outcome"] == "succeeded" and gen_check["model_check"]["model_validated"] is True
-        gen_plan = _plan(
+        assert gen_check["outcome"] == "succeeded" and gen_check["model_check"]["model_validated"] is True, (
+            _step_failure("model-check-gen-b", gen_check, gen_adapter)
+        )
+        gen_plan = _plan_step(
             gen_ops,
+            gen_adapter,
             "config_apply",
             generation_model="qwen-plus",
             generation_base_url=provider_url,
@@ -423,8 +462,9 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
             **_apply_request(gen_plan, "apply-gen-b"),
             "secrets": {"generation_api_key": provider_state.generation_key},
         })
-        assert gen_apply["outcome"] == "succeeded", gen_apply
-        assert gen_ops.handle(_apply_request(_plan(gen_ops, "start"), "start-gen-b"))["outcome"] == "succeeded"
+        assert gen_apply["outcome"] == "succeeded", _step_failure("apply-gen-b", gen_apply, gen_adapter)
+        gen_start = gen_ops.handle(_apply_request(_plan_step(gen_ops, gen_adapter, "start"), "start-gen-b"))
+        assert gen_start["outcome"] == "succeeded", _step_failure("start-gen-b", gen_start, gen_adapter)
 
         with httpx.Client(base_url=gen_url, trust_env=False, timeout=15.0) as client:
             assert client.get("/v1/capabilities").json()["memory_extraction"] is True
@@ -439,16 +479,19 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
         assert any(call["model"] == "qwen-plus" for call in provider_state.chat_calls)
 
         # Online switch to qwen-max using stored env credential on the running Server.
-        switch_plan = _plan_online(
+        switch_plan = _plan_step(
             gen_ops,
+            gen_adapter,
             "config_apply",
+            retry_admission=True,
             generation_model="qwen-max",
             generation_base_url=provider_url,
             generation_protocol="openai_chat",
             generation_use_env_credential=True,
             restart=True,
         )
-        assert gen_ops.handle(_apply_request(switch_plan, "switch-gen-max"))["outcome"] == "succeeded"
+        gen_switch = gen_ops.handle(_apply_request(switch_plan, "switch-gen-max"))
+        assert gen_switch["outcome"] == "succeeded", _step_failure("switch-gen-max", gen_switch, gen_adapter)
         with httpx.Client(base_url=gen_url, trust_env=False, timeout=15.0) as client:
             note2 = client.post(
                 "/v1/sources/content",
@@ -469,8 +512,13 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
                 secrets={"api_key": provider_state.generation_key},
             )
         )
-        assert bad_check["outcome"] == "rejected" and bad_check["error"]["code"] == "model_unsupported"
+        assert bad_check.get("outcome") == "rejected" and (bad_check.get("error") or {}).get("code") == (
+            "model_unsupported"
+        ), _step_failure("model-check-gen-invalid", bad_check, gen_adapter)
         gen_reopened = _reopen_ops(gen_data.parent, gen_target, gen_adapter).handle(_request("model_status"))
+        assert gen_reopened.get("outcome") == "succeeded", _step_failure(
+            "model-status-gen-reopened", gen_reopened, gen_adapter
+        )
         assert gen_reopened["models"]["generation"]["configured"] is True
         assert gen_reopened["models"]["generation"]["model"] == "qwen-max"
         assert gen_reopened["models"]["embedding"]["configured"] is False
@@ -486,9 +534,12 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
                 secrets={"api_key": provider_state.embedding_key},
             )
         )
-        assert emb_check["outcome"] == "succeeded" and emb_check["model_check"]["detected_dimension"] == 4
-        emb_plan = _plan(
+        assert emb_check["outcome"] == "succeeded" and emb_check["model_check"]["detected_dimension"] == 4, (
+            _step_failure("model-check-emb-c", emb_check, emb_adapter)
+        )
+        emb_plan = _plan_step(
             emb_ops,
+            emb_adapter,
             "config_apply",
             embedding_model="text-embedding-3-small",
             embedding_base_url=provider_url,
@@ -501,8 +552,9 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
             **_apply_request(emb_plan, "apply-emb-c"),
             "secrets": {"embedding_api_key": provider_state.embedding_key},
         })
-        assert emb_apply["outcome"] == "succeeded", emb_apply
-        assert emb_ops.handle(_apply_request(_plan(emb_ops, "start"), "start-emb-c"))["outcome"] == "succeeded"
+        assert emb_apply["outcome"] == "succeeded", _step_failure("apply-emb-c", emb_apply, emb_adapter)
+        emb_start = emb_ops.handle(_apply_request(_plan_step(emb_ops, emb_adapter, "start"), "start-emb-c"))
+        assert emb_start["outcome"] == "succeeded", _step_failure("start-emb-c", emb_start, emb_adapter)
 
         with httpx.Client(base_url=emb_url, trust_env=False, timeout=15.0) as client:
             caps_c = client.get("/v1/capabilities").json()
@@ -525,10 +577,12 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
         assert any(call["model"] == "text-embedding-3-small" for call in provider_state.embedding_calls)
 
         # Incompatible vector profile change on existing SQLite storage is rejected before mutating .env.
-        assert emb_ops.handle(_apply_request(_plan(emb_ops, "stop"), "stop-emb-c"))["outcome"] == "succeeded"
+        emb_stop = emb_ops.handle(_apply_request(_plan_step(emb_ops, emb_adapter, "stop"), "stop-emb-c"))
+        assert emb_stop["outcome"] == "succeeded", _step_failure("stop-emb-c", emb_stop, emb_adapter)
         provider_state.embedding_key = "rotated-test-fixture"
-        rotation = _plan(
+        rotation = _plan_step(
             emb_ops,
+            emb_adapter,
             "config_apply",
             embedding_model="text-embedding-3-small",
             embedding_base_url=provider_url,
@@ -539,7 +593,7 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
             **_apply_request(rotation, "rotate-emb-c"),
             "secrets": {"embedding_api_key": provider_state.embedding_key},
         })
-        assert rotated["outcome"] == "succeeded", rotated
+        assert rotated["outcome"] == "succeeded", _step_failure("rotate-emb-c", rotated, emb_adapter)
         emb_mismatch = emb_ops.handle(
             _request(
                 "preflight",
@@ -552,10 +606,14 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
                 },
             )
         )
-        assert emb_mismatch["outcome"] == "rejected"
-        assert emb_mismatch["error"]["code"] == "database_configuration_mismatch"
+        assert emb_mismatch.get("outcome") == "rejected" and (emb_mismatch.get("error") or {}).get("code") == (
+            "database_configuration_mismatch"
+        ), _step_failure("embedding-profile-mismatch", emb_mismatch, emb_adapter)
 
         emb_reopened = _reopen_ops(emb_data.parent, emb_target, emb_adapter).handle(_request("model_status"))
+        assert emb_reopened.get("outcome") == "succeeded", _step_failure(
+            "model-status-emb-reopened", emb_reopened, emb_adapter
+        )
         assert emb_reopened["models"]["generation"]["configured"] is False
         assert emb_reopened["models"]["embedding"]["configured"] is True
         assert emb_reopened["models"]["embedding"]["model"] == "text-embedding-3-small"
