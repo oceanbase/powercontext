@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -32,7 +32,11 @@ from powercontext.builtin.artifacts.atomic_memory.prefixed_extraction import (
     prefix_handle,
 )
 from powercontext.builtin.artifacts.atomic_memory.summary import DESCRIPTION_RULES
-from powercontext.builtin.artifacts.atomic_memory.temporal import preserves_time_literals, source_time_literals
+from powercontext.builtin.artifacts.atomic_memory.temporal import (
+    preserves_time_literals,
+    source_time_literals,
+    ungrounded_time_literals,
+)
 from powercontext.builtin.artifacts.memory.prompts import MemoryExtractionProfile
 from powercontext.builtin.inference import InvalidInferenceOutputError, StructuredGenerator, TokenEstimator
 from powercontext.builtin.inference.budget import EffectiveRequestBudget
@@ -68,15 +72,18 @@ if TYPE_CHECKING:
 TIME_RULES = """
 Resolve conflicting statements automatically, without approval, conflict markers or pending records.
 Compare explicit effective/event time first, then the source's own recording time, then journal_position.
-Do not invent a timestamp when no timestamp is provided. On equal times prefer new input; within one Source use
+Do not invent a timestamp or convert relative time words (such as "today", "yesterday", or "currently") into guessed
+calendar dates when no anchor timestamp is provided. On equal times prefer new input; within one Source use
 meaningful content order and context, never candidate output order. Preserve future effective conditions and
 different applicability conditions. Late old evidence must not overwrite newer effective facts.
 Artifact publication/revision/migration time does not date its facts. Do not take the largest journal_position
 of all supporting Sources as the date of every statement. Inspect which exact evidence supports each fact.
 For a structured single-statement Source, retain its explicit effective_at or event_at in the fact's text;
-when neither is supplied, retain recorded_at as the Source's recording time, not as an invented effective time.
-Keep supplied ISO date/time literals or equivalent ISO instants. Midnight UTC may be expressed as its ISO date;
-other time precision must remain. Do not leave these qualifiers only in a reason, description or evidence ID.
+when neither is supplied and the Source explicitly provides recorded_at, retain that recorded_at as the Source's
+recording time, not as an invented effective time. If the supplied Source provides no timestamp fields, emit no ISO
+date or timestamp. Keep supplied ISO date/time literals or equivalent ISO instants. Midnight UTC may be expressed as
+its ISO date; other time precision must remain. Do not leave these qualifiers only in a reason, description or
+evidence ID.
 """.strip()
 
 LANGUAGE_RULES = """
@@ -277,10 +284,8 @@ def validate_extraction_output(value: AtomicMemoryExtractionInput, output: Atomi
                     failure_location="atomic-memory-extract",
                 ),
             )
-        if any(
-            not preserves_time_literals(candidate.text, source_time_literals(supplied[identifier].content))
-            for identifier in candidate.evidence_ids
-        ):
+        cited = tuple(supplied[identifier] for identifier in candidate.evidence_ids)
+        if any(not preserves_time_literals(candidate.text, source_time_literals(item.content)) for item in cited):
             raise attach_diagnostics(
                 InvalidInferenceOutputError(
                     "atomic-memory-extract", "candidate must retain explicit time qualifiers from its cited Source"
@@ -291,6 +296,27 @@ def validate_extraction_output(value: AtomicMemoryExtractionInput, output: Atomi
                     failure_location="atomic-memory-extract",
                 ),
             )
+        if ungrounded_time_literals(candidate.text, _extraction_evidence_values(cited)):
+            raise attach_diagnostics(
+                InvalidInferenceOutputError(
+                    "atomic-memory-extract",
+                    "candidate must not introduce ISO dates or timestamps absent from its cited Source",
+                ),
+                ProcessingDiagnostics(
+                    stage=ProcessingStage.BUSINESS_VALIDATION,
+                    reason=ProcessingFailureReason.INVALID_OUTPUT,
+                    failure_location="atomic-memory-extract",
+                ),
+            )
+
+
+def _extraction_evidence_values(items: Iterable[AtomicMemoryEvidence]) -> tuple[JsonValue, ...]:
+    values: list[JsonValue] = []
+    for item in items:
+        values.append(item.content)
+        values.append(item.source_metadata)
+        values.append(item.source_ref.source_id)
+    return tuple(values)
 
 
 def _duplicates_body(value: JsonValue, body: JsonValue) -> bool:

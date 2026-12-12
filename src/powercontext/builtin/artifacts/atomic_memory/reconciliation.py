@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import Any, Literal, NoReturn
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, model_validator
 
 from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.artifacts.atomic_memory.errors import AtomicMemoryConflictError
@@ -32,6 +32,7 @@ from powercontext.builtin.artifacts.atomic_memory.temporal import (
     preserves_time_literals,
     source_time_literals,
     text_time_literals,
+    ungrounded_time_literals,
 )
 from powercontext.builtin.artifacts.search import analyze_text
 from powercontext.builtin.inference import InvalidInferenceOutputError
@@ -437,19 +438,22 @@ def validate_reconciliation_decision(
                 failure_location="atomic-memory-reconcile",
             ),
         )
-    if output.content is not None and any(
-        not preserves_time_literals(
-            output.content.text,
-            (
-                source_time_literals(evidence.content)
-                if isinstance(evidence, AtomicMemoryEvidence)
-                else text_time_literals(evidence.content.text)
-            ),
-        )
-        for evidence in request.evidence
-        if evidence.evidence_id in output.evidence_ids
-    ):
-        _invalid("final text must retain explicit time qualifiers from the selected evidence")
+    if output.content is not None:
+        cited = tuple(evidence for evidence in request.evidence if evidence.evidence_id in output.evidence_ids)
+        if any(
+            not preserves_time_literals(
+                output.content.text,
+                (
+                    source_time_literals(evidence.content)
+                    if isinstance(evidence, AtomicMemoryEvidence)
+                    else text_time_literals(evidence.content.text)
+                ),
+            )
+            for evidence in cited
+        ):
+            _invalid("final text must retain explicit time qualifiers from the selected evidence")
+        if ungrounded_time_literals(output.content.text, _reconciliation_evidence_values(cited)):
+            _invalid("final text must not introduce ISO dates or timestamps absent from the selected evidence")
     proposal_refs = _published(request.proposal)
     if output.action == "noop":
         if not targets and proposal_refs:
@@ -472,6 +476,22 @@ def validate_reconciliation_decision(
                     failure_location="atomic-memory-reconcile",
                 ),
             )
+
+
+def _reconciliation_evidence_values(
+    items: Iterable[AtomicMemoryReconciliationEvidence],
+) -> tuple[JsonValue, ...]:
+    values: list[JsonValue] = []
+    for item in items:
+        if isinstance(item, AtomicMemoryEvidence):
+            values.append(item.content)
+            values.append(item.source_metadata)
+            values.append(item.source_ref.source_id)
+        else:
+            values.append(item.content.text)
+            if item.content.description is not None:
+                values.append(item.content.description)
+    return tuple(values)
 
 
 def _published(item: AtomicMemoryComparisonItem) -> set[tuple[str, str, int]]:
