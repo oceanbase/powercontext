@@ -24,6 +24,7 @@ import sys
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -67,6 +68,110 @@ def test_empty_seekdb_inspection_does_not_initialize_the_directory(tmp_path: Pat
         MaintenanceConnections(SeekDBConfig(path=path)).run(lambda connection, _identity, _verify: connection) is None
     )
     assert list(path.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX directory permissions are required")
+@pytest.mark.parametrize("precreated", [False, True], ids=["absent", "empty"])
+def test_read_only_seekdb_inspection_does_not_need_a_writable_parent(tmp_path: Path, precreated: bool) -> None:
+    parent = tmp_path / "read-only-target"
+    parent.mkdir()
+    path = parent / "database"
+    if precreated:
+        path.mkdir()
+    parent.chmod(0o555)
+
+    def inspect(connection: Connection | None, identity: BackendIdentity, verify: Callable[[], None]):
+        assert connection is None
+        verify()
+        return identity
+
+    try:
+        identity = MaintenanceConnections(SeekDBConfig(path=path)).run(inspect)
+    finally:
+        parent.chmod(0o700)
+
+    assert identity.product == "seekdb"
+    assert not path.with_name(path.name + ".pc-migration.lock").exists()
+    assert sorted(entry.name for entry in parent.iterdir()) == (["database"] if precreated else [])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX directory permissions are required")
+@pytest.mark.parametrize("held", [False, True], ids=["stale-lock", "held-lock"])
+def test_read_only_empty_seekdb_inspection_respects_an_existing_lock(tmp_path: Path, held: bool) -> None:
+    path = tmp_path / "database"
+    path.mkdir()
+    lock_path = path.with_name(path.name + ".pc-migration.lock")
+    with local_migration_lock(path):
+        pass
+    operation = Mock()
+
+    def inspect(connection: Connection | None, identity: BackendIdentity, verify: Callable[[], None]):
+        assert connection is None
+        verify()
+        return identity
+
+    tmp_path.chmod(0o555)
+    try:
+        if held:
+            with local_migration_lock(path), pytest.raises(MigrationError) as error:
+                MaintenanceConnections(SeekDBConfig(path=path)).run(operation)
+            assert error.value.code == "migration_locked"
+        else:
+            assert MaintenanceConnections(SeekDBConfig(path=path)).run(inspect).product == "seekdb"
+    finally:
+        tmp_path.chmod(0o700)
+
+    operation.assert_not_called()
+    assert lock_path.exists()
+    assert list(path.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX advisory locks")
+def test_empty_seekdb_inspection_holds_existing_lock_through_callback(tmp_path: Path) -> None:
+    path = tmp_path / "empty-database"
+    path.mkdir()
+    with local_migration_lock(path):
+        pass
+
+    def inspect(connection: Connection | None, _identity: BackendIdentity, verify: Callable[[], None]) -> None:
+        assert connection is None
+        verify()
+        with pytest.raises(MigrationError) as blocked, local_migration_lock(path):
+            pytest.fail("A writer acquired the lock during the empty-target inspection")
+        assert blocked.value.code == "migration_locked"
+
+    MaintenanceConnections(SeekDBConfig(path=path)).run(inspect)
+    with local_migration_lock(path):
+        assert list(path.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX advisory locks")
+def test_seekdb_inspection_guards_target_populated_between_checks(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / "database"
+    path.mkdir()
+    read_lock = connections.read_existing_migration_lock
+
+    @contextmanager
+    def initialize_before_lock(target: Path):
+        with local_migration_lock(target):
+            (target / "unknown-data").touch()
+        with read_lock(target):
+            yield
+
+    def check_storage(target: Path) -> bool:
+        assert target == path
+        with pytest.raises(MigrationError) as blocked, local_migration_lock(target):
+            pytest.fail("Storage validation ran without the exclusive migration lock")
+        assert blocked.value.code == "migration_locked"
+        return False
+
+    monkeypatch.setattr(connections, "read_existing_migration_lock", initialize_before_lock)
+    monkeypatch.setattr(connections.seekdb_profile, "has_native_storage", check_storage)
+    inspect = Mock()
+    with pytest.raises(MigrationError) as error:
+        MaintenanceConnections(SeekDBConfig(path=path)).run(inspect)
+    assert error.value.code == "unsupported_target"
+    inspect.assert_not_called()
 
 
 @pytest.mark.parametrize("writable", [False, True], ids=["inspect", "apply"])

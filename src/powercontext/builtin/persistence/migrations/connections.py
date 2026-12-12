@@ -46,7 +46,7 @@ from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.persistence.seekdb import profile as seekdb_profile
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 
-from .locking import local_migration_lock
+from .locking import local_migration_lock, read_existing_migration_lock
 from .models import MigrationError, digest
 from .oceanbase import oceanbase_migration_lock, pending_run
 
@@ -67,8 +67,9 @@ class MaintenanceConnections:
 
     The connection and lock verifier are valid only during the supplied callback.
     A callback must commit its completed work explicitly; connection shutdown
-    rolls back unfinished transactions. A missing seekdb inspection supplies no
-    connection and does not start an engine or create any directory.
+    rolls back unfinished transactions. A missing or empty seekdb inspection
+    supplies no connection and does not start an engine or create any directory
+    or lock, so it can run against a read-only parent directory.
     """
 
     def __init__(
@@ -116,8 +117,12 @@ class MaintenanceConnections:
                 digest({"backend": "seekdb", "path": str(path), "database": self.config.database}),
                 self.config.database,
             )
-            if not path.exists() and not writable:
-                return operation(None, identity, lambda: None)
+            if not writable and _seekdb_target_is_empty(path):
+                # Keep the final observation under any existing migration lock.
+                # An absent lock gives only a point-in-time diagnostic.
+                with read_existing_migration_lock(path):
+                    if _seekdb_target_is_empty(path):
+                        return operation(None, identity, lambda: None)
             with local_migration_lock(path):
                 if path.exists() and not path.is_dir():
                     raise MigrationError("unsupported_target", "The configured seekdb target must be a directory.")
@@ -345,6 +350,15 @@ async def _require_explicit_database(config: SeekDBConfig, options: Mapping[str,
         await seekdb_profile._require_explicit_legacy_database(config, options)
     except seekdb_profile.LegacySeekDBDatabaseError as error:
         raise MigrationError("explicit_database_required", str(error)) from error
+
+
+def _seekdb_target_is_empty(path: Path) -> bool:
+    try:
+        return not any(path.iterdir())
+    except FileNotFoundError:
+        return True
+    except NotADirectoryError as error:
+        raise MigrationError("unsupported_target", "The configured seekdb target must be a directory.") from error
 
 
 def _directory_inode(path: Path) -> tuple[int, int]:
