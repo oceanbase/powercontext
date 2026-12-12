@@ -44,8 +44,8 @@ export POWERCONTEXT_SCOPE="$(
 )"
 ```
 
-必须由可信应用或 Gateway 选择并授权 `scope_id`。它是数据分区键，不是访问控制检查。不要允许模型输出选择其他
-用户的 scope，也不要把 Server token 交给模型。
+> [!WARNING]
+> `scope_id` 仅用于数据分区，权限校验由鉴权层独立执行。请由可信应用或 Gateway 指定并校验 `scope_id`，不要让模型自主选择其他用户的 Scope，也不要把 Server token 传给模型。
 
 启用 Server 鉴权后，把 Bearer token 保存在 secret store 中，只提供给可信应用进程：
 
@@ -55,7 +55,7 @@ export POWERCONTEXT_TOKEN=replace-with-a-secret-store-value
 
 下面的例子从环境变量读取 token，不会把它放进 URL、prompt、日志或 Memory entry。
 
-## 3. 跑通第一个上下文闭环
+## 3. 跑通第一个读写与召回流程
 
 在应用中创建 `powercontext_example.py`。这个例子只使用 Python 标准库。
 
@@ -163,9 +163,9 @@ PreparedContext 是临时、只读数据。当前用户指令、授权、实时�
 
 ## 4. 把上下文发送给模型
 
-[OpenAI Python SDK 示例](https://github.com/oceanbase/powercontext/tree/master/examples/openai_sdk)用
-`PowerContextClient` 和 `AsyncOpenAI` 完成这个闭环：调用 `prepare_context`，把 ready 内容原样加入 system 消息，
-再发送一次对话请求。结果为空时，照常发送不带历史的请求。保持第 1 步的 Server 运行，在本仓库的克隆目录中执行：
+参考 [OpenAI Python SDK 示例](https://github.com/oceanbase/powercontext/tree/master/examples/openai_sdk)，了解 `PowerContextClient` 与 `AsyncOpenAI` 的完整集成。
+
+示例调用 `prepare_context`，将 `ready` 内容加入 system 消息后发起对话（为空时直接发送不带历史的请求）。保持第 1 步 Server 运行，在仓库目录执行：
 
 ```bash
 export OPENAI_API_KEY=replace-with-a-secret-store-value
