@@ -171,7 +171,7 @@ function WindowControls({
   );
 }
 
-type Page = "home" | "connections" | "memories" | "observation" | "settings";
+type Page = "home" | "connections" | "memories" | "settings";
 export function App() {
   const usesNativeWindowControls =
     document.documentElement.dataset.platform === "macos";
@@ -189,6 +189,7 @@ export function App() {
     });
   }
   const [page, setPage] = useState<Page>("home");
+  const [settingsDiagnosticsOpen, setSettingsDiagnosticsOpen] = useState(false);
   const [, setServiceSetupMode] = useState<"local" | "existing" | null>(null);
   const [menu, setMenu] = useState(false);
   const [startOnLogin, setStartOnLogin] = useState(
@@ -970,14 +971,28 @@ export function App() {
   }, [page, connectionSelection]);
   async function navigate(
     next: Page,
-    target?: { section?: "local-server"; profileId?: string },
+    target?: {
+      section?: "local-server";
+      profileId?: string;
+      diagnostics?: boolean;
+    },
   ) {
     if (
-      (next === page && target?.profileId === undefined) ||
-      !(await confirmSwitch())
-    )
+      next === page &&
+      target?.profileId === undefined &&
+      target?.diagnostics === undefined
+    ) {
+      if (next === "settings" && settingsDiagnosticsOpen) {
+        setSettingsDiagnosticsOpen(false);
+        setMenu(false);
+      }
       return;
+    }
+    if (!(await confirmSwitch())) return;
     settingsSection.current = target?.section;
+    setSettingsDiagnosticsOpen(
+      next === "settings" ? Boolean(target?.diagnostics) : false,
+    );
     setConnectionSelection((current) =>
       target?.profileId === undefined
         ? null
@@ -1476,6 +1491,9 @@ export function App() {
                     }
                   : undefined
               }
+              onOpenDiagnostics={() =>
+                void navigate("settings", { diagnostics: true })
+              }
             />
           )}
           {page === "settings" && (
@@ -1485,6 +1503,11 @@ export function App() {
               systemNotifications={systemNotifications}
               zoomFailed={zoomFailed}
               preview={previewMode}
+              active={displayedDesktop?.active ?? null}
+              contextPending={contextSwitchPending}
+              diagnosticsOpen={settingsDiagnosticsOpen}
+              onDiagnosticsOpenChange={setSettingsDiagnosticsOpen}
+              onManageServices={() => void navigate("connections")}
             />
           )}
         </main>

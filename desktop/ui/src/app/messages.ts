@@ -112,17 +112,6 @@ export const messages = {
     chooseConnection: "管理连接与凭据",
     chooseScopeTitle: "请先选择精确 Scope",
     compatibilityNeeded: "当前连接的兼容性尚未验证",
-    observation: "Agent",
-    runtime: "运行状态",
-    inventory: "当前 Scope 库存与用量",
-    session: "本次会话",
-    observationUnavailable: "此观察视图尚未可用",
-    runtimeDescription:
-      "运行状态视图将展示所连接 Server 的健康、能力和处理观察，以及单独标注的本地服务事实。当前不会自动执行检查。",
-    inventoryDescription:
-      "此视图将展示当前精确 Scope 的库存和用量。尚未接入数据；未知值不表示为零。",
-    sessionDescription:
-      "分别查看本次 Desktop 会话的 HTTP 请求和原生操作汇总，并显式预览、复制安全诊断摘要。",
     home: "首页",
     connections: "服务与 Agent",
     memories: "记忆",
@@ -362,17 +351,6 @@ export const messages = {
     chooseConnection: "Manage connections and credentials",
     chooseScopeTitle: "Select an exact Scope first",
     compatibilityNeeded: "Connection compatibility is not verified",
-    observation: "Agent",
-    runtime: "Runtime state",
-    inventory: "Current-Scope inventory & usage",
-    session: "This session",
-    observationUnavailable: "This observation view is not available yet",
-    runtimeDescription:
-      "This view will show connected-Server health, capabilities and processing observations, with separately labelled local service facts. It does not run checks automatically.",
-    inventoryDescription:
-      "This view will show inventory and usage for the current exact Scope. Data is not connected yet; unknown values are not zero.",
-    sessionDescription:
-      "Inspect HTTP request and native-operation summaries for this Desktop session, then explicitly preview and copy safe diagnostics.",
     home: "Home",
     connections: "Services & Agents",
     memories: "Memories",
