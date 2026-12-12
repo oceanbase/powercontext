@@ -208,6 +208,17 @@ def _scopes(connection: Connection) -> None:
     finish(ensure_scope_search_schema(pinned(connection)))
 
 
+_PROCESSING_MARKERS = ("is_requested", "is_dirty")
+
+
+def _drop_processing_markers(connection: Connection) -> None:
+    # This conversion only runs on a source schema, before the revision that owns these columns.
+    present = {c["name"] for c in inspect(connection).get_columns("pc_artifact_processing_intents")}
+    for marker in _PROCESSING_MARKERS:
+        if marker in present:
+            connection.exec_driver_sql(f"ALTER TABLE pc_artifact_processing_intents DROP COLUMN {marker}")
+
+
 def _processing(  # noqa: C901 -- Recover the temporary column before completing the domain conversion.
     connection: Connection,
     configuration: dict[str, Any],
@@ -226,6 +237,7 @@ def _processing(  # noqa: C901 -- Recover the temporary column before completing
         connection.exec_driver_sql("SELECT 1 FROM pc_artifact_processing_schema WHERE phase='complete' LIMIT 1").first()
     )
     if complete and not temporary_counter:
+        _drop_processing_markers(connection)
         return
     # The converter needs this counter before its frozen revision introduces it.
     # Native DDL is durable before the next invocation; ownership is journaled
@@ -253,6 +265,18 @@ def _processing(  # noqa: C901 -- Recover the temporary column before completing
             connection.exec_driver_sql(
                 "ALTER TABLE pc_artifact_processing_intents ADD COLUMN consecutive_dream_attempts INTEGER NOT NULL DEFAULT 0"
             )
+        # The converter also writes the intent markers that only the latest revision introduces.
+        # That revision recomputes them from the counters, so they are always dropped again here.
+        present = {c["name"] for c in inspect(connection).get_columns("pc_artifact_processing_intents")}
+        # Native DDL is verified against the definition the server reports back.
+        definition = (
+            "TINYINT(1) NOT NULL DEFAULT '0'" if connection.dialect.name == "mysql" else "BOOLEAN NOT NULL DEFAULT 0"
+        )
+        for marker in _PROCESSING_MARKERS:
+            if marker not in present:
+                connection.exec_driver_sql(
+                    f"ALTER TABLE pc_artifact_processing_intents ADD COLUMN {marker} {definition}"
+                )
         while True:
             progress = finish(
                 apply_processing_migration(
@@ -261,6 +285,7 @@ def _processing(  # noqa: C901 -- Recover the temporary column before completing
             )
             if progress.complete:
                 break
+    _drop_processing_markers(connection)
     if temporary_counter:
         if column in {c["name"] for c in inspect(connection).get_columns("pc_artifact_processing_intents")}:
             if connection.exec_driver_sql(

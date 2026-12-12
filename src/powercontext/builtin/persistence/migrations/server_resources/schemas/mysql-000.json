@@ -1,0 +1,1233 @@
+{
+  "format": "powercontext.mysql-state-layouts.v1",
+  "revisions": {
+    "000": {
+      "statements": [
+        "ALTER TABLE pc_artifact_processing_intents ADD COLUMN is_requested TINYINT(1) NOT NULL DEFAULT '0'",
+        "ALTER TABLE pc_artifact_processing_intents ADD COLUMN is_dirty TINYINT(1) NOT NULL DEFAULT '0'",
+        "UPDATE pc_artifact_processing_intents SET is_requested = (requested_generation > handled_generation), is_dirty = (dirty_generation > clean_generation) WHERE is_requested <> (requested_generation > handled_generation) OR is_dirty <> (dirty_generation > clean_generation)",
+        "CREATE INDEX ix_pc_processing_intent_requested ON pc_artifact_processing_intents (binding_name, is_requested, pending_sequence)",
+        "CREATE INDEX ix_pc_processing_intent_dirty ON pc_artifact_processing_intents (binding_name, is_dirty, pending_sequence)"
+      ],
+      "changes": [
+        {
+          "pc_artifact_processing_intents": {
+            "columns": {
+              "binding_name": {
+                "type": [
+                  "varchar",
+                  [
+                    "128"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "scope_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "256"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "pending_sequence": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "dirty_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "clean_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "requested_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "handled_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "last_auto_scan_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "consecutive_dream_attempts": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "is_requested": {
+                "type": [
+                  "tinyint",
+                  [
+                    "1"
+                  ]
+                ],
+                "nullable": false,
+                "default": [
+                  "literal",
+                  "0"
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "binding_name",
+                null,
+                "asc"
+              ],
+              [
+                "scope_id",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [],
+            "checks": {
+              "ck_pc_processing_intent_sequence": {
+                "expression": [
+                  "binary",
+                  ">",
+                  [
+                    "column",
+                    "pending_sequence"
+                  ],
+                  [
+                    "number",
+                    0
+                  ]
+                ],
+                "enforced": true
+              },
+              "ck_pc_processing_intent_dirty": {
+                "expression": [
+                  "binary",
+                  "and",
+                  [
+                    "binary",
+                    ">=",
+                    [
+                      "column",
+                      "clean_generation"
+                    ],
+                    [
+                      "number",
+                      0
+                    ]
+                  ],
+                  [
+                    "binary",
+                    "<=",
+                    [
+                      "column",
+                      "clean_generation"
+                    ],
+                    [
+                      "column",
+                      "dirty_generation"
+                    ]
+                  ]
+                ],
+                "enforced": true
+              },
+              "ck_pc_processing_intent_request": {
+                "expression": [
+                  "binary",
+                  "and",
+                  [
+                    "binary",
+                    ">=",
+                    [
+                      "column",
+                      "handled_generation"
+                    ],
+                    [
+                      "number",
+                      0
+                    ]
+                  ],
+                  [
+                    "binary",
+                    "<=",
+                    [
+                      "column",
+                      "handled_generation"
+                    ],
+                    [
+                      "column",
+                      "requested_generation"
+                    ]
+                  ]
+                ],
+                "enforced": true
+              },
+              "ck_pc_processing_intent_scan": {
+                "expression": [
+                  "binary",
+                  ">=",
+                  [
+                    "column",
+                    "last_auto_scan_generation"
+                  ],
+                  [
+                    "number",
+                    0
+                  ]
+                ],
+                "enforced": true
+              }
+            },
+            "indexes": {
+              "pending_sequence": {
+                "columns": [
+                  [
+                    "pending_sequence",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": true
+              },
+              "ix_pc_processing_intent_binding_sequence": {
+                "columns": [
+                  [
+                    "binding_name",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "pending_sequence",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": false
+              }
+            }
+          }
+        },
+        {
+          "pc_artifact_processing_intents": {
+            "columns": {
+              "binding_name": {
+                "type": [
+                  "varchar",
+                  [
+                    "128"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "scope_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "256"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "pending_sequence": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "dirty_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "clean_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "requested_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "handled_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "last_auto_scan_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "consecutive_dream_attempts": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "is_requested": {
+                "type": [
+                  "tinyint",
+                  [
+                    "1"
+                  ]
+                ],
+                "nullable": false,
+                "default": [
+                  "literal",
+                  "0"
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "is_dirty": {
+                "type": [
+                  "tinyint",
+                  [
+                    "1"
+                  ]
+                ],
+                "nullable": false,
+                "default": [
+                  "literal",
+                  "0"
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "binding_name",
+                null,
+                "asc"
+              ],
+              [
+                "scope_id",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [],
+            "checks": {
+              "ck_pc_processing_intent_sequence": {
+                "expression": [
+                  "binary",
+                  ">",
+                  [
+                    "column",
+                    "pending_sequence"
+                  ],
+                  [
+                    "number",
+                    0
+                  ]
+                ],
+                "enforced": true
+              },
+              "ck_pc_processing_intent_dirty": {
+                "expression": [
+                  "binary",
+                  "and",
+                  [
+                    "binary",
+                    ">=",
+                    [
+                      "column",
+                      "clean_generation"
+                    ],
+                    [
+                      "number",
+                      0
+                    ]
+                  ],
+                  [
+                    "binary",
+                    "<=",
+                    [
+                      "column",
+                      "clean_generation"
+                    ],
+                    [
+                      "column",
+                      "dirty_generation"
+                    ]
+                  ]
+                ],
+                "enforced": true
+              },
+              "ck_pc_processing_intent_request": {
+                "expression": [
+                  "binary",
+                  "and",
+                  [
+                    "binary",
+                    ">=",
+                    [
+                      "column",
+                      "handled_generation"
+                    ],
+                    [
+                      "number",
+                      0
+                    ]
+                  ],
+                  [
+                    "binary",
+                    "<=",
+                    [
+                      "column",
+                      "handled_generation"
+                    ],
+                    [
+                      "column",
+                      "requested_generation"
+                    ]
+                  ]
+                ],
+                "enforced": true
+              },
+              "ck_pc_processing_intent_scan": {
+                "expression": [
+                  "binary",
+                  ">=",
+                  [
+                    "column",
+                    "last_auto_scan_generation"
+                  ],
+                  [
+                    "number",
+                    0
+                  ]
+                ],
+                "enforced": true
+              }
+            },
+            "indexes": {
+              "pending_sequence": {
+                "columns": [
+                  [
+                    "pending_sequence",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": true
+              },
+              "ix_pc_processing_intent_binding_sequence": {
+                "columns": [
+                  [
+                    "binding_name",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "pending_sequence",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": false
+              }
+            }
+          }
+        },
+        {},
+        {
+          "pc_artifact_processing_intents": {
+            "columns": {
+              "binding_name": {
+                "type": [
+                  "varchar",
+                  [
+                    "128"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "scope_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "256"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "pending_sequence": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "dirty_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "clean_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "requested_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "handled_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "last_auto_scan_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "consecutive_dream_attempts": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "is_requested": {
+                "type": [
+                  "tinyint",
+                  [
+                    "1"
+                  ]
+                ],
+                "nullable": false,
+                "default": [
+                  "literal",
+                  "0"
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "is_dirty": {
+                "type": [
+                  "tinyint",
+                  [
+                    "1"
+                  ]
+                ],
+                "nullable": false,
+                "default": [
+                  "literal",
+                  "0"
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "binding_name",
+                null,
+                "asc"
+              ],
+              [
+                "scope_id",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [],
+            "checks": {
+              "ck_pc_processing_intent_sequence": {
+                "expression": [
+                  "binary",
+                  ">",
+                  [
+                    "column",
+                    "pending_sequence"
+                  ],
+                  [
+                    "number",
+                    0
+                  ]
+                ],
+                "enforced": true
+              },
+              "ck_pc_processing_intent_dirty": {
+                "expression": [
+                  "binary",
+                  "and",
+                  [
+                    "binary",
+                    ">=",
+                    [
+                      "column",
+                      "clean_generation"
+                    ],
+                    [
+                      "number",
+                      0
+                    ]
+                  ],
+                  [
+                    "binary",
+                    "<=",
+                    [
+                      "column",
+                      "clean_generation"
+                    ],
+                    [
+                      "column",
+                      "dirty_generation"
+                    ]
+                  ]
+                ],
+                "enforced": true
+              },
+              "ck_pc_processing_intent_request": {
+                "expression": [
+                  "binary",
+                  "and",
+                  [
+                    "binary",
+                    ">=",
+                    [
+                      "column",
+                      "handled_generation"
+                    ],
+                    [
+                      "number",
+                      0
+                    ]
+                  ],
+                  [
+                    "binary",
+                    "<=",
+                    [
+                      "column",
+                      "handled_generation"
+                    ],
+                    [
+                      "column",
+                      "requested_generation"
+                    ]
+                  ]
+                ],
+                "enforced": true
+              },
+              "ck_pc_processing_intent_scan": {
+                "expression": [
+                  "binary",
+                  ">=",
+                  [
+                    "column",
+                    "last_auto_scan_generation"
+                  ],
+                  [
+                    "number",
+                    0
+                  ]
+                ],
+                "enforced": true
+              }
+            },
+            "indexes": {
+              "pending_sequence": {
+                "columns": [
+                  [
+                    "pending_sequence",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": true
+              },
+              "ix_pc_processing_intent_binding_sequence": {
+                "columns": [
+                  [
+                    "binding_name",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "pending_sequence",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": false
+              },
+              "ix_pc_processing_intent_requested": {
+                "columns": [
+                  [
+                    "binding_name",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "is_requested",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "pending_sequence",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": false
+              }
+            }
+          }
+        },
+        {
+          "pc_artifact_processing_intents": {
+            "columns": {
+              "binding_name": {
+                "type": [
+                  "varchar",
+                  [
+                    "128"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "scope_id": {
+                "type": [
+                  "varchar",
+                  [
+                    "256"
+                  ]
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": "utf8mb4",
+                "collation": "utf8mb4_bin",
+                "extra": []
+              },
+              "pending_sequence": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": null,
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "dirty_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "clean_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "requested_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "handled_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "last_auto_scan_generation": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "consecutive_dream_attempts": {
+                "type": [
+                  "bigint",
+                  []
+                ],
+                "nullable": false,
+                "default": [
+                  "number",
+                  0
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "is_requested": {
+                "type": [
+                  "tinyint",
+                  [
+                    "1"
+                  ]
+                ],
+                "nullable": false,
+                "default": [
+                  "literal",
+                  "0"
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              },
+              "is_dirty": {
+                "type": [
+                  "tinyint",
+                  [
+                    "1"
+                  ]
+                ],
+                "nullable": false,
+                "default": [
+                  "literal",
+                  "0"
+                ],
+                "charset": null,
+                "collation": null,
+                "extra": []
+              }
+            },
+            "primary_key": [
+              [
+                "binding_name",
+                null,
+                "asc"
+              ],
+              [
+                "scope_id",
+                null,
+                "asc"
+              ]
+            ],
+            "foreign_keys": [],
+            "checks": {
+              "ck_pc_processing_intent_sequence": {
+                "expression": [
+                  "binary",
+                  ">",
+                  [
+                    "column",
+                    "pending_sequence"
+                  ],
+                  [
+                    "number",
+                    0
+                  ]
+                ],
+                "enforced": true
+              },
+              "ck_pc_processing_intent_dirty": {
+                "expression": [
+                  "binary",
+                  "and",
+                  [
+                    "binary",
+                    ">=",
+                    [
+                      "column",
+                      "clean_generation"
+                    ],
+                    [
+                      "number",
+                      0
+                    ]
+                  ],
+                  [
+                    "binary",
+                    "<=",
+                    [
+                      "column",
+                      "clean_generation"
+                    ],
+                    [
+                      "column",
+                      "dirty_generation"
+                    ]
+                  ]
+                ],
+                "enforced": true
+              },
+              "ck_pc_processing_intent_request": {
+                "expression": [
+                  "binary",
+                  "and",
+                  [
+                    "binary",
+                    ">=",
+                    [
+                      "column",
+                      "handled_generation"
+                    ],
+                    [
+                      "number",
+                      0
+                    ]
+                  ],
+                  [
+                    "binary",
+                    "<=",
+                    [
+                      "column",
+                      "handled_generation"
+                    ],
+                    [
+                      "column",
+                      "requested_generation"
+                    ]
+                  ]
+                ],
+                "enforced": true
+              },
+              "ck_pc_processing_intent_scan": {
+                "expression": [
+                  "binary",
+                  ">=",
+                  [
+                    "column",
+                    "last_auto_scan_generation"
+                  ],
+                  [
+                    "number",
+                    0
+                  ]
+                ],
+                "enforced": true
+              }
+            },
+            "indexes": {
+              "pending_sequence": {
+                "columns": [
+                  [
+                    "pending_sequence",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": true
+              },
+              "ix_pc_processing_intent_binding_sequence": {
+                "columns": [
+                  [
+                    "binding_name",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "pending_sequence",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": false
+              },
+              "ix_pc_processing_intent_requested": {
+                "columns": [
+                  [
+                    "binding_name",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "is_requested",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "pending_sequence",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": false
+              },
+              "ix_pc_processing_intent_dirty": {
+                "columns": [
+                  [
+                    "binding_name",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "is_dirty",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "pending_sequence",
+                    null,
+                    "asc"
+                  ]
+                ],
+                "unique": false
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
