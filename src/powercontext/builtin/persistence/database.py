@@ -26,6 +26,7 @@ from sqlite3 import (
     SQLITE_INTERRUPT,
     SQLITE_PERM,
     SQLITE_READONLY,
+    SQLITE_READONLY_DBMOVED,
     SQLITE_READONLY_ROLLBACK,
 )
 from typing import Any
@@ -535,10 +536,13 @@ def storage_error_code(error: DBAPIError) -> str | None:
         primary = sqlite_code & 0xFF
         if primary == SQLITE_CANTOPEN:
             return "storage_connection_unavailable"
-        if sqlite_code != SQLITE_READONLY_ROLLBACK and primary in {SQLITE_AUTH, SQLITE_PERM, SQLITE_READONLY}:
+        if primary in {SQLITE_AUTH, SQLITE_PERM, SQLITE_READONLY} and sqlite_code not in {
+            SQLITE_READONLY_DBMOVED,
+            SQLITE_READONLY_ROLLBACK,
+        }:
             return "database_access_denied"
     if code in {1044, 1045, 1130, 1142, 1143, 1227}:
         return "database_access_denied"
-    if error.connection_invalidated or code in {2002, 2003, 2006, 2013, 2055}:
+    if error.connection_invalidated or code in {1040, 2002, 2003, 2006, 2013, 2055}:
         return "storage_connection_unavailable"
     return None

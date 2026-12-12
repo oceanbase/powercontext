@@ -786,6 +786,7 @@ def test_legacy_seekdb_refusal_is_the_documented_blocked_json(tmp_path, monkeypa
         (sqlite3.SQLITE_CANTOPEN, "storage_connection_unavailable"),
         (sqlite3.SQLITE_READONLY, "database_access_denied"),
         (sqlite3.SQLITE_READONLY_ROLLBACK, "invalid_database"),
+        (sqlite3.SQLITE_READONLY_DBMOVED, "invalid_database"),
     ],
 )
 def test_sqlite_inspection_classifies_extended_driver_codes(tmp_path, monkeypatch, code, expected):
@@ -817,6 +818,7 @@ def test_sqlite_inspection_identifies_a_locked_database(tmp_path, monkeypatch):
     ("phase", "code", "expected"),
     [
         ("connect", 2003, "storage_connection_unavailable"),
+        ("connect", 1040, "storage_connection_unavailable"),
         ("connect", 1045, "database_access_denied"),
         ("connect", 1130, "database_access_denied"),
         ("identity", 2013, "storage_connection_unavailable"),
