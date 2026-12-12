@@ -204,9 +204,24 @@ def test_shared_definition_and_shortened_overlap_keep_the_link(tmp_path):
         async with indexed_library(tmp_path) as (kb, store, ingest):
             source = "[ok][r] " + "a" * 280 + " [long_name " + "x" * 100 + "][r].\n\n[r]: d.md"
             await ingest("src", "c", "guide.md", source)
-            for change in (lambda s: s.replace("].", "]!"), lambda s: s[10:]):
+            for change in (lambda s: s.replace("].", "]!"), lambda s: s[10:], lambda s: s + " note"):
                 result = await edit_chunk(kb, store, index=1, new=change)
                 edges = await store.links_out("s1", "src", result)
                 assert sorted(e["anchor_text"] for e in edges) == ["long_name " + "x" * 100, "ok"]
+
+    asyncio.run(scenario())
+
+
+def test_edit_split_anchor_with_trailing_definition(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            source = "[ok][r] " + "a" * 280 + " [orders_daily " + "x" * 100 + "](d.md)\n\n[r]: r.md"
+            await ingest("src", "c", "guide.md", source)
+            result = await edit_chunk(kb, store, new=lambda s: s.replace("orders_daily", "new_orders"))
+            edges = await store.links_out("s1", "src", result)
+            assert sorted((e["target_path"], e["anchor_text"]) for e in edges) == [
+                ("d.md", "new_orders " + "x" * 100),
+                ("r.md", "ok"),
+            ]
 
     asyncio.run(scenario())

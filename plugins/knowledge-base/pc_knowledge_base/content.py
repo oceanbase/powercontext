@@ -1611,11 +1611,14 @@ def _continuation_text(owner, previous, block, edited_text=None):
         return text.partition(label)[2] if label and label in text else text
     loc = block["locator"]
     start = loc["block_char_start"]
-    overlap = max(0, previous["locator"]["block_char_end"] - start)
+    # Locators describe the immutable source. A user can trim the repeated
+    # prefix without changing the part of the link that follows it.
+    overlap = block.get("link_overlap", max(0, previous["locator"]["block_char_end"] - start))
     if overlap and edited_text is not None:
         # Dropping duplicated text is harmless. Do not cut away new Markdown
         # delimiters when the repeated prefix itself was replaced.
-        if original.endswith(text) and len(original) - len(text) <= overlap:
+        if original.endswith(text) and 0 < len(original) - len(text) <= overlap:
+            block["link_overlap"] = overlap - (len(original) - len(text))
             return original[overlap:]
         if text[:overlap] != original[:overlap]:
             return "\n\n" + text
@@ -1673,17 +1676,17 @@ def reconcile_link_continuations(blocks, changed, edited_text):
         changed_index = None
         edited = None
         if owner["chunk_id"] in changed:
-            prefix = owner["text"].rpartition(fragment)[0]
+            prefix, _, definitions = owner["text"].rpartition(fragment)
             if edited_text is None or not edited_text.startswith(prefix) or fragment in edited_text:
                 continue
             changed_index = 0
-            edited = edited_text[len(prefix) :]
+            edited = edited_text[len(prefix) :].removesuffix(definitions)
         for previous, block in _following_slices(blocks, first):
+            pieces.append(_continuation_text(owner, previous, block))
             if changed_index is None and block["chunk_id"] in changed:
-                changed_index = len(pieces)
+                changed_index = len(pieces) - 1
                 if edited_text is not None:
                     edited = _continuation_text(owner, previous, block, edited_text)
-            pieces.append(_continuation_text(owner, previous, block))
         if changed_index is not None:
             _update_continued_link(blocks, owner, pieces, changed_index, edited)
 
