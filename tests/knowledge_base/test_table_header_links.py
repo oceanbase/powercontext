@@ -388,3 +388,38 @@ def test_cut_reference_image_keeps_its_reference_without_creating_an_edge(mode):
     assert all(len(c["text"]) <= 360 for c in chunks)
     assert any("![diagram][img]" in c["text"] and "[IMG]: <diagram.png>" in c["text"] for c in chunks)
     assert extract_markdown_links(chunks, "a.md") == []
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+@pytest.mark.parametrize("maximum", [360, 11990])
+def test_edit_repetitive_long_table_slice_does_not_reauthor_copied_link(tmp_path, mode, maximum):
+    async def scenario():
+        async with fixtures.indexed_library(tmp_path) as (kb, store, ingest):
+            notes = "[code](c.md) [mod](m.md) [dom](o.md) quoted docs mode c.d. "
+            source = f"| [doc](d.md) | Notes |\n| --- | --- |\n| row1 | {notes * (2 * maximum // len(notes) + 1)} |"
+            await ingest("src", "c", "guide.md", source, table_row_mode=mode, max_chars=maximum, overlap=0)
+            head = await kb.ctx.reads("s1").get("src")
+            head.lineage = SimpleNamespace(sources=[])
+            result = head.content["result_id"]
+            # The default links API page is smaller than the high-density 12k case.
+            old_edges = await store.links_out("s1", "src", result, limit=5000)
+            chunks = await store.blocks("s1", "src", result)
+            part = chunks[1]
+            assert part["part_index"] == 1 and len(part["text"]) >= 200 and part["text"].startswith("[doc](d.md)")
+            edited = "Note: " + part["text"].replace("row1", "row2", 1)
+            writer = MagicMock()
+            writer.get = AsyncMock(return_value=head)
+            req = SimpleNamespace(
+                scope_id="s1",
+                artifact_id="src",
+                expected_revision=1,
+                content={"operation": "edit_chunk", "chunk_id": part["chunk_id"], "text": edited},
+            )
+            await kb.update_artifact(req, writer)
+            published = writer.transaction.return_value.__aenter__.return_value.put.await_args.kwargs["content"]
+            edges = await store.links_out("s1", "src", published["result_id"], limit=5000)
+            assert Counter(e["target_path"] for e in edges) == Counter(e["target_path"] for e in old_edges)
+            (doc,) = [e for e in edges if e["target_path"] == "d.md"]
+            assert doc["source_chunk_id"] == chunks[0]["chunk_id"]
+
+    asyncio.run(scenario())

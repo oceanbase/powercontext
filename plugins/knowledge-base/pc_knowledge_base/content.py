@@ -26,7 +26,6 @@ from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict, deque
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
-from difflib import SequenceMatcher
 from importlib.metadata import version
 from inspect import getsource
 from pathlib import Path, PurePosixPath
@@ -1071,6 +1070,50 @@ def _rendered_table_origins(block, previous, headers):
     return origins
 
 
+def _edit_link_keys(text, links):
+    return [
+        (link["anchor"], link["href"], text[start:end], text[max(0, start - 24) : start], text[end : end + 24])
+        for start, end, link in links
+    ]
+
+
+def _contextual_link_key(parts, before, after):
+    anchor, href, spelling, preceding, following = parts
+    left = preceding[-before:] if before else ""
+    right = following[:after]
+    if not (left or right) and (before or after):
+        return None
+    return anchor, href, spelling, left, right
+
+
+def _match_edited_links(old_keys, new_keys):
+    # Match identical Markdown occurrences by surrounding text first. If both
+    # neighbours changed, pair remaining identical occurrences in authored order.
+    # Each pass is linear in the link count, even for a 12,000-character edit
+    # consisting entirely of repeated text or repeated links.
+    unmatched_old = dict.fromkeys(range(len(old_keys)))
+    unmatched_new = list(range(len(new_keys)))
+    matched = {}
+    for before, after in ((24, 24), (24, 0), (0, 24), (6, 6), (6, 0), (0, 6), (0, 0)):
+        if not unmatched_old or not unmatched_new:
+            break
+
+        slots = defaultdict(deque)
+        for old in unmatched_old:
+            if (signature := _contextual_link_key(old_keys[old], before, after)) is not None:
+                slots[signature].append(old)
+        remaining = []
+        for new in unmatched_new:
+            if candidates := slots.get(_contextual_link_key(new_keys[new], before, after)):
+                old = candidates.popleft()
+                matched[new] = old
+                del unmatched_old[old]
+            else:
+                remaining.append(new)
+        unmatched_new = remaining
+    return matched
+
+
 def reconcile_table_link_edit(block, edited_text):
     """Keep copied links synthetic on edit, while treating new visible occurrences as authored."""
     if "table_body_links" not in block or (block.get("manually_modified") and "table_edit_origins" not in block):
@@ -1085,27 +1128,20 @@ def reconcile_table_link_edit(block, edited_text):
     # existing row locator when reconciling edits to the visible text.
     bodies_unseen = Counter((link["anchor"], link["href"]) for link in block["table_body_links"])
 
-    # Transfer ownership only across literal, unchanged source spans. Matching
-    # by href alone confuses an added body link with an identical copied prefix.
-    matches = iter(SequenceMatcher(None, block["text"], edited_text).get_matching_blocks())
-    match = next(matches)
-    retained = {}
-    for (start, end, link), owner in zip(previous, origins, strict=True):
+    edited = list(_source_links(edited_text, {}))
+    retained = _match_edited_links(_edit_link_keys(block["text"], previous), _edit_link_keys(edited_text, edited))
+    for (_, _, link), owner in zip(previous, origins, strict=True):
         if owner == -1:
             bodies_unseen[link["anchor"], link["href"]] -= 1
         elif owner is not None:
             headers.pop(owner)
-        while match.a + match.size <= start and match.size:
-            match = next(matches)
-        if match.a <= start and end <= match.a + match.size:
-            retained[match.b + start - match.a, match.b + end - match.a, link["anchor"], link["href"]] = owner
 
     bodies = [
         MarkdownLink(anchor=anchor, href=href) for (anchor, href), count in bodies_unseen.items() for _ in range(count)
     ]
     edited_origins = []
-    for start, end, link in _source_links(edited_text, {}):
-        owner = retained.get((start, end, link["anchor"], link["href"]), -1)
+    for pos, (_, _, link) in enumerate(edited):
+        owner = origins[retained[pos]] if pos in retained else -1
         edited_origins.append(owner)
         if owner == -1:
             bodies.append(link)
