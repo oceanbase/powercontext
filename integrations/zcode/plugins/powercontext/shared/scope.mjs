@@ -47,8 +47,13 @@ function realPath(path) {
   try { return realpathSync(path) } catch { return undefined }
 }
 
-function legacyOwnPath(hostPath, directory) {
-  return realPath(hostPath) ?? realPath(directory) ?? directory
+// ZCode's own workspace keys keep their pre-RFC derivation byte for byte: Git discovery from `path.resolve(cwd)`, the
+// top level as a real path (or that directory outside Git), then a linked worktree's main checkout root. Shared keys
+// follow the raw cwd as on the other hosts, so after a symbolic link and `..` the two can name different checkouts.
+function legacyWorkspaces(directory, locations = workspaceLocationsSync(directory, true, 500)) {
+  const [root, main] = locations.flatMap(([, hostPath]) => hostPath === undefined ? [] : [hostPath])
+  const own = realPath(root) ?? realPath(directory) ?? directory
+  return main === undefined ? [own] : [own, main]
 }
 
 // Binding writes the shared key; clearing removes both the shared key and ZCode's legacy key.
@@ -60,9 +65,7 @@ export function workspaceKey(cwd) {
 }
 
 export function legacyWorkspaceKey(cwd) {
-  const directory = resolve(cwd)
-  const [, hostPath = directory] = workspaceLocationsSync(directory, true, 500)[0] ?? [directory, directory]
-  return { integration: 'zcode', kind: 'workspace', external_id: sha256(legacyOwnPath(hostPath, directory)) }
+  return { integration: 'zcode', kind: 'workspace', external_id: sha256(legacyWorkspaces(resolve(cwd))[0]) }
 }
 
 export function bindingKeys(input, settings) {
@@ -71,20 +74,17 @@ export function bindingKeys(input, settings) {
   const sessionId = sessionIdentity(input)
   if (sessionId) keys.push({ integration: 'zcode', kind: 'session', external_id: sessionId })
   if (nonempty(input.cwd)) {
-    const rawCwd = input.cwd
-    const directory = resolve(rawCwd)
-    const locations = workspaceLocationsSync(rawCwd, true, 500)
-    for (let index = 0; index < locations.length; index += 1) {
-      const [sharedRoot = rawCwd, hostPath] = locations[index]
-      const externalId = workspaceIdentity(sharedRoot)
+    const directory = resolve(input.cwd)
+    const locations = workspaceLocationsSync(input.cwd, true, 500)
+    // The two discoveries can only differ when path.resolve changes the cwd.
+    const legacy = legacyWorkspaces(directory, directory === input.cwd ? locations : undefined)
+    // Each checkout level tries the shared key before ZCode's own.
+    for (let index = 0; index < Math.max(locations.length, legacy.length); index += 1) {
+      const externalId = index < locations.length ? workspaceIdentity(locations[index][0] ?? input.cwd) : undefined
       if (externalId !== undefined) {
         keys.push({ integration: SHARED_WORKSPACE_INTEGRATION, kind: 'workspace', external_id: externalId })
       }
-      if (hostPath !== undefined) {
-        const legacyHostPath = index === 0 && hostPath === rawCwd ? directory : hostPath
-        const workspace = index === 0 ? legacyOwnPath(legacyHostPath, directory) : (realPath(hostPath) ?? resolve(hostPath))
-        keys.push({ integration: 'zcode', kind: 'workspace', external_id: sha256(workspace) })
-      }
+      if (index < legacy.length) keys.push({ integration: 'zcode', kind: 'workspace', external_id: sha256(legacy[index]) })
     }
   }
   return keys

@@ -315,3 +315,58 @@ test('shared workspaceKey and bindingKeys preserve POSIX symlink .. traversal ou
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('legacy ZCode keys keep Git discovery from path.resolve(cwd) after symlink .. traversal', { skip: process.platform === 'win32' }, async t => {
+  const { bindingKeys, legacyWorkspaceKey } = await import('../shared/scope.mjs')
+  const { workspaceIdentity } = await import('../shared/git-worktree.mjs')
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pc-zcode-legacy-dotdot-')))
+  const git = (...args) => promisify(execFile)('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args])
+  const checkout = async path => {
+    await git('init', '-q', path)
+    await git('-C', path, 'commit', '-q', '--allow-empty', '-m', 'init')
+  }
+  const shared = path => ({ integration: 'shared', kind: 'workspace', external_id: workspaceIdentity(path) })
+  const zcode = path => ({ integration: 'zcode', kind: 'workspace', external_id: createHash('sha256').update(path).digest('hex') })
+  // Before the shared key, ZCode keyed the Git top level of path.resolve(cwd), so these bindings must still resolve.
+  const assertKeys = (cwd, expected, legacy) => {
+    assert.deepEqual(bindingKeys({ cwd }, {}), expected)
+    assert.deepEqual(legacyWorkspaceKey(cwd), legacy)
+  }
+  try {
+    await t.test('link into another checkout', async () => {
+      const own = join(root, 'a1'), other = join(root, 'b1', 'repo')
+      await checkout(own)
+      await checkout(other)
+      await mkdir(join(other, 'sub'))
+      await symlink(join(other, 'sub'), join(own, 'link'))
+      assertKeys(`${join(own, 'link')}/..`, [shared(other), zcode(own)], zcode(own))
+    })
+    await t.test('link from a plain directory into a checkout', async () => {
+      const own = join(root, 'p2'), other = join(root, 'b2', 'repo')
+      await mkdir(own, { recursive: true })
+      await checkout(other)
+      await mkdir(join(other, 'sub'))
+      await symlink(join(other, 'sub'), join(own, 'link'))
+      assertKeys(`${join(own, 'link')}/..`, [shared(other), zcode(own)], zcode(own))
+    })
+    await t.test('link from a checkout subdirectory to a plain directory', async () => {
+      const own = join(root, 'a3'), plain = join(root, 'c3', 'x')
+      await checkout(own)
+      await mkdir(join(own, 'sub'))
+      await mkdir(join(plain, 'sub'), { recursive: true })
+      await symlink(join(plain, 'sub'), join(own, 'sub', 'link'))
+      assertKeys(`${join(own, 'sub', 'link')}/..`, [shared(plain), zcode(own)], zcode(own))
+    })
+    await t.test('link into a linked worktree', async () => {
+      const own = join(root, 'a4'), main = join(root, 'm4'), worktree = join(root, 'w4')
+      await checkout(own)
+      await checkout(main)
+      await git('-C', main, 'worktree', 'add', '-q', worktree)
+      await mkdir(join(worktree, 'sub'))
+      await symlink(join(worktree, 'sub'), join(own, 'link'))
+      assertKeys(`${join(own, 'link')}/..`, [shared(worktree), zcode(own), shared(main)], zcode(own))
+    })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

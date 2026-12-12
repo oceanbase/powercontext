@@ -731,3 +731,68 @@ def test_zcode_cli_resolve_and_clear_preserve_legacy_fallback_on_trailing_whites
         ("shared", "workspace", expected_shared),
         ("zcode", "workspace", expected_zcode_legacy),
     ]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "into another checkout",
+        "from a plain directory into a checkout",
+        "from a checkout to a plain directory",
+        "from a checkout subdirectory to a plain directory",
+        "into a linked worktree",
+    ],
+)
+def test_zcode_cli_keeps_legacy_keys_from_the_lexical_cwd_after_symlink_dotdot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    if os.name == "nt":
+        pytest.skip("Directory symlinks need extra privileges on Windows")
+    layout = make_git_layout(tmp_path, monkeypatch)
+    git = which("git")
+    assert git is not None
+    own = layout.outside.parent / "own"
+    if case == "from a plain directory into a checkout":
+        own.mkdir()
+    else:
+        subprocess.run([git, "init", "-q", str(own)], check=True, timeout=10)
+    (own / "sub").mkdir()
+    (layout.outside / "sub").mkdir()
+    target, physical, main = {
+        "into another checkout": (layout.checkout_sub, layout.checkout, None),
+        "from a plain directory into a checkout": (layout.checkout_sub, layout.checkout, None),
+        "from a checkout to a plain directory": (layout.outside / "sub", layout.outside, None),
+        "from a checkout subdirectory to a plain directory": (layout.outside / "sub", layout.outside, None),
+        "into a linked worktree": (layout.worktree_sub, layout.worktree, layout.checkout),
+    }[case]
+    parent = own / "sub" if case == "from a checkout subdirectory to a plain directory" else own
+    (parent / "link").symlink_to(target, target_is_directory=True)
+    cwd = os.path.join(parent / "link", "..")
+
+    def shared(path: Path) -> tuple[str, str, str | None]:
+        return ("shared", "workspace", client_cli.workspace_identity(str(path)))
+
+    # ZCode keyed the Git top level of path.resolve(cwd) before shared bindings; the shared key follows the raw cwd.
+    legacy = ("zcode", "workspace", hashlib.sha256(str(own).encode("utf-8")).hexdigest())
+    resolve_client, _ = _invoke(
+        monkeypatch, _descriptor("scp_legacy"), ["scope", "resolve", "--cwd", cwd, "--integration", "zcode"]
+    )
+    request = resolve_client.calls[0]
+    assert isinstance(request, ResolveScopeBindingRequest)
+    assert [(key.integration, key.kind, key.external_id) for key in request.binding_keys] == [
+        shared(physical),
+        legacy,
+        *([shared(main)] if main is not None else []),
+    ]
+
+    clear_client, _ = _invoke(
+        monkeypatch,
+        ClearScopeBindingResponse(cleared=True),
+        ["scope", "binding", "clear", "--cwd", cwd, "--integration", "zcode"],
+    )
+    clear_requests = [call for call in clear_client.calls if isinstance(call, ClearScopeBindingRequest)]
+    assert len(clear_requests) == len(clear_client.calls)
+    assert [(call.key.integration, call.key.kind, call.key.external_id) for call in clear_requests] == [
+        shared(physical),
+        legacy,
+    ]

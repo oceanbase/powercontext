@@ -390,6 +390,20 @@ def _legacy_host_workspace_external_id(path: str, integration: str, *, fallback_
     return hashlib.sha256(os.fsencode(Path(expanded).resolve())).hexdigest()
 
 
+def _host_workspace_paths(expanded: str, integration: str, locations: list[tuple[str, str | None]]) -> list[str | None]:
+    """Return the host's own workspace paths by checkout level, found the way that host finds them.
+
+    ZCode runs Git discovery from ``path.resolve(cwd)``, which differs from the raw ``cwd`` after a symbolic link and
+    ``..``; the other hosts use the paths found from the raw ``cwd`` with the shared roots.
+    """
+
+    if integration == "zcode":
+        directory = os.path.abspath(expanded)
+        if directory != expanded:
+            locations = workspace_locations(directory, git_root=True)
+    return [host_path for _shared_root, host_path in locations]
+
+
 def _workspace_binding_keys(cwd: Path, integration: str) -> list[ScopeBindingKey]:
     """Return the workspace keys that resolution tries in order, matching the host plugin's sequence."""
 
@@ -406,13 +420,15 @@ def _workspace_binding_keys(cwd: Path, integration: str) -> list[ScopeBindingKey
             "Unsupported workspace integration; use an explicit binding key instead.", param_hint="--integration"
         )
     directory = os.path.abspath(expanded)
+    locations = workspace_locations(expanded, git_root=integration in _GIT_ROOT_WORKSPACE_INTEGRATIONS)
+    host_paths = _host_workspace_paths(expanded, integration, locations)
     keys: list[ScopeBindingKey] = []
-    for index, (shared_root, host_path) in enumerate(
-        workspace_locations(expanded, git_root=integration in _GIT_ROOT_WORKSPACE_INTEGRATIONS)
-    ):
-        shared_id = workspace_identity(shared_root)
+    # Each checkout level tries the shared key before the host's own.
+    for index in range(max(len(locations), len(host_paths))):
+        shared_id = workspace_identity(locations[index][0]) if index < len(locations) else None
         if shared_id is not None:
             keys.append(_binding_key(SHARED_WORKSPACE_INTEGRATION, _BINDING_KIND_WORKSPACE, shared_id))
+        host_path = host_paths[index] if index < len(host_paths) else None
         if host_path is not None:
             keys.append(
                 _binding_key(
@@ -462,12 +478,15 @@ def _resolve_clear_cwd_binding_target(cwd: Path, integration: str | None) -> lis
         )
     expanded = str(cwd.expanduser())
     _require_workspace_directory(expanded)
-    shared_root, host_path = workspace_locations(expanded, git_root=target in _GIT_ROOT_WORKSPACE_INTEGRATIONS)[0]
-    shared_id = workspace_identity(shared_root)
+    locations = workspace_locations(expanded, git_root=target in _GIT_ROOT_WORKSPACE_INTEGRATIONS)
+    shared_id = workspace_identity(locations[0][0])
     if shared_id is None:
         raise typer.BadParameter("Workspace path cannot be encoded as UTF-8.", param_hint="--cwd")  # noqa: TRY003
     keys = [_binding_key(SHARED_WORKSPACE_INTEGRATION, _BINDING_KIND_WORKSPACE, shared_id)]
-    if target != SHARED_WORKSPACE_INTEGRATION and host_path is not None:
+    host_path = (
+        None if target == SHARED_WORKSPACE_INTEGRATION else _host_workspace_paths(expanded, target, locations)[0]
+    )
+    if host_path is not None:
         keys.append(
             _binding_key(
                 target,
