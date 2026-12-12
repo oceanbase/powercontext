@@ -18,7 +18,7 @@ import asyncio
 import shutil
 
 from tests.e2e.plugin_server import running_server, wait_for
-from tests.e2e.test_knowledge_base import FIXTURE_EMBEDDING, PLUGIN, P
+from tests.e2e.test_knowledge_base import FIXTURE_EMBEDDING, PLUGIN, P, stage_kb_plugin
 
 
 def test_document_context_keeps_all_matched_chunks_and_current_versions(tmp_path):
@@ -165,7 +165,7 @@ def test_document_context_keeps_all_matched_chunks_and_current_versions(tmp_path
 
 def test_html_context_keeps_the_block_kind_without_the_node_path(tmp_path):
     plugins = tmp_path / "plugins"
-    shutil.copytree(PLUGIN, plugins / "knowledge-base")
+    stage_kb_plugin(plugins / "knowledge-base")
     entry = plugins / "knowledge-base" / "plugin.py"
     entry.write_text(entry.read_text() + FIXTURE_EMBEDDING)
 
