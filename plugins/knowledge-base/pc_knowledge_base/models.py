@@ -92,7 +92,7 @@ class Retrieve(Model):
     collection_id: str | None = Field(default=None, max_length=64)
     expand_document: bool = True
     expand_section: bool = False
-    expand_links: int = Field(default=0, ge=0, le=1)
+    expand_links: Annotated[int, Field(ge=0, le=1)] | Literal["auto"] = 0
     include_outline: bool = False
     include_identifier_signals: bool = False
 

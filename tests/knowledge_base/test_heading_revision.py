@@ -1,0 +1,95 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Revision and retrieval regressions for split and elided Markdown headings."""
+
+import asyncio
+
+import pytest
+
+from tests.knowledge_base.test_retrieval_optimization import indexed_library
+from tests.knowledge_base.test_revision_evidence import edit_chunk
+
+
+@pytest.mark.parametrize("heading", ["# {}", "{}\n==="])
+def test_replacing_first_slice_of_long_heading_updates_the_whole_section(tmp_path, heading):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            title = "legacy_table " + "长" * 400
+            source = heading.format(title) + "\n\nbody\n\n## Status\n\n[see](d.md)"
+            await ingest("src", "c", "guide.md", source)
+            result = await edit_chunk(kb, store, new=lambda _: "# replacement_table")
+            index = await store.doc_index_row("s1", "src", result)
+            assert index["doc_title"] == "replacement_table"
+            root, child = index["outline_json"]
+            assert root["section_key"] == "replacement_table#0" and root["chunk_count"] > 1
+            assert child["section_key"] == "replacement_table > Status#0"
+            (edge,) = await store.links_out("s1", "src", result)
+            assert edge["source_section_key"] == child["section_key"]
+            hits, signals = await kb.search_with_signals(
+                ["s1"], "replacement_table legacy_table", "fts", 10, include_identifier_signals=True
+            )
+            assert hits and all(h["heading_path"][0] == "replacement_table" for h in hits)
+            assert {s["identifier"]: s["status"] for s in signals} == {
+                "replacement_table": "resolved_object",
+                "legacy_table": "not_found",
+            }
+
+    asyncio.run(scenario())
+
+
+def test_demoted_title_removes_old_parent_from_peer_and_link(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("src", "c", "guide.md", "# original_table\n\nbody\n\n## Status\n\n[see](d.md)")
+            result = await edit_chunk(kb, store, new=lambda _: "## rename_table\n\nbody")
+            index = await store.doc_index_row("s1", "src", result)
+            assert [s["section_key"] for s in index["outline_json"]] == ["rename_table#0", "Status#0"]
+            (edge,) = await store.links_out("s1", "src", result)
+            assert edge["source_section_key"] == "Status#0"
+            _, signals = await kb.search_with_signals(
+                ["s1"], "original_table", "fts", 10, include_identifier_signals=True
+            )
+            assert signals[0]["status"] == "not_found"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+@pytest.mark.parametrize("width", [317, 480])
+def test_table_heading_keeps_its_level_for_title_and_inserted_parent(tmp_path, mode, width):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            source = "Preface.\n\n## temp_table\n\n| A |\n| --- |\n| " + "x" * width + " |\n\n# actual_table\n\ninfo"
+            await ingest("src", "c", "guide.md", source, table_row_mode=mode)
+            head = await kb.ctx.reads("s1").get("src")
+            index = await store.doc_index_row("s1", "src", head.content["result_id"])
+            assert index["doc_title"] == "actual_table"
+            _, signals = await kb.search_with_signals(
+                ["s1"], "actual_table", "fts", 10, include_identifier_signals=True
+            )
+            assert signals[0]["status"] == "resolved_object"
+            result = await edit_chunk(kb, store, new=lambda text: "# Intro\n\n" + text)
+            index = await store.doc_index_row("s1", "src", result)
+            assert [s["section_key"] for s in index["outline_json"]] == [
+                "Intro#0",
+                "Intro > temp_table#0",
+                "actual_table#0",
+            ]
+            result = await edit_chunk(kb, store, new=lambda _: "## Intro\n\nPreface.")
+            index = await store.doc_index_row("s1", "src", result)
+            assert index["doc_title"] == "actual_table"
+            assert [s["section_key"] for s in index["outline_json"]] == ["Intro#0", "temp_table#0", "actual_table#0"]
+
+    asyncio.run(scenario())

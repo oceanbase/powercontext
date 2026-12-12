@@ -206,6 +206,8 @@ bases in that space; an explicit empty list selects none. Explicit unreadable/ou
 Prepared Context use the same current-revision filtering.
 By default, plugin retrieval also reruns the original query within up to two document revisions among the first three hits. The first hit for each selected document may carry up to two additional passages from other sections in `document_matches`, each with its own heading and locator. Set `expand_document: false` to disable this step. The global hit order and limit are preserved.
 
+Link expansion is off by default (`expand_links: 0`). Use `1` for up to ten outgoing and incoming links per document, including available target summaries. Use `"auto"` for outgoing citations whose source heading shares a search term of at least two letters or Chinese characters with the question. It checks the first two distinct documents and puts up to ten citations on the first hit of each, without target summaries. For example, a question about “owners” can bring in a link under “Service owners”. Use `related_links[].evidence_text` to show the heading, anchor and destination together. A link is evidence from its source, even if its target is missing. Check `target_revision` before treating an outgoing target as resolved.
+
 The plugin retrieval endpoints return individual chunks. The generic Artifact search adapter recalls at most 50 ranked chunks,
 groups them by document revision and applies its limit to documents; each document's score is its best matching chunk's score.
 Prepared Context receives the grouped passages with chunk IDs, headings, original Source references, locations and manual-edit

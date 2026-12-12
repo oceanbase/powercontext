@@ -25,6 +25,8 @@ from functools import cache, partial
 from pathlib import Path
 from typing import Any, NoReturn, NotRequired, TypedDict
 
+import jieba
+
 from pc_knowledge_base.content import (
     ContentError,
     Snapshots,
@@ -41,6 +43,7 @@ from pc_knowledge_base.content import (
     parser_profile,
     project_legacy_chunk_locator,
     reconcile_heading_edit,
+    reconcile_link_continuations,
     reconcile_paragraph_link_edit,
     reconcile_table_link_edit,
     recover_header_copies,
@@ -86,6 +89,21 @@ class RetrievalHit(TypedDict):
 
 
 HeadCache = dict[tuple[str, str], ArtifactSnapshot | None]
+
+
+def _link_terms(text: str) -> set[str]:
+    return {word.casefold() for word in jieba.cut_for_search(text) if len(word) > 1 and word.isalpha()}
+
+
+def _link_evidence(row, target_path, heading=None):
+    # A compact rendering of the *source citation*, even if its destination is not indexed.
+    if heading is None:
+        path, _, suffix = row["source_section_key"].rpartition("#")
+        # A bounded key ends in a digest rather than an occurrence number.
+        if path != "_root" and suffix.isdecimal() and len(suffix) < 12:
+            heading = path.rsplit(" > ", 1)[-1]
+    prefix = f"【{heading[:256]}】 " if heading else ""
+    return f"{prefix}{row['anchor_text']} → {target_path}"
 
 
 class _RequestReads:
@@ -737,6 +755,7 @@ class KnowledgeBase:
             ids = set(edit.chunk_ids or [edit.chunk_id])
             if not ids.issubset({block["chunk_id"] for block in blocks}):
                 raise ContentError("Chunk not found in the current revision")  # noqa: TRY003
+            reconcile_link_continuations(blocks, ids, edit.text if edit.operation == "edit_chunk" else None)
             if edit.operation in {"remove_chunk", "remove_chunks"}:
                 recover_header_copies(blocks, ids)
                 blocks = [block for block in blocks if block["chunk_id"] not in ids]
@@ -747,7 +766,7 @@ class KnowledgeBase:
                 if current.content["relative_path"].lower().endswith((".md", ".markdown")):
                     reconcile_heading_edit(blocks, match, edit.text)
                 reconcile_paragraph_link_edit(match, edit.text)
-                reconcile_table_link_edit(match, edit.text)
+                reconcile_table_link_edit(blocks, match, edit.text)
                 match.update(text=edit.text, length=len(edit.text), manually_modified=True)
             assign_section_keys(blocks)
             manifest = await self.prepare(
@@ -880,6 +899,38 @@ class KnowledgeBase:
         if head is None or head.lifecycle_state != "active":
             return None
         return head
+
+    async def _active_incoming_links(
+        self, scope, collection, path, *, active_head, limit, path_prefix=None, after_link_id=None
+    ):
+        path_hash = hashlib.sha256(path.encode("utf-8")).hexdigest()
+        current_results = {}
+        while True:
+            rows = await self.store.links_in(
+                scope,
+                collection,
+                path_hash,
+                path_prefix=path_prefix,
+                after_link_id=after_link_id,
+                limit=limit,
+                current_results=current_results,
+            )
+            for row in rows:
+                source = row["source_document_id"]
+                head = await active_head(scope, source)
+                if head is None or head.content.get("result_id") != row["result_id"]:
+                    # Bound the SQL filter even if many different sources are stale.
+                    if len(current_results) < 64:
+                        current_results[source] = head.content.get("result_id") if head is not None else None
+                    continue
+                if path_prefix and not (head.content.get("relative_path") or "").startswith(path_prefix):
+                    continue
+                yield row, head
+            if len(rows) < limit:
+                return
+            after_link_id = rows[-1]["link_id"]
+            # Only widen the scan once a page failed to supply enough active links.
+            limit = 256
 
     async def _active_empty_results(self, reader):
         project = getattr(reader, "active_content_values", None)
@@ -1241,7 +1292,9 @@ class KnowledgeBase:
                 if (section_key := hit.get("section_key")) and hit.get("table_row_mode") != "per_row":
                     sections.setdefault((*key, section_key), []).append(hit)
 
-        index_keys = hit_di_keys if query_ids or include_outline else [key[:3] for key in sections]
+        auto_links = expand_links == "auto"
+        auto_docs = list(dict.fromkeys(hit_di_keys))[:2] if auto_links else []
+        index_keys = hit_di_keys if query_ids or include_outline else [key[:3] for key in sections] + auto_docs
         doc_index_by_key = await self.store.doc_index_rows(index_keys) if index_keys else {}
         if query_ids or include_outline:
             for hit, di_key in zip(hits, hit_di_keys, strict=True):
@@ -1290,18 +1343,35 @@ class KnowledgeBase:
                         hit["expanded_chunks"] = deduped
 
         # Bounded 1-hop intra-scope & intra-collection link expansion.
-        if expand_links == 1 and hits:
+        if expand_links and hits:
+            terms = _link_terms(query_text) if auto_links else set()
             max_links = 10
             document_hits: dict[tuple[str, str, str], list[RetrievalHit]] = {}
             for hit, key in zip(hits, hit_di_keys, strict=True):
+                if auto_links and (key not in auto_docs or key in document_hits):
+                    continue
                 document_hits.setdefault(key, []).append(hit)
             for (scope_id, doc_id, res_id), group in document_hits.items():
                 head = heads[(scope_id, doc_id)]
                 coll_id = head.content.get("collection_id") or ""
                 rel_path = head.content.get("relative_path") or ""
                 related = []
+                headings = {}
+                if auto_links:
+                    index = doc_index_by_key.get((scope_id, doc_id, res_id))
+                    for entry in (index or {}).get("outline_json") or ():
+                        path = entry.get("heading_path")
+                        if terms and path and not terms.isdisjoint(_link_terms(path[-1])):
+                            headings[entry["section_key"]] = path[-1]
+                    if not headings:
+                        continue
                 out_rows = await self.store.links_out(
-                    scope_id, doc_id, res_id, path_prefix=path_prefix, limit=max_links + 1
+                    scope_id,
+                    doc_id,
+                    res_id,
+                    path_prefix=path_prefix,
+                    section_keys=list(headings) if auto_links else None,
+                    limit=max_links + 1,
                 )
                 for lrow in out_rows:
                     if len(related) >= max_links:
@@ -1321,44 +1391,34 @@ class KnowledgeBase:
                         "target_path": lrow["target_path"],
                         "target_fragment": lrow["target_fragment"],
                         "target_revision": target_rev,
-                        "target_abstract": target_abstract,
+                        "target_abstract": None if auto_links else target_abstract,
+                        "evidence_text": _link_evidence(
+                            lrow, lrow["target_path"], headings.get(lrow["source_section_key"])
+                        ),
                     })
                 truncated = len(out_rows) > max_links
-                if rel_path and not truncated:
-                    path_hash = hashlib.sha256(rel_path.encode("utf-8")).hexdigest()
-                    after_link_id = None
-                    while not truncated:
-                        in_rows = await self.store.links_in(
-                            scope_id,
-                            coll_id,
-                            path_hash,
-                            path_prefix=path_prefix,
-                            after_link_id=after_link_id,
-                            limit=max_links + 1,
-                        )
-                        for lrow in in_rows:
-                            src_head = await active_head(scope_id, lrow["source_document_id"])
-                            if src_head is None or src_head.content.get("result_id") != lrow["result_id"]:
-                                continue
-                            if path_prefix and not (src_head.content.get("relative_path") or "").startswith(
-                                path_prefix
-                            ):
-                                continue
-                            if len(related) == max_links:
-                                truncated = True
-                                break
-                            related.append({
-                                "direction": "in",
-                                "source_document_id": lrow["source_document_id"],
-                                "source_revision": src_head.ref.revision,
-                                "source_path": src_head.content.get("relative_path"),
-                                "source_section_key": lrow["source_section_key"],
-                                "anchor_text": lrow["anchor_text"],
-                                "target_fragment": lrow["target_fragment"],
-                            })
-                        if len(in_rows) <= max_links:
+                if rel_path and not auto_links and not truncated:
+                    async for lrow, src_head in self._active_incoming_links(
+                        scope_id,
+                        coll_id,
+                        rel_path,
+                        active_head=active_head,
+                        path_prefix=path_prefix,
+                        limit=max_links + 1,
+                    ):
+                        if len(related) == max_links:
+                            truncated = True
                             break
-                        after_link_id = in_rows[-1]["link_id"]
+                        related.append({
+                            "direction": "in",
+                            "source_document_id": lrow["source_document_id"],
+                            "source_revision": src_head.ref.revision,
+                            "source_path": src_head.content.get("relative_path"),
+                            "evidence_text": _link_evidence(lrow, rel_path),
+                            "source_section_key": lrow["source_section_key"],
+                            "anchor_text": lrow["anchor_text"],
+                            "target_fragment": lrow["target_fragment"],
+                        })
                 for hit in group:
                     hit["related_links"] = related
                     hit["links_truncated"] = truncated
@@ -1613,39 +1673,32 @@ class KnowledgeBase:
         run_in = direction in {"in", "both"} and bool(rel_path) and next_cursor is None
         if run_in:
             in_after = cursor_id if cursor_phase == "in" else None
-            path_hash = hashlib.sha256(rel_path.encode("utf-8")).hexdigest()
             remaining = limit - len(items)
             # If out links filled the page exactly, probe 1 active incoming link to decide next_cursor="in:".
             target_needed = remaining + 1
             active_in = []
-            batch_limit = max(target_needed * 3, 20)
-            while len(active_in) < target_needed:
-                in_rows = await self.store.links_in(
-                    scope, coll_id, path_hash, after_link_id=in_after, limit=batch_limit
-                )
-                if not in_rows:
+            async for lrow, src_head in self._active_incoming_links(
+                scope,
+                coll_id,
+                rel_path,
+                active_head=partial(self._active_head, heads, reads=reads),
+                after_link_id=in_after,
+                limit=target_needed,
+            ):
+                active_in.append({
+                    "link_id": lrow["link_id"],
+                    "direction": "in",
+                    "source_document_id": lrow["source_document_id"],
+                    "source_revision": src_head.ref.revision,
+                    "source_path": src_head.content.get("relative_path"),
+                    "source_section_key": lrow["source_section_key"],
+                    "source_chunk_id": lrow["source_chunk_id"],
+                    "anchor_text": lrow["anchor_text"],
+                    "anchor_identifier": lrow["anchor_identifier"],
+                    "target_fragment": lrow["target_fragment"],
+                })
+                if len(active_in) >= target_needed:
                     break
-                for lrow in in_rows:
-                    src_head = await self._active_head(heads, scope, lrow["source_document_id"], reads=reads)
-                    if src_head is None or src_head.content.get("result_id") != lrow["result_id"]:
-                        continue
-                    active_in.append({
-                        "link_id": lrow["link_id"],
-                        "direction": "in",
-                        "source_document_id": lrow["source_document_id"],
-                        "source_revision": src_head.ref.revision,
-                        "source_path": src_head.content.get("relative_path"),
-                        "source_section_key": lrow["source_section_key"],
-                        "source_chunk_id": lrow["source_chunk_id"],
-                        "anchor_text": lrow["anchor_text"],
-                        "anchor_identifier": lrow["anchor_identifier"],
-                        "target_fragment": lrow["target_fragment"],
-                    })
-                    if len(active_in) >= target_needed:
-                        break
-                if len(in_rows) < batch_limit:
-                    break
-                in_after = in_rows[-1]["link_id"]
 
             if remaining == 0:
                 if active_in:

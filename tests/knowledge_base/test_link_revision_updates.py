@@ -1,0 +1,98 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+"""Edits to generated copies and split Markdown occurrences."""
+
+import asyncio
+import hashlib
+
+import pytest
+
+from tests.knowledge_base.test_retrieval_optimization import indexed_library
+from tests.knowledge_base.test_revision_evidence import edit_chunk
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+@pytest.mark.parametrize("extra_row", ["", "\n| next | OK |"])
+def test_edit_header_retires_copies_without_changing_history(tmp_path, mode, extra_row):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("old", "c", "d.md", "# Destination")
+            await ingest("new", "c", "alt.md", "# Alternative")
+            source = "| [dict_alias](d.md) | Notes |\n| --- | --- |\n| row | " + "x" * 910 + " |" + extra_row
+            await ingest("src", "c", "guide.md", source, table_row_mode=mode)
+            prior = (await kb.ctx.reads("s1").get("src")).content["result_id"]
+            result = await edit_chunk(kb, store, new=lambda s: s.replace("[dict_alias](d.md)", "[new_alias](alt.md)"))
+            (edge,) = await store.links_out("s1", "src", result)
+            assert (edge["anchor_text"], edge["target_path"]) == ("new_alias", "alt.md")
+            (old,) = await store.links_out("s1", "src", prior)
+            assert old["target_path"] == "d.md"
+            incoming = await store.links_in("s1", "c", hashlib.sha256(b"d.md").hexdigest())
+            assert [row["result_id"] for row in incoming] == [prior]
+            _, signals = await kb.search_with_signals(
+                ["s1"], "dict_alias new_alias", "fts", 10, include_identifier_signals=True
+            )
+            assert {s["identifier"]: s["status"] for s in signals} == {
+                "dict_alias": "text_mention_only",
+                "new_alias": "resolved_object",
+            }
+            result = await edit_chunk(kb, store)
+            assert not await store.links_out("s1", "src", result)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["paragraph", "packed", "per_row"])
+@pytest.mark.parametrize("change", ["remove", "rewrite", "remove_middle"])
+def test_cross_slice_link_depends_on_its_continuation(tmp_path, mode, change):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("old", "c", "d.md", "# Destination")
+            link = "[ghost_label " + "x" * (80 if mode == "paragraph" else 400)
+            if change == "remove_middle":
+                link += "w" * 400
+            link += "](d.md)"
+            source = "a" * 300 + " " + link if mode == "paragraph" else "| Name |\n| --- |\n| " + link + " |"
+            await ingest("src", "c", "guide.md", source, table_row_mode="per_row" if mode == "per_row" else "packed")
+            prior = (await kb.ctx.reads("s1").get("src")).content["result_id"]
+            (old,) = await store.links_out("s1", "src", prior)
+            assert old["target_path"] == "d.md"
+            if change == "rewrite":
+                result = await edit_chunk(kb, store, index=1, new=lambda s: s + " unrelated")
+                (kept,) = await store.links_out("s1", "src", result)
+                assert kept["target_path"] == "d.md"
+                result = await edit_chunk(kb, store, index=1, new=lambda s: s.replace("d.md", "alt.md"))
+            else:
+                result = await edit_chunk(kb, store, index=1)
+            edges = await store.links_out("s1", "src", result)
+            assert [e["target_path"] for e in edges] == (["alt.md"] if change == "rewrite" else [])
+            _, signals = await kb.search_with_signals(["s1"], "ghost_label", "fts", 10, include_identifier_signals=True)
+            assert signals[0]["status"] != "resolved_object"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("remove_copy", "expected"), [(True, 2), (False, 1)])
+def test_overlap_copy_and_identical_split_link_have_different_owners(tmp_path, remove_copy, expected):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            source = ("x" * 326 + " [a](d.md) ").ljust(596, "y") + ' [a](d.md "' + "t" * 120 + '") end'
+            await ingest("src", "c", "guide.md", source)
+            result = await edit_chunk(
+                kb, store, index=1, new=lambda s: s.replace("[a](d.md)", "", 1) if remove_copy else s[: s.rfind("[a]")]
+            )
+            assert len(await store.links_out("s1", "src", result)) == expected
+
+    asyncio.run(scenario())

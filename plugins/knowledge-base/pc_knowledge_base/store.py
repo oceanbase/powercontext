@@ -37,6 +37,7 @@ from sqlalchemy import (
     UniqueConstraint,
     and_,
     bindparam,
+    case,
     cast,
     event,
     func,
@@ -139,7 +140,7 @@ links = Table(
     Column("target_path", String(1024), nullable=False),
     Column("target_path_hash", String(64), nullable=False),
     Column("target_fragment", String(256), nullable=False),
-    Index("kb_links_target", "scope_id", "collection_id", "target_path_hash"),
+    Index("kb_links_target_order", "scope_id", "collection_id", "target_path_hash", "link_id"),
     Index("kb_links_anchor", "scope_id", "anchor_identifier", "collection_id"),
     Index("kb_links_source", "scope_id", "source_document_id", "result_id"),
 )
@@ -789,12 +790,16 @@ class Store:
         async with self.engine.connect() as c:
             return (await c.execute(out_count)).scalar_one(), (await c.execute(sources)).all()
 
-    async def links_out(self, scope, document, result, *, path_prefix=None, after_link_id=None, limit=50):
+    async def links_out(
+        self, scope, document, result, *, path_prefix=None, after_link_id=None, section_keys=None, limit=50
+    ):
         stmt = select(links).where(
             links.c.scope_id == scope,
             links.c.source_document_id == document,
             links.c.result_id == result,
         )
+        if section_keys is not None:
+            stmt = stmt.where(links.c.source_section_key.in_(section_keys))
         if path_prefix:
             stmt = stmt.where(self._path_prefix_filter(links.c.target_path, path_prefix))
         if after_link_id:
@@ -803,7 +808,17 @@ class Store:
         async with self.engine.connect() as c:
             return [dict(row) for row in (await c.execute(stmt)).mappings()]
 
-    async def links_in(self, scope, collection_id, target_path_hash, *, path_prefix=None, after_link_id=None, limit=50):
+    async def links_in(
+        self,
+        scope,
+        collection_id,
+        target_path_hash,
+        *,
+        path_prefix=None,
+        after_link_id=None,
+        limit=50,
+        current_results=None,
+    ):
         stmt = select(links).where(
             links.c.scope_id == scope,
             links.c.collection_id == collection_id,
@@ -820,6 +835,10 @@ class Store:
             ).where(self._path_prefix_filter(doc_index.c.relative_path, path_prefix))
         if after_link_id:
             stmt = stmt.where(links.c.link_id > after_link_id)
+        if current_results:
+            # Skip stale revisions of known sources. Leave unseen sources for the host's active-head check.
+            current = case(current_results, value=links.c.source_document_id, else_=links.c.result_id)
+            stmt = stmt.where(links.c.result_id == current)
         stmt = stmt.order_by(links.c.link_id).limit(limit)
         async with self.engine.connect() as c:
             return [dict(row) for row in (await c.execute(stmt)).mappings()]
@@ -863,9 +882,8 @@ class Store:
             source = doc_index.join(values, func.json_contains(di.identifiers_json, func.json_quote(identifier)) == 1)
             empty = func.json_length(di.outline_json) == 0
         order = (di.scope_id, di.document_id, di.result_id)
-        rank = func.row_number().over(partition_by=identifier, order_by=order).label("position")
         stmt = (
-            select(*order, di.relative_path, identifier.label("identifier"), rank)
+            select(*order, di.relative_path, identifier.label("identifier"))
             .select_from(source)
             .where(di.scope_id.in_(scopes), empty)
         )
@@ -873,8 +891,13 @@ class Store:
             stmt = stmt.where(di.collection_id == collection_id)
         if path_prefix:
             stmt = stmt.where(self._path_prefix_filter(di.relative_path, path_prefix))
-        ranked = stmt.subquery()
-        stmt = select(ranked).where(ranked.c.position <= limit).order_by(ranked.c.position)
+        if len(identifiers) == 1:
+            # A window would rank all matches before applying the single budget.
+            stmt = stmt.order_by(*order).limit(limit)
+        else:
+            rank = func.row_number().over(partition_by=identifier, order_by=order).label("position")
+            ranked = stmt.add_columns(rank).subquery()
+            stmt = select(ranked).where(ranked.c.position <= limit).order_by(ranked.c.position)
         result = {ident: [] for ident in identifiers}
         async with self.engine.connect() as c:
             for row in (await c.execute(stmt)).mappings():

@@ -182,6 +182,7 @@ Content-Type: application/octet-stream
 - **默认范围**：省略 `space_scope_id` 时使用默认空间；省略 `scope_ids` 选择其中全部可读知识库，传空数组不选任何库。指定不可读或其他空间的库会使整次请求失败。单次上限 20 个库、返回 50 条命中。
 - **单库检索**：`POST P/scopes/{s}/retrieve` 直接查询单个知识库，不受默认空间影响；若传 `scope_ids`，须仅包含路径中的知识库，否则返回 `422`。
 - **文档内补召回** 默认从前三个命中中选择至多两篇文档，在同一版本内用原问再次检索。每篇文档的首个命中可在 `document_matches` 中附带至多两段其他章节的正文，每段包含标题路径和定位信息。`expand_document: false` 可关闭补召回。主结果保持原排序和数量。
+- **链接展开** 默认为 `expand_links: 0`。设为 `1` 时每篇文档合计最多展开 10 条出链和入链，并附上可用的目标摘要。设为 `"auto"` 时，只看排名最前的两篇不同文档。若链接所在章节的末级标题与原问有至少两个字母或汉字组成的共同分词，例如问题和章节名都包含“负责人”，则在该文档的首个命中附上最多 10 条匹配出链，不加目标摘要。可用 `related_links[].evidence_text` 一起展示来源标题、锚文本和目标路径。引用能说明来源文档写了什么，目标是否已解析请看出链的 `target_revision`。
 - **与通用搜索和 Prepared Context 的差异**：通用 document 搜索与 Prepared Context 同样按当前版本过滤。插件检索逐块返回命中；通用 Artifact 搜索适配层召回上限 50 个排序 chunk 并按 document revision 汇总（文档得分取命中 chunk 的最高分，按文档计 `limit`）。Prepared Context 保留汇总片段的 chunk ID、标题路径、原始 Source 引用、位置和人工修改标记，避免同文档的其他命中被 Artifact 级去重丢弃，输出受字节预算约束。
 
 ### 索引引擎与数据表
