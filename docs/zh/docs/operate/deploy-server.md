@@ -278,16 +278,50 @@ Core 的保护模式为 `disabled` 时，准许的 `before_send` 带有 `early_r
 
 镜像内置 `pylibseekdb==1.4.0.post2`，默认使用嵌入式 seekdb。依赖固定为该精确版本，重新构建镜像不会自动选用更新的 seekdb 版本。这一默认值仅适用于 Docker；常规 Python 安装仍默认使用 SQLite。
 
-在仓库根目录构建镜像：
+在 Git 工作区的仓库根目录构建镜像：
 
 ```bash
-POWERCONTEXT_VERSION=$(uvx --from hatchling --with hatch-vcs hatchling version)
-docker build \
-  --file docker/Dockerfile \
-  --build-arg "POWERCONTEXT_VERSION=${POWERCONTEXT_VERSION}" \
-  --tag powercontext-server:local \
-  .
+if POWERCONTEXT_VERSION=$(uvx --from hatchling --with hatch-vcs hatchling version) && [ -n "$POWERCONTEXT_VERSION" ]; then
+  docker build \
+    --file docker/Dockerfile \
+    --build-arg "POWERCONTEXT_VERSION=${POWERCONTEXT_VERSION}" \
+    --tag powercontext-server:local \
+    .
+else
+  printf '%s\n' '无法从 Git 工作区读取 PowerContext 版本。请检查 Git 元数据，或按下面的方法从归档构建。' >&2
+  false
+fi
 ```
+
+### 从源码归档构建
+
+源码归档不含 `.git`。在 Git 工作区检出要导出的提交，并用上面的 Hatchling 命令记录包版本。
+以下命令将同一提交导出到新建的临时目录，并输出解压后的源码路径。
+
+```bash
+archive_dir=$(mktemp -d) &&
+  git archive --format=tar --output="$archive_dir/powercontext.tar" HEAD &&
+  mkdir "$archive_dir/source" &&
+  tar -xf "$archive_dir/powercontext.tar" -C "$archive_dir/source" &&
+  printf '%s\n' "$archive_dir/source"
+```
+
+进入输出的源码目录，先将记录的包版本导出为 `POWERCONTEXT_VERSION`，再构建镜像。
+
+```bash
+if [ -n "${POWERCONTEXT_VERSION:-}" ]; then
+  docker build \
+    --file docker/Dockerfile \
+    --build-arg "POWERCONTEXT_VERSION=${POWERCONTEXT_VERSION}" \
+    --tag powercontext-server:local \
+    .
+else
+  printf '%s\n' '请将 POWERCONTEXT_VERSION 设置为导出前记录的包版本。' >&2
+  false
+fi
+```
+
+### 运行镜像
 
 使用命名卷挂载 `/data`，并仅将端口发布到宿主机环回地址（镜像内部监听 `0.0.0.0:8000`，务必在 `--publish` 中显式限定 `127.0.0.1`）：
 

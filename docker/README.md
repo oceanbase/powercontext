@@ -1,15 +1,50 @@
 # PowerContext Server container
 
-Build the image from the repository root:
+Build the image from the root of a Git checkout:
 
 ```bash
-POWERCONTEXT_VERSION=$(uvx --from hatchling --with hatch-vcs hatchling version)
-docker build \
-  --file docker/Dockerfile \
-  --build-arg "POWERCONTEXT_VERSION=${POWERCONTEXT_VERSION}" \
-  --tag powercontext-server:local \
-  .
+if POWERCONTEXT_VERSION=$(uvx --from hatchling --with hatch-vcs hatchling version) && [ -n "$POWERCONTEXT_VERSION" ]; then
+  docker build \
+    --file docker/Dockerfile \
+    --build-arg "POWERCONTEXT_VERSION=${POWERCONTEXT_VERSION}" \
+    --tag powercontext-server:local \
+    .
+else
+  printf '%s\n' 'Could not resolve the PowerContext version. Check the Git checkout or use the source archive instructions.' >&2
+  false
+fi
 ```
+
+### Build from a source archive
+
+A source archive has no `.git` metadata. Check out the exact revision and record its package version with the
+Hatchling command above. These commands export that same revision to a new temporary directory and print the
+extracted source path.
+
+```bash
+archive_dir=$(mktemp -d) &&
+  git archive --format=tar --output="$archive_dir/powercontext.tar" HEAD &&
+  mkdir "$archive_dir/source" &&
+  tar -xf "$archive_dir/powercontext.tar" -C "$archive_dir/source" &&
+  printf '%s\n' "$archive_dir/source"
+```
+
+Enter the printed source directory, export the recorded version as `POWERCONTEXT_VERSION`, and build the image.
+
+```bash
+if [ -n "${POWERCONTEXT_VERSION:-}" ]; then
+  docker build \
+    --file docker/Dockerfile \
+    --build-arg "POWERCONTEXT_VERSION=${POWERCONTEXT_VERSION}" \
+    --tag powercontext-server:local \
+    .
+else
+  printf '%s\n' 'Set POWERCONTEXT_VERSION to the package version recorded before export.' >&2
+  false
+fi
+```
+
+### Run the image
 
 The image includes `pylibseekdb==1.4.0.post2` and defaults to embedded seekdb. The dependency is pinned to this exact
 version, so rebuilding the image does not automatically pick up a newer seekdb release. Run the Server with persistent
