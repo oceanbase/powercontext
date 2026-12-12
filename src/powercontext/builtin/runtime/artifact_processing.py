@@ -73,6 +73,7 @@ from powercontext.builtin.processing_diagnostics import (
     classify_block_code,
     processing_exception_code,
     safe_classify_processing_error,
+    safe_error_attribute,
     safe_log_fields,
 )
 from powercontext.builtin.runtime.observations import DurationObservations, DurationObservationSnapshot
@@ -2043,7 +2044,7 @@ class ArtifactProcessingSupervisor:
                 **safe_log_fields(diagnostics),
                 "stage": error.failure.stage
                 if isinstance(error, _WorkerExecutionError)
-                else _safe_error_attribute(error, "stage", stage),
+                else safe_error_attribute(error, "stage", stage),
                 "binding": None if state is None else state.binding.binding_name,
                 "family": None if state is None else state.binding.artifact_family,
                 "scope": None if assignment is None else assignment.scope_id,
@@ -2240,9 +2241,9 @@ def _run_spawned_worker(
             )
             sender.send(
                 ArtifactProcessingWorkerFailure(
-                    stage=_safe_error_attribute(error, "stage", "worker"),
+                    stage=safe_error_attribute(error, "stage", "worker"),
                     error_code=(
-                        _safe_error_attribute(error, "error_code", "worker_failed")
+                        safe_error_attribute(error, "error_code", "worker_failed")
                         if error_code == "processing_failed"
                         else error_code
                     ),
@@ -2274,11 +2275,6 @@ def _worker_log_fields(assignment: ArtifactProcessingWorkAssignment) -> dict[str
         "supervisor_group": assignment.fence.supervisor_group,
         "supervisor_generation": assignment.fence.supervisor_generation,
     }
-
-
-def _safe_error_attribute(error: BaseException, name: str, fallback: str) -> str:
-    value = getattr(error, name, None)
-    return value if isinstance(value, str) and value else fallback
 
 
 @contextmanager
@@ -2329,7 +2325,7 @@ def _local_log_error_code(error: BaseException) -> str:
     code = _worker_error_code(error)
     if code in MIGRATION_FAILURE_CODES:
         return code
-    return _safe_error_attribute(error, "error_code", type(error).__name__)
+    return safe_error_attribute(error, "error_code", type(error).__name__)
 
 
 def _processing_failure(error: BaseException, stage: str) -> tuple[str, str]:

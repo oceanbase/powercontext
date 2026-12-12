@@ -313,6 +313,35 @@ def test_success_without_durable_acknowledgement_is_a_failure_and_retries(tmp_pa
     asyncio.run(scenario())
 
 
+def test_unreadable_worker_error_code_does_not_prevent_cleanup_or_retry(tmp_path, caplog):
+    class WorkerError(Exception):
+        @property
+        def error_code(self):
+            raise ValueError
+
+    async def scenario():
+        async with _profile(tmp_path, "worker-error-code") as profile:
+            await _request(profile.database, "memory-binding", "scope")
+
+            async def fail_once(_work):
+                if len(launcher.assignments) == 1:
+                    raise WorkerError
+
+            launcher = _Launcher(profile.database, on_work=fail_once)
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(ArtifactProcessingBinding("memory-binding", "memory", launcher),),
+                lease_mode="single-process",
+                retry_base_seconds=0.1,
+            ) as supervisor:
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
+                assert launcher.terminated == ["scope"]
+                assert supervisor.family_status["memory"]["last_error"] == "processing_failed"
+                assert any(getattr(record, "exception_type", None) == "WorkerError" for record in caplog.records)
+
+    asyncio.run(scenario())
+
+
 def test_acknowledgement_lock_conflict_has_matching_spans_and_metric(tmp_path):
     path = tmp_path / "locked-ack.db"
     config = SQLiteConfig(url=f"sqlite+aiosqlite:///{path}", journal_mode="DELETE", busy_timeout_ms=0)

@@ -368,6 +368,15 @@ MIGRATION_FAILURE_CODES = frozenset({
 })
 
 
+def safe_error_attribute(error: BaseException, name: str, fallback: str) -> str:
+    """A custom exception's diagnostic properties must not interrupt worker cleanup."""
+    try:
+        value = getattr(error, name, None)
+        return value if isinstance(value, str) and value else fallback
+    except Exception:
+        return fallback
+
+
 def processing_exception_code(error: BaseException) -> str:
     """Normalize live exceptions to the same allowlist used for worker reports."""
     from powercontext.builtin.persistence.database import storage_error_code
@@ -378,7 +387,7 @@ def processing_exception_code(error: BaseException) -> str:
     elif isinstance(error, DBAPIError):
         code = storage_error_code(error)
     else:
-        code = getattr(error, "error_code", None)
+        code = safe_error_attribute(error, "error_code", "")
     return processing_error_code(type(error), code if isinstance(code, str) else "")
 
 
@@ -735,6 +744,7 @@ __all__ = [
     "observe_processing_failure",
     "processing_error_code",
     "safe_classify_processing_error",
+    "safe_error_attribute",
     "safe_log_fields",
     "stage_for_operation",
 ]
