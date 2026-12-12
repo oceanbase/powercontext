@@ -128,3 +128,126 @@ def test_table_heading_keeps_its_level_for_title_and_inserted_parent(tmp_path, m
             assert [s["section_key"] for s in index["outline_json"]] == ["Intro#0", "temp_table#0", "actual_table#0"]
 
     asyncio.run(scenario())
+
+
+def test_title_display_limit_does_not_create_a_partial_identifier(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            title = "长" * 502 + " db.orders_archive"
+            await ingest("src", "c", "guide.md", f"# {title}\n\nHistory.")
+            head = await kb.ctx.reads("s1").get("src")
+            index = await store.doc_index_row("s1", "src", head.content["result_id"])
+            assert index["doc_title"] == title[:512]
+            _, signals = await kb.search_with_signals(
+                ["s1"], "db.orders db.orders_archive", "fts", 10, include_identifier_signals=True
+            )
+            statuses = {s["identifier"]: s["status"] for s in signals}
+            assert statuses["db.orders_archive"] == "resolved_object"
+            assert statuses["db.orders"] == "not_found"
+
+    asyncio.run(scenario())
+
+
+def test_long_link_aliases_do_not_resolve_their_shared_prefix(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            prefix = "db." + "a" * 253
+            exact = "db." + "b" * 253
+            await ingest("left", "c", "left.md", "# Left")
+            await ingest("right", "c", "right.md", "# Right")
+            links = f"[{prefix}left](left.md)\n\n[{prefix}right](right.md)\n\n[{exact}](right.md)"
+            await ingest("src", "c", "guide.md", links)
+            head = await kb.ctx.reads("s1").get("src")
+            edges = await store.links_out("s1", "src", head.content["result_id"])
+            assert sorted(e["anchor_text"] for e in edges) == [prefix + "left", prefix + "right", exact]
+            _, signals = await kb.search_with_signals(
+                ["s1"], f"{prefix} {exact}", "fts", 10, include_identifier_signals=True
+            )
+            statuses = {s["identifier"]: s["status"] for s in signals}
+            assert statuses[exact] == "resolved_object"
+            assert statuses[prefix] == "not_found"
+
+    asyncio.run(scenario())
+
+
+def test_saving_unchanged_split_setext_heading_preserves_title_and_link(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            title = "original_table " + "长" * 400
+            await ingest("src", "c", "guide.md", title + "\n===\n\nbody\n\n## Status\n\n[see](d.md)")
+            head = await kb.ctx.reads("s1").get("src")
+            before = await store.doc_index_row("s1", "src", head.content["result_id"])
+            result = await edit_chunk(kb, store, new=lambda text: text)
+            index = await store.doc_index_row("s1", "src", result)
+            assert index["doc_title"] == title
+            assert index["outline_json"] == before["outline_json"]
+            (edge,) = await store.links_out("s1", "src", result)
+            assert edge["source_section_key"] == before["outline_json"][-1]["section_key"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("prefix", ["", "# Before\n\n"])
+def test_new_heading_includes_following_prose_after_heading_was_erased(tmp_path, prefix):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("src", "c", "guide.md", prefix + "Preface.\n\n# Alpha\n\n[see](d.md)\n\n# Next\n\nOther.")
+            await edit_chunk(kb, store, index=1, new=lambda _: "[see](d.md)")
+            result = await edit_chunk(kb, store, new=lambda _: "# Intro\n\nPreface.")
+            index = await store.doc_index_row("s1", "src", result)
+            assert [(s["section_key"], s["chunk_count"]) for s in index["outline_json"]] == [
+                ("Intro#0", 2),
+                ("Next#0", 1),
+            ]
+            (edge,) = await store.links_out("s1", "src", result)
+            assert edge["source_section_key"] == "Intro#0"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("field", ["title", "alias"])
+def test_reprocessing_does_not_reuse_truncated_identifier_projection(tmp_path, monkeypatch, field):
+    from pc_knowledge_base import service
+    from pc_knowledge_base.models import identity
+
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            title = "长" * 502 + " db.orders_archive" if field == "title" else "Guide"
+            anchor = "db." + "a" * 260 if field == "alias" else "see"
+            source = f"# {title}\n\n[{anchor}](d.md)"
+            build = service.build_doc_index
+            extract = service.extract_markdown_links
+
+            def legacy_index(path, blocks):
+                return {**build(path, blocks), "identifiers_json": ["db.orders"] if field == "title" else []}
+
+            def legacy_links(blocks, path):
+                for link in extract(blocks, path):
+                    yield {**link, "anchor_identifier": anchor[:256] if field == "alias" else ""}
+
+            with monkeypatch.context() as old:
+                old.setattr(service, "identity", lambda version, *args: identity("result-v1", *args))
+                old.setattr(service, "build_doc_index", legacy_index)
+                old.setattr(service, "extract_markdown_links", legacy_links)
+                await ingest("src", "c", "guide.md", source)
+            first = (await kb.ctx.reads("s1").get("src")).content["result_id"]
+            await ingest("src", "c", "guide.md", source)
+            second = (await kb.ctx.reads("s1").get("src")).content["result_id"]
+            assert first != second
+            index = await store.doc_index_row("s1", "src", second)
+            assert "db.orders" not in index["identifiers_json"]
+            assert ("db.orders_archive" in index["identifiers_json"]) == (field == "title")
+            (edge,) = await store.links_out("s1", "src", second)
+            assert not edge["anchor_identifier"]
+
+    asyncio.run(scenario())
+
+
+def test_synthetic_heading_prefix_is_not_an_exact_mention(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, _, ingest):
+            await ingest("src", "c", "guide.md", "# Title: db.orders_archive_data_release_overview\n\nHistory.")
+            _, signals = await kb.search_with_signals(["s1"], "db.orders", "fts", 10, include_identifier_signals=True)
+            assert signals[0]["status"] == "not_found"
+
+    asyncio.run(scenario())

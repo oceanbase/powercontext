@@ -707,7 +707,6 @@ class KnowledgeBase:
             enriched_blocks.append(enriched)
             index_texts.append(idx_text)
 
-        result = identity("result-v1", document, self.embedding.profile, enriched_blocks)
         cached = (
             await self.store.cached_vectors(scope, document, prior_result_id, embedding_profile=self.embedding.profile)
             if prior_result_id and hasattr(self.store, "cached_vectors")
@@ -736,6 +735,10 @@ class KnowledgeBase:
         link_entries = [
             {**entry, "collection_id": collection_id} for entry in extract_markdown_links(enriched_blocks, doc_path)
         ]
+        # Older results may own truncated identifiers, even with identical block
+        # and embedding hashes. Only those projections need a new identity.
+        at_limit = len(doc_title) == 512 or any(len(link["anchor_text"]) > 256 for link in link_entries)
+        result = identity("result-v2" if at_limit else "result-v1", document, self.embedding.profile, enriched_blocks)
         if isinstance(self.store, Store):
             await self.store.prepare(
                 scope,
@@ -1122,7 +1125,10 @@ class KnowledgeBase:
                 fts_rows = await self.store.fts_rows_for_token(
                     scopes, token, collection_id=collection_id, path_prefix=path_prefix, limit=probe_limit
                 )
-                keys = dict.fromkeys((r["scope_id"], r["document_id"], r["result_id"]) for r in fts_rows)
+                keys = {}
+                for row in fts_rows:
+                    key = row["scope_id"], row["document_id"], row["result_id"]
+                    keys.setdefault(key, []).append(row["text"])
                 pending = [key for key in keys if key not in index_cache]
                 if pending:
                     batch = await self.store.doc_index_rows(pending)
@@ -1135,9 +1141,16 @@ class KnowledgeBase:
                     di = index_cache[key]
                     if not in_range(di or head.content):
                         continue
-                    text_mention_hit = True
                     if di and ident in di["identifiers_json"]:
                         record_definition(di, head, "doc_identifier")
+                    elif not text_mention_hit:
+                        # A clipped retrieval prefix can end halfway through an
+                        # identifier. Verify mentions against the original text.
+                        sources = keys[key]
+                        if di:
+                            sources.append(di["relative_path"])
+                            sources.extend(h for section in di["outline_json"] for h in section["heading_path"])
+                        text_mention_hit = any(ident in extract_identifiers(value) for value in sources)
                 if len(fts_rows) < probe_limit:
                     exhausted = True
                     break

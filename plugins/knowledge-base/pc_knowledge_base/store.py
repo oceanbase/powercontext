@@ -934,7 +934,7 @@ class Store:
             if self.backend == "sqlite":
                 params["query"] = '"' + exact_token.replace('"', '""') + '"'
                 sql = (
-                    f"SELECT c.scope_id, c.document_id, c.result_id, c.chunk_id "
+                    f"SELECT c.scope_id, c.document_id, c.result_id, c.chunk_id, c.text "
                     f"FROM kb_fts JOIN pc_knowledge_base_chunks c ON c.row_id=kb_fts.row_id{filter_join} "
                     f"WHERE kb_fts MATCH :query AND c.scope_id IN ({scope_sql}){filter_where} "
                     f"ORDER BY c.row_id LIMIT :limit"
@@ -942,7 +942,7 @@ class Store:
             else:
                 params["query"] = exact_token
                 sql = (
-                    f"SELECT c.scope_id, c.document_id, c.result_id, c.chunk_id "
+                    f"SELECT c.scope_id, c.document_id, c.result_id, c.chunk_id, c.text "
                     f"FROM kb_search s JOIN pc_knowledge_base_chunks c ON c.row_id=s.row_id{filter_join} "
                     f"WHERE s.scope_id IN ({scope_sql}){filter_where} "
                     f"AND MATCH(s.tokens) AGAINST(:query IN NATURAL LANGUAGE MODE) > 0 "

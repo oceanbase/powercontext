@@ -212,16 +212,83 @@ def test_shared_definition_and_shortened_overlap_keep_the_link(tmp_path):
     asyncio.run(scenario())
 
 
-def test_edit_split_anchor_with_trailing_definition(tmp_path):
+@pytest.mark.parametrize("mode", ["paragraph", "packed", "per_row"])
+@pytest.mark.parametrize("target", ["r.md", "v2.md"])
+def test_edit_split_anchor_with_trailing_definition(tmp_path, mode, target):
     async def scenario():
         async with indexed_library(tmp_path) as (kb, store, ingest):
-            source = "[ok][r] " + "a" * 280 + " [orders_daily " + "x" * 100 + "](d.md)\n\n[r]: r.md"
-            await ingest("src", "c", "guide.md", source)
-            result = await edit_chunk(kb, store, new=lambda s: s.replace("orders_daily", "new_orders"))
+            label = "x" * (100 if mode == "paragraph" else 400)
+            link = f"[orders_daily {label}](d.md)"
+            body = (
+                "[ok][r] " + "a" * 280 + " " + link
+                if mode == "paragraph"
+                else "| Name |\n| --- |\n| [ok][r] " + link + " |"
+            )
+            source = body + "\n\n[r]: r.md"
+            await ingest("src", "c", "guide.md", source, table_row_mode="per_row" if mode == "per_row" else "packed")
+            result = await edit_chunk(
+                kb, store, new=lambda s: s.replace("orders_daily", "new_orders").replace("r.md", target)
+            )
             edges = await store.links_out("s1", "src", result)
             assert sorted((e["target_path"], e["anchor_text"]) for e in edges) == [
-                ("d.md", "new_orders " + "x" * 100),
-                ("r.md", "ok"),
+                ("d.md", "new_orders " + label),
+                (target, "ok"),
             ]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["paragraph", "packed", "per_row"])
+@pytest.mark.parametrize("field", ["anchor_text", "target_path"])
+def test_edit_prefix_and_extend_split_link_in_owning_slice(tmp_path, mode, field):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            size = 100 if mode == "paragraph" else 400
+            anchor = "orders_daily" + (" " + "x" * size if field == "anchor_text" else "")
+            path = ("x" * size if field == "target_path" else "") + "d.md"
+            link = f"[{anchor}]({path})"
+            source = "a" * 300 + " " + link if mode == "paragraph" else "| Name |\n| --- |\n| " + link + " |"
+            await ingest("src", "c", "guide.md", source, table_row_mode="per_row" if mode == "per_row" else "packed")
+            result = await edit_chunk(
+                kb, store, new=lambda s: "Note: " + s.replace("Name:", "Other:").replace("orders_daily", "new_orders")
+            )
+            (before,) = await store.links_out("s1", "src", result)
+            assert before["anchor_text"] == anchor.replace("orders_daily", "new_orders")
+            assert before["target_path"] == path
+            result = await edit_chunk(kb, store, new=lambda s: s + "v2")
+            (after,) = await store.links_out("s1", "src", result)
+            assert "v2" in after[field]
+            assert after[field].replace("v2", "") == before[field]
+
+    asyncio.run(scenario())
+
+
+def test_edit_shared_definition_updates_split_and_complete_links_together(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            source = "[ok][r] " + "a" * 280 + " [orders_daily " + "x" * 100 + "][r]\n\n[r]: r.md"
+            await ingest("src", "c", "guide.md", source)
+            for target, name in (("v1.md", "orders_daily"), ("v2.md", "new_orders")):
+                result = await edit_chunk(
+                    kb,
+                    store,
+                    new=lambda s, t=target, n=name: s.replace("orders_daily", n).split("\n\n")[0] + f"\n\n[r]: {t}",
+                )
+                edges = await store.links_out("s1", "src", result)
+                assert {edge["target_path"] for edge in edges} == {target}
+                assert sorted(edge["anchor_text"] for edge in edges) == sorted(["ok", name + " " + "x" * 100])
+
+    asyncio.run(scenario())
+
+
+def test_edit_split_link_with_definition_only_in_closing_slice(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            source = "a" * 300 + " [orders_daily " + "x" * 100 + "][r]\n\n[r]: r.md"
+            await ingest("src", "c", "guide.md", source)
+            await edit_chunk(kb, store, new=lambda s: s.replace("orders_daily", "new_orders"))
+            result = await edit_chunk(kb, store, index=1, new=lambda s: s.replace("r.md", "alt.md"))
+            (edge,) = await store.links_out("s1", "src", result)
+            assert (edge["anchor_text"], edge["target_path"]) == ("new_orders " + "x" * 100, "alt.md")
 
     asyncio.run(scenario())

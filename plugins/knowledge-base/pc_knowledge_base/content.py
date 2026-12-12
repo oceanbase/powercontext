@@ -463,7 +463,8 @@ def extract_high_confidence_identifiers(text: str, *, limit: int = 5) -> list[st
 def extract_anchor_identifier(anchor_text: str) -> str:
     """Extract the primary identifier from a Markdown link anchor."""
     ids = extract_identifiers(anchor_text)
-    return ids[0] if ids else ""
+    # A truncated identifier would falsely resolve a different object.
+    return ids[0] if ids and len(ids[0]) <= 256 else ""
 
 
 def _trim_prefix(value: str, limit: int) -> str:
@@ -1110,7 +1111,7 @@ def _preceding_headings(blocks, start):
     return stack
 
 
-def _place_section(stack, section, heading):
+def _place_section(stack, section, heading, previous):
     if heading:
         while stack and stack[-1][0] >= heading[0]:
             stack.pop()
@@ -1118,6 +1119,9 @@ def _place_section(stack, section, heading):
     path = [title for _, title in stack]
     for part in section:
         part["heading_path"] = path
+        # Without its heading, the remaining prose continues the preceding section.
+        if heading is None and previous is not None:
+            part["section_key"] = previous.get("section_key")
         if part.get("table_id"):
             if stack:
                 part["heading_level"] = stack[-1][0]
@@ -1139,12 +1143,15 @@ def reconcile_heading_removals(blocks, removed):
         if drop and stack is None:
             stack = _preceding_headings(blocks, start)
         if stack is not None and path:
-            _place_section(stack, section, None if drop else (_section_level(block), path[-1]))
+            heading = None if drop else (_section_level(block), path[-1])
+            _place_section(stack, section, heading, blocks[start - 1] if start else None)
         start += len(section)
 
 
 def reconcile_heading_edit(blocks, match, edited_text):
     """Update affected section paths after editing a leading Markdown heading."""
+    if match["text"] == edited_text:
+        return
     old = _leading_heading(match["text"])
     new = _leading_heading(edited_text)
     path = _heading_path(match)
@@ -1171,7 +1178,7 @@ def reconcile_heading_edit(blocks, match, edited_text):
             if level <= stop_level:
                 break
             heading = level, _heading_path(block)[-1]
-        _place_section(stack, section, heading)
+        _place_section(stack, section, heading, blocks[start - 1] if start else None)
 
 
 def assign_section_keys(blocks: list[dict[str, object]]) -> None:
@@ -1193,7 +1200,7 @@ def assign_section_keys(blocks: list[dict[str, object]]) -> None:
         block["section_key"] = current_key
 
 
-def extract_doc_title(relative_doc_path: str, blocks: list[dict[str, object]]) -> str:
+def extract_doc_title(relative_doc_path: str, blocks: list[dict[str, object]], *, limit: int | None = 512) -> str:
     """Derive display title from first H1 heading or relative path stem."""
     fallback = None
     for section in _section_runs(blocks):
@@ -1202,17 +1209,18 @@ def extract_doc_title(relative_doc_path: str, blocks: list[dict[str, object]]) -
         if not hp:
             continue
         if len(hp) == 1 and _section_level(block) == 1:
-            return hp[0].strip()[:512]
+            return hp[0].strip()[:limit]
         if fallback is None:
             fallback = hp[0]
     if fallback is not None:
-        return fallback.strip()[:512]
-    return PurePosixPath(relative_doc_path).stem[:512] if relative_doc_path else ""
+        return fallback.strip()[:limit]
+    return PurePosixPath(relative_doc_path).stem[:limit] if relative_doc_path else ""
 
 
 def build_doc_index(relative_doc_path: str, blocks: list[dict[str, object]]) -> DocumentIndex:
     """Build deterministic doc_index payload (title, identifiers, outline, abstract)."""
-    doc_title = extract_doc_title(relative_doc_path, blocks)
+    # Extract identifiers before applying the storage limit to the display title.
+    doc_title = extract_doc_title(relative_doc_path, blocks, limit=None)
     stem = PurePosixPath(relative_doc_path).stem if relative_doc_path else ""
     id_sources = " ".join(part for part in (stem, doc_title) if part)
     identifiers = extract_identifiers(id_sources)
@@ -1244,7 +1252,7 @@ def build_doc_index(relative_doc_path: str, blocks: list[dict[str, object]]) -> 
 
     return {
         "relative_path": relative_doc_path,
-        "doc_title": doc_title,
+        "doc_title": doc_title[:512],
         "identifiers_json": identifiers,
         "outline_json": outline,
         "abstract_text": abstract or None,
@@ -1282,9 +1290,15 @@ def _rendered_table_origins(block, previous, headers):
     return origins
 
 
-def _edit_link_keys(text, links):
+def _edit_link_keys(text, links, *, include_href=True):
     return [
-        (link["anchor"], link["href"], text[start:end], text[max(0, start - 24) : start], text[end : end + 24])
+        (
+            link["anchor"],
+            link["href"] if include_href else None,
+            text[start:end],
+            text[max(0, start - 24) : start],
+            text[end : end + 24],
+        )
         for start, end, link in links
     ]
 
@@ -1569,7 +1583,12 @@ def reconcile_paragraph_link_edit(block, edited_text):
                 owned.add(index)
                 remaining[key] -= 1
     edited = list(_source_links(edited_text, {}))
-    matches = _match_edited_links(_edit_link_keys(block["text"], previous), _edit_link_keys(edited_text, edited))
+    # Editing a reference destination changes its resolved href, not who owns
+    # its spelling. A split link's closing [ref] is not a new shortcut link.
+    matches = _match_edited_links(
+        _edit_link_keys(block["text"], previous, include_href=False),
+        _edit_link_keys(edited_text, edited, include_href=False),
+    )
     indices = [i for i in range(len(edited)) if i not in matches or matches[i] in owned]
     block["source_edit_origins"] = indices
     # A hard cut can leave the start of a link in the owning slice with
@@ -1595,20 +1614,24 @@ def reconcile_paragraph_link_edit(block, edited_text):
     block["source_links"] = links
 
 
-def _continuation_text(owner, previous, block, edited_text=None):
+def _continuation_text(owner, previous, block, edited_text=None, *, editing_owner=False):
     original = block["text"]
     text = original if edited_text is None else edited_text
     if owner.get("row_id"):
         # Only remove a rendered label that also occurs *before* the opening.
         # The value itself may contain ": " or repeat across multiple parts.
         prefix = owner["text"].rpartition(owner["table_link_fragment"])[0]
-        label = ""
+        label = original[: block.get("link_overlap", 0)]
         for match in re.finditer(r"[^:]+: ", prefix):
             if prefix[: match.end()] in original:
                 label = prefix[: match.end()]
             elif match[0] in original:
                 label = match[0]
-        return text.partition(label)[2] if label and label in text else text
+        value = text.partition(label)[2] if label and label in text else text
+        # The owner can rename a label still repeated in the following slices.
+        if label and (editing_owner or edited_text is not None):
+            block["link_overlap"] = len(text) - len(value)
+        return value
     loc = block["locator"]
     start = loc["block_char_start"]
     # Locators describe the immutable source. A user can trim the repeated
@@ -1622,29 +1645,41 @@ def _continuation_text(owner, previous, block, edited_text=None):
             return original[overlap:]
         if text[:overlap] != original[:overlap]:
             return "\n\n" + text
-    end = None if edited_text is not None or block.get("manually_modified") else loc["block_char_end"] - start
-    return text[overlap:end]
+    # Reference definitions can live only in the closing slice.
+    return text[overlap:]
+
+
+def _continued_link(pieces):
+    # The opening can move with the preceding text. Keep rendered definitions
+    # in scope, but out of the middle of the link spanning the slice boundary.
+    environment = {}
+    body = pieces[0]
+    prefix, separator, definitions = body.rpartition("\n\n")
+    if separator and "]:" in definitions and not _COMMONMARK_MD.parse(definitions, environment):
+        body = prefix
+    for begin, end, link in _source_links(body + "".join(pieces[1:]), environment):
+        if begin < len(body) < end:
+            return body[begin:], end - len(body), link
+    return None
 
 
 def _update_continued_link(blocks, owner, pieces, changed_index, edited):
     # Reparse the whole occurrence, including any slices after the changed
     # one. An unrelated edit after its closing delimiter must not affect it.
-    environment = {}
-    _COMMONMARK_MD.parse(owner["text"], environment)
-    original = next(_source_links("".join(pieces), environment.copy()), None)
-    if original and original[0] == 0:
-        if original[1] <= sum(map(len, pieces[:changed_index])):
+    if original := _continued_link(pieces):
+        _, length_in_following_slices, previous = original
+        if length_in_following_slices <= sum(map(len, pieces[1:changed_index])):
             return
         if edited is not None:
             pieces[changed_index] = edited
-            revised = next(_source_links("".join(pieces), environment), None)
-            if revised and revised[0] == 0 and revised[1] > len(pieces[0]):
+            if revised := _continued_link(pieces):
+                fragment, _, new_link = revised
                 keys = ("source_links", "table_body_links", "table_header_links")
                 links = (link for key in keys for link in reversed(owner.get(key, ())))
-                if occurrence := next((link for link in links if link == original[2]), None):
-                    occurrence.update(revised[2])
+                if occurrence := next((link for link in links if link == previous), None):
+                    occurrence.update(new_link)
                     field = "table_link_fragment" if owner.get("row_id") else "source_link_fragment"
-                    owner[field] = pieces[0]
+                    owner[field] = fragment
                     return
     if changed_index == 0:
         # The normal owner edit handles removal and newly complete links.
@@ -1669,20 +1704,18 @@ def _following_slices(blocks, first):
 def reconcile_link_continuations(blocks, changed, edited_text):
     """Recheck only affected links, ending each run at the next opening or block boundary."""
     for first, owner in enumerate(blocks):
-        fragment = owner.get("source_link_fragment") or owner.get("table_link_fragment")
-        if not fragment:
+        if not (owner.get("source_link_fragment") or owner.get("table_link_fragment")):
             continue
-        pieces = [fragment]
+        pieces = [owner["text"]]
         changed_index = None
         edited = None
         if owner["chunk_id"] in changed:
-            prefix, _, definitions = owner["text"].rpartition(fragment)
-            if edited_text is None or not edited_text.startswith(prefix) or fragment in edited_text:
+            if edited_text is None or edited_text == owner["text"]:
                 continue
             changed_index = 0
-            edited = edited_text[len(prefix) :].removesuffix(definitions)
+            edited = edited_text
         for previous, block in _following_slices(blocks, first):
-            pieces.append(_continuation_text(owner, previous, block))
+            pieces.append(_continuation_text(owner, previous, block, editing_owner=changed_index == 0))
             if changed_index is None and block["chunk_id"] in changed:
                 changed_index = len(pieces) - 1
                 if edited_text is not None:
@@ -1759,7 +1792,7 @@ def extract_markdown_links(blocks: list[dict[str, object]], source_path: str) ->
                 "source_section_key": str(block.get("section_key") or "_root#0"),
                 "source_chunk_id": str(block.get("chunk_id") or ""),
                 "anchor_text": anchor[:512],
-                "anchor_identifier": extract_anchor_identifier(anchor)[:256],
+                "anchor_identifier": extract_anchor_identifier(anchor),
                 "target_path": target_path,
                 "target_path_hash": hashlib.sha256(target_path.encode("utf-8")).hexdigest(),
                 "target_fragment": target_fragment[:256],
