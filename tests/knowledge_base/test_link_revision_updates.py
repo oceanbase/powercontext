@@ -1,0 +1,323 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+
+"""Edits to generated copies and split Markdown occurrences."""
+
+import asyncio
+import hashlib
+
+import pytest
+
+from tests.knowledge_base import test_retrieval_optimization as fixtures
+from tests.knowledge_base.test_retrieval_optimization import indexed_library
+from tests.knowledge_base.test_revision_evidence import edit_chunk
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+@pytest.mark.parametrize("extra_row", ["", "\n| next | OK |"])
+@pytest.mark.parametrize("remove_owner", [False, True])
+def test_edit_header_retires_copies_without_changing_history(tmp_path, mode, extra_row, remove_owner):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("old", "c", "d.md", "# Destination")
+            await ingest("new", "c", "alt.md", "# Alternative")
+            source = "| [dict_alias](d.md) | Notes |\n| --- | --- |\n| row | " + "x" * 910 + " |" + extra_row
+            await ingest("src", "c", "guide.md", source, table_row_mode=mode)
+            prior = (await kb.ctx.reads("s1").get("src")).content["result_id"]
+            previous = {prior}
+            if remove_owner:
+                prior = await edit_chunk(kb, store)
+                previous.add(prior)
+            result = await edit_chunk(kb, store, new=lambda s: s.replace("[dict_alias](d.md)", "[new_alias](alt.md)"))
+            (edge,) = await store.links_out("s1", "src", result)
+            assert (edge["anchor_text"], edge["target_path"]) == ("new_alias", "alt.md")
+            (old,) = await store.links_out("s1", "src", prior)
+            assert old["target_path"] == "d.md"
+            incoming = await store.links_in("s1", "c", hashlib.sha256(b"d.md").hexdigest())
+            assert {row["result_id"] for row in incoming} == previous
+            _, signals = await kb.search_with_signals(
+                ["s1"], "dict_alias new_alias", "fts", 10, include_identifier_signals=True
+            )
+            assert {s["identifier"]: s["status"] for s in signals} == {
+                "dict_alias": "text_mention_only",
+                "new_alias": "resolved_object",
+            }
+            result = await edit_chunk(kb, store)
+            assert not await store.links_out("s1", "src", result)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+@pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_surviving_whole_row_header_edit_keeps_other_links_once(tmp_path, monkeypatch, mode, mixed, legacy):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            if legacy:
+                parse = fixtures.parse
+
+                def old_parse(*args):
+                    blocks = parse(*args)
+                    for block in blocks:
+                        if "table_body_links" not in block:
+                            block.pop("table_header_links", None)
+                    return blocks
+
+                monkeypatch.setattr(fixtures, "parse", old_parse)
+            header = "| [one](a.md) [two](b.md) [two](b.md) | Notes |\n| --- | --- |\n"
+            row = "| row | " + "x" * 250 + " |\n"
+            source = header + row * 2 + ("| row | " + "z" * 910 + " |\n" if mixed else row)
+            await ingest("src", "c", "guide.md", source, table_row_mode=mode)
+            if not legacy:
+                await edit_chunk(kb, store)
+            result = await edit_chunk(kb, store, new=lambda s: s.replace("[one](a.md)", ""))
+            edges = await store.links_out("s1", "src", result)
+            assert [edge["target_path"] for edge in edges] == ["b.md", "b.md"]
+            result = await edit_chunk(kb, store)
+            edges = await store.links_out("s1", "src", result)
+            assert [edge["target_path"] for edge in edges] == ["b.md", "b.md"]
+
+    asyncio.run(scenario())
+
+
+def test_whole_header_can_add_a_link_after_removing_all_links(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("src", "c", "guide.md", "| [alias](a.md) | Notes |\n| --- | --- |\n| row | abc |")
+            result = await edit_chunk(kb, store, new=lambda s: s.replace("[alias](a.md)", "plain"))
+            assert not await store.links_out("s1", "src", result)
+            result = await edit_chunk(kb, store, new=lambda s: s.replace("plain", "[alias](b.md)"))
+            (edge,) = await store.links_out("s1", "src", result)
+            assert edge["target_path"] == "b.md"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["paragraph", "packed", "per_row"])
+@pytest.mark.parametrize("change", ["remove", "rewrite", "remove_middle"])
+def test_cross_slice_link_depends_on_its_continuation(tmp_path, mode, change):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("old", "c", "d.md", "# Destination")
+            link = "[ghost_label " + "x" * (80 if mode == "paragraph" else 400)
+            if change == "remove_middle":
+                link += "w" * 400
+            link += "](d.md)"
+            source = "a" * 300 + " " + link if mode == "paragraph" else "| Name |\n| --- |\n| " + link + " |"
+            await ingest("src", "c", "guide.md", source, table_row_mode="per_row" if mode == "per_row" else "packed")
+            prior = (await kb.ctx.reads("s1").get("src")).content["result_id"]
+            (old,) = await store.links_out("s1", "src", prior)
+            assert old["target_path"] == "d.md"
+            if change == "rewrite":
+                result = await edit_chunk(kb, store, index=1, new=lambda s: s + " unrelated")
+                (kept,) = await store.links_out("s1", "src", result)
+                assert kept["target_path"] == "d.md"
+                result = await edit_chunk(kb, store, index=1, new=lambda s: s.replace("d.md", "alt.md"))
+            else:
+                result = await edit_chunk(kb, store, index=1)
+            edges = await store.links_out("s1", "src", result)
+            assert [e["target_path"] for e in edges] == (["alt.md"] if change == "rewrite" else [])
+            _, signals = await kb.search_with_signals(["s1"], "ghost_label", "fts", 10, include_identifier_signals=True)
+            assert signals[0]["status"] != "resolved_object"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("remove_copy", "expected"), [(True, 2), (False, 1)])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_overlap_copy_and_identical_split_link_have_different_owners(
+    tmp_path, remove_copy, expected, legacy, monkeypatch
+):
+    if legacy:
+        parse = fixtures.parse
+
+        def old_parse(*args):
+            blocks = parse(*args)
+            for block in blocks:
+                block.pop("source_link_fragment", None)
+            return blocks
+
+        monkeypatch.setattr(fixtures, "parse", old_parse)
+
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            source = ("x" * 326 + " [a](d.md) ").ljust(596, "y") + ' [a](d.md "' + "t" * 120 + '") end'
+            await ingest("src", "c", "guide.md", source)
+            result = await edit_chunk(
+                kb, store, index=1, new=lambda s: s.replace("[a](d.md)", "", 1) if remove_copy else s[: s.rfind("[a]")]
+            )
+            assert len(await store.links_out("s1", "src", result)) == expected
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["paragraph", "packed", "per_row"])
+def test_reparse_split_link_after_editing_multiple_fragments(tmp_path, mode):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            link = "[orders_daily " + "x" * 850 + "](d.md)"
+            source = "a" * 300 + " " + link if mode == "paragraph" else "| Name |\n| --- |\n| " + link + " |"
+            await ingest("src", "c", "guide.md", source, table_row_mode="per_row" if mode == "per_row" else "packed")
+            result = await edit_chunk(kb, store, new=lambda s: s.replace("orders_daily", "new_orders"))
+            (link_row,) = await store.links_out("s1", "src", result)
+            assert link_row["anchor_text"].startswith("new_orders")
+            result = await edit_chunk(kb, store, index=1, new=lambda s: s[:140] + "other" + s[145:])
+            (link_row,) = await store.links_out("s1", "src", result)
+            assert "other" in link_row["anchor_text"]
+            blocks = await store.blocks("s1", "src", result)
+            if mode != "paragraph":
+                await edit_chunk(kb, store, index=0, new=lambda s: "Note: " + s)
+            result = await edit_chunk(kb, store, index=len(blocks) - 1, new=lambda s: s.replace("d.md", "alt.md"))
+            (link_row,) = await store.links_out("s1", "src", result)
+            assert link_row["target_path"] == "alt.md"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("separator", ["\n\n", "\n~~~\n", "`"])
+def test_invalid_continuation_revokes_link_even_when_target_text_remains(tmp_path, separator):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            source = "a" * 300 + " [ghost_label " + "x" * 80 + "](d.md)"
+            await ingest("src", "c", "guide.md", source)
+            result = await edit_chunk(kb, store, index=1, new=lambda s: s[:40] + separator + s[40:] + separator)
+            assert not await store.links_out("s1", "src", result)
+
+    asyncio.run(scenario())
+
+
+def test_shared_definition_and_shortened_overlap_keep_the_link(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            source = "[ok][r] " + "a" * 280 + " [long_name " + "x" * 100 + "][r].\n\n[r]: d.md"
+            await ingest("src", "c", "guide.md", source)
+            for change in (lambda s: s.replace("].", "]!"), lambda s: s[10:], lambda s: s + " note"):
+                result = await edit_chunk(kb, store, index=1, new=change)
+                edges = await store.links_out("s1", "src", result)
+                assert sorted(e["anchor_text"] for e in edges) == ["long_name " + "x" * 100, "ok"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["paragraph", "packed", "per_row"])
+@pytest.mark.parametrize("target", ["r.md", "v2.md"])
+def test_edit_split_anchor_with_trailing_definition(tmp_path, mode, target):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            label = "x" * (100 if mode == "paragraph" else 400)
+            link = f"[orders_daily {label}](d.md)"
+            body = (
+                "[ok][r] " + "a" * 280 + " " + link
+                if mode == "paragraph"
+                else "| Name |\n| --- |\n| [ok][r] " + link + " |"
+            )
+            source = body + "\n\n[r]: r.md"
+            await ingest("src", "c", "guide.md", source, table_row_mode="per_row" if mode == "per_row" else "packed")
+            result = await edit_chunk(
+                kb, store, new=lambda s: s.replace("orders_daily", "new_orders").replace("r.md", target)
+            )
+            edges = await store.links_out("s1", "src", result)
+            assert sorted((e["target_path"], e["anchor_text"]) for e in edges) == [
+                ("d.md", "new_orders " + label),
+                (target, "ok"),
+            ]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["paragraph", "packed", "per_row"])
+@pytest.mark.parametrize("field", ["anchor_text", "target_path"])
+def test_edit_prefix_and_extend_split_link_in_owning_slice(tmp_path, mode, field):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            size = 100 if mode == "paragraph" else 400
+            anchor = "orders_daily" + (" " + "x" * size if field == "anchor_text" else "")
+            path = ("x" * size if field == "target_path" else "") + "d.md"
+            link = f"[{anchor}]({path})"
+            source = "a" * 300 + " " + link if mode == "paragraph" else "| Name |\n| --- |\n| " + link + " |"
+            await ingest("src", "c", "guide.md", source, table_row_mode="per_row" if mode == "per_row" else "packed")
+            result = await edit_chunk(
+                kb, store, new=lambda s: "Note: " + s.replace("Name:", "Other:").replace("orders_daily", "new_orders")
+            )
+            (before,) = await store.links_out("s1", "src", result)
+            assert before["anchor_text"] == anchor.replace("orders_daily", "new_orders")
+            assert before["target_path"] == path
+            result = await edit_chunk(kb, store, new=lambda s: s + "v2")
+            (after,) = await store.links_out("s1", "src", result)
+            assert "v2" in after[field]
+            assert after[field].replace("v2", "") == before[field]
+
+    asyncio.run(scenario())
+
+
+def test_edit_shared_definition_updates_split_and_complete_links_together(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            source = "[ok][r] " + "a" * 280 + " [orders_daily " + "x" * 100 + "][r]\n\n[r]: r.md"
+            await ingest("src", "c", "guide.md", source)
+            for target, name in (("v1.md", "orders_daily"), ("v2.md", "new_orders")):
+                result = await edit_chunk(
+                    kb,
+                    store,
+                    new=lambda s, t=target, n=name: s.replace("orders_daily", n).split("\n\n")[0] + f"\n\n[r]: {t}",
+                )
+                edges = await store.links_out("s1", "src", result)
+                assert {edge["target_path"] for edge in edges} == {target}
+                assert sorted(edge["anchor_text"] for edge in edges) == sorted(["ok", name + " " + "x" * 100])
+
+    asyncio.run(scenario())
+
+
+def test_edit_split_link_with_definition_only_in_closing_slice(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            source = "a" * 300 + " [orders_daily " + "x" * 100 + "][r]\n\n[r]: r.md"
+            await ingest("src", "c", "guide.md", source)
+            await edit_chunk(kb, store, new=lambda s: s.replace("orders_daily", "new_orders"))
+            result = await edit_chunk(kb, store, index=1, new=lambda s: s.replace("r.md", "alt.md"))
+            (edge,) = await store.links_out("s1", "src", result)
+            assert (edge["anchor_text"], edge["target_path"]) == ("new_orders " + "x" * 100, "alt.md")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+@pytest.mark.parametrize("edit", ["owner", "copy", "promoted"])
+def test_split_table_reference_edits_preserve_link_ownership(tmp_path, mode, edit):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            source = "| [hdr][r] | Notes |\n| --- | --- |\n| [ok][r] | " + "x" * 500 + " [tail][r] |\n\n[r]: a.md"
+            await ingest("src", "c", "guide.md", source, table_row_mode=mode)
+            if edit == "promoted":
+                await edit_chunk(kb, store)
+            result = await edit_chunk(kb, store, index=int(edit == "copy"), new=lambda s: s.replace("a.md", "b.md"))
+            blocks = await store.blocks("s1", "src", result)
+            edges = await store.links_out("s1", "src", result)
+            header_target = "a.md" if edit == "copy" else "b.md"
+            tail_target = "a.md" if edit == "owner" else "b.md"
+            expected = [
+                ("hdr", header_target, blocks[0]["chunk_id"]),
+                ("tail", tail_target, blocks[-1]["chunk_id"]),
+            ]
+            if edit != "promoted":
+                expected.append(("ok", header_target, blocks[0]["chunk_id"]))
+            assert sorted((e["anchor_text"], e["target_path"], e["source_chunk_id"]) for e in edges) == sorted(expected)
+            assert [link["anchor"] for link in blocks[-1]["table_body_links"]] == ["tail"]
+            if edit == "owner":
+                assert blocks[0]["table_header_links"] == [{"anchor": "hdr", "href": "b.md"}]
+                assert not blocks[1]["table_header_copies"]
+
+    asyncio.run(scenario())

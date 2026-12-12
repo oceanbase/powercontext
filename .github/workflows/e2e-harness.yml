@@ -755,6 +755,7 @@ jobs:
             uv run --locked --extra server python -m pytest -vv -ra --durations=0 \
             tests/e2e/test_atomic_memory_search_authorization_snapshot.py \
             tests/e2e/test_atomic_memory_read_snapshot.py \
+            tests/e2e/test_plugin_content_projection.py \
             tests/e2e/test_server_metrics_oceanbase.py \
             tests/e2e/test_runtime_server.py \
             'tests/e2e/test_portable_archive.py::test_archive_batches_validation_and_rechecks_after_dry_run[server]' \

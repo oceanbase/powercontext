@@ -17,17 +17,39 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import json
 import os
+import re
+from collections.abc import Callable
+from functools import cache, partial
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn, NotRequired, TypedDict
+
+import jieba
 
 from pc_knowledge_base.content import (
     ContentError,
     Snapshots,
+    assign_section_keys,
+    build_doc_index,
+    build_index_text,
     chunk_document,
+    extract_high_confidence_identifiers,
+    extract_identifiers,
+    extract_markdown_links,
+    identifier_token,
+    index_text_hash,
     parser_for,
     parser_profile,
     project_legacy_chunk_locator,
+    reconcile_heading_edit,
+    reconcile_heading_removals,
+    reconcile_link_continuations,
+    reconcile_paragraph_link_edit,
+    reconcile_table_link_edit,
+    recover_header_copies,
     relative_path,
 )
 from pc_knowledge_base.embedding import Embedding
@@ -35,7 +57,76 @@ from pc_knowledge_base.models import ChunkEdit, Chunking, Retrieve, canonical, i
 from pc_knowledge_base.parser_contract import can_reuse_parse
 from pc_knowledge_base.sources import FileEvidence, ProcessEvidence
 from pc_knowledge_base.store import Store, defaults, resources, spaces
-from powercontext.plugins import AccessDenied, ApiError, InvalidContent, Rendering, SearchHit, SearchResult
+from powercontext.plugins import (
+    AccessDenied,
+    ApiError,
+    ArtifactSnapshot,
+    InvalidContent,
+    Rendering,
+    SearchHit,
+    SearchResult,
+)
+
+
+class RetrievalHit(TypedDict):
+    scope_id: str
+    document: dict[str, Any]
+    relative_path: str | None
+    collection_id: str | None
+    chunk_id: str
+    text: str
+    score: float
+    locator: dict[str, Any]
+    heading_path: list[str]
+    section_key: str | None
+    table_id: str | None
+    table_row_mode: str | None
+    manually_modified: bool
+    source: object
+    match_reasons: list[str]
+    outline: NotRequired[list[dict[str, Any]]]
+    document_matches: NotRequired[list[dict[str, Any]]]
+    expanded_chunks: NotRequired[list[dict[str, Any]]]
+    related_links: NotRequired[list[dict[str, Any]]]
+    links_truncated: NotRequired[bool]
+
+
+HeadCache = dict[tuple[str, str], ArtifactSnapshot | None]
+
+
+def _link_heading_matcher(query: str) -> Callable[[str], bool] | None:
+    terms = {word.lower() for word in jieba.cut_for_search(query) if len(word) > 1 and word.isalpha()}
+    if not terms:
+        return None
+    # Confirm boundaries with the same tokenizer, but only for distinct candidate headings.
+    candidate = re.compile("|".join(sorted(terms)))
+
+    @cache
+    def matches(heading: str) -> bool:
+        text = heading.lower()
+        return candidate.search(text) is not None and not terms.isdisjoint(jieba.cut_for_search(text))
+
+    return matches
+
+
+def _link_evidence(row, target_path, heading=None):
+    # A compact rendering of the *source citation*, even if its destination is not indexed.
+    if heading is None:
+        path, _, suffix = row["source_section_key"].rpartition("#")
+        # A bounded key ends in a digest rather than an occurrence number.
+        if path != "_root" and suffix.isdecimal() and len(suffix) < 12:
+            # The delimiter can also be part of a literal title. Keep the path when no outline is loaded.
+            heading = path
+    prefix = f"【{heading[:256]}】 " if heading else ""
+    return f"{prefix}{row['anchor_text']} → {target_path}"
+
+
+class _RequestReads:
+    def __init__(self, ctx):
+        reader = self.for_scope = cache(ctx.reads)
+        # The host constructs the underlying writer when a checked method is bound.
+        # Keep that bound get too, so one scope uses one writer for its head reads.
+        self.get_for_scope = cache(lambda scope: reader(scope).get)
 
 
 def fail(message: str, status: int = 409) -> NoReturn:
@@ -59,6 +150,7 @@ def integer(value, name, minimum, maximum):
 class KnowledgeBase:
     def __init__(self, ctx, store, snapshots, embedding):
         self.ctx, self.store, self.snapshots, self.embedding = ctx, store, snapshots, embedding
+        self._index_gaps: dict[str, tuple[str, str, bool]] = {}
 
     async def visible_space(self, space):
         row = await self.store.one(spaces, space_scope_id=space)
@@ -200,7 +292,11 @@ class KnowledgeBase:
     async def settings_update(self, request):
         await self.ctx.require("server.admin")
         row = await self.settings(request.scope_id)
-        config = request.body.chunking.model_dump()
+        config = {
+            **Chunking().model_dump(),
+            **row["value"]["chunking"],
+            **request.body.chunking.model_dump(exclude_unset=True),
+        }
         if config["overlap"] >= config["max_chars"]:
             fail("Overlap must be smaller than chunk size", 422)
         keys = {"scope_id": request.scope_id, "resource_kind": "scope", "resource_key": "settings"}
@@ -560,6 +656,11 @@ class KnowledgeBase:
                         "manually_modified": False,
                     },
                     blocks,
+                    prior_result_id=(
+                        current.content.get("result_id")
+                        if current and current.content.get("embedding_profile") == self.embedding.profile
+                        else None
+                    ),
                 )
                 prepared.append((source, manifest, pinned))
             except ContentError as error:
@@ -587,15 +688,75 @@ class KnowledgeBase:
             )
         # Status reads reconcile committed publication/conflicts if observation updates are interrupted.
 
-    async def prepare(self, scope, document, manifest, blocks):
-        result = identity("result-v1", document, self.embedding.profile, blocks)
-        vectors = await self.embedding.embed([block["text"] for block in blocks])
-        await self.store.prepare(scope, document, result, blocks, vectors)
+    async def prepare(self, scope, document, manifest, blocks, *, prior_result_id=None):
+        doc_path = manifest["relative_path"]
+        collection_id = manifest.get("collection_id") or ""
+        doc_index_payload = build_doc_index(doc_path, blocks)
+        doc_index_entry = {
+            **doc_index_payload,
+            "collection_id": collection_id,
+            "embedding_profile": self.embedding.profile,
+        }
+        doc_title = doc_index_payload["doc_title"]
+        index_texts = []
+        enriched_blocks = []
+        for block in blocks:
+            idx_text = build_index_text(doc_path, doc_title, block.get("heading_path") or [], block["text"])
+            idx_hash = index_text_hash(idx_text)
+            enriched = {**block, "index_text_hash": idx_hash}
+            enriched_blocks.append(enriched)
+            index_texts.append(idx_text)
+
+        cached = (
+            await self.store.cached_vectors(scope, document, prior_result_id, embedding_profile=self.embedding.profile)
+            if prior_result_id and hasattr(self.store, "cached_vectors")
+            else {}
+        )
+        vectors: list[list[float] | None] = [None] * len(enriched_blocks)
+        missing_indices: list[int] = []
+        missing_texts: list[str] = []
+        for idx, (block, idx_text) in enumerate(zip(enriched_blocks, index_texts, strict=True)):
+            hit_vec = cached.get(block["index_text_hash"])
+            if hit_vec is not None:
+                vectors[idx] = hit_vec
+            else:
+                missing_indices.append(idx)
+                missing_texts.append(idx_text)
+        if missing_texts:
+            embed_passages = getattr(self.embedding, "embed_passages", None)
+            if embed_passages is not None:
+                bodies = [enriched_blocks[idx]["text"] for idx in missing_indices]
+                computed = await embed_passages(missing_texts, bodies)
+            else:
+                computed = await self.embedding.embed(missing_texts)
+            for idx, vec in zip(missing_indices, computed, strict=True):
+                vectors[idx] = vec
+
+        link_entries = [
+            {**entry, "collection_id": collection_id} for entry in extract_markdown_links(enriched_blocks, doc_path)
+        ]
+        # Older results may own truncated identifiers, even with identical block
+        # and embedding hashes. Only those projections need a new identity.
+        at_limit = len(doc_title) == 512 or any(len(link["anchor_text"]) > 256 for link in link_entries)
+        result = identity("result-v2" if at_limit else "result-v1", document, self.embedding.profile, enriched_blocks)
+        if isinstance(self.store, Store):
+            await self.store.prepare(
+                scope,
+                document,
+                result,
+                enriched_blocks,
+                vectors,
+                index_texts=index_texts,
+                doc_index_entry=doc_index_entry,
+                link_entries=link_entries,
+            )
+        else:
+            await self.store.prepare(scope, document, result, enriched_blocks, vectors)
         return {
             **manifest,
             "result_id": result,
-            "chunk_count": len(blocks),
-            "title": Path(manifest["relative_path"]).name,
+            "chunk_count": len(enriched_blocks),
+            "title": Path(doc_path).name,
             "embedding_profile": self.embedding.profile,
         }
 
@@ -604,21 +765,37 @@ class KnowledgeBase:
         current = await writer.get(request.artifact_id)
         if current is None or current.lifecycle_state != "active":
             raise InvalidContent("Only active documents can be edited")  # noqa: TRY003
+        if current.content.get("embedding_profile") != self.embedding.profile:
+            raise InvalidContent("Document embedding profile differs; run reprocess first")  # noqa: TRY003
         try:
             edit = ChunkEdit.model_validate(request.content)
             blocks = await self.store.blocks(request.scope_id, request.artifact_id, current.content["result_id"])
             ids = set(edit.chunk_ids or [edit.chunk_id])
             if not ids.issubset({block["chunk_id"] for block in blocks}):
                 raise ContentError("Chunk not found in the current revision")  # noqa: TRY003
+            reconcile_link_continuations(blocks, ids, edit.text if edit.operation == "edit_chunk" else None)
+            markdown = current.content["relative_path"].lower().endswith((".md", ".markdown"))
             if edit.operation in {"remove_chunk", "remove_chunks"}:
+                if markdown:
+                    reconcile_heading_removals(blocks, ids)
+                recover_header_copies(blocks, ids)
                 blocks = [block for block in blocks if block["chunk_id"] not in ids]
             else:
                 if edit.text is None:
                     raise ContentError("edit_chunk requires text")  # noqa: TRY003
                 match = next(block for block in blocks if block["chunk_id"] == edit.chunk_id)
+                if markdown:
+                    reconcile_heading_edit(blocks, match, edit.text)
+                reconcile_paragraph_link_edit(match, edit.text)
+                reconcile_table_link_edit(blocks, match, edit.text)
                 match.update(text=edit.text, length=len(edit.text), manually_modified=True)
+            assign_section_keys(blocks)
             manifest = await self.prepare(
-                request.scope_id, request.artifact_id, {**current.content, "manually_modified": True}, blocks
+                request.scope_id,
+                request.artifact_id,
+                {**current.content, "manually_modified": True},
+                blocks,
+                prior_result_id=current.content["result_id"],
             )
         except ValueError as error:
             raise InvalidContent(str(error)) from error
@@ -698,51 +875,908 @@ class KnowledgeBase:
         for scope in selected:
             await self.settings(scope)
         try:
-            hits = await self.search(selected, body.query, body.mode, body.limit)
+            hits, signals = await self.search_with_signals(
+                selected,
+                body.query,
+                body.mode,
+                body.limit,
+                path_prefix=body.path_prefix,
+                collection_id=body.collection_id,
+                expand_document=body.expand_document,
+                expand_section=body.expand_section,
+                expand_links=body.expand_links,
+                include_outline=body.include_outline,
+                include_identifier_signals=body.include_identifier_signals,
+            )
         except ContentError as error:
             fail(str(error), 422)
-        return {"space_scope_id": space, "scope_ids": selected, "hits": hits}
+        return {
+            "space_scope_id": space,
+            "scope_ids": selected,
+            "hits": hits,
+            "identifier_signals": signals,
+        }
 
     retrieve_scope = retrieve
 
-    async def search(self, scopes, query_text, mode, limit):
-        if not scopes:
-            return []
-        vector = [] if mode == "fts" else (await self.embedding.embed([query_text], query=True))[0]
-        hits = []
-        # Refill after filtering historical/orphan results; bound total work for this first release.
-        for candidate_limit in (max(100, limit * 4), 1000, 5000):
-            candidates = await self.store.candidates(scopes, query_text, vector, mode, candidate_limit)
-            heads = {}
-            hits = []
-            for row in candidates:
-                key = (row["scope_id"], row["document_id"])
-                if key not in heads:
-                    heads[key] = await self.ctx.reads(key[0]).get(key[1])
-                head = heads[key]
-                if (
-                    head is None
-                    or head.lifecycle_state != "active"
-                    or head.content["result_id"] != row["result_id"]
-                    or head.content["embedding_profile"] != self.embedding.profile
-                ):
+    def _cached_path_lookup(self):
+        """Cache path resolution for the duration of one retrieval or link-list request."""
+        path_index_cache: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+
+        async def cached_doc_index_by_path(scope_id: str, coll_id: str, target_path: str) -> list[dict[str, Any]]:
+            pkey = (scope_id, coll_id, target_path)
+            if pkey not in path_index_cache:
+                path_index_cache[pkey] = await self.store.doc_index_by_path(scope_id, coll_id, target_path)
+            return path_index_cache[pkey]
+
+        return cached_doc_index_by_path
+
+    @staticmethod
+    async def _active_head(heads: HeadCache, scope: str, doc_id: str, *, reads):
+        key = (scope, doc_id)
+        if key not in heads:
+            heads[key] = await reads.get_for_scope(scope)(doc_id)
+        head = heads[key]
+        if head is None or head.lifecycle_state != "active":
+            return None
+        return head
+
+    async def _render_citations(self, citations, doc_index_by_key, titles):
+        # Only hashed paths cannot be recovered from the key itself. Fetch those sources together.
+        wanted = {
+            key: {link["source_section_key"] for link, _ in rows if (key, link["source_section_key"]) not in titles}
+            for key, rows in citations.items()
+        }
+        missing = [
+            key
+            for key, sections in wanted.items()
+            if key not in doc_index_by_key and any(len(section.rpartition("#")[2]) == 12 for section in sections)
+        ]
+        if missing:
+            doc_index_by_key.update(await self.store.doc_index_rows(missing))
+        for key, rows in citations.items():
+            if wanted[key]:
+                for entry in doc_index_by_key.get(key, {}).get("outline_json") or ():
+                    if entry["section_key"] in wanted[key] and (path := entry.get("heading_path")):
+                        titles[key, entry["section_key"]] = path[-1]
+            for link, target in rows:
+                link["evidence_text"] = _link_evidence(link, target, titles.get((key, link["source_section_key"])))
+
+    async def _active_incoming_links(
+        self, scope, collection, path, *, active_head, limit, path_prefix=None, after_link_id=None
+    ):
+        path_hash = hashlib.sha256(path.encode("utf-8")).hexdigest()
+        current_results = {}
+        while True:
+            rows = await self.store.links_in(
+                scope,
+                collection,
+                path_hash,
+                path_prefix=path_prefix,
+                after_link_id=after_link_id,
+                limit=limit,
+                current_results=current_results,
+            )
+            for row in rows:
+                source = row["source_document_id"]
+                head = await active_head(scope, source)
+                if head is None or head.content.get("result_id") != row["result_id"]:
+                    # Bound the SQL filter even if many different sources are stale.
+                    if len(current_results) < 64:
+                        current_results[source] = head.content.get("result_id") if head is not None else None
                     continue
-                hits.append({
-                    "scope_id": key[0],
-                    "document": head.ref.model_dump(mode="json"),
+                if path_prefix and not (head.content.get("relative_path") or "").startswith(path_prefix):
+                    continue
+                yield row, head
+            if len(rows) < limit:
+                return
+            after_link_id = rows[-1]["link_id"]
+            # Only widen the scan once a page failed to supply enough active links.
+            limit = 256
+
+    async def _active_empty_results(self, reader):
+        project = getattr(reader, "active_content_values", None)
+        cursor = None
+        while True:
+            if project is None:
+                # Older hosts expose only paginated snapshots during a rolling upgrade.
+                page = await reader.list(states=("active",), cursor=cursor, limit=100)
+                yield [
+                    (item.ref.artifact_id, item.content["result_id"])
+                    for item in page.items
+                    if item.content["chunk_count"] == 0
+                ]
+                cursor = page.next_cursor
+                if cursor is None:
+                    return
+            else:
+                rows = await project(
+                    integer_field="chunk_count", equals=0, string_field="result_id", after=cursor, limit=100
+                )
+                yield rows
+                if len(rows) < 100:
+                    return
+                cursor = rows[-1][0]
+
+    def _remember_index_gap(self, scope, document, result, *, empty_manifest):
+        if len(self._index_gaps) >= 256:
+            self._index_gaps.pop(next(iter(self._index_gaps)))
+        self._index_gaps[scope] = (document, result, empty_manifest)
+
+    async def _gap_remains(self, scope, gap, reads):
+        document, result, empty_manifest = gap
+        if not empty_manifest:
+            return await self.store.unindexed_result([scope], only_result=(document, result)) is not None
+        # Unlike chunks/lexical gaps, a missing empty projection is a witness
+        # only while that exact result is still the active head.
+        head = await self._active_head({}, scope, document, reads=reads)
+        return (
+            head is not None
+            and head.content["result_id"] == result
+            and not await self.store.indexed_results(scope, [(document, result)])
+        )
+
+    async def _has_partial_index(self, scopes, *, reads=None):
+        if reads is None:
+            reads = _RequestReads(self.ctx)
+        for scope in scopes:
+            if gap := self._index_gaps.get(scope):
+                if await self._gap_remains(scope, gap, reads):
+                    return True
+                self._index_gaps.pop(scope, None)
+        if gap_key := await self.store.unindexed_result(scopes):
+            self._remember_index_gap(*gap_key, empty_manifest=False)
+            return True
+        for scope in scopes:
+            async for rows in self._active_empty_results(reads.for_scope(scope)):
+                indexed = await self.store.indexed_results(scope, rows)
+                for document, result in rows:
+                    if (document, result) not in indexed:
+                        self._remember_index_gap(scope, document, result, empty_manifest=True)
+                        return True
+        return False
+
+    async def _probe_identifier_signals(  # noqa: C901
+        self,
+        scopes: list[str],
+        query_text: str,
+        mode: str,
+        heads: HeadCache,
+        *,
+        collection_id=None,
+        path_prefix=None,
+        lookup_path=None,
+        reads=None,
+    ):
+        """Per-identifier bounded batched 4-state signal verification."""
+        high_conf = extract_high_confidence_identifiers(query_text, limit=5)
+        if not high_conf:
+            return []
+        if mode == "vector":
+            return [
+                {"identifier": ident, "status": "unverified", "reason": "vector_mode_skips_exact"}
+                for ident in high_conf
+            ]
+        if reads is None:
+            reads = _RequestReads(self.ctx)
+        active_head = partial(self._active_head, heads, reads=reads)
+        has_legacy = await self._has_partial_index(scopes, reads=reads)
+        if lookup_path is None:
+            lookup_path = self.store.doc_index_by_path
+
+        def in_range(row):
+            return (not collection_id or row["collection_id"] == collection_id) and (
+                not path_prefix or row["relative_path"].startswith(path_prefix)
+            )
+
+        signals = []
+        max_candidates = 10
+        index_cache = {}
+
+        def record_definition(row, head, via):
+            nonlocal truncated
+            key = (row["scope_id"], row["document_id"])
+            if key in resolved_keys:
+                return
+            if len(resolved_docs) >= max_candidates:
+                truncated = True
+                return
+            resolved_keys.add(key)
+            resolved_docs.append({
+                "scope_id": key[0],
+                "document_id": key[1],
+                "revision": head.ref.revision,
+                "relative_path": row["relative_path"],
+                "via": via,
+            })
+
+        empty_by_identifier = await self.store.empty_identifier_docs(
+            scopes, high_conf, collection_id=collection_id, path_prefix=path_prefix, limit=100
+        )
+        for ident in high_conf:
+            resolved_docs: list[dict[str, object]] = []
+            resolved_keys: set[tuple[str, str]] = set()
+            truncated = False
+
+            # 1. Check active explicit link aliases by anchor_identifier.
+            alias_rows = await self.store.links_by_anchor(
+                scopes, ident, collection_id=collection_id, path_prefix=path_prefix, limit=100
+            )
+            for lrow in alias_rows:
+                src_head = await active_head(lrow["scope_id"], lrow["source_document_id"])
+                if src_head is None or src_head.content.get("result_id") != lrow["result_id"]:
+                    continue
+                if not in_range(src_head.content):
+                    continue
+                target_rows = await lookup_path(lrow["scope_id"], lrow["collection_id"], lrow["target_path"])
+                for trow in target_rows:
+                    if not in_range(trow):
+                        continue
+                    tgt_head = await active_head(trow["scope_id"], trow["document_id"])
+                    if tgt_head is None or tgt_head.content.get("result_id") != trow["result_id"]:
+                        continue
+                    record_definition(trow, tgt_head, "anchor_alias")
+
+            # 2. Batched FTS short-hash probe for object identifiers and text mentions.
+            token = identifier_token(ident)
+            text_mention_hit = False
+            exhausted = False
+            for probe_limit in (100, 500):
+                fts_rows = await self.store.fts_rows_for_token(
+                    scopes, token, collection_id=collection_id, path_prefix=path_prefix, limit=probe_limit
+                )
+                keys = {}
+                for row in fts_rows:
+                    key = row["scope_id"], row["document_id"], row["result_id"]
+                    keys.setdefault(key, []).append(row["text"])
+                pending = [key for key in keys if key not in index_cache]
+                if pending:
+                    batch = await self.store.doc_index_rows(pending)
+                    index_cache.update((key, batch.get(key)) for key in pending)
+                for key in keys:
+                    scope, document, result = key
+                    head = await active_head(scope, document)
+                    if head is None or head.content.get("result_id") != result:
+                        continue
+                    di = index_cache[key]
+                    if not in_range(di or head.content):
+                        continue
+                    if di and ident in di["identifiers_json"]:
+                        record_definition(di, head, "doc_identifier")
+                    elif not text_mention_hit:
+                        # A clipped retrieval prefix can end halfway through an
+                        # identifier. Verify mentions against the original text.
+                        sources = keys[key]
+                        if di:
+                            sources.append(di["relative_path"])
+                            sources.extend(h for section in di["outline_json"] for h in section["heading_path"])
+                        text_mention_hit = any(ident in extract_identifiers(value) for value in sources)
+                if len(fts_rows) < probe_limit:
+                    exhausted = True
+                    break
+                if resolved_docs and truncated:
+                    break
+
+            empty_rows = empty_by_identifier[ident]
+            for row in empty_rows:
+                head = await active_head(row["scope_id"], row["document_id"])
+                if head is not None and head.content.get("result_id") == row["result_id"]:
+                    record_definition(row, head, "doc_identifier")
+            complete = exhausted and not has_legacy and len(alias_rows) < 100 and len(empty_rows) < 100
+            if resolved_docs:
+                signals.append({
+                    "identifier": ident,
+                    "status": "resolved_object",
+                    "candidates": resolved_docs,
+                    "truncated": truncated or not complete,
+                })
+            elif text_mention_hit and complete:
+                signals.append({"identifier": ident, "status": "text_mention_only"})
+            elif complete:
+                signals.append({"identifier": ident, "status": "not_found"})
+            else:
+                signals.append({
+                    "identifier": ident,
+                    "status": "unverified",
+                    "reason": "legacy_unindexed" if has_legacy else "probe_budget_exhausted",
+                })
+        return signals
+
+    async def search(self, scopes, query_text, mode, limit):
+        hits, _ = await self.search_with_signals(scopes, query_text, mode, limit)
+        return hits
+
+    async def _add_document_matches(self, hits, heads, query, vector, mode):
+        # Preserve the global ranking. Reuse its query embedding and retrieve within
+        # at most two authorized, revision-pinned documents from the first three hits.
+        seen_docs = set()
+        returned = {(h["scope_id"], h["document"]["artifact_id"], h["chunk_id"]) for h in hits}
+        for hit in hits[:3]:
+            scope = hit["scope_id"]
+            document = hit["document"]["artifact_id"]
+            key = (scope, document)
+            if key in seen_docs:
+                continue
+            seen_docs.add(key)
+            head = heads[key]
+            rows = await self.store.candidates(
+                [scope], query, vector, mode, 8, document_revision=(document, head.content["result_id"])
+            )
+            sections = {hit["section_key"] or tuple(hit["heading_path"])}
+            matches = []
+            for row in rows:
+                details = row["details"]
+                heading = tuple(details.get("heading_path") or ())
+                section = details.get("section_key") or heading
+                if section in sections or (scope, document, row["chunk_id"]) in returned:
+                    continue
+                sections.add(section)
+                matches.append({
                     "chunk_id": row["chunk_id"],
                     "text": row["text"],
-                    "score": row["score"],
+                    "heading_path": list(heading),
+                    "section_key": details.get("section_key"),
+                    "locator": details["locator"],
+                })
+                if len(matches) == 2:
+                    break
+            if matches:
+                hit["document_matches"] = matches
+            if len(seen_docs) == 2:
+                break
+
+    async def search_with_signals(  # noqa: C901
+        self,
+        scopes,
+        query_text,
+        mode,
+        limit,
+        *,
+        path_prefix=None,
+        collection_id=None,
+        expand_document=False,
+        expand_section=False,
+        expand_links=0,
+        include_outline=False,
+        include_identifier_signals=False,
+    ):
+        if not scopes:
+            return [], []
+        vector = [] if mode == "fts" else (await self.embedding.embed([query_text], query=True))[0]
+        query_ids = extract_identifiers(query_text)
+        heads = {}
+        # Reuse the host's checked reader per scope for this invocation. Every
+        # distinct document still goes through the normal current-head read.
+        reads = _RequestReads(self.ctx)
+        active_head = partial(self._active_head, heads, reads=reads)
+
+        # Resolve active explicit link aliases for query identifiers to boost exact matches.
+        cached_doc_index_by_path = self._cached_path_lookup()
+
+        alias_boost_docs: set[tuple[str, str]] = set()
+        alias_boost_chunks: set[tuple[str, str, str]] = set()
+        if mode != "vector" and query_ids:
+            for ident in query_ids[:5]:
+                for lrow in await self.store.links_by_anchor(
+                    scopes, ident, collection_id=collection_id, path_prefix=path_prefix, limit=50
+                ):
+                    src_head = await active_head(lrow["scope_id"], lrow["source_document_id"])
+                    if src_head is None or src_head.content.get("result_id") != lrow["result_id"]:
+                        continue
+                    alias_boost_chunks.add((lrow["scope_id"], lrow["source_document_id"], lrow["source_chunk_id"]))
+                    alias_boost_docs.add((lrow["scope_id"], lrow["source_document_id"]))
+                    for trow in await cached_doc_index_by_path(
+                        lrow["scope_id"], lrow["collection_id"], lrow["target_path"]
+                    ):
+                        tgt_head = await active_head(trow["scope_id"], trow["document_id"])
+                        if tgt_head is not None and tgt_head.content.get("result_id") == trow["result_id"]:
+                            alias_boost_docs.add((trow["scope_id"], trow["document_id"]))
+
+        hits: list[RetrievalHit] = []
+        hit_di_keys: list[tuple[str, str, str]] = []
+        # Refill after filtering historical/orphan results; bound total work.
+        for candidate_limit in (max(100, limit * 4), 1000, 5000):
+            candidates = await self.store.candidates(
+                scopes,
+                query_text,
+                vector,
+                mode,
+                candidate_limit,
+                path_prefix=path_prefix,
+                collection_id=collection_id,
+            )
+            ranked: list[tuple[float, str, list[str], dict[str, Any]]] = []
+            for row in candidates:
+                key = (row["scope_id"], row["document_id"])
+                score = float(row["score"])
+                reasons: list[str] = []
+                # Keep post-processing boosts on the same scale as RRF (~0.008..0.032)
+                # and avoid doc-wide or substring heading boosts that drown out BM25/vector relevance.
+                if (key[0], key[1], row["chunk_id"]) in alias_boost_chunks:
+                    score += 0.015
+                    reasons.append("anchor_alias_chunk")
+                elif key in alias_boost_docs:
+                    score += 0.012
+                    reasons.append("anchor_alias")
+                ranked.append((score, row["chunk_id"], reasons, row))
+            ranked.sort(key=lambda item: (-item[0], item[1]))
+
+            hits = []
+            hit_di_keys = []
+            for score, chunk_id, match_reasons, row in ranked:
+                key = (row["scope_id"], row["document_id"])
+                head = await active_head(key[0], key[1])
+                if (
+                    head is None
+                    or head.content["result_id"] != row["result_id"]
+                    or head.content["embedding_profile"] != self.embedding.profile
+                    or (path_prefix and not (head.content.get("relative_path") or "").startswith(path_prefix))
+                ):
+                    continue
+                hp = row["details"].get("heading_path") or []
+                hit: RetrievalHit = {
+                    "scope_id": key[0],
+                    "document": head.ref.model_dump(mode="json"),
+                    "relative_path": head.content.get("relative_path"),
+                    "collection_id": head.content.get("collection_id"),
+                    "chunk_id": chunk_id,
+                    "text": row["text"],
+                    "score": score,
                     "locator": row["details"]["locator"],
-                    "heading_path": row["details"]["heading_path"],
+                    "heading_path": hp,
+                    "section_key": row["details"].get("section_key"),
+                    "table_id": row["details"].get("table_id"),
+                    "table_row_mode": row["details"].get("table_row_mode"),
                     "manually_modified": row["details"]["manually_modified"],
                     "source": head.content["original_source"],
-                })
+                    "match_reasons": match_reasons,
+                }
+                hits.append(hit)
+                hit_di_keys.append((key[0], key[1], row["result_id"]))
                 if len(hits) >= limit:
-                    return hits
-            if len(candidates) < candidate_limit:
+                    break
+            if len(hits) >= limit or len(candidates) < candidate_limit:
                 break
-        return hits
+
+        sections: dict[tuple[str, str, str, str], list[RetrievalHit]] = {}
+        if expand_section:
+            for hit, key in zip(hits, hit_di_keys, strict=True):
+                if (section_key := hit.get("section_key")) and hit.get("table_row_mode") != "per_row":
+                    sections.setdefault((*key, section_key), []).append(hit)
+
+        auto_links = expand_links == "auto"
+        matches_heading = _link_heading_matcher(query_text) if auto_links and hits else None
+        auto_docs = list(dict.fromkeys(hit_di_keys))[:2] if matches_heading else []
+        index_keys = hit_di_keys if query_ids or include_outline else [key[:3] for key in sections] + auto_docs
+        doc_index_by_key = await self.store.doc_index_rows(index_keys) if index_keys else {}
+        if query_ids or include_outline:
+            for hit, di_key in zip(hits, hit_di_keys, strict=True):
+                di = doc_index_by_key.get(di_key)
+                if not di:
+                    continue
+                if query_ids:
+                    doc_ids = set(di.get("identifiers_json") or [])
+                    if not doc_ids.isdisjoint(query_ids):
+                        hit["match_reasons"].append("exact_identifier")
+                if include_outline:
+                    hit["outline"] = di.get("outline_json") or []
+
+        if expand_document:
+            await self._add_document_matches(hits, heads, query_text, vector, mode)
+
+        # Bounded same-section expansion (disabled for per_row large tables to avoid token explosion).
+        if sections:
+            max_expanded = 8
+            sizes = {}
+            for key in dict.fromkeys(section[:3] for section in sections):
+                di = doc_index_by_key.get(key)
+                for entry in (di or {}).get("outline_json") or ():
+                    section = (*key, entry.get("section_key"))
+                    if section in sections and isinstance(entry.get("chunk_count"), int):
+                        sizes[section] = entry["chunk_count"]
+            for section, group in sections.items():
+                size = sizes.get(section)
+                # Missing legacy outlines take the same bounded read as before.
+                if size is not None and not 1 < size <= max_expanded:
+                    continue
+                sec_rows, total = await self.store.section_chunks(*section, offset=0, limit=max_expanded + 1)
+                if 1 < total <= max_expanded:
+                    seen_parts = set()
+                    deduped = []
+                    for srow in sec_rows:
+                        part_key = (
+                            (srow.get("table_id"), srow.get("row_id"), srow.get("part_index"))
+                            if srow.get("table_id") and srow.get("row_id")
+                            else srow["chunk_id"]
+                        )
+                        if part_key not in seen_parts:
+                            seen_parts.add(part_key)
+                            deduped.append({"chunk_id": srow["chunk_id"], "text": srow["text"]})
+                    for hit in group:
+                        hit["expanded_chunks"] = deduped
+
+        # Bounded 1-hop intra-scope & intra-collection link expansion.
+        if expand_links and hits:
+            max_links = 10
+            document_hits: dict[tuple[str, str, str], list[RetrievalHit]] = {}
+            citations = {}
+            titles = {}
+            for hit, key in zip(hits, hit_di_keys, strict=True):
+                if auto_links and (key not in auto_docs or key in document_hits):
+                    continue
+                if hit["heading_path"]:
+                    titles[key, hit["section_key"]] = hit["heading_path"][-1]
+                document_hits.setdefault(key, []).append(hit)
+            for (scope_id, doc_id, res_id), group in document_hits.items():
+                head = heads[(scope_id, doc_id)]
+                coll_id = head.content.get("collection_id") or ""
+                rel_path = head.content.get("relative_path") or ""
+                related = []
+                headings = {}
+                if auto_links:
+                    index = doc_index_by_key.get((scope_id, doc_id, res_id))
+                    for entry in (index or {}).get("outline_json") or ():
+                        path = entry.get("heading_path")
+                        if matches_heading and path and matches_heading(path[-1]):
+                            headings[entry["section_key"]] = path[-1]
+                    if not headings:
+                        continue
+                out_rows = await self.store.links_out(
+                    scope_id,
+                    doc_id,
+                    res_id,
+                    path_prefix=path_prefix,
+                    section_keys=list(headings) if auto_links else None,
+                    limit=max_links + 1,
+                )
+                for lrow in out_rows:
+                    if len(related) >= max_links:
+                        break
+                    target_rev = None
+                    target_abstract = None
+                    for trow in await cached_doc_index_by_path(scope_id, coll_id, lrow["target_path"]):
+                        tgt_head = await active_head(scope_id, trow["document_id"])
+                        if tgt_head is not None and tgt_head.content.get("result_id") == trow["result_id"]:
+                            target_rev = tgt_head.ref.revision
+                            target_abstract = trow.get("abstract_text")
+                            break
+                    related.append({
+                        "direction": "out",
+                        "source_section_key": lrow["source_section_key"],
+                        "anchor_text": lrow["anchor_text"],
+                        "target_path": lrow["target_path"],
+                        "target_fragment": lrow["target_fragment"],
+                        "target_revision": target_rev,
+                        "target_abstract": None if auto_links else target_abstract,
+                    })
+                    if auto_links:
+                        related[-1]["evidence_text"] = _link_evidence(
+                            lrow, lrow["target_path"], headings.get(lrow["source_section_key"])
+                        )
+                    else:
+                        citations.setdefault((scope_id, doc_id, res_id), []).append((related[-1], lrow["target_path"]))
+                truncated = len(out_rows) > max_links
+                if rel_path and not auto_links and not truncated:
+                    async for lrow, src_head in self._active_incoming_links(
+                        scope_id,
+                        coll_id,
+                        rel_path,
+                        active_head=active_head,
+                        path_prefix=path_prefix,
+                        limit=max_links + 1,
+                    ):
+                        if len(related) == max_links:
+                            truncated = True
+                            break
+                        related.append({
+                            "direction": "in",
+                            "source_document_id": lrow["source_document_id"],
+                            "source_revision": src_head.ref.revision,
+                            "source_path": src_head.content.get("relative_path"),
+                            "source_section_key": lrow["source_section_key"],
+                            "anchor_text": lrow["anchor_text"],
+                            "target_fragment": lrow["target_fragment"],
+                        })
+                        source = scope_id, lrow["source_document_id"], lrow["result_id"]
+                        citations.setdefault(source, []).append((related[-1], rel_path))
+                for hit in group:
+                    hit["related_links"] = related
+                    hit["links_truncated"] = truncated
+            if citations:
+                await self._render_citations(citations, doc_index_by_key, titles)
+
+        signals = (
+            await self._probe_identifier_signals(
+                scopes,
+                query_text,
+                mode,
+                heads,
+                collection_id=collection_id,
+                path_prefix=path_prefix,
+                lookup_path=cached_doc_index_by_path,
+                reads=reads,
+            )
+            if include_identifier_signals
+            else []
+        )
+        return hits, signals
+
+    @staticmethod
+    def _encode_tree_cursor(rel_path: str, doc_id: str) -> str:
+        raw = json.dumps([rel_path, doc_id], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        return base64.urlsafe_b64encode(raw).decode("ascii")
+
+    @staticmethod
+    def _decode_tree_cursor(cursor: str) -> tuple[str, str]:
+        try:
+            decoded = json.loads(base64.urlsafe_b64decode(cursor.encode("ascii")).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            fail("Invalid tree cursor", 422)
+        if isinstance(decoded, list) and len(decoded) == 2 and all(isinstance(v, str) for v in decoded):
+            return decoded[0], decoded[1]
+        fail("Invalid tree cursor", 422)
+
+    async def kb_list_tree(self, request):
+        scope = request.scope_id
+        await self.settings(scope)
+        prefix = query(request, "prefix")
+        collection_id = query(request, "collection_id")
+        cursor = query(request, "cursor")
+        limit = integer(query(request, "limit", 100), "limit", 1, 200)
+        after_path, after_doc_id = self._decode_tree_cursor(cursor) if cursor else (None, None)
+
+        reads = _RequestReads(self.ctx)
+        heads = {}
+        items = []
+        after_result_id = None
+        seen_docs: set[str] = set()
+        batch_limit = max(limit * 3, 50)
+        while len(items) <= limit:
+            rows = await self.store.list_doc_index(
+                scope,
+                prefix=prefix,
+                collection_id=collection_id,
+                after_path=after_path,
+                after_doc_id=after_doc_id,
+                after_result_id=after_result_id,
+                limit=batch_limit,
+            )
+            if not rows:
+                break
+            for row in rows:
+                if prefix and not row["relative_path"].startswith(prefix):
+                    continue
+                doc_id = row["document_id"]
+                head = await self._active_head(heads, scope, doc_id, reads=reads)
+                if head is None or head.content.get("result_id") != row["result_id"]:
+                    continue
+                if doc_id in seen_docs:
+                    continue
+                seen_docs.add(doc_id)
+                items.append({
+                    "document_id": doc_id,
+                    "revision": head.ref.revision,
+                    "collection_id": row["collection_id"],
+                    "relative_path": row["relative_path"],
+                    "doc_title": row["doc_title"],
+                    "abstract_text": row.get("abstract_text"),
+                })
+                if len(items) > limit:
+                    break
+            if len(rows) < batch_limit:
+                break
+            after_path = rows[-1]["relative_path"]
+            after_doc_id = rows[-1]["document_id"]
+            after_result_id = rows[-1]["result_id"]
+
+        has_more = len(items) > limit
+        page_items = items[:limit]
+        has_legacy = await self._has_partial_index([scope], reads=reads)
+        next_cursor = (
+            self._encode_tree_cursor(page_items[-1]["relative_path"], page_items[-1]["document_id"])
+            if has_more and page_items
+            else None
+        )
+        return {
+            "scope_id": scope,
+            "items": page_items,
+            "truncated": has_more,
+            "next_cursor": next_cursor,
+            "index_coverage": "partial" if has_legacy else "complete",
+        }
+
+    async def kb_get_outline(self, request):
+        scope = request.scope_id
+        await self.settings(scope)
+        doc_id = request.path_params["document_id"]
+        reads = _RequestReads(self.ctx)
+        rev_param = query(request, "revision")
+        if rev_param is not None:
+            rev = integer(rev_param, "revision", 1, 2**31 - 1)
+            current = await reads.get_for_scope(scope)(doc_id, revision=rev)
+        else:
+            current = await reads.get_for_scope(scope)(doc_id)
+        if current is None or (rev_param is None and current.lifecycle_state != "active"):
+            fail("Document not found", 404)
+        res_id = current.content["result_id"]
+        di = await self.store.doc_index_row(scope, doc_id, res_id) or {}
+        # The manifest is authoritative even if this revision predates the document index.
+        # Incoming links use its path and the active revision of each source, as in list_links.
+        path = current.content.get("relative_path")
+        collection = current.content.get("collection_id") or ""
+        path_hash = hashlib.sha256(path.encode("utf-8")).hexdigest() if path else None
+        out_count, source_counts = await self.store.outline_link_counts(scope, doc_id, res_id, collection, path_hash)
+        heads = {}
+        in_count = 0
+        for source_document, source_result, count in source_counts:
+            src_head = await self._active_head(heads, scope, source_document, reads=reads)
+            if src_head is not None and src_head.content.get("result_id") == source_result:
+                in_count += count
+        return {
+            "document_id": doc_id,
+            "revision": current.ref.revision,
+            "collection_id": collection,
+            "relative_path": path,
+            "doc_title": di.get("doc_title", current.content.get("title")),
+            "identifiers": di.get("identifiers_json") or [],
+            "outline": di.get("outline_json") or [],
+            "out_link_count": out_count,
+            "in_link_count": in_count,
+        }
+
+    async def kb_read_section(self, request):
+        scope = request.scope_id
+        await self.settings(scope)
+        doc_id = request.path_params["document_id"]
+        revision = integer(request.path_params["revision"], "revision", 1, 2**31 - 1)
+        section_key = query(request, "section_key")
+        if not section_key:
+            fail("section_key is required", 422)
+        offset = integer(query(request, "offset", 0), "offset", 0, 2**31 - 1)
+        limit = integer(query(request, "limit", 50), "limit", 1, 100)
+        current = await self.ctx.reads(scope).get(doc_id, revision=revision)
+        if current is None:
+            fail("Document revision not found", 404)
+        rows, total = await self.store.section_chunks(
+            scope, doc_id, current.content["result_id"], section_key, offset=offset, limit=limit
+        )
+        selected = []
+        page = {
+            "document_id": doc_id,
+            "revision": revision,
+            "section_key": section_key,
+            "items": selected,
+            "total": total,
+            "truncated": False,
+            "next_offset": None,
+        }
+        # Budget the serialized envelope, commas and metadata, including the
+        # longest possible pagination suffix. Never issue a non-advancing cursor.
+        used = len(canonical({**page, "next_offset": max(1000, total)}).encode())
+        for row in rows:
+            size = len(canonical(row).encode()) + bool(selected)
+            if used + size > 64 * 1024:
+                if not selected:
+                    fail("Section item exceeds the page budget; use the chunk endpoint", 413)
+                break
+            selected.append(row)
+            used += size
+        if selected and offset + len(selected) < total:
+            page.update(truncated=True, next_offset=offset + len(selected))
+        return page
+
+    async def kb_list_links(self, request):  # noqa: C901
+        scope = request.scope_id
+        await self.settings(scope)
+        doc_id = request.path_params["document_id"]
+        revision = integer(request.path_params["revision"], "revision", 1, 2**31 - 1)
+        direction = query(request, "direction", "both")
+        if direction not in {"in", "out", "both"}:
+            fail("direction must be in, out, or both", 422)
+        cursor = query(request, "cursor")
+        limit = integer(query(request, "limit", 50), "limit", 1, 100)
+        reads = _RequestReads(self.ctx)
+        current = await reads.get_for_scope(scope)(doc_id, revision=revision)
+        if current is None:
+            fail("Document revision not found", 404)
+        res_id = current.content["result_id"]
+        coll_id = current.content.get("collection_id") or ""
+        rel_path = current.content.get("relative_path") or ""
+
+        cursor_phase: str | None = None
+        cursor_id: str | None = None
+        if cursor is not None:
+            if cursor.startswith("out:"):
+                if direction == "in":
+                    fail("Cursor direction does not match request direction", 422)
+                cursor_phase = "out"
+                cursor_id = cursor[4:] or None
+            elif cursor.startswith("in:"):
+                if direction == "out":
+                    fail("Cursor direction does not match request direction", 422)
+                cursor_phase = "in"
+                cursor_id = cursor[3:] or None
+            else:
+                fail("Invalid links cursor", 422)
+
+        heads = {}
+        items = []
+        next_cursor: str | None = None
+
+        run_out = direction in {"out", "both"} and cursor_phase != "in"
+        if run_out:
+            lookup_path = self._cached_path_lookup()
+            out_after = cursor_id if cursor_phase == "out" else None
+            out_rows = await self.store.links_out(scope, doc_id, res_id, after_link_id=out_after, limit=limit + 1)
+            for lrow in out_rows[:limit]:
+                target_rev = None
+                target_doc_id = None
+                for trow in await lookup_path(scope, coll_id, lrow["target_path"]):
+                    tgt_head = await self._active_head(heads, scope, trow["document_id"], reads=reads)
+                    if tgt_head is not None and tgt_head.content.get("result_id") == trow["result_id"]:
+                        target_rev = tgt_head.ref.revision
+                        target_doc_id = trow["document_id"]
+                        break
+                items.append({
+                    "link_id": lrow["link_id"],
+                    "direction": "out",
+                    "source_section_key": lrow["source_section_key"],
+                    "source_chunk_id": lrow["source_chunk_id"],
+                    "anchor_text": lrow["anchor_text"],
+                    "anchor_identifier": lrow["anchor_identifier"],
+                    "target_path": lrow["target_path"],
+                    "target_fragment": lrow["target_fragment"],
+                    "target_document_id": target_doc_id,
+                    "target_revision": target_rev,
+                })
+            if len(out_rows) > limit:
+                next_cursor = f"out:{items[-1]['link_id']}"
+
+        run_in = direction in {"in", "both"} and bool(rel_path) and next_cursor is None
+        if run_in:
+            in_after = cursor_id if cursor_phase == "in" else None
+            remaining = limit - len(items)
+            # If out links filled the page exactly, probe 1 active incoming link to decide next_cursor="in:".
+            target_needed = remaining + 1
+            active_in = []
+            async for lrow, src_head in self._active_incoming_links(
+                scope,
+                coll_id,
+                rel_path,
+                active_head=partial(self._active_head, heads, reads=reads),
+                after_link_id=in_after,
+                limit=target_needed,
+            ):
+                active_in.append({
+                    "link_id": lrow["link_id"],
+                    "direction": "in",
+                    "source_document_id": lrow["source_document_id"],
+                    "source_revision": src_head.ref.revision,
+                    "source_path": src_head.content.get("relative_path"),
+                    "source_section_key": lrow["source_section_key"],
+                    "source_chunk_id": lrow["source_chunk_id"],
+                    "anchor_text": lrow["anchor_text"],
+                    "anchor_identifier": lrow["anchor_identifier"],
+                    "target_fragment": lrow["target_fragment"],
+                })
+                if len(active_in) >= target_needed:
+                    break
+
+            if remaining == 0:
+                if active_in:
+                    next_cursor = "in:"
+            else:
+                items.extend(active_in[:remaining])
+                if len(active_in) > remaining:
+                    next_cursor = f"in:{items[-1]['link_id']}"
+
+        return {
+            "document_id": doc_id,
+            "revision": revision,
+            "items": items,
+            "truncated": next_cursor is not None,
+            "next_cursor": next_cursor,
+        }
 
     async def search_artifacts(self, request):
         unsupported = set(request.search) - {"query", "limit", "mode"}
@@ -753,7 +1787,9 @@ class KnowledgeBase:
         try:
             # The generic limit counts documents. Bound chunk recall separately before grouping;
             # Prepared Context deduplicates hits by Artifact revision, not by chunk locator.
-            results = await self.search([request.scope_id], body.query, body.mode, 50)
+            results, _ = await self.search_with_signals(
+                [request.scope_id], body.query, body.mode, 50, expand_section=False
+            )
         except ContentError as error:
             raise InvalidContent(str(error)) from error
         documents = {}
