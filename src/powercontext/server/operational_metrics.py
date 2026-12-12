@@ -59,6 +59,7 @@ _ERROR_CATEGORIES = (
     "configuration",
     "rate_limit",
     "dependency",
+    "unavailable",
     "timeout",
     "not_found",
     "conflict",

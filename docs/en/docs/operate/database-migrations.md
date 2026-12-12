@@ -509,6 +509,12 @@ OceanBase maintenance must be able to read the tenant ID, cluster ID, and tenant
 `effective_tenant_id()`, `oceanbase.GV$OB_PARAMETERS`, and `oceanbase.DBA_OB_TENANTS`. Unavailable permissions or incomplete
 identity return `target_identity_unavailable`; a proxy hostname is not used as a substitute database identity.
 
+A lock wait timeout, deadlock, or SQLite lock conflict during domain migration or validation returns
+`storage_lock_contention`. An identifiable failure to establish or maintain a database connection returns
+`storage_connection_unavailable`. A denied login or domain operation returns `database_access_denied`. If
+`apply` stops on a lock conflict or connection loss, inspect the migration state and recovery evidence before
+deciding whether to run it again.
+
 ### Embedded seekdb storage format
 
 When replaying historical DDL, new tables and indexes use the engine defaults for physical storage and the default SPACE full-text configuration.

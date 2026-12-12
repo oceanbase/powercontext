@@ -300,6 +300,8 @@ powercontext server db-migrate apply --env-file deployment.env --backup manual \
 
 OceanBase 须预先存在 MySQL 模式租户与数据库，且维护账号可查询 `effective_tenant_id()`、`oceanbase.GV$OB_PARAMETERS` 与 `oceanbase.DBA_OB_TENANTS`（缺权报 `target_identity_unavailable`）。
 
+领域迁移或校验遇到锁等待超时、死锁或 SQLite 锁冲突时，返回 `storage_lock_contention`。无法建立数据库连接或连接中断时，若驱动能够识别原因，返回 `storage_connection_unavailable`。登录或领域操作被拒绝时，返回 `database_access_denied`。如果 `apply` 因锁冲突或断线中止，请先检查迁移状态与恢复证据，再决定是否重新执行。
+
 ### 嵌入式 seekdb 存储格式
 
 执行历史建表语句时，新表和索引使用引擎默认的物理存储选项和默认的 SPACE 全文分词配置。

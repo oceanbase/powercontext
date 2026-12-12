@@ -25,11 +25,17 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine
+from pymysql.err import OperationalError as MySQLError
+from sqlalchemy import Engine, create_engine, event
+from sqlalchemy.exc import OperationalError
+from typer.testing import CliRunner
 
 from powercontext.builtin.persistence.migrations import MigrationBundle, MigrationError, SQLiteMigrationRunner
 from powercontext.builtin.persistence.migrations.bundle import sqlite_inventory
 from powercontext.builtin.persistence.migrations.models import digest
+from powercontext.cli.app import create_cli
+from powercontext.server import database_migration
+from powercontext.server.cli import app
 
 _NORMALIZE = """
 from powercontext.builtin.persistence.migrations.models import MigrationError
@@ -77,7 +83,7 @@ def validate(connection, *, configuration):
     ).first() or connection.exec_driver_sql(
         "SELECT 1 FROM projection p LEFT JOIN items i ON i.id = p.id WHERE i.id IS NULL LIMIT 1"
     ).first():
-        raise MigrationError("projection_not_ready", "Projection differs from authoritative data.")
+        raise MigrationError("projection_verification_failed", "Projection differs from authoritative data.")
 """
 
 
@@ -227,7 +233,7 @@ def test_failed_domain_verification_rolls_back_revision_and_reuses_original_back
 @pytest.mark.parametrize(
     "corruption, error",
     [
-        ("DELETE FROM projection WHERE id = 1", "projection_not_ready"),
+        ("DELETE FROM projection WHERE id = 1", "projection_verification_failed"),
         ("UPDATE items SET normalized = NULL WHERE id = 1", "domain_not_ready"),
     ],
 )
@@ -304,3 +310,93 @@ def test_unregistered_backend_fails_before_execution(tmp_path: Path) -> None:
     bundle = _bundle(tmp_path / "bundle")
     with pytest.raises(MigrationError, match="unsupported_upgrade_path"):
         bundle.domains.pending("d1", "seekdb")
+
+
+_PRIVATE_DIAGNOSTIC = "private SQL /path/passwd"
+
+
+def _mysql_failure(code: int, *, invalidated: bool = False) -> OperationalError:
+    return OperationalError(
+        _PRIVATE_DIAGNOSTIC,
+        {"password": _PRIVATE_DIAGNOSTIC},
+        MySQLError(code, _PRIVATE_DIAGNOSTIC),
+        connection_invalidated=invalidated,
+    )
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (_mysql_failure(1205), "storage_lock_contention"),
+        (_mysql_failure(1213), "storage_lock_contention"),
+        (_mysql_failure(2013), "storage_connection_unavailable"),
+        (_mysql_failure(0, invalidated=True), "storage_connection_unavailable"),
+        (_mysql_failure(1044), "database_access_denied"),
+        (_mysql_failure(1045), "database_access_denied"),
+        (_mysql_failure(1142), "database_access_denied"),
+        (ValueError(_PRIVATE_DIAGNOSTIC), "domain_validation_failed"),
+        (None, "projection_verification_failed"),
+    ],
+    ids=[
+        "lock-wait",
+        "deadlock",
+        "lost",
+        "invalidated",
+        "database-grant",
+        "login",
+        "table-grant",
+        "malformed-value",
+        "missing-projection",
+    ],
+)
+def test_cli_verify_reports_domain_failure_without_driver_details(tmp_path, monkeypatch, failure, expected):
+    database = tmp_path / "pc.db"
+    _legacy(database)
+    runner = SQLiteMigrationRunner(database, _bundle(tmp_path / "bundle"), configuration={"format": "lower"})
+    _apply(runner)
+    with sqlite3.connect(database) as connection:
+        connection.execute("DELETE FROM projection WHERE id = 1")
+    monkeypatch.setattr(database_migration, "deployment_runner", lambda *_args, **_options: runner)
+
+    def fail_projection_read(_connection, _cursor, statement, _parameters, _context, _many):
+        if failure is not None and "LEFT JOIN projection" in statement:
+            raise failure
+
+    event.listen(Engine, "before_cursor_execute", fail_projection_read)
+    try:
+        result = CliRunner().invoke(create_cli([app]), ["server", "db-migrate", "verify"])
+    finally:
+        event.remove(Engine, "before_cursor_execute", fail_projection_read)
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.output)
+    assert payload["state"] == "blocked" and payload["error"] == expected
+    assert _PRIVATE_DIAGNOSTIC not in result.output
+    assert ("stored data requires maintenance" in result.output) == (expected == "domain_validation_failed")
+
+
+@pytest.mark.parametrize(
+    ("driver_code", "expected"), [(1205, "storage_lock_contention"), (2006, "storage_connection_unavailable")]
+)
+def test_domain_apply_preserves_cause_and_does_not_retry(tmp_path, driver_code, expected):
+    database = tmp_path / "pc.db"
+    _legacy(database)
+    runner = SQLiteMigrationRunner(database, _bundle(tmp_path / "bundle"), configuration={"format": "lower"})
+    attempts = 0
+    error = _mysql_failure(driver_code)
+
+    def fail_first_write(_connection, _cursor, statement, _parameters, _context, _many):
+        nonlocal attempts
+        if statement.startswith("UPDATE items SET normalized"):
+            attempts += 1
+            if attempts == 1:
+                raise error
+
+    event.listen(Engine, "before_cursor_execute", fail_first_write)
+    try:
+        with pytest.raises(MigrationError) as raised:
+            _apply(runner)
+    finally:
+        event.remove(Engine, "before_cursor_execute", fail_first_write)
+    assert raised.value.code == expected
+    assert raised.value.__cause__ is error
+    assert attempts == 1

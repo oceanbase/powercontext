@@ -159,7 +159,10 @@ def prepare_server_storage(settings, *, injected_embedding=False, embedding_prof
     try:
         plan = runner.plan()
     except MigrationError as error:
-        raise _processing_configuration_guidance(error, runner, database) from error
+        guidance = _processing_configuration_guidance(error, runner, database)
+        if guidance is error:
+            raise
+        raise guidance from error
     if plan.state == "uninitialized" and database.kind in {"sqlite", "seekdb"}:
         runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
     elif plan.state != "ready":
