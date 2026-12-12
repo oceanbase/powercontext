@@ -393,7 +393,9 @@ def test_codex_scope_resolve_uses_canonical_repository_root(
     assert request.binding_keys[0].external_id == hashlib.sha256(os.fsencode(repo.resolve())).hexdigest()
 
 
-@pytest.mark.parametrize("integration", ["opencode", "pi", "hermes", "kimi-code", "codex", "claude-code"])
+@pytest.mark.parametrize(
+    "integration", ["opencode", "pi", "hermes", "kimi-code", "codex", "claude-code", "antigravity"]
+)
 def test_scope_resolve_non_git_symlink_matches_host_rules(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -430,7 +432,19 @@ def test_scope_resolve_non_git_symlink_matches_host_rules(
 
 @pytest.mark.parametrize(
     "integration",
-    ["opencode", "pi", "dsh", "hermes", "kimi-code", "bub", "codex", "claude-code", "workbuddy", "zcode"],
+    [
+        "opencode",
+        "pi",
+        "dsh",
+        "hermes",
+        "kimi-code",
+        "bub",
+        "codex",
+        "claude-code",
+        "workbuddy",
+        "zcode",
+        "antigravity",
+    ],
 )
 def test_scope_resolve_in_a_linked_worktree_falls_back_to_the_main_checkouts_key(
     monkeypatch: pytest.MonkeyPatch,
@@ -438,7 +452,7 @@ def test_scope_resolve_in_a_linked_worktree_falls_back_to_the_main_checkouts_key
     integration: str,
 ) -> None:
     layout = make_git_layout(tmp_path, monkeypatch)
-    git_root = integration in {"codex", "claude-code", "workbuddy", "zcode"}
+    git_root = integration in {"antigravity", "codex", "claude-code", "workbuddy", "zcode"}
 
     def resolved_pairs(cwd: Path) -> list[tuple[str, str]]:
         client, _ = _invoke(

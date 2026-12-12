@@ -18,7 +18,7 @@ description: "定义统一的本地工作区身份规则与共享绑定命名空
 
 | 宿主分组 | 参与哈希的目录 | 符号链接处理 |
 | --- | --- | --- |
-| Claude Code、Codex、WorkBuddy、ZCode | Git 顶层目录，非 Git 下为当前目录 | 解析为真实路径 |
+| Antigravity、Claude Code、Codex、WorkBuddy、ZCode | Git 顶层目录，非 Git 下为当前目录 | 解析为真实路径 |
 | Kimi Code、Hermes、Bub | 当前工作目录 | 解析为真实路径 |
 | DSH、OpenCode、Pi | 当前工作目录 | 保留原路径（`path.resolve`） |
 
@@ -32,7 +32,7 @@ description: "定义统一的本地工作区身份规则与共享绑定命名空
 powercontext scope binding set scp_repo --cwd /path/to/repo
 ```
 
-通过任意宿主自带的工作区绑定脚本执行绑定同样会写入该共享绑定。随后无论在 Claude Code、Codex、OpenCode、Pi、DSH、Kimi Code、ZCode、WorkBuddy、Hermes 还是 Bub 中打开 `/path/to/repo`、子目录 `/path/to/repo/packages/api`、指向该目录的符号链接或该仓库的链接 Git 工作树，均会统一解析到 `scp_repo`。
+通过任意宿主自带的工作区绑定脚本执行绑定同样会写入该共享绑定。随后无论在 Antigravity、Claude Code、Codex、OpenCode、Pi、DSH、Kimi Code、ZCode、WorkBuddy、Hermes 还是 Bub 中打开 `/path/to/repo`、子目录 `/path/to/repo/packages/api`、指向该目录的符号链接或该仓库的链接 Git 工作树，均会统一解析到 `scp_repo`。
 
 存量环境无需执行数据迁移：
 
@@ -66,7 +66,7 @@ id   = 严格 UTF-8(path) 字节序列的小写十六进制 SHA-256
 
 - 同一检出目录内的所有子目录共享同一个 `root`。在 Git 工作树之外，每个目录各自构成独立工作区。Git submodule 上报其自身工作树顶层，作为独立工作区处理。
 - 家目录与文件系统根目录守卫可防止用户在家目录执行 `git init`（如管理 dotfiles）或根目录存在残留 `.git` 时，将家目录下所有无关非仓库目录折叠为同一工作区。
-- 存量宿主的旧 `<host>:workspace` 派生逻辑按本 RFC 之前的实现逐字节冻结（`HostProfile.legacy_workspace_binding` 默认设为 `False`，仅在既有宿主中显式开启）。唯一有意例外位于非 UTF-8 代码页（如 `cp936`）的 Windows 环境：Python 的 Git 辅助函数现显式按 UTF-8 解码 `git rev-parse` 输出而不再使用系统 ANSI 代码页，避免非 ASCII Git 路径乱码或抛出 `UnicodeDecodeError`；此前在这类路径上由乱码字符串生成的旧绑定重新绑定一次即可。
+- 存量宿主的旧 `<host>:workspace` 派生逻辑按本 RFC 之前的实现逐字节冻结（`HostProfile.legacy_workspace_binding` 默认设为 `False`，仅在既有宿主中显式开启；Antigravity 的工作区脚本在本 RFC 之前已写入 `antigravity:workspace` 绑定，因此同样开启）。唯一有意例外位于非 UTF-8 代码页（如 `cp936`）的 Windows 环境：Python 的 Git 辅助函数现显式按 UTF-8 解码 `git rev-parse` 输出而不再使用系统 ANSI 代码页，避免非 ASCII Git 路径乱码或抛出 `UnicodeDecodeError`；此前在这类路径上由乱码字符串生成的旧绑定重新绑定一次即可。
 - 共享生命周期辅助模块（`src/powercontext_integration_lifecycle/git_worktree.py` 与 `integrations/lifecycle/git-worktree.ts`）复用 [PR #2875](https://github.com/oceanbase/powercontext/pull/2875) 的单次 Git 调用同时派生共享检出根路径与宿主旧兼容路径，不额外启动 Git 子进程，并兼容 Python 3.9+ 标准库。
 
 ## 2. 保留命名空间 `shared`
@@ -99,7 +99,7 @@ Codex 与 OpenCode 在未配置显式 Scope 时会将新会话首次解析出的
 
 - **绑定（Bind）**：各宿主工作区脚本对已存在目录写入 `("shared", "workspace", shared_id_own)`。`powercontext scope binding set <scope_id> --cwd <dir>` 校验 `<dir>` 为已存在目录、拒绝非 `shared` 的 `--integration` 参数并为所有宿主写入共享绑定。
 - **清除（Clear）**：各宿主工作区脚本同时清除 `("shared", "workspace", shared_id_own)` 与 `(host, "workspace", legacy_id_own)`，任一存在即返回 `cleared=true`。`powercontext scope binding clear --cwd <dir>` 要求 `<dir>` 为已存在目录，未指定 `--integration` 时默认清除 `shared`（与 `set --cwd` 对称），指定 `--integration <host>` 时同时清除 `shared` 与 `<host>`。清除操作会移除所有宿主共用的 `shared` 绑定，因此仍保有升级前旧绑定的其他宿主会回退至各自旧绑定，其余宿主回退至默认 Scope。
-- **CLI 解析**：`powercontext scope resolve` 支持 `--integration shared` 及全部支持工作区绑定的宿主名（`claude-code`、`codex`、`dsh`、`hermes`、`kimi-code`、`opencode`、`pi`、`workbuddy`、`zcode`、`bub`），输出与对应宿主完全一致的键序列。
+- **CLI 解析**：`powercontext scope resolve` 支持 `--integration shared` 及全部支持工作区绑定的宿主名（`antigravity`、`claude-code`、`codex`、`dsh`、`hermes`、`kimi-code`、`opencode`、`pi`、`workbuddy`、`zcode`、`bub`），输出与对应宿主完全一致的键序列。
 - **诊断（Diagnostics）**：宿主 doctor 与 Scope 诊断脚本（仅限诊断命令，不在每轮对话 Hook 中执行）在主 Scope 解析与 prepare 探测完成后，使用独立的有界超时预算通过 `allow_default=false` 逐键探测 `binding_keys`，将 `matched_key` 统一报告为 `"explicit"`、`"<integration>:<kind>:<external_id>"` 或 `"default"`（若慢服务端下可选逐键探测超时，则仅省略 `matched_key` 而不使主检查失败）。
 
 # Drawbacks

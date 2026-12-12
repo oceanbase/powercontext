@@ -46,6 +46,7 @@ from tests.e2e.server_startup import wait_for_server_startup
 from tests.git_worktree_support import make_git_layout
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+ANTIGRAVITY_SCRIPT = PROJECT_ROOT / "integrations/antigravity/plugins/powercontext/scripts/scope_binding.py"
 CLAUDE_SCRIPT = PROJECT_ROOT / "integrations/claude-code/plugins/powercontext/scripts/workspace_scope.py"
 CODEX_PLUGIN = PROJECT_ROOT / "integrations/codex/plugins/powercontext"
 WORKBUDDY_SCRIPT = PROJECT_ROOT / "integrations/workbuddy/plugins/powercontext/scripts/workspace_scope.py"
@@ -173,6 +174,8 @@ def test_shared_workspace_binding_resolves_across_all_hosts_and_preserves_legacy
         CODEX_HOME=str(tmp_path / "codex-home"),
         WORKBUDDY_HOME=str(tmp_path / "workbuddy-home"),
         ZCODE_PLUGIN_DATA=str(tmp_path / "zcode-data"),
+        PLUGIN_DATA=str(tmp_path / "antigravity-data"),
+        POWERCONTEXT_ANTIGRAVITY_SERVER_URL=base_url,
         POWERCONTEXT_CLAUDE_SERVER_URL=base_url,
         POWERCONTEXT_WORKBUDDY_SERVER_URL=base_url,
         POWERCONTEXT_ZCODE_SERVER_URL=base_url,
@@ -251,6 +254,7 @@ def test_shared_workspace_binding_resolves_across_all_hosts_and_preserves_legacy
         assert cli_res.exit_code == 0, cli_res.output
         cli_doc = json.loads(cli_res.output)
         return {
+            "antigravity": run_py_script(ANTIGRAVITY_SCRIPT, "--cwd", str(cwd)),
             "claude-code": run_py_script(CLAUDE_SCRIPT, "--cwd", str(cwd)),
             "codex": run_py_script(codex_script, "--cwd", str(cwd)),
             "workbuddy": run_py_script(WORKBUDDY_SCRIPT, "--cwd", str(cwd)),

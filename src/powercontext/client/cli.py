@@ -356,7 +356,7 @@ candidate_app.add_typer(candidate_revise_app, name="revise")
 _BINDING_KIND_SESSION = "session"
 _BINDING_KIND_WORKSPACE = "workspace"
 _DEFAULT_BINDING_INTEGRATION = "opencode"
-_GIT_ROOT_WORKSPACE_INTEGRATIONS = frozenset({"claude-code", "codex", "workbuddy", "zcode"})
+_GIT_ROOT_WORKSPACE_INTEGRATIONS = frozenset({"antigravity", "claude-code", "codex", "workbuddy", "zcode"})
 _REALPATH_CWD_WORKSPACE_INTEGRATIONS = frozenset({"bub", "hermes", "kimi-code"})
 _RESOLVED_CWD_WORKSPACE_INTEGRATIONS = frozenset({"dsh", "opencode", "pi"})
 _HOST_WORKSPACE_INTEGRATIONS = (
@@ -643,7 +643,7 @@ def resolve_scope(
     integration: Annotated[
         str,
         typer.Option(
-            help="Binding integration ('shared', or host name: bub, claude-code, codex, dsh, hermes, kimi-code, opencode, pi, workbuddy, zcode)."
+            help="Binding integration ('shared', or host name: antigravity, bub, claude-code, codex, dsh, hermes, kimi-code, opencode, pi, workbuddy, zcode)."
         ),
     ] = _DEFAULT_BINDING_INTEGRATION,
     allow_default: Annotated[

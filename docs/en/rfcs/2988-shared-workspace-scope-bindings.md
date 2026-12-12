@@ -18,7 +18,7 @@ Today, every host integration puts its own `integration` identifier inside `Scop
 
 | Host group | Hashed directory | Symbolic links |
 | --- | --- | --- |
-| Claude Code, Codex, WorkBuddy, ZCode | Git top level, or working directory outside Git | Resolved |
+| Antigravity, Claude Code, Codex, WorkBuddy, ZCode | Git top level, or working directory outside Git | Resolved |
 | Kimi Code, Hermes, Bub | Working directory | Resolved |
 | DSH, OpenCode, Pi | Working directory | Preserved (`path.resolve`) |
 
@@ -32,7 +32,7 @@ Binding a local repository checkout to a Scope applies to every PowerContext hos
 powercontext scope binding set scp_repo --cwd /path/to/repo
 ```
 
-Binding from any host's workspace helper writes the same shared binding. Opening `/path/to/repo`, a subdirectory `/path/to/repo/packages/api`, a symbolic link to that checkout, or a linked Git worktree of that checkout in Claude Code, Codex, OpenCode, Pi, DSH, Kimi Code, ZCode, WorkBuddy, Hermes, or Bub resolves `scp_repo`.
+Binding from any host's workspace helper writes the same shared binding. Opening `/path/to/repo`, a subdirectory `/path/to/repo/packages/api`, a symbolic link to that checkout, or a linked Git worktree of that checkout in Antigravity, Claude Code, Codex, OpenCode, Pi, DSH, Kimi Code, ZCode, WorkBuddy, Hermes, or Bub resolves `scp_repo`.
 
 Existing deployments need no migration:
 
@@ -69,7 +69,7 @@ If `root` does not exist on disk as a directory or its canonical path cannot be 
 
 - Subdirectories of a checkout share the checkout's `root`. Outside Git, each directory is its own workspace. Git submodules report their own worktree top level and remain independent workspaces.
 - Guarding `$HOME` and filesystem roots prevents a dotfiles repository initialized in `$HOME` (or a stray `.git` at `/`) from collapsing unrelated subdirectories onto one workspace identity.
-- Legacy per-host `<host>:workspace` derivations are frozen byte-for-byte to each host's pre-RFC implementation (`HostProfile.legacy_workspace_binding` defaults to `False` and is enabled only on pre-existing hosts). One intentional exception applies on non-UTF-8 Windows code pages (such as `cp936`): Python's Git helper now decodes `git rev-parse` output explicitly as UTF-8 instead of the system ANSI code page so non-ASCII Git paths no longer corrupt or raise `UnicodeDecodeError`; a pre-RFC binding created from a mojibake path on such a checkout requires rebinding once.
+- Legacy per-host `<host>:workspace` derivations are frozen byte-for-byte to each host's pre-RFC implementation (`HostProfile.legacy_workspace_binding` defaults to `False` and is enabled only on pre-existing hosts, including Antigravity, whose workspace helper wrote `antigravity:workspace` bindings before this RFC). One intentional exception applies on non-UTF-8 Windows code pages (such as `cp936`): Python's Git helper now decodes `git rev-parse` output explicitly as UTF-8 instead of the system ANSI code page so non-ASCII Git paths no longer corrupt or raise `UnicodeDecodeError`; a pre-RFC binding created from a mojibake path on such a checkout requires rebinding once.
 - The shared lifecycle helpers (`src/powercontext_integration_lifecycle/git_worktree.py` and `integrations/lifecycle/git-worktree.ts`) compute both the shared checkout roots and the host's legacy paths from the single Git invocation introduced in [PR #2875](https://github.com/oceanbase/powercontext/pull/2875), starting no extra Git subprocesses (Python 3.9+ standard library compatible).
 
 ## 2. Reserved `shared` namespace
@@ -102,7 +102,7 @@ Codex and OpenCode persist the Scope resolved at session start to `(host, "sessi
 
 - **Bind**: Host workspace helpers write `("shared", "workspace", shared_id_own)` for an existing directory. `powercontext scope binding set <scope_id> --cwd <dir>` validates that `<dir>` is an existing directory, rejects non-`shared` `--integration` flags, and writes the `shared` binding for every host.
 - **Clear**: Host workspace helpers remove `("shared", "workspace", shared_id_own)` and `(host, "workspace", legacy_id_own)`, reporting `cleared=true` when either existed. `powercontext scope binding clear --cwd <dir>` requires `<dir>` to be an existing directory and clears `shared` by default (symmetric with `set --cwd`), or clears `shared` plus `<host>` when `--integration <host>` is passed. Clearing removes the checkout's shared binding for every host, so hosts with older pre-upgrade bindings fall back to them and other hosts fall back to the default Scope.
-- **CLI resolution**: `powercontext scope resolve` supports `--integration shared` as well as all workspace-capable host names (`claude-code`, `codex`, `dsh`, `hermes`, `kimi-code`, `opencode`, `pi`, `workbuddy`, `zcode`, `bub`), emitting the exact key sequence that host sends.
+- **CLI resolution**: `powercontext scope resolve` supports `--integration shared` as well as all workspace-capable host names (`antigravity`, `claude-code`, `codex`, `dsh`, `hermes`, `kimi-code`, `opencode`, `pi`, `workbuddy`, `zcode`, `bub`), emitting the exact key sequence that host sends.
 - **Diagnostics**: Host doctor and Scope diagnostic scripts (never per-turn hooks) probe `binding_keys` one at a time with `allow_default=false` under a separate bounded timeout after primary Scope/prepare checks complete, reporting `matched_key` as `"explicit"`, `"<integration>:<kind>:<external_id>"`, or `"default"` (omitting `matched_key` without failing the check if optional per-key probing times out).
 
 # Drawbacks
