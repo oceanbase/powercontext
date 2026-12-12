@@ -496,6 +496,39 @@ def test_elapsed_duration_formats_preserve_whole_days():
     assert (document.coverage.covered, document.coverage.total, document.coverage.warnings) == (1, 1, ())
 
 
+def test_1904_workbook_preserves_signed_elapsed_durations_and_other_cells():
+    styles = (
+        f'<styleSheet xmlns="{NS}"><numFmts><numFmt numFmtId="164" formatCode="[h]:mm:ss"/>'
+        '</numFmts><cellXfs><xf numFmtId="46"/><xf numFmtId="164"/></cellXfs></styleSheet>'
+    )
+    cells = (
+        _cell("A1", "-0.5", kind="n", style=0) + _cell("B1", "-1.5", kind="n", style=1) + _cell("C1", "Other content")
+    )
+    sheet = _sheet(_row(1, cells))
+    document = ADAPTER.parse_document(
+        _workbook(
+            [sheet],
+            date1904=True,
+            relations=[("styles", "styles.xml")],
+            extra={"xl/styles.xml": ("spreadsheetml.styles", styles)},
+        )
+    )
+    assert [(block.text, block.locator) for block in document.blocks] == [
+        ("-12:00:00", _span(0, 0, 0)),
+        ("-36:00:00", _span(0, 0, 1)),
+        ("Other content", _span(0, 0, 2)),
+    ]
+    assert (document.coverage.covered, document.coverage.total, document.coverage.warnings) == (1, 1, ())
+    with pytest.raises(ContentError, match="invalid date value"):
+        ADAPTER.parse_document(
+            _workbook(
+                [sheet],
+                relations=[("styles", "styles.xml")],
+                extra={"xl/styles.xml": ("spreadsheetml.styles", styles)},
+            )
+        )
+
+
 def test_mixed_conditional_number_format_preserves_numeric_values():
     styles = (
         f'<styleSheet xmlns="{NS}"><numFmts><numFmt numFmtId="164" formatCode="[>=1]0.00;hh:mm"/>'
@@ -607,6 +640,37 @@ def test_header_image_reduces_coverage_only_for_its_worksheet():
     ]
 
 
+@pytest.mark.parametrize("path", ("externalReferences/externalReference1.xml", "externalLinks/externalLink1.xml"))
+def test_external_link_relationship_emits_warning_at_any_valid_part_path(path: str):
+    workbook = (
+        f'<workbook xmlns="{NS}" xmlns:r="{OFFICE}"><sheets>'
+        '<sheet name="Sheet 1" sheetId="1" r:id="rId1"/></sheets>'
+        '<externalReferences><externalReference r:id="rId2"/></externalReferences></workbook>'
+    )
+    external_link = f'<externalLink xmlns="{NS}" xmlns:r="{OFFICE}"><externalBook r:id="rId1"/></externalLink>'
+    external_relation = (
+        f'<Relationships xmlns="{SCHEMAS}/package/2006/relationships">'
+        f'<Relationship Id="rId1" Type="{OFFICE}/externalLinkPath"'
+        ' Target="https://example.test/linked.xlsx" TargetMode="External"/></Relationships>'
+    )
+    directory, filename = path.rsplit("/", 1)
+    source = _workbook(
+        [_sheet(_row(1, _cell("A1", "Local value")))],
+        relations=[("externalLink", path)],
+        extra={
+            "xl/workbook.xml": ("spreadsheetml.sheet.main", workbook),
+            f"xl/{path}": ("spreadsheetml.externalLink", external_link),
+            f"xl/{directory}/_rels/{filename}.rels": ("", external_relation),
+        },
+    )
+    document = ADAPTER.parse_document(source)
+    assert [(block.text, block.locator) for block in document.blocks] == [("Local value", _span(0, 0, 0))]
+    assert (document.coverage.covered, document.coverage.total) == (1, 1)
+    assert [(warning.code, warning.feature) for warning in document.coverage.warnings] == [
+        ("unsupported_content", "external_link")
+    ]
+
+
 def test_empty_or_unreadable_workbook_fails_deterministically():
     with pytest.raises(ContentError, match="no usable cell content"):
         ADAPTER.parse_document(_workbook([_sheet(_row(1, '<c r="A1"><f>1+1</f></c>'))]))
@@ -681,12 +745,17 @@ def test_declared_grid_and_malformed_stored_values_fail():
         ADAPTER.parse_document(_workbook([_sheet(_row(1, _cell("A1", "0", kind="s")))]))
 
 
-def test_huge_date_serial_is_a_content_error():
-    styles = f'<styleSheet xmlns="{NS}"><cellXfs><xf numFmtId="14"/></cellXfs></styleSheet>'
+@pytest.mark.parametrize(
+    ("format_id", "value", "date1904"),
+    ((14, "1e100000000", False), (46, "-1e100000000", True)),
+)
+def test_huge_temporal_serial_is_a_content_error(format_id: int, value: str, date1904: bool):
+    styles = f'<styleSheet xmlns="{NS}"><cellXfs><xf numFmtId="{format_id}"/></cellXfs></styleSheet>'
     source = _workbook(
-        [_sheet(_row(1, _cell("A1", "1e100000000", kind="n", style=0)))],
+        [_sheet(_row(1, _cell("A1", value, kind="n", style=0)))],
         relations=[("styles", "styles.xml")],
         extra={"xl/styles.xml": ("spreadsheetml.styles", styles)},
+        date1904=date1904,
     )
     with pytest.raises(ContentError, match="invalid date value"):
         ADAPTER.parse_document(source)

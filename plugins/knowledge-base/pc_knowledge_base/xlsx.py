@@ -382,10 +382,12 @@ def _microseconds(serial: Decimal) -> int:
 
 
 def _elapsed_time(serial: Decimal) -> str:
-    hours, remainder = divmod(_microseconds(serial), 3_600_000_000)
+    total = _microseconds(abs(serial))
+    sign = "-" if serial < 0 and total else ""
+    hours, remainder = divmod(total, 3_600_000_000)
     minutes, remainder = divmod(remainder, 60_000_000)
     seconds, micros = divmod(remainder, 1_000_000)
-    value = f"{hours:02}:{minutes:02}:{seconds:02}"
+    value = f"{sign}{hours:02}:{minutes:02}:{seconds:02}"
     return f"{value}.{micros:06}".rstrip("0") if micros else value
 
 
@@ -397,8 +399,9 @@ def _excel_date(value: str, kind: str, *, epoch_1904: bool) -> str:
     # Reject huge exponents before converting to int: that conversion alone can exhaust memory.
     if (
         not serial.is_finite()
-        or serial < 0
         or serial >= 3_000_000
+        or serial <= -3_000_000
+        or (serial < 0 and (kind != "duration" or not epoch_1904))
         or (kind in {"date", "datetime"} and not epoch_1904 and 60 <= serial < 61)
     ):
         raise ContentError("XLSX contains an invalid date value")  # noqa: TRY003
@@ -729,12 +732,15 @@ def parse_workbook(data: bytes, limits: ResourceLimits = LIMITS) -> tuple[Parser
                 ("xl/charts/", "chart"),
                 ("xl/media/", "image"),
                 ("xl/embeddings/", "embedded_object"),
-                ("xl/externalLinks/", "external_link"),
             ):
                 if any(name.startswith(_part_key(prefix)) for name in members) and not any(
                     warning.feature == feature for warning in warnings.items
                 ):
                     warnings.add(feature)
+            if any(relation[0] == "externalLink" for relation in relations.values()) or any(
+                name.startswith(_part_key("xl/externalLinks/")) for name in members
+            ):
+                warnings.add("external_link")
             if any(name.endswith("/vbaproject.bin") for name in members):
                 warnings.add("macro")
             if not blocks:
