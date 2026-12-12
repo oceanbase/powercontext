@@ -985,36 +985,53 @@ describe('PowerContext Pi extension', () => {
     expect(onWire(recased)).toEqual({ ...scope, ...turn })
   })
 
-  it('leaves the gateway default Scope in place when the workspace Scope cannot be resolved', async () => {
+  it.each([
+    [
+      'the binding lookup fails',
+      async () => new Response(JSON.stringify({ error: { code: 'scope_not_found' } }), { status: 404 }),
+      '{"component":"powercontext.pi","event":"gateway_scope","outcome":"invalid_response","http_status":404,"error_code":"scope_not_found"}',
+    ],
+    [
+      'the Server cannot be reached',
+      async () => {
+        throw new TypeError('fetch failed')
+      },
+      '{"component":"powercontext.pi","event":"gateway_scope","outcome":"server_unavailable","recovery":"powercontext doctor"}',
+    ],
+  ])('marks a gateway request internal when %s, instead of leaving it to the default Scope', async (
+    _case,
+    resolve,
+    diagnostic,
+  ) => {
     vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
     vi.stubEnv('POWERCONTEXT_PI_GATEWAY_PROVIDER', 'powercontext-gateway')
     vi.stubEnv('POWERCONTEXT_PI_DIAGNOSTICS', 'stderr')
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(
-      JSON.stringify({ error: { code: 'scope_not_found' } }),
-      { status: 404 },
-    )))
+    vi.stubGlobal('fetch', vi.fn(resolve))
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const providers: ProviderHeaders = new Map()
     const handlers = installExtension(providers)
-    const headers = requestHeaders(providers, 'powercontext-gateway')
     const context = {
       cwd: '/workspace/repo',
       sessionManager: { getSessionId: () => 'session-42' },
     }
+    const sent = async (provider: string) => {
+      const headers = requestHeaders(providers, provider)
+      await handlers.get('before_provider_headers')?.({ headers }, context)
+      return onWire(headers)
+    }
 
     await handlers.get('turn_start')?.({}, context)
-    await handlers.get('before_provider_headers')?.({ headers }, context)
-
-    expect(onWire(headers)).toEqual({ 'X-PowerContext-Conversation-ID': 'session-42' })
-    expect(warning).toHaveBeenCalledWith(
-      '{"component":"powercontext.pi","event":"gateway_scope","outcome":"invalid_response","http_status":404,"error_code":"scope_not_found"}',
-    )
+    // Neither the Scope nor the conversation is named, so the gateway neither prepares nor captures the turn.
+    expect(await sent('powercontext-gateway')).toEqual({ 'X-PowerContext-Turn': 'internal' })
+    // A provider that Pi calls directly reads no Scope, so its request is unchanged.
+    expect(await sent('openai')).toEqual({ 'X-PowerContext-Conversation-ID': 'session-42' })
+    expect(warning.mock.calls).toEqual([[diagnostic]])
   })
 
   it.each([
     ['a comma', 'scp_team,ops'],
     ['non-ASCII characters', '团队'],
-  ])('sends no Scope header for a Scope ID with %s', async (_case, scopeId) => {
+  ])('marks a gateway request internal for a Scope ID with %s', async (_case, scopeId) => {
     vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
     vi.stubEnv('POWERCONTEXT_PI_GATEWAY_PROVIDER', 'powercontext-gateway')
     vi.stubEnv('POWERCONTEXT_PI_DIAGNOSTICS', 'stderr')
@@ -1034,8 +1051,8 @@ describe('PowerContext Pi extension', () => {
 
     // Two requests of one tool loop, then a branch summary, all with the same resolution.
     await handlers.get('turn_start')?.({}, context)
-    await expect(request()).resolves.toEqual({ 'X-PowerContext-Conversation-ID': 'session-42' })
-    await expect(request()).resolves.toEqual({ 'X-PowerContext-Conversation-ID': 'session-42' })
+    await expect(request()).resolves.toEqual({ 'X-PowerContext-Turn': 'internal' })
+    await expect(request()).resolves.toEqual({ 'X-PowerContext-Turn': 'internal' })
     await handlers.get('session_before_tree')?.({}, context)
     await expect(request()).resolves.toEqual({ 'X-PowerContext-Turn': 'internal' })
 
