@@ -32,7 +32,7 @@ from sqlalchemy import Connection
 from sqlalchemy.exc import DBAPIError
 
 from .bundle import MigrationBundle
-from .models import MigrationError, digest
+from .models import MigrationError, digest, migration_storage_error
 
 _LEXEME = re.compile(
     r"\s+|`(?:``|[^`])*`|'(?:''|\\.|[^'\\])*'|[A-Za-z_][A-Za-z_0-9$]*|[0-9]+|>=|<=|<>|!=|[(),.=<>+*/%\^&|~!?:@-]"
@@ -108,6 +108,8 @@ def mysql_inventory(connection: Connection, *, exclude: frozenset[str] = frozens
                 " this check.",
             )
     except DBAPIError as error:
+        if (storage := migration_storage_error(error)) is not None:
+            raise storage from error
         raise MigrationError(
             "schema_reflection_failed", "Complete database schema reflection is unavailable."
         ) from error

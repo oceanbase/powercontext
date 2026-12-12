@@ -32,12 +32,12 @@ from powercontext.builtin.inference.observability import (
     bind_provider_observer,
     current_provider_observer,
 )
+from powercontext.builtin.processing_diagnostics import processing_exception_code
 from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingBlockedError,
     ArtifactProcessingWorkAssignment,
     ArtifactProcessingWorkerCompletion,
     WorkerEntrypoint,
-    processing_error_code,
 )
 from powercontext.builtin.runtime.worker_observability import WorkerObservability, worker_observability
 from powercontext.server.provider_metrics import record_provider_span
@@ -148,7 +148,7 @@ def _finish_worker_span(span: Any, outcome: str, error: BaseException | None) ->
         category = (
             "blocked"
             if isinstance(error, ArtifactProcessingBlockedError)
-            else error_category(processing_error_code(type(error)), outcome=outcome)
+            else error_category(processing_exception_code(error), outcome=outcome)
         )
         if category is not None:
             span.set_attributes({"powercontext.error.category": category})

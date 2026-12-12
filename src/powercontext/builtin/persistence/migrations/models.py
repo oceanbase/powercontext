@@ -21,6 +21,9 @@ import json
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy.exc import DBAPIError
+
+from powercontext.builtin.persistence.database import storage_error_code
 
 
 def digest(value: Any) -> str:
@@ -34,6 +37,17 @@ class MigrationError(RuntimeError):
     def __init__(self, code: str, message: str) -> None:
         self.code = code
         super().__init__(f"{code}: {message}")
+
+
+def migration_storage_error(error: Exception) -> MigrationError | None:
+    if not isinstance(error, DBAPIError) or (code := storage_error_code(error)) is None:
+        return None
+    messages = {
+        "storage_lock_contention": "The database reported a lock conflict.",
+        "storage_connection_unavailable": "The database connection could not be established or was lost.",
+        "database_access_denied": "The database denied access to the requested operation.",
+    }
+    return MigrationError(code, messages[code])
 
 
 class MigrationPlan(BaseModel):

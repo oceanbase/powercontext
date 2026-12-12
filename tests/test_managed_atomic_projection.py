@@ -25,6 +25,8 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from pymysql.err import OperationalError as MySQLError
+from sqlalchemy.exc import OperationalError
 from typer.testing import CliRunner
 
 from powercontext.builtin.artifacts.atomic_memory.models import AtomicMemoryContent
@@ -32,7 +34,7 @@ from powercontext.builtin.persistence.migrations.deployment import deployment_ru
 from powercontext.builtin.persistence.migrations.locking import local_migration_lock
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
-from powercontext.builtin.runtime import BuiltinConfig, open_builtin_contexts
+from powercontext.builtin.runtime import BuiltinConfig, atomic_memory_rebuild, open_builtin_contexts
 from powercontext.cli.app import create_cli
 from powercontext.server.cli import app
 from powercontext.server.factory import create_server_app
@@ -160,6 +162,30 @@ def test_managed_repair_uses_shared_plan_backup_and_lock_without_changing_author
             assert [hit.hit.artifact_ref.artifact_id for hit in result.hits] == ["fact"]
 
     asyncio.run(search())
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (OperationalError(None, None, MySQLError(1205, "lock wait")), "storage_lock_contention"),
+        (OperationalError(None, None, MySQLError(2013, "lost connection")), "storage_connection_unavailable"),
+        (MigrationError("projection_verification_failed", "Projection mismatch."), "projection_verification_failed"),
+    ],
+)
+def test_atomic_projection_verify_preserves_classified_failures(damaged, monkeypatch, failure, expected):
+    _path, settings = damaged
+
+    async def fail_verify(*_args, **_kwargs):
+        raise failure
+
+    monkeypatch.setattr(atomic_memory_rebuild, "verify_atomic_memory_current", fail_verify)
+    with pytest.raises(MigrationError) as raised:
+        deployment_runner(settings, bundle="atomic-projection").verify()
+    assert raised.value.code == expected
+    if isinstance(failure, MigrationError):
+        assert raised.value is failure
+    else:
+        assert raised.value.__cause__ is failure
 
 
 def test_managed_repair_rejects_broken_authority_before_backup_or_writes(damaged):
