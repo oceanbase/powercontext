@@ -400,6 +400,7 @@ _NUMERIC_ID_RE = re.compile(r"(?<![A-Za-z0-9_])(\d{3,})(?![A-Za-z0-9_])")
 _EXTERNAL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 _HEADING_ONLY_RE = re.compile(r"^ {0,3}#{1,6}(?:[ \t]+|$)")
 _MAX_INDEX_PREFIX_CHARS = 120
+_SECTION_PREFIX_CHARS = 40
 _COMMONMARK_MD = MarkdownIt("commonmark")
 _TABLE_MD = MarkdownIt("commonmark").enable("table")
 
@@ -476,7 +477,7 @@ def build_index_text(relative_doc_path: str, doc_title: str, heading_path: list[
     """Construct language-neutral context-enriched index_text within a bounded prefix budget."""
     path_part = _trim_prefix(relative_doc_path, 48) if relative_doc_path else ""
     title_part = _trim_prefix(doc_title, 36) if doc_title else ""
-    section_part = _trim_prefix(" > ".join(heading_path), 40) if heading_path else ""
+    section_part = _trim_prefix(" > ".join(heading_path), _SECTION_PREFIX_CHARS) if heading_path else ""
     header_lines = []
     if path_part or title_part:
         header_lines.append(" | ".join(part for part in (path_part, title_part) if part))
@@ -750,6 +751,13 @@ def _attributed_table_parts(texts, parts, markup, header_links, headers_by_part,
     for idx, text in enumerate(texts):
         origin = _table_part_origin(header_links, headers_by_part[idx], bodies_by_part[idx])
         if idx < len(parts):
+            copies = sorted({
+                i
+                for start, end, header, i in parts[idx].spans
+                if header and i >= 0 and (start, end) not in owned_spans[idx]
+            })
+            if copies:
+                origin["table_header_copies"] = [(i, header_links[i]) for i in copies]
             layout = _ambiguous_table_layout(parts[idx], text, markup, owned_spans[idx])
             if layout is not None:
                 origin["table_edit_origins"] = layout
@@ -770,6 +778,7 @@ class TableChunk(TypedDict):
     synthetic_prefix: bool
     table_header_links: NotRequired[list[MarkdownLink]]
     table_header_indices: NotRequired[list[int]]
+    table_header_copies: NotRequired[list[tuple[int, MarkdownLink]]]
     table_edit_origins: NotRequired[list[int | None]]
     table_body_links: NotRequired[list[MarkdownLink]]
 
@@ -815,17 +824,39 @@ def _chunk_table(  # noqa: C901
         # An inline link wider than the budget retains its source row locator.
         return 0
 
+    def fit_definitions(part):
+        # A row may cite many independent destinations. Reserve space for the
+        # definitions used in each rendered part, never the sum across the row.
+        suffix = definition_suffix(part.text)
+        if len(part.text) + len(suffix) <= maximum:
+            yield part, part.text + suffix
+            return
+        if len(part.text) == 1:
+            raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
+        middle = len(part.text) // 2
+        for start, end, _, _ in part.spans:
+            if start < middle < end:
+                # Keep a complete occurrence when possible. Otherwise append_evidence
+                # below emits its own slice or rejects an individually oversized link.
+                if start or end < len(part.text):
+                    middle = start or end
+                break
+        yield from fit_definitions(part.cut(0, middle))
+        yield from fit_definitions(part.cut(middle, len(part.text)))
+
     def oversized_parts(row, suffix, *, last_row):
         budget = maximum - len(suffix)
         if budget < 32:
-            raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
+            budget = maximum
         cells, row_markup = _table_source_cells(row, environment, header=False)
         parts = _split_oversized_row(header_cells, cells, budget)
         if not header_markup and not row_markup and all("[" not in cell for cell in (*table.headers, *row)):
             return [(part.text, idx, len(parts), {}) for idx, part in enumerate(parts)]
 
         markup = header_markup | row_markup
-        texts = [part.text + definition_suffix(part.text) for part in parts]
+        fitted = [item for part in parts for item in fit_definitions(part)]
+        parts = [part for part, _ in fitted]
+        texts = [text for _, text in fitted]
         positions = _table_evidence_positions(parts)
         headers_by_part = defaultdict(list)
         bodies_by_part = defaultdict(list)
@@ -1005,6 +1036,34 @@ class DocumentIndex(TypedDict):
     abstract_text: str | None
 
 
+def _leading_heading(text):
+    tokens = _COMMONMARK_MD.parse(text, {})
+    if tokens and tokens[0].type == "heading_open":
+        return int(tokens[0].tag[1:]), tokens[1].content
+    return None
+
+
+def reconcile_heading_edit(blocks, match, edited_text):
+    """Propagate a renamed heading through its own section and descendants."""
+    old = _leading_heading(match["text"])
+    new = _leading_heading(edited_text)
+    path = _heading_path(match)
+    if old == new or (old and (not path or old[1] != path[-1])):
+        return
+    start = blocks.index(match)
+    parent = path[:-1] if old else path
+    if new and new[0] == 1:
+        parent = []
+    replacement = [*parent, new[1]] if new else parent
+    for block in blocks[start:]:
+        current = _heading_path(block)
+        if current[: len(path)] != path:
+            break
+        if block is not match and len(current) == len(path) and block.get("section_key") != match.get("section_key"):
+            break
+        block["heading_path"] = replacement + current[len(path) :]
+
+
 def assign_section_keys(blocks: list[dict[str, object]]) -> None:
     """Assign collision-free section_key ('full > path#seq') to every chunk in order."""
     seen_counts: dict[str, int] = {}
@@ -1149,6 +1208,51 @@ def _match_edited_links(old_keys, new_keys):
     return matched
 
 
+def recover_header_copies(blocks, removed):
+    """Recover split labels persisted before explicit copy provenance existed."""
+    headers = defaultdict(dict)
+    for block in blocks:
+        if block["chunk_id"] in removed and block.get("table_header_links"):
+            links = block["table_header_links"]
+            indices = block.get("table_header_indices", range(len(links)))
+            headers[block["table_id"]].update(zip(indices, links, strict=True))
+    for block in blocks:
+        lost = headers.get(block.get("table_id"))
+        if (
+            not lost
+            or "table_body_links" not in block
+            or "table_header_copies" in block
+            or block["chunk_id"] in removed
+        ):
+            continue
+        # A body link with the same destination is a separate occurrence.
+        previous = list(_source_links(block["text"], {}))
+        labels = Counter(
+            (link["anchor"], link["href"])
+            for (_, end, link), origin in zip(previous, _rendered_table_origins(block, previous, {}), strict=True)
+            if origin is None and block["text"].startswith(": ", end)
+        )
+        for index, link in lost.items():
+            key = link["anchor"], link["href"]
+            if labels[key]:
+                block.setdefault("table_header_copies", []).append((index, link))
+                labels[key] -= 1
+
+
+def _retain_header_copies(block, previous, retained, origins):
+    if copies := block.get("table_header_copies"):
+        visible = Counter(
+            (previous[i][2]["anchor"], previous[i][2]["href"]) for i in retained.values() if origins[i] is None
+        )
+        kept = []
+        for index, link in copies:
+            key = link["anchor"], link["href"]
+            if visible[key]:
+                kept.append((index, link))
+                visible[key] -= 1
+        block["table_header_copies"] = kept
+
+
 def reconcile_table_link_edit(block, edited_text):
     """Keep copied links synthetic on edit, while treating new visible occurrences as authored."""
     if "table_body_links" not in block or (block.get("manually_modified") and "table_edit_origins" not in block):
@@ -1171,6 +1275,7 @@ def reconcile_table_link_edit(block, edited_text):
         elif owner is not None:
             headers.pop(owner)
 
+    _retain_header_copies(block, previous, retained, origins)
     bodies = [
         MarkdownLink(anchor=anchor, href=href) for (anchor, href), count in bodies_unseen.items() for _ in range(count)
     ]
@@ -1213,7 +1318,20 @@ def reconcile_paragraph_link_edit(block, edited_text):
     matches = _match_edited_links(_edit_link_keys(block["text"], previous), _edit_link_keys(edited_text, edited))
     indices = [i for i in range(len(edited)) if i not in matches or matches[i] in owned]
     block["source_edit_origins"] = indices
-    block["source_links"] = [edited[i][2] for i in indices]
+    # A hard cut can leave the start of a link in the owning slice with
+    # no parseable local occurrence. Preserve it only while the fragment survives.
+    unseen = Counter((link["anchor"], link["href"]) for link in block["source_links"])
+    for i in owned:
+        link = previous[i][2]
+        unseen[link["anchor"], link["href"]] -= 1
+    links = [edited[i][2] for i in indices]
+    if any(unseen.values()):
+        fragment = block.get("source_link_fragment") or block["text"][block["text"].rfind("[") :]
+        if fragment.startswith("[") and edited_text.endswith(fragment):
+            links.extend(
+                MarkdownLink(anchor=anchor, href=href) for (anchor, href), n in unseen.items() for _ in range(n)
+            )
+    block["source_links"] = links
 
 
 def _block_links(block, seen_headers) -> Iterator[MarkdownLink]:
@@ -1227,6 +1345,10 @@ def _block_links(block, seen_headers) -> Iterator[MarkdownLink]:
         yield from _header_occurrences(
             table_id, block.get("table_header_links", ()), seen_headers, block.get("table_header_indices")
         )
+        # A surviving repeated label is valid evidence if its original slice
+        # was removed. The source index deduplicates it against intact owners.
+        for index, link in block.get("table_header_copies", ()):
+            yield from _header_occurrences(table_id, [link], seen_headers, [index])
         yield from block["table_body_links"]
         return
     if "](" not in text and "][" not in text and "]:" not in text:
@@ -1289,6 +1411,14 @@ def _normalize_relative_href(href: str, base_dir: str) -> tuple[str, str] | None
     return validated, fragment
 
 
+def _needs_heading_evidence(heading):
+    if "[" in heading.text or not heading.heading_path:
+        return True
+    # Clipping an ancestor is harmless when the leaf still fits in full.
+    section = _trim_prefix(" > ".join(heading.heading_path), _SECTION_PREFIX_CHARS)
+    return not section.endswith(heading.heading_path[-1])
+
+
 def _pack_markdown_with_tables(
     blocks: tuple[ParsedBlock, ...], maximum: int
 ) -> list[tuple[ParsedBlock, str | None, TableBlock | None]]:
@@ -1322,7 +1452,9 @@ def _pack_markdown_with_tables(
                 isinstance(previous.locator, LineLocator)
                 and previous.heading_path == block.heading_path
                 and _is_heading_only(previous.text)
-                and not (table_obj is not None and "[" in previous.text)
+                # A table may omit the heading from its display text. Keep
+                # independent evidence when its path would be clipped in the index.
+                and not (table_obj is not None and _needs_heading_evidence(previous))
             ):
                 packed.pop()
                 merged_locator = LineLocator(
@@ -1473,6 +1605,8 @@ def chunk_document(document: ParsedDocument, config, *, structured=True):  # noq
                     if finish > end and next_start <= begin:
                         # The overlap can still place the entire occurrence in a later slice.
                         break
+                    if finish > end:
+                        item["source_link_fragment"] = value[begin:end]
                     links.append(link)
                     next_link = next(positioned, None)
                 item["source_links"] = links

@@ -43,10 +43,12 @@ from sqlalchemy import (
     insert,
     inspect,
     literal,
+    literal_column,
     or_,
     select,
     text,
     tuple_,
+    union_all,
     update,
 )
 from sqlalchemy.dialects.mysql import BINARY, LONGTEXT
@@ -269,6 +271,14 @@ class Store:
             )
         )
 
+        # The zero-chunk lookup must not decode every outline in the library.
+        await c.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS kb_empty_docs ON pc_knowledge_base_doc_index"
+                "(scope_id,document_id,result_id) WHERE json_array_length(outline_json)=0"
+            )
+        )
+
     async def initialize(self):
         async with self.engine.begin() as c:
             if self.backend == "sqlite":
@@ -470,9 +480,10 @@ class Store:
                 return
         raise RuntimeError("processing observation changed too often")  # noqa: TRY003
 
-    async def cached_vectors(self, scope, document, result_id):
+    async def cached_vectors(self, scope, document, result_id, *, embedding_profile):
         """Return {index_text_hash: list[float]} from a prior result_id for incremental vector reuse."""
-        if not result_id:
+        prior = await self.doc_index_row(scope, document, result_id) if result_id else None
+        if not prior or prior["embedding_profile"] != embedding_profile:
             return {}
         rows = await self.rows(chunks, scope_id=scope, document_id=document, result_id=result_id)
         cache = {}
@@ -482,6 +493,14 @@ class Store:
             if h and blob and len(blob) == self.dimension * 4:
                 cache[h] = list(struct.unpack(f"<{self.dimension}f", blob))
         return cache
+
+    async def _result_exists(self, scope, document, result, count):
+        if not count:
+            return await self.doc_index_row(scope, document, result) is not None
+        existing = await self.rows(chunks, scope_id=scope, document_id=document, result_id=result)
+        if existing and len(existing) != count:
+            raise RuntimeError("incomplete immutable result")  # noqa: TRY003
+        return bool(existing)
 
     async def prepare(
         self,
@@ -496,10 +515,7 @@ class Store:
         link_entries=None,
     ):
         # A result is either entirely durable (including indexes & metadata), or entirely absent.
-        existing = await self.rows(chunks, scope_id=scope, document_id=document, result_id=result)
-        if existing:
-            if len(existing) != len(blocks):
-                raise RuntimeError("incomplete immutable result")  # noqa: TRY003
+        if await self._result_exists(scope, document, result, len(blocks)):
             return
         try:
             batch_size = 500
@@ -549,7 +565,7 @@ class Store:
                     await c.execute(insert(links), link_rows[start : start + batch_size])
         except IntegrityError:
             # Concurrent deterministic preparations have identical content-addressed identities.
-            if len(await self.rows(chunks, scope_id=scope, document_id=document, result_id=result)) != len(blocks):
+            if not await self._result_exists(scope, document, result, len(blocks)):
                 raise
 
     async def blocks(self, scope, document, result):
@@ -623,6 +639,24 @@ class Store:
                 items.append({**details, "ordinal": row["ordinal"], "text": row["text"]})
             return items, total
 
+    @staticmethod
+    async def _coverage_cache(c):
+        # data_version only compares commits by other connections. total_changes
+        # covers local DML (including rollbacks). Never memoize an uncommitted view.
+        driver = (await c.get_raw_connection()).driver_connection
+        if driver.in_transaction:
+            return None
+        epoch = (
+            await c.exec_driver_sql(
+                "SELECT data_version, schema_version, total_changes() FROM pragma_data_version, pragma_schema_version"
+            )
+        ).one()
+        prior, scopes = c.info.get("kb_complete_scopes", (None, set()))
+        if prior != epoch:
+            scopes = set()
+            c.info["kb_complete_scopes"] = (epoch, scopes)
+        return scopes
+
     async def unindexed_result(self, scopes, *, only_result=None):
         indexed = (
             select(doc_index.c.result_id)
@@ -646,7 +680,14 @@ class Store:
             incomplete = incomplete.where(doc_index.c.document_id == document, doc_index.c.result_id == result)
             missing = missing.where(chunks.c.document_id == document, chunks.c.result_id == result)
         async with self.engine.connect() as c:
+            complete = await self._coverage_cache(c) if self.backend == "sqlite" and only_result is None else None
+            if complete is not None and complete.issuperset(scopes):
+                return None
             row = (await c.execute(incomplete.union_all(missing).limit(1))).first()
+            if row is None and complete is not None:
+                if len(complete) + len(scopes) > 256:
+                    complete.clear()
+                complete.update(scopes)
             return tuple(row) if row is not None else None
 
     async def indexed_results(self, scope, results):
@@ -808,23 +849,37 @@ class Store:
         async with self.engine.connect() as c:
             return [dict(row) for row in (await c.execute(stmt)).mappings()]
 
-    async def empty_identifier_docs(self, scopes, identifier, *, collection_id, path_prefix, limit):
-        # A zero-chunk revision has no first lexical row to carry its document identifiers.
+    async def empty_identifier_docs(self, scopes, identifiers, *, collection_id, path_prefix, limit):
+        """Scan empty documents once and keep independent budgets for each identifier."""
+        di = doc_index.c
         if self.backend == "sqlite":
-            identifiers = func.json_each(doc_index.c.identifiers_json).table_valued("value")
-            matches = select(1).select_from(identifiers).where(identifiers.c.value == identifier).exists()
-            empty = func.json_array_length(doc_index.c.outline_json) == 0
+            values = func.json_each(di.identifiers_json).table_valued("value")
+            identifier = values.c.value
+            source = doc_index.join(values, identifier.in_(identifiers))
+            empty = func.json_array_length(di.outline_json) == literal_column("0")
         else:
-            matches = func.json_contains(doc_index.c.identifiers_json, func.json_quote(identifier))
-            empty = func.json_length(doc_index.c.outline_json) == 0
-        stmt = select(doc_index).where(doc_index.c.scope_id.in_(scopes), empty, matches)
+            values = union_all(*(select(literal(ident).label("value")) for ident in identifiers)).subquery()
+            identifier = values.c.value
+            source = doc_index.join(values, func.json_contains(di.identifiers_json, func.json_quote(identifier)) == 1)
+            empty = func.json_length(di.outline_json) == 0
+        order = (di.scope_id, di.document_id, di.result_id)
+        rank = func.row_number().over(partition_by=identifier, order_by=order).label("position")
+        stmt = (
+            select(*order, di.relative_path, identifier.label("identifier"), rank)
+            .select_from(source)
+            .where(di.scope_id.in_(scopes), empty)
+        )
         if collection_id:
-            stmt = stmt.where(doc_index.c.collection_id == collection_id)
+            stmt = stmt.where(di.collection_id == collection_id)
         if path_prefix:
-            stmt = stmt.where(self._path_prefix_filter(doc_index.c.relative_path, path_prefix))
-        stmt = stmt.order_by(doc_index.c.scope_id, doc_index.c.document_id, doc_index.c.result_id).limit(limit)
+            stmt = stmt.where(self._path_prefix_filter(di.relative_path, path_prefix))
+        ranked = stmt.subquery()
+        stmt = select(ranked).where(ranked.c.position <= limit).order_by(ranked.c.position)
+        result = {ident: [] for ident in identifiers}
         async with self.engine.connect() as c:
-            return [dict(row) for row in (await c.execute(stmt)).mappings()]
+            for row in (await c.execute(stmt)).mappings():
+                result[row["identifier"]].append(dict(row))
+        return result
 
     async def fts_rows_for_token(self, scopes, exact_token, *, collection_id=None, path_prefix=None, limit=100):
         """Batched exact-token probe in FTS index for per-identifier signal verification."""

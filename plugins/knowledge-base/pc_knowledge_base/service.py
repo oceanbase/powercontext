@@ -40,8 +40,10 @@ from pc_knowledge_base.content import (
     parser_for,
     parser_profile,
     project_legacy_chunk_locator,
+    reconcile_heading_edit,
     reconcile_paragraph_link_edit,
     reconcile_table_link_edit,
+    recover_header_copies,
     relative_path,
 )
 from pc_knowledge_base.embedding import Embedding
@@ -621,7 +623,11 @@ class KnowledgeBase:
                         "manually_modified": False,
                     },
                     blocks,
-                    prior_result_id=None if current is None else current.content.get("result_id"),
+                    prior_result_id=(
+                        current.content.get("result_id")
+                        if current and current.content.get("embedding_profile") == self.embedding.profile
+                        else None
+                    ),
                 )
                 prepared.append((source, manifest, pinned))
             except ContentError as error:
@@ -651,7 +657,7 @@ class KnowledgeBase:
 
     async def prepare(self, scope, document, manifest, blocks, *, prior_result_id=None):
         doc_path = manifest["relative_path"]
-        collection_id = manifest.get("collection_id", "")
+        collection_id = manifest.get("collection_id") or ""
         doc_index_payload = build_doc_index(doc_path, blocks)
         doc_index_entry = {
             **doc_index_payload,
@@ -670,7 +676,7 @@ class KnowledgeBase:
 
         result = identity("result-v1", document, self.embedding.profile, enriched_blocks)
         cached = (
-            await self.store.cached_vectors(scope, document, prior_result_id)
+            await self.store.cached_vectors(scope, document, prior_result_id, embedding_profile=self.embedding.profile)
             if prior_result_id and hasattr(self.store, "cached_vectors")
             else {}
         )
@@ -732,6 +738,7 @@ class KnowledgeBase:
             if not ids.issubset({block["chunk_id"] for block in blocks}):
                 raise ContentError("Chunk not found in the current revision")  # noqa: TRY003
             if edit.operation in {"remove_chunk", "remove_chunks"}:
+                recover_header_copies(blocks, ids)
                 blocks = [block for block in blocks if block["chunk_id"] not in ids]
             else:
                 if edit.text is None:
@@ -740,6 +747,8 @@ class KnowledgeBase:
                 locator = dict(match.get("locator") or {})
                 locator.pop("line_start", None)
                 locator.pop("line_end", None)
+                if current.content["relative_path"].lower().endswith((".md", ".markdown")):
+                    reconcile_heading_edit(blocks, match, edit.text)
                 reconcile_paragraph_link_edit(match, edit.text)
                 reconcile_table_link_edit(match, edit.text)
                 match.update(text=edit.text, length=len(edit.text), locator=locator, manually_modified=True)
@@ -991,6 +1000,9 @@ class KnowledgeBase:
                 "via": via,
             })
 
+        empty_by_identifier = await self.store.empty_identifier_docs(
+            scopes, high_conf, collection_id=collection_id, path_prefix=path_prefix, limit=100
+        )
         for ident in high_conf:
             resolved_docs: list[dict[str, object]] = []
             resolved_keys: set[tuple[str, str]] = set()
@@ -1045,9 +1057,7 @@ class KnowledgeBase:
                 if resolved_docs and truncated:
                     break
 
-            empty_rows = await self.store.empty_identifier_docs(
-                scopes, ident, collection_id=collection_id, path_prefix=path_prefix, limit=100
-            )
+            empty_rows = empty_by_identifier[ident]
             for row in empty_rows:
                 head = await active_head(row["scope_id"], row["document_id"])
                 if head is not None and head.content.get("result_id") == row["result_id"]:
@@ -1511,27 +1521,30 @@ class KnowledgeBase:
         rows, total = await self.store.section_chunks(
             scope, doc_id, current.content["result_id"], section_key, offset=offset, limit=limit
         )
-        max_bytes = 64 * 1024
         selected = []
-        used_bytes = 0
-        byte_truncated = False
-        for row in rows:
-            size = len(row["text"].encode("utf-8"))
-            if selected and used_bytes + size > max_bytes:
-                byte_truncated = True
-                break
-            selected.append(row)
-            used_bytes += size
-        next_offset = offset + len(selected) if (offset + len(selected) < total or byte_truncated) else None
-        return {
+        page = {
             "document_id": doc_id,
             "revision": revision,
             "section_key": section_key,
             "items": selected,
             "total": total,
-            "truncated": next_offset is not None,
-            "next_offset": next_offset,
+            "truncated": False,
+            "next_offset": None,
         }
+        # Budget the serialized envelope, commas and metadata, including the
+        # longest possible pagination suffix. Never issue a non-advancing cursor.
+        used = len(canonical({**page, "next_offset": max(1000, total)}).encode())
+        for row in rows:
+            size = len(canonical(row).encode()) + bool(selected)
+            if used + size > 64 * 1024:
+                if not selected:
+                    fail("Section item exceeds the page budget; use the chunk endpoint", 413)
+                break
+            selected.append(row)
+            used += size
+        if selected and offset + len(selected) < total:
+            page.update(truncated=True, next_offset=offset + len(selected))
+        return page
 
     async def kb_list_links(self, request):  # noqa: C901
         scope = request.scope_id
