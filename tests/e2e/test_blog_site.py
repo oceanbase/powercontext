@@ -165,6 +165,8 @@ def test_blog_language_is_consistent_in_text_examples_and_diagrams() -> None:
         "xiaozhi-desktop/fish.gif",
         # The Lody session screenshot keeps its English interface in both editions.
         "lody-powercontext-shared-memory/pi-session-reply.png",
+        # Original AAIF Beijing Meetup presentation slide shared across locales.
+        "from-session-memory-to-context-runtime/architecture-slide.jpg",
         # Preserve the reviewed project screenshots, paired by interface language.
         *(
             f"magpie-gateway-powercontext-memory/{name}.{language}.png"
