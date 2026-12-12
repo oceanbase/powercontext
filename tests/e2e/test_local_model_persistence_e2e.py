@@ -502,7 +502,8 @@ def test_real_server_model_persistence_generation_embedding_and_migration_gate(
             "secrets": {"embedding_api_key": provider_state.embedding_key},
         })
         assert emb_apply["outcome"] == "succeeded", emb_apply
-        assert emb_ops.handle(_apply_request(_plan(emb_ops, "start"), "start-emb-c"))["outcome"] == "succeeded"
+        emb_start = emb_ops.handle(_apply_request(_plan(emb_ops, "start"), "start-emb-c"))
+        assert emb_start["outcome"] == "succeeded", emb_start
 
         with httpx.Client(base_url=emb_url, trust_env=False, timeout=15.0) as client:
             caps_c = client.get("/v1/capabilities").json()

@@ -79,6 +79,7 @@ JSON 与 console 日志共用相同的字段白名单，未登记的 extras 不�
 - **角色与 Trace 属性**：`service_role` 取 `all`、`api`、`background`、`worker` 或 `server`；JSON 身份字段映射到 `service.name`、`service.version`、`service.instance.id`、`powercontext.service.role`。源码 checkout 未安装元数据时会省略 `service_version`。执行身份（`service_instance_id`、`worker_id`）从不作为指标标签。
 - **目标与归属角色**：`service_target`（对应 `powercontext.service.target`）与 Prometheus `instance` 端点拼写一致，托管 profile 通过 `powercontext.service.api_target` / `powercontext.service.background_target` 自动下发给子进程；`service_owner_role`（对应 `powercontext.service.owner_role`）用于在筛选 API 日志时隔离后台 Worker。
 - **请求与 Scope 关联**：嵌套请求自动继承 `request_id`，定时任务不继承偶然存在的入站 `request_id`。`scope` 标记 Runtime/Worker 与 `application.scope.completed`（单位 `application`）的所属 Scope；多 Scope 请求会为每个 Scope 分别记一次参与。Span 属性 `powercontext.scope.id` 表示单一归属，`powercontext.scope.ids` 表示应用选择集。
+- **带键 Memory 清理告警** `atomic_memory.idempotency.cleanup_failed` 事件表示带键的 `remember_memory` 创建已提交，随后对过期重试键的有界清理失败。创建结果与响应不受影响，之后的带键创建会再次清理。该事件以 `WARNING` 输出，`operation` 为 `remember_memory`，`unit` 为 `atomic-memory`，`outcome` 为 `failure`，并带 `exception_type`。日志省略键、主体和记忆内容。
 - **Dashboard 状态读取告警**：`dashboard.processing.failed` 警告记录处理状态片段读取失败（不含请求/响应正文），`reason` 区分 `deadline_expired`（3 秒读取期限到期）、`api_error`（内部 API 返回失败）与 `unexpected_timeout`（未到期限发生 `TimeoutError`），并保留 `duration_ms`、`status_code`、`error_code`、`error_category`（片段仍返回空正文、不可缓存错误响应；仅凭该事件不能确定期限到期原因）。
 - **容错降级**：日志初始化失败不阻断处理；格式化或写入失败时，每个 handler 最多向 stderr 输出一次无内容的 `observability.log_failed`。
 

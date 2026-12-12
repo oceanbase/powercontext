@@ -67,6 +67,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.artifacts import StableHandle
+from powercontext.builtin.artifacts.atomic_memory.models import AtomicMemoryContent
 from powercontext.builtin.artifacts.experience.recurrence import (
     RecurrenceMatch,
     RecurrenceObservation,
@@ -81,6 +82,7 @@ from powercontext.builtin.persistence.atomic_memory_evidence_schema import (
     ATOMIC_MEMORY_EVIDENCE_HISTORY_TABLE,
     SOURCE_EVIDENCE_BINDINGS_TABLE,
 )
+from powercontext.builtin.persistence.atomic_memory_idempotency import DIGEST_VERSION, RETENTION, request_digest
 from powercontext.builtin.persistence.candidates import decode_candidate_proposal_envelope
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import (
@@ -88,6 +90,7 @@ from powercontext.builtin.persistence.errors import (
     InvalidStoredPayloadError,
     RepositoryNotFoundError,
 )
+from powercontext.builtin.persistence.supervision import database_utc_now
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_HANDLES_TABLE,
     ARTIFACT_HEADS_TABLE,
@@ -97,6 +100,7 @@ from powercontext.builtin.persistence.tables import (
     ARTIFACT_SOURCE_LOCATORS_TABLE,
     ARTIFACT_TAGS_TABLE,
     ARTIFACTS_TABLE,
+    ATOMIC_MEMORY_IDEMPOTENCY_TABLE,
     CANDIDATE_HEADS_TABLE,
     CANDIDATE_VERSIONS_TABLE,
     MEMORY_ENTRY_HEADS_TABLE,
@@ -184,6 +188,7 @@ RecordType = Literal[
     "source_collect_target",
     "skill_package",
     "artifact_revision",
+    "atomic_memory_idempotency",
     "artifact_handle",
     "artifact_lineage_source",
     "artifact_source_locator",
@@ -368,6 +373,20 @@ _SPECS: dict[RecordType, _RecordSpec] = {
         ("content", "created_at", "created_by", "restored_from_revision", "rollback_reason", "metadata"),
         schema_version=3,
         earlier_payloads={2: ("content", "created_at", "created_by", "restored_from_revision", "rollback_reason")},
+    ),
+    "atomic_memory_idempotency": _RecordSpec(
+        ATOMIC_MEMORY_IDEMPOTENCY_TABLE,
+        ("namespace_digest",),
+        (
+            "digest_version",
+            "request_digest",
+            "scope_id",
+            "artifact_id",
+            "revision",
+            "state_version",
+            "created_at",
+            "expires_at",
+        ),
     ),
     "artifact_handle": _RecordSpec(
         ARTIFACT_HANDLES_TABLE,
@@ -1072,6 +1091,9 @@ async def _export_rows(
     spec = _SPECS[kind]
     if spec.scope_field is not None:
         predicate = spec.table.c[spec.scope_field].in_(scopes)
+        if kind == "atomic_memory_idempotency":
+            # An expired receipt has no replay semantics and does not need to travel.
+            predicate &= spec.table.c.expires_at > await database_utc_now(connection)
         if kind in {"memory_entry_version", "memory_entry_head"}:
             predicate &= (
                 select(ARTIFACTS_TABLE.c.artifact_id)
@@ -1594,6 +1616,21 @@ def _validate_record_values(record: _Record, /) -> None:  # noqa: C901 - one ver
             raise BundleFormatError("scope external reference has invalid value digest")
     elif kind == "scope_creation_request":
         strings("request_digest", "scope_id")
+    elif kind == "atomic_memory_idempotency":
+        strings("request_digest", "scope_id", "artifact_id", "created_at", "expires_at")
+        integers("digest_version", "revision", positive=True)
+        integers("state_version")
+        if payload["digest_version"] != DIGEST_VERSION:
+            raise BundleCompatibilityError("unsupported Atomic Memory retry digest version")
+        if payload["revision"] != 1:
+            raise BundleFormatError("Atomic Memory retry receipt must bind the creation revision")
+        for digest in (identity["namespace_digest"], payload["request_digest"]):
+            if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+                raise BundleFormatError("Atomic Memory retry receipt has an invalid digest")
+        _validate_datetime_text(payload["created_at"])
+        _validate_datetime_text(payload["expires_at"])
+        if datetime.fromisoformat(payload["expires_at"]) - datetime.fromisoformat(payload["created_at"]) != RETENTION:
+            raise BundleFormatError("Atomic Memory retry receipt has invalid retention")
     elif kind == "source_journal_head":
         integers("position")
     elif kind == "source_definition":
@@ -1992,6 +2029,8 @@ def _validate_dependencies(
 
         for record in _iter_records(source):
             _validate_record_dependencies(record, contains)
+            if record.record_type == "atomic_memory_idempotency":
+                _validate_atomic_memory_receipt(record, index)
             _validate_candidate_record(record, index, candidate_decoder)
             _validate_observation_record(record, index)
             _validate_skill_package_dependency(record, packages)
@@ -2129,6 +2168,29 @@ async def _validate_target_tag_sets(
     except BundleFormatError:
         return False
     return True
+
+
+def _validate_atomic_memory_receipt(record: _Record, index: sqlite3.Connection, /) -> None:
+    payload = record.payload
+    creation_identity = {
+        "scope_id": payload["scope_id"],
+        "family": "atomic-memory",
+        "artifact_id": payload["artifact_id"],
+        "revision": payload["revision"],
+    }
+    document = index.execute(
+        "SELECT document FROM identities WHERE record_type = 'artifact_revision' AND identity = ?",
+        (_identity_key(creation_identity),),
+    ).fetchone()
+    if document is None:
+        raise BundleFormatError("Atomic Memory retry receipt references missing creation revision")
+    try:
+        content = AtomicMemoryContent.model_validate_json(base64.b64decode(document[0], validate=True))
+        digest = request_digest(content, version=payload["digest_version"])
+    except ValueError as error:
+        raise BundleFormatError("Atomic Memory retry receipt references invalid creation content") from error
+    if digest != payload["request_digest"]:
+        raise BundleFormatError("Atomic Memory retry receipt digest does not match creation content")
 
 
 def _validate_observation_record(record: _Record, index: sqlite3.Connection, /) -> None:
@@ -2584,6 +2646,18 @@ def _unique_identities(record: _Record, /) -> Iterator[dict[str, Any]]:
             yield identity
 
 
+def _dependency_document(record: _Record, /) -> bytes | None:
+    if record.record_type in {"candidate_version", "source_definition"}:
+        return _canonical_json(_record_document(record))
+    if (
+        record.record_type == "artifact_revision"
+        and record.identity["family"] == "atomic-memory"
+        and record.identity["revision"] == 1
+    ):
+        return record.payload["content"]["base64"].encode("ascii")
+    return None
+
+
 @contextmanager
 def _identity_index(source: Path, /) -> Iterator[sqlite3.Connection]:
     index_path = _temporary_path(Path(tempfile.gettempdir()), suffix=".identities.sqlite3")
@@ -2608,13 +2682,7 @@ def _identity_index(source: Path, /) -> Iterator[sqlite3.Connection]:
             try:
                 connection.execute(
                     "INSERT INTO identities (record_type, identity, document) VALUES (?, ?, ?)",
-                    (
-                        record.record_type,
-                        _identity_key(record.identity),
-                        _canonical_json(_record_document(record))
-                        if record.record_type in {"candidate_version", "source_definition"}
-                        else None,
-                    ),
+                    (record.record_type, _identity_key(record.identity), _dependency_document(record)),
                 )
                 for identity in _unique_identities(record):
                     connection.execute(

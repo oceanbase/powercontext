@@ -17,6 +17,10 @@ description: 创建、验证并恢复经过校验的 PowerContext 逻辑归档�
 - SQLite 物理文件不能直接用于 OceanBase，原生 SQL dump 也不会执行应用层的范围筛选与搜索投影重建；schema migration 负责升级表结构，不替代 Scope 级逻辑迁移。
 - Checksum 用于验证归档数据完整性（不包含生产者签名认证），恢复前仍会执行完整的领域解码与依赖校验。
 
+归档包含所选 scope 中未过期的 Atomic Memory 重试回执，并保留原到期时间。在该时间窗口内，恢复后可用同一个键重试
+`remember_memory` 并得到原创建结果，仍须满足相同的 scope、主体和授权检查。归档保存的是键摘要。新增此记录类型前
+生成的归档仍可读取，其中原本未保存的重试绑定无法恢复。
+
 ## 前提条件
 
 安装与源数据创建时同一 PowerContext revision 的 CLI，并设置与源部署一致的 `POWERCONTEXT_HOME`（未设置时默认读取操作系统用户数据目录中的 `powercontext.db`）：

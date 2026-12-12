@@ -1961,6 +1961,27 @@
     ]
   },
   {
+    "id": "sqlite-memory-1-6-deedec9b-v1",
+    "serverCommit": "deedec9bcdf1272a4a6d2e0fea5db0b71b57d4ec",
+    "contractSha256": "419278292c9065144d081c7cb369b8ff2fcd4161c8c56052a97b5dcfa6b89d52",
+    "artifactSha256": "4aea81977845c40bd670a3a1207d0374ef151857d4592772369cf0fe603161bf",
+    "operations": [
+      "get_access_principal",
+      "get_artifact_revision",
+      "get_capabilities",
+      "get_connection_identity",
+      "get_default_scope",
+      "get_liveness",
+      "get_readiness",
+      "get_scope",
+      "get_server_info",
+      "get_stats",
+      "list_scopes",
+      "remember_memory",
+      "search_memory"
+    ]
+  },
+  {
     "id": "sqlite-processing-status-2672c76a-v1",
     "serverCommit": "2672c76ac9bd25635e49a567f6963da614036b73",
     "contractSha256": "f6687da0f5db1e8ac227156cedda2364db89c5665147de9d0561b73c6880a0e3",
@@ -2003,6 +2024,27 @@
     ]
   },
   {
+    "id": "sqlite-memory-1-6-0d1bfe33-v1",
+    "serverCommit": "0d1bfe33a3b894086b9c6e5c324b70f85df7cb73",
+    "contractSha256": "727649c606e096a92d88e56959e24e751df9398fd90175464b59f44b98cd40b6",
+    "artifactSha256": "0480c6c1cb945cc6908bca03b4c11b99903438da19f19f4f58bc53401b19af1d",
+    "operations": [
+      "get_access_principal",
+      "get_artifact_revision",
+      "get_capabilities",
+      "get_connection_identity",
+      "get_default_scope",
+      "get_liveness",
+      "get_readiness",
+      "get_scope",
+      "get_server_info",
+      "get_stats",
+      "list_scopes",
+      "remember_memory",
+      "search_memory"
+    ]
+  },
+  {
     "id": "sqlite-candidate-approval-03a4bb50-v1",
     "serverCommit": "03a4bb50850b907ee78b67dec0557ff30d3e2a4f",
     "contractSha256": "44bf89b77bead625d51da921ca317068041d1d5aea8dd8632bcfc0bf447bada3",
@@ -2028,6 +2070,27 @@
     "serverCommit": "19bec80e2120c8c4eae8e420768f00ff2cb74fe3",
     "contractSha256": "72650c82272bf04fed94885723f6b5076801d09d2c74ce86636b61110b5666e1",
     "artifactSha256": "3707d0d5daec0516a65b89a78b6138b35714d98f539df80926c61bb569e7506f",
+    "operations": [
+      "get_access_principal",
+      "get_artifact_revision",
+      "get_capabilities",
+      "get_connection_identity",
+      "get_default_scope",
+      "get_liveness",
+      "get_readiness",
+      "get_scope",
+      "get_server_info",
+      "get_stats",
+      "list_scopes",
+      "remember_memory",
+      "search_memory"
+    ]
+  },
+  {
+    "id": "sqlite-memory-1-6-151f3552-v1",
+    "serverCommit": "151f3552202d2cb1d19f225398fc08ee8031df98",
+    "contractSha256": "d2f79b1d4ff399d13755b29d173adfa97b7d4d7236e55b7d6b358f3e70eb9302",
+    "artifactSha256": "411f9fc42b9a235cef2dcac62bbbd6350557b91e91a963c53e51084efd88695a",
     "operations": [
       "get_access_principal",
       "get_artifact_revision",
@@ -2088,10 +2151,52 @@
     ]
   },
   {
+    "id": "sqlite-memory-1-6-a01f145e-v1",
+    "serverCommit": "a01f145ee9be7a648b995989588ddf426c3f79fb",
+    "contractSha256": "b8a653c5ae83031f4a11fbf95d5ed905dc3062716ae2b8474f6d09b7a3d1ee9e",
+    "artifactSha256": "7b8e2794301f026c3600138fc548d1ff4d44cf6613656d1890caf4f78ce38603",
+    "operations": [
+      "get_access_principal",
+      "get_artifact_revision",
+      "get_capabilities",
+      "get_connection_identity",
+      "get_default_scope",
+      "get_liveness",
+      "get_readiness",
+      "get_scope",
+      "get_server_info",
+      "get_stats",
+      "list_scopes",
+      "remember_memory",
+      "search_memory"
+    ]
+  },
+  {
     "id": "sqlite-release-1.6.2-45d2166d-v1",
     "serverCommit": "45d2166da8a95de1874550d90d5b18638e597668",
     "contractSha256": "e0ccca8d6cfbf937eca897d56fbd3fffc66ad195ef63074d11519cfb6f70f709",
     "artifactSha256": "d4552bb113ea6914d81502f687e6df9843d20431657f211faf0568ba5a03ac81",
+    "operations": [
+      "get_access_principal",
+      "get_artifact_revision",
+      "get_capabilities",
+      "get_connection_identity",
+      "get_default_scope",
+      "get_liveness",
+      "get_readiness",
+      "get_scope",
+      "get_server_info",
+      "get_stats",
+      "list_scopes",
+      "remember_memory",
+      "search_memory"
+    ]
+  },
+  {
+    "id": "sqlite-memory-1-6-812af6f8-v1",
+    "serverCommit": "812af6f84d1e0ea883fa419f35a40502bf033fdb",
+    "contractSha256": "a5210ec0b65dadc34096aa479280bf446847cf409f63d69192e873af64472ac2",
+    "artifactSha256": "c3329780ecbf5fa235e1b34053d068615d30cc632473518898a83d1ef703b917",
     "operations": [
       "get_access_principal",
       "get_artifact_revision",
@@ -2214,10 +2319,52 @@
     ]
   },
   {
+    "id": "sqlite-memory-1-6-5cedf446-v1",
+    "serverCommit": "5cedf44689cd6b6693f8a309574a7f84bee3e393",
+    "contractSha256": "cd2356e67be3cefdb925865e60055559da455c9f516403b9399150813e8d7b4c",
+    "artifactSha256": "1786fdc662aab3934b852898b975ca699e2038e5cd168d5fe0e02d68b3af35c9",
+    "operations": [
+      "get_access_principal",
+      "get_artifact_revision",
+      "get_capabilities",
+      "get_connection_identity",
+      "get_default_scope",
+      "get_liveness",
+      "get_readiness",
+      "get_scope",
+      "get_server_info",
+      "get_stats",
+      "list_scopes",
+      "remember_memory",
+      "search_memory"
+    ]
+  },
+  {
     "id": "sqlite-early-release-6857412e-v1",
     "serverCommit": "6857412e8192da74fcb96eb0b034aad2d8daab13",
     "contractSha256": "4c4c26cd78c047375e211e824836d8d445e3b2a64ba39739192f0aa9227c40ee",
     "artifactSha256": "3f569b816cbce4f74a2dc3edc5509ac54db895df31d2fb63e17426dbd22daa91",
+    "operations": [
+      "get_access_principal",
+      "get_artifact_revision",
+      "get_capabilities",
+      "get_connection_identity",
+      "get_default_scope",
+      "get_liveness",
+      "get_readiness",
+      "get_scope",
+      "get_server_info",
+      "get_stats",
+      "list_scopes",
+      "remember_memory",
+      "search_memory"
+    ]
+  },
+  {
+    "id": "sqlite-memory-1-6-0620373b-v1",
+    "serverCommit": "0620373b29ac4485b04906c56820250725f1e791",
+    "contractSha256": "5428988bc60e0b3dd3e28fa9629894ae842183361b201be0b8033e674d370c76",
+    "artifactSha256": "c5f7ac3b212e5a4cf4626d983b2de53c49856bf2f6b43c7f5e26b14fb61afa40",
     "operations": [
       "get_access_principal",
       "get_artifact_revision",
@@ -2258,12 +2405,14 @@
     "authenticatedClients": [
       "179a2d669c75611c23b19401e5f9f65a387bbd9a73518d23622c2fcd1dd7bf24",
       "4c4c26cd78c047375e211e824836d8d445e3b2a64ba39739192f0aa9227c40ee",
-      "95b9d3245f0b10db97df57fde8400533b8f3f637bf6970b3d27832c3c02be0d7"
+      "95b9d3245f0b10db97df57fde8400533b8f3f637bf6970b3d27832c3c02be0d7",
+      "5428988bc60e0b3dd3e28fa9629894ae842183361b201be0b8033e674d370c76"
     ],
     "loopbackClients": [
       "179a2d669c75611c23b19401e5f9f65a387bbd9a73518d23622c2fcd1dd7bf24",
       "4c4c26cd78c047375e211e824836d8d445e3b2a64ba39739192f0aa9227c40ee",
-      "95b9d3245f0b10db97df57fde8400533b8f3f637bf6970b3d27832c3c02be0d7"
+      "95b9d3245f0b10db97df57fde8400533b8f3f637bf6970b3d27832c3c02be0d7",
+      "5428988bc60e0b3dd3e28fa9629894ae842183361b201be0b8033e674d370c76"
     ]
   },
   {
@@ -2299,6 +2448,28 @@
     "serverCommit": "9169c032febd01be06fe4f3dfb863eb3c51040f6",
     "contractSha256": "4c4c26cd78c047375e211e824836d8d445e3b2a64ba39739192f0aa9227c40ee",
     "artifactSha256": "dd07389b290fc7d418e1b88652cd9333c62bb432a85e8453eec95e3eedba0f99",
+    "operations": [
+      "get_access_principal",
+      "get_artifact_revision",
+      "get_capabilities",
+      "get_connection_identity",
+      "get_default_scope",
+      "get_liveness",
+      "get_readiness",
+      "get_scope",
+      "get_server_info",
+      "get_stats",
+      "list_atomic_memories",
+      "list_scopes",
+      "remember_memory",
+      "search_memory"
+    ]
+  },
+  {
+    "id": "sqlite-memory-1-6-8e033e8b-v1",
+    "serverCommit": "8e033e8bbe2fd600125f04e0441182cfe9376e90",
+    "contractSha256": "5428988bc60e0b3dd3e28fa9629894ae842183361b201be0b8033e674d370c76",
+    "artifactSha256": "1e10e2a5e6ecda7eaba3b1312fafbff9842b1d9014fc761e4543a2e84c65a4bc",
     "operations": [
       "get_access_principal",
       "get_artifact_revision",
