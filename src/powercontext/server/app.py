@@ -1488,6 +1488,12 @@ class _RuntimeNotReadyError(RuntimeError):
     """Raised when an application operation is called without a Runtime binding."""
 
 
+class _TaskOutcomePayloadValidationError(AccessInvalidRequestError):
+    def __init__(self, validation_error: PydanticValidationError) -> None:
+        super().__init__("resource")
+        self.validation_error = validation_error
+
+
 class _PreconditionRequiredError(RuntimeError):
     """Raised when an Artifact mutation omits If-Match."""
 
@@ -6641,6 +6647,8 @@ async def _authorization_payload(request: Request, operation: Operation[Any, Any
     try:
         validated = request_type.model_validate(value)
     except ValueError as error:
+        if operation.operation_id == RECORD_TASK_OUTCOME.operation_id and isinstance(error, PydanticValidationError):
+            raise _TaskOutcomePayloadValidationError(error) from error
         raise AccessInvalidRequestError("resource") from error
     return {**path_values, **cast(Mapping[str, Any], validated.model_dump(mode="json"))}
 
@@ -7491,6 +7499,38 @@ def _validation_error_details(error: RequestValidationError | PydanticValidation
     return details
 
 
+def _task_outcome_validation_details(error: PydanticValidationError) -> list[dict[str, Any]]:
+    item_fields = {
+        "observations": {"text", "basis", "evidence"},
+        "checks": {"name", "status", "details", "basis", "evidence"},
+        "produced_artifacts": set(ArtifactReference.model_fields),
+        "remaining_work": set(),
+    }
+    object_fields = {
+        "handoff_receipt_ref": {"name", "source_id", "locator"},
+        "stop_reason": {"kind", "condition", "basis", "evidence"},
+    }
+    outcome_fields = {"schema", "trust", "objective", "status", "summary", *item_fields, *object_fields}
+    details: list[dict[str, Any]] = []
+    for item in error.errors(include_input=False, include_context=False, include_url=False):
+        location = item["loc"]
+        public_location: list[str | int] = ["body"]
+        # Only publish schema fields and list indexes, never caller-controlled path segments.
+        if location and location[0] in RecordTaskOutcomeRequest.model_fields:
+            public_location.append(location[0])
+        if len(location) >= 2 and location[0] == "outcome" and location[1] in outcome_fields:
+            field = str(location[1])
+            public_location.append(field)
+            if len(location) >= 3 and field in item_fields and isinstance(location[2], int):
+                public_location.append(location[2])
+                if len(location) >= 4 and location[3] in item_fields[field]:
+                    public_location.append(location[3])
+            elif len(location) >= 3 and field in object_fields and location[2] in object_fields[field]:
+                public_location.append(location[2])
+        details.append({"loc": public_location, "type": item["type"]})
+    return details
+
+
 def _set_error_headers(response: Response, error: Exception) -> None:
     if isinstance(error, DreamError) and error.code == "capacity_exceeded":
         response.headers["Retry-After"] = "1"
@@ -7716,7 +7756,17 @@ def _map_access_error(error: Exception) -> tuple[int, str, str, dict[str, Any] |
     if isinstance(error, AccessConflictError):
         return status.HTTP_409_CONFLICT, error.code, "The Access Binding conflicts with current state.", None
     if isinstance(error, AccessInvalidRequestError):
-        return status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_access_request", "The Access request is invalid.", None
+        details = (
+            {"errors": _task_outcome_validation_details(error.validation_error)}
+            if isinstance(error, _TaskOutcomePayloadValidationError)
+            else None
+        )
+        return (
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "invalid_access_request",
+            "The Access request is invalid.",
+            details,
+        )
     if isinstance(error, AccessUnavailableError):
         return status.HTTP_503_SERVICE_UNAVAILABLE, error.code, "Access Control is unavailable.", None
     return None

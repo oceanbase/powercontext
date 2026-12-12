@@ -632,6 +632,62 @@ def test_access_binding_replace_is_generic_and_atomic() -> None:
     asyncio.run(scenario())
 
 
+def test_task_outcome_pre_authorization_validation_returns_safe_field_details() -> None:
+    async def scenario() -> None:
+        async with SQLiteProfile.open(SQLiteConfig(), tables=ACCESS_TABLES) as profile:
+            repository = RelationalAccessRepository(profile.database)
+            service = AccessControlService(
+                BuiltinAuthorizationProvider(repository),
+                relationships=repository,
+                audit=repository,
+            )
+            bob_bearer = "bob-token"
+            payload: dict[str, Any] = {
+                "scope_id": "scope-a",
+                "source_id": "outcome-a",
+                "outcome": {
+                    "schema": "powercontext.task-outcome.v1",
+                    "trust": "untrusted_observation",
+                    "objective": "Review a task",
+                    "status": "private-test-status",
+                    "summary": "Review completed",
+                    "observations": [],
+                    "checks": [
+                        {
+                            "name": "Build",
+                            "status": "passed",
+                            "evidence": [],
+                            "private-test-field": "private-test-value",
+                        }
+                    ],
+                    "produced_artifacts": [{"family": "memory", "revision": 1}],
+                    "remaining_work": [" "],
+                },
+            }
+            async with _client(_app(service, principal=BOB, token=bob_bearer)) as client:
+                invalid = await client.post("/v1/work/outcomes/record", headers=_auth(bob_bearer), json=payload)
+                assert invalid.status_code == 422
+                error = invalid.json()["error"]
+                assert error["code"] == "invalid_access_request"
+                assert error["details"]["errors"] == [
+                    {"loc": ["body", "outcome", "status"], "type": "enum"},
+                    {"loc": ["body", "outcome", "observations"], "type": "too_short"},
+                    {"loc": ["body", "outcome", "checks", 0, "basis"], "type": "missing"},
+                    {"loc": ["body", "outcome", "checks", 0], "type": "extra_forbidden"},
+                    {"loc": ["body", "outcome", "produced_artifacts", 0, "artifact_id"], "type": "missing"},
+                    {"loc": ["body", "outcome", "remaining_work", 0], "type": "string_pattern_mismatch"},
+                ]
+                assert "private-test-" not in invalid.text
+
+                payload["outcome"]["observations"] = [{"text": "Build completed", "basis": "declared", "evidence": []}]
+                payload["outcome"].update(status="succeeded", checks=[], produced_artifacts=[], remaining_work=[])
+                denied = await client.post("/v1/work/outcomes/record", headers=_auth(bob_bearer), json=payload)
+                assert denied.status_code == 403
+                assert denied.json()["error"]["details"] is None
+
+    asyncio.run(scenario())
+
+
 def test_connector_checkpoint_routes_enforce_the_nested_scope_boundary() -> None:
     async def scenario() -> None:
         async with SQLiteProfile.open(SQLiteConfig(), tables=ACCESS_TABLES) as profile:
