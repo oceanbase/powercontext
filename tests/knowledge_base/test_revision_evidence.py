@@ -99,14 +99,19 @@ def test_edit_updates_title_descendants_signals_and_links(tmp_path):
     asyncio.run(scenario())
 
 
-def test_edit_preserves_cross_slice_link_until_fragment_is_removed(tmp_path):
+@pytest.mark.parametrize("references", [False, True])
+def test_edit_preserves_cross_slice_link_until_fragment_is_removed(tmp_path, references):
     async def scenario():
         async with fixtures.indexed_library(tmp_path) as (kb, store, ingest):
-            await ingest("src", "c", "guide.md", "x" * 302 + " [" + "a" * 78 + "](d.md) " + "z" * 430)
+            beginning = "x [x][x] " if references else ""
+            source = beginning.ljust(302, "x") + " [" + "a" * 78 + "](d.md) " + "z" * 430
+            if references:
+                source += "\n\n[x]: x.md"
+            await ingest("src", "c", "guide.md", source)
             for prefix in ("y", "z"):
                 result = await edit_first(kb, store, new=lambda s, p=prefix: p + s[1:])
-                (edge,) = await store.links_out("s1", "src", result)
-                assert edge["target_path"] == "d.md"
+                edges = await store.links_out("s1", "src", result)
+                assert sorted(e["target_path"] for e in edges) == (["d.md", "x.md"] if references else ["d.md"])
             result = await edit_first(kb, store, new=lambda s: s.split("[")[0])
             assert not await store.links_out("s1", "src", result)
 

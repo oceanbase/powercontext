@@ -1326,7 +1326,14 @@ def reconcile_paragraph_link_edit(block, edited_text):
         unseen[link["anchor"], link["href"]] -= 1
     links = [edited[i][2] for i in indices]
     if any(unseen.values()):
-        fragment = block.get("source_link_fragment") or block["text"][block["text"].rfind("[") :]
+        fragment = block.get("source_link_fragment")
+        if not fragment:
+            # Legacy slices include rendered reference definitions after the
+            # source body. Find the unfinished spelling before those definitions.
+            loc = block.get("locator") or {}
+            end = loc.get("block_char_end", len(block["text"])) - loc.get("block_char_start", 0)
+            fragment = block["text"][block["text"].rfind("[", 0, end) :]
+            block["source_link_fragment"] = fragment
         if fragment.startswith("[") and edited_text.endswith(fragment):
             links.extend(
                 MarkdownLink(anchor=anchor, href=href) for (anchor, href), n in unseen.items() for _ in range(n)
@@ -1606,7 +1613,7 @@ def chunk_document(document: ParsedDocument, config, *, structured=True):  # noq
                         # The overlap can still place the entire occurrence in a later slice.
                         break
                     if finish > end:
-                        item["source_link_fragment"] = value[begin:end]
+                        item["source_link_fragment"] = text[begin - start :]
                     links.append(link)
                     next_link = next(positioned, None)
                 item["source_links"] = links
