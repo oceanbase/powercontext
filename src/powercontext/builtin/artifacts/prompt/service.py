@@ -121,8 +121,12 @@ class PromptService:
     async def write_assignment(self, scope_id: str, entry_id: str | None, revision: int, /) -> PromptAssignment | None:
         if self._assignment_writer is None:
             raise PromptError("prompt_customization_unavailable")
-        if entry_id is not None and entry_id not in self.registry.system_prompts:
-            raise PromptError("unknown_system_prompt_id")
+        if entry_id is not None:
+            entry = self.registry.system_prompts.get(entry_id)
+            if entry is None:
+                raise PromptError("unknown_system_prompt_id")
+            if any(self.registry.capabilities[key].reason == "injected_component" for key in entry.keys):
+                raise PromptError("system_prompt_assignment_injected_component")
         return await self._assignment_writer(scope_id, entry_id, revision)
 
     async def _assignment_id(self, scope_id: str, /) -> str | None:
