@@ -12,15 +12,415 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Server-owned persistence for Runtime prepare diagnostics."""
+"""Server-owned persistence and retention for Runtime prepare diagnostics."""
 
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.types import LargeBinary
+
+from powercontext._logging import log_safely
 from powercontext.builtin.persistence.context_prepare_diagnostics import ContextPrepareDiagnosticsRepository
+from powercontext.builtin.persistence.database import AsyncDatabase
+from powercontext.builtin.persistence.tables import CONTEXT_PREPARE_DIAGNOSTICS_TABLE
 from powercontext.builtin.runtime.application import BuiltinRuntime
 from powercontext.server.context import current_principal, current_request_id
+from powercontext.server.settings import DiagnosticsConfig
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_CHUNK_SIZE = 1000
+# Keep one DELETE below SQLite's conservative 999-variable default as well as
+# larger MySQL/OceanBase limits; a cleanup chunk may be configured up to 100k.
+_DELETE_PARAMETER_BATCH = 900
 
 
-def diagnostic_sink(application):
-    if not isinstance(application, BuiltinRuntime):
+@dataclass(frozen=True, slots=True)
+class DiagnosticsRetentionPolicy:
+    retention_days: int | None = None
+    max_records: int | None = None
+    max_bytes: int | None = None
+
+    @classmethod
+    def from_config(cls, config: DiagnosticsConfig) -> DiagnosticsRetentionPolicy:
+        return cls(
+            retention_days=config.retention_days,
+            max_records=config.max_records,
+            max_bytes=config.max_bytes,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class DiagnosticsSweep:
+    deleted_rows: int = 0
+    deleted_bytes: int = 0
+    remaining_rows: int = 0
+
+
+def _payload_bytes():
+    table = CONTEXT_PREPARE_DIAGNOSTICS_TABLE
+    # CAST to a binary type so SQLite's length() counts UTF-8 bytes rather than characters.
+    # MySQL/OceanBase already count bytes for LENGTH(), so one expression stays consistent.
+    return sum(
+        func.coalesce(func.length(func.cast(table.c[name], LargeBinary)), 0)
+        for name in ("receipt_payload", "diagnostics_payload", "prepared_content", "query_text")
+    )
+
+
+class _ScopeStream:
+    """One Scope's keyset cursor over (finished_at, record_id)."""
+
+    def __init__(self, scope_id: str) -> None:
+        self.scope_id = scope_id
+        self.cursor: tuple[datetime, str] | None = None
+        self.rows: list[Any] = []
+        self.exhausted = False
+
+
+class PrepareDiagnosticsRetention:
+    """Age, row and byte bounds for the server-wide prepare diagnostic store.
+
+    Cleanup walks each Scope with the existing (scope_id, finished_at, record_id)
+    index and merges the per-Scope streams by (finished_at, record_id), so a
+    global oldest-first delete never needs an unindexed sort over the whole table.
+    """
+
+    def __init__(self, chunk_size: int = DEFAULT_CHUNK_SIZE) -> None:
+        if chunk_size < 1:
+            raise ValueError("chunk_size must be positive")  # noqa: TRY003
+        self._chunk_size = chunk_size
+
+    async def sweep(
+        self,
+        database: AsyncDatabase,
+        policy: DiagnosticsRetentionPolicy,
+        *,
+        dry_run: bool = False,
+        max_chunks: int | None = None,
+    ) -> DiagnosticsSweep:
+        table = CONTEXT_PREPARE_DIAGNOSTICS_TABLE
+        size = _payload_bytes()
+        state = _SweepState()
+        initial_rows = await self._count(database, table)
+        initial_bytes = await self._total_bytes(database, size)
+        scopes = await self._scopes(database)
+        cutoff = None if policy.retention_days is None else datetime.now(UTC) - timedelta(days=policy.retention_days)
+
+        if cutoff is not None:
+            await self._delete_oldest(
+                database,
+                table,
+                size,
+                [_ScopeStream(scope_id) for scope_id in scopes],
+                extra=table.c.finished_at < cutoff,
+                initial_rows=initial_rows,
+                initial_bytes=initial_bytes,
+                row_limit=None,
+                byte_limit=None,
+                state=state,
+                dry_run=dry_run,
+                max_chunks=max_chunks,
+            )
+
+        if policy.max_records is not None:
+            await self._delete_oldest(
+                database,
+                table,
+                size,
+                [_ScopeStream(scope_id) for scope_id in scopes],
+                initial_rows=initial_rows,
+                initial_bytes=initial_bytes,
+                row_limit=policy.max_records,
+                byte_limit=None,
+                state=state,
+                dry_run=dry_run,
+                max_chunks=max_chunks,
+            )
+
+        if policy.max_bytes is not None:
+            await self._delete_oldest(
+                database,
+                table,
+                size,
+                [_ScopeStream(scope_id) for scope_id in scopes],
+                initial_rows=initial_rows,
+                initial_bytes=initial_bytes,
+                row_limit=None,
+                byte_limit=policy.max_bytes,
+                state=state,
+                dry_run=dry_run,
+                max_chunks=max_chunks,
+            )
+
+        remaining = max(0, initial_rows - state.deleted_rows) if dry_run else await self._count(database, table)
+        return DiagnosticsSweep(
+            deleted_rows=state.deleted_rows,
+            deleted_bytes=state.deleted_bytes,
+            remaining_rows=remaining,
+        )
+
+    async def _scopes(self, database: AsyncDatabase) -> list[str]:
+        table = CONTEXT_PREPARE_DIAGNOSTICS_TABLE
+        async with database.transaction() as connection:
+            return list((await connection.execute(select(table.c.scope_id).distinct())).scalars())
+
+    async def _count(self, database: AsyncDatabase, table) -> int:
+        async with database.transaction() as connection:
+            return int((await connection.execute(select(func.count()).select_from(table))).scalar_one())
+
+    async def _total_bytes(self, database: AsyncDatabase, size) -> int:
+        async with database.transaction() as connection:
+            return int((await connection.execute(select(func.coalesce(func.sum(size), 0)))).scalar_one())
+
+    async def _delete_oldest(
+        self,
+        database: AsyncDatabase,
+        table,
+        size,
+        streams: list[_ScopeStream],
+        *,
+        extra=None,
+        initial_rows: int,
+        initial_bytes: int,
+        row_limit: int | None,
+        byte_limit: int | None,
+        state: _SweepState,
+        dry_run: bool,
+        max_chunks: int | None,
+    ) -> None:
+        while max_chunks is None or state.chunks < max_chunks:
+            async with database.transaction() as connection:
+                if row_limit is not None:
+                    current = (
+                        initial_rows - state.deleted_rows
+                        if dry_run
+                        else int((await connection.execute(select(func.count()).select_from(table))).scalar_one())
+                    )
+                    excess = max(0, current - row_limit)
+                    if excess == 0:
+                        break
+                    batch_limit = min(self._chunk_size, excess)
+                    byte_excess = None
+                elif byte_limit is not None:
+                    current = (
+                        initial_bytes - state.deleted_bytes
+                        if dry_run
+                        else int((await connection.execute(select(func.coalesce(func.sum(size), 0)))).scalar_one())
+                    )
+                    byte_excess = max(0, current - byte_limit)
+                    if byte_excess == 0:
+                        break
+                    batch_limit = self._chunk_size
+                else:
+                    batch_limit = self._chunk_size
+                    byte_excess = None
+
+                selected = await self._take(
+                    connection,
+                    table,
+                    size,
+                    streams,
+                    extra=extra,
+                    limit=batch_limit,
+                    byte_target=byte_excess,
+                    after=state.boundary if dry_run else None,
+                )
+                if not selected:
+                    break
+                selected_bytes = sum(int(row.payload_bytes or 0) for row in selected)
+                if dry_run:
+                    deleted = len(selected)
+                else:
+                    deleted = await self._delete_rows(connection, table, selected)
+                    if deleted == 0:
+                        # Another sweep removed the rows we selected; do not turn
+                        # its progress into a second deletion budget.
+                        break
+                state.deleted_rows += deleted
+                state.deleted_bytes += selected_bytes
+                state.update_boundary(selected)
+                state.chunks += 1
+                if not dry_run and deleted < len(selected):
+                    # A concurrent sweep removed part of this batch. Stop here;
+                    # the next sweep recomputes the remaining budget.
+                    break
+
+    async def _delete_rows(self, connection: AsyncConnection, table, selected: list[Any]) -> int:
+        deleted = 0
+        record_ids = [row.record_id for row in selected]
+        for start in range(0, len(record_ids), _DELETE_PARAMETER_BATCH):
+            result = await connection.execute(
+                delete(table).where(table.c.record_id.in_(record_ids[start : start + _DELETE_PARAMETER_BATCH]))
+            )
+            deleted += int(result.rowcount or 0)
+        return deleted
+
+    async def _refill(
+        self,
+        connection: AsyncConnection,
+        table,
+        size,
+        streams: list[_ScopeStream],
+        extra,
+        after: tuple[datetime, str] | None = None,
+    ) -> bool:
+        any_rows = False
+        for stream in streams:
+            if stream.rows or stream.exhausted:
+                any_rows = any_rows or bool(stream.rows)
+                continue
+            statement = select(
+                table.c.scope_id,
+                table.c.record_id,
+                table.c.finished_at,
+                size.label("payload_bytes"),
+            ).where(table.c.scope_id == stream.scope_id)
+            if extra is not None:
+                statement = statement.where(extra)
+            if after is not None:
+                finished_at, record_id = after
+                statement = statement.where(
+                    or_(
+                        table.c.finished_at > finished_at,
+                        and_(table.c.finished_at == finished_at, table.c.record_id > record_id),
+                    )
+                )
+            if stream.cursor is not None:
+                finished_at, record_id = stream.cursor
+                statement = statement.where(
+                    or_(
+                        table.c.finished_at > finished_at,
+                        and_(table.c.finished_at == finished_at, table.c.record_id > record_id),
+                    )
+                )
+            rows = list(
+                (
+                    await connection.execute(
+                        statement.order_by(table.c.finished_at, table.c.record_id).limit(self._chunk_size)
+                    )
+                ).all()
+            )
+            stream.rows = rows
+            stream.exhausted = len(rows) < self._chunk_size
+            any_rows = any_rows or bool(rows)
+        return any_rows
+
+    async def _take(
+        self,
+        connection: AsyncConnection,
+        table,
+        size,
+        streams: list[_ScopeStream],
+        *,
+        extra,
+        limit: int | None,
+        byte_target: int | None,
+        after: tuple[datetime, str] | None = None,
+    ) -> list[Any]:
+        selected: list[Any] = []
+        selected_bytes = 0
+        while limit is None or len(selected) < limit:
+            # Refill every empty stream before comparing, so a Scope's next row is
+            # considered before an already-buffered newer row from another Scope.
+            await self._refill(connection, table, size, streams, extra, after)
+            candidates = [
+                (stream.rows[0].finished_at, stream.rows[0].record_id, stream) for stream in streams if stream.rows
+            ]
+            if not candidates:
+                break
+            stream = min(candidates)[2]
+            row = stream.rows.pop(0)
+            selected.append(row)
+            selected_bytes += int(row.payload_bytes or 0)
+            self._advance(streams, [row])
+            if byte_target is not None and selected_bytes >= byte_target:
+                break
+        return selected
+
+    def _advance(self, streams: list[_ScopeStream], selected: list[Any]) -> None:
+        by_scope = {}
+        for row in selected:
+            by_scope[row.scope_id] = row
+        for stream in streams:
+            row = by_scope.get(stream.scope_id)
+            if row is not None:
+                stream.cursor = (row.finished_at, row.record_id)
+
+
+class _SweepState:
+    def __init__(self) -> None:
+        self.deleted_rows = 0
+        self.deleted_bytes = 0
+        self.chunks = 0
+        # Dry-run planned deletions form an oldest-first prefix of the global
+        # (finished_at, record_id) order. Later phases resume after this bounded
+        # cursor instead of passing every planned record_id to NOT IN.
+        self.boundary: tuple[datetime, str] | None = None
+
+    def update_boundary(self, rows: list[Any]) -> None:
+        for row in rows:
+            key = (row.finished_at, row.record_id)
+            if self.boundary is None or key > self.boundary:
+                self.boundary = key
+
+
+@asynccontextmanager
+async def retention_monitor(database: AsyncDatabase, config: DiagnosticsConfig) -> AsyncIterator[None]:
+    sweep_seconds = config.sweep_seconds
+    if not config.has_bounds or sweep_seconds is None or sweep_seconds <= 0:
+        yield
+        return
+    policy = DiagnosticsRetentionPolicy.from_config(config)
+    retention = PrepareDiagnosticsRetention()
+
+    async def run() -> None:
+        try:
+            report = await retention.sweep(database, policy, max_chunks=1)
+            _log_sweep("startup", report)
+        except Exception as error:
+            log_safely(logger, logging.WARNING, "prepare diagnostics startup sweep failed", exc_info=error)
+        while True:
+            await asyncio.sleep(sweep_seconds)
+            try:
+                report = await retention.sweep(database, policy)
+                _log_sweep("scheduled", report)
+            except Exception as error:
+                log_safely(logger, logging.WARNING, "prepare diagnostics scheduled sweep failed", exc_info=error)
+
+    task = asyncio.create_task(run(), name="powercontext-prepare-diagnostics")
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+def _log_sweep(trigger: str, report: DiagnosticsSweep) -> None:
+    log_safely(
+        logger,
+        logging.INFO,
+        "prepare diagnostics sweep",
+        extra={
+            "trigger": trigger,
+            "deleted_rows": report.deleted_rows,
+            "deleted_bytes": report.deleted_bytes,
+            "remaining_rows": report.remaining_rows,
+        },
+    )
+
+
+def diagnostic_sink(application, *, enabled: bool = True):
+    if not enabled or not isinstance(application, BuiltinRuntime):
         return None
     principal = current_principal()
     request_id = current_request_id()

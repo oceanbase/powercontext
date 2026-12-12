@@ -161,9 +161,12 @@ Inspection uses selected-Scope read authorization and completed audit, without m
 
 ### Context diagnostics
 
-The built-in Server captures prepare diagnostics without an enable switch. Capture uses a separate
-`pc_context_prepare_diagnostics` store for all Scopes and actual recall rounds. Standalone SDK use does not write
-this Server store. Records have no expiry, retention limit or cleanup action.
+The built-in Server captures prepare diagnostics by default (`POWERCONTEXT_SERVER_DIAGNOSTICS_ENABLED`). Capture uses a
+separate `pc_context_prepare_diagnostics` store for all Scopes and actual recall rounds. Standalone SDK use does not write
+this Server store. The default is permanent retention; an operator can opt into age, row-count or payload-byte bounds,
+run `powercontext server diagnostics cleanup`, and enable the scheduled sweep. Bounds delete oldest-first and never rewrite
+existing rows; disabling capture stops new rows without deleting them and is not re-enabled by an upgrade. Cleanup output
+and logs contain counts and bytes only.
 
 Capture starts after initial request validation, Scope admission and authorization of referenced Scopes it will read. Calls rejected
 before that boundary have no diagnostic record. Each observed execution attempts one best-effort write for its

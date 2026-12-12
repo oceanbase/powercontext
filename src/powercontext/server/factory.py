@@ -228,6 +228,15 @@ def create_server_app(  # noqa: C901
             _log_in_memory_database_warning()
         from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
 
+        diagnostics = resolved.diagnostics
+        _log_lifecycle(
+            "server.prepare_diagnostics",
+            ("prepare diagnostics: capture=disabled" if not diagnostics.enabled else "prepare diagnostics: capture=on")
+            + f" retention_days={diagnostics.retention_days}"
+            + f" max_records={diagnostics.max_records}"
+            + f" max_bytes={diagnostics.max_bytes}"
+            + f" sweep_seconds={diagnostics.sweep_seconds}",
+        )
         await asyncio.to_thread(
             prepare_server_storage,
             resolved,
@@ -414,6 +423,9 @@ def create_server_app(  # noqa: C901
                 )
                 await _remove_legacy_topic_owners(active_access_control)
             readiness_probe.bind(runtime)
+            from powercontext.server.context_diagnostics import retention_monitor
+
+            await resources.enter_async_context(retention_monitor(runtime.primary_database, diagnostics))
             app.state.plugin_api_max_body_bytes = resolved.plugin_api_max_body_bytes
             app.state.application = runtime
             app.state.dashboard_runtime = runtime
@@ -506,6 +518,7 @@ def create_server_app(  # noqa: C901
     app.state.builtin_readiness_probe = readiness_probe
     app.state.readiness_probe = readiness_probe
     app.state.source_content_max_chars = resolved.source_content_max_chars
+    app.state.diagnostics_enabled = resolved.diagnostics.enabled
     # Admission must see the outward send; only non-buffering instrumentation
     # wraps it so early rejections retain the same correlation and observations.
     app.add_middleware(HttpAdmissionMiddleware, max_concurrent_requests=resolved.http.max_concurrent_requests)
