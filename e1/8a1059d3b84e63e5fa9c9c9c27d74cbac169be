@@ -1,0 +1,26 @@
+src/powercontext/builtin/runtime/artifact_processing.py
+  s_0030ea3c43626b::t_b2606574395151 76,2047,2244,2246,2328
+src/powercontext/builtin/processing_diagnostics.py
+  s_0030ea3c43626b::t_b2606574395151 371-379,390,747
+tests/builtin/runtime/test_processing_scheduler.py
+  s_0030ea3c43626b::t_4c1d14f6ee7e31 316-344
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e18a1059d3b84e63e5fa9c9c9c27d74cbac169be",
+  "prompts": {},
+  "sessions": {
+    "s_0030ea3c43626b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a16808-92a2-7910-a001-450647b62309",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_b2606574395151": 35
+  }
+}
