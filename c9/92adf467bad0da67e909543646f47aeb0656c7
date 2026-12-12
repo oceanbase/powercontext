@@ -1,6 +1,7 @@
 plugins/knowledge-base/pc_knowledge_base/service.py
   h_d8db45f291afbe 1088,1290-1291
   s_7f765d4c7223be::t_72e4dd1d1a49e8 1114
+  s_7f765d4c7223be::t_8c29a02e7b5b8d 1114
 plugins/knowledge-base/pc_knowledge_base/store.py
   h_d8db45f291afbe 20,141-203,202-203,359,379-390,540-541,670-673
 tests/knowledge_base/test_retrieval_optimization.py
