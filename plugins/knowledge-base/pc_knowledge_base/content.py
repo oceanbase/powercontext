@@ -1078,14 +1078,52 @@ def _section_runs(blocks):
         yield list(group)
 
 
+def _relevel_heading(blocks, start, old, new):
+    # A demoted heading may now belong to its previous sibling. Recover the
+    # preceding stack from first slices since path depth misses skipped levels.
+    preceding_path = _heading_path(blocks[start - 1]) if start else []
+    ancestors = {}
+    for section in _section_runs(blocks[:start]):
+        path = _heading_path(section[0])
+        if path and path == preceding_path[: len(path)]:
+            ancestors[len(path)] = section[0]
+    stack = []
+    for depth, title in enumerate(preceding_path, 1):
+        ancestor = ancestors.get(depth)
+        heading = _leading_heading(ancestor["text"]) if ancestor else None
+        stack.append((heading[0] if heading else depth, title))
+
+    for section in _section_runs(blocks[start:]):
+        block = section[0]
+        if block is blocks[start]:
+            level, title = new
+        else:
+            path = _heading_path(block)
+            if not path:
+                break
+            heading = _leading_heading(block["text"])
+            level = heading[0] if heading else len(path)
+            title = path[-1]
+            if level <= min(old[0], new[0]):
+                break
+        while stack and stack[-1][0] >= level:
+            stack.pop()
+        stack.append((level, title))
+        for part in section:
+            part["heading_path"] = [name for _, name in stack]
+
+
 def reconcile_heading_edit(blocks, match, edited_text):
-    """Propagate a renamed heading through its own section and descendants."""
+    """Update affected section paths after editing a leading Markdown heading."""
     old = _leading_heading(match["text"])
     new = _leading_heading(edited_text)
     path = _heading_path(match)
     if old == new or (old and (not path or old[1] != path[-1])):
         return
     start = blocks.index(match)
+    if old and new and old[0] != new[0]:
+        _relevel_heading(blocks, start, old, new)
+        return
     parent = path[:-1] if old else path
     if new:
         parent = parent[: new[0] - 1]
@@ -1097,7 +1135,7 @@ def reconcile_heading_edit(blocks, match, edited_text):
             break
         if block is not match and len(current) == len(path) and block.get("section_key") != match.get("section_key"):
             break
-        if block is not match and new and (not old or new[0] != old[0]) and current != path:
+        if block is not match and new and not old and current != path:
             # A newly inserted heading cannot adopt a following peer or ancestor.
             heading = _leading_heading(block["text"])
             if (heading[0] if heading else len(current)) <= new[0]:
@@ -1258,6 +1296,12 @@ def _match_edited_links(old_keys, new_keys):
             else:
                 remaining.append(new)
         unmatched_new = remaining
+    # Use the slice boundary only after contextual matches. A new identical
+    # link can be prepended to a copy whose original right context survives.
+    if 0 in unmatched_old and 0 in unmatched_new:
+        anchor, href, spelling, preceding, _ = old_keys[0]
+        if not preceding and new_keys[0][:4] == (anchor, href, spelling, ""):
+            matched[0] = 0
     return matched
 
 
@@ -1312,9 +1356,16 @@ def _keeps_link_fragment(edited_text, fragment):
     if not fragment.startswith("["):
         return False
     if edited_text.endswith(fragment):
-        return True
-    _, separator, definitions = edited_text.rpartition(fragment + "\n\n")
-    return bool(separator) and not _COMMONMARK_MD.parse(definitions, {})
+        start = len(edited_text) - len(fragment)
+    else:
+        prefix, separator, definitions = edited_text.rpartition(fragment + "\n\n")
+        if not separator or _COMMONMARK_MD.parse(definitions, {}):
+            return False
+        start = len(prefix)
+    # Complete just the opening bracket for CommonMark. Its source position
+    # must still parse as a link, even when the rest spans multiple slices.
+    probe = edited_text[: start + 1] + "]()" + edited_text[start + 1 :]
+    return any(begin == start for begin, _, _ in _source_links(probe, {}))
 
 
 def _discard_removed_table_fragments(block, edited_text, headers, bodies_unseen):

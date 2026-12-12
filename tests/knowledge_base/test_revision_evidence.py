@@ -99,6 +99,85 @@ def test_edit_updates_title_descendants_signals_and_links(tmp_path):
     asyncio.run(scenario())
 
 
+def test_edit_preserves_original_markdown_lines(tmp_path):
+    async def scenario():
+        async with fixtures.indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("src", "c", "guide.md", "# Guide\n\nOriginal body.")
+            result = await edit_chunk(kb, store, new=lambda _: "# Guide\n\nNew\nbody.")
+            (block,) = await store.blocks("s1", "src", result)
+            assert block["manually_modified"] is True
+            assert (block["locator"]["line_start"], block["locator"]["line_end"]) == (1, 3)
+
+    asyncio.run(scenario())
+
+
+def test_demoting_heading_reparents_former_children(tmp_path):
+    async def scenario():
+        async with fixtures.indexed_library(tmp_path) as (kb, store, ingest):
+            source = "# Guide\n\n## Old\n\n#### Nested\n\n### Child\n\n#### Leaf\n\n## Next"
+            await ingest("src", "c", "guide.md", source)
+            result = await edit_chunk(kb, store, index=1, new=lambda _: "### New")
+            index = await store.doc_index_row("s1", "src", result)
+            assert [entry["heading_path"] for entry in index["outline_json"]] == [
+                ["Guide"],
+                ["Guide", "New"],
+                ["Guide", "New", "Nested"],
+                ["Guide", "Child"],
+                ["Guide", "Child", "Leaf"],
+                ["Guide", "Next"],
+            ]
+            result = await edit_chunk(kb, store, index=5, new=lambda _: "#### Next")
+            index = await store.doc_index_row("s1", "src", result)
+            assert index["outline_json"][-1]["heading_path"] == ["Guide", "Child", "Next"]
+
+    asyncio.run(scenario())
+
+
+def test_promoting_heading_adopts_former_siblings_until_next_peer(tmp_path):
+    async def scenario():
+        async with fixtures.indexed_library(tmp_path) as (kb, store, ingest):
+            source = "# Guide\n\n### Parent\n\n#### Old\n\n#### Sibling\n\n### Peer"
+            await ingest("src", "c", "guide.md", source)
+            result = await edit_chunk(kb, store, index=2, new=lambda _: "### New")
+            index = await store.doc_index_row("s1", "src", result)
+            assert [entry["heading_path"] for entry in index["outline_json"]] == [
+                ["Guide"],
+                ["Guide", "Parent"],
+                ["Guide", "New"],
+                ["Guide", "New", "Sibling"],
+                ["Guide", "Peer"],
+            ]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("table", [False, True])
+@pytest.mark.parametrize("change", ["escape", "fence", "inline"])
+def test_edit_disables_split_markdown_link(tmp_path, table, change):
+    async def scenario():
+        async with fixtures.indexed_library(tmp_path) as (kb, store, ingest):
+            body = "x" * 347 + " [orders_daily](old.md)"
+            if table:
+                body = "| Name |\n| --- |\n| [orders_daily" + "x" * 400 + "](old.md) |"
+            await ingest("src", "c", "guide.md", body, overlap=0)
+            head = await kb.ctx.reads("s1").get("src")
+            (edge,) = await store.links_out("s1", "src", head.content["result_id"])
+            assert edge["target_path"] == "old.md"
+
+            def disable(text):
+                assert "[" in text and "old.md" not in text
+                if change == "escape":
+                    return text.replace("[", r"\[")
+                if change == "fence":
+                    return "~~~\n" + text
+                return f"`{text}`"
+
+            result = await edit_chunk(kb, store, new=disable)
+            assert not await store.links_out("s1", "src", result)
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("references", [False, True])
 def test_edit_preserves_cross_slice_link_until_fragment_is_removed(tmp_path, references):
     async def scenario():

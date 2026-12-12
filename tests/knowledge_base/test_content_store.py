@@ -233,7 +233,8 @@ def test_link_positions_follow_commonmark_lines_after_unicode_separator():
     assert label in evidence["text"]
 
 
-def test_editing_an_overlapping_paragraph_preserves_authored_link_counts(tmp_path):
+@pytest.mark.parametrize("prefix_size", [319, 329])
+def test_editing_an_overlapping_paragraph_preserves_authored_link_counts(tmp_path, prefix_size):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, MagicMock
 
@@ -242,7 +243,7 @@ def test_editing_an_overlapping_paragraph_preserves_authored_link_counts(tmp_pat
     async def scenario():
         async with indexed_library(tmp_path) as (kb, store, ingest):
             label = "[dict](d.md)"
-            source = "x" * 329 + " " + label + " " + "z" * 430
+            source = "x" * prefix_size + " " + label + " " + "z" * 430
             await ingest("src", "c", "guide.md", source, max_chars=360, overlap=40)
             head = await kb.ctx.reads("s1").get("src")
             head.lineage = SimpleNamespace(sources=[])
@@ -268,7 +269,9 @@ def test_editing_an_overlapping_paragraph_preserves_authored_link_counts(tmp_pat
 
             unrelated = copied["text"][:-1] + "!"
             await edit(unrelated, 0)
-            await edit(unrelated + " additional " + label, 1)
-            await edit(unrelated, 0)
+            adjacent = unrelated.replace(label + " ", label + ": ")
+            await edit(adjacent, 0)
+            await edit(adjacent + " additional " + label, 1)
+            await edit(adjacent, 0)
 
     asyncio.run(scenario())

@@ -352,6 +352,7 @@ plugin = ArtifactPlugin(
 - 按字段查同一 Scope 和本插件 family 中的活跃版本，可用
   `ctx.reads(scope_id).active_content_values(integer_field="count", equals=0, string_field="result_id")`。
   两个字段都须为顶层字段，且分别符合整数和字符串类型。结果按 Artifact ID 排序，每项包含 ID 和字符串值。
+  `integer_field` 和 `string_field` 都必须是匹配 `[a-zA-Z_][a-zA-Z0-9_]{0,127}` 的 ASCII 标识符，最多 128 个字符。
   续页时将末项 ID 传为 `after`。每页默认 100 项，最多 500 项。
 - **操作出处**：接口中的直接写入不自动记录“谁做了什么”。需要出处时，可像上例一样将操作提交为 Source，再由 `generate` 写入新版本并引用。
 - **管理插件专属 Scope**：调用 `ctx.scopes.create(...)` 和 `ctx.scopes.update(scope_id, expected_version=..., ...)` 需具备 `server.admin`（更新不存在的 Scope 返回 404，非本插件创建返回 403）；`ctx.scopes.list()` 返回本插件创建且调用者可读的 Scope。

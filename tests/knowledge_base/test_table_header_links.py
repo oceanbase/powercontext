@@ -295,7 +295,8 @@ def test_later_row_retains_two_identical_authored_header_links_and_its_body_link
 
 
 @pytest.mark.parametrize("mode", ["packed", "per_row"])
-def test_edit_split_table_body_keeps_copied_prefix_and_authored_links_distinct(tmp_path, mode):
+@pytest.mark.parametrize("prepend", [False, True])
+def test_edit_split_table_body_keeps_copied_prefix_and_authored_links_distinct(tmp_path, mode, prepend):
     async def scenario():
         async with fixtures.indexed_library(tmp_path) as (kb, store, ingest):
             label = "[alpha](a.md)"
@@ -309,7 +310,7 @@ def test_edit_split_table_body_keeps_copied_prefix_and_authored_links_distinct(t
             chunks = await store.blocks("s1", "src", head.content["result_id"])
             edited = chunks[1]
             copied = edited["text"].replace("zz", "zy", 1)
-            assert copied.startswith(label)
+            assert copied.startswith(f"{label}: id | B: ")
             target_hash = hashlib.sha256(b"a.md").hexdigest()
 
             async def apply(new_text, expected_in_slice):
@@ -328,11 +329,18 @@ def test_edit_split_table_body_keeps_copied_prefix_and_authored_links_distinct(t
                 assert sum(link["result_id"] == head.content["result_id"] for link in incoming) == len(edges)
 
             await apply(copied, 0)
-            await apply(f"{copied} authored {label}", 1)
+            copied = copied.replace(": id", ": key", 1)
             await apply(copied, 0)
             await apply(f"{copied} authored {label}", 1)
+            await apply(copied, 0)
             # Removing the rendered copy must preserve the identical, newly authored occurrence.
-            await apply(f"{copied.removeprefix(label)} authored {label}", 1)
+            if prepend:
+                authored = f"{label} is a new body reference. "
+                await apply(authored + copied, 1)
+                await apply(authored + copied.removeprefix(label), 1)
+            else:
+                await apply(f"{copied} authored {label}", 1)
+                await apply(f"{copied.removeprefix(label)} authored {label}", 1)
 
     asyncio.run(scenario())
 

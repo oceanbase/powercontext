@@ -744,14 +744,11 @@ class KnowledgeBase:
                 if edit.text is None:
                     raise ContentError("edit_chunk requires text")  # noqa: TRY003
                 match = next(block for block in blocks if block["chunk_id"] == edit.chunk_id)
-                locator = dict(match.get("locator") or {})
-                locator.pop("line_start", None)
-                locator.pop("line_end", None)
                 if current.content["relative_path"].lower().endswith((".md", ".markdown")):
                     reconcile_heading_edit(blocks, match, edit.text)
                 reconcile_paragraph_link_edit(match, edit.text)
                 reconcile_table_link_edit(match, edit.text)
-                match.update(text=edit.text, length=len(edit.text), locator=locator, manually_modified=True)
+                match.update(text=edit.text, length=len(edit.text), manually_modified=True)
             assign_section_keys(blocks)
             manifest = await self.prepare(
                 request.scope_id,

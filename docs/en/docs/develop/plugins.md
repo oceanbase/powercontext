@@ -388,6 +388,7 @@ plugin = ArtifactPlugin(
 - To inspect a field across active heads in the same Scope and plugin family, use
   `ctx.reads(scope_id).active_content_values(integer_field="count", equals=0, string_field="result_id")`.
   It returns pairs of Artifact ID and string value in Artifact ID order. Both fields must be top-level and match the specified types.
+  Both `integer_field` and `string_field` must be ASCII identifiers matching `[a-zA-Z_][a-zA-Z0-9_]{0,127}` (at most 128 characters).
   Pass the last returned ID as `after` to continue. The default page size is 100 and the maximum is 500.
 - Writes in APIs do not record who did what. When you need that provenance, submit the operation as a Source, as in the
   example above, and let `generate` write the new revision referencing it.

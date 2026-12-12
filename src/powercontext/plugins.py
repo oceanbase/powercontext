@@ -548,7 +548,11 @@ class ArtifactReads(Protocol):
     async def active_content_values(
         self, *, integer_field: str, equals: int, string_field: str, after: str | None = None, limit: int = 100
     ) -> tuple[tuple[str, str], ...]:
-        """Read (artifact ID, string field) from active content matching a top-level integer field, ordered by ID."""
+        """Read (artifact ID, string field) from active content matching a top-level integer field, ordered by ID.
+
+        Both ``integer_field`` and ``string_field`` must be top-level ASCII identifiers matching
+        ``[a-zA-Z_][a-zA-Z0-9_]{0,127}`` (at most 128 characters).
+        """
         ...
 
     async def by_source(self, ref: SourceRef, /) -> tuple[ArtifactSnapshot, ...]: ...
