@@ -1100,13 +1100,25 @@ fn responses_sse(resp: &serde_json::Value) -> String {
         out.push_str(&data.to_string());
         out.push_str("\n\n");
     };
+    // Even a foreground provider can return a pending snapshot. Its items are still in flight.
+    let pending_event = match resp.get("status").and_then(Value::as_str) {
+        Some("queued") => Some("response.queued"),
+        Some("in_progress") => Some("response.in_progress"),
+        _ => None,
+    };
     let mut created = resp.clone();
-    created["status"] = json!("in_progress");
+    if pending_event.is_none() {
+        created["status"] = json!("in_progress");
+    }
     created["output"] = json!([]);
     if created.get("error").is_some() {
         created["error"] = Value::Null;
     }
     push("response.created", json!({"response": created}));
+    if let Some(event) = pending_event {
+        push(event, json!({"response": resp}));
+        return out;
+    }
     let items = resp.get("output").and_then(Value::as_array);
     for (output_index, item) in items.into_iter().flatten().enumerate() {
         if item.get("type").and_then(Value::as_str) == Some("reasoning") {
@@ -1754,6 +1766,15 @@ fn to_canonical_chat(chat: OpenAiChatRequest) -> Result<CanonicalRequest, String
 /// developer/system 消息保留原 role 与 type，function_call 等专有 item、以及
 /// Codex 放工具定义的 `additional_tools` 这类不在白名单里的 item 也不被改写。
 fn to_canonical_responses(r: OpenAiResponsesRequest) -> Result<CanonicalRequest, String> {
+    // Responses streaming replays one provider snapshot. It cannot follow a background job.
+    if r.stream == Some(true)
+        && r.extra
+            .get("background")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+    {
+        return Err("background Responses require stream to be false or omitted".into());
+    }
     let mut messages = Vec::with_capacity(r.input.len());
     for item in r.input {
         let role = item.get("role").and_then(|v| v.as_str()).unwrap_or("");
@@ -3170,6 +3191,18 @@ pub(crate) mod tests {
 
     #[test]
     fn replay_terminal_event_follows_response_status() {
+        for (status, event) in [
+            ("queued", "response.queued"),
+            ("in_progress", "response.in_progress"),
+        ] {
+            let pending = serde_json::json!({
+                "id": "resp_pending", "status": status,
+                "output": [{"type": "message", "status": "in_progress", "content": []}]
+            });
+            let events = sse_events(&responses_sse(&pending));
+            assert_eq!(event_types(&events), ["response.created", event]);
+            assert_eq!(events[1]["response"], pending);
+        }
         let failed = serde_json::json!({
             "id": "resp_1", "object": "response", "status": "failed", "output": [],
             "error": {"code": "server_error", "message": "upstream failed"}
