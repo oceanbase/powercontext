@@ -55,7 +55,8 @@ DreamOperation = Literal[
 DreamStatus = Literal["queued", "running", "succeeded", "failed"]
 DreamOutcome = Literal["proposed", "no_change", "needs_evidence"]
 DreamIntent = Literal["create", "corroborate", "refine", "correct", "derive"]
-DREAM_PROMPT_VERSION = "powercontext.dream.v1.4"
+DREAM_PROMPT_VERSION = "powercontext.dream.v1.5"
+LEGACY_DREAM_PROMPT_VERSION = "powercontext.dream.v1.4"
 
 
 class DreamError(PowerContextError, ValueError):
@@ -343,3 +344,57 @@ class DreamPlan(BaseModel):
             valid = isinstance(self.proposal, ExperienceContent) and self.intent in intents
         if not valid:
             raise DreamError("invalid_generation_output")
+
+
+class RefineExperienceDreamPlan(DreamPlan):
+    """Only the Experience proposal branch is reachable for this operation."""
+
+    proposal: ExperienceContent | None = None
+
+
+class DeriveSkillDreamPlan(DreamPlan):
+    proposal: SkillContent | None = None
+
+
+class ReviseSkillDreamPlan(DreamPlan):
+    proposal: SkillContent | None = None
+
+
+class ReviseProfileDreamPlan(DreamPlan):
+    proposal: ProfileWriteContent | None = None
+
+
+class ReviseMemoryDreamPlan(DreamPlan):
+    proposal: AtomicMemoryContent | None = None
+
+
+class ReviseTopicMemoryDreamPlan(DreamPlan):
+    proposal: TopicMemoryContent | None = None
+
+
+class RefreshHandoffDreamPlan(DreamPlan):
+    proposal: HandoffContent | None = None
+
+
+class RevisePromptDreamPlan(DreamPlan):
+    proposal: PromptContent | None = None
+
+
+class ReviseTagsDreamPlan(DreamPlan):
+    proposal: TagChangeProposal | None = None
+
+
+# Per-operation output schemas keep the prompted JSON contract small enough for
+# one bounded provider request. The service still validates the plan against the
+# operation binding, so a narrowed schema never widens the accepted contract.
+DREAM_PLAN_TYPES: dict[DreamOperation, type[DreamPlan]] = {
+    "refine_experience": RefineExperienceDreamPlan,
+    "derive_skill": DeriveSkillDreamPlan,
+    "revise_skill": ReviseSkillDreamPlan,
+    "revise_profile": ReviseProfileDreamPlan,
+    "revise_memory": ReviseMemoryDreamPlan,
+    "revise_topic_memory": ReviseTopicMemoryDreamPlan,
+    "refresh_handoff": RefreshHandoffDreamPlan,
+    "revise_prompt": RevisePromptDreamPlan,
+    "revise_tags": ReviseTagsDreamPlan,
+}

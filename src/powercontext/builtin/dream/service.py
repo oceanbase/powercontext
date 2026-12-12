@@ -48,7 +48,7 @@ from powercontext.builtin.dream.bindings import (
     operation_spec,
     operations_for_binding,
 )
-from powercontext.builtin.dream.generation import DreamGenerationInput, DreamGenerator
+from powercontext.builtin.dream.generation import DreamGenerationInput, DreamGenerator, LLMDreamGenerator
 from powercontext.builtin.dream.models import (
     DREAM_PROMPT_VERSION,
     CreateDreamRunRequest,
@@ -88,7 +88,11 @@ from powercontext.builtin.persistence.processing_intents import ArtifactProcessi
 from powercontext.builtin.persistence.profile import ProfilePolicyRepository
 from powercontext.builtin.persistence.tables import CANDIDATE_HEADS_TABLE, SCOPES_TABLE
 from powercontext.builtin.processing_diagnostics import (
+    ProcessingDiagnostics,
+    ProcessingFailureReason,
+    ProcessingStage,
     allow_processing_failure_log,
+    attach_diagnostics,
     safe_classify_processing_error,
     safe_log_fields,
 )
@@ -382,11 +386,13 @@ class DreamService:
         run = record.run
         if record.request is None:
             raise DreamError("dream_request_unavailable")
-        if (
-            self.generator is None
-            or self.generator.config_id != run.model_config_id
-            or run.prompt_version != DREAM_PROMPT_VERSION
-        ):
+        if self.generator is None or self.generator.config_id != run.model_config_id:
+            raise DreamError("capability_unavailable")
+        if isinstance(self.generator, LLMDreamGenerator):
+            supports_prompt_version = self.generator.supports_prompt_version(run.prompt_version)
+        else:
+            supports_prompt_version = run.prompt_version == DREAM_PROMPT_VERSION
+        if not supports_prompt_version:
             raise DreamError("capability_unavailable")
         await self._authorize(run.scope_id, record.principal_id, "contribute")
         prompt_definition = None
@@ -420,6 +426,7 @@ class DreamService:
         generated = await self.generator.generate(
             DreamGenerationInput(
                 operation=run.operation,
+                prompt_version=run.prompt_version,
                 target_evidence_id=_target_evidence_id(record.request),
                 evidence=resolved.projection,
                 profile_policy=record.profile_policy,
@@ -442,10 +449,34 @@ class DreamService:
         if generated.usage.requests > 1 or (
             generated.usage.output_tokens is not None and generated.usage.output_tokens > run.budget.max_output_tokens
         ):
-            raise DreamError("budget_exceeded")
+            raise attach_diagnostics(
+                DreamError("budget_exceeded"),
+                ProcessingDiagnostics(
+                    stage=ProcessingStage.GENERATION,
+                    reason=ProcessingFailureReason.USAGE_LIMIT,
+                    effective_budget=run.budget.max_output_tokens,
+                    failure_location="requests" if generated.usage.requests > 1 else "output-tokens",
+                    validation_rule=(
+                        "max_requests_per_attempt" if generated.usage.requests > 1 else "max_output_tokens_per_attempt"
+                    ),
+                ),
+            )
         if record.request is None:
             raise DreamError("dream_request_unavailable")
-        operation_spec(run.operation).validator(generated.output, record.request)
+        try:
+            operation_spec(run.operation).validator(generated.output, record.request)
+        except DreamError as error:
+            if error.code != "invalid_generation_output":
+                raise
+            raise attach_diagnostics(
+                error,
+                ProcessingDiagnostics(
+                    stage=ProcessingStage.BUSINESS_VALIDATION,
+                    reason=ProcessingFailureReason.INVALID_OUTPUT,
+                    failure_location="operation-contract",
+                    validation_rule=f"{run.operation}:operation_contract",
+                ),
+            ) from error
         plan = _supported_plan(record, generated.output, resolved)
         if isinstance(plan.proposal, TagChangeProposal) and plan.proposal.after_tags == before_tags:
             plan = DreamPlan(outcome="no_change", reason="The proposed labels already match the current tag set.")
@@ -604,7 +635,7 @@ class DreamService:
                 policy_snapshot=policy,
                 policy_digest=policy.digest,
                 generator_id=self.generator.config_id,
-                generator_version=DREAM_PROMPT_VERSION,
+                generator_version=record.run.prompt_version,
                 created_at=await database_now(connection),
             )
             candidate = await review.propose_profile_dream(

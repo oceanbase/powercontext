@@ -3416,7 +3416,7 @@ export interface components {
             input_manifest?: components["schemas"]["DreamInputManifest"];
             usage?: components["schemas"]["DreamUsage"];
             budget?: components["schemas"]["DreamBudget"];
-            /** @default powercontext.dream.v1.4 */
+            /** @default powercontext.dream.v1.5 */
             prompt_version: string;
             model_config_id: string | null;
             /** @description Original request and input manifest of a terminal run migrated from the legacy Memory format. Present only on such runs; never accepted as evidence. */
@@ -9413,7 +9413,7 @@ export interface operations {
         parameters: {
             query?: {
                 status?: "queued" | "running" | "succeeded" | "failed";
-                operation?: "refine_experience" | "derive_skill";
+                operation?: components["schemas"]["DreamOperation"];
                 cursor?: string;
                 limit?: number;
             };
@@ -9435,6 +9435,7 @@ export interface operations {
                     "application/json": components["schemas"]["DreamRunPage"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];

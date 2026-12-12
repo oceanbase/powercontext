@@ -2503,6 +2503,7 @@ LIST_DREAM_RUNS = Operation[ListDreamRunsRequest, DreamRunPage](
     scope_mode="none",
     responses={
         426: {"$ref": "#/components/responses/ClientUpgradeRequired"},
+        400: {"$ref": "#/components/responses/BadRequest"},
         200: {
             "description": "The requested Dream state.",
             "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},

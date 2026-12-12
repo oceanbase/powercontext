@@ -86,12 +86,13 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
 from powercontext.builtin.code.configuration import open_code_service
 from powercontext.builtin.dream.bindings import DREAM_OPERATIONS, operation_spec
 from powercontext.builtin.dream.generation import (
-    DREAM_INSTRUCTIONS,
+    LEGACY_DREAM_INSTRUCTIONS,
     DreamGenerationInput,
     DreamGenerator,
     LLMDreamGenerator,
+    dream_instructions,
 )
-from powercontext.builtin.dream.models import DreamBudget, DreamPlan
+from powercontext.builtin.dream.models import DREAM_PLAN_TYPES, DreamBudget, DreamPlan
 from powercontext.builtin.dream.service import CandidateAttester, DreamAuthorizer
 from powercontext.builtin.evidence.models import content_digest
 from powercontext.builtin.evidence.resolver import AuthorizationContext
@@ -1525,7 +1526,8 @@ async def _dream_generator(
 ) -> DreamGenerator | None:
     if settings.generation_model is None:
         return None
-    if settings.generation_model.split(":", 1)[0] not in {
+    provider = settings.generation_model.split(":", 1)[0]
+    if provider not in {
         "openai",
         "openai-chat",
         "openai-responses",
@@ -1568,21 +1570,40 @@ async def _dream_generator(
         sort_keys=True,
         default=str,
     )
-    generator = PydanticAIStructuredGenerator(
-        model=BudgetedModel.wrap(model),
-        instructions=DREAM_INSTRUCTIONS,
-        input_type=DreamGenerationInput,
-        output_type=DreamPlan,
-        limits=InferenceLimits(
-            timeout_seconds=min(settings.generation_timeout_seconds, budget.timeout_seconds), max_requests=1
-        ),
-        model_settings=model_settings,
-        name="artifact_dreaming",
-    )
+    timeout_seconds = min(settings.generation_timeout_seconds, budget.timeout_seconds)
+    model = BudgetedModel.wrap(model)
+    limits = InferenceLimits(timeout_seconds=timeout_seconds, max_requests=1)
+    generators = {
+        spec.operation: UsageReportingStructuredGenerator(
+            PydanticAIStructuredGenerator(
+                model=model,
+                instructions=dream_instructions(spec.operation),
+                input_type=DreamGenerationInput,
+                output_type=DREAM_PLAN_TYPES[spec.operation],
+                limits=limits,
+                model_settings=model_settings,
+                name=f"artifact_dreaming_{spec.operation}",
+                # Anthropic's native schema cannot express the recursive JSON in Prompt demonstrations.
+                prefer_native_output=not (provider == "anthropic" and spec.operation == "revise_prompt"),
+            )
+        )
+        for spec in DREAM_OPERATIONS
+    }
     return LLMDreamGenerator(
-        UsageReportingStructuredGenerator(generator),
+        generators,
         config_id=content_digest(identity.encode()),
         budget=request_budget,
+        legacy_generator=UsageReportingStructuredGenerator(
+            PydanticAIStructuredGenerator(
+                model=model,
+                instructions=LEGACY_DREAM_INSTRUCTIONS,
+                input_type=DreamGenerationInput,
+                output_type=DreamPlan,
+                limits=limits,
+                model_settings=model_settings,
+                name="artifact_dreaming",
+            )
+        ),
     )
 
 
