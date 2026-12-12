@@ -61,7 +61,8 @@ def test_native_indexes_and_plugin_storage_isolation(tmp_path, index_state):
             block = {
                 "chunk_id": "a",
                 "text": "database backups restart 发布 备份 回滚 窗口 中",
-                "heading_path": [],
+                "heading_path": ["API"],
+                "section_key": "API#0",
                 "locator": {},
                 "manually_modified": False,
             }
@@ -121,5 +122,17 @@ def test_native_indexes_and_plugin_storage_isolation(tmp_path, index_state):
             async with store.engine.connect() as connection:
                 assert (await connection.execute(select(chunks))).mappings().all() == original
             assert len(await store.blocks("scope", "document", "r1")) == 1
+            section, total = await store.section_chunks("scope", "document", "r1", "API#0")
+            assert total == 1 and section[0]["text"] == block["text"]
+            assert await store.section_chunks("scope", "document", "r1", "api#0") == ([], 0)
+            empty_ident = "db.empty_metric"
+            empty = {**index_entry, "identifiers_json": [empty_ident], "relative_path": "Reports/empty.md"}
+            await store.prepare("scope", "empty", "r2", [], [], doc_index_entry=empty)
+            for identifiers in ([empty_ident], [ident, empty_ident]):
+                found = await store.empty_identifier_docs(
+                    ["scope"], identifiers, collection_id="collection", path_prefix="Reports/", limit=1
+                )
+                assert [row["document_id"] for row in found[empty_ident]] == ["empty"]
+                assert not found.get(ident)
 
     asyncio.run(scenario())

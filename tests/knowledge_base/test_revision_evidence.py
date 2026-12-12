@@ -27,11 +27,11 @@ from sqlalchemy.exc import IntegrityError
 from tests.knowledge_base import test_retrieval_optimization as fixtures
 
 
-async def edit_first(kb, store, *, new=None):
+async def edit_chunk(kb, store, *, new=None, index=0):
     head = await kb.ctx.reads("s1").get("src")
     head.lineage = SimpleNamespace(sources=[])
     blocks = await store.blocks("s1", "src", head.content["result_id"])
-    first = blocks[0]
+    first = blocks[index]
     content = {"operation": "remove_chunk", "chunk_id": first["chunk_id"]}
     if new is not None:
         content.update(operation="edit_chunk", text=new(first["text"]))
@@ -76,7 +76,7 @@ def test_edit_updates_title_descendants_signals_and_links(tmp_path):
             await ingest(
                 "src", "c", "guide.md", "# old_table\n\nbody\n\n## Child\n\n[see](d.md)\n\n# old_table\n\nnext"
             )
-            result = await edit_first(kb, store, new=lambda s: s.replace("old_table", "new_table"))
+            result = await edit_chunk(kb, store, new=lambda s: s.replace("old_table", "new_table"))
             outline = await kb.kb_get_outline(
                 SimpleNamespace(scope_id="s1", path_params={"document_id": "src"}, query={})
             )
@@ -109,10 +109,17 @@ def test_edit_preserves_cross_slice_link_until_fragment_is_removed(tmp_path, ref
                 source += "\n\n[x]: x.md"
             await ingest("src", "c", "guide.md", source)
             for prefix in ("y", "z"):
-                result = await edit_first(kb, store, new=lambda s, p=prefix: p + s[1:])
+                result = await edit_chunk(kb, store, new=lambda s, p=prefix: p + s[1:])
                 edges = await store.links_out("s1", "src", result)
                 assert sorted(e["target_path"] for e in edges) == (["d.md", "x.md"] if references else ["d.md"])
-            result = await edit_first(kb, store, new=lambda s: s.split("[")[0])
+            if references:
+                result = await edit_chunk(kb, store, new=lambda s: s.replace("x.md", "y.md"))
+                edges = await store.links_out("s1", "src", result)
+                assert sorted(e["target_path"] for e in edges) == ["d.md", "y.md"]
+                result = await edit_chunk(kb, store, new=lambda s: s.split("\n\n")[0].replace("[x][x]", "plain"))
+                (edge,) = await store.links_out("s1", "src", result)
+                assert edge["target_path"] == "d.md"
+            result = await edit_chunk(kb, store, new=lambda s: s.split("[")[0])
             assert not await store.links_out("s1", "src", result)
 
     asyncio.run(scenario())
@@ -141,7 +148,7 @@ def test_remove_owner_preserves_one_complete_header_copy(tmp_path, mode, legacy,
                 table_row_mode=mode,
             )
             for _ in range(2):
-                result = await edit_first(kb, store)
+                result = await edit_chunk(kb, store)
                 (edge,) = await store.links_out("s1", "src", result)
                 blocks = await store.blocks("s1", "src", result)
                 assert edge["source_chunk_id"] == blocks[0]["chunk_id"] and "[dict](d.md)" in blocks[0]["text"]
@@ -240,5 +247,49 @@ def test_healthy_scopes_skip_repeated_audit_and_batch_empty_lookups(tmp_path):
                 async with store.engine.begin() as other:
                     await other.exec_driver_sql("DELETE FROM pc_knowledge_base_doc_index WHERE document_id='src'")
             assert await kb._has_partial_index(["s1"])
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("level", "title"), [("#", "Intro"), ("##", "Alpha")])
+def test_insert_heading_preserves_subsequent_top_level_sections(tmp_path, level, title):
+    async def scenario():
+        async with fixtures.indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("src", "c", "guide.md", "Preface.\n\n# Alpha\n\nBody A.\n\n# Beta\n\nBody B.")
+            result = await edit_chunk(kb, store, new=lambda s: f"{level} Intro\n\n{s}")
+            index = await store.doc_index_row("s1", "src", result)
+            assert index["doc_title"] == title
+            assert [e["section_key"] for e in index["outline_json"]] == ["Intro#0", "Alpha#0", "Beta#0"]
+
+    asyncio.run(scenario())
+
+
+def test_insert_subheading_preserves_following_sibling(tmp_path):
+    async def scenario():
+        async with fixtures.indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("src", "c", "guide.md", "# Guide\n\n" + "x" * 350 + "\n\nNext.\n\n## Child\n\nSee.")
+            result = await edit_chunk(kb, store, index=1, new=lambda s: "### Note\n\n" + s)
+            index = await store.doc_index_row("s1", "src", result)
+            assert [e["section_key"] for e in index["outline_json"]] == ["Guide#0", "Guide > Note#0", "Guide > Child#0"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+@pytest.mark.parametrize("header", [True, False])
+def test_replace_oversized_inline_link_drops_only_removed_evidence(tmp_path, mode, header):
+    async def scenario():
+        async with fixtures.indexed_library(tmp_path) as (kb, store, ingest):
+            wide = "[" + "a" * 440 + "](d.md)"
+            label, body = (wide, "row") if header else ("Name", "x" * 470 + wide)
+            source = f"| {label} |\n| --- |\n| {body} |"
+            await ingest("src", "c", "guide.md", source, table_row_mode=mode)
+            owner = 0 if header else 1
+            result = await edit_chunk(kb, store, index=owner, new=lambda s: "Note: " + s)
+            (edge,) = await store.links_out("s1", "src", result)
+            blocks = await store.blocks("s1", "src", result)
+            assert edge["source_chunk_id"] == blocks[owner]["chunk_id"]
+            result = await edit_chunk(kb, store, index=owner, new=lambda s: "removed")
+            assert not await store.links_out("s1", "src", result)
 
     asyncio.run(scenario())
