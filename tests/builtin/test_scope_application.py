@@ -20,10 +20,11 @@ import re
 from contextlib import AsyncExitStack
 
 import pytest
+from sqlalchemy import event, insert
 from sqlalchemy.exc import IntegrityError
 
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
-from powercontext.builtin.persistence.tables import BUILTIN_TABLES
+from powercontext.builtin.persistence.tables import BUILTIN_TABLES, SCOPES_TABLE
 from powercontext.builtin.scope import (
     ScopeApplication,
     ScopeBindingKey,
@@ -32,9 +33,11 @@ from powercontext.builtin.scope import (
     ScopeExternalReference,
     ScopeIdempotencyConflictError,
     ScopeMutation,
+    ScopeNotFoundError,
     ScopeRelationshipError,
     ScopeSelection,
 )
+from powercontext.builtin.scope.repository import ScopeRepository
 
 
 def test_scope_bootstrap_creates_one_ordinary_default() -> None:
@@ -337,6 +340,140 @@ def test_exact_selection_is_a_canonical_set() -> None:
     asyncio.run(scenario())
 
 
+def test_subtree_selection_loads_only_matching_descendants_in_breadth_first_order() -> None:
+    # Adapted from the reference change in oceanbase/powercontext#3122.
+    class CountingRepository(ScopeRepository):
+        def __init__(self) -> None:
+            self.loaded: list[str] = []
+
+        async def _load(self, connection, statement, parameters=None, /):
+            descriptors = await super()._load(connection, statement, parameters)
+            self.loaded.extend(scope.scope_id for scope in descriptors)
+            return descriptors
+
+    async def scenario() -> None:
+        async with SQLiteProfile.open(SQLiteConfig(), tables=BUILTIN_TABLES) as profile:
+            repository = CountingRepository()
+            identifiers = iter(
+                f"scp_{index:026d}"
+                for index in (
+                    1,
+                    3,
+                    2,
+                    5,
+                    10,
+                    *(range(100, 130)),
+                )
+            )
+            scopes = ScopeApplication(
+                profile.database,
+                repository=repository,
+                id_factory=lambda: next(identifiers),
+            )
+            root = await scopes.create(ScopeDraft(title="Root", summary="Root", idempotency_key="root"))
+            first = await scopes.create(
+                ScopeDraft(title="First", summary="First child", parent_scope_id=root.scope_id, idempotency_key="first")
+            )
+            second = await scopes.create(
+                ScopeDraft(
+                    title="Second", summary="Second child", parent_scope_id=root.scope_id, idempotency_key="second"
+                )
+            )
+            first_leaf = await scopes.create(
+                ScopeDraft(
+                    title="First leaf",
+                    summary="First descendant",
+                    parent_scope_id=first.scope_id,
+                    context_references=(root.scope_id,),
+                    external_references=(ScopeExternalReference(kind="ticket", value="OPS-1"),),
+                    idempotency_key="first-leaf",
+                )
+            )
+            second_leaf = await scopes.create(
+                ScopeDraft(
+                    title="Second leaf",
+                    summary="Second descendant",
+                    parent_scope_id=second.scope_id,
+                    idempotency_key="second-leaf",
+                )
+            )
+            for index in range(100, 130):
+                await scopes.create(
+                    ScopeDraft(title=f"Unrelated {index}", summary="Unrelated", idempotency_key=f"unrelated-{index}")
+                )
+
+            # The second child precedes the first, but its descendant has a
+            # larger identity: breadth-first order keeps parent order instead
+            # of sorting every depth level by identity.
+            expected = (root, second, first, second_leaf, first_leaf)
+            repository.loaded.clear()
+
+            resolved = await scopes.resolve_selection(ScopeSelection(mode="subtree", root_scope_id=root.scope_id))
+
+            assert tuple(scope.scope_id for scope in resolved) == tuple(scope.scope_id for scope in expected)
+            assert resolved[-1].context_references == (root.scope_id,)
+            assert resolved[-1].external_references == (ScopeExternalReference(kind="ticket", value="OPS-1"),)
+            assert sorted(repository.loaded) == sorted(scope.scope_id for scope in expected)
+
+            repository.loaded.clear()
+            with pytest.raises(ScopeNotFoundError):
+                await scopes.resolve_selection(ScopeSelection(mode="subtree", root_scope_id="scp_missing"))
+            assert repository.loaded == []
+
+    asyncio.run(scenario())
+
+
+@pytest.fixture(params=["sqlite", "seekdb"])
+def scope_storage(request, tmp_path):
+    if request.param == "sqlite":
+        return SQLiteProfile.open(SQLiteConfig(), tables=BUILTIN_TABLES)
+    if os.environ.get("POWERCONTEXT_TEST_MIGRATION_SEEKDB") != "1":
+        pytest.skip("real seekdb acceptance not enabled")
+    pytest.importorskip("pylibseekdb")
+    from powercontext.builtin.persistence.seekdb import SeekDBConfig, SeekDBProfile
+
+    return SeekDBProfile.open(SeekDBConfig(path=tmp_path / "seekdb"), tables=BUILTIN_TABLES)
+
+
+def test_deep_subtree_does_not_repeat_parent_table_reads(scope_storage) -> None:
+    async def scenario() -> None:
+        chain = tuple(f"scp_{index:026d}" for index in range(128))
+        async with scope_storage as profile:
+            async with profile.database.transaction() as connection:
+                await connection.execute(
+                    insert(SCOPES_TABLE),
+                    [
+                        {
+                            "scope_id": scope_id,
+                            "parent_scope_id": chain[index - 1] if index else None,
+                            "title": scope_id,
+                            "summary": "",
+                            "scope_id_search": scope_id,
+                            "title_search": scope_id,
+                            "summary_search": "",
+                            "version": 1,
+                        }
+                        for index, scope_id in enumerate(chain)
+                    ],
+                )
+            reads = 0
+
+            def count_scope_reads(_connection, _cursor, statement, _params, _context, _executemany):
+                nonlocal reads
+                if "FROM PC_SCOPES" in statement.upper():
+                    reads += 1
+
+            event.listen(profile.database.engine.sync_engine, "before_cursor_execute", count_scope_reads)
+            scopes = await ScopeApplication(profile.database).resolve_selection(
+                ScopeSelection(mode="subtree", root_scope_id=chain[0])
+            )
+            assert tuple(scope.scope_id for scope in scopes) == chain
+            # Allow several statements for setup and projection; the read budget must not grow with depth.
+            assert reads <= 8
+
+    asyncio.run(scenario())
+
+
 def test_binding_resolution_uses_explicit_durable_then_default_precedence() -> None:
     async def scenario() -> None:
         async with SQLiteProfile.open(SQLiteConfig(), tables=BUILTIN_TABLES) as profile:
@@ -379,21 +516,10 @@ def test_binding_resolution_fails_without_any_binding() -> None:
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("backend", ["sqlite", "seekdb"])
-def test_scopes_listed_by_external_reference_match_kind_and_value_exactly(tmp_path, backend: str) -> None:
-    if backend == "seekdb":
-        # seekdb compares string columns without regard to case or accents by default.
-        if os.environ.get("POWERCONTEXT_TEST_MIGRATION_SEEKDB") != "1":
-            pytest.skip("real seekdb acceptance not enabled")
-        pytest.importorskip("pylibseekdb")
-        from powercontext.builtin.persistence.seekdb import SeekDBConfig, SeekDBProfile
-
-        opened = SeekDBProfile.open(SeekDBConfig(path=tmp_path / "seekdb"), tables=BUILTIN_TABLES)
-    else:
-        opened = SQLiteProfile.open(SQLiteConfig(), tables=BUILTIN_TABLES)
-
+def test_scopes_listed_by_external_reference_match_kind_and_value_exactly(scope_storage) -> None:
     async def scenario() -> None:
-        async with opened as profile:
+        # SeekDB compares string columns without regard to case or accents by default.
+        async with scope_storage as profile:
             scopes = ScopeApplication(profile.database)
 
             def draft(key: str, *references: tuple[str, str]) -> ScopeDraft:
