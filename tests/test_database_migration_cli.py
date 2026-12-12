@@ -819,6 +819,7 @@ def test_sqlite_inspection_identifies_a_locked_database(tmp_path, monkeypatch):
     [
         ("connect", 2003, "storage_connection_unavailable"),
         ("connect", 1040, "storage_connection_unavailable"),
+        ("connect", 1203, "storage_connection_unavailable"),
         ("connect", 1045, "database_access_denied"),
         ("connect", 1130, "database_access_denied"),
         ("identity", 2013, "storage_connection_unavailable"),

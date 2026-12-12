@@ -493,6 +493,7 @@ def _raise_inference_failure(scope_id: str) -> None:
 
 _MIGRATION_FAILURES = {
     "connection": "storage_connection_unavailable",
+    "session-limit": "storage_connection_unavailable",
     "identity": "target_identity_unavailable",
     "lock": "storage_lock_contention",
     "disconnect": "storage_connection_unavailable",
@@ -506,6 +507,8 @@ _MIGRATION_FAILURES = {
 def _fail_migration_probe(scope_id: str) -> None:
     if scope_id == "connection":
         raise OperationalError(_PRIVATE, None, MySQLError(2003, _PRIVATE))
+    if scope_id == "session-limit":
+        raise OperationalError(_PRIVATE, None, MySQLError(1203, _PRIVATE))
     if scope_id == "database-grant":
         raise DatabaseAccessError(_PRIVATE, _PRIVATE)
     if scope_id == "identity":
@@ -661,6 +664,7 @@ def test_supervisor_traces_preserve_spawned_worker_failure_semantics(
         ("cancellation-name-collision", "internal", "failure"),
         ("diagnosed-failure", "dependency", "failure"),
         ("connection", "unavailable", "failure"),
+        ("session-limit", "unavailable", "failure"),
         ("identity", "dependency", "failure"),
         ("lock", "conflict", "failure"),
         ("disconnect", "unavailable", "failure"),

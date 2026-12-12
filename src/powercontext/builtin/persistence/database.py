@@ -543,6 +543,6 @@ def storage_error_code(error: DBAPIError) -> str | None:
             return "database_access_denied"
     if code in {1044, 1045, 1130, 1142, 1143, 1227}:
         return "database_access_denied"
-    if error.connection_invalidated or code in {1040, 2002, 2003, 2006, 2013, 2055}:
+    if error.connection_invalidated or code in {1040, 1203, 2002, 2003, 2006, 2013, 2055}:
         return "storage_connection_unavailable"
     return None
