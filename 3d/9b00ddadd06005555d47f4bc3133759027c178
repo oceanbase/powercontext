@@ -38,6 +38,14 @@ plugins/knowledge-base/pc_knowledge_base/content.py
         "model": "gpt-6.2-astra"
       },
       "human_author": "Frey <370805886@qq.com>"
+    },
+    "s_b6b2183ddf44ca": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24f1e-1de6-7fe1-b6ce-1d9d5a917c3e",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
     }
   },
   "trace_turns": {
