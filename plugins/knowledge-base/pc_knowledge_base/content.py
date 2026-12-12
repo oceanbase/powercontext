@@ -714,9 +714,25 @@ def _table_source_cells(cells, environment, *, header):
 def _table_evidence_positions(parts):
     positions = {}
     for idx, part in enumerate(parts):
-        for _, _, header, index in part.spans:
-            positions.setdefault((header, index), idx)
+        for start, end, header, index in part.spans:
+            positions.setdefault((header, index), (idx, start, end))
     return positions
+
+
+def _ambiguous_table_layout(part, text, markup, owners):
+    """Record actual source ownership where identical rendered occurrences have different roles."""
+    by_signature = defaultdict(set)
+    by_span = {}
+    for start, end, header, index in part.spans:
+        _, link = markup[header, index]
+        if link is not None:
+            signature = (link["anchor"], link["href"])
+            owner = owners.get((start, end))
+            by_signature[signature].add(owner)
+            by_span[start, end, *signature] = owner
+    if any(len(roles) > 1 for roles in by_signature.values()):
+        return [by_span.get((start, end, link["anchor"], link["href"])) for start, end, link in _source_links(text, {})]
+    return None
 
 
 def _table_part_origin(header_links, indices, body_links):
@@ -727,6 +743,18 @@ def _table_part_origin(header_links, indices, body_links):
         if len(indices) != len(header_links):
             origin["table_header_indices"] = indices
     return origin
+
+
+def _attributed_table_parts(texts, parts, markup, header_links, headers_by_part, bodies_by_part, owned_spans):
+    result = []
+    for idx, text in enumerate(texts):
+        origin = _table_part_origin(header_links, headers_by_part[idx], bodies_by_part[idx])
+        if idx < len(parts):
+            layout = _ambiguous_table_layout(parts[idx], text, markup, owned_spans[idx])
+            if layout is not None:
+                origin["table_edit_origins"] = layout
+        result.append((text, idx, len(texts), origin))
+    return result
 
 
 class TableChunk(TypedDict):
@@ -742,6 +770,7 @@ class TableChunk(TypedDict):
     synthetic_prefix: bool
     table_header_links: NotRequired[list[MarkdownLink]]
     table_header_indices: NotRequired[list[int]]
+    table_edit_origins: NotRequired[list[int | None]]
     table_body_links: NotRequired[list[MarkdownLink]]
 
 
@@ -800,14 +829,17 @@ def _chunk_table(  # noqa: C901
         positions = _table_evidence_positions(parts)
         headers_by_part = defaultdict(list)
         bodies_by_part = defaultdict(list)
+        owned_spans = defaultdict(dict)
         for key, (spelling, link) in markup.items():
             header, index = key
             if header and key not in pending_headers:
                 continue
-            idx = positions.get(key)
-            if idx is None:
-                if header and not last_row:
-                    continue
+            if (location := positions.get(key)) is not None:
+                idx, start, end = location
+                owned_spans[idx][start, end] = index if header else -1
+            elif header and not last_row:
+                continue
+            else:
                 idx = append_evidence(texts, spelling)
             if header:
                 pending_headers.discard(key)
@@ -816,10 +848,8 @@ def _chunk_table(  # noqa: C901
                     headers_by_part[idx].append(index)
                 else:
                     bodies_by_part[idx].append(link)
-        return [
-            (text, idx, len(texts), _table_part_origin(header_links, headers_by_part[idx], bodies_by_part[idx]))
-            for idx, text in enumerate(texts)
-        ]
+
+        return _attributed_table_parts(texts, parts, markup, header_links, headers_by_part, bodies_by_part, owned_spans)
 
     if table_row_mode == "per_row":
         for row_idx, row in enumerate(table.rows):
@@ -1055,17 +1085,22 @@ def _header_occurrences(table_id, links, seen, indices=None) -> Iterator[Markdow
 def _rendered_table_origins(block, previous, headers):
     if "table_edit_origins" in block:
         return block["table_edit_origins"]
-    positions = defaultdict(deque)
-    for pos, (_, _, link) in enumerate(previous):
-        positions[link["anchor"], link["href"]].append(pos)
-    # Split-row prefixes precede cell bodies. None marks an unowned
-    # rendered copy, -1 a body link, and nonnegative IDs a header occurrence.
+    # Older chunks have multiplicities but no source spans. Prefer occurrences
+    # followed by the renderer's ": " label separator for header links, and
+    # occurrences in cell values for body links.
+    labels = defaultdict(deque)
+    values = defaultdict(deque)
+    for pos, (_, end, link) in enumerate(previous):
+        slots = labels if block["text"].startswith(": ", end) else values
+        slots[link["anchor"], link["href"]].append(pos)
     origins = [None] * len(previous)
     for index, link in headers.items():
-        if slots := positions[link["anchor"], link["href"]]:
+        key = (link["anchor"], link["href"])
+        if slots := labels[key] or values[key]:
             origins[slots.popleft()] = index
     for link in reversed(block["table_body_links"]):
-        if slots := positions[link["anchor"], link["href"]]:
+        key = (link["anchor"], link["href"])
+        if slots := values[key] or labels[key]:
             origins[slots.pop()] = -1
     return origins
 
@@ -1081,20 +1116,20 @@ def _contextual_link_key(parts, before, after):
     anchor, href, spelling, preceding, following = parts
     left = preceding[-before:] if before else ""
     right = following[:after]
-    if not (left or right) and (before or after):
+    if not (left or right):
         return None
     return anchor, href, spelling, left, right
 
 
 def _match_edited_links(old_keys, new_keys):
-    # Match identical Markdown occurrences by surrounding text first. If both
-    # neighbours changed, pair remaining identical occurrences in authored order.
+    # Transfer ownership only when both the Markdown spelling and surrounding
+    # source text match. A newly written body link can reuse a removed prefix's href.
     # Each pass is linear in the link count, even for a 12,000-character edit
     # consisting entirely of repeated text or repeated links.
     unmatched_old = dict.fromkeys(range(len(old_keys)))
     unmatched_new = list(range(len(new_keys)))
     matched = {}
-    for before, after in ((24, 24), (24, 0), (0, 24), (6, 6), (6, 0), (0, 6), (0, 0)):
+    for before, after in ((24, 24), (24, 0), (0, 24), (6, 6), (6, 0), (0, 6), (3, 0), (0, 3)):
         if not unmatched_old or not unmatched_new:
             break
 
@@ -1156,9 +1191,34 @@ def reconcile_table_link_edit(block, edited_text):
     )
 
 
+def reconcile_paragraph_link_edit(block, edited_text):
+    """Keep overlapping copies out of the link index when editing one paragraph slice."""
+    if "source_links" not in block or (block.get("manually_modified") and "source_edit_origins" not in block):
+        return
+    previous = list(_source_links(block["text"], {}))
+    if "source_edit_origins" in block:
+        owned = set(block["source_edit_origins"])
+    else:
+        # During splitting, the previous slice consumes overlaps first. Where
+        # a spelling repeats, the authored occurrences in this slice come last.
+        remaining = Counter((link["anchor"], link["href"]) for link in block["source_links"])
+        owned = set()
+        for index in reversed(range(len(previous))):
+            link = previous[index][2]
+            key = link["anchor"], link["href"]
+            if remaining[key] > 0:
+                owned.add(index)
+                remaining[key] -= 1
+    edited = list(_source_links(edited_text, {}))
+    matches = _match_edited_links(_edit_link_keys(block["text"], previous), _edit_link_keys(edited_text, edited))
+    indices = [i for i in range(len(edited)) if i not in matches or matches[i] in owned]
+    block["source_edit_origins"] = indices
+    block["source_links"] = [edited[i][2] for i in indices]
+
+
 def _block_links(block, seen_headers) -> Iterator[MarkdownLink]:
     text = block["text"]
-    if "source_links" in block and not block.get("manually_modified"):
+    if "source_links" in block and (not block.get("manually_modified") or "source_edit_origins" in block):
         yield from block["source_links"]
         return
     table_id = block.get("table_id")

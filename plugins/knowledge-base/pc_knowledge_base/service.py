@@ -40,6 +40,7 @@ from pc_knowledge_base.content import (
     parser_for,
     parser_profile,
     project_legacy_chunk_locator,
+    reconcile_paragraph_link_edit,
     reconcile_table_link_edit,
     relative_path,
 )
@@ -739,6 +740,7 @@ class KnowledgeBase:
                 locator = dict(match.get("locator") or {})
                 locator.pop("line_start", None)
                 locator.pop("line_end", None)
+                reconcile_paragraph_link_edit(match, edit.text)
                 reconcile_table_link_edit(match, edit.text)
                 match.update(text=edit.text, length=len(edit.text), locator=locator, manually_modified=True)
             assign_section_keys(blocks)

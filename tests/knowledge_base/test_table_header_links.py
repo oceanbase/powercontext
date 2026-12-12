@@ -423,3 +423,83 @@ def test_edit_repetitive_long_table_slice_does_not_reauthor_copied_link(tmp_path
             assert doc["source_chunk_id"] == chunks[0]["chunk_id"]
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+@pytest.mark.parametrize("first", [False, True])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_edit_body_link_before_identical_next_column_header(tmp_path, monkeypatch, mode, first, legacy):
+    async def scenario():
+        async with fixtures.indexed_library(tmp_path) as (kb, store, ingest):
+            link = "[H](h.md)"
+            wide = f"| {link} | {'x' * 550} |"
+            rows = [wide, "| a | b |"] if first else ["| a | b |", wide]
+            source = f"| Col1 | {link} |\n| --- | --- |\n" + "\n".join(rows)
+            if legacy:
+
+                def previous_parse(*args):
+                    blocks = parse(*args)
+                    for block in blocks:
+                        block.pop("table_edit_origins", None)
+                    return blocks
+
+                monkeypatch.setattr(fixtures, "parse", previous_parse)
+            await ingest("src", "c", "guide.md", source, table_row_mode=mode)
+            head = await kb.ctx.reads("s1").get("src")
+            head.lineage = SimpleNamespace(sources=[])
+            blocks = await store.blocks("s1", "src", head.content["result_id"])
+            part = next(b for b in blocks if b["part_index"] == 0 and b["text"].startswith(f"Col1: {link} |"))
+            assert part.get("table_edit_origins") == (None if legacy else [-1, 0 if first else None])
+            assert all("table_edit_origins" not in b for b in blocks if b["part_total"] == 1)
+            writer = MagicMock()
+            writer.get = AsyncMock(return_value=head)
+            req = SimpleNamespace(
+                scope_id="s1",
+                artifact_id="src",
+                expected_revision=1,
+                content={
+                    "operation": "edit_chunk",
+                    "chunk_id": part["chunk_id"],
+                    "text": part["text"].replace(link, "", 1),
+                },
+            )
+            await kb.update_artifact(req, writer)
+            published = writer.transaction.return_value.__aenter__.return_value.put.await_args.kwargs["content"]
+            (edge,) = await store.links_out("s1", "src", published["result_id"])
+            assert edge["target_path"] == "h.md"
+            assert edge["source_chunk_id"] == (part["chunk_id"] if first else blocks[0]["chunk_id"])
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+def test_replacing_copied_link_with_same_link_in_new_body_counts_both(tmp_path, mode):
+    async def scenario():
+        async with fixtures.indexed_library(tmp_path) as (kb, store, ingest):
+            link = "[alpha](a.md)"
+            await ingest(
+                "src", "c", "guide.md", f"| {link} | B |\n| --- | --- |\n| id | {'z' * 850} |", table_row_mode=mode
+            )
+            head = await kb.ctx.reads("s1").get("src")
+            head.lineage = SimpleNamespace(sources=[])
+            blocks = await store.blocks("s1", "src", head.content["result_id"])
+            part = blocks[1]
+            assert "table_edit_origins" not in part
+            writer = MagicMock()
+            writer.get = AsyncMock(return_value=head)
+            req = SimpleNamespace(
+                scope_id="s1",
+                artifact_id="src",
+                expected_revision=1,
+                content={
+                    "operation": "edit_chunk",
+                    "chunk_id": part["chunk_id"],
+                    "text": f"A new document reference appears in the revised prose. Read {link} for a complete example.",
+                },
+            )
+            await kb.update_artifact(req, writer)
+            published = writer.transaction.return_value.__aenter__.return_value.put.await_args.kwargs["content"]
+            edges = await store.links_out("s1", "src", published["result_id"])
+            assert Counter(e["source_chunk_id"] for e in edges) == {blocks[0]["chunk_id"]: 1, part["chunk_id"]: 1}
+
+    asyncio.run(scenario())

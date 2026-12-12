@@ -157,3 +157,91 @@ def test_document_context_keeps_all_matched_chunks_and_current_versions(tmp_path
             assert len(prepared["receipt"]["selected"]) == 1
 
     asyncio.run(scenario())
+
+
+def test_legacy_empty_manifest_coverage_through_tree_and_exact_retrieval(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    plugins = tmp_path / "plugins"
+    installed = stage_kb_plugin(plugins / "knowledge-base")
+    entry = installed / "plugin.py"
+    entry.write_text(entry.read_text() + FIXTURE_EMBEDDING)
+
+    async def scenario():
+        async with running_server(
+            tmp_path, plugins, extra_env={"POWERCONTEXT_KB_DATA_DIR": str(tmp_path / "data")}
+        ) as client:
+
+            async def call(method, path, **kwargs):
+                response = await client.request(method, path, **kwargs)
+                assert response.is_success, response.text
+                return response.json()
+
+            space = await call("GET", P + "/me/default-space")
+            kb = await call(
+                "POST",
+                P + "/knowledge-bases",
+                json={
+                    "title": "Rolling upgrade",
+                    "space_scope_id": space["space_scope_id"],
+                    "idempotency_key": "legacy",
+                },
+            )
+            scope = kb["scope_id"]
+            base = P + f"/scopes/{scope}"
+
+            async def probe():
+                result = await call(
+                    "POST",
+                    base + "/retrieve",
+                    json={
+                        "query": "catalog_order",
+                        "mode": "fts",
+                        "include_identifier_signals": True,
+                    },
+                )
+                assert result["hits"] == []
+                return result["identifier_signals"]
+
+            assert (await call("GET", base + "/tree"))["index_coverage"] == "complete"
+            assert await probe() == [{"identifier": "catalog_order", "status": "not_found"}]
+            receipt = await call(
+                "POST",
+                base + "/uploads",
+                content=b"\n",
+                params={
+                    "relative_path": "catalog_order.md",
+                    "idempotency_key": "empty-document",
+                },
+            )
+            status = await wait_for(
+                lambda: call("GET", base + "/imports/" + receipt["request_id"]),
+                lambda row: row["state"] in {"completed", "failed"},
+                log=tmp_path / "server.log",
+            )
+            assert status["state"] == "completed", status
+            document = receipt["document_id"]
+            revision = base + f"/documents/{document}/revisions/1"
+            assert (await call("GET", revision + "/chunks"))["items"] == []
+
+            # Old workers published the same empty manifest but wrote no document index.
+            # Preserve the actual host head and remove just this temporary plugin projection.
+            (plugin_db,) = tmp_path.rglob("knowledge-base.sqlite3")
+            with closing(sqlite3.connect(plugin_db)) as conn, conn:
+                deleted = conn.execute(
+                    "DELETE FROM pc_knowledge_base_doc_index WHERE scope_id=? AND document_id=?", (scope, document)
+                )
+                assert deleted.rowcount == 1
+            assert (await call("GET", base + "/tree"))["index_coverage"] == "partial"
+            assert await probe() == [
+                {"identifier": "catalog_order", "status": "unverified", "reason": "legacy_unindexed"}
+            ]
+
+            artifact = f"/v1/scopes/{scope}/artifacts/document/{document}"
+            governance = await call("GET", artifact + "/governance")
+            await call("POST", artifact + "/forget", json={"revision": 1, "state_version": governance["state_version"]})
+            assert (await call("GET", base + "/tree"))["index_coverage"] == "complete"
+            assert await probe() == [{"identifier": "catalog_order", "status": "not_found"}]
+
+    asyncio.run(scenario())
