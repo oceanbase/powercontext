@@ -117,10 +117,19 @@ def test_exported_blog_and_original_pages() -> None:
     content = json.loads((WEBSITE / ".generated/blog.json").read_text(encoding="utf-8"))
     for language in ("en", "zh"):
         output = WEBSITE / "out" / language
-        listing = (output / "blog/index.html").read_text(encoding="utf-8")
-        assert f'<html lang="{language}"' in listing
-        for post in content[language]["posts"]:
-            _assert_exported_post(post, language, output, listing, content[language]["authors"])
+        published = sorted(
+            (post for post in content[language]["posts"] if not post["draft"]),
+            key=lambda post: (not post["pin"], -int(post["date"].replace("-", "")), post["slug"]),
+        )
+        page_count = max(1, (len(published) + 9) // 10)
+        listings = [
+            (output / ("blog/index.html" if page == 1 else f"blog/page/{page}/index.html")).read_text(encoding="utf-8")
+            for page in range(1, page_count + 1)
+        ]
+        for listing in listings:
+            assert f'<html lang="{language}"' in listing
+        for index, post in enumerate(published):
+            _assert_exported_post(post, language, output, listings[index // 10], content[language]["authors"])
         for route in ("index.html", "docs/index.html", "benchmarks/index.html", "docs/changelog/index.html"):
             document = (output / route).read_text(encoding="utf-8")
             assert re.search(rf'href="/{language}/blog/?"', document)
@@ -142,6 +151,8 @@ def test_blog_language_is_consistent_in_text_examples_and_diagrams() -> None:
         "xiaozhi-desktop/conference.jpg",
         "xiaozhi-desktop/dance.gif",
         "xiaozhi-desktop/fish.gif",
+        # Original AAIF Beijing Meetup presentation slide shared across locales.
+        "from-session-memory-to-context-runtime/architecture-slide.jpg",
         # Preserve the reviewed project screenshots, paired by interface language.
         *(
             f"magpie-gateway-powercontext-memory/{name}.{language}.png"
