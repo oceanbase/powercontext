@@ -1826,6 +1826,7 @@ async fn chat_cost_extraction_extends_the_admitted_chat_prefix() {
     let mut output: Value = serde_json::from_slice(&terminal.body).unwrap();
     output["choices"][0]["message"]["content"] = json!("Extracted memory.");
     output["usage"]["prompt_tokens_details"]["cached_tokens"] = json!(15);
+    output["usage"]["prompt_cache_hit_tokens"] = json!(18);
     let extracted = serde_json::to_vec(&output).unwrap();
     let gateway = Gateway::start_with_env(
         vec![
@@ -1920,6 +1921,12 @@ async fn chat_prefix_extraction_works_without_a_responses_profile() {
     let terminal = Reply::fixture("fantasy_chat_simple", 0);
     let mut output: Value = serde_json::from_slice(&terminal.body).unwrap();
     output["choices"][0]["message"]["content"] = json!("Extracted memory.");
+    output["usage"] = json!({
+        "prompt_tokens": 3219,
+        "completion_tokens": 126,
+        "prompt_cache_hit_tokens": 2688,
+        "prompt_cache_miss_tokens": 531,
+    });
     let extracted = serde_json::to_vec(&output).unwrap();
     let gateway = Gateway::start_with_env(
         vec![
@@ -1967,9 +1974,13 @@ async fn chat_prefix_extraction_works_without_a_responses_profile() {
         )
         .await;
     assert_eq!(response.status(), 200);
+    let callback: Value = response.json().await.unwrap();
+    assert_eq!(callback["text"], "Extracted memory.");
+    assert_eq!(callback["usage"]["input_tokens"], 3219);
+    assert_eq!(callback["usage"]["output_tokens"], 126);
     assert_eq!(
-        response.json::<Value>().await.unwrap()["text"],
-        "Extracted memory."
+        callback["usage"]["input_tokens_details"]["cached_tokens"],
+        2688
     );
 
     let checks = gateway.peers.checks.lock().unwrap();
