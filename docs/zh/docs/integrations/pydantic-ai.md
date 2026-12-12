@@ -112,8 +112,6 @@ Scope 解析规则如下（回调在每个 Agent run 内仅执行一次）：
 
 Core 在所有隐私模式下都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块（Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`）。本适配器有两处会产生该块：
 
-Core 会校验经过 gateway 的每个请求，拒绝非 gateway 注入的 `prepared-context` 块（在所有隐私模式下均返回 HTTP 422，gateway 对客户端返回 HTTP 503 `gate_paused`）。经过 gateway 时需做两处调整：
-
 - 改用 `PowerContextToolset` 替代 `PowerContext` Capability，避免 Capability 在每次运行时注入上下文块。
 - 构造 Toolset 时传入 `include_context_tool=False`，移除 `powercontext_context` 工具及其说明，防止其结果留存在消息历史中触发拦截。
 
