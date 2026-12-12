@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Local immutable snapshots, Markdown/OCR parsing and structural chunking."""
+"""Local immutable snapshots, Markdown/HTML/OCR parsing and structural chunking."""
 
 from __future__ import annotations
 
@@ -20,15 +20,21 @@ import hashlib
 import io
 import json
 import os
+import re
+from copy import deepcopy
 from importlib.metadata import version
 from inspect import getsource
 from pathlib import Path, PurePosixPath
 from typing import Annotated
 from uuid import uuid4
 
+from lxml import etree
+from lxml.etree import XMLSyntaxError
 from markdown_it import MarkdownIt
 from PIL import Image
 from pydantic import Field, FiniteFloat, TypeAdapter
+from trafilatura import extract, load_html
+from trafilatura.settings import DEFAULT_CONFIG
 
 from pc_knowledge_base.models import identity
 from pc_knowledge_base.parser_contract import (
@@ -38,6 +44,7 @@ from pc_knowledge_base.parser_contract import (
     ImageLocator,
     LineLocator,
     Locator,
+    MarkupLocator,
     ParsedBlock,
     ParsedDocument,
     ParserAdapter,
@@ -52,6 +59,7 @@ from pc_knowledge_base.parser_contract import (
 )
 
 MAX_FILE_BYTES = 16 * 1024 * 1024
+MAX_HTML_BYTES = 4 * MAX_FILE_BYTES
 MAX_IMAGE_PIXELS = 25_000_000
 OCR_ASSETS = {
     "config.yaml": "06623941e188461a0bc263fe16175cb5e5f6f6b01f4387e546d3a741569fc021",
@@ -68,6 +76,22 @@ _IMAGE_CAPABILITIES = (
     FormatCapability(format="png", extensions=(".png",), limits=_IMAGE_LIMITS, ocr=True),
     FormatCapability(format="webp", extensions=(".webp",), limits=_IMAGE_LIMITS, ocr=True),
 )
+_HTML = FormatCapability(format="html", extensions=(".html", ".htm"), limits=ResourceLimits(input_bytes=MAX_FILE_BYTES))
+
+EXTRACT_CONFIG = deepcopy(DEFAULT_CONFIG)
+# Settings that shape the XML rendered from an in-memory snapshot. Download and byte-size
+# limits cannot change a single block, and deduplication is disabled, so tracking any of
+# them would only invalidate published documents when an unrelated default moves.
+OUTPUT_CONFIG_KEYS = ("max_tree_size", "min_extracted_size", "min_output_comm_size", "min_output_size")
+
+
+def extract_config_snapshot():
+    section = EXTRACT_CONFIG["DEFAULT"]
+    snapshot = {}
+    for key in OUTPUT_CONFIG_KEYS:
+        value = section.get(key, "")
+        snapshot[key] = int(value) if value.strip().isdigit() else None
+    return snapshot
 
 
 def relative_path(value):
@@ -77,7 +101,7 @@ def relative_path(value):
     if not value or "\\" in value or path.is_absolute() or any(p in {"", ".", ".."} for p in value.split("/")):
         raise ContentError("Use a nonempty normalized relative path")  # noqa: TRY003
     if path.suffix.lower() not in EXTENSIONS:
-        raise ContentError("Only Markdown and standalone PNG, JPEG and WebP images are supported")  # noqa: TRY003
+        raise ContentError("Only Markdown, HTML and standalone PNG, JPEG and WebP images are supported")  # noqa: TRY003
     if len(value) > 1024:
         raise ContentError("Relative path is too long")  # noqa: TRY003
     return str(path)
@@ -214,6 +238,409 @@ def parse_markdown(data):
         raise ContentError("Markdown must be UTF-8") from error  # noqa: TRY003
 
 
+_BLOCK_SEPARATORS = {
+    "cell": " ",
+    "head": "\n",
+    "item": "\n",
+    "list": "\n",
+    "p": "\n\n",
+    "quote": "\n",
+    "row": "\n",
+    "table": "\n",
+}
+
+
+def _heading_level(element):
+    rend = (element.get("rend") or "").strip().lower()
+    if rend in {"1", "2", "3", "4", "5", "6"}:
+        return int(rend)
+    if len(rend) == 2 and rend[0] == "h" and rend[1] in "123456":
+        return int(rend[1])
+    return 1
+
+
+def _append_inline(parts, tail, collapse):
+    if not tail:
+        return
+    if collapse:
+        parts.append(re.sub(r"\s+", " ", tail))
+    elif tail.strip():
+        parts.append(tail)
+
+
+_PREFORMATTED_BREAKS = frozenset({
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "dd",
+    "div",
+    "dl",
+    "dt",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hr",
+    "li",
+    "main",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "section",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "tr",
+    "ul",
+})
+
+
+def _preformatted_body(element):  # noqa: C901 - keep whitespace handling in one traversal
+    """Read one `<pre>` body as the lines a browser renders.
+
+    A `<pre>` keeps whichever line breaks its children express, and HTML starts a new line at an
+    explicit `<br>` and at every block child. `itertext` yields only text nodes, so a command that
+    follows either break would otherwise join the line above it: a shell comment would read as if
+    it had swallowed the command beneath it.
+    """
+
+    parts: list[str] = []
+
+    def newline(explicit):
+        # A `<br>` always opens a line, so consecutive breaks keep an intentional blank line. A
+        # block boundary only separates content that would otherwise touch.
+        if not explicit and parts and parts[-1].endswith("\n"):
+            return
+        parts.append("\n")
+
+    def walk(node):
+        if not isinstance(node.tag, str) or "hidden" in node.attrib or node.tag in {"style", "script", "template"}:
+            return
+        if node.tag == "br":
+            newline(True)
+        elif node is not element and node.tag in _PREFORMATTED_BREAKS:
+            newline(False)
+        if node.text:
+            parts.append(node.text)
+        for child in node:
+            walk(child)
+            if child.tail:
+                parts.append(child.tail)
+        if node is not element and node.tag in _PREFORMATTED_BREAKS and not (node.tail or "").startswith("\n"):
+            newline(False)
+
+    walk(element)
+    return "".join(parts)
+
+
+def _remove_invisible(root):
+    """Remove whole invisible subtrees before selecting content, keeping their visible tails."""
+    for element in root.xpath("descendant-or-self::*[@hidden or self::script or self::style or self::template]"):
+        parent = element.getparent()
+        if parent is None:
+            element.clear(keep_tail=True)
+            continue
+        if element.tail:
+            previous = element.getprevious()
+            if previous is None:
+                parent.text = (parent.text or "") + element.tail
+            else:
+                previous.tail = (previous.tail or "") + element.tail
+        parent.remove(element)
+
+
+def mask_preformatted(data):
+    """Bracket each `<pre>` body with bounded provenance markers before extraction.
+
+    Extraction flattens the `<pre>` wrapper, so a short block becomes indistinguishable from
+    inline code. The markers keep the identity with the node that survives extraction: the code
+    that reaches the output still carries its own index, while a `<pre>` outside the extracted
+    content contributes nothing. That association is what a text comparison cannot provide — a
+    page footer can repeat an inline command without it becoming a code block. Keeping the full
+    visible body between the markers preserves the text density used to select the main content.
+
+    Decoding goes through the extractor's own loader so a document without a charset declaration
+    keeps its detected encoding. The prefix is chosen absent from the source, so literal text that
+    looks like a token can never be restored as code.
+    """
+    root = load_html(data)
+    if root is None:
+        return data, (), None
+    _remove_invisible(root)
+    # A `<pre>` that carries no code text of its own only wraps structured children, which the
+    # extractor reads on its own. Masking it would replace that content with an empty fenced block.
+    bodies = [(element, _preformatted_body(element)) for element in root.iter("pre")]
+    if not bodies:
+        return _html_source(root), (), None
+    for element, body in bodies:
+        if not body.strip():
+            # Do not let fallback extraction recover content the renderer deliberately omitted.
+            element.clear(keep_tail=True)
+    markers = [(element, body) for element, body in bodies if body.strip()]
+    if not markers:
+        return _html_source(root), (), None
+    texts = [body for _, body in markers]
+    source = _html_source(root)
+    # There are fewer distinct candidates in a bounded document than in the 32-bit namespace.
+    # A missing fixed-width prefix exists among the first len(used) + 1 candidates.
+    used = {int(value, 16) for value in re.findall(r"pckbpre([0-9a-f]{8})_", source + "".join(root.itertext()))}
+    slot = next(index for index in range(len(used) + 1) if index not in used)
+    prefix = f"pckbpre{slot:08x}_"
+    for index, (element, body) in enumerate(markers):
+        for child in list(element):
+            element.remove(child)
+        element.text = f"{prefix}{index}pckbstart\n{body}\n{prefix}{index}pckbend"
+    pattern = re.compile(rf"{re.escape(prefix)}([0-9]{{1,9}})pckbstart.*?{re.escape(prefix)}\1pckbend", re.S)
+    return _html_source(root), tuple(texts), pattern
+
+
+def _html_source(root):
+    source = etree.tostring(root, encoding="unicode", method="html")
+    if len(source.encode("utf-8")) > MAX_HTML_BYTES:
+        raise ContentError("HTML representation exceeds 64 MiB")  # noqa: TRY003
+    return source
+
+
+def unmask_preformatted(text, texts, pattern):
+    """Restore every token as the fenced block it stands for.
+
+    Also reports whether prose survived beside a token, so a caller can keep the surrounding kind
+    instead of relabelling a mostly textual block as code.
+    """
+
+    def restore(match):
+        index = int(match.group(1))
+        if index >= len(texts):
+            return match.group(0)
+        return f"\x00{_fenced_code(texts[index].strip(chr(10)), '')}\x00"
+
+    # A fenced block starts its own line, but a token that already begins the block does not need
+    # a preceding break. Splitting on the slot keeps the surrounding prose and its spacing intact.
+    restored = ""
+    prose = False
+    for position, piece in enumerate(pattern.sub(restore, text).split("\x00")):
+        if position % 2:
+            if restored and not restored.endswith("\n"):
+                restored += "\n"
+            restored += piece
+            continue
+        surrounding = piece.strip(" \t\n")
+        if surrounding:
+            if restored and not restored.endswith("\n"):
+                restored += "\n"
+            restored += _markdown_literal(surrounding)
+            prose = True
+    return restored.strip(), prose
+
+
+def _fenced_code(text, language):
+    """Wrap literal code in fences so a Markdown renderer never interprets its markup."""
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}{language.strip()}\n{text}\n{fence}"
+
+
+def _markdown_literal(text):
+    """Serialize extracted prose as literal text for the shared Markdown reader."""
+    # Any position may become the beginning of a chunk, including inside a numbered list marker.
+    text = re.sub(r"([\\`*_~\[\]&#<>+=-])", r"\\\1", text)
+    return re.sub(r"(?<=[0-9])([.)])(?=\s)", r"\\\1", text)
+
+
+def _render(element, collapse):
+    """Render element text, keeping block boundaries and explicit line breaks."""
+    parts = []
+    if element.text:
+        parts.append(re.sub(r"\s+", " ", element.text) if collapse else element.text)
+    for child in element:
+        tag = child.tag if isinstance(child.tag, str) else None
+        if tag is None:
+            # Comments and processing instructions have no text, but their tail still separates siblings.
+            _append_inline(parts, child.tail, collapse)
+            continue
+        if tag == "lb":
+            parts.append("\n")
+            _append_inline(parts, child.tail, collapse)
+            continue
+        separated = _BLOCK_SEPARATORS.get(tag)
+        if separated is not None and parts:
+            parts.append(separated)
+        if tag == "table":
+            parts.append(_table_text(child)[0])
+        else:
+            parts.append(_render(child, collapse))
+        if separated is None:
+            _append_inline(parts, child.tail, collapse)
+        elif child.tail and child.tail.strip():
+            parts.append(separated)
+            parts.append(re.sub(r"\s+", " ", child.tail) if collapse else child.tail)
+    text = "".join(parts)
+    return re.sub(r" *\n *", "\n", text) if collapse else text
+
+
+def _table_text(element):
+    rows = []
+    width = 0
+    for row in element:
+        if row.tag != "row":
+            continue
+        cells = [" ".join(_render(cell, True).split()) for cell in row if cell.tag == "cell"]
+        # `cols` describes the source table, so empty cells still count towards its width.
+        width = max(width, len(cells))
+        # Keep empty cells in place so every value stays associated with its column.
+        if not any(cells):
+            continue
+        rows.append(" | ".join(cells))
+    return "\n".join(rows), len(rows), width
+
+
+def _block_for(element, headings, tree):  # noqa: C901
+    tag = element.tag
+    if not isinstance(tag, str):
+        return None
+    path = tree.getpath(element)
+    if tag == "head":
+        # Render line breaks before normalizing so `<h1>Restart<br>Checklist</h1>` keeps both words.
+        text = " ".join(_render(element, True).split())
+        if not text:
+            return None
+        level = _heading_level(element)
+        while headings and headings[-1][0] >= level:
+            headings.pop()
+        headings.append((level, text))
+        return ParsedBlock(text=text, locator=MarkupLocator(path=path, block="heading"))
+    if tag == "p":
+        text = _render(element, True).strip()
+        if not text:
+            return None
+        return ParsedBlock(text=text, locator=MarkupLocator(path=path, block="paragraph"))
+    if tag == "list":
+        text = _render(element, True).strip()
+        if not text:
+            return None
+        return ParsedBlock(text=text, locator=MarkupLocator(path=path, block="list"))
+    if tag == "table":
+        text, rows, columns = _table_text(element)
+        if not text.strip():
+            return None
+        return ParsedBlock(text=text, locator=MarkupLocator(path=path, block="table", rows=rows, columns=columns))
+    if tag == "code":
+        text = _render(element, False).strip("\n")
+        if not text.strip():
+            return None
+        language = (element.get("rend") or "").strip() or None
+        return ParsedBlock(
+            text=_fenced_code(text, language or ""),
+            locator=MarkupLocator(path=path, block="code", language=language),
+        )
+    if tag == "quote":
+        text = _render(element, True).strip()
+        if not text:
+            return None
+        return ParsedBlock(text=text, locator=MarkupLocator(path=path, block="quote"))
+    return None
+
+
+def _html_tree_blocks(main, headings):
+    """Visit each extracted text node once, retaining document order and replayable paths."""
+    tree = main.getroottree()
+
+    def text_block(text, path):
+        text = re.sub(r"\s+", " ", text or "").strip()
+        if text:
+            return ParsedBlock(text=text, locator=MarkupLocator(path=path, block="paragraph"))
+        return None
+
+    def walk(element):
+        if not isinstance(element.tag, str):
+            return
+        block = _block_for(element, headings, tree)
+        if block is not None:
+            # Its renderer owns all descendant text. Only its tail belongs to the parent.
+            yield element, block
+            return
+        path = tree.getpath(element)
+        yield element, text_block(element.text, f"{path}/text()[1]")
+        text_index = int(element.text is not None)
+        for child in element:
+            yield from walk(child)
+            if child.tail is not None:
+                text_index += 1
+                yield element, text_block(child.tail, f"{path}/text()[{text_index}]")
+
+    yield from walk(main)
+
+
+def html_blocks(xml_text, preformatted=(), pattern=None):
+    root = etree.fromstring(xml_text.encode("utf-8"))
+    main = root.find("main")
+    if main is None:
+        return ()
+
+    headings, blocks = [], []
+    for element, block in _html_tree_blocks(main, headings):
+        if block is None or not block.text.strip():
+            continue
+        if preformatted and pattern is not None and pattern.search(block.text):
+            # A long body may be recognized as code by the extractor. Restore its raw text,
+            # before the generic mapper's outer fence, so the provenance fence is added once.
+            # Other mapped blocks already carry their list and table separators.
+            masked = _render(element, False).strip() if block.locator.block == "code" else block.text
+            text, prose = unmask_preformatted(masked, preformatted, pattern)
+            block = block.model_copy(update={"text": text})
+            if not block.text:
+                continue
+            if block.locator.block == "quote" and not prose:
+                block = block.model_copy(update={"locator": block.locator.model_copy(update={"block": "code"})})
+        elif block.locator.block != "code":
+            block = block.model_copy(update={"text": _markdown_literal(block.text)})
+        blocks.append(block.model_copy(update={"heading_path": tuple(title for _, title in headings)}))
+    return tuple(blocks)
+
+
+def parse_html(data):
+    try:
+        source, preformatted, pattern = mask_preformatted(data)
+        xml = extract(
+            source,
+            output_format="xml",
+            config=EXTRACT_CONFIG,
+            include_tables=True,
+            include_comments=False,
+            include_formatting=False,
+            include_links=False,
+            include_images=False,
+            # A fresh page-level LRU never suppresses a repeat: each text is counted once per
+            # extraction. `True` would use a process-wide LRU and drop whole documents instead.
+            deduplicate=False,
+        )
+    except ContentError:
+        raise
+    except (OSError, ValueError) as error:
+        raise ContentError("HTML extraction failed") from error  # noqa: TRY003
+    if not xml:
+        raise ContentError("HTML contains no extractable main content")  # noqa: TRY003
+    try:
+        blocks = html_blocks(xml, preformatted, pattern)
+    except (XMLSyntaxError, TypeError, ValueError) as error:
+        raise ContentError("HTML mapping failed") from error  # noqa: TRY003
+    if not blocks:
+        raise ContentError("HTML contains no extractable main content")  # noqa: TRY003
+    return blocks
+
+
 def parse_image(data, pixel_limit):
     import numpy as np
     from rapidocr import RapidOCR
@@ -256,6 +683,19 @@ def markdown_profile() -> ParserProfile:
         parser="markdown-it-py",
         version=version("markdown-it-py"),
         config_digest=identity(version("mdurl"), _MARKDOWN_ADAPTER_SOURCE),
+    )
+
+
+def html_profile() -> ParserProfile:
+    return ParserProfile(
+        parser="trafilatura",
+        version=version("trafilatura"),
+        config_digest=identity(
+            extract_config_snapshot(),
+            _HTML_ADAPTER_SOURCE,
+            sorted(_BLOCK_SEPARATORS.items()),
+            sorted(_PREFORMATTED_BREAKS),
+        ),
     )
 
 
@@ -304,12 +744,41 @@ def image_output(data: bytes, limits: ResourceLimits) -> ParserOutput:
     )
 
 
+def html_output(data: bytes, limits: ResourceLimits) -> ParserOutput:
+    blocks = tuple(parse_html(data))
+    return ParserOutput(blocks, Coverage(unit="block", covered=len(blocks), total=len(blocks)))
+
+
 _MARKDOWN_ADAPTER_SOURCE = tuple(
     map(getsource, (markdown_output, parse_markdown, markdown_blocks, required_references))
 )
 _IMAGE_ADAPTER_SOURCE = tuple(map(getsource, (image_output, parse_image, ImageLocator.from_pixels)))
+_HTML_ADAPTER_SOURCE = tuple(
+    map(
+        getsource,
+        (
+            html_output,
+            parse_html,
+            html_blocks,
+            _html_tree_blocks,
+            _block_for,
+            _render,
+            _table_text,
+            mask_preformatted,
+            _remove_invisible,
+            _html_source,
+            _preformatted_body,
+            unmask_preformatted,
+            _fenced_code,
+            _markdown_literal,
+            _heading_level,
+            _append_inline,
+        ),
+    )
+)
 
 PARSERS = build_parser_registry((
+    ParserAdapter(_HTML, html_profile, html_output),
     ParserAdapter(_MARKDOWN, markdown_profile, markdown_output),
     *(ParserAdapter(capability, image_profile, image_output) for capability in _IMAGE_CAPABILITIES),
 ))
@@ -322,7 +791,7 @@ def parser_for(path: str) -> ParserAdapter:
     try:
         return PARSERS[extension]
     except KeyError:
-        raise ContentError("Only Markdown and standalone PNG, JPEG and WebP images are supported") from None  # noqa: TRY003
+        raise ContentError("Only Markdown, HTML and standalone PNG, JPEG and WebP images are supported") from None  # noqa: TRY003
 
 
 def parser_profile(path: str) -> ParserProfile:
@@ -407,47 +876,156 @@ def pack_markdown(blocks: tuple[ParsedBlock, ...], maximum: int) -> list[ParsedB
     return packed
 
 
-def chunk_document(document: ParsedDocument, config, *, structured=True):  # noqa: C901
+def pack_markup(blocks: tuple[ParsedBlock, ...], maximum: int) -> list[ParsedBlock]:
+    # Pack adjacent HTML blocks within a heading, anchored at the first node of the group.
+    packed: list[ParsedBlock] = []
+    for block in blocks:
+        if packed and isinstance(block.locator, MarkupLocator):
+            previous = packed[-1]
+            if (
+                isinstance(previous.locator, MarkupLocator)
+                and previous.heading_path == block.heading_path
+                and len(previous.text) + len(block.text) + 2 <= maximum
+            ):
+                # A merged chunk describes several nodes, so only the first path stays exact.
+                locator = previous.locator
+                if locator.block != block.locator.block:
+                    locator = locator.model_copy(update={"block": None})
+                packed[-1] = ParsedBlock(
+                    text=f"{previous.text}\n\n{block.text}",
+                    heading_path=block.heading_path,
+                    locator=locator.model_copy(update={"language": None, "rows": None, "columns": None}),
+                )
+                continue
+        packed.append(block)
+    return packed
+
+
+def _escape_boundary(value, position):
+    """Keep a Markdown escape and its escaped character in the same fragment."""
+    beginning = position
+    while beginning and value[beginning - 1] == "\\":
+        beginning -= 1
+    return position - (position - beginning) % 2
+
+
+def _text_chunks(value, maximum, overlap, references=None, *, literal=False):  # noqa: C901
+    references = references or {}
+    included_references = set()
+    environment = {}
+    if references:
+        MarkdownIt("commonmark").parse("\n".join(references.values()), environment)
+    start = 0
+    while start < len(value):
+        end = min(len(value), start + maximum)
+        if end < len(value):
+            cuts = [
+                value.rfind(delimiter, start + maximum // 2, end)
+                for delimiter in ("\n\n", "\n", "。", ". ", "；", "; ")  # noqa: RUF001
+            ]
+            boundary = max(cuts)
+            if boundary > start:
+                end = boundary + 1
+        if literal and end < len(value):
+            end = _escape_boundary(value, end)
+            if end <= start:
+                raise ContentError("An escaped character does not fit the chunk size")  # noqa: TRY003
+        text = value[start:end]
+        if references:
+            while True:
+                needed = required_references(value[start:end], environment)
+                suffix = "\n\n" + "\n".join(needed.values()) if needed else ""
+                text = value[start:end] + suffix
+                excess = len(text) - maximum
+                if excess <= 0:
+                    break
+                end = max(start + 1, end - excess)
+            included_references.update(needed)
+        yield start, end, text
+        if end == len(value):
+            break
+        next_start = max(start + 1, end - overlap)
+        if literal:
+            next_start = _escape_boundary(value, next_start)
+        start = next_start if next_start > start else end
+    if references.keys() - included_references:
+        raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
+
+
+def _code_chunks(value, start, stop, language, maximum, overlap):
+    while start < stop:
+        # Serialized size grows monotonically with the payload. Binary search also bounds work
+        # for adversarial backtick runs that require a fence wider than the usual three ticks.
+        low, high, end = start + 1, min(stop, start + maximum), start
+        while low <= high:
+            middle = (low + high) // 2
+            if len(_fenced_code(value[start:middle], language)) <= maximum:
+                end, low = middle, middle + 1
+            else:
+                high = middle - 1
+        if end == start:
+            raise ContentError("A code fence does not fit the chunk size; increase max_chars")  # noqa: TRY003
+        if end < stop:
+            boundary = value.rfind("\n", start + (end - start) // 2, end)
+            if boundary > start:
+                end = boundary + 1
+        yield start, end, _fenced_code(value[start:end], language)
+        if end == stop:
+            break
+        start = max(start + 1, end - overlap)
+
+
+def _html_chunks(value, maximum, overlap):
+    """Split rendered HTML by Markdown structure, closing every code fragment independently."""
+    if len(value) <= maximum:
+        yield 0, len(value), value
+        return
+    lines = io.StringIO(value, newline="").readlines()
+    offsets = [0]
+    for line in lines:
+        offsets.append(offsets[-1] + len(line))
+    cursor = 0
+    for token in MarkdownIt("commonmark").parse(value):
+        if token.type != "fence" or token.map is None:
+            continue
+        first, last = token.map
+        opening, closing = offsets[first], offsets[last]
+        if value[cursor:opening].strip():
+            for start, end, text in _text_chunks(value[cursor:opening], maximum, overlap, literal=True):
+                yield cursor + start, cursor + end, text
+        if closing - opening <= maximum:
+            yield opening, closing, value[opening:closing]
+        else:
+            # HTML code is serialized by _fenced_code: remove its original opening/closing lines
+            # and the structural newline before the closing fence, then budget new fences.
+            payload_start, payload_end = offsets[first + 1], offsets[last - 1] - 1
+            yield from _code_chunks(value, payload_start, payload_end, token.info, maximum, overlap)
+        cursor = closing
+    if value[cursor:].strip():
+        for start, end, text in _text_chunks(value[cursor:], maximum, overlap, literal=True):
+            yield cursor + start, cursor + end, text
+
+
+def chunk_document(document: ParsedDocument, config, *, structured=True):
     maximum, overlap = config["max_chars"], config["overlap"]
     if overlap >= maximum:
         raise ContentError("Overlap must be smaller than chunk size")  # noqa: TRY003
     markdown = document.format == "markdown"
-    packed = pack_markdown(document.blocks, maximum) if markdown else document.blocks
+    if markdown:
+        packed = pack_markdown(document.blocks, maximum)
+    elif document.format == "html":
+        packed = pack_markup(document.blocks, maximum)
+    else:
+        packed = document.blocks
     chunks = []
     for block in packed:
-        value = block.text
         legacy = legacy_location(block.locator, legacy_lines=markdown)
-        references = dict(block.references)
-        included_references = set()
-        environment = {}
-        if references:
-            MarkdownIt("commonmark").parse("\n".join(references.values()), environment)
-        body_limit = maximum
-        start = 0
-        while start < len(value):
-            end = min(len(value), start + body_limit)
-            if end < len(value):
-                # Prefer paragraph/sentence boundaries; hard split only oversized individual blocks.
-                cuts = [
-                    value.rfind(delimiter, start + body_limit // 2, end)
-                    for delimiter in ("\n\n", "\n", "。", ". ", "；", "; ")  # noqa: RUF001
-                ]
-                boundary = max(cuts)
-                if boundary > start:
-                    end = boundary + 1
-            text = value[start:end]
-            if references:
-                # Only attach definitions used by this slice. Reserve their space in
-                # the configured limit instead of rejecting a link-heavy document.
-                while True:
-                    needed = required_references(value[start:end], environment)
-                    suffix = "\n\n" + "\n".join(needed.values()) if needed else ""
-                    text = value[start:end] + suffix
-                    excess = len(text) - maximum
-                    if excess <= 0:
-                        break
-                    end = max(start + 1, end - excess)
-                included_references.update(needed)
+        slices = (
+            _html_chunks(block.text, maximum, overlap)
+            if document.format == "html"
+            else _text_chunks(block.text, maximum, overlap, dict(block.references))
+        )
+        for start, end, text in slices:
             item = {
                 "text": text,
                 "heading_path": list(block.heading_path),
@@ -463,9 +1041,4 @@ def chunk_document(document: ParsedDocument, config, *, structured=True):  # noq
             chunks.append(item)
             if len(chunks) > 2000:
                 raise ContentError("Document exceeds 2000 chunks; split the input document")  # noqa: TRY003
-            if end == len(value):
-                break
-            start = max(start + 1, end - overlap)
-        if references.keys() - included_references:
-            raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
     return chunks

@@ -1,6 +1,6 @@
 ---
 title: 知识库插件
-description: 导入 Markdown 和图片，维护文档版本，并跨知识库 Scope 检索。
+description: 导入 Markdown、HTML 和图片，维护文档版本，并跨知识库 Scope 检索。
 ---
 
 # 知识库插件
@@ -85,9 +85,23 @@ uv run --no-sync powercontext server run --host 127.0.0.1 --port 8765
 
 Dashboard 支持选择／拖拽上传，以及明确指定 Server 目录文件。文档、检索测试和设置共用内容区，宿主导航保持不变。
 
-- **Markdown 与图片解析**：Markdown 保留内嵌图片引用，HTML 块（含表格）在 chunk 中保留原始内容与出处行号。独立导入的 PNG／JPEG／WebP 图片使用 RapidOCR 与 ONNX Runtime，生成带原始文字框、阅读顺序与置信度的 Markdown 文本块。
-- **切块规则**：两条路径均按标题组织和合并块，再按句子／行与长度切分（默认上限 360 字符、重叠 40 字符）；向量化前校验完整输入的 tokenizer 长度。
-- **上传容错**：上传前浏览器无法读取文件时会提示重选；已发送但未获明确回执的上传标记为“结果待确认”。在当前窗口重试会沿用原字节与幂等键，仅重试待确认项。
+Markdown 内图片保留引用；
+独立导入的 PNG／JPEG／WebP 图片使用 RapidOCR 和 ONNX Runtime，生成带原始文字框、阅读顺序、置信度的 Markdown 文本块。
+HTML 由 trafilatura 抽取正文并清理导航、广告和页脚，按标题、段落、列表、表格、代码和引用生成结构化块，
+并保留每个块所映射到的正文节点路径。
+HTML 块在 `locator` 旁发布 `source_locator`：`kind` 为 `markup`，`path` 是该块映射到的正文节点，`block` 表示块的类型；
+`block`、`language`、`rows`、`columns` 仅在该 chunk 仍对应单个节点时描述整块，合并后不再成立时会被清空。
+
+`block_char_start`、`block_char_end` 是合并后、切分前的渲染块文本中的零基、左闭右开偏移。对于长正文块，`rendered_block[start:end]` 就是 chunk 文本。长代码块切分后，偏移选中其中的代码正文；每个返回片段会补齐自己的起止围栏，并将围栏计入 `max_chars`。这些新增围栏不计入定位区间。偏移不指向原始 HTML，也不用于切片接口返回的 chunk 字符串。
+
+节点路径可重放，因为解析结果与记录的
+`parser_profile` 绑定，该 profile 概括了 trafilatura 版本、抽取输出设置和映射实现；任一项变化都需要显式重新处理，文档才会重新发布。
+Prepared Context 只携带块类型。Markdown 保留指向存档文件的 `line_start`、`line_end`，Prepared Context 会把它们投影为
+有界的 `source_locator`。
+Markdown 与 HTML 都按标题组织和合并块，OCR 文本按阅读顺序排列。切分在配置的长度内优先选择句子和行边界；HTML 还会为每个代码片段保留完整围栏，并确保正文切分边界不截断 Markdown 转义。默认最大 360 字符、重叠 40 字符；向量化前检查完整输入的 tokenizer 长度。
+Markdown 中的 HTML 块（包括 HTML 表格）在 chunk 中保留原始内容和出处行号。
+
+上传前浏览器无法读取文件时会提示重选；已发送但未获明确回执的上传标记为“结果待确认”。在当前窗口重试会沿用原字节与幂等键，仅重试待确认项。
 
 ### 提交导入请求
 
