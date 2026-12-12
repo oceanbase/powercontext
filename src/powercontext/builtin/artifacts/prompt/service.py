@@ -32,6 +32,7 @@ from powercontext.builtin.artifacts.prompt.models import (
     BuiltinPromptInstructions,
     GeneratePromptDemonstrations,
     Prompt,
+    PromptAssignment,
     PromptConfiguration,
     PromptContent,
     PromptDemonstrationResult,
@@ -39,12 +40,14 @@ from powercontext.builtin.artifacts.prompt.models import (
     ResolvedPrompt,
 )
 
+PromptAssignmentReader = Callable[[str], Awaitable[PromptAssignment | None]]
+PromptAssignmentWriter = Callable[[str, str | None, int], Awaitable[PromptAssignment | None]]
 PromptHeadsReader = Callable[[str, tuple[str, ...]], Awaitable[dict[str, Prompt]]]
 DemonstrationGenerator = Callable[
     [PromptDefinition, GeneratePromptDemonstrations], Awaitable[PromptDemonstrationResult]
 ]
 _SELECTIONS: ContextVar[tuple[ResolvedPrompt, ...]] = ContextVar("powercontext_prompt_selections", default=())
-_HEADS: ContextVar[tuple[PromptService, str, dict[str, Prompt | None]] | None] = ContextVar(
+_HEADS: ContextVar[tuple[PromptService, str, dict[str, Prompt | None], str | None] | None] = ContextVar(
     "powercontext_prompt_heads", default=None
 )
 
@@ -102,10 +105,36 @@ class PromptService:
         registry: PromptRegistry,
         heads_reader: PromptHeadsReader,
         generators: dict[str, DemonstrationGenerator] | None = None,
+        *,
+        assignment_reader: PromptAssignmentReader | None = None,
+        assignment_writer: PromptAssignmentWriter | None = None,
     ) -> None:
         self.registry = registry
         self._heads_reader = heads_reader
         self._generators = dict(generators or {})
+        self._assignment_reader = assignment_reader
+        self._assignment_writer = assignment_writer
+
+    async def read_assignment(self, scope_id: str, /) -> PromptAssignment | None:
+        return None if self._assignment_reader is None else await self._assignment_reader(scope_id)
+
+    async def write_assignment(self, scope_id: str, entry_id: str | None, revision: int, /) -> PromptAssignment | None:
+        if self._assignment_writer is None:
+            raise PromptError("prompt_customization_unavailable")
+        if entry_id is not None:
+            entry = self.registry.system_prompts.get(entry_id)
+            if entry is None:
+                raise PromptError("unknown_system_prompt_id")
+            if any(self.registry.capabilities[key].reason == "injected_component" for key in entry.keys):
+                raise PromptError("system_prompt_assignment_injected_component")
+        return await self._assignment_writer(scope_id, entry_id, revision)
+
+    async def _assignment_id(self, scope_id: str, /) -> str | None:
+        snapshot = _HEADS.get()
+        if snapshot is not None and snapshot[0] is self and snapshot[1] == scope_id:
+            return snapshot[3]
+        record = await self.read_assignment(scope_id)
+        return None if record is None else record.content.entry_id
 
     async def read_configuration(self, scope_id: str, key: str, /) -> PromptConfiguration:
         """Read defaults and one saved head even when inference is disabled."""
@@ -115,13 +144,18 @@ class PromptService:
     async def read_configurations(self, scope_id: str, keys: tuple[str, ...], /) -> tuple[PromptConfiguration, ...]:
         definitions = tuple(self.registry.get(key) for key in keys)
         heads = await self._read_heads(scope_id, keys)
-        return tuple(self._configuration(scope_id, definition, heads.get(definition.key)) for definition in definitions)
+        assignment = await self._assignment_id(scope_id)
+        return tuple(
+            self._configuration(scope_id, definition, heads.get(definition.key), assignment)
+            for definition in definitions
+        )
 
     @asynccontextmanager
     async def snapshot(self, scope_id: str, keys: tuple[str, ...], /) -> AsyncIterator[None]:
         """Read one operation's heads together, including explicit absent heads."""
         heads = await self._read_heads(scope_id, keys)
-        token = _HEADS.set((self, scope_id, {key: heads.get(key) for key in keys}))
+        assignment = await self._assignment_id(scope_id)
+        token = _HEADS.set((self, scope_id, {key: heads.get(key) for key in keys}, assignment))
         try:
             yield
         finally:
@@ -136,9 +170,15 @@ class PromptService:
         heads = await self._heads_reader(scope_id, missing) if missing else {}
         return {key: head for key in keys if (head := known.get(key, heads.get(key))) is not None}
 
-    def _configuration(self, scope_id: str, definition: PromptDefinition, head: Prompt | None) -> PromptConfiguration:
+    def _configuration(
+        self, scope_id: str, definition: PromptDefinition, head: Prompt | None, assignment: str | None
+    ) -> PromptConfiguration:
         capability = self.registry.capabilities[definition.key]
         mode = "auto" if head is None else head.content.mode
+        configured = definition.deployment_configurable and capability.status == "supported" and assignment is not None
+        entry = self.registry.system_prompts.get(assignment) if configured and assignment is not None else None
+        effective_entry = entry if entry is not None and definition.key in entry.keys else None
+        deployment_auto = mode == "auto" and configured and (entry is None or effective_entry is not None)
         builtin = None
         effective = None
         if capability.reason != "injected_component":
@@ -148,16 +188,20 @@ class PromptService:
                 instructions=definition.default_instructions,
             )
             custom = head.content if head is not None and mode == "custom" else None
-            effective = PromptInstructions(
-                instructions=custom.instructions if custom is not None else definition.default_instructions,
-                demonstrations=custom.demonstrations if custom is not None else (),
-            )
+            # Deployment text stays private. A bound Auto view carries the ID without substituting built-in text.
+            if not deployment_auto:
+                effective = PromptInstructions(
+                    instructions=custom.instructions if custom is not None else definition.default_instructions,
+                    demonstrations=custom.demonstrations if custom is not None else (),
+                )
         return PromptConfiguration(
             scope_id=scope_id,
             prompt_key=definition.key,
             status=capability.status,
             reason=capability.reason,
             mode=mode,
+            system_prompt_id=assignment if effective_entry is not None else None,
+            system_prompt_version=None if effective_entry is None else effective_entry.version,
             artifact=None if head is None else head.as_ref(),
             effective=effective,
             builtin=builtin,
@@ -171,7 +215,9 @@ class PromptService:
         elif self.registry.capabilities[key].status != "supported":
             # External components keep their own Auto behavior; do not attribute a built-in Prompt to them.
             return None
-        return definition.resolve(scope_id, head)
+        return definition.resolve(
+            scope_id, head, assignment=await self._assignment_id(scope_id), system_prompts=self.registry.system_prompts
+        )
 
     @asynccontextmanager
     async def bind(self, scope_id: str, key: str, /) -> AsyncIterator[ResolvedPrompt | None]:
@@ -182,14 +228,19 @@ class PromptService:
         selection = await self.resolve(scope_id, key)
         if selection is not None:
             prefix = f"powercontext.prompt.{key}"
-            trace.get_current_span().set_attributes({
+            attributes: dict[str, str | int] = {
                 f"{prefix}.selection": selection.selection,
                 f"{prefix}.version": selection.selected_version,
                 f"{prefix}.definition_version": selection.definition_version,
                 f"{prefix}.builtin_version": selection.builtin_version,
                 f"{prefix}.compiled_digest": selection.compiled_digest,
                 f"{prefix}.demonstration_count": len(selection.demonstrations),
-            })
+            }
+            if selection.system_prompt_id is not None:
+                attributes[f"{prefix}.system_prompt_id"] = selection.system_prompt_id
+            if selection.system_prompt_version is not None:
+                attributes[f"{prefix}.system_prompt_version"] = selection.system_prompt_version
+            trace.get_current_span().set_attributes(attributes)
         # Clear same-key outer bindings even for an unsupported component in a different Scope.
         selections = tuple(item for item in _SELECTIONS.get() if item.key != key)
         token = _SELECTIONS.set(selections if selection is None else (*selections, selection))

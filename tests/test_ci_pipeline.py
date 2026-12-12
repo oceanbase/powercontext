@@ -326,9 +326,7 @@ def test_main_matrix_fallback_preserves_the_full_partitioned_coverage():
 
 def test_ci_runs_serial_e2e_once_and_keeps_the_local_full_e2e_entrypoint():
     steps = workflow("master.yml")["jobs"]["tests"]["steps"]
-    serial = next(
-        step for step in steps if step.get("name") == "Run the ZCode service chain with native Hook deadlines"
-    )
+    serial = next(step for step in steps if step.get("name") == "Run deadline-sensitive end-to-end tests serially")
     parallel = next(step for step in steps if step.get("name") == "Run remaining end-to-end tests")
     assert serial["if"] == "matrix.suite == 'e2e' && matrix.shard-index == 0"
     assert "make e2e-test-serial " in serial["run"]
@@ -352,6 +350,9 @@ def test_ci_runs_serial_e2e_once_and_keeps_the_local_full_e2e_entrypoint():
     assert len(pytest_commands) == 2
     assert "--ignore=tests/e2e/test_zcode_service_chain.py" in pytest_commands[0]
     assert "-n 0 tests/e2e/test_zcode_service_chain.py" in pytest_commands[1]
+    model_test = "tests/e2e/test_local_model_persistence_e2e.py"
+    assert f"--ignore={model_test}" in pytest_commands[0].split()
+    assert model_test in pytest_commands[1].split()
 
 
 def test_selected_scopes_have_a_complete_terminal_result_contract():

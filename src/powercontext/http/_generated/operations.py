@@ -76,6 +76,7 @@ from powercontext.http._generated.models import (
     CreateSubjectSourceRequest,
     CreateSubjectSourceResponse,
     CreateWorkContractRequest,
+    DeploymentPromptAssignment,
     DownloadRemoteSkillPackageRequest,
     DreamRun,
     DreamRunPage,
@@ -213,6 +214,7 @@ from powercontext.http._generated.models import (
     SearchTopicMemoryResponse,
     ServerInfo,
     SetDefaultScopeRequest,
+    SetDeploymentPromptAssignment,
     SetScopeBindingRequest,
     SkillArtifact,
     SkillGovernance,
@@ -3995,6 +3997,56 @@ LIST_ARTIFACT_REVISIONS = Operation[ListArtifactRevisionsRequest, ArtifactRevisi
         500: {"$ref": "#/components/responses/InternalError"},
     },
     access=AccessRequirement(action=None, resource=None, scope_id_field=None, resolver="path_artifact_read_access"),
+)
+
+GET_DEPLOYMENT_PROMPT_ASSIGNMENT = Operation[None, DeploymentPromptAssignment](
+    method="GET",
+    path="/v1/scopes/{scope_id}/prompt-assignment",
+    operation_id="get_deployment_prompt_assignment",
+    request_type=None,
+    request_location=None,
+    path_parameters=("scope_id",),
+    response_type=DeploymentPromptAssignment,
+    success_status=200,
+    summary="Read the Scope deployment guidance assignment.",
+    tags=("prompts",),
+    scope_mode="none",
+    responses={
+        200: {"description": "Current Scope assignment, with revision zero when no assignment has been stored."},
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        404: {"$ref": "#/components/responses/NotFound"},
+        409: {"$ref": "#/components/responses/Conflict"},
+        422: {"$ref": "#/components/responses/InvalidRequest"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+        500: {"$ref": "#/components/responses/InternalError"},
+    },
+    access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
+)
+
+SET_DEPLOYMENT_PROMPT_ASSIGNMENT = Operation[SetDeploymentPromptAssignment, DeploymentPromptAssignment](
+    method="PUT",
+    path="/v1/scopes/{scope_id}/prompt-assignment",
+    operation_id="set_deployment_prompt_assignment",
+    request_type=SetDeploymentPromptAssignment,
+    request_location="body",
+    path_parameters=("scope_id",),
+    response_type=DeploymentPromptAssignment,
+    success_status=200,
+    summary="Set or clear the Scope deployment guidance assignment.",
+    tags=("prompts",),
+    scope_mode="none",
+    responses={
+        200: {"description": "Current Scope assignment, with revision zero when no assignment has been stored."},
+        401: {"$ref": "#/components/responses/Unauthorized"},
+        403: {"$ref": "#/components/responses/Forbidden"},
+        404: {"$ref": "#/components/responses/NotFound"},
+        409: {"$ref": "#/components/responses/Conflict"},
+        422: {"$ref": "#/components/responses/InvalidRequest"},
+        503: {"$ref": "#/components/responses/Unavailable"},
+        500: {"$ref": "#/components/responses/InternalError"},
+    },
+    access=AccessRequirement(action="server.admin", resource="server", scope_id_field=None, resolver="static"),
 )
 
 GET_PROMPT_CONFIGURATION = Operation[None, PromptConfiguration](

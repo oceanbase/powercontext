@@ -272,6 +272,9 @@ _SERVER_WIDE_WITHOUT_CONTENT = frozenset({
     "get_stats",
     # A deployment limit, not Scope content.
     "get_source_limits",
+    # Assignment responses contain only the deployment entry ID and revision.
+    "get_deployment_prompt_assignment",
+    "set_deployment_prompt_assignment",
 })
 
 

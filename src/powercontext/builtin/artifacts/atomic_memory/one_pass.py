@@ -108,11 +108,7 @@ Return one operation for every entry you listed in step 1; a decision about one 
 - "merge": several shown memories state the same fact (with or without the evidence); target_ids lists their labels,
   and the content is the single complete combined memory.
 - "noop": an existing memory already states everything the evidence says about the fact; target_ids is that label.
-Restating the same fact in other words, another language or with confirming evidence is a noop; a better description
-alone is not a reason to revise. When the evidence changes the same enduring fact (same subject, attribute and
-applicability) as an existing memory, revise that memory instead of creating another, and keep the earlier value as
-history when the change matters. Keep facts that can change independently, and genuinely different conditions,
-separate. Do not touch memories unrelated to the entries you listed. Use only the labels shown.
+{reconciliation_rules} Do not touch memories unrelated to the entries you listed. Use only the labels shown.
 
 How to write each memory:
 - One memory per step 1 entry, stating every detail you listed under it. Do not split an entry across memories, and
@@ -138,8 +134,20 @@ memory, and "noop" drops it because the target memory already states it. Reply w
 """.strip()
 
 
+_RECONCILIATION_RULES = """\
+Restating the same fact in other words, another language or with confirming evidence is a noop; a better description
+alone is not a reason to revise. When the evidence changes the same enduring fact (same subject, attribute and
+applicability) as an existing memory, revise that memory instead of creating another, and keep the earlier value as
+history when the change matters. Keep facts that can change independently, and genuinely different conditions,
+separate."""
+
+
 def one_pass_instructions(
-    extraction_rules: str, reconciliation_guidance: str | None = None, *, evidence_in_prefix: bool = False
+    extraction_rules: str,
+    reconciliation_guidance: str | None = None,
+    *,
+    reconciliation_system_prompt: str | None = None,
+    evidence_in_prefix: bool = False,
 ) -> str:
     """Return the conversation's fixed instructions around one Scope's extraction rules and guidance.
 
@@ -151,6 +159,16 @@ def one_pass_instructions(
         evidence=_EVIDENCE_IN_PREFIX if evidence_in_prefix else _EVIDENCE_IN_MESSAGE,
         extraction_rules=extraction_rules.strip(),
         max_entries=ONE_PASS_MAX_ENTRIES,
+        reconciliation_rules=(
+            _RECONCILIATION_RULES
+            if reconciliation_system_prompt is None
+            else (
+                "Restating a supported fact in other words or adding confirming evidence is a noop. "
+                "Keep independent applicability and temporal conditions distinct. "
+                "Apply this deployment guidance for reconciliation in steps 2 and 3, "
+                "using the operation and reply formats in this conversation:\n" + reconciliation_system_prompt.strip()
+            )
+        ),
     )
     if reconciliation_guidance is None or not reconciliation_guidance.strip():
         return instructions

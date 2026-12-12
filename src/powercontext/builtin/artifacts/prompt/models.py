@@ -28,6 +28,8 @@ MAX_PROMPT_INSTRUCTIONS = 32_768
 MAX_PROMPT_DEMONSTRATIONS = 50
 MAX_DEMONSTRATION_BYTES = 64 * 1024
 MAX_PROMPT_BYTES = 256 * 1024
+MAX_SYSTEM_PROMPT_BYTES = MAX_PROMPT_BYTES
+SYSTEM_PROMPT_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
 
 PromptKey = Literal[
     "atomic_memory.extract",
@@ -84,6 +86,25 @@ class PromptDemonstration(_PromptValue):
         return self
 
 
+class SystemPromptEntry(_PromptValue):
+    """Deployment-owned default guidance, addressable by a stable identifier."""
+
+    version: Annotated[int, Field(ge=1)]
+    keys: dict[PromptKey, str] = Field(repr=False)
+
+    @field_validator("keys")
+    @classmethod
+    def normalize_keys(cls, value: dict[PromptKey, str]) -> dict[PromptKey, str]:
+        if not value or any(not key.startswith(("atomic_memory.", "topic_memory.", "profile.")) for key in value):
+            raise ValueError("deployment guidance requires at least one supported Prompt key")  # noqa: TRY003
+        normalized = {key: unicodedata.normalize("NFC", text).strip() for key, text in value.items()}
+        if any(not text for text in normalized.values()):
+            raise ValueError("system prompt text must not be blank")  # noqa: TRY003
+        if len(rfc8785.dumps({str(key): text for key, text in normalized.items()})) > MAX_SYSTEM_PROMPT_BYTES:
+            raise ValueError("system prompt exceeds the canonical JSON size limit")  # noqa: TRY003
+        return normalized
+
+
 class PromptContent(_PromptValue):
     """Canonical content; typed demonstration compatibility belongs to its Definition."""
 
@@ -112,6 +133,18 @@ class Prompt(Artifact[PromptContent]):
     """One immutable operational Prompt revision in an existing Scope."""
 
     family: ClassVar[str] = "prompt"
+    model_config = ConfigDict(frozen=True)
+
+
+class PromptAssignmentContent(_PromptValue):
+    schema_version: Literal["powercontext.prompt-assignment.v1"] = "powercontext.prompt-assignment.v1"
+    entry_id: Annotated[str | None, Field(pattern=SYSTEM_PROMPT_ID_PATTERN)]
+
+
+class PromptAssignment(Artifact[PromptAssignmentContent]):
+    """Deployment-owned Scope assignment stored separately from operational Prompts."""
+
+    family: ClassVar[str] = "prompt-assignment"
     model_config = ConfigDict(frozen=True)
 
 
@@ -146,6 +179,8 @@ class PromptConfiguration(_PromptValue):
     status: Literal["supported", "disabled", "unsupported"]
     reason: Literal["operation_disabled", "provider_not_configured", "injected_component"] | None
     mode: Literal["auto", "custom"]
+    system_prompt_id: str | None = None
+    system_prompt_version: int | None = None
     artifact: ArtifactRef | None
     effective: PromptInstructions | None
     builtin: BuiltinPromptInstructions | None
@@ -181,6 +216,9 @@ class ResolvedPrompt(_PromptValue):
     selection: Literal["built_in", "artifact"]
     artifact: ArtifactRef | None
     selected_version: str
+    system_prompt_id: str | None = None
+    system_prompt_version: int | None = None
+    system_prompt_instructions: str | None = Field(default=None, repr=False)
     compiled_digest: str
     instructions: str = Field(repr=False)
     demonstrations: tuple[PromptDemonstration, ...] = Field(repr=False)
@@ -196,6 +234,10 @@ class ResolvedPrompt(_PromptValue):
             "powercontext.prompt.compiled_digest": self.compiled_digest,
             "powercontext.prompt.demonstration_count": len(self.demonstrations),
         }
+        if self.system_prompt_id is not None:
+            attributes["powercontext.prompt.system_prompt_id"] = self.system_prompt_id
+        if self.system_prompt_version is not None:
+            attributes["powercontext.prompt.system_prompt_version"] = self.system_prompt_version
         if self.artifact is not None:
             attributes.update({
                 "powercontext.prompt.artifact.family": self.artifact.family,

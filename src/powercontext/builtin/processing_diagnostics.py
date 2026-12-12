@@ -712,7 +712,7 @@ def _publication_error_diagnostics(names: set[str]) -> ProcessingDiagnostics | N
 def _prompt_error_diagnostics(code: object) -> ProcessingDiagnostics | None:
     if not isinstance(code, str):
         return None
-    if code == "prompt_customization_unavailable":
+    if code in {"prompt_customization_unavailable", "system_prompt_entry_missing"}:
         return ProcessingDiagnostics(reason=ProcessingFailureReason.CONFIGURATION, failure_location=code)
     if code == "invalid_prompt_demonstrations":
         return ProcessingDiagnostics(

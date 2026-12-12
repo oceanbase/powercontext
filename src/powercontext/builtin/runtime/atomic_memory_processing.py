@@ -72,7 +72,9 @@ from powercontext.builtin.artifacts.memory.protocols import (
     MemoryWriteGateRequest,
     MemoryWriteVerdict,
 )
+from powercontext.builtin.artifacts.prompt.definitions import scope_guidance_json
 from powercontext.builtin.artifacts.prompt.errors import PromptError
+from powercontext.builtin.artifacts.prompt.models import ResolvedPrompt
 from powercontext.builtin.artifacts.prompt.service import PromptService, current_prompt
 from powercontext.builtin.artifacts.search import analyze_text, fts_query_requirements
 from powercontext.builtin.decision_observations import DecisionObservation
@@ -693,17 +695,18 @@ class AtomicMemorySourceWindowProcessor:
         extraction_rules = (
             pipeline.extraction_instructions if extraction_prompt is None else extraction_prompt.compiled_instructions
         )
-        # The compiled reconciliation Prompt describes the per-candidate reply; only its Scope-owned text applies here.
-        guidance = (
-            reconciliation_prompt.instructions
-            if reconciliation_prompt is not None and reconciliation_prompt.selection == "artifact"
-            else None
+        # Apply deployment rules and Scope guidance within the one-pass conversation's own reply contract.
+        reconciliation_system_prompt = (
+            None if reconciliation_prompt is None else reconciliation_prompt.system_prompt_instructions
         )
+        guidance = _one_pass_scope_guidance(reconciliation_prompt)
         metadata = None if extraction_prompt is None else extraction_prompt.trace_attributes()
         conversation = _OnePassConversation(
             pipeline,
             pipeline.conversation,
-            one_pass_instructions(extraction_rules, guidance),
+            one_pass_instructions(
+                extraction_rules, guidance, reconciliation_system_prompt=reconciliation_system_prompt
+            ),
             metadata,
             self.config.input_tokens_limit,
             reconciler=pipeline.reconciliation_conversation,
@@ -728,7 +731,12 @@ class AtomicMemorySourceWindowProcessor:
                 prefixed = _OnePassConversation(
                     pipeline,
                     pipeline.prefixed_conversation,
-                    one_pass_instructions(extraction_rules, guidance, evidence_in_prefix=True),
+                    one_pass_instructions(
+                        extraction_rules,
+                        guidance,
+                        reconciliation_system_prompt=reconciliation_system_prompt,
+                        evidence_in_prefix=True,
+                    ),
                     metadata,
                     self.config.input_tokens_limit,
                     (prefix_start(extraction_input, conversation.estimate(evidence)),),
@@ -1397,6 +1405,14 @@ class AtomicMemorySourceWindowProcessor:
             held_count=1 if held else 0,
             hold_codes=hold_codes,
         )
+
+
+def _one_pass_scope_guidance(prompt: ResolvedPrompt | None) -> str | None:
+    if prompt is None or prompt.selection != "artifact":
+        return None
+    if prompt.system_prompt_instructions is not None:
+        return scope_guidance_json(prompt.instructions, prompt.demonstrations)
+    return prompt.instructions
 
 
 @dataclass

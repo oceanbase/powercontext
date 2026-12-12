@@ -34,7 +34,7 @@ from powercontext.builtin.artifacts.profile.generation import (
     PROFILE_INSTRUCTIONS_VERSION,
 )
 from powercontext.builtin.artifacts.profile.service import ProfileGenerationInput, ProfileGenerationOutput
-from powercontext.builtin.artifacts.prompt import PROMPT_KEYS, PromptDemonstration, PromptRegistry
+from powercontext.builtin.artifacts.prompt import PROMPT_KEYS, PromptDemonstration, PromptRegistry, SystemPromptEntry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
 from powercontext.builtin.authz import PrincipalRef
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
@@ -165,12 +165,14 @@ def _set_prompt_registry(
     supported: frozenset[str] = frozenset(),
     injected: frozenset[str] = frozenset(),
     disabled: frozenset[str] = frozenset(),
+    system_prompts: dict[str, SystemPromptEntry] | None = None,
 ) -> PromptRegistry:
     registry = PromptRegistry(
         builtin_prompt_definitions(),
         supported=supported,
         injected=injected,
         disabled=disabled,
+        system_prompts=system_prompts,
     )
     app = cast(FastAPI, client.app)
     runtime = app.state.application
@@ -244,6 +246,32 @@ def test_label_catalogs_have_identical_keys_and_non_empty_copy() -> None:
         assert isinstance(value, str) and value.strip(), f"Empty zh label for {key}"
     for key, value in en_labels.items():
         assert isinstance(value, str) and value.strip(), f"Empty en label for {key}"
+
+
+@pytest.mark.parametrize("language", ["en", "zh"])
+def test_prompts_dashboard_explains_scope_guidance_with_and_without_assignment(
+    dashboard: TestClient, language: str
+) -> None:
+    private_guidance = "Private deployment rules for this test."
+    _set_prompt_registry(
+        dashboard,
+        supported=frozenset(PROMPT_KEYS),
+        system_prompts={"team": SystemPromptEntry(version=2, keys={"profile.generate": private_guidance})},
+    )
+    scope = create_scope(dashboard, f"Deployment prompt {language}")["scope_id"]
+    assigned = dashboard.put(f"/v1/scopes/{scope}/prompt-assignment", json={"entry_id": "team", "expected_revision": 0})
+    assert assigned.status_code == 200, assigned.text
+    page = dashboard.get(
+        "/dashboard/prompts", params={"scope": scope, "prompt_key": "profile.generate", "lang": language}
+    )
+    assert page.status_code == 200, page.text
+    labels = CATALOGS[language]
+    profile = _prompt_card(page.text, "profile.generate")
+    topic = _prompt_card(page.text, "topic_memory.probe")
+    assert labels["prompt_deployment_custom_help"] in profile
+    assert "<code>team</code> &middot; 2" in profile
+    assert labels["prompt_unassigned_custom_help"] in topic
+    assert private_guidance not in page.text
 
 
 @pytest.mark.parametrize("language", ["en", "zh"])

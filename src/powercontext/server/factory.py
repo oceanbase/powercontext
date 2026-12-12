@@ -204,6 +204,7 @@ def create_server_app(  # noqa: C901
         handoff_report=resolved.handoff_report,
         inference=resolved.inference,
         external_skills=resolved.external_skills,
+        system_prompts=resolved.system_prompts,
     )
     metrics = (
         ServerMetrics(

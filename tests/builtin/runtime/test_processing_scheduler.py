@@ -1144,6 +1144,36 @@ def test_work_admission_error_isolates_one_scope_and_preserves_transient_backoff
     asyncio.run(scenario())
 
 
+def test_worker_claims_the_retry_generation_seen_at_admission(tmp_path):
+    async def scenario():
+        async with _profile(tmp_path, "retry-generation") as profile:
+            initial = await _request(profile.database, "topic-binding", "scope")
+            launcher = _Launcher(profile.database)
+            retry_generation = None
+
+            async def admit(connection, scope, binding):
+                nonlocal retry_generation
+                if retry_generation is None:
+                    # Make the retry visible after discovery and before admitting the worker.
+                    retry = await ArtifactProcessingIntentRepository().request(connection, scope, binding)
+                    retry_generation = retry.requested_generation
+                return None
+
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(ArtifactProcessingBinding("topic-binding", "topic-memory", launcher, work_block=admit),),
+                lease_mode="single-process",
+            ) as supervisor:
+                await _wait(lambda: supervisor.family_status["topic-memory"]["completed"] == 1)
+                assert retry_generation == initial.requested_generation + 1
+                assert [work.claimed_request_generation for work in launcher.assignments] == [retry_generation]
+                assert (
+                    await _intent(profile.database, "topic-binding", "scope")
+                ).handled_generation == retry_generation
+
+    asyncio.run(scenario())
+
+
 def test_slow_admission_page_does_not_monopolize_other_families(tmp_path, caplog):
     caplog.set_level(logging.CRITICAL, logger=processing.__name__)
 

@@ -137,6 +137,7 @@ async def _run_family_worker(
                             if config.inference.generation_model is not None
                         ),
                     ),
+                    system_prompts=config.system_prompts,
                 ),
                 tracing=tracing,
                 _topic_memory_worker=True,

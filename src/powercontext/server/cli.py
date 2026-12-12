@@ -281,6 +281,7 @@ async def _processing_maintenance(
         inference=settings.inference,
         handoff_report=settings.handoff_report,
         external_skills=settings.external_skills,
+        system_prompts=settings.system_prompts,
     )
     manifest = canonical_processing_manifest(config)
     database = settings.database
@@ -643,6 +644,7 @@ async def _access_ownership_maintenance(
         handoff_report=settings.handoff_report,
         inference=settings.inference,
         external_skills=settings.external_skills,
+        system_prompts=settings.system_prompts,
     )
     async with AsyncExitStack() as resources:
         access = await resources.enter_async_context(
@@ -1000,6 +1002,7 @@ async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
         handoff_report=settings.handoff_report,
         inference=settings.inference,
         external_skills=settings.external_skills,
+        system_prompts=settings.system_prompts,
     )
     from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
 

@@ -549,6 +549,7 @@ from powercontext.http import (
     CreateSubjectSourceRequest,
     CreateSubjectSourceResponse,
     CreateWorkContractRequest,
+    DeploymentPromptAssignment,
     DownloadRemoteSkillPackageRequest,
     DreamRun,
     DreamRunPage,
@@ -682,6 +683,7 @@ from powercontext.http import (
     ServerAccessResource,
     ServerInfo,
     SetDefaultScopeRequest,
+    SetDeploymentPromptAssignment,
     SetScopeBindingRequest,
     SkillArtifact,
     SkillGovernance,
@@ -856,6 +858,7 @@ from powercontext.http._generated.operations import (
     GET_CONNECTION_IDENTITY,
     GET_CONNECTOR_CHECKPOINT,
     GET_DEFAULT_SCOPE,
+    GET_DEPLOYMENT_PROMPT_ASSIGNMENT,
     GET_DREAM_RUN,
     GET_EXPERIENCE,
     GET_HANDOFF_REPORT,
@@ -948,6 +951,7 @@ from powercontext.http._generated.operations import (
     SEARCH_MEMORY,
     SEARCH_TOPIC_MEMORY,
     SET_DEFAULT_SCOPE,
+    SET_DEPLOYMENT_PROMPT_ASSIGNMENT,
     SET_SCOPE_BINDING,
     SUBMIT_SOURCE_OBSERVATION,
     SYNC_SOURCE_RUNNER,
@@ -1700,6 +1704,8 @@ def create_app(
     _add_route(app, GET_ARTIFACT_RENDERING, get_artifact_rendering)
     _add_route(app, GENERATE_PROMPT_DEMONSTRATIONS, generate_prompt_demonstrations)
     _add_route(app, GET_PROMPT_CONFIGURATION, get_prompt_configuration)
+    _add_route(app, GET_DEPLOYMENT_PROMPT_ASSIGNMENT, get_deployment_prompt_assignment)
+    _add_route(app, SET_DEPLOYMENT_PROMPT_ASSIGNMENT, set_deployment_prompt_assignment)
     _add_route(app, REPLACE_ARTIFACT, replace_artifact)
     _add_route(app, CAPTURE_CONTENT_SOURCE, capture_content_source)
     _add_route(app, CAPTURE_CONTENT_SOURCES, capture_content_sources)
@@ -3496,6 +3502,25 @@ async def list_artifact_revisions(
         items=[_artifact_collection_item_response(item) for item in result.items],
         next_cursor=result.next_cursor,
     )
+
+
+async def get_deployment_prompt_assignment(
+    scope_id: _ScopePathId,
+    application: Annotated[ServerApplication, Depends(_require_application)],
+) -> DeploymentPromptAssignment:
+    entry_id, revision = await application.prompts.for_scope(scope_id).read_assignment()
+    return DeploymentPromptAssignment(entry_id=entry_id, revision=revision)
+
+
+async def set_deployment_prompt_assignment(
+    scope_id: _ScopePathId,
+    request: SetDeploymentPromptAssignment,
+    application: Annotated[ServerApplication, Depends(_require_application)],
+) -> DeploymentPromptAssignment:
+    entry_id, revision = await application.prompts.for_scope(scope_id).write_assignment(
+        request.entry_id, request.expected_revision
+    )
+    return DeploymentPromptAssignment(entry_id=entry_id, revision=revision)
 
 
 async def get_prompt_configuration(
@@ -7615,6 +7640,8 @@ def _map_service_error(error: Exception) -> tuple[int, str, str, dict[str, Any] 
         )
 
     if isinstance(error, PromptError):
+        if error.code == "system_prompt_assignment_conflict":
+            return 409, error.code, str(error), None
         code = 503 if error.during_inference else 500 if error.code == "invalid_prompt_demonstrations" else 422
         return code, error.code, str(error), None
     if isinstance(error, TagPreconditionError):

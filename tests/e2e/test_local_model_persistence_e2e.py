@@ -198,7 +198,7 @@ class _RealServerAdapter(FakeAdapter):
     def __init__(self, tmp_path: Path) -> None:
         super().__init__(tmp_path)
         self.process: subprocess.Popen[bytes] | None = None
-        self.log_path = tmp_path / "live-server.log"
+        self.log_path = tmp_path / "server.log"
 
     def start(self, *, reload_definition: bool) -> None:
         self.events.append(f"start:{reload_definition}")

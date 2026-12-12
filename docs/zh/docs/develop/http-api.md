@@ -102,9 +102,13 @@ curl --fail \
 `GET /v1/scopes/{scope_id}/prompts/{prompt_key}` 的核心返回字段：
 
 - **`mode`、`status`、`reason`**：当前模式，以及该操作是否支持自定义。
-- **`effective`**：当前生效指令和案例（Auto 返回内置指令，Custom 返回已保存内容）。
+- **`effective`**：Custom 返回 Scope 保存的指令和示例。Auto 使用内置指令时返回其正文，使用部署指导时返回 `null`。
 - **`builtin`**：当前部署的内置指令、版本及适用 profile（如记忆抽取匹配 `coding` 或 `conversation`）。
 - **`artifact` 与 `artifact_etag`**：已保存版本引用与条件更新标记（首次保存前均为 `null`；保存为 Auto 后仍保留版本引用，实际指令来自运行时）。
+- **`system_prompt_id` 与 `system_prompt_version`**：当前 key 生效的部署条目标识和版本，响应省略部署指导正文。
+
+Prompt 内容使用 `powercontext.prompt.v1`。拥有 `server.admin` 权限的管理员可在
+`/v1/scopes/{scope_id}/prompt-assignment` 读取和更新独立绑定。PUT 比较 `expected_revision` 与当前绑定版本。
 
 ### Dashboard 编辑与版本回滚
 

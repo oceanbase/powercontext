@@ -1428,6 +1428,13 @@ class ArtifactProcessingSupervisor:
                     ):
                         await self._leases.require_fence(connection, fence)
                         block = await state.binding.work_block(connection, scope, state.binding.binding_name)
+                        if block is None:
+                            # A retry can clear the block and advance the request together
+                            # between discovery and admission. Claim the generation admitted here.
+                            admitted = await self._intents.load(connection, scope, state.binding.binding_name)
+                            if admitted is None or admitted.requested_generation <= admitted.handled_generation:
+                                continue
+                            assignment = replace(assignment, claimed_request_generation=admitted.requested_generation)
                 except ArtifactProcessingLeadershipLostError:
                     raise
                 except Exception as error:

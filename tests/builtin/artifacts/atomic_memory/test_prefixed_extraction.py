@@ -41,9 +41,12 @@ from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
     AtomicMemoryReconciliationInput,
     AtomicMemoryReconciliationOutput,
 )
+from powercontext.builtin.artifacts.prompt import PromptRegistry, SystemPromptEntry
+from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
 from powercontext.builtin.inference import GenerationResult, InvalidInferenceOutputError, character_token_estimator
 from powercontext.builtin.inference.models import ConversationTurn
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.runtime import BuiltinConfig, RuntimeConfig, open_builtin_contexts
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import McpConfig, ServerSettings
@@ -489,7 +492,14 @@ def test_a_failed_correction_keeps_the_usage_already_received(failure) -> None:
     assert (usage.requests, usage.input_tokens, usage.output_tokens) == (1, 9000, 40)
 
 
-def _run_one_pass(tmp_path, gateway: _Gateway, scenario, *, input_tokens_limit: int = 24_000) -> _Conversation:
+def _run_one_pass(
+    tmp_path,
+    gateway: _Gateway,
+    scenario,
+    *,
+    input_tokens_limit: int = 24_000,
+    prompt_registry: PromptRegistry | None = None,
+) -> _Conversation:
     """Run ``scenario`` in one-pass mode over a Scope whose gateway turns carry a short prefix."""
 
     conversation = _Conversation()
@@ -515,7 +525,9 @@ def _run_one_pass(tmp_path, gateway: _Gateway, scenario, *, input_tokens_limit: 
                 conversation=conversation,
                 prefixed_conversation=GatewayPrefixedConversation(client=client, estimator=character_token_estimator()),
             )
-            async with open_builtin_contexts(config, candidate_pipeline=pipeline) as contexts:
+            async with open_builtin_contexts(
+                config, candidate_pipeline=pipeline, prompt_registry=prompt_registry
+            ) as contexts:
                 await contexts.get(SCOPE)
                 await scenario(contexts)
 
@@ -527,6 +539,50 @@ async def _capture_turn(contexts) -> None:
     turn = _turn("turn-1", prefix_tokens=(100, 50))
     content = json.dumps({"kind": "gateway_turn", "user": " ".join(["Raise the rollout budget."] * 160)})
     await contexts.records.capture_source(SCOPE, "content", turn["source_id"], content, turn["metadata"])
+
+
+def test_bound_prompt_reaches_the_prefixed_one_pass_request(tmp_path, caplog) -> None:
+    deployment = "Prefer exact quantities during comparison."
+    custom = "Retain the original units."
+    registry = PromptRegistry(
+        builtin_prompt_definitions(),
+        supported=frozenset({"atomic_memory.reconcile"}),
+        system_prompts={"baseline": SystemPromptEntry(version=1, keys={"atomic_memory.reconcile": deployment})},
+    )
+    gateway = _ScriptedGateway(_text(_facts("rollout budget")), _text({"operations": [_write("create", BUDGET_100)]}))
+
+    async def scenario(contexts) -> None:
+        await contexts.prompts.write_assignment(SCOPE, "baseline", 0)
+        turn = _turn("turn-1", prefix_tokens=(10_000, 50))
+        await contexts.records.capture_source(SCOPE, "content", turn["source_id"], turn["content"], turn["metadata"])
+        await contexts.records.create_artifact(
+            SCOPE,
+            "prompt",
+            ArtifactWrite(
+                prompt_key="atomic_memory.reconcile",
+                content={
+                    "schema_version": "powercontext.prompt.v1",
+                    "mode": "custom",
+                    "instructions": custom,
+                    "demonstrations": [],
+                },
+            ),
+        )
+        result = await contexts.process_memory(SCOPE, 1)
+        assert result.current_cursor == 1
+        assert result.source_count == 1
+
+    with caplog.at_level(logging.INFO):
+        fallback = _run_one_pass(tmp_path, gateway, scenario, prompt_registry=registry)
+    assert not fallback.turns
+    assert _prefixed_one_pass_events(caplog) == [("success", None)]
+    assert len(gateway.requests) == 2
+    for request in gateway.requests:
+        instruction = request["instruction"]
+        assert isinstance(instruction, str)
+        assert instruction.index("using the operation and reply formats") < instruction.index(deployment)
+        assert instruction.index(deployment) < instruction.index(custom)
+        assert "Restating the same fact in other words" not in instruction
 
 
 def _request_estimate(request: dict[str, object]) -> int:

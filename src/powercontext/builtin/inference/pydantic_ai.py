@@ -544,9 +544,11 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
             try:
                 selection = None if self._prompt_key is None else current_prompt(self._prompt_key)
                 # Agent.override uses task-local state; concurrent Scopes never mutate a shared Agent.
+                # A deployment system prompt replaces the built-in instructions even when Auto selects no Artifact.
                 override = (
                     self._agent.override(instructions=selection.compiled_instructions)
-                    if selection is not None and selection.selection == "artifact"
+                    if selection is not None
+                    and (selection.selection == "artifact" or selection.system_prompt_id is not None)
                     else nullcontext()
                 )
                 exchange = (
