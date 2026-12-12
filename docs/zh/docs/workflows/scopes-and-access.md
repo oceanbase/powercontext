@@ -5,58 +5,51 @@ description: 隔离项目上下文、将 Agent 绑定到 Scope，并配置访问
 
 # Scope 与访问控制
 
-Scope 选择项目上下文边界。其不透明 ID 用于标识数据，不负责认证调用者，也不授予数据访问权限。
+本指南面向规划多项目隔离与团队权限的开发者和运维人员，说明如何创建与绑定 Scope、开启访问控制，以及在外部权限存储组合部署下恢复所有权写入。
+
+Scope 用于隔离项目上下文。不透明的 `scope_id` 仅标识数据边界，不用于身份认证，也不自动授予访问权限。
 
 ## 隔离项目并绑定 Agent
 
-1. 通过 `GET /v1/scopes/default` 读取默认 Scope，或通过 `POST /v1/scopes` 创建独立 Scope。
-   保留返回的 `scope_id`，不要从目录、仓库名或 Agent 会话 ID 推导它。
-2. 通过宿主的显式 Scope 设置或其支持的持久绑定操作选择该 Scope，具体设置见[宿主指南](../integrations/index.md)。
-   没有绑定或显式选择时，宿主可能共用 Server 默认 Scope；切换项目目录本身不会建立隔离。
-3. 保存项目信息前，在宿主诊断或 API 响应中检查解析后的 Scope。
+1. **获取或创建 Scope**：调用 `GET /v1/scopes/default` 读取默认 Scope，或调用 `POST /v1/scopes` 创建独立 Scope。保存返回的 `scope_id`，不要从目录名、仓库名或会话 ID 推导。
+2. **绑定到宿主**：按[宿主指南](../integrations/index.md)配置显式 Scope 或持久绑定。未绑定时宿主可能共用默认 Scope，仅切换项目目录无法隔离数据。
+3. **验证生效 Scope**：保存项目信息前，通过宿主诊断输出或 API 响应确认当前解析到的 Scope。
 
-父子关系用于组织 Scope，显式上下文引用用于描述复用；两者都不授予访问权限。
-精确、子树和全部 Scope 视图改变的是查看范围，不改变调用者权限。
+父子关系仅用于组织层级，显式上下文引用仅声明复用关系；精确、子树与全部 Scope 视图仅改变查询范围，均不放宽调用者权限。
 
-绑定解析返回 `404 scope_not_found` 表示没有可用绑定，或显式传入的 Scope ID 不存在。
-如果持久绑定或默认指针存在，但指向的 Scope 已丢失，服务返回
-`409 scope_binding_target_missing`，并在 `error.details.scope_id` 中保留原目标 ID。
-解析在该绑定处停止，不回退到后续绑定或默认 Scope。客户端的 `Ensure()` 必须传播此冲突，
-由运营者调查数据丢失、恢复原 Scope 或显式修复绑定；不能自动创建新 Scope 并覆盖绑定。
-普通直接查询缺失 Scope 仍返回 404，因为仅凭 ID 无法判断它是否曾经存在。
-启用权限控制时，Subject Source 写入在返回该冲突前，必须先校验调用者对绑定目标的贡献权限；
-无此权限的调用者收到 403，响应不包含目标 ID。
+### 绑定丢失与冲突处理
+
+| 场景 | 返回错误 | 处理方式 |
+| --- | --- | --- |
+| 绑定不存在、显式 ID 无效或直接查询缺失 Scope | `404 scope_not_found` | 检查 Scope ID 或创建新 Scope |
+| 持久绑定或默认指针存在，但指向的 Scope 已丢失 | `409 scope_binding_target_missing`（`error.details.scope_id` 保留原目标 ID） | 解析在该绑定处立即停止，不改用其他绑定或默认 Scope。客户端 `Ensure()` 须向上传播冲突，由运维排查丢失、恢复原 Scope 或显式修复绑定 |
+| 启用权限控制后，Subject Source 写入无权访问绑定目标 | `403`（响应不含目标 ID） | 在返回绑定冲突前先校验贡献权限 |
 
 ## 启用访问控制
 
-共享或远程使用时，按[部署认证](../operate/deploy-server.md)设置 `POWERCONTEXT_SERVER_ACCESS_MODE=enforced`。
-内置静态 Bearer token 代表一个管理员 Principal，不能区分各个用户。
-多用户部署需要注入 Authentication Provider 和相应的 AccessControlService，见[配置](../operate/configuration.md)。
+共享或远程部署时，按[部署认证](../operate/deploy-server.md)将 `POWERCONTEXT_SERVER_ACCESS_MODE` 设为 `enforced`：
 
-通过 `GET /v1/access/me` 检查当前身份和 Provider 能力。Role 与 Binding 控制 Server、Scope 和 Artifact 操作。
-创建 Scope 需要 `server.admin`；修改 Prompt 需要当前 `scope.admin` 权限。
-能够读取候选材料不代表能够批准候选材料。
-
-需要 Agent 提交新的 Experience 或 Skill Candidate、再由独立审核者决定时，为不同的已认证身份分别分配
-`scope.contributor` 和 `scope.reviewer`，并将审核者凭据保留在 Agent 环境之外。同一 Principal 同时持有两种权限时，
-仍可批准自己的 Candidate。角色分配示例、拒绝后重新提交的流程和已有 Artifact 的权限限制见
-[分离 Agent 提交与审核](review-candidates.md#分离-agent-提交与审核)。
-
-定时处理需要有权限的后台 Principal。标签查询需要 `scope.read`，修改目标标签遵循目标自身的写权限。
-相关流程见[标签](manage-artifact-tags.md)和 [Scope Profile](use-profiles.md)。
+- **身份提供方**：内置静态 Bearer token 仅代表单个管理员 Principal，无法区分多用户；多用户部署须注入 Authentication Provider 与 `AccessControlService`，详见[配置](../operate/configuration.md)。
+- **角色与边界**：通过 `GET /v1/access/me` 检查当前身份与 Provider 能力。Role 与 Binding 共同控制 Server、Scope 与 Artifact 权限：创建 Scope 需 `server.admin`，修改 Prompt 需当前 `scope.admin`，读权限与审批权限相互独立。
+- **分离提交与审批**：如需 Agent 提交 Experience/Skill Candidate 并由独立审核者审批，请分别为不同身份分配 `scope.contributor` 与 `scope.reviewer`，并将审核者凭据隔离在 Agent 环境之外（同一 Principal 同时持有两者时仍可自审）。步骤见[分离 Agent 提交与审核](review-candidates.md#分离-agent-提交与审核)。
+- **后台与标签权限**：后台定时任务须配置具备相应权限的后台 Principal；标签查询需 `scope.read`，修改标签遵循目标自身写权限，见[标签](manage-artifact-tags.md)与 [Scope Profile](use-profiles.md)。
 
 ## 团队使用入口
 
-团队通过 API、MCP 或宿主集成使用各自的身份与权限。Dashboard 仅用于个人和演示部署，可选用静态 token 鉴权，
-不作为 RBAC 团队入口；团队部署保持 `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=false`。
+团队成员应通过 API、MCP 或宿主集成以各自身份访问服务。Dashboard 仅面向个人和演示部署，不支持团队 RBAC；团队部署请保持 `POWERCONTEXT_SERVER_DASHBOARD_ENABLED=false`。
 
 ## 恢复外部所有权写入
 
-`create_server_app` 将内置 Runtime 与业务事务之外的 relationship/audit store 组合时，
-受支持的创建回调在 `pc_access_owner_recovery` 保存所有权 intent。交付失败返回 503，此时业务对象可能已提交。
-保留原业务库，Server 重启后会继续重试 pending intent。不要盲目重复非幂等创建、把重试者指定为 owner，或修改 intent payload。
+> [!NOTE]
+> 当前外部所有权恢复机制仅在单节点 SQLite 部署中验证，仅提供应用内 Python 接口（无公共 HTTP、MCP 或 CLI 入口）。
 
-能访问嵌入应用的运营者可以查看元数据，并显式重试已有 intent：
+当 `create_server_app` 将内置 Runtime 与业务事务之外的 relationship/audit store 组合使用时，受支持的创建回调会在 `pc_access_owner_recovery` 表保存所有权 intent。
+
+交付失败时请求返回 `503`（业务对象可能已提交）：请保留原业务库，Server 重启后会自动重试 pending intent；不要重复提交非幂等创建、将重试者设为 owner 或手工修改 intent payload。
+
+### 运维盘点与手动重放
+
+具备嵌入应用访问权限的运维人员可查询待恢复项并显式重放：
 
 ```python
 recovery = app.state.owner_recovery
@@ -71,25 +64,21 @@ if recovery is not None:
     after = None
     while True:
         page = await recovery.inventory_gaps(scope_id, kind="artifact", after=after, limit=100)
-        # 仅向可信运营目标导出 page.items。
+        # 仅向可信运维目标导出 page.items。
         after = page.after
         if after is None:
             break
 ```
 
-`pending` 同样支持用 operation ID 作为 `after` 分页。存储的 payload 无法解码或与行身份不匹配的 intent 会以
-`reason="payload_invalid"` 列出，只带 `operation_id` 和 `scope_id`，不含 payload 字段；重放它会以
-`owner_recovery_payload_invalid` 失败。使用 `kind="candidate"` 盘点拟定归属凭证。
-清单只返回 identity 元数据，不返回 Artifact 或 Candidate 正文。`after` 跟随扫描过的 identity，
-因此 `items` 为空时也可能有下一页。`unknown` 表示没有可信 intent；`delivered_relation_missing` 表示完成 receipt
-对应的外部 relation 已缺失；`legacy_selector_required` 表示旧 Memory collection 需要显式 entry 清单。
-这些情况需要基于可信原始证据确定 operator policy；重放不接受新 owner，也不会恢复已完成 receipt 对应的被删除 relation。
-已有独立读取授权仍有效，但不会填补所有权缺口。
+<details>
+<summary>展开查看盘点分页、缺口状态与存储契约要求</summary>
 
-外部 Artifact 恢复要求支持按事件幂等的 `append_audit_once`；缺少该能力会在业务提交前失败。
-Relationship writer 必须遵循原有不可变 owner/key 以及精确 Candidate target 契约。
-冲突保持 pending，供运营者调查。完成 receipt 持续保留，应纳入业务库备份和保留策略。
-没有新增公共 recovery HTTP/MCP 接口或 CLI。
+- **分页与损坏 Intent**：`pending` 同样支持用 operation ID 作为 `after` 分页；传 `kind="candidate"` 可盘点候选归属。存储的 payload 无法解码或与行身份不匹配的 intent 会以 `reason="payload_invalid"` 列出（仅带 `operation_id` 和 `scope_id`，不含 payload 字段），重放它会以 `owner_recovery_payload_invalid` 失败。盘点仅返回 identity 元数据，不含正文；`after` 随扫描 identity 推进，单页 `items` 为空时仍可能有下一页。
+- **缺口状态含义**：
+  - `unknown`：缺少可信 intent。
+  - `delivered_relation_missing`：已完成回执对应的外部 relation 已缺失。
+  - `legacy_selector_required`：旧 Memory collection 需提供显式 entry 清单。
+  遇到以上状态须基于可信原始证据按运维策略处理；重放不会指定新 owner 或重建已删除的外部 relation，独立读授权也不填补所有权缺口。
+- **存储契约**：外部 Artifact 恢复要求存储层支持按事件幂等的 `append_audit_once`（缺失则在业务提交前失败），Relationship writer 须遵守不可变 owner/key 与精确 Candidate target 契约。冲突记录保持 `pending` 等待排查，已完成回执持久保留并纳入业务库备份。
 
-恢复测试使用两个独立真实 SQLite 数据库，注入交付/确认失败，验证应用生命周期重启与并发重放。
-这不等于远程权限服务、OceanBase/MySQL、多 Server 节点或不具备 commit hook 的自组装 Runtime 已通过验收。
+</details>
