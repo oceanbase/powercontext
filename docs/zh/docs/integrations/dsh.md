@@ -329,7 +329,7 @@ dsh web
 Core 在所有隐私模式下（含非 enforcing 模式）都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块：若开启插件召回，快照消息会留在会话历史中并随后续请求发送，导致 Core 返回 HTTP 422、gateway 返回不可重试的 HTTP 400 `gate_rejected`（`reason_codes` 为 `["context-binding-required"]`），该轮在请求发往模型前即失败。
 
 > [!WARNING]
-> Core 会校验经过 gateway 的请求并拒绝非 gateway 注入的 `prepared-context` 块（返回 HTTP 422，gateway 返回 HTTP 503 `gate_paused`）。经过 gateway 时必须关闭插件召回。
+> 经过 gateway 时必须关闭插件召回。
 
 本节适用于通过自定义 `llm-pi-ai` provider 访问 gateway 的 DSH `0.2.2-rc.1+`；直连模型请保持默认配置。
 

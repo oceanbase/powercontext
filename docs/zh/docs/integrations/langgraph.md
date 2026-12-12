@@ -137,8 +137,6 @@ Server 不可用时不会中断图执行：
 
 Core 在所有隐私模式下都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块（Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`）。本包有两处会产生该块：
 
-Core 会校验经过 gateway 的每个请求，拒绝非 gateway 注入的 `prepared-context` 块（在所有隐私模式下均返回 HTTP 422，gateway 对客户端返回 HTTP 503 `gate_paused`）。在本适配器中有两处会生成该块，经过 gateway 时需做如下调整：
-
 - 移除 `PowerContextRecall` Hook，改由 gateway 统一准备和注入上下文。
 - 不要提供 `powercontext_context` 工具，只提供 `powercontext_search` 和 `powercontext_remember`，以免工具返回体中的 `prepared-context` 块留存在 `messages` 历史中触发拦截。
 
