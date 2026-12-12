@@ -15,6 +15,14 @@ plugins/knowledge-base/pc_knowledge_base/store.py
     }
   },
   "sessions": {
+    "s_0030ea3c43626b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a16808-92a2-7910-a001-450647b62309",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    },
     "s_2ef0feea0a110d": {
       "agent_id": {
         "tool": "codex",
