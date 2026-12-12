@@ -13,6 +13,7 @@ tests/knowledge_base/test_lexical_upgrade.py
 plugins/knowledge-base/pc_knowledge_base/service.py
   s_7f765d4c7223be::t_8677fa7cd4813d 1163-1167,1171-1173,1200-1205,1230-1232
   s_7f765d4c7223be::t_72e4dd1d1a49e8 1114
+  s_7f765d4c7223be::t_8c29a02e7b5b8d 1114
 tests/knowledge_base/test_sql_backends.py
   s_7f765d4c7223be::t_1768a8301e7566 70-75,88-91,94-96
   s_7f765d4c7223be::t_7fe25f4fe4e5f1 28,30,68-69,76-77,92-93,111-112
