@@ -257,3 +257,81 @@ def test_oversized_header_link_belongs_to_persisted_slice_showing_it(tmp_path, m
             assert link["source_chunk_id"] == next(c["chunk_id"] for c in chunks if label in c["text"])
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+@pytest.mark.parametrize("next_row", ["| z | ok |", "| z | " + "q" * 650 + " |", ""])
+def test_header_link_split_in_first_row_is_indexed_on_complete_evidence(tmp_path, mode, next_row):
+    async def scenario():
+        async with fixtures.indexed_library(tmp_path) as (kb, store, ingest):
+            link = "[orders_daily](b.md)"
+            source = f"| id | {'x' * 233} {link} |\n| --- | --- |\n| {'A' * 90} | {'w' * 600} |\n{next_row}"
+            await ingest("src", "c", "guide.md", source, table_row_mode=mode)
+            result = (await kb.ctx.reads("s1").get("src")).content["result_id"]
+            chunks = await store.blocks("s1", "src", result)
+            assert all(link not in chunk["text"] for chunk in chunks[:4])
+            (edge,) = await store.links_out("s1", "src", result)
+            target = next(chunk for chunk in chunks if edge["source_chunk_id"] == chunk["chunk_id"])
+            assert link in target["text"] and len(target["text"]) <= 360
+            if next_row:
+                assert target["row_id"] == "t0:r1"
+            else:
+                assert target["text"] == link
+            assert len(await store.links_in("s1", "c", hashlib.sha256(b"b.md").hexdigest())) == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+def test_later_row_retains_two_identical_authored_header_links_and_its_body_link(mode):
+    label = "[same](d.md)"
+    source = f"| id | {'x' * 233} {label} {label} |\n| --- | --- |\n| {'A' * 90} | {'w' * 600} |\n| z | {label} |"
+    chunks = parse(source.encode(), "guide.md", {"max_chars": 360, "overlap": 0, "table_row_mode": mode})
+    links = extract_markdown_links(chunks, "guide.md")
+    assert len(links) == 3
+    origins = {chunk["chunk_id"]: chunk for chunk in chunks}
+    assert all(link["target_path"] == "d.md" and label in origins[link["source_chunk_id"]]["text"] for link in links)
+    assert sum(link["source_chunk_id"] == chunks[-1]["chunk_id"] for link in links) == 2
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+def test_edit_split_table_body_keeps_copied_prefix_and_authored_links_distinct(tmp_path, mode):
+    async def scenario():
+        async with fixtures.indexed_library(tmp_path) as (kb, store, ingest):
+            label = "[alpha](a.md)"
+            source = f"| {label} | B |\n| --- | --- |\n| id | {'z' * 780} |"
+            await ingest("src", "c", "guide.md", source, table_row_mode=mode, max_chars=120, overlap=0)
+            head = await kb.ctx.reads("s1").get("src")
+            head.lineage = SimpleNamespace(sources=[])
+            writer = MagicMock()
+            writer.get = AsyncMock(return_value=head)
+            tx = writer.transaction.return_value.__aenter__.return_value
+            chunks = await store.blocks("s1", "src", head.content["result_id"])
+            edited = chunks[1]
+            copied = edited["text"].replace("zz", "zy", 1)
+            assert copied.startswith(label)
+            target_hash = hashlib.sha256(b"a.md").hexdigest()
+
+            async def apply(new_text, expected_in_slice):
+                req = SimpleNamespace(
+                    scope_id="s1",
+                    artifact_id="src",
+                    expected_revision=1,
+                    content={"operation": "edit_chunk", "chunk_id": edited["chunk_id"], "text": new_text},
+                )
+                await kb.update_artifact(req, writer)
+                head.content = tx.put.await_args.kwargs["content"]
+                edges = await store.links_out("s1", "src", head.content["result_id"])
+                assert len(edges) == 1 + expected_in_slice
+                assert sum(link["source_chunk_id"] == edited["chunk_id"] for link in edges) == expected_in_slice
+                incoming = await store.links_in("s1", "c", target_hash)
+                assert sum(link["result_id"] == head.content["result_id"] for link in incoming) == len(edges)
+
+            await apply(copied, 0)
+            await apply(f"{copied} authored {label}", 1)
+            await apply(copied, 0)
+            await apply(f"{copied} authored {label}", 1)
+            # Removing the rendered copy must preserve the identical, newly authored occurrence.
+            await apply(f"{copied.removeprefix(label)} authored {label}", 1)
+
+    asyncio.run(scenario())

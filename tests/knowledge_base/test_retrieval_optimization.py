@@ -1258,3 +1258,56 @@ def test_identifier_aliases_share_path_lookup_with_search_and_expansion(tmp_path
             assert [r["document_id"] for r in signals[0]["candidates"]] == ["dst"]
 
     asyncio.run(scenario())
+
+
+def test_rolling_empty_coverage_is_read_only_and_rechecks_only_the_known_gap(tmp_path, monkeypatch):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            req = SimpleNamespace(scope_id="s1", query={})
+            await ingest("normal", "c", "guide.md", "guide")
+            # An older release's persisted complete certificate can outlive that release.
+            await store.add_resource("s1", "index_audit", "empty-v1", {})
+            assert (await kb.kb_list_tree(req))["index_coverage"] == "complete"
+            await ingest("late", "c", "batch_late.md", "")
+            async with store.engine.begin() as conn:
+                await conn.execute(doc_index.delete().where(doc_index.c.document_id == "late"))
+
+            async with store.engine.connect() as lock:
+                await lock.exec_driver_sql("BEGIN IMMEDIATE")
+                # First reader after restart must be able to establish partial coverage
+                # even while another process holds the plugin database's writer slot.
+                restarted = KnowledgeBase(kb.ctx, store, None, kb.embedding)
+                assert (await restarted.kb_list_tree(req))["index_coverage"] == "partial"
+                with monkeypatch.context() as patch:
+
+                    def reject_scan(*args):
+                        pytest.fail("an unchanged empty gap must not rescan the library")
+
+                    patch.setattr(restarted, "_active_empty_results", reject_scan)
+                    patch.setattr(store, "has_unindexed_chunks", reject_scan)
+                    assert (await restarted.kb_list_tree(req))["index_coverage"] == "partial"
+                    signals = await restarted._probe_identifier_signals(["s1"], "batch_late", "fts", {})
+                    assert signals[0]["status"] == "unverified"
+                await lock.rollback()
+            await ingest("late", "c", "batch_late.md", "")
+            assert (await restarted.kb_list_tree(req))["index_coverage"] == "complete"
+
+            async with store.engine.connect() as lock:
+                await lock.exec_driver_sql("BEGIN IMMEDIATE")
+                assert (await KnowledgeBase(kb.ctx, store, None, kb.embedding).kb_list_tree(req))[
+                    "index_coverage"
+                ] == "complete"
+                await lock.rollback()
+
+            def reject_audit(*args):
+                pytest.fail("pure vector identifier probing must not audit coverage")
+
+            monkeypatch.setattr(restarted, "_has_partial_index", reject_audit)
+            _, signals = await restarted.search_with_signals(
+                ["s1"], "batch_late", "vector", 10, include_identifier_signals=True
+            )
+            assert signals == [
+                {"identifier": "batch_late", "status": "unverified", "reason": "vector_mode_skips_exact"}
+            ]
+
+    asyncio.run(scenario())

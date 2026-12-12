@@ -23,8 +23,10 @@ import os
 import posixpath
 import re
 from bisect import bisect_right
+from collections import Counter, defaultdict, deque
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
+from difflib import SequenceMatcher
 from importlib.metadata import version
 from inspect import getsource
 from pathlib import Path, PurePosixPath
@@ -681,25 +683,46 @@ def _source_links(value, environment):
                 yield bases[line] + begin - starts[line], bases[last] + finish - starts[last], _link_at(children, i)
 
 
-def _split_table_link_origins(resolved, header_links, row_links, environment):
-    visible = [list(_inline_links(_TABLE_MD.parse(text, environment))) for text, _, _ in resolved]
+def _visible_link_locator(texts):
+    """Return successive rendered chunk positions for each authored link."""
+    parts = defaultdict(list)
+    for i, text in enumerate(texts):
+        for link in _inline_links(_TABLE_MD.parse(text, {})):
+            parts[link["anchor"], link["href"]].append(i)
+    positions = {key: iter(indices) for key, indices in parts.items()}
 
     def take_part(link):
-        for i, remaining in enumerate(visible):
-            if link in remaining:
-                remaining.remove(link)
-                return i
-        return 0
+        indices = positions.get((link["anchor"], link["href"]))
+        return next(indices, None) if indices is not None else None
 
-    header_positions = [[] for _ in resolved]
-    for index, link in enumerate(header_links):
-        header_positions[take_part(link)].append(index)
-    by_part = [[] for _ in resolved]
+    return take_part
+
+
+def _split_table_link_origins(texts, header_links, pending_headers, row_links, final_snippets):
+    take_part = _visible_link_locator(texts)
+
+    header_positions = [[] for _ in texts]
+    for index, link in list(pending_headers.items()):
+        part = take_part(link)
+        if part is not None:
+            header_positions[part].append(index)
+            del pending_headers[index]
+
+    if pending_headers and final_snippets is not None:
+        for index, snippet in final_snippets():
+            if snippet:
+                header_positions.append([index])
+                texts.append(snippet)
+            else:
+                # The authored link itself exceeds the budget. Retain its row locator.
+                header_positions[0].append(index)
+
+    by_part = [[] for _ in texts]
     for link in row_links:
-        by_part[take_part(link)].append(link)
+        by_part[take_part(link) or 0].append(link)
 
     def provenance(idx):
-        indices = header_positions[idx]
+        indices = sorted(header_positions[idx])
         origin = {"table_body_links": by_part[idx]}
         if indices:
             origin["table_header_links"] = [header_links[i] for i in indices]
@@ -707,7 +730,7 @@ def _split_table_link_origins(resolved, header_links, row_links, environment):
                 origin["table_header_indices"] = indices
         return origin
 
-    return [(text, idx, total, provenance(idx)) for text, idx, total in resolved]
+    return [(text, idx, len(texts), provenance(idx)) for idx, text in enumerate(texts)]
 
 
 class TableChunk(TypedDict):
@@ -748,7 +771,13 @@ def _chunk_table(  # noqa: C901
         ]
 
     header_links = cell_links(table.headers)
-    header_origin = {"table_header_links": header_links} if header_links else {}
+    # A split header may first appear intact on a later row. Keep the authored
+    # occurrence indices until each has a chunk that displays its evidence.
+    pending_headers = dict(enumerate(header_links))
+
+    def whole_header_origin(first_slice):
+        pending_headers.clear()
+        return {"table_header_links": header_links} if first_slice and header_links else {}
 
     def definition_suffix(text):
         if not references or "[" not in text:
@@ -778,7 +807,23 @@ def _chunk_table(  # noqa: C901
             return supplements
         return []
 
-    def oversized_parts(row, row_id, suffix, *, first_slice):
+    def final_header_snippets():
+        # All rows have been cut through these header links. Preserve the
+        # original inline syntax and any referenced definition in a bounded part.
+        snippets = {}
+        for cell in table.headers:
+            children = _SOURCE_MD.parseInline(cell, environment)[0].children or ()
+            for i, token in enumerate(children):
+                if span := token.meta.get("source_span"):
+                    link = _link_at(children, i)
+                    spelling = cell[span[0] : span[1]]
+                    snippet = spelling + definition_suffix(spelling)
+                    if len(snippet) <= maximum:
+                        snippets.setdefault((link["anchor"], link["href"]), snippet)
+        for index, link in pending_headers.items():
+            yield index, snippets.get((link["anchor"], link["href"]))
+
+    def oversized_parts(row, row_id, suffix, *, last_row):
         budget = maximum - len(suffix)
         if budget < 32:
             raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
@@ -792,7 +837,13 @@ def _chunk_table(  # noqa: C901
         if not header_links and all("[" not in cell for cell in (*table.headers, *row)):
             # Plain slices have no link syntax to reinterpret. Keep their existing chunk identities.
             return [(text, idx, total, {}) for text, idx, total in resolved]
-        return _split_table_link_origins(resolved, header_links if first_slice else [], cell_links(row), environment)
+        return _split_table_link_origins(
+            [text for text, _, _ in resolved],
+            header_links,
+            pending_headers,
+            cell_links(row),
+            final_header_snippets if last_row else None,
+        )
 
     if table_row_mode == "per_row":
         for row_idx, row in enumerate(table.rows):
@@ -802,7 +853,7 @@ def _chunk_table(  # noqa: C901
             row_md += suffix
             if len(row_md) <= maximum:
                 yield {
-                    **(header_origin if row_idx == 0 else {}),
+                    **whole_header_origin(row_idx == 0),
                     "text": row_md,
                     "heading_path": list(table.heading_path),
                     "locator": dict(table.locator),
@@ -815,7 +866,9 @@ def _chunk_table(  # noqa: C901
                     "synthetic_prefix": row_idx > 0,
                 }
             else:
-                for text, p_idx, p_total, origin in oversized_parts(row, row_id, suffix, first_slice=row_idx == 0):
+                for text, p_idx, p_total, origin in oversized_parts(
+                    row, row_id, suffix, last_row=row_idx == len(table.rows) - 1
+                ):
                     yield {
                         **origin,
                         "text": text,
@@ -850,7 +903,7 @@ def _chunk_table(  # noqa: C901
         first_row = current_rows[0][0]
         last_row = current_rows[-1][0]
         chunk: TableChunk = {
-            **(header_origin if slice_idx == 0 else {}),
+            **whole_header_origin(slice_idx == 0),
             "text": body + suffix,
             "heading_path": list(table.heading_path),
             "locator": dict(table.locator),
@@ -886,7 +939,9 @@ def _chunk_table(  # noqa: C901
             if flushed is not None:
                 yield flushed
             row_id = f"{table.table_id}:r{row_idx}"
-            for text, p_idx, p_total, origin in oversized_parts(row, row_id, suffix, first_slice=row_idx == 0):
+            for text, p_idx, p_total, origin in oversized_parts(
+                row, row_id, suffix, last_row=row_idx == len(table.rows) - 1
+            ):
                 yield {
                     **origin,
                     "text": text,
@@ -1023,13 +1078,80 @@ def _header_occurrences(table_id, links, seen, indices=None) -> Iterator[Markdow
             yield link
 
 
+def _rendered_table_origins(block, previous, headers):
+    if "table_edit_origins" in block:
+        return block["table_edit_origins"]
+    positions = defaultdict(deque)
+    for pos, (_, _, link) in enumerate(previous):
+        positions[link["anchor"], link["href"]].append(pos)
+    # Split-row prefixes precede cell bodies. None marks an unowned
+    # rendered copy, -1 a body link, and nonnegative IDs a header occurrence.
+    origins = [None] * len(previous)
+    for index, link in headers.items():
+        if slots := positions[link["anchor"], link["href"]]:
+            origins[slots.popleft()] = index
+    for link in reversed(block["table_body_links"]):
+        if slots := positions[link["anchor"], link["href"]]:
+            origins[slots.pop()] = -1
+    return origins
+
+
+def reconcile_table_link_edit(block, edited_text):
+    """Keep copied links synthetic on edit, while treating new visible occurrences as authored."""
+    if "table_body_links" not in block or (block.get("manually_modified") and "table_edit_origins" not in block):
+        # Historical edits have no trustworthy pre-edit attribution.
+        return
+    previous = list(_source_links(block["text"], {}))
+    header_links = block.get("table_header_links", ())
+    indices = block.get("table_header_indices", range(len(header_links)))
+    headers = dict(zip(indices, header_links, strict=True))
+    origins = _rendered_table_origins(block, previous, headers)
+    # Some long authored links have no intact rendered occurrence. Preserve their
+    # existing row locator when reconciling edits to the visible text.
+    bodies_unseen = Counter((link["anchor"], link["href"]) for link in block["table_body_links"])
+
+    # Transfer ownership only across literal, unchanged source spans. Matching
+    # by href alone confuses an added body link with an identical copied prefix.
+    matches = iter(SequenceMatcher(None, block["text"], edited_text).get_matching_blocks())
+    match = next(matches)
+    retained = {}
+    for (start, end, link), owner in zip(previous, origins, strict=True):
+        if owner == -1:
+            bodies_unseen[link["anchor"], link["href"]] -= 1
+        elif owner is not None:
+            headers.pop(owner)
+        while match.a + match.size <= start and match.size:
+            match = next(matches)
+        if match.a <= start and end <= match.a + match.size:
+            retained[match.b + start - match.a, match.b + end - match.a, link["anchor"], link["href"]] = owner
+
+    bodies = [
+        MarkdownLink(anchor=anchor, href=href) for (anchor, href), count in bodies_unseen.items() for _ in range(count)
+    ]
+    edited_origins = []
+    for start, end, link in _source_links(edited_text, {}):
+        owner = retained.get((start, end, link["anchor"], link["href"]), -1)
+        edited_origins.append(owner)
+        if owner == -1:
+            bodies.append(link)
+        elif owner is not None:
+            headers[owner] = link
+    indices = sorted(headers)
+    block.update(
+        table_edit_origins=edited_origins,
+        table_header_indices=indices,
+        table_header_links=[headers[i] for i in indices],
+        table_body_links=bodies,
+    )
+
+
 def _block_links(block, seen_headers) -> Iterator[MarkdownLink]:
     text = block["text"]
     if "source_links" in block and not block.get("manually_modified"):
         yield from block["source_links"]
         return
     table_id = block.get("table_id")
-    if "table_body_links" in block and not block.get("manually_modified"):
+    if "table_body_links" in block and (not block.get("manually_modified") or "table_edit_origins" in block):
         # Split rows render column labels as ordinary inline text.
         yield from _header_occurrences(
             table_id, block.get("table_header_links", ()), seen_headers, block.get("table_header_indices")

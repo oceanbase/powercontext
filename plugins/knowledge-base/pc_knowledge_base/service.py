@@ -40,6 +40,7 @@ from pc_knowledge_base.content import (
     parser_for,
     parser_profile,
     project_legacy_chunk_locator,
+    reconcile_table_link_edit,
     relative_path,
 )
 from pc_knowledge_base.embedding import Embedding
@@ -105,6 +106,7 @@ def integer(value, name, minimum, maximum):
 class KnowledgeBase:
     def __init__(self, ctx, store, snapshots, embedding):
         self.ctx, self.store, self.snapshots, self.embedding = ctx, store, snapshots, embedding
+        self._empty_index_gaps: dict[str, tuple[str, str]] = {}
 
     async def visible_space(self, space):
         row = await self.store.one(spaces, space_scope_id=space)
@@ -729,6 +731,7 @@ class KnowledgeBase:
                 locator = dict(match.get("locator") or {})
                 locator.pop("line_start", None)
                 locator.pop("line_end", None)
+                reconcile_table_link_edit(match, edit.text)
                 match.update(text=edit.text, length=len(edit.text), locator=locator, manually_modified=True)
             assign_section_keys(blocks)
             manifest = await self.prepare(
@@ -855,30 +858,52 @@ class KnowledgeBase:
             return None
         return head
 
-    async def _has_partial_index(self, scopes):
-        if await self.store.has_unindexed_chunks(scopes):
-            return True
-        for scope in scopes:
-            # Empty documents in pre-index libraries left no plugin rows. Check
-            # the host's active manifests once. New prepares index even empty
-            # results before publication, so a completed audit stays valid.
-            if await self.store.resource(scope, "index_audit", "empty-v1"):
-                continue
-            reader = self.ctx.reads(scope)
-            cursor = None
-            while True:
+    async def _active_empty_results(self, scope):
+        reader = self.ctx.reads(scope)
+        project = getattr(reader, "active_content_values", None)
+        cursor = None
+        while True:
+            if project is None:
+                # Older hosts expose only paginated snapshots during a rolling upgrade.
                 page = await reader.list(states=("active",), cursor=cursor, limit=100)
-                empty = [
-                    (scope, item.ref.artifact_id, item.content["result_id"])
+                yield [
+                    (item.ref.artifact_id, item.content["result_id"])
                     for item in page.items
                     if item.content["chunk_count"] == 0
                 ]
-                if empty and len(await self.store.doc_index_rows(empty)) != len(empty):
-                    return True
                 cursor = page.next_cursor
                 if cursor is None:
-                    break
-            await self.store.add_resource(scope, "index_audit", "empty-v1", {})
+                    return
+            else:
+                rows = await project(
+                    integer_field="chunk_count", equals=0, string_field="result_id", after=cursor, limit=100
+                )
+                yield rows
+                if len(rows) < 100:
+                    return
+                cursor = rows[-1][0]
+
+    async def _has_partial_index(self, scopes):
+        # A missing projection remains a proof of partial coverage only as long
+        # as its exact empty result is active and still absent from the plugin.
+        for scope in scopes:
+            if gap := self._empty_index_gaps.get(scope):
+                document, result = gap
+                head = await self._active_head({}, scope, document)
+                if head and head.content["result_id"] == result and not await self.store.indexed_results(scope, [gap]):
+                    return True
+                self._empty_index_gaps.pop(scope, None)
+        if await self.store.has_unindexed_chunks(scopes):
+            return True
+        for scope in scopes:
+            async for rows in self._active_empty_results(scope):
+                indexed = await self.store.indexed_results(scope, rows)
+                for pair in rows:
+                    if pair not in indexed:
+                        if len(self._empty_index_gaps) >= 256:
+                            self._empty_index_gaps.pop(next(iter(self._empty_index_gaps)))
+                        self._empty_index_gaps[scope] = pair
+                        return True
         return False
 
     async def _probe_identifier_signals(  # noqa: C901
@@ -896,6 +921,11 @@ class KnowledgeBase:
         high_conf = extract_high_confidence_identifiers(query_text, limit=5)
         if not high_conf:
             return []
+        if mode == "vector":
+            return [
+                {"identifier": ident, "status": "unverified", "reason": "vector_mode_skips_exact"}
+                for ident in high_conf
+            ]
         has_legacy = await self._has_partial_index(scopes)
         if lookup_path is None:
             lookup_path = self.store.doc_index_by_path
@@ -927,9 +957,6 @@ class KnowledgeBase:
             })
 
         for ident in high_conf:
-            if mode == "vector":
-                signals.append({"identifier": ident, "status": "unverified", "reason": "vector_mode_skips_exact"})
-                continue
             resolved_docs: list[dict[str, object]] = []
             resolved_keys: set[tuple[str, str]] = set()
             truncated = False

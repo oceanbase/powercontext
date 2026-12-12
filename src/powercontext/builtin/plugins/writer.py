@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -32,8 +33,10 @@ from functools import partial
 from typing import Any, Literal, cast
 from uuid import uuid4
 
+from aiosqlite import Connection as SQLiteConnection
 from pydantic import JsonValue
-from sqlalchemy import delete, func, insert, select
+from sqlalchemy import String, and_, delete, func, insert, select
+from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import AsyncConnection
 from typing_extensions import override
 
@@ -53,6 +56,7 @@ from powercontext.builtin.persistence.tables import (
     ARTIFACT_HEADS_TABLE,
     ARTIFACT_LINEAGE_SOURCES_TABLE,
     ARTIFACT_TAGS_TABLE,
+    ARTIFACTS_TABLE,
 )
 from powercontext.builtin.plugins.families import (
     PluginArtifactContent,
@@ -173,6 +177,25 @@ class _Security:
             )
 
 
+async def _sqlite_projection_cache(connection: AsyncConnection):
+    # data_version detects other connections' commits, total_changes our own writes,
+    # and schema_version local DDL. A rolled-back write still increments total_changes,
+    # so never cache the contents of a native transaction that might later roll back.
+    driver = (await connection.get_raw_connection()).driver_connection
+    if not isinstance(driver, SQLiteConnection) or driver.in_transaction:
+        return None
+    epoch = (
+        await connection.exec_driver_sql(
+            "SELECT data_version, schema_version, total_changes() FROM pragma_data_version, pragma_schema_version"
+        )
+    ).one()
+    prior, cache = connection.info.get("pc_active_content_values", (None, {}))
+    if epoch != prior:
+        cache = {}
+        connection.info["pc_active_content_values"] = (epoch, cache)
+    return cache
+
+
 class _Reads:
     """Reads over one connection; the writer and the transaction share this code."""
 
@@ -257,6 +280,59 @@ class _Reads:
         items = tuple(_snapshot(record) for record in records if record is not None)
         self._seen(items)
         return ArtifactPage(items=items, next_cursor=identities[limit - 1] if len(identities) > limit else None)
+
+    async def active_content_values(
+        self, *, integer_field: str, equals: int, string_field: str, after: str | None = None, limit: int = 100
+    ) -> tuple[tuple[str, str], ...]:
+        """Project matching active revisions without loading snapshots, lineage, or historical content."""
+        if not all(re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]{0,127}", key) for key in (integer_field, string_field)):
+            raise InvalidBaseAccessRequestError("field", "expected a top-level content field name")
+        if not 1 <= limit <= 500:
+            raise InvalidBaseAccessRequestError("limit", "must be between 1 and 500")
+        owner = self._owner
+        heads, revisions = ARTIFACT_HEADS_TABLE, ARTIFACTS_TABLE
+        join = heads.join(
+            revisions, and_(*(heads.c[k] == revisions.c[k] for k in ("scope_id", "family", "artifact_id", "revision")))
+        )
+        scope = (
+            heads.c.scope_id == owner.scope_id,
+            heads.c.family == owner.family,
+            heads.c.lifecycle_state == "active",
+        )
+        async with self._connect() as connection:
+            sqlite = connection.dialect.name == "sqlite"
+            cache = await _sqlite_projection_cache(connection) if sqlite and self is owner else None
+            cache_key = (owner.scope_id, owner.family, integer_field, equals, string_field, after, limit)
+            if cache is not None and cache_key in cache:
+                return cache[cache_key]
+
+            content = sql_cast(revisions.c.content, String)
+            predicate = func.json_extract(content, "$.content." + integer_field)
+            value = func.json_extract(content, "$.content." + string_field)
+            field_type = func.json_type(content, "$.content." + integer_field)
+            string_type = func.json_type(content, "$.content." + string_field)
+            if not sqlite:
+                field_type, string_type = func.json_type(predicate), func.json_type(value)
+                value = func.json_unquote(value)
+            statement = (
+                select(heads.c.artifact_id, value)
+                .select_from(join)
+                .where(
+                    *scope,
+                    predicate == equals,
+                    field_type == ("integer" if sqlite else "INTEGER"),
+                    string_type == ("text" if sqlite else "STRING"),
+                )
+            )
+            if after is not None:
+                statement = statement.where(heads.c.artifact_id > after)
+            rows = await connection.execute(statement.order_by(heads.c.artifact_id).limit(limit))
+            result = tuple((str(doc), str(value)) for doc, value in rows)
+            if cache is not None and sum(len(doc) + len(value) for doc, value in result) <= 16_384:
+                if len(cache) >= 64:
+                    cache.pop(next(iter(cache)))
+                cache[cache_key] = result
+            return result
 
     async def by_source(self, ref: SourceRef, /) -> tuple[ArtifactSnapshot, ...]:
         owner = self._owner

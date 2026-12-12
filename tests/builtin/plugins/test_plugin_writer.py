@@ -476,3 +476,53 @@ def test_plugin_listing_keeps_the_requested_page_size(runtime) -> None:
             assert page.next_cursor is None
 
     asyncio.run(scenario())
+
+
+def test_active_content_projection_tracks_rolling_writes_and_lifecycle(runtime):
+    from collections import Counter
+
+    from sqlalchemy import event
+
+    async def scenario():
+        async with open_builtin_contexts(runtime) as contexts:
+            database = contexts.database
+            scope = await _scope(contexts)
+            other = await _scope(contexts)
+            writer = _writer(database, scope)
+            fields = {"integer_field": "count", "equals": 0, "string_field": "result"}
+            scans = Counter()
+
+            @event.listens_for(database.engine.sync_engine, "before_cursor_execute")
+            def track_projection(conn, cursor, sql, params, context, many):
+                if "json_extract" in sql and "pc_artifact_heads" in sql:
+                    scans["active_revisions"] += 1
+
+            async with _writer(database, other).transaction() as tx:
+                await tx.put("foreign", content={"count": 0, "result": "outside"})
+            async with _writer(database, scope).transaction() as tx:
+                await tx.put("a", content={"count": 1, "result": "full"})
+            assert await writer.active_content_values(**fields) == ()
+            cold = scans["active_revisions"]
+            assert await writer.active_content_values(**fields) == ()
+            assert cold == 1 and scans["active_revisions"] == cold
+
+            # An independent connection publishes after the candidate's complete audit.
+            # Holding the reader's connection out of the pool forces a different writer.
+            async with database.engine.connect(), _writer(database, scope).transaction() as tx:
+                await tx.put("a", content={"count": 0, "result": "empty"})
+            assert await writer.active_content_values(**fields) == (("a", "empty"),)
+            async with _writer(database, scope).transaction() as tx:
+                await tx.put("b", content={"count": 0, "result": "other"})
+                await tx.put("boolean", content={"count": False, "result": "wrong type"})
+            assert await writer.active_content_values(**fields, limit=1, after="a") == (("b", "other"),)
+            async with _writer(database, scope).transaction() as tx:
+                await tx.set_lifecycle("a", "deprecated")
+            assert await writer.active_content_values(**fields) == (("b", "other"),)
+            with pytest.raises(RuntimeError, match="abort"):
+                async with _writer(database, scope).transaction() as tx:
+                    await tx.put("b", content={"count": 2, "result": "pending"})
+                    assert await tx.active_content_values(**fields) == ()
+                    raise RuntimeError("abort")
+            assert await writer.active_content_values(**fields) == (("b", "other"),)
+
+    asyncio.run(scenario())

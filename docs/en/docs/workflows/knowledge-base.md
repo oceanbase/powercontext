@@ -162,6 +162,8 @@ processing profile. Chunk text lives in separate immutable rows and is fetched t
 | One chunk | `GET P/scopes/{s}/documents/{d}/revisions/{rev}/chunks/{chunk_id}` |
 | Batch text | `POST P/scopes/{s}/documents/{d}/revisions/{rev}/chunks/batch-get` with `{"chunk_ids":["..."]}` (at most 100) |
 
+The tree reports `partial` if the knowledge base contains unindexed chunks, unfinished lexical postings, or an active empty revision with no document index. This can happen when an older worker removes the last chunk during a rolling upgrade. Directory reads check coverage without writing to the database. When coverage is partial, an exact identifier probe can return `unverified`. Vector-only retrieval skips the exact probe.
+
 An exact revision never falls back to the current revision. To edit, use the generic
 `PUT /v1/scopes/{s}/artifacts/document/{d}` with `If-Match: "revision:3"`:
 

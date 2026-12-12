@@ -145,6 +145,8 @@ Content-Type: application/octet-stream
 | 单个 chunk | `GET P/scopes/{s}/documents/{d}/revisions/{rev}/chunks/{chunk_id}` |
 | 批量正文 | `POST P/scopes/{s}/documents/{d}/revisions/{rev}/chunks/batch-get`，正文 `{"chunk_ids":["..."]}`，上限 100 个 |
 
+如果知识库有未建索引的切块、尚未升级的词法索引，或缺少文档索引的活跃空版本，目录的 `index_coverage` 返回 `partial`。例如，滚动升级中的旧 Worker 可能删除文档的最后一个切块。读取目录时会以只读方式核对覆盖率。索引不完整时，精确标识符探测可能返回 `unverified`。纯向量检索跳过精确探测。
+
 ### 编辑与移除 chunk
 
 编辑使用通用 `PUT /v1/scopes/{s}/artifacts/document/{d}` 并携带 `If-Match: "revision:3"`：

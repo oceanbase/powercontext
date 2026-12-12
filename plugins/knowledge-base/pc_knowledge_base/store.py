@@ -642,6 +642,21 @@ class Store:
         async with self.engine.connect() as c:
             return await c.scalar(stmt) is not None
 
+    async def indexed_results(self, scope, results):
+        if not results:
+            return set()
+        identity = (doc_index.c.document_id, doc_index.c.result_id)
+        if len(results) == 1:
+            # Some SQLite versions scan a scope for a row-value IN predicate.
+            # A known gap must always use a single full-primary-key lookup.
+            document, result = results[0]
+            match = and_(doc_index.c.document_id == document, doc_index.c.result_id == result)
+        else:
+            match = tuple_(*identity).in_(results)
+        stmt = select(*identity).where(doc_index.c.scope_id == scope, match)
+        async with self.engine.connect() as c:
+            return {tuple(row) for row in await c.execute(stmt)}
+
     async def doc_index_row(self, scope, document, result):
         return await self.one(doc_index, scope_id=scope, document_id=document, result_id=result)
 
