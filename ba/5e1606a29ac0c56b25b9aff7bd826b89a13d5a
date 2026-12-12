@@ -1,7 +1,7 @@
 plugins/knowledge-base/pc_knowledge_base/service.py
-  s_608daf1eb5517b::t_bebe7e891a71fe 20,25-38,538,566-602,1189-1262,1273-1275
+  s_608daf1eb5517b::t_bebe7e891a71fe 20,25-38,25-27,37-38,538,566-602,1189-1262,1273-1275
   s_608daf1eb5517b::t_7f966bebc835a7 603-614,618-619,628-629,642-646,648-652,732-742,745-750,754-862,864-879,881,883-904,906,908-916,920,927-951,954-955,958,960-963,966-971,973-1188
-  s_7f765d4c7223be::t_72e4dd1d1a49e8 20,25-38,538,566-614,618-619,628-629,642-646,648-652,732-742,745-750,754-862,864-879,881,883-904,906,908-916,920,927-951,954-955,958,960-963,966-971,973-1262,1273-1275
+  s_7f765d4c7223be::t_72e4dd1d1a49e8 20,25-38,25-27,37-38,538,566-614,618-619,628-629,642-646,648-652,732-742,745-750,754-862,864-879,881,883-904,906,908-916,920,927-951,954-955,958,960-963,966-971,973-1262,1273-1275
 plugins/knowledge-base/pc_knowledge_base/store.py
   s_608daf1eb5517b::t_63bc51e32fe8ee 15,614-615
   s_608daf1eb5517b::t_7f966bebc835a7 16,45,96-128,132-135,160-165,184-190,273-298,308-309,337-369,399-497,503-521,526-531,534-547,549-590,594-598,601-612
@@ -10,13 +10,40 @@ tests/knowledge_base/test_retrieval_optimization.py
   s_608daf1eb5517b::t_7f966bebc835a7 1-293
   s_7f765d4c7223be::t_5ef5fd59f42c64 1-293
 plugins/knowledge-base/pc_knowledge_base/content.py
-  s_608daf1eb5517b::t_c1df9d5895dce5 22-24,26,37-42,48-122,550-572,580-581,584,586,589-590,595-596,602-619,621-623,625-628,631-634,636-651,691-692,699-809
-  s_608daf1eb5517b::t_7f966bebc835a7 123-138,212-254,261,287-293,295-306,389-549
-  s_96469a3cb53df0::t_a3ecbf99252fc8 22-24,26,37-42,48-138,212-254,261,287-293,295-306,389-572,580-581,584,586,589-590,595-596,602-619,621-623,625-628,631-634,636-651,691-692,699-809
+  s_608daf1eb5517b::t_c1df9d5895dce5 22-24,26,37-42,48-122,550-572,580-581,584,586,589-590,595-596,602-619,621-623,625-628,625,628,631-634,636-651,691-692,699-809
+  s_608daf1eb5517b::t_7f966bebc835a7 123-138,137-138,212-254,261,287-293,295-306,389-549
+  s_96469a3cb53df0::t_a3ecbf99252fc8 22-24,26,37-42,48-138,137-138,212-254,261,287-293,295-306,389-572,580-581,584,586,589-590,595-596,602-619,621-623,625-628,625,628,631-634,636-651,691-692,699-809
 plugins/knowledge-base/pc_knowledge_base/models.py
   s_7f765d4c7223be::t_1bd23fe569064f 61-62,91-96
 plugins/knowledge-base/plugin.py
   s_7f765d4c7223be::t_821b1cd6eb7a6b 75-86
+src/powercontext/server/dashboard/labels.json
+  s_624ad8983708a5::t_fe2c043cf1fc53 728
+src/powercontext/server/dashboard/labels.en.json
+  s_624ad8983708a5::t_fe2c043cf1fc53 728
+desktop/VALIDATION.md
+  s_624ad8983708a5::t_c39d8494d1c622 3646,3655,3657,3659,3672,3683-3684,3720,4027
+  s_624ad8983708a5::t_6fe90a1f8c6aef 3931,3951,3963,3968,3972,3979,3983,3985-3986,4027
+  s_624ad8983708a5::t_0e2471d41a1fb3 3983,3985,3994,3996,4002,4006,4013,4017,4019-4020,4027
+  s_624ad8983708a5::t_c198dd3739eb93 3931,3963,3968,3972,4019-4020,4027
+  s_624ad8983708a5::t_29fb1b120d3f49 3994,3996,4002,4006,4019-4020,4027
+  s_624ad8983708a5::t_1ea9ef57f49f05 3994,4002,4006,4013,4019-4020,4027
+  s_624ad8983708a5::t_da909499dd04b5 4017,4019
+  s_624ad8983708a5::t_a70747af7efa3d 4006,4013,4017,4019
+desktop/src-tauri/src/connections/compatibility.json
+  s_624ad8983708a5::t_b1c0c9089f0fdc 1841-1842,2111-2125
+  s_624ad8983708a5::t_1e16f4c7327a06 2105-2106,2111-2125
+  s_624ad8983708a5::t_0e2471d41a1fb3 2083-2084,2089-2103
+  s_624ad8983708a5::t_be7d08aa7fb7d6 2105-2106,2111-2125
+  s_624ad8983708a5::t_05592a73fc264b 2105-2106,2111-2125
+  s_624ad8983708a5::t_1ea9ef57f49f05 2105-2106,2111-2125
+  s_624ad8983708a5::t_c6980dd7d1b50e 2105-2106,2111-2125
+  s_624ad8983708a5::t_a70747af7efa3d 2105-2106,2111-2125
+  h_d8db45f291afbe 2083-2084,2089-2102,2105-2106,2111-2124
+integrations/dsh/plugins/powercontext/lib/index.js
+  s_624ad8983708a5::t_d95a66fd074df8 1118
+integrations/opencode/plugins/powercontext/lib/tui.js
+  s_624ad8983708a5::t_c7428992005cb1 1018
 ---
 {
   "schema_version": "authorship/3.0.0",
@@ -26,6 +53,9 @@ plugins/knowledge-base/plugin.py
   "humans": {
     "h_231a34833395a1": {
       "author": "Frey <370805886@qq.com>"
+    },
+    "h_d8db45f291afbe": {
+      "author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
     }
   },
   "sessions": {
@@ -34,6 +64,14 @@ plugins/knowledge-base/plugin.py
         "tool": "codex",
         "id": "01a22c2d-448c-70a3-81ba-b4bd147250dd",
         "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
+    },
+    "s_624ad8983708a5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1ab57-e572-7090-b0f7-d55ee829f4b0",
+        "model": "gpt-6-astra"
       },
       "human_author": "Frey <370805886@qq.com>"
     },
@@ -49,6 +87,14 @@ plugins/knowledge-base/plugin.py
       "agent_id": {
         "tool": "codex",
         "id": "01a26480-0537-7193-b381-4a93fd3bda45",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    },
+    "s_f0617d74e9afa8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23b85-a8c0-7130-a95a-cf6ed396a927",
         "model": "gpt-6.2-astra"
       },
       "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
