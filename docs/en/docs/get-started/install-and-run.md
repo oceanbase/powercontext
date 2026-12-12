@@ -302,6 +302,28 @@ CREATE DATABASE IF NOT EXISTS `powercontext` CHARACTER SET utf8mb4;
 
 For the full Server, follow [database migrations](../operate/database-migrations.md) to plan, apply, and verify the registered Server bundle with an explicit evidence directory and coordination mode. Start `powercontext server run` only after the database is ready. Server startup checks readiness and does not initialize OceanBase schemas or automatically migrate existing databases. SDK callers can retry initialization using the same URL after provisioning. Creating missing tables requires table-creation privileges; an existing fully initialized database does not acquire a new database-creation privilege requirement. Initialization never drops or recreates an existing database, never switches to another database after a failure, and does not authorize schema upgrades. Concurrent creation uses idempotent database/table DDL and handles duplicate-index creation races. This does not provide coordination for existing-schema migrations or change embedded seekDB's process-ownership restrictions.
 
+### OceanSeek
+
+OceanSeek connects through the same `oceanbase` kind and `mysql+aoceanbase://` URL format; it is not a separate storage
+kind. Verified support starts with **OceanSeek 4.6.3.0** (`SELECT VERSION()` reporting `OceanSeek-v4.6.3.0`) in a
+**MySQL-compatible user tenant** (`ob_compatibility_mode = MYSQL`).
+
+- **Application and migration grants**: Grant the deployment account database DDL/DML privileges (`SELECT`, `INSERT`,
+  `UPDATE`, `DELETE`, `CREATE`, `ALTER`, `INDEX`, `DROP`) on the target database, plus read access to
+  `effective_tenant_id()`, `oceanbase.GV$OB_PARAMETERS`, and `oceanbase.DBA_OB_TENANTS` for maintenance identity
+  verification.
+- **Fork backup grants and limitations**: `ForkBackupProvider` identifies OceanSeek `4.6.3+` and checks direct
+  `SHOW GRANTS` permissions (`SELECT` and `CREATE` on `*.*` for `FORK DATABASE`, or on `*.*` / `` `<database>`.* `` for
+  `FORK TABLE`), MySQL tenant mode, and `BASE TABLE` object eligibility. Fork retains a same-instance snapshot rather
+  than independent disaster recovery, consumes extra storage for retained objects and subsequent writes, and keeps
+  automatic `--backup auto` disabled (`backup_unsupported`) until release-owned recovery acceptance covers the target
+  schema and upgrade path. Plain tables and full-text-only tables on OceanSeek `4.6.3.0` support both `FORK TABLE`
+  and `FORK DATABASE`, whereas tables with an HNSW vector index fail both operations with error `1235` (so
+  database-level Fork on a vector-enabled PowerContext database also fails). Use `--backup manual` (or `--backup skip`
+  when appropriate) for migrations on vector-enabled deployments.
+- **Full Server setup**: Create the database first and run explicit `powercontext server db-migrate` commands with
+  `--evidence-dir <path>` and `--lock-coordination single-host` before starting `powercontext server run`.
+
 ### Standalone seekdb server
 
 A standalone seekdb server uses this same `oceanbase` kind and `mysql+aoceanbase://` URL format; it is not a new

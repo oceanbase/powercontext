@@ -36,7 +36,7 @@ from sqlalchemy import Connection
 
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
 
-from .backup import BackupContext, BackupProvider, BackupRef, ForkBackupProvider
+from .backup import BackupContext, BackupProvider, BackupRef, ForkBackupProvider, expected_fork_products
 from .bundle import ALEMBIC_CONTEXT_LOCK, MigrationBundle
 from .connections import BackendIdentity, MaintenanceConnections
 from .models import MigrationError, MigrationPlan, MigrationResult, digest
@@ -977,6 +977,6 @@ def _fork_provider(connection: Connection, identity: BackendIdentity, directory:
     return ForkBackupProvider(
         connection,
         database_name=identity.database_name,
-        expected_product="seekdb" if identity.product == "seekdb" else "oceanbase_ai",
+        expected_product=expected_fork_products(identity.product),
         directory=directory,
     )
