@@ -1,0 +1,102 @@
+{
+  "schema": "powercontext.unicode-contract.negative-controls.v1",
+  "evidence_kind": "REAL_TARGETED_ASSERTION_FAILURES_IN_DISPOSABLE_COPIES",
+  "python": "3.13.3 (tags/v3.13.3:6280bb5, Apr  8 2025, 14:47:33) [MSC v.1943 64 bit (AMD64)]",
+  "executable": "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\env-313\\Scripts\\python.exe",
+  "unchanged_reference_baseline": {
+    "command": [
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\env-313\\Scripts\\python.exe",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\rust\\unicode-contract\\probes\\contract_probe.py",
+      "--fixtures",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\pc2739-negative-q5lb0l16\\baseline\\cases.json",
+      "--output",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\pc2739-negative-q5lb0l16\\baseline\\actual.json",
+      "--check",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\pc2739-negative-q5lb0l16\\baseline\\reference.json"
+    ],
+    "exit_code": 0,
+    "stdout": "recorded 26 cases; CPython 3.13.3; UCD 15.1.0; output=C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\pc2739-negative-q5lb0l16\\baseline\\actual.json\n",
+    "stderr": "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\env-313\\Lib\\site-packages\\jieba\\__init__.py:44: SyntaxWarning: invalid escape sequence '\\.'\n  re_han_default = re.compile(\"([\\u4E00-\\u9FD5a-zA-Z0-9+#&\\._%\\-]+)\", re.U)\nC:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\env-313\\Lib\\site-packages\\jieba\\__init__.py:46: SyntaxWarning: invalid escape sequence '\\s'\n  re_skip_default = re.compile(\"(\\r\\n|\\s)\", re.U)\nC:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\env-313\\Lib\\site-packages\\jieba\\finalseg\\__init__.py:78: SyntaxWarning: invalid escape sequence '\\.'\n  re_skip = re.compile(\"([a-zA-Z0-9]+(?:\\.\\d+)?%?)\")\n",
+    "mismatch_location": null,
+    "mismatch_path": null,
+    "target_assertion_failed": false
+  },
+  "fixture_binding_matches": true,
+  "pair_merge": {
+    "command": [
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\env-313\\Scripts\\python.exe",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\rust\\unicode-contract\\probes\\contract_probe.py",
+      "--fixtures",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\pc2739-negative-q5lb0l16\\pair\\cases.json",
+      "--output",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\pc2739-negative-q5lb0l16\\pair\\actual.json",
+      "--check",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\pc2739-negative-q5lb0l16\\pair\\reference.json"
+    ],
+    "exit_code": 1,
+    "stdout": "",
+    "stderr": "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\env-313\\Lib\\site-packages\\jieba\\__init__.py:44: SyntaxWarning: invalid escape sequence '\\.'\n  re_han_default = re.compile(\"([\\u4E00-\\u9FD5a-zA-Z0-9+#&\\._%\\-]+)\", re.U)\nC:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\env-313\\Lib\\site-packages\\jieba\\__init__.py:46: SyntaxWarning: invalid escape sequence '\\s'\n  re_skip_default = re.compile(\"(\\r\\n|\\s)\", re.U)\nC:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\env-313\\Lib\\site-packages\\jieba\\finalseg\\__init__.py:78: SyntaxWarning: invalid escape sequence '\\.'\n  re_skip = re.compile(\"([a-zA-Z0-9]+(?:\\.\\d+)?%?)\")\nTraceback (most recent call last):\n  File \"C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\rust\\unicode-contract\\probes\\contract_probe.py\", line 374, in <module>\n    main()\n    ~~~~^^\n  File \"C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\rust\\unicode-contract\\probes\\contract_probe.py\", line 366, in main\n    check(actual, json.loads(arguments.check.read_text(encoding=\"utf-8\")))\n    ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\rust\\unicode-contract\\probes\\contract_probe.py\", line 354, in check\n    raise AssertionError(message)\nAssertionError: target mismatch at cases[19].observations.spans.normalized.value.codepoints: length 2 != 1\n",
+    "mismatch_location": "cases[19].observations.spans.normalized.value.codepoints: length 2 != 1",
+    "mismatch_path": "cases[19].observations.spans.normalized.value.codepoints",
+    "target_assertion_failed": true,
+    "merged_codepoints": [
+      128512
+    ],
+    "mutated_case": "pair_only",
+    "mutated_field": "observations.spans.normalized.value.codepoints",
+    "expected_mismatch_path": "cases[19].observations.spans.normalized.value.codepoints",
+    "exact_target_failure": true
+  },
+  "wrong_ucd": {
+    "command": [
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\env-313\\Scripts\\python.exe",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\rust\\unicode-contract\\probes\\contract_probe.py",
+      "--fixtures",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\pc2739-negative-q5lb0l16\\ucd\\cases.json",
+      "--output",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\pc2739-negative-q5lb0l16\\ucd\\actual.json",
+      "--check",
+      "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\pc2739-negative-q5lb0l16\\ucd\\reference.json"
+    ],
+    "exit_code": 1,
+    "stdout": "",
+    "stderr": "C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\env-313\\Lib\\site-packages\\jieba\\__init__.py:44: SyntaxWarning: invalid escape sequence '\\.'\n  re_han_default = re.compile(\"([\\u4E00-\\u9FD5a-zA-Z0-9+#&\\._%\\-]+)\", re.U)\nC:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\env-313\\Lib\\site-packages\\jieba\\__init__.py:46: SyntaxWarning: invalid escape sequence '\\s'\n  re_skip_default = re.compile(\"(\\r\\n|\\s)\", re.U)\nC:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\.powercontext\\pc2739-matrix\\env-313\\Lib\\site-packages\\jieba\\finalseg\\__init__.py:78: SyntaxWarning: invalid escape sequence '\\.'\n  re_skip = re.compile(\"([a-zA-Z0-9]+(?:\\.\\d+)?%?)\")\nTraceback (most recent call last):\n  File \"C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\rust\\unicode-contract\\probes\\contract_probe.py\", line 374, in <module>\n    main()\n    ~~~~^^\n  File \"C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\rust\\unicode-contract\\probes\\contract_probe.py\", line 366, in main\n    check(actual, json.loads(arguments.check.read_text(encoding=\"utf-8\")))\n    ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\AORUS\\work\\oss-camp\\wt-pwctx2769-1204\\rust\\unicode-contract\\probes\\contract_probe.py\", line 354, in check\n    raise AssertionError(message)\nAssertionError: target mismatch at cases[23].observations.character_properties[1].assigned_by_generator_rule: False != True\n",
+    "mismatch_location": "cases[23].observations.character_properties[1].assigned_by_generator_rule: False != True",
+    "mismatch_path": "cases[23].observations.character_properties[1].assigned_by_generator_rule",
+    "target_assertion_failed": true,
+    "mutated_case": "ucd_105d2_combining",
+    "expected_mismatch_path": "cases[23].observations.character_properties[1].assigned_by_generator_rule",
+    "wrong_expectation": {
+      "codepoint": "U+105D2",
+      "field": "assigned_by_generator_rule",
+      "reference_value": false,
+      "wrong_value": true
+    },
+    "exact_target_failure": true
+  },
+  "reference_before": {
+    "fixtures": {
+      "bytes": 5070,
+      "sha256": "1614e0f1b809ed6e305e0d212af6dc25c196af7321418d0a1f053ae033e60d53"
+    },
+    "reference": {
+      "bytes": 328507,
+      "sha256": "8acc9de28faefed167d8e01bd42ed2194ce944f96e0332114da04eda8f2c6666"
+    }
+  },
+  "reference_after": {
+    "fixtures": {
+      "bytes": 5070,
+      "sha256": "1614e0f1b809ed6e305e0d212af6dc25c196af7321418d0a1f053ae033e60d53"
+    },
+    "reference": {
+      "bytes": 328507,
+      "sha256": "8acc9de28faefed167d8e01bd42ed2194ce944f96e0332114da04eda8f2c6666"
+    }
+  },
+  "reference_unchanged": true,
+  "status": "PASS",
+  "native_execution": "NOT_RUN",
+  "snapshot_id": "1751255699029bfc227cdcbc4b4587d33071a9144935d8ab1ddc5f91b01b5083",
+  "snapshot_manifest": "snapshot.json"
+}
