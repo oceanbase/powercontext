@@ -6,7 +6,7 @@ for a conversation to go quiet, assesses the burst, and hands accepted work to
 an agent that works inside its own Git worktree. The agent's report comes
 back as a reply in the conversation it came from. GitHub writes normally wait
 for a configured maintainer to approve the exact text. An operator may opt in
-to automatic creation of explicitly requested issues from selected Feishu groups.
+to automatic issue creation and implementation PRs from selected Feishu groups.
 
 This is an independent Rust sub-program at the repository root. It does not
 import the Python package, does not connect to PowerContext tables, and is not an
@@ -30,9 +30,9 @@ fresh installation responds to nothing and writes nothing.
 - Evidence is read from one public PowerContext Scope through
   `POST /v1/context/prepare`; GitHub issues are read through the public API.
   GitHub comment and label writes require maintainer approval. Issue writes
-  also require approval unless `github.issueAutoCreate` is enabled for an
-  explicit request in a selected Feishu group. PR creation and review
-  invitations use `github.pullRequest`.
+  also require approval unless automatic creation is enabled for a direct
+  command or an accepted implementation request in a selected Feishu group.
+  PR creation and review invitations use `github.pullRequest`.
 - pc-mate keeps its own memory in PowerContext, not in a file of its own. A
   lesson from an implementation is written with `POST /v1/memory/remember`, and
   the prompts read it back with `POST /v1/memory/search`. The memory Scope is
@@ -75,6 +75,9 @@ fresh installation responds to nothing and writes nothing.
   whose approval binds the target, exact text and case version. The approval
   request is sent only to `feishu.approvalChat`. Opt-in direct issue requests
   use a separate durable reservation before sending and do not ask for approval.
+  With automatic issue tracking enabled, an accepted implementation request
+  from a selected Feishu group files an issue before implementation, notifies
+  the requester, and links the issue in the resulting PR.
 - Public reply text never contains an approval token. The command is shown
   only in the private approval chat.
 - Credentials stay in the process environment. The controller passes only an
@@ -113,6 +116,8 @@ fresh installation responds to nothing and writes nothing.
    asked; a decision that needs work opens a work item and a case.
 7. Run the read-only stage of the work item. The agent reads the repository and
    answers in prose — this answer is the reply for a question.
+   An authorized implementation request with automatic issue tracking on
+   creates and reports its tracking issue before starting implementation.
 8. When the work item may write, give it its own Git worktree under
    `stateDir/work/<case>` and a branch off `git.baseBranch` (the checkout's
    HEAD when it is unset), then run the agent there with write access.
@@ -529,7 +534,7 @@ See `settings.example.yaml`. The important switches are:
 - `triage.intents` lists the intent names and descriptions shown to the
   classifier. Include `other` for messages outside the vocabulary. Custom
   intents retain their classified name in the record and follow `other`
-  handling, which ends triage without a reply or a work item.
+  handling, which opens no work item; Feishu receives a polite reply.
   When upgrading a configuration that uses `triage.categories`, remove that
   key and define the desired intents by name and description in
   `triage.intents`. Omitting both keys uses the four defaults. A settings
@@ -544,7 +549,24 @@ See `settings.example.yaml`. The important switches are:
   writes still require approval. This opt-in departs from the issue approval
   rule in RFC 2919; it is off by default. When it is off, the explicit issue
   command reports that automatic creation is disabled; ordinary triage does
-  not create issue proposals.
+  not create issue proposals unless `github.issueAutoTrack` is also enabled.
+- `github.issueAutoTrack`: when enabled, an accepted bug or feature request
+  explicitly addressed to the bot by a member of a `feishu.taskChats` group
+  creates a tracking issue before implementation. The bot reports the issue and
+  later reports the PR, whose description links the issue. This option is off
+  by default and requires `github.issueAutoCreate`, `operator.enabled`,
+  `operator.push`, and `github.pullRequest.enabled`. The issue uses a public
+  summary from triage, not the raw chat. Common credential and connection
+  patterns are refused before publication, but this is not a complete secret
+  scanner. A missing or refused summary stops the task and asks for a clean
+  request. A failed or indeterminate issue write also stops implementation;
+  an indeterminate write is not automatically repeated. Existing work items
+  accepted before this option was enabled do not acquire a tracking issue.
+  An implementation request that specifies one existing open issue in the
+  configured repository uses that issue instead of creating another; the bot
+  reads it before triage, checks it again before implementation, and links it
+  in the PR. An unavailable, closed, ambiguous, or out-of-repository target
+  does not fall back to filing a new issue.
 - `github.allowed` filters GitHub issue authors and comment authors by login.
 - `feishu.allowed` filters Feishu senders by `open_id`.
 - `github.maintainers`: GitHub logins allowed to resolve a case.
@@ -655,7 +677,7 @@ to send approval commands in `feishu.allowed` as well.
 
 With `github.issueAutoCreate` on, a group member can mention the bot and send
 the following command. The supplied title and body are published as written;
-this does not turn every bug report or feature discussion into an issue.
+this command alone does not start implementation.
 
 ```text
 创建 issue
@@ -669,6 +691,21 @@ not semantic duplicate detection against existing GitHub issues. If the network
 result is unknown or the process stops during a send, pc-mate does not retry;
 check GitHub before submitting again. A definite failure can be retried by
 sending a new request.
+
+With `github.issueAutoTrack` also on, a group member can instead mention the bot
+and describe a bug fix or feature to implement in ordinary language. Triage
+answers questions, asks for missing requirements, and accepts a concrete task
+for implementation. An accepted task creates its issue once per work item,
+then implements and opens a linked PR. An off-topic Feishu message gets a
+polite reply. A topic follow-up without a mention remains read-only; mention
+the bot in a selected task group to start implementation. A duplicate, declined,
+or insufficiently specified request does not create an issue or PR.
+
+To implement an existing issue rather than create one, mention the bot and
+explicitly ask it to implement the issue, providing its full GitHub issue URL,
+`owner/repository#number`, or `#number` in that same message. The issue must be
+open in the configured repository. A link on its own still asks for clarification;
+multiple or unavailable issue targets require a new, unambiguous request.
 
 `pc-mate worktree list` shows every case worktree, and
 `pc-mate worktree remove <case-id>` removes one after saving whatever only it
