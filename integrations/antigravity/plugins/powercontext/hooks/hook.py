@@ -44,7 +44,11 @@ from powercontext_lifecycle.session_start import (  # noqa: E402
 from powercontext_lifecycle.user_prompt_submit import UserPromptEvent, run_user_prompt_submit  # noqa: E402
 
 _USER_REQUEST_RE = re.compile(r"^\s*<USER_REQUEST>(?:\r?\n)?([\s\S]*?)(?:\r?\n)?</USER_REQUEST>")
-_INJECTED_RE = re.compile(r"(?:^\s*)?<powercontext-context\b[^>]*>[\s\S]*?</powercontext-context>(?:\r?\n)*")
+# Only the framing this hook injects, and only ahead of the user's text: a block the user typed is kept as written.
+_INJECTED_RE = re.compile(
+    r'^(?:\s*<powercontext-context source="(?:session-start|pre-invocation)">[\s\S]*?</powercontext-context>)+'
+    r"(?:\r?\n)*"
+)
 
 
 def _state_dir() -> Path:
@@ -222,12 +226,17 @@ def _handle_session_start(payload: dict[str, Any], settings: AntigravityPluginSe
     _emit_inject(context=msg)
 
 
-def _unindexed_turn_boundary(payload: dict[str, Any], state: dict[str, Any]) -> str:
-    epoch = int(state.get("unindexed_epoch", 0))
+def _initial_num_steps(payload: dict[str, Any]) -> int | None:
     raw_steps = payload.get("initialNumSteps")
     if isinstance(raw_steps, int) and not isinstance(raw_steps, bool) and raw_steps >= 0:
-        return f"s{raw_steps}:e{epoch}"
-    return f"e{epoch}"
+        return raw_steps
+    return None
+
+
+def _unindexed_turn_boundary(payload: dict[str, Any], state: dict[str, Any]) -> str:
+    epoch = int(state.get("unindexed_epoch", 0))
+    steps = _initial_num_steps(payload)
+    return f"e{epoch}" if steps is None else f"s{steps}:e{epoch}"
 
 
 def _advance_unindexed_turn_if_needed(payload: dict[str, Any]) -> None:
@@ -241,6 +250,22 @@ def _advance_unindexed_turn_if_needed(payload: dict[str, Any]) -> None:
         state["unindexed_turn_open"] = False
         state["unindexed_epoch"] = int(state.get("unindexed_epoch", 0)) + 1
         _save_state(session_id, state)
+
+
+def _repeats_handled_turn(
+    payload: dict[str, Any], state: dict[str, Any], turn_step: int, prompt_hash: str, unindexed_key: str
+) -> bool:
+    if turn_step <= 0:
+        return state.get("last_unindexed_key") == unindexed_key
+    if state.get("last_recalled_step") == turn_step and state.get("last_recalled_hash") == prompt_hash:
+        return True
+    # A turn that already ran under its fallback identity, before the transcript had it, keeps that identity.
+    # Only initialNumSteps in the key tells such a repeat from a later turn with the same text.
+    return (
+        _initial_num_steps(payload) is not None
+        and state.get("unindexed_turn_open") is True
+        and state.get("last_unindexed_key") == unindexed_key
+    )
 
 
 def _handle_pre_invocation(payload: dict[str, Any], settings: AntigravityPluginSettings) -> None:
@@ -275,19 +300,12 @@ def _handle_pre_invocation(payload: dict[str, Any], settings: AntigravityPluginS
 
     state = _load_state(session_id)
     prompt_hash = hashlib.sha256(last_user_input.encode("utf-8")).hexdigest()[:16]
-    unindexed_key = ""
-    if turn_step > 0:
-        if state.get("last_recalled_step") == turn_step and state.get("last_recalled_hash") == prompt_hash:
-            _emit_empty()
-            return
-        prompt_id = f"{session_id}:{turn_step}"
-    else:
-        boundary = _unindexed_turn_boundary(payload, state)
-        unindexed_key = f"{boundary}:{prompt_hash}"
-        if state.get("last_unindexed_key") == unindexed_key:
-            _emit_empty()
-            return
-        prompt_id = f"{session_id}:unindexed:{boundary}:{prompt_hash}"
+    boundary = _unindexed_turn_boundary(payload, state)
+    unindexed_key = f"{boundary}:{prompt_hash}"
+    if _repeats_handled_turn(payload, state, turn_step, prompt_hash, unindexed_key):
+        _emit_empty()
+        return
+    prompt_id = f"{session_id}:{turn_step}" if turn_step > 0 else f"{session_id}:unindexed:{boundary}:{prompt_hash}"
 
     event = UserPromptEvent(
         prompt=last_user_input,

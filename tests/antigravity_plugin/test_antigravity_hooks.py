@@ -759,6 +759,56 @@ def test_unwrap_user_request_strips_trailing_metadata_and_dedups_unindexed_promp
     assert not (tmp_path / "antigravity-hooks.log").exists()
 
 
+def test_pre_invocation_keeps_context_tags_the_user_typed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    quoted = 'Why does my log show <powercontext-context source="pre-invocation">ctx</powercontext-context>?'
+    pasted = "<powercontext-context>pasted block</powercontext-context>\nExplain this block."
+    monkeypatch.setenv("PLUGIN_DATA", str(tmp_path))
+    monkeypatch.setattr(hook.AntigravityPluginSettings, "from_environment", classmethod(lambda cls: _settings()))
+    seen_prompts: list[str] = []
+
+    def _fake_submit(_host: object, event: Any, *_a: object, **_kw: object) -> object:
+        seen_prompts.append(event.prompt)
+        return SimpleNamespace(scope_id="scp_1", context="ctx", agent_context="ctx", diagnostics=[])
+
+    monkeypatch.setattr(hook, "run_user_prompt_submit", _fake_submit)
+    monkeypatch.setattr(sys, "argv", ["hook.py", "pre-invocation"])
+    # Desktop wraps lastUserInput in <USER_REQUEST>; the CLI sends it bare. Both transcripts wrap it.
+    for conversation_id, last_user_input, prompt in (
+        ("c-desktop", f"<USER_REQUEST>\n{quoted}\n</USER_REQUEST>", quoted),
+        ("c-cli", quoted, quoted),
+        ("c-cli-leading-block", pasted, pasted),
+    ):
+        transcript = tmp_path / f"{conversation_id}.jsonl"
+        transcript.write_text(
+            json.dumps({
+                "step_index": 0,
+                "type": "USER_INPUT",
+                "source": "USER_EXPLICIT",
+                "content": f"<USER_REQUEST>\n{prompt}\n</USER_REQUEST>",
+            })
+            + "\n",
+            encoding="utf-8",
+        )
+        payload = {
+            "conversationId": conversation_id,
+            "invocationNum": 0,
+            "initialNumSteps": 1,
+            "lastUserInput": last_user_input,
+            "workspacePaths": [str(tmp_path)],
+            "transcriptPath": str(transcript),
+        }
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        assert hook.main() == 0
+        assert "injectSteps" in json.loads(capsys.readouterr().out)
+
+    assert seen_prompts == [quoted, quoted, pasted]
+    # The hook's own framing ahead of the request is still left out of recall and capture.
+    framing = '<powercontext-context source="pre-invocation">\nrecalled\n</powercontext-context>\n'
+    assert hook._unwrap_user_request(f"{framing}<USER_REQUEST>\n{quoted}\n</USER_REQUEST>") == quoted
+
+
 def test_transcript_truncated_content_falls_back_to_full_transcript(tmp_path: Path) -> None:
     compact = tmp_path / "transcript.jsonl"
     full = tmp_path / "transcript_full.jsonl"
@@ -1925,6 +1975,54 @@ def test_unindexed_fallback_dedup_advances_across_turn_boundaries(tmp_path: Path
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+@pytest.mark.parametrize("unusable_transcript", ["missing", "empty"])
+def test_pre_invocation_keeps_turn_identity_when_transcript_arrives_late(
+    unusable_transcript: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setenv("PLUGIN_DATA", str(tmp_path))
+    monkeypatch.setattr(hook.AntigravityPluginSettings, "from_environment", classmethod(lambda cls: _settings()))
+    prompt_ids: list[str] = []
+
+    def _fake_submit(_host: object, event: Any, *_a: object, **_kw: object) -> object:
+        prompt_ids.append(event.prompt_id)
+        return SimpleNamespace(scope_id="scp_1", context="ctx", agent_context="ctx", diagnostics=[])
+
+    monkeypatch.setattr(hook, "run_user_prompt_submit", _fake_submit)
+    monkeypatch.setattr(sys, "argv", ["hook.py", "pre-invocation"])
+    user = {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "<USER_REQUEST>\ncontinue\n</USER_REQUEST>"}
+    model = {"type": "PLANNER_RESPONSE", "source": "MODEL", "content": "done"}
+
+    def _callback(conversation_id: str, initial_num_steps: int | None, *steps: dict[str, str]) -> dict[str, object]:
+        transcript = tmp_path / f"{conversation_id}.jsonl"
+        if steps:
+            lines = [json.dumps({"step_index": index, **step}) + "\n" for index, step in enumerate(steps)]
+            transcript.write_text("".join(lines), encoding="utf-8")
+        elif unusable_transcript == "empty":
+            transcript.write_text("", encoding="utf-8")
+        payload: dict[str, object] = {
+            "conversationId": conversation_id,
+            "invocationNum": 0,
+            "lastUserInput": "continue",
+            "workspacePaths": [str(tmp_path)],
+            "transcriptPath": str(transcript),
+        }
+        if initial_num_steps is not None:
+            payload["initialNumSteps"] = initial_num_steps
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        assert hook.main() == 0
+        return json.loads(capsys.readouterr().out)
+
+    # The host repeats a turn's callback after the transcript has recorded it: no second recall or capture.
+    assert "injectSteps" in _callback("c-late", 1)
+    assert _callback("c-late", 1, user) == {}
+    # The next turn with the same text is still recalled and captured.
+    assert "injectSteps" in _callback("c-late", 3, user, model, user)
+    # Without initialNumSteps a repeat can't be told from a new turn, so the later identical turn is kept.
+    assert "injectSteps" in _callback("c-no-steps", None)
+    assert "injectSteps" in _callback("c-no-steps", None, user, model, user)
+    assert len(prompt_ids) == len(set(prompt_ids)) == 4
 
 
 def test_pre_tool_use_denies_when_installed_mcp_url_drifts_from_hook_url(tmp_path: Path) -> None:
