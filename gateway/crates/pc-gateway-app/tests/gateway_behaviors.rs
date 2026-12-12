@@ -687,6 +687,55 @@ async fn chat_preserves_request_fields_and_tool_continuations() {
 }
 
 #[tokio::test]
+async fn chat_captures_refusal_text_from_json_and_streamed_deltas() {
+    let refusal = "I cannot do that.";
+    let message = json!({"role": "assistant", "content": null, "refusal": refusal});
+    let json_body = json!({"choices": [{"index": 0, "message": message, "finish_reason": "stop"}]});
+    let stream = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"I cannot \"}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"do that.\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let json_bytes = serde_json::to_vec(&json_body).unwrap();
+    let replies = vec![
+        Reply {
+            body: json_bytes.clone(),
+            content_type: "application/json",
+            status: 200,
+        },
+        Reply {
+            body: stream.as_bytes().to_vec(),
+            content_type: "text/event-stream",
+            status: 200,
+        },
+    ];
+    let gateway =
+        Gateway::start_with_env(replies, None, &[("PC_GATEWAY_SEDIMENT", "on")], false).await;
+    for (streaming, expected) in [(false, json_bytes.as_slice()), (true, stream.as_bytes())] {
+        let response = gateway
+            .post_turn(&request("chat", "simple", streaming))
+            .await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.bytes().await.unwrap().as_ref(), expected);
+    }
+    let captures = gateway.peers.captures.lock().unwrap();
+    assert_eq!(captures.len(), 2);
+    for batch in captures.iter() {
+        let source = &batch["sources"][0];
+        let turn: Value = serde_json::from_str(source["content"].as_str().unwrap()).unwrap();
+        assert_eq!(turn["assistant"], refusal);
+        assert_eq!(
+            source["metadata"]["powercontext_capture_coverage"]["status"],
+            "complete"
+        );
+    }
+    assert_eq!(
+        captures[0]["sources"][0]["source_id"],
+        captures[1]["sources"][0]["source_id"]
+    );
+}
+
+#[tokio::test]
 async fn chat_captures_a_streamed_turn_after_tool_continuation() {
     let tool = Reply::fixture("fantasy_chat_tool_streaming", 0);
     let mut terminal = Reply::fixture("fantasy_chat_tool_streaming", 1);
