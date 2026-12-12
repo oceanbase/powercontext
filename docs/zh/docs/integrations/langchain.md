@@ -102,10 +102,10 @@ middleware 使用独立的 `PowerContextScope` 与 `POWERCONTEXT_LANGCHAIN_*` �
 
 当应用的模型请求经过 PowerContext gateway 时，由 gateway 为每次模型调用准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 会自动采集已完成轮次。
 
-Core 在所有隐私模式下都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块（Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`）。因此经过 gateway 的 agent 请勿添加 `PowerContextMiddleware`，由 gateway 负责采集各轮；该 middleware 不将召回内容写入 agent state，已有 thread 可直接继续经 gateway 运行。
+Core 在所有隐私模式下都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块（Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`）。`PowerContextMiddleware` 会向每次模型调用添加这样的块。
 
 > [!IMPORTANT]
-> 经过 gateway 的 agent 请勿挂载 `PowerContextMiddleware`。由于 middleware 从不把召回内容写入 agent state，已有 thread 可以直接切换至 gateway。
+> 经过 gateway 的 agent 请勿挂载 `PowerContextMiddleware`，改由 gateway 采集各轮。该 middleware 不将召回内容写入 agent state，已有 thread 可直接继续经 gateway 运行。
 
 模型客户端由应用自行创建，将其指向 gateway 的 Responses 路由，并通过请求头传入会话与 Scope 标识：
 
