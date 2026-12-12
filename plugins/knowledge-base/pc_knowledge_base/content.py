@@ -1425,7 +1425,7 @@ def _retire_header_copies(blocks, owner, retired):
 def _promoted_header_copies(blocks, block):
     """After a removal, the first surviving occurrence is the source for later edits."""
     copies = dict(block.get("table_header_copies", ()))
-    if "table_body_links" not in block and block.get("synthetic_prefix") and not block.get("table_header_links"):
+    if "table_body_links" not in block and block.get("table_id") and "table_header_links" not in block:
         copies = dict(enumerate(_table_header_links(block["text"])))
     if not copies:
         return {}
@@ -1445,17 +1445,35 @@ def _promoted_header_copies(blocks, block):
     return copies
 
 
+def _edit_whole_header(blocks, block, edited_text, original):
+    # Match by occurrence, not position: removing an earlier link shifts all
+    # later columns, but does not change their identities in generated copies.
+    slots = defaultdict(deque)
+    for index, link in original.items():
+        slots[link["anchor"], link["href"]].append(index)
+    revised = list(_table_header_links(edited_text))
+    indices = []
+    next_index = max(original, default=-1) + 1
+    for link in revised:
+        if matches := slots[link["anchor"], link["href"]]:
+            index = matches.popleft()
+            original.pop(index)
+        else:
+            index = next_index
+            next_index += 1
+        indices.append(index)
+    _retire_header_copies(blocks, block, original)
+    block.update(table_header_links=revised, table_header_indices=indices)
+
+
 def reconcile_table_link_edit(blocks, block, edited_text, *, discard_fragment=False):
     """Keep copied links synthetic on edit, while treating new visible occurrences as authored."""
     header_links = block.get("table_header_links", ())
     indices = block.get("table_header_indices", range(len(header_links)))
     original = dict(zip(indices, header_links, strict=True))
     promoted = _promoted_header_copies(blocks, block)
-    if "table_body_links" not in block and (original or promoted):
-        revised = list(_table_header_links(edited_text))
-        retired = {i: link for i, link in (original | promoted).items() if i >= len(revised) or revised[i] != link}
-        _retire_header_copies(blocks, block, retired)
-        block["table_header_links"] = revised
+    if "table_body_links" not in block and ("table_header_links" in block or promoted):
+        _edit_whole_header(blocks, block, edited_text, original | promoted)
         return
     if "table_body_links" not in block or (block.get("manually_modified") and "table_edit_origins" not in block):
         # Historical edits have no trustworthy pre-edit attribution.
@@ -1518,6 +1536,18 @@ def _legacy_link_fragment(block):
     return body[opening:]
 
 
+def _complete_paragraph_links(block):
+    links = block["source_links"]
+    if links and "source_link_fragment" not in block:
+        # Older projections only carried the resolved occurrence. Recognize
+        # a trailing split before assigning identical, locally visible copies.
+        fragment = _legacy_link_fragment(block)
+        tail = links[-1]
+        if fragment.startswith(f"[{tail['anchor']}]({tail['href']}") and not next(_source_links(fragment, {}), None):
+            block["source_link_fragment"] = fragment
+    return links[:-1] if block.get("source_link_fragment") else links
+
+
 def reconcile_paragraph_link_edit(block, edited_text):
     """Keep overlapping copies out of the link index when editing one paragraph slice."""
     if "source_links" not in block or (block.get("manually_modified") and "source_edit_origins" not in block):
@@ -1530,8 +1560,7 @@ def reconcile_paragraph_link_edit(block, edited_text):
         # a spelling repeats, the authored occurrences in this slice come last.
         # The final hard-cut occurrence has no local closing delimiter. Reserve
         # it before matching visible links, including an identical overlap copy.
-        complete = block["source_links"][:-1] if block.get("source_link_fragment") else block["source_links"]
-        remaining = Counter((link["anchor"], link["href"]) for link in complete)
+        remaining = Counter((link["anchor"], link["href"]) for link in _complete_paragraph_links(block))
         owned = set()
         for index in reversed(range(len(previous))):
             link = previous[index][2]
@@ -1566,68 +1595,97 @@ def reconcile_paragraph_link_edit(block, edited_text):
     block["source_links"] = links
 
 
-def _continuation_text(previous, block, edited_text=None):
-    text = block["text"] if edited_text is None else edited_text
-    if previous.get("row_id"):
-        if block.get("row_id") != previous["row_id"]:
-            return None
-        # Oversized cells repeat the row anchor and column label before each
-        # value segment. These generated characters are not part of the link.
-        common = os.path.commonprefix([previous["text"], text])
-        label = common.rfind(": ")
-        return text[label + 2 :] if label >= 0 else text
-    loc = block.get("locator", {})
-    start = loc.get("block_char_start", 0)
-    if not start:
-        return None
-    overlap = previous["locator"]["block_char_end"] - start
-    # Source locators stay immutable across revisions, even when a new
-    # destination is longer than the original one.
+def _continuation_text(owner, previous, block, edited_text=None):
+    original = block["text"]
+    text = original if edited_text is None else edited_text
+    if owner.get("row_id"):
+        # Only remove a rendered label that also occurs *before* the opening.
+        # The value itself may contain ": " or repeat across multiple parts.
+        prefix = owner["text"].rpartition(owner["table_link_fragment"])[0]
+        label = ""
+        for match in re.finditer(r"[^:]+: ", prefix):
+            if prefix[: match.end()] in original:
+                label = prefix[: match.end()]
+            elif match[0] in original:
+                label = match[0]
+        return text.partition(label)[2] if label and label in text else text
+    loc = block["locator"]
+    start = loc["block_char_start"]
+    overlap = max(0, previous["locator"]["block_char_end"] - start)
+    if overlap and edited_text is not None:
+        # Dropping duplicated text is harmless. Do not cut away new Markdown
+        # delimiters when the repeated prefix itself was replaced.
+        if original.endswith(text) and len(original) - len(text) <= overlap:
+            return original[overlap:]
+        if text[:overlap] != original[:overlap]:
+            return "\n\n" + text
     end = None if edited_text is not None or block.get("manually_modified") else loc["block_char_end"] - start
-    return text[max(0, overlap) : end]
+    return text[overlap:end]
 
 
-def _update_continued_link(blocks, owner, prefix, part, edited):
-    original = next(_source_links(prefix + part, {}), None)
-    end = original[1] - len(prefix) if original and original[0] == 0 else len(part)
-    if end <= 0 or (edited is not None and part[:end] in edited):
+def _update_continued_link(blocks, owner, pieces, changed_index, edited):
+    # Reparse the whole occurrence, including any slices after the changed
+    # one. An unrelated edit after its closing delimiter must not affect it.
+    environment = {}
+    _COMMONMARK_MD.parse(owner["text"], environment)
+    original = next(_source_links("".join(pieces), environment.copy()), None)
+    if original and original[0] == 0:
+        if original[1] <= sum(map(len, pieces[:changed_index])):
+            return
+        if edited is not None:
+            pieces[changed_index] = edited
+            revised = next(_source_links("".join(pieces), environment), None)
+            if revised and revised[0] == 0 and revised[1] > len(pieces[0]):
+                keys = ("source_links", "table_body_links", "table_header_links")
+                links = (link for key in keys for link in reversed(owner.get(key, ())))
+                if occurrence := next((link for link in links if link == original[2]), None):
+                    occurrence.update(revised[2])
+                    field = "table_link_fragment" if owner.get("row_id") else "source_link_fragment"
+                    owner[field] = pieces[0]
+                    return
+    if changed_index == 0:
+        # The normal owner edit handles removal and newly complete links.
         return
-    # Only replace a destination when the same opening still parses as a
-    # complete link. A missing intermediate slice invalidates the occurrence.
-    if edited is not None and original and original[0] == 0:
-        revised = next(_source_links(prefix + edited, {}), None)
-        if revised and revised[0] == 0 and revised[2]["anchor"] == original[2]["anchor"]:
-            for key in ("source_links", "table_body_links", "table_header_links"):
-                for link in reversed(owner.get(key, ())):
-                    if link == original[2]:
-                        link.update(revised[2])
-                        return
     if owner.pop("source_link_fragment", None):
         owner["source_links"].pop()
     else:
         reconcile_table_link_edit(blocks, owner, owner["text"], discard_fragment=True)
 
 
+def _following_slices(blocks, first):
+    row = blocks[first].get("row_id")
+    for pos in range(first + 1, len(blocks)):
+        block = blocks[pos]
+        if row != block.get("row_id") or (not row and not block["locator"].get("block_char_start")):
+            break
+        yield blocks[pos - 1], block
+        if block.get("source_link_fragment") or block.get("table_link_fragment"):
+            break
+
+
 def reconcile_link_continuations(blocks, changed, edited_text):
-    """Validate dependent slices before changing them, including already persisted chunks."""
-    owner = None
-    pieces = []
-    for pos, block in enumerate(blocks):
-        if owner is not None:
-            part = _continuation_text(blocks[pos - 1], block)
-            if part is None:
-                owner = None
-            elif block["chunk_id"] not in changed:
-                pieces.append(part)
-            else:
-                edited = None
+    """Recheck only affected links, ending each run at the next opening or block boundary."""
+    for first, owner in enumerate(blocks):
+        fragment = owner.get("source_link_fragment") or owner.get("table_link_fragment")
+        if not fragment:
+            continue
+        pieces = [fragment]
+        changed_index = None
+        edited = None
+        if owner["chunk_id"] in changed:
+            prefix = owner["text"].rpartition(fragment)[0]
+            if edited_text is None or not edited_text.startswith(prefix) or fragment in edited_text:
+                continue
+            changed_index = 0
+            edited = edited_text[len(prefix) :]
+        for previous, block in _following_slices(blocks, first):
+            if changed_index is None and block["chunk_id"] in changed:
+                changed_index = len(pieces)
                 if edited_text is not None:
-                    edited = _continuation_text(blocks[pos - 1], block, edited_text)
-                _update_continued_link(blocks, owner, "".join(pieces), part, edited)
-                owner = None
-        if fragment := block.get("source_link_fragment") or block.get("table_link_fragment"):
-            owner = block
-            pieces = [fragment]
+                    edited = _continuation_text(owner, previous, block, edited_text)
+            pieces.append(_continuation_text(owner, previous, block))
+        if changed_index is not None:
+            _update_continued_link(blocks, owner, pieces, changed_index, edited)
 
 
 def _table_header_links(text):
@@ -1664,6 +1722,7 @@ def _block_links(block, seen_headers) -> Iterator[MarkdownLink]:
     # Normal table chunks preserve thead/tbody, including chunks written by
     # previous versions. A genuine body link may be identical to a header link.
     header = None
+    indices = block.get("table_header_indices")
     seen_headers.update(
         (table_id, index, link["anchor"], link["href"]) for index, link in block.get("retired_header_links", ())
     )
@@ -1671,7 +1730,8 @@ def _block_links(block, seen_headers) -> Iterator[MarkdownLink]:
         if table_id and token.type == "thead_open":
             header = []
         elif token.type == "thead_close" and header is not None:
-            yield from _header_occurrences(table_id, header, seen_headers)
+            yield from _header_occurrences(table_id, header, seen_headers, indices)
+            indices = None
             header = None
         elif token.children:
             if header is None:

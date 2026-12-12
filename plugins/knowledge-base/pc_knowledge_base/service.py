@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Callable
 from functools import cache, partial
 from pathlib import Path
 from typing import Any, NoReturn, NotRequired, TypedDict
@@ -93,11 +94,19 @@ class RetrievalHit(TypedDict):
 HeadCache = dict[tuple[str, str], ArtifactSnapshot | None]
 
 
-def _link_heading_pattern(query: str) -> re.Pattern[str] | None:
-    # Segment only the question, not every heading of a potentially large outline.
-    terms = [word for word in jieba.cut_for_search(query) if len(word) > 1 and word.isalpha()]
-    patterns = [rf"(?a:\b{word}\b)" if word.isascii() else word for word in terms]
-    return re.compile("|".join(patterns), re.IGNORECASE) if patterns else None
+def _link_heading_matcher(query: str) -> Callable[[str], bool] | None:
+    terms = {word.lower() for word in jieba.cut_for_search(query) if len(word) > 1 and word.isalpha()}
+    if not terms:
+        return None
+    # Confirm boundaries with the same tokenizer, but only for distinct candidate headings.
+    candidate = re.compile("|".join(sorted(terms)))
+
+    @cache
+    def matches(heading: str) -> bool:
+        text = heading.lower()
+        return candidate.search(text) is not None and not terms.isdisjoint(jieba.cut_for_search(text))
+
+    return matches
 
 
 def _link_evidence(row, target_path, heading=None):
@@ -106,7 +115,8 @@ def _link_evidence(row, target_path, heading=None):
         path, _, suffix = row["source_section_key"].rpartition("#")
         # A bounded key ends in a digest rather than an occurrence number.
         if path != "_root" and suffix.isdecimal() and len(suffix) < 12:
-            heading = path.rsplit(" > ", 1)[-1]
+            # The delimiter can also be part of a literal title. Keep the path when no outline is loaded.
+            heading = path
     prefix = f"【{heading[:256]}】 " if heading else ""
     return f"{prefix}{row['anchor_text']} → {target_path}"
 
@@ -908,6 +918,27 @@ class KnowledgeBase:
             return None
         return head
 
+    async def _render_citations(self, citations, doc_index_by_key, titles):
+        # Only hashed paths cannot be recovered from the key itself. Fetch those sources together.
+        wanted = {
+            key: {link["source_section_key"] for link, _ in rows if (key, link["source_section_key"]) not in titles}
+            for key, rows in citations.items()
+        }
+        missing = [
+            key
+            for key, sections in wanted.items()
+            if key not in doc_index_by_key and any(len(section.rpartition("#")[2]) == 12 for section in sections)
+        ]
+        if missing:
+            doc_index_by_key.update(await self.store.doc_index_rows(missing))
+        for key, rows in citations.items():
+            if wanted[key]:
+                for entry in doc_index_by_key.get(key, {}).get("outline_json") or ():
+                    if entry["section_key"] in wanted[key] and (path := entry.get("heading_path")):
+                        titles[key, entry["section_key"]] = path[-1]
+            for link, target in rows:
+                link["evidence_text"] = _link_evidence(link, target, titles.get((key, link["source_section_key"])))
+
     async def _active_incoming_links(
         self, scope, collection, path, *, active_head, limit, path_prefix=None, after_link_id=None
     ):
@@ -1301,8 +1332,8 @@ class KnowledgeBase:
                     sections.setdefault((*key, section_key), []).append(hit)
 
         auto_links = expand_links == "auto"
-        pattern = _link_heading_pattern(query_text) if auto_links and hits else None
-        auto_docs = list(dict.fromkeys(hit_di_keys))[:2] if pattern else []
+        matches_heading = _link_heading_matcher(query_text) if auto_links and hits else None
+        auto_docs = list(dict.fromkeys(hit_di_keys))[:2] if matches_heading else []
         index_keys = hit_di_keys if query_ids or include_outline else [key[:3] for key in sections] + auto_docs
         doc_index_by_key = await self.store.doc_index_rows(index_keys) if index_keys else {}
         if query_ids or include_outline:
@@ -1355,9 +1386,13 @@ class KnowledgeBase:
         if expand_links and hits:
             max_links = 10
             document_hits: dict[tuple[str, str, str], list[RetrievalHit]] = {}
+            citations = {}
+            titles = {}
             for hit, key in zip(hits, hit_di_keys, strict=True):
                 if auto_links and (key not in auto_docs or key in document_hits):
                     continue
+                if hit["heading_path"]:
+                    titles[key, hit["section_key"]] = hit["heading_path"][-1]
                 document_hits.setdefault(key, []).append(hit)
             for (scope_id, doc_id, res_id), group in document_hits.items():
                 head = heads[(scope_id, doc_id)]
@@ -1369,7 +1404,7 @@ class KnowledgeBase:
                     index = doc_index_by_key.get((scope_id, doc_id, res_id))
                     for entry in (index or {}).get("outline_json") or ():
                         path = entry.get("heading_path")
-                        if pattern and path and pattern.search(path[-1]):
+                        if matches_heading and path and matches_heading(path[-1]):
                             headings[entry["section_key"]] = path[-1]
                     if not headings:
                         continue
@@ -1400,10 +1435,13 @@ class KnowledgeBase:
                         "target_fragment": lrow["target_fragment"],
                         "target_revision": target_rev,
                         "target_abstract": None if auto_links else target_abstract,
-                        "evidence_text": _link_evidence(
-                            lrow, lrow["target_path"], headings.get(lrow["source_section_key"])
-                        ),
                     })
+                    if auto_links:
+                        related[-1]["evidence_text"] = _link_evidence(
+                            lrow, lrow["target_path"], headings.get(lrow["source_section_key"])
+                        )
+                    else:
+                        citations.setdefault((scope_id, doc_id, res_id), []).append((related[-1], lrow["target_path"]))
                 truncated = len(out_rows) > max_links
                 if rel_path and not auto_links and not truncated:
                     async for lrow, src_head in self._active_incoming_links(
@@ -1422,14 +1460,17 @@ class KnowledgeBase:
                             "source_document_id": lrow["source_document_id"],
                             "source_revision": src_head.ref.revision,
                             "source_path": src_head.content.get("relative_path"),
-                            "evidence_text": _link_evidence(lrow, rel_path),
                             "source_section_key": lrow["source_section_key"],
                             "anchor_text": lrow["anchor_text"],
                             "target_fragment": lrow["target_fragment"],
                         })
+                        source = scope_id, lrow["source_document_id"], lrow["result_id"]
+                        citations.setdefault(source, []).append((related[-1], rel_path))
                 for hit in group:
                     hit["related_links"] = related
                     hit["links_truncated"] = truncated
+            if citations:
+                await self._render_citations(citations, doc_index_by_key, titles)
 
         signals = (
             await self._probe_identifier_signals(

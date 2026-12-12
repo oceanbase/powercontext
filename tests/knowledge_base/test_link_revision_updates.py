@@ -20,6 +20,7 @@ import hashlib
 
 import pytest
 
+from tests.knowledge_base import test_retrieval_optimization as fixtures
 from tests.knowledge_base.test_retrieval_optimization import indexed_library
 from tests.knowledge_base.test_revision_evidence import edit_chunk
 
@@ -60,13 +61,45 @@ def test_edit_header_retires_copies_without_changing_history(tmp_path, mode, ext
 
 
 @pytest.mark.parametrize("mode", ["packed", "per_row"])
-def test_surviving_whole_row_header_edit_keeps_other_links_once(tmp_path, mode):
+@pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_surviving_whole_row_header_edit_keeps_other_links_once(tmp_path, monkeypatch, mode, mixed, legacy):
     async def scenario():
         async with indexed_library(tmp_path) as (kb, store, ingest):
-            source = "| [one](a.md) [two](b.md) | Notes |\n| --- | --- |\n" + ("| row | " + "x" * 250 + " |\n") * 3
+            if legacy:
+                parse = fixtures.parse
+
+                def old_parse(*args):
+                    blocks = parse(*args)
+                    for block in blocks:
+                        if "table_body_links" not in block:
+                            block.pop("table_header_links", None)
+                    return blocks
+
+                monkeypatch.setattr(fixtures, "parse", old_parse)
+            header = "| [one](a.md) [two](b.md) [two](b.md) | Notes |\n| --- | --- |\n"
+            row = "| row | " + "x" * 250 + " |\n"
+            source = header + row * 2 + ("| row | " + "z" * 910 + " |\n" if mixed else row)
             await ingest("src", "c", "guide.md", source, table_row_mode=mode)
-            await edit_chunk(kb, store)
+            if not legacy:
+                await edit_chunk(kb, store)
             result = await edit_chunk(kb, store, new=lambda s: s.replace("[one](a.md)", ""))
+            edges = await store.links_out("s1", "src", result)
+            assert [edge["target_path"] for edge in edges] == ["b.md", "b.md"]
+            result = await edit_chunk(kb, store)
+            edges = await store.links_out("s1", "src", result)
+            assert [edge["target_path"] for edge in edges] == ["b.md", "b.md"]
+
+    asyncio.run(scenario())
+
+
+def test_whole_header_can_add_a_link_after_removing_all_links(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("src", "c", "guide.md", "| [alias](a.md) | Notes |\n| --- | --- |\n| row | abc |")
+            result = await edit_chunk(kb, store, new=lambda s: s.replace("[alias](a.md)", "plain"))
+            assert not await store.links_out("s1", "src", result)
+            result = await edit_chunk(kb, store, new=lambda s: s.replace("plain", "[alias](b.md)"))
             (edge,) = await store.links_out("s1", "src", result)
             assert edge["target_path"] == "b.md"
 
@@ -104,7 +137,21 @@ def test_cross_slice_link_depends_on_its_continuation(tmp_path, mode, change):
 
 
 @pytest.mark.parametrize(("remove_copy", "expected"), [(True, 2), (False, 1)])
-def test_overlap_copy_and_identical_split_link_have_different_owners(tmp_path, remove_copy, expected):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_overlap_copy_and_identical_split_link_have_different_owners(
+    tmp_path, remove_copy, expected, legacy, monkeypatch
+):
+    if legacy:
+        parse = fixtures.parse
+
+        def old_parse(*args):
+            blocks = parse(*args)
+            for block in blocks:
+                block.pop("source_link_fragment", None)
+            return blocks
+
+        monkeypatch.setattr(fixtures, "parse", old_parse)
+
     async def scenario():
         async with indexed_library(tmp_path) as (kb, store, ingest):
             source = ("x" * 326 + " [a](d.md) ").ljust(596, "y") + ' [a](d.md "' + "t" * 120 + '") end'
@@ -113,5 +160,53 @@ def test_overlap_copy_and_identical_split_link_have_different_owners(tmp_path, r
                 kb, store, index=1, new=lambda s: s.replace("[a](d.md)", "", 1) if remove_copy else s[: s.rfind("[a]")]
             )
             assert len(await store.links_out("s1", "src", result)) == expected
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["paragraph", "packed", "per_row"])
+def test_reparse_split_link_after_editing_multiple_fragments(tmp_path, mode):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            link = "[orders_daily " + "x" * 850 + "](d.md)"
+            source = "a" * 300 + " " + link if mode == "paragraph" else "| Name |\n| --- |\n| " + link + " |"
+            await ingest("src", "c", "guide.md", source, table_row_mode="per_row" if mode == "per_row" else "packed")
+            result = await edit_chunk(kb, store, new=lambda s: s.replace("orders_daily", "new_orders"))
+            (link_row,) = await store.links_out("s1", "src", result)
+            assert link_row["anchor_text"].startswith("new_orders")
+            result = await edit_chunk(kb, store, index=1, new=lambda s: s[:140] + "other" + s[145:])
+            (link_row,) = await store.links_out("s1", "src", result)
+            assert "other" in link_row["anchor_text"]
+            blocks = await store.blocks("s1", "src", result)
+            if mode != "paragraph":
+                await edit_chunk(kb, store, index=0, new=lambda s: "Note: " + s)
+            result = await edit_chunk(kb, store, index=len(blocks) - 1, new=lambda s: s.replace("d.md", "alt.md"))
+            (link_row,) = await store.links_out("s1", "src", result)
+            assert link_row["target_path"] == "alt.md"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("separator", ["\n\n", "\n~~~\n", "`"])
+def test_invalid_continuation_revokes_link_even_when_target_text_remains(tmp_path, separator):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            source = "a" * 300 + " [ghost_label " + "x" * 80 + "](d.md)"
+            await ingest("src", "c", "guide.md", source)
+            result = await edit_chunk(kb, store, index=1, new=lambda s: s[:40] + separator + s[40:] + separator)
+            assert not await store.links_out("s1", "src", result)
+
+    asyncio.run(scenario())
+
+
+def test_shared_definition_and_shortened_overlap_keep_the_link(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            source = "[ok][r] " + "a" * 280 + " [long_name " + "x" * 100 + "][r].\n\n[r]: d.md"
+            await ingest("src", "c", "guide.md", source)
+            for change in (lambda s: s.replace("].", "]!"), lambda s: s[10:]):
+                result = await edit_chunk(kb, store, index=1, new=change)
+                edges = await store.links_out("s1", "src", result)
+                assert sorted(e["anchor_text"] for e in edges) == ["long_name " + "x" * 100, "ok"]
 
     asyncio.run(scenario())
