@@ -19,7 +19,8 @@ pub mod wire;
 pub use api::{
     ApiFailure, AtomicMemoryDetail, DiscoveryDocument, ExactRecallTokenStatistics,
     ExactScopeStatistics, ExactScopeStatisticsItem, MemorySaveResponse, MemorySearchHit,
-    MemorySearchResponse, ServerApi, validate_text,
+    MemorySearchResponse, ServerApi, validate_artifact_id, validate_atomic_reference,
+    validate_kind, validate_state_version, validate_text,
 };
 
 // Only native adapters use this transport; it is not an IPC fetch primitive.

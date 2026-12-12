@@ -353,6 +353,150 @@ async fn run() {
         .unwrap();
     assert_eq!(exact.text, expected);
     assert_eq!(matches.hits.len(), 1);
+    if [
+        "replace_artifact",
+        "get_atomic_memory_state",
+        "change_atomic_memory_lifecycle",
+    ]
+    .iter()
+    .all(|op| {
+        fixture
+            .compatibility_profile
+            .operations
+            .iter()
+            .any(|s| s == op)
+    }) {
+        let mutation_keyword = format!("mutate{}", uuid::Uuid::new_v4().simple());
+        let custom_description = "A custom catalog label";
+        let mut builder = reqwest::Client::builder().no_proxy();
+        if let Some(pem) = &fixture.ca_pem {
+            builder = builder
+                .add_root_certificate(reqwest::Certificate::from_pem(pem.as_bytes()).unwrap());
+        }
+        let client = builder.build().unwrap();
+        let post = |path: &str| {
+            let request = client.post(format!("{}{path}", fixture.endpoint));
+            match raw["token"].as_str() {
+                Some(token) => request.bearer_auth(token),
+                None => request,
+            }
+        };
+        let created: powercontext_desktop::transport::wire::MemoryMutationResponse = post(
+            "/v1/memory/remember",
+        )
+        .json(&serde_json::json!({
+            "scope_id": fixture.scope_id, "kind": "note",
+            "text": format!("{mutation_keyword} initial body"), "description": custom_description
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        let original = manager
+            .atomic_memory_entry(generation, &created.records[0].artifact)
+            .await
+            .unwrap();
+        assert_eq!(original.description.as_deref(), Some(custom_description));
+        let edited_text = format!("{mutation_keyword} revised body");
+        let replaced = manager
+            .replace_atomic_memory(
+                generation,
+                &original.artifact,
+                &original.kind,
+                &edited_text,
+                original.description.as_deref(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(replaced.record.status, WriteStatus::Succeeded);
+        let revised = replaced.result.unwrap();
+        assert!(revised.artifact.revision > original.artifact.revision);
+        assert_eq!(revised.text, edited_text);
+        let readback = manager
+            .atomic_memory_entry(generation, &revised.artifact)
+            .await
+            .unwrap();
+        assert_eq!(readback.text, edited_text);
+        assert_eq!(readback.description.as_deref(), Some(custom_description));
+        let search: serde_json::Value = post(&format!(
+            "/v1/scopes/{}/artifacts/atomic-memory/search",
+            fixture.scope_id
+        ))
+        .json(&serde_json::json!({"query": mutation_keyword, "mode": "text"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        let hit = &search["results"][0];
+        assert_eq!(hit["artifact_id"], revised.artifact.artifact_id);
+        assert_eq!(hit["revision"], revised.artifact.revision);
+        assert_eq!(hit["content"]["description"], custom_description);
+        // Stale If-Match against the superseded revision must fail with Conflict.
+        let stale_replace = manager
+            .replace_atomic_memory(
+                generation,
+                &original.artifact,
+                &original.kind,
+                "stale write",
+                original.description.as_deref(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stale_replace.record.status, WriteStatus::Failed);
+        assert_eq!(
+            stale_replace.record.error.unwrap().code,
+            SafeError::Conflict
+        );
+        let state = manager
+            .atomic_memory_state(generation, &revised.artifact.artifact_id)
+            .await
+            .unwrap();
+        assert_eq!(state.artifact, revised.artifact);
+        assert_eq!(
+            state.state,
+            powercontext_desktop::transport::wire::AtomicMemoryState::Active
+        );
+        let forgotten = manager
+            .forget_atomic_memory(generation, &revised.artifact, state.state_version)
+            .await
+            .unwrap();
+        assert_eq!(forgotten.record.status, WriteStatus::Succeeded);
+        assert_eq!(
+            forgotten.result.unwrap().records[0].state,
+            powercontext_desktop::transport::wire::AtomicMemoryState::Forgotten
+        );
+        let after_forget = manager
+            .atomic_memory_state(generation, &revised.artifact.artifact_id)
+            .await
+            .unwrap();
+        assert_eq!(
+            after_forget.state,
+            powercontext_desktop::transport::wire::AtomicMemoryState::Forgotten
+        );
+        // Stale state_version must fail with Conflict.
+        let stale_forget = manager
+            .forget_atomic_memory(generation, &revised.artifact, state.state_version)
+            .await
+            .unwrap();
+        assert_eq!(stale_forget.record.status, WriteStatus::Failed);
+        assert_eq!(stale_forget.record.error.unwrap().code, SafeError::Conflict);
+        assert!(
+            manager
+                .search_memory(generation, &mutation_keyword)
+                .await
+                .unwrap()
+                .hits
+                .is_empty()
+        );
+    }
     assert!(
         manager
             .search_memory(generation, "absentuniquefixtureword")

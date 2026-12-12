@@ -342,8 +342,7 @@ test("copies and discards uncertain recovery text without unlocking a retry", as
 
   expect((await enterMemory(user, "An uncertain save")).disabled).toBe(true);
   const draft = screen.getByLabelText("Memory content") as HTMLTextAreaElement;
-  await user.clear(draft);
-  await user.type(draft, "Different memory");
+  fireEvent.change(draft, { target: { value: "Different memory" } });
   expect(
     (
       screen.getByRole("button", {
@@ -351,8 +350,7 @@ test("copies and discards uncertain recovery text without unlocking a retry", as
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(false);
-  await user.clear(draft);
-  await user.type(draft, "  An uncertain save  ");
+  fireEvent.change(draft, { target: { value: "  An uncertain save  " } });
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   await answerConfirmation(user, true);
   await user.click(
@@ -441,7 +439,7 @@ test("editing a remote address requires a fresh credential, service check and sp
   const dialog = screen.getByRole("dialog", { name: "Edit connection" });
   const address = within(dialog).getByLabelText("Service address");
   const save = within(dialog).getByRole("button", { name: "Save" });
-  await user.clear(address);
+  fireEvent.change(address, { target: { value: "" } });
   await user.click(save);
   expect(
     within(dialog).getByText(

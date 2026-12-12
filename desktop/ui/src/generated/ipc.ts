@@ -110,6 +110,7 @@ export type MemoryContext = { connectionId: string, endpoint: string, serverId: 
 export type WriteStatus = "pending" | "succeeded" | "failed" | "unknown";
 export type WriteRecord = { operationId: string, context: MemoryContext, status: WriteStatus, references: Array<ArtifactReference>, error: ApiFailure | null, };
 export type WriteOutcome = { record: WriteRecord, result: MemorySaveResponse | null, };
+export type AtomicMemoryEditOutcome = { record: WriteRecord, result: AtomicMemoryDetail | null, };
 export type DesktopState = { generation: number, profiles: Array<ProfileView>, reports: Array<CheckReport>, active: ActiveView | null, retryGeneration?: number, compatibilityProfiles: Array<CompatibilityProfile>, pendingCredentialCleanup: number, lastWrite: WriteRecord | null, };
 export type ApiFailure = { code: SafeError, requestId: string | null,
 /**
@@ -119,12 +120,12 @@ dispatched: boolean, };
 export type MemorySaveResponse = { changed: boolean, records: Array<AtomicMemoryRecord>, };
 export type MemorySearchHit = { artifact: ArtifactReference, text: string, score: number, matched_by: Array<string>, };
 export type MemorySearchResponse = { hits: Array<MemorySearchHit>, };
-export type AtomicMemoryDetail = { artifact: ArtifactReference, kind: string, text: string, source_refs: Array<SourceTypeReference>, };
+export type AtomicMemoryDetail = { artifact: ArtifactReference, kind: string, text: string, description?: string, source_refs: Array<SourceTypeReference>, };
 export type ExactScopeStatistics = { selection: ExactScopeSelection, scope_ids: Array<string>, as_of: string, inventory: InventoryStatistics, usage: UsageStatistics, recall: ExactRecallTokenStatistics, by_scope: Array<ExactScopeStatisticsItem>, };
 export type ExactRecallTokenStatistics = { period: ResolvedUsagePeriod, estimator: TokenEstimatorProfile | null, totals: RecallTokenValue, daily: Array<RecallTokenDay>, };
 export type ExactScopeStatisticsItem = { scope_id: string, inventory: InventoryStatistics, usage: UsageStatistics, recall: ExactRecallTokenStatistics, recurrence: RecurrenceStatistics, processing?: Array<ProcessingObservation>, bootstrap_delivery?: BootstrapDeliveryStatistics, };
 export type ObservationUnit = "http_request" | "user_operation";
-export type ObservedOperation = "get_liveness" | "get_server_info" | "get_readiness" | "get_capabilities" | "get_access_principal" | "get_connection_identity" | "list_scopes" | "get_scope" | "get_default_scope" | "get_stats" | "remember_memory" | "list_atomic_memories" | "search_memory" | "get_artifact_revision";
+export type ObservedOperation = "get_liveness" | "get_server_info" | "get_readiness" | "get_capabilities" | "get_access_principal" | "get_connection_identity" | "list_scopes" | "get_scope" | "get_default_scope" | "get_stats" | "remember_memory" | "list_atomic_memories" | "search_memory" | "get_artifact_revision" | "replace_artifact" | "get_atomic_memory_state" | "change_atomic_memory_lifecycle";
 export type ObservationOutcome = "success" | "failure" | "cancelled" | "unknown";
 export type SessionObservation = { unit: ObservationUnit, operation: ObservedOperation, outcome: ObservationOutcome, completedAtMs: number, durationMs: number, httpStatus: number | null, errorCode: SafeError | null, };
 export type OutcomeCounts = { success: number, failure: number, cancelled: number, unknown: number, };
@@ -173,6 +174,11 @@ restored_from_revision?: number | null,
  * Reason recorded for a rollback.
  */
 reason?: string | null, };
+export type AtomicMemoryContentSchema = "powercontext.atomic-memory.v1";
+export type AtomicMemoryInput = { artifact: ArtifactReference, state_version: number, };
+export type AtomicMemoryLifecycleRequest = { scope_id: string, target: AtomicMemoryInput, state: AtomicMemoryLifecycleState, };
+export type AtomicMemoryLifecycleState = "forgotten";
+export type AtomicMemoryMutationResponse = { changed: boolean, records: Array<AtomicMemoryRecord>, };
 export type AtomicMemoryRecord = { artifact: ArtifactReference, kind: string, text: string, state: AtomicMemoryState, state_version: number, merged_into_id: string | null, };
 export type AtomicMemorySearchHit = { memory: AtomicMemoryRecord,
 /**
@@ -181,6 +187,16 @@ export type AtomicMemorySearchHit = { memory: AtomicMemoryRecord,
 score: number, matched_by: Array<MatchedBy>, };
 export type AtomicMemorySearchMode = "text" | "vector" | "hybrid";
 export type AtomicMemoryState = "active" | "forgotten" | "merged" | "retired";
+export type AtomicMemoryStateResponse = { artifact: ArtifactReference, state: AtomicMemoryState, state_version: number, merged_into_id: string | null, };
+export type AtomicMemoryWriteContent = { schema?: AtomicMemoryContentSchema, kind: string,
+/**
+ * Memory text is NFC-normalized and trimmed before enforcing an 8192 UTF-8 byte limit.
+ */
+text: string,
+/**
+ * Optional supplied single-line summary. When omitted, the Server stores a whitespace-collapsed text prefix of at most 200 Unicode characters, including a trailing ellipsis when truncated. Explicit writes do not invoke a generation model.
+ */
+description?: string | null, };
 export type BootstrapDeliveryReading = { integration: string, state: BootstrapReceiptState, receipts: number,
 /**
  * Sum of prepared package UTF-8 bytes in this current receipt state, not model tokens or proof of adoption.
@@ -240,11 +256,13 @@ atomic_memory_input_tokens?: number,
 capture_batch_sources?: number, };
 export type ContractVersion = { major: number, minor: number, };
 export type DreamOperation = "refine_experience" | "derive_skill" | "revise_skill" | "revise_profile" | "revise_memory" | "revise_topic_memory" | "refresh_handoff" | "revise_prompt" | "revise_tags";
+export type EditStatus = "unchanged" | "edited";
 export type Effect = "review_then_publish" | "review_then_publish_configuration" | "review_then_replace_tags";
 export type ErrorDetail = { code: string, message: string, details: Record<string, unknown> | null, };
 export type ErrorResponse = { error: ErrorDetail, };
 export type ExactScopeSelection = { mode: ExactScopeSelectionMode, scope_ids: Array<string>, };
 export type ExactScopeSelectionMode = "exact";
+export type ExperienceProposal = { situation: string, action: string, outcome: string, lesson: string, failure?: FailureRecord, };
 export type ExtractionBackground = {
 /**
  * Placement of the Memory Supervisor. None means no background executor; synchronous flush may still work.
@@ -294,6 +312,9 @@ export type ExtractionStatus = {
  * Whether a local extraction model or custom pipeline is assembled. Configured does not verify credentials or connectivity. Unknown means execution is external and its configuration is not observed.
  */
 configuration: Configuration, background: ExtractionBackground, observation: ExtractionObservation, };
+export type FailureRecord = { signature: FailureSignature, repair_surface: RepairSurface, verification: FailureVerification, };
+export type FailureSignature = { recall_cue: string, symptom?: string | null, };
+export type FailureVerification = { condition: string, check_subject: string, };
 export type FamilyCount = { family: string, total: number, };
 export type FeatureContract = { version: ContractVersion, operations: Array<string>, };
 export type GetStatsRequest = { selection: ScopeSelection, period?: StatsPeriod,
@@ -301,6 +322,18 @@ export type GetStatsRequest = { selection: ScopeSelection, period?: StatsPeriod,
  * Include current processing intent counters and optional local scheduler observations. Does not reconstruct remote worker state or complete history.
  */
 include_processing?: boolean, };
+export type HandoffArtifactCitation = { kind: HandoffArtifactCitationKind, artifact_ref: ArtifactReference, };
+export type HandoffArtifactCitationKind = "artifact";
+export type HandoffCitation = HandoffSourceCitation | HandoffArtifactCitation;
+export type HandoffContent = { generation?: HandoffGenerationMetadata, schema: HandoffSchema, objective: string, state: Array<HandoffStatement>, disposition: HandoffDisposition, next_action: HandoffStatement, omissions: Array<HandoffOmission>, };
+export type HandoffDisposition = "continuable" | "blocked" | "complete";
+export type HandoffGenerationMetadata = { scope_id: string, prompt_key: HandoffPromptKey, selection: Selection, artifact: ArtifactReference, definition_version: string, builtin_version: string, compiled_digest: string, original_draft_digest: string, edit_status: EditStatus, };
+export type HandoffOmission = { text: string, citation: HandoffCitation, };
+export type HandoffPromptKey = "handoff.generate";
+export type HandoffSchema = "powercontext.handoff.v1";
+export type HandoffSourceCitation = { kind: HandoffSourceCitationKind, source_ref: SourceReference, };
+export type HandoffSourceCitationKind = "source";
+export type HandoffStatement = { text: string, citations: Array<HandoffCitation>, };
 export type HealthResponse = { status: string, };
 export type InventoryStatistics = { sources: SourceInventoryStatistics, artifacts: ArtifactInventoryStatistics, candidates: CandidateInventoryStatistics, memory: MemoryInventoryStatistics, };
 export type ListAtomicMemoryRequest = { scope_id: string, states?: Array<AtomicMemoryState>, kind?: string | null, tags?: Array<string>, tag_match?: TagMatch, limit?: number, cursor?: string | null, };
@@ -350,8 +383,20 @@ last_error_trace_id?: string | null, };
 export type ProcessingReason = "unobserved" | "waiting_schedule" | "waiting_dispatch" | "waiting_capacity" | "executing" | "retry_backoff" | "policy_block" | "idle";
 export type ProcessingState = "idle" | "dirty" | "pending" | "acknowledged" | "queued" | "running" | "retry_wait" | "blocked";
 export type Product = "powercontext";
+export type ProfileWriteContent = { content: string, restored_from_revision?: number | null, };
 export type PromptCapability = { status: PromptCapabilityStatus, reason: Reason | null, definition_version: string, builtin_version: string, builtin_profile: BuiltinProfile | null, };
 export type PromptCapabilityStatus = "supported" | "disabled" | "unsupported";
+export type PromptContent = { schema_version: SchemaVersion, mode: PromptContentMode, instructions: string, demonstrations: Array<PromptDemonstration>, };
+export type PromptContentMode = "auto" | "custom";
+export type PromptDemonstration = {
+/**
+ * Complete JSON input matching the registered Prompt Definition.
+ */
+input: unknown | null,
+/**
+ * Desired JSON output matching the registered Prompt Definition.
+ */
+expected_output: unknown | null, };
 export type ReadinessResponse = { status: ReadinessStatus, checks: { [key in string]: string }, };
 export type ReadinessStatus = "ready" | "degraded" | "not_ready";
 export type Reason = "operation_disabled" | "provider_not_configured" | "injected_component";
@@ -369,8 +414,46 @@ text: string, reason?: string | null, expected_revision?: number | null,
  * Optional supplied single-line summary. When omitted, the Server stores a whitespace-collapsed text prefix of at most 200 Unicode characters, including a trailing ellipsis when truncated. Explicit writes do not invoke a generation model.
  */
 description?: string | null, };
+export type RepairSurface = "experience_content" | "working_state" | "recall_policy" | "acceptance_check";
+export type ReplaceArtifactRequest = { content: Record<string, unknown>,
+/**
+ * Historical Profile revision restored by this replacement. Must match content.restored_from_revision when both are set.
+ */
+restored_from_revision?: number | null,
+/**
+ * Required when restored_from_revision or content.restored_from_revision is set.
+ */
+reason?: string | null, };
+export type ReplaceAtomicMemoryArtifactRequest = { content: AtomicMemoryWriteContent, };
+export type ReplaceExperienceArtifactRequest = { content: ExperienceProposal, restored_from_revision?: number | null, reason?: string | null, };
+export type ReplaceHandoffArtifactRequest = { content: HandoffContent, restored_from_revision?: number | null, reason?: string | null, };
+export type ReplaceMemoryArtifactContent = { entries: Array<ReplaceMemoryArtifactEntry>, };
+export type ReplaceMemoryArtifactEntry = {
+/**
+ * Existing logical entry to revise. Omit to append a new entry.
+ */
+entry_id?: string | null,
+/**
+ * Open application-defined kind; the Server preserves the supplied value.
+ */
+kind: string, text: string, };
+export type ReplaceMemoryArtifactRequest = { content: ReplaceMemoryArtifactContent, };
+export type ReplacePluginArtifactRequest = { content: Record<string, unknown>, };
+export type ReplaceProfileArtifactRequest = { content: ProfileWriteContent,
+/**
+ * Historical Profile revision restored by this replacement. Must match content.restored_from_revision when both are set.
+ */
+restored_from_revision?: number | null,
+/**
+ * Required when restored_from_revision or content.restored_from_revision is set.
+ */
+reason?: string | null, };
+export type ReplacePromptArtifactRequest = { content: PromptContent, restored_from_revision?: number | null, reason?: string | null, };
+export type ReplaceSkillArtifactRequest = { content: SkillProposal, restored_from_revision?: number | null, reason?: string | null, };
+export type ReplaceTopicMemoryArtifactRequest = { content: TopicMemoryWriteContent, restored_from_revision?: number | null, reason?: string | null, };
 export type ResolvedUsagePeriod = { preset: StatsPeriod, start_date: string, end_date: string, timezone: Timezone, };
 export type Role = "leader" | "standby";
+export type SchemaVersion = "powercontext.prompt.v1";
 export type ScopeDescriptor = { scope_id: string, title: string, summary: string, parent_scope_id?: string | null, context_references: Array<string>, external_references: Array<ScopeExternalReference>, version: number, };
 export type ScopeExternalReference = { kind: string, value: string, };
 export type ScopePage = { items: Array<ScopeDescriptor>, next_cursor?: string | null, };
@@ -384,6 +467,7 @@ processing?: Array<ProcessingObservation>, bootstrap_delivery?: BootstrapDeliver
 export type ScopedStats = { selection: ScopeSelection, scope_ids: Array<string>, as_of: string, inventory: InventoryStatistics, usage: UsageStatistics, recall: RecallTokenStatistics, by_scope: Array<ScopeStats>, };
 export type SearchMemoryRequest = { tag_filter?: TagFilter, scope_id: string, query: string, limit?: number, mode?: MemorySearchMode, };
 export type SearchMemoryResponse = { mode: AtomicMemorySearchMode, hits: Array<AtomicMemorySearchHit>, };
+export type Selection = "built_in" | "artifact";
 export type ServerInfo = {
 /**
  * Compatibility version for this response shape and field semantics.
@@ -402,6 +486,9 @@ api_contract_version: ContractVersion,
  */
 feature_contracts: { [key in string]: FeatureContract }, };
 export type ShareUnit = "artifact" | "memory_entry";
+export type SkillPackageReference = { tree_digest: string, archive_digest: string, file_count: number, uncompressed_size: number, archive_size: number, };
+export type SkillProposal = { name: string, description: string, instructions: string, validation: Array<string>, package?: SkillPackageReference, license?: string | null, compatibility?: string | null, metadata?: { [key in string]: string }, allowed_tools?: string | null, };
+export type SkillValidationItem = string;
 export type SourceInventoryStatistics = { total: number, memory_processed: number, memory_pending: number, };
 export type SourceLineRangeLocator = { kind: SourceLineRangeLocatorKind, start_line: number, end_line: number,
 /**
@@ -410,6 +497,11 @@ export type SourceLineRangeLocator = { kind: SourceLineRangeLocatorKind, start_l
 heading_path?: string | null, };
 export type SourceLineRangeLocatorKind = "line_range";
 export type SourceLocator = SourceSequenceLocator | SourceLineRangeLocator;
+export type SourceReference = {
+/**
+ * Stable Source type.
+ */
+name: string, source_id: string, locator?: SourceLocator, };
 export type SourceSequenceLocator = { kind: SourceSequenceLocatorKind, sequence: number, };
 export type SourceSequenceLocatorKind = "sequence";
 export type SourceTypeReference = {
@@ -430,5 +522,6 @@ export type TagFilter = { tags: Array<string>, match?: TagMatch, };
 export type TagMatch = "all" | "any";
 export type Timezone = "UTC";
 export type TokenEstimatorProfile = { estimator_id: string, version: string, };
+export type TopicMemoryWriteContent = { title: string, summary: string, detail: string, };
 export type Type = "user" | "service";
 export type UsageStatistics = { period: ResolvedUsagePeriod, totals: ModelUsageStatistics, by_purpose: Array<ModelUsagePurposeBreakdown>, daily: Array<ModelUsageDay>, };

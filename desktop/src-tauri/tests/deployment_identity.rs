@@ -345,6 +345,24 @@ async fn authenticated_legacy_profile_keeps_its_operations_and_principal_fence()
         report
             .supported_operations
             .iter()
+            .any(|op| op == "replace_artifact")
+    );
+    assert!(
+        report
+            .supported_operations
+            .iter()
+            .any(|op| op == "get_atomic_memory_state")
+    );
+    assert!(
+        report
+            .supported_operations
+            .iter()
+            .any(|op| op == "change_atomic_memory_lifecycle")
+    );
+    assert!(
+        report
+            .supported_operations
+            .iter()
             .any(|op| op == "list_atomic_memories")
     );
     assert!(

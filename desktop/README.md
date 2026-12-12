@@ -87,9 +87,9 @@ Saved profiles remain available after you quit Desktop. When you reopen it, Desk
 
 To change a saved remote address, choose **Edit connection** from the same menu. For Bearer connections, enter the credential for the new address. Saving the edit ends the active context for that connection. Use the edited connection and select a space before writing again.
 
-## Save, search, and read a memory
+## Save, search, edit, forget, and read a memory
 
-Open **Memories** to browse the selected space. Use **Status** to filter and **Load more memories** to continue. Keyword search returns up to ten in-use memories. Open any row to read the exact revision, use **Copy content** to copy the text, and expand **Revision details** to copy its citation. **Memory sources** lists attached references. To save, choose **Record memory** and confirm the service and space. If the save outcome is unknown, search the original space before retrying.
+Open **Memories** to browse the selected space. Use **Status** to filter and **Load more memories** to continue. Keyword search returns up to ten in-use memories. Open any row to read the exact revision, use **Copy content** to copy the text, and expand **Revision details** to copy its citation. **Memory sources** lists attached references. To save, choose **Record memory** and confirm the service and space. When supported by the active connection, use **Edit** to save a new revision with an `If-Match` precondition or **Forget** to remove the memory from active recall while preserving historical revisions. If a write has an unknown outcome, search the original space to check its state before trying again.
 
 ## Explicit readiness and connection identity
 
@@ -140,7 +140,7 @@ Save, search, exact revision reads, Scope lookup and Scope selection each requir
 
 ## Contracts and resources
 
-`pnpm --dir desktop generate` derives TypeScript schemas, the reviewed fourteen-operation manifest, and the Rust wire models from `openapi/powercontext.yaml`; `generate:check` detects drift, including a normalized contract SHA-256. The OpenAPI Generator CLI version is pinned in `desktop/openapitools.json`, and the limited Rust customization lives in `desktop/scripts/openapi-generator/rust/`. Generated `src-tauri/src/transport/wire.rs` must not be edited by hand: after changing the contract or generator template, run `pnpm --dir desktop generate`, then run `pnpm --dir desktop generate:check` in CI. Typed Rust adapters consume that generated manifest and generated wire schemas. No public route is independently handwritten in the application. The manifest is not an IPC permission grant.
+`pnpm --dir desktop generate` derives TypeScript schemas, the reviewed seventeen-operation manifest, and the Rust wire models from `openapi/powercontext.yaml`; `generate:check` detects drift, including a normalized contract SHA-256. The OpenAPI Generator CLI version is pinned in `desktop/openapitools.json`, and the limited Rust customization lives in `desktop/scripts/openapi-generator/rust/`. Generated `src-tauri/src/transport/wire.rs` must not be edited by hand: after changing the contract or generator template, run `pnpm --dir desktop generate`, then run `pnpm --dir desktop generate:check` in CI. Typed Rust adapters consume that generated manifest and generated wire schemas. No public route is independently handwritten in the application. The manifest is not an IPC permission grant.
 
 `cargo run --locked --manifest-path desktop/src-tauri/Cargo.toml --example export_ipc` derives the TypeScript IPC request/receipt/error types from Rust. `ipc:check` verifies them. IPC exposes typed connection, Scope, memory and diagnostic operations to the main window only; no generic fetch, shell, file, database or secret-read command is granted.
 

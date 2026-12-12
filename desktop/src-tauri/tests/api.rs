@@ -594,3 +594,171 @@ fn source_locators_reject_unknown_or_mismatched_tags() {
         );
     }
 }
+
+#[tokio::test]
+async fn replace_atomic_memory_sends_if_match_and_validates_incremented_revision() {
+    let mut updated = atomic_revision();
+    updated["revision"] = serde_json::json!(8);
+    updated["content"]["text"] = serde_json::json!("revised immutable text");
+    updated["content"]["description"] = serde_json::json!("Custom label");
+    let (api, request) = fixture(200, updated.to_string()).await;
+    let reference = atomic_reference();
+    let detail = api
+        .replace_atomic_memory(
+            "scope/中文?x",
+            &reference,
+            "note",
+            "revised immutable text",
+            Some("Custom label"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(detail.artifact.revision, 8);
+    assert_eq!(detail.text, "revised immutable text");
+    assert_eq!(detail.description.as_deref(), Some("Custom label"));
+    let raw = request.await.unwrap();
+    assert!(raw.starts_with(
+        "PUT /proxy/%E4%B8%AD%E6%96%87/v1/scopes/scope%2F%E4%B8%AD%E6%96%87%3Fx/artifacts/atomic-memory/atomic%2F%3Fx "
+    ));
+    assert!(
+        raw.lines()
+            .any(|line| line.eq_ignore_ascii_case("if-match: \"revision:7\"")),
+        "{raw}"
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "content": {
+                "schema": "powercontext.atomic-memory.v1",
+                "kind": "note",
+                "text": "revised immutable text",
+                "description": "Custom label"
+            }
+        })
+    );
+
+    for (status, expected) in [
+        (412, SafeError::Conflict),
+        (409, SafeError::Conflict),
+        (403, SafeError::Forbidden),
+        (428, SafeError::InvalidInput),
+    ] {
+        let (api, request) = fixture(status, r#"{"detail":"private"}"#).await;
+        let error = api
+            .replace_atomic_memory("scope/中文?x", &reference, "note", "revised", None)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.code, expected, "{status}");
+        assert!(error.dispatched);
+        request.await.unwrap();
+    }
+
+    // Returning a non-incremented revision keeps dispatch uncertainty.
+    let (api, request) = fixture(200, atomic_revision().to_string()).await;
+    let error = api
+        .replace_atomic_memory("scope/中文?x", &reference, "note", "revised", None)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, SafeError::InvalidResponse);
+    assert!(error.dispatched);
+    request.await.unwrap();
+}
+
+#[tokio::test]
+async fn atomic_memory_state_and_forget_enforce_exact_contracts() {
+    let state_body = serde_json::json!({
+        "artifact": {"family": "atomic-memory", "artifact_id": "atomic/?x", "revision": 7},
+        "state": "active",
+        "state_version": 4,
+        "merged_into_id": null
+    });
+    let (api, request) = fixture(200, state_body.to_string()).await;
+    let state = api
+        .atomic_memory_state("scope/中文?x", "atomic/?x")
+        .await
+        .unwrap();
+    assert_eq!(state.state_version, 4);
+    assert_eq!(state.artifact.revision, 7);
+    assert!(request.await.unwrap().starts_with(
+        "GET /proxy/%E4%B8%AD%E6%96%87/v1/scopes/scope%2F%E4%B8%AD%E6%96%87%3Fx/artifacts/atomic-memory/atomic%2F%3Fx/state "
+    ));
+
+    let invalid_state = serde_json::json!({
+        "artifact": {"family": "atomic-memory", "artifact_id": "other", "revision": 7},
+        "state": "active",
+        "state_version": 4,
+        "merged_into_id": null
+    });
+    let (api, request) = fixture(200, invalid_state.to_string()).await;
+    assert_eq!(
+        api.atomic_memory_state("scope/中文?x", "atomic/?x")
+            .await
+            .err()
+            .unwrap()
+            .code,
+        SafeError::InvalidResponse
+    );
+    request.await.unwrap();
+
+    let forget_body = serde_json::json!({
+        "changed": true,
+        "records": [{
+            "artifact": {"family": "atomic-memory", "artifact_id": "atomic/?x", "revision": 7},
+            "kind": "note",
+            "text": "exact immutable text",
+            "state": "forgotten",
+            "state_version": 5,
+            "merged_into_id": null
+        }]
+    });
+    let (api, request) = fixture(200, forget_body.to_string()).await;
+    let reference = atomic_reference();
+    let forgotten = api
+        .forget_atomic_memory("scope/中文?x", &reference, 4)
+        .await
+        .unwrap();
+    assert!(forgotten.changed);
+    assert_eq!(forgotten.records.len(), 1);
+    assert_eq!(forgotten.records[0].state_version, 5);
+    let raw = request.await.unwrap();
+    assert!(raw.starts_with("POST /proxy/%E4%B8%AD%E6%96%87/v1/atomic-memory/lifecycle "));
+    let body: serde_json::Value =
+        serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "scope_id": "scope/中文?x",
+            "target": {
+                "artifact": {"family": "atomic-memory", "artifact_id": "atomic/?x", "revision": 7},
+                "state_version": 4
+            },
+            "state": "forgotten"
+        })
+    );
+
+    // Returning an active record for a forget mutation preserves dispatch uncertainty.
+    let wrong_state = serde_json::json!({
+        "changed": true,
+        "records": [{
+            "artifact": {"family": "atomic-memory", "artifact_id": "atomic/?x", "revision": 7},
+            "kind": "note",
+            "text": "exact immutable text",
+            "state": "active",
+            "state_version": 5,
+            "merged_into_id": null
+        }]
+    });
+    let (api, request) = fixture(200, wrong_state.to_string()).await;
+    let error = api
+        .forget_atomic_memory("scope/中文?x", &reference, 4)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, SafeError::InvalidResponse);
+    assert!(error.dispatched);
+    request.await.unwrap();
+}

@@ -21,6 +21,8 @@ import type {
   FoundationInfo,
   WriteOutcome,
   AtomicMemoryDetail,
+  AtomicMemoryEditOutcome,
+  AtomicMemoryStateResponse,
   ArtifactReference,
   AtomicMemoryState,
   ListAtomicMemoryResponse,
@@ -81,6 +83,35 @@ export const desktopApi = {
     invoke<MemorySearchResponse>("search_memory", { generation, query }),
   atomicEntry: (generation: number, artifact: ArtifactReference) =>
     invoke<AtomicMemoryDetail>("atomic_memory_entry", { generation, artifact }),
+  atomicMemoryState: (generation: number, artifactId: string) =>
+    invoke<AtomicMemoryStateResponse>("atomic_memory_state", {
+      generation,
+      artifactId,
+    }),
+  replaceAtomicMemory: (
+    generation: number,
+    artifact: ArtifactReference,
+    kind: string,
+    text: string,
+    description?: string,
+  ) =>
+    invoke<AtomicMemoryEditOutcome>("replace_atomic_memory", {
+      generation,
+      artifact,
+      kind,
+      text,
+      description,
+    }),
+  forgetAtomicMemory: (
+    generation: number,
+    artifact: ArtifactReference,
+    stateVersion: number,
+  ) =>
+    invoke<WriteOutcome>("forget_atomic_memory", {
+      generation,
+      artifact,
+      stateVersion,
+    }),
   cancelMemory: (generation: number) =>
     invoke<void>("cancel_memory_reads", { generation }),
   state: () => invoke<DesktopState>("desktop_state"),

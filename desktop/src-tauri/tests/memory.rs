@@ -616,3 +616,498 @@ async fn request_and_action_latency_use_milliseconds_with_distinct_sample_counts
         fixture.http_requests.load(Ordering::Relaxed) - before_requests
     );
 }
+
+type ReplaceRequestLog = Arc<Mutex<Vec<(Option<String>, serde_json::Value)>>>;
+
+struct AtomicMutationFixture {
+    manager: Arc<ConnectionManager>,
+    a: String,
+    b: String,
+    started: Arc<Notify>,
+    release: Arc<Notify>,
+    hold_mutations: Arc<std::sync::atomic::AtomicBool>,
+    replace_status: Arc<AtomicU16>,
+    forget_status: Arc<AtomicU16>,
+    state_status: Arc<AtomicU16>,
+    replace_requests: ReplaceRequestLog,
+    forget_requests: Arc<Mutex<Vec<serde_json::Value>>>,
+    task: tokio::task::JoinHandle<()>,
+    _dir: tempfile::TempDir,
+}
+impl Drop for AtomicMutationFixture {
+    fn drop(&mut self) {
+        self.task.abort();
+        self.release.notify_waiters();
+    }
+}
+
+async fn setup_atomic_mutation() -> AtomicMutationFixture {
+    use std::sync::atomic::AtomicBool;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let hold_mutations = Arc::new(AtomicBool::new(false));
+    let replace_status = Arc::new(AtomicU16::new(200));
+    let forget_status = Arc::new(AtomicU16::new(200));
+    let state_status = Arc::new(AtomicU16::new(200));
+    let replace_requests = Arc::new(Mutex::new(vec![]));
+    let forget_requests = Arc::new(Mutex::new(vec![]));
+    let (start, finish, hold, rep_status, fgt_status, st_status, rep_reqs, fgt_reqs) = (
+        started.clone(),
+        release.clone(),
+        hold_mutations.clone(),
+        replace_status.clone(),
+        forget_status.clone(),
+        state_status.clone(),
+        replace_requests.clone(),
+        forget_requests.clone(),
+    );
+    let task = tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let (start, finish, hold, rep_status, fgt_status, st_status, rep_reqs, fgt_reqs) = (
+                start.clone(),
+                finish.clone(),
+                hold.clone(),
+                rep_status.clone(),
+                fgt_status.clone(),
+                st_status.clone(),
+                rep_reqs.clone(),
+                fgt_reqs.clone(),
+            );
+            tokio::spawn(async move {
+                let mut bytes = vec![];
+                let end = loop {
+                    let mut chunk = [0; 4096];
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    if n == 0 {
+                        return;
+                    }
+                    bytes.extend_from_slice(&chunk[..n]);
+                    if let Some(end) = bytes.windows(4).position(|p| p == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&bytes[..end]);
+                        let length: usize = headers
+                            .lines()
+                            .find_map(|l| {
+                                l.to_lowercase()
+                                    .strip_prefix("content-length: ")
+                                    .map(str::to_owned)
+                            })
+                            .map(|v| v.parse().unwrap())
+                            .unwrap_or(0);
+                        if bytes.len() >= end + 4 + length {
+                            break end;
+                        }
+                    }
+                };
+                let head = String::from_utf8_lossy(&bytes[..end]).into_owned();
+                let mut parts = head.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let path = parts.next().unwrap_or("");
+                let if_match = head.lines().find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("if-match")
+                        .then(|| value.trim().to_owned())
+                });
+                let (status, value) = match (method, path) {
+                    ("GET", "/v1/server-info") => (200, common::discovery_document("fixture")),
+                    ("GET", "/v1/connection/identity") => (
+                        200,
+                        serde_json::json!({"server_id":"fixture","authentication":"disabled","access_mode":"disabled","principal":null}),
+                    ),
+                    ("GET", "/v1/access/me") => (
+                        503,
+                        serde_json::json!({"error":{"code":"runtime_not_ready"}}),
+                    ),
+                    ("GET", "/v1/capabilities") => (403, serde_json::json!({})),
+                    ("GET", "/v1/scopes/scope-a/artifacts/atomic-memory/mem-1/state") => {
+                        let code = st_status.load(Ordering::Relaxed);
+                        if code != 200 {
+                            (code, serde_json::json!({"detail":"private"}))
+                        } else {
+                            (
+                                200,
+                                serde_json::json!({
+                                    "artifact": {"family":"atomic-memory","artifact_id":"mem-1","revision":2},
+                                    "state": "active",
+                                    "state_version": 3,
+                                    "merged_into_id": null
+                                }),
+                            )
+                        }
+                    }
+                    ("PUT", "/v1/scopes/scope-a/artifacts/atomic-memory/mem-1") => {
+                        let payload: serde_json::Value =
+                            serde_json::from_slice(&bytes[end + 4..]).unwrap();
+                        let next_text = payload["content"]["text"]
+                            .as_str()
+                            .unwrap_or("updated")
+                            .to_owned();
+                        rep_reqs.lock().unwrap().push((if_match, payload));
+                        if hold.load(Ordering::Relaxed) {
+                            start.notify_one();
+                            finish.notified().await;
+                        }
+                        let code = rep_status.load(Ordering::Relaxed);
+                        if code == 0 {
+                            return;
+                        }
+                        if code != 200 {
+                            (code, serde_json::json!({"detail":"private"}))
+                        } else {
+                            (
+                                200,
+                                serde_json::json!({
+                                    "scope_id": "scope-a",
+                                    "family": "atomic-memory",
+                                    "artifact_id": "mem-1",
+                                    "revision": 3,
+                                    "content": {
+                                        "schema": "powercontext.atomic-memory.v1",
+                                        "kind": "note",
+                                        "text": next_text
+                                    },
+                                    "sources": [],
+                                    "artifacts": [],
+                                    "content_digest": format!("sha256:{}", "b".repeat(64))
+                                }),
+                            )
+                        }
+                    }
+                    ("POST", "/v1/atomic-memory/lifecycle") => {
+                        let payload: serde_json::Value =
+                            serde_json::from_slice(&bytes[end + 4..]).unwrap();
+                        fgt_reqs.lock().unwrap().push(payload);
+                        if hold.load(Ordering::Relaxed) {
+                            start.notify_one();
+                            finish.notified().await;
+                        }
+                        let code = fgt_status.load(Ordering::Relaxed);
+                        if code == 0 {
+                            return;
+                        }
+                        if code != 200 {
+                            (code, serde_json::json!({"detail":"private"}))
+                        } else {
+                            (
+                                200,
+                                serde_json::json!({
+                                    "changed": true,
+                                    "records": [{
+                                        "artifact": {"family":"atomic-memory","artifact_id":"mem-1","revision":2},
+                                        "kind": "note",
+                                        "text": "original",
+                                        "state": "forgotten",
+                                        "state_version": 4,
+                                        "merged_into_id": null
+                                    }]
+                                }),
+                            )
+                        }
+                    }
+                    ("GET", path) if path.starts_with("/v1/scopes/") => (
+                        200,
+                        serde_json::json!({"scope_id":path.rsplit('/').next().unwrap(),"title":"Synthetic scope","summary":"","context_references":[],"external_references":[],"version":1}),
+                    ),
+                    _ => (200, serde_json::json!({"status":"ok"})),
+                };
+                let body = value.to_string();
+                let response = format!(
+                    "HTTP/1.1 {status} Result\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Arc::new(common::connection_manager(
+        ProfileRepository::open(dir.path().join("profiles.json"), Arc::new(NativeVault)).unwrap(),
+    ));
+    let compatibility = common::PROFILE_ID;
+    let mut ids = vec![];
+    for name in ["A", "B"] {
+        let state = manager
+            .save_profile(
+                serde_json::from_value(serde_json::json!({
+                    "id": null,
+                    "revision": null,
+                    "name": name,
+                    "endpoint": endpoint,
+                    "authentication": "unauthenticated_loopback",
+                    "caPem": null,
+                    "compatibility": compatibility,
+                    "keepCredential": false,
+                    "credential": null
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        ids.push(
+            state
+                .profiles
+                .iter()
+                .find(|p| p.name == name)
+                .unwrap()
+                .id
+                .clone(),
+        );
+    }
+    let generation = manager.check(&ids[0], true).await.unwrap().generation;
+    manager.select_scope(generation, "scope-a").await.unwrap();
+    AtomicMutationFixture {
+        manager,
+        a: ids[0].clone(),
+        b: ids[1].clone(),
+        started,
+        release,
+        hold_mutations,
+        replace_status,
+        forget_status,
+        state_status,
+        replace_requests,
+        forget_requests,
+        task,
+        _dir: dir,
+    }
+}
+
+#[tokio::test]
+async fn replace_atomic_memory_enforces_if_match_conflict_permission_unknown_and_stale_generation()
+{
+    use powercontext_desktop::transport::wire::ArtifactReference;
+    let fixture = setup_atomic_mutation().await;
+    let generation = fixture.manager.state().unwrap().generation;
+    let artifact = ArtifactReference {
+        family: "atomic-memory".into(),
+        artifact_id: "mem-1".into(),
+        revision: 2,
+    };
+
+    // Stale generation is rejected before any HTTP request is dispatched.
+    assert_eq!(
+        fixture
+            .manager
+            .replace_atomic_memory(generation - 1, &artifact, "note", "updated body", None)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        SafeError::StaleContext
+    );
+    assert!(fixture.replace_requests.lock().unwrap().is_empty());
+
+    // 412 and 409 conflict rejections are deterministic failures with SafeError::Conflict.
+    for (status, expected) in [
+        (412, SafeError::Conflict),
+        (409, SafeError::Conflict),
+        (403, SafeError::Forbidden),
+    ] {
+        fixture.replace_status.store(status, Ordering::Relaxed);
+        let outcome = fixture
+            .manager
+            .replace_atomic_memory(generation, &artifact, "note", "updated body", None)
+            .await
+            .unwrap();
+        assert_eq!(outcome.record.status, WriteStatus::Failed);
+        assert_eq!(outcome.record.error.unwrap().code, expected);
+        assert!(outcome.result.is_none());
+    }
+
+    // 500 after dispatch is unknown and never replayed.
+    fixture.replace_status.store(500, Ordering::Relaxed);
+    let before = fixture.replace_requests.lock().unwrap().len();
+    let unknown = fixture
+        .manager
+        .replace_atomic_memory(generation, &artifact, "note", "private updated body", None)
+        .await
+        .unwrap();
+    assert_eq!(unknown.record.status, WriteStatus::Unknown);
+    assert!(unknown.result.is_none());
+    assert_eq!(fixture.replace_requests.lock().unwrap().len(), before + 1);
+    assert!(
+        !serde_json::to_string(&unknown.record)
+            .unwrap()
+            .contains("private updated body")
+    );
+
+    // Success sends If-Match "revision:2" and returns revision 3.
+    fixture.replace_status.store(200, Ordering::Relaxed);
+    fixture.manager.observations().reset().unwrap();
+    let succeeded = fixture
+        .manager
+        .replace_atomic_memory(generation, &artifact, "note", "clean revision 3", None)
+        .await
+        .unwrap();
+    assert_eq!(succeeded.record.status, WriteStatus::Succeeded);
+    assert_eq!(succeeded.record.references.len(), 1);
+    assert_eq!(succeeded.record.references[0].revision, 3);
+    let detail = succeeded.result.unwrap();
+    assert_eq!(detail.artifact.revision, 3);
+    assert_eq!(detail.text, "clean revision 3");
+    let (if_match, body) = fixture
+        .replace_requests
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(if_match.as_deref(), Some("\"revision:2\""));
+    assert_eq!(body["content"]["text"], "clean revision 3");
+    let summary = fixture.manager.observations().summary().unwrap();
+    assert!(summary.recent.iter().any(|record| {
+        record.unit == ObservationUnit::UserOperation
+            && record.operation == ObservedOperation::ReplaceArtifact
+            && record.outcome == ObservationOutcome::Success
+    }));
+
+    // Switching connections while a replace is in flight preserves target metadata but scrubs body.
+    fixture.hold_mutations.store(true, Ordering::Relaxed);
+    let manager = fixture.manager.clone();
+    let artifact_clone = artifact.clone();
+    let in_flight = tokio::spawn(async move {
+        manager
+            .replace_atomic_memory(
+                generation,
+                &artifact_clone,
+                "note",
+                "late private body",
+                None,
+            )
+            .await
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        fixture.started.notified(),
+    )
+    .await
+    .unwrap();
+    fixture.manager.check(&fixture.b, true).await.unwrap();
+    fixture.release.notify_one();
+    let late = in_flight.await.unwrap().unwrap();
+    assert_eq!(late.record.status, WriteStatus::Succeeded);
+    assert_eq!(late.record.context.connection_id, fixture.a);
+    assert!(late.result.is_none());
+}
+
+#[tokio::test]
+async fn atomic_memory_state_and_forget_enforce_state_version_conflict_permission_and_stale_generation()
+ {
+    use powercontext_desktop::transport::wire::{ArtifactReference, AtomicMemoryState};
+    let fixture = setup_atomic_mutation().await;
+    let generation = fixture.manager.state().unwrap().generation;
+
+    // Stale generation is rejected on state read and forget before dispatch.
+    assert_eq!(
+        fixture
+            .manager
+            .atomic_memory_state(generation - 1, "mem-1")
+            .await
+            .err()
+            .unwrap()
+            .code,
+        SafeError::StaleContext
+    );
+    let state = fixture
+        .manager
+        .atomic_memory_state(generation, "mem-1")
+        .await
+        .unwrap();
+    assert_eq!(state.state, AtomicMemoryState::Active);
+    assert_eq!(state.state_version, 3);
+    assert_eq!(state.artifact.revision, 2);
+
+    assert_eq!(
+        fixture
+            .manager
+            .forget_atomic_memory(generation - 1, &state.artifact, state.state_version)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        SafeError::StaleContext
+    );
+    assert!(fixture.forget_requests.lock().unwrap().is_empty());
+
+    // 409 conflict and 403 forbidden produce deterministic Failed outcomes.
+    for (status, expected) in [(409, SafeError::Conflict), (403, SafeError::Forbidden)] {
+        fixture.forget_status.store(status, Ordering::Relaxed);
+        let outcome = fixture
+            .manager
+            .forget_atomic_memory(generation, &state.artifact, state.state_version)
+            .await
+            .unwrap();
+        assert_eq!(outcome.record.status, WriteStatus::Failed);
+        assert_eq!(outcome.record.error.unwrap().code, expected);
+        assert!(outcome.result.is_none());
+    }
+
+    // State read 403 propagates Forbidden.
+    fixture.state_status.store(403, Ordering::Relaxed);
+    assert_eq!(
+        fixture
+            .manager
+            .atomic_memory_state(generation, "mem-1")
+            .await
+            .err()
+            .unwrap()
+            .code,
+        SafeError::Forbidden
+    );
+
+    // 500 after dispatch leaves outcome Unknown without replay.
+    fixture.forget_status.store(500, Ordering::Relaxed);
+    let before = fixture.forget_requests.lock().unwrap().len();
+    let unknown = fixture
+        .manager
+        .forget_atomic_memory(generation, &state.artifact, state.state_version)
+        .await
+        .unwrap();
+    assert_eq!(unknown.record.status, WriteStatus::Unknown);
+    assert!(unknown.result.is_none());
+    assert_eq!(fixture.forget_requests.lock().unwrap().len(), before + 1);
+
+    // Successful forget sends exact revision + state_version and records observation.
+    fixture.forget_status.store(200, Ordering::Relaxed);
+    fixture.manager.observations().reset().unwrap();
+    let artifact = ArtifactReference {
+        family: "atomic-memory".into(),
+        artifact_id: "mem-1".into(),
+        revision: 2,
+    };
+    let succeeded = fixture
+        .manager
+        .forget_atomic_memory(generation, &artifact, 3)
+        .await
+        .unwrap();
+    assert_eq!(succeeded.record.status, WriteStatus::Succeeded);
+    assert_eq!(
+        succeeded.result.unwrap().records[0].state,
+        AtomicMemoryState::Forgotten
+    );
+    let last_body = fixture
+        .forget_requests
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        last_body,
+        serde_json::json!({
+            "scope_id": "scope-a",
+            "target": {
+                "artifact": {"family":"atomic-memory","artifact_id":"mem-1","revision":2},
+                "state_version": 3
+            },
+            "state": "forgotten"
+        })
+    );
+    let summary = fixture.manager.observations().summary().unwrap();
+    assert!(summary.recent.iter().any(|record| {
+        record.unit == ObservationUnit::UserOperation
+            && record.operation == ObservedOperation::ChangeAtomicMemoryLifecycle
+            && record.outcome == ObservationOutcome::Success
+    }));
+}

@@ -315,6 +315,43 @@ pub async fn atomic_memory_entry<R: tauri::Runtime>(
         .await
 }
 #[tauri::command]
+pub async fn atomic_memory_state<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+    artifact_id: String,
+) -> Result<crate::transport::wire::AtomicMemoryStateResponse, ApiFailure> {
+    manager(&window, &state)?
+        .atomic_memory_state(generation, &artifact_id)
+        .await
+}
+#[tauri::command]
+pub async fn replace_atomic_memory<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+    artifact: crate::transport::wire::ArtifactReference,
+    kind: String,
+    text: String,
+    description: Option<String>,
+) -> Result<crate::connections::session::AtomicMemoryEditOutcome, ApiFailure> {
+    manager(&window, &state)?
+        .replace_atomic_memory(generation, &artifact, &kind, &text, description.as_deref())
+        .await
+}
+#[tauri::command]
+pub async fn forget_atomic_memory<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    state: tauri::State<'_, HostState>,
+    generation: u32,
+    artifact: crate::transport::wire::ArtifactReference,
+    state_version: i64,
+) -> Result<crate::connections::session::WriteOutcome, ApiFailure> {
+    manager(&window, &state)?
+        .forget_atomic_memory(generation, &artifact, state_version)
+        .await
+}
+#[tauri::command]
 pub fn cancel_memory_reads<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
     state: tauri::State<'_, HostState>,
