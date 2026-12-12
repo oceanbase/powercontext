@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -22,7 +23,8 @@ from pathlib import Path
 
 import pytest
 from pydantic import JsonValue, ValidationError
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import event, func, insert, select, update
+from sqlalchemy.dialects import mysql
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.artifacts import ArtifactRef, StableHandle
@@ -69,6 +71,7 @@ from powercontext.builtin.records import (
 )
 from powercontext.builtin.runtime import BuiltinConfig, open_builtin_contexts
 from powercontext.builtin.runtime.atomic_memory import AtomicMemoryApplication
+from powercontext.builtin.runtime.atomic_memory_rebuild import verify_atomic_memory_current
 from powercontext.builtin.runtime.relational import RelationalContexts
 from powercontext.builtin.source_eligibility import SourceNotEligibleError
 from powercontext.builtin.sources import CONTENT_SOURCE_ADAPTER, ContentSource
@@ -185,6 +188,110 @@ def test_empty_tag_set_has_one_concurrent_winner_across_connections(tmp_path: Pa
             )
             assert sum(isinstance(outcome, TagPreconditionError) for outcome in outcomes) == 1
             assert (await first.get_tags("scope", target)).tags in {("one",), ("two",)}
+
+    asyncio.run(scenario())
+
+
+def test_projection_verification_batches_nonlocking_tag_reads_by_scope_and_page() -> None:
+    async def scenario() -> None:
+        async with _atomic_record_services() as (contexts, left, _, _):
+            # Independent ID factories assign the same IDs in both scopes.
+            right, _, _ = _services(contexts, atomic_memory_application=contexts.atomic_memory)
+            for scope, service, tag_sets in (
+                ("left", left, (("zulu", "alpha"), ())),
+                ("right", right, ((), ("beta",), ("gamma",))),
+            ):
+                for labels in tag_sets:
+                    created = await service.create_artifact(
+                        scope, "atomic-memory", ArtifactWrite(content=_memory_content())
+                    )
+                    if labels:
+                        target = ArtifactTagTarget(family="atomic-memory", artifact_id=created.artifact_id)
+                        empty = await service.get_tags(scope, target)
+                        await service.replace_tags(scope, target, labels, expected_etag=empty.etag)
+
+            index = contexts.atomic_memory.index
+            async with contexts.database.transaction() as connection:
+                tag_reads = 0
+
+                @event.listens_for(connection.sync_connection, "before_execute")
+                def inspect_read(_connection, statement, _multiparams, _params, _options):
+                    nonlocal tag_reads
+                    sql = str(statement.compile(dialect=mysql.dialect())).upper()
+                    assert "FOR UPDATE" not in sql and "LOCK IN SHARE MODE" not in sql
+                    if "FROM PC_ARTIFACT_TAGS" in sql:
+                        tag_reads += 1
+
+                report = await verify_atomic_memory_current(connection, index, batch_size=3)
+                assert report.ready and report.counts["active_rows"] == 5, report.errors
+                # Page one spans both scopes. Page two contains two right-scope IDs.
+                assert tag_reads == 3
+                event.remove(connection.sync_connection, "before_execute", inspect_read)
+
+                await connection.execute(
+                    update(index.table)
+                    .where(index.table.c.scope_id == "left", index.table.c.artifact_id == "mem-1")
+                    .values(tag_keys="[]")
+                )
+                report = await verify_atomic_memory_current(connection, index, batch_size=3)
+                assert report.errors == ("left/mem-1: projection differs: tag_keys",)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("initial", [(), ("old",)])
+def test_projection_publication_serializes_with_tag_replacement(tmp_path: Path, monkeypatch, initial) -> None:
+    async def scenario() -> None:
+        config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'publication.db'}")
+        async with _atomic_record_services(config) as (contexts, records, _, _):
+            created = await records.create_artifact("scope", "atomic-memory", ArtifactWrite(content=_memory_content()))
+            target = ArtifactTagTarget(family="atomic-memory", artifact_id=created.artifact_id)
+            tags = await records.get_tags("scope", target)
+            if initial:
+                tags = await records.replace_tags("scope", target, initial, expected_etag=tags.etag)
+
+            index = contexts.atomic_memory.index
+            replace_many = index.replace_many
+            publication_read = asyncio.Event()
+            writer_attempted_lock = asyncio.Event()
+
+            @event.listens_for(contexts.database.engine.sync_engine, "before_execute")
+            def observe_interleaving(_connection, statement, _multiparams, _params, _options):
+                if statement.is_select and not publication_read.is_set():
+                    sql = str(statement.compile(dialect=mysql.dialect())).upper()
+                    if "FROM PC_ARTIFACT_TAGS" in sql:
+                        assert "FOR UPDATE" in sql
+                        publication_read.set()
+                elif statement.is_update and statement.table.name == "pc_artifact_heads" and publication_read.is_set():
+                    writer_attempted_lock.set()
+
+            async def interleaved_replace_many(*args):
+                # Pause between reading the tags and writing the projection
+                # until the other connection attempts to acquire the owning head.
+                assert publication_read.is_set()
+                await writer_attempted_lock.wait()
+                await replace_many(*args)
+
+            monkeypatch.setattr(index, "replace_many", interleaved_replace_many)
+
+            async def change_tags():
+                await publication_read.wait()
+                await records.replace_tags("scope", target, ("new",), expected_etag=tags.etag)
+
+            async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+                group.create_task(change_tags())
+                await records.replace_artifact(
+                    "scope",
+                    "atomic-memory",
+                    created.artifact_id,
+                    '"revision:1"',
+                    ArtifactWrite(content={"kind": "fact", "text": "Revised during tag replacement."}),
+                )
+            event.remove(contexts.database.engine.sync_engine, "before_execute", observe_interleaving)
+            assert (await records.get_tags("scope", target)).tags == ("new",)
+            async with contexts.database.transaction() as connection:
+                projected = (await connection.execute(select(index.table.c.tag_keys))).scalar_one()
+                assert json.loads(projected) == ["new"]
 
     asyncio.run(scenario())
 
