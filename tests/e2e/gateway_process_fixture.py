@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import shutil
 import socket
 import subprocess
 import time
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock, Thread
@@ -61,8 +63,18 @@ def _body(size: int) -> bytes:
     return prefix + b"x" * (size - len(prefix) - len(suffix)) + suffix
 
 
+def _canonical_request_digest(value: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    ).hexdigest()
+
+
 class _Provider(ThreadingHTTPServer):
     daemon_threads = True
+    # The default TCPServer backlog is five. G8-A opens eight provider
+    # connections at once, so the default can reject a valid burst before a
+    # handler runs and make the Gateway look like it lost an upstream send.
+    request_queue_size = 128
 
     def __init__(self, response_bytes: int, delay_ms: int) -> None:
         self.body = _body(response_bytes)
@@ -71,8 +83,11 @@ class _Provider(ThreadingHTTPServer):
         self.lock = Lock()
         self.received_count = 0
         self.last_request_sha256: str | None = None
+        self.last_request_bytes: int | None = None
         self.request_mismatches = 0
         self.expected_request_sha256: str | None = None
+        self.expected_request_bytes: int | None = None
+        self.expected_request_json_sha256: str | None = None
         super().__init__(("127.0.0.1", 0), _ProviderHandler)
 
     def configure_response(self, body: bytes, *, status: int = 200) -> None:
@@ -84,6 +99,11 @@ class _Provider(ThreadingHTTPServer):
         with self.lock:
             self.expected_request_sha256 = digest
 
+    def expect_request_json(self, value: Any | None, size: int | None) -> None:
+        with self.lock:
+            self.expected_request_json_sha256 = _canonical_request_digest(value) if value is not None else None
+            self.expected_request_bytes = size
+
 
 class _ProviderHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
@@ -92,9 +112,20 @@ class _ProviderHandler(BaseHTTPRequestHandler):
         request = self.rfile.read(length)
         digest = hashlib.sha256(request).hexdigest()
         with server.lock:
+            semantic_expected = server.expected_request_json_sha256
+        semantic_digest = None
+        if semantic_expected is not None:
+            with suppress(UnicodeError, ValueError):
+                semantic_digest = _canonical_request_digest(json.loads(request))
+        with server.lock:
             server.received_count += 1
             server.last_request_sha256 = digest
-            if server.expected_request_sha256 is not None and digest != server.expected_request_sha256:
+            server.last_request_bytes = len(request)
+            if (
+                (server.expected_request_sha256 is not None and digest != server.expected_request_sha256)
+                or (server.expected_request_bytes is not None and len(request) != server.expected_request_bytes)
+                or (semantic_expected is not None and semantic_digest != semantic_expected)
+            ):
                 server.request_mismatches += 1
             body, status = server.body, server.status
         if self.headers.get("authorization") != f"Bearer {PROVIDER_KEY}":
@@ -128,6 +159,11 @@ class ProviderProbe:
             return self._server.last_request_sha256
 
     @property
+    def last_request_bytes(self) -> int | None:
+        with self._server.lock:
+            return self._server.last_request_bytes
+
+    @property
     def request_mismatches(self) -> int:
         with self._server.lock:
             return self._server.request_mismatches
@@ -137,6 +173,9 @@ class ProviderProbe:
 
     def expect_request_sha256(self, digest: str | None) -> None:
         self._server.expect_request_sha256(digest)
+
+    def expect_request_json(self, value: Any | None, size: int | None) -> None:
+        self._server.expect_request_json(value, size)
 
 
 class GatewayProcessFixture:
