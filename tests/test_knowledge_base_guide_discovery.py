@@ -29,6 +29,9 @@ class _GuideSpec(TypedDict):
     index_row: str
     index_link: str
     first_retrieval: str
+    existing_server: str
+    dashboard_source: tuple[str, ...]
+    server_setup: tuple[str, ...]
     types: str
     access: str
     troubleshooting: str
@@ -43,6 +46,15 @@ _LOCALES: dict[str, _GuideSpec] = {
         "index_row": "Import documents, search their contents, and check the source of a match",
         "index_link": "[Knowledge-base plugin](knowledge-base.md)",
         "first_retrieval": "## First retrieval",
+        "existing_server": "## Enable on an existing Server",
+        "dashboard_source": ("Locate chunk", "chunk number", "source line range"),
+        "server_setup": (
+            "persistent local directory",
+            "same absolute path in the Server and Worker environment",
+            "writable by both processes",
+            "Restart the existing Server and all Workers",
+            "original Server address",
+        ),
         "types": "supported input types",
         "access": "## Access and permissions",
         "troubleshooting": "## Troubleshooting",
@@ -59,6 +71,16 @@ _LOCALES: dict[str, _GuideSpec] = {
         "index_row": "导入文档、检索文档内容并核对命中来源",
         "index_link": "[知识库插件](knowledge-base.md)",
         "first_retrieval": "## 第一次检索",
+        "existing_server": "## 在现有 Server 上启用",
+        "dashboard_source": ("分块序号", "原文行号范围"),
+        "server_setup": (
+            "持久化的本地目录",
+            "Server 与 Worker 的环境文件或服务定义",
+            "同一个绝对路径",
+            "能写入该数据目录",
+            "重启原有 Server 和所有 Worker",
+            "在原 Server 地址",
+        ),
         "types": "支持的文件类型",
         "access": "## 访问入口与权限边界",
         "troubleshooting": "## 故障排查",
@@ -75,6 +97,12 @@ _LOCALES: dict[str, _GuideSpec] = {
 
 def _read(locale: str, relative_path: str) -> str:
     return (_ROOT / "docs" / locale / "docs" / relative_path).read_text(encoding="utf-8")
+
+
+def _section(guide: str, heading: str) -> str:
+    _, marker, body = guide.partition(f"{heading}\n")
+    assert marker, f"Missing guide section: {heading}"
+    return body.split("\n## ", 1)[0]
 
 
 def _slug(heading: str) -> str:
@@ -124,3 +152,37 @@ def test_knowledge_base_guide_is_discoverable_and_covers_first_retrieval(locale:
     assert link, "Install and run must link to the existing-Server section"
     heading_slugs = {_slug(heading) for heading in re.findall(r"^#{2,}\s+(.+)$", guide, re.MULTILINE)}
     assert link.group(2) in heading_slugs, f"{link.group(2)} is not a section anchor in the guide"
+
+
+@pytest.mark.parametrize("locale", ("en", "zh"))
+def test_existing_server_guide_configures_shared_data_and_checks_a_working_route(locale: str) -> None:
+    spec = _LOCALES[locale]
+    guide = _read(locale, "workflows/knowledge-base.md")
+    existing = _section(guide, spec["existing_server"])
+    for term in (
+        'mkdir -p "$POWERCONTEXT_KB_DATA_DIR"',
+        *spec["server_setup"],
+        '"$SERVER_URL/v1/plugins"',
+        '"$SERVER_URL/v1/plugins/knowledge-base/api/me/default-space"',
+        "HTTP 200",
+        "`space_scope_id`",
+        "`plugin_unavailable`",
+        "restart.md",
+        "backup timestamp",
+    ):
+        assert term in existing
+
+
+@pytest.mark.parametrize("locale", ("en", "zh"))
+def test_first_retrieval_distinguishes_dashboard_source_from_raw_http_id(locale: str) -> None:
+    spec = _LOCALES[locale]
+    guide = _read(locale, "workflows/knowledge-base.md")
+    first_retrieval = _section(guide, spec["first_retrieval"])
+    for term in ("**定位分块**", *spec["dashboard_source"]):
+        assert term in first_retrieval
+    access_anchor = _slug(spec["access"].removeprefix("## "))
+    assert f"](#{access_anchor})" in first_retrieval
+    access = _section(guide, spec["access"])
+    assert "`chunk_id`" in access
+    assert "Authorization: Bearer" in access
+    assert "`content.relative_path`" in access

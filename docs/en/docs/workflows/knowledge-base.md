@@ -27,21 +27,24 @@ Office, and other formats are not parsed in this release.
    accepts the request; parsing, embedding, and index publication run in the Worker.
 4. Open **Retrieval test**, keep the knowledge base selected, choose **full-text** (`fts`), and search for
    `backup timestamp`.
-5. Open the hit. The result shows the matching passage, its knowledge-base Scope, document revision, chunk ID, heading
-   path or line location, and the original source `restart.md`. A retrieval result is evidence for a passage, not a
-   generated answer; full-text search needs no model, while hybrid or vector search also needs the embedding model.
+5. The hit shows the matching passage, the knowledge base, the document revision, and the original source path (`restart.md`).
+   Click **Locate chunk** (shown as **定位分块**) to open that revision in the reader. The reader shows the chunk number
+   (for example, `#1`) and the source line range. Use the [authenticated HTTP example](#access-and-permissions) if you need
+   the raw `chunk_id`. Full-text queries do not call an embedding model; document processing and hybrid or vector queries
+   do. The result is a matching passage, not a generated answer.
 
 ## Enable on an existing Server
 
-The plugin is copy-installed: installing the Python extra alone does not enable it. Server and Worker processes must use
-the same Python environment, plugin directory contents, data directory, and local filesystem.
+The plugin is copy-installed: installing the Python extra alone does not enable it. Server and Workers must use
+the same Python environment, plugin files, and local filesystem.
 
 1. Identify the running release. `powercontext --version` prints the CLI version, and the running Server reports
-   `package_version` from `GET /v1/server-info`:
+   `package_version` from `GET /v1/server-info`. Use your existing Server's address throughout these steps:
 
    ```bash
+   SERVER_URL=http://127.0.0.1:8000
    powercontext --version
-   curl --fail http://127.0.0.1:8000/v1/server-info
+   curl --fail "$SERVER_URL/v1/server-info"
    ```
 
 2. Obtain the plugin files from the matching release tag, `powercontext-v<version>`. From a checkout of that tag, install
@@ -70,19 +73,40 @@ the same Python environment, plugin directory contents, data directory, and loca
    cp -R plugins/knowledge-base/. "$POWERCONTEXT_SERVER_PLUGINS_DIR/knowledge-base/"
    ```
 
-   Copy the contents rather than the directory itself so a repeated run updates the installation in place instead of
-   creating `knowledge-base/knowledge-base/`. If the original Server has no plugin directory configured, add the variable
-   to its environment file or service definition and restart it. A Server with an existing plugin directory scans it every
-   60 seconds, so a new plugin normally loads within two scan intervals.
+   Use the original plugin directory if it is already configured. Copying the contents rather than the directory itself
+   avoids creating `knowledge-base/knowledge-base/` on repeat runs.
 
-4. Verify that the original instance loaded the plugin:
+4. Prepare a persistent local directory for the knowledge base. For example:
 
    ```bash
-   curl --fail -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8000/v1/plugins
+   export POWERCONTEXT_KB_DATA_DIR=/srv/powercontext/kb-data
+   mkdir -p "$POWERCONTEXT_KB_DATA_DIR"
    ```
 
-   Confirm `knowledge-base` is loaded without `last_check_failure`, then open `/dashboard/plugins/knowledge-base` at the
-   same address. If it is still absent after two scan intervals, check the plugin directory and the reported load error.
+   Set `POWERCONTEXT_KB_DATA_DIR` to the same absolute path in the Server and Worker environment files or service
+   definitions, and set `POWERCONTEXT_SERVER_PLUGINS_DIR` there to the plugin directory from step 3. Keep the data directory
+   writable by both processes and preserve it across restarts: it holds the uploaded snapshots and embedding model cache.
+   If the plugin already has data, keep its existing data directory. For containers, mount the same persistent local
+   directory at the same path in both. Restart the existing Server and all Workers so they pick up the environment changes.
+   A shell export or a plugin rescan does not update the environment of a running process.
+
+5. Verify plugin discovery and a working plugin request on the original Server address. Use the deployment's admin token,
+   or omit the authorization header when access mode is disabled.
+
+   ```bash
+   curl --fail -H "Authorization: Bearer $ADMIN_TOKEN" "$SERVER_URL/v1/plugins"
+   curl --fail -H "Authorization: Bearer $ADMIN_TOKEN" "$SERVER_URL/v1/plugins/knowledge-base/api/me/default-space"
+   ```
+
+   Check that `knowledge-base` is loaded without `last_check_failure` and that the second request returns HTTP 200 with a
+   `space_scope_id`. A loaded listing alone does not verify plugin setup. If the plugin route returns HTTP 503
+   `plugin_unavailable`, check the shared directory and its permissions in the actual service environments.
+
+   To verify processing as well, follow [First retrieval](#first-retrieval) on that same Server where the Dashboard is
+   supported. Wait for the Worker to publish `restart.md`, then confirm that a full-text search for `backup timestamp`
+   returns the sample passage and identifies `restart.md` as its source. With the Dashboard disabled, once the sample
+   document is published, verify the hit and its source using the [authenticated HTTP example](#access-and-permissions)
+   with the same Server address. You can [upload the sample over HTTP](#import-and-process) without the Dashboard.
 
 ## Install and start a local demo
 
@@ -130,18 +154,22 @@ require its Artifact write authority. Replaying an already accepted request reta
 Plugin pages receive no session credentials; the Dashboard bridge forwards only declared plugin routes and explicitly
 enabled operations for this plugin's own Artifact family, preserving caller identity and version preconditions.
 
-A caller with Scope read access to one knowledge base can retrieve without changing the default space:
+A caller with Scope read access to one knowledge base can retrieve without changing the default space. Set
+`SERVER_URL` to the target Server address, or leave it unset to use the loopback address below:
 
 ```bash
 curl --fail \
   -H "Authorization: Bearer $POWERCONTEXT_TOKEN" \
   -H "Content-Type: application/json" \
   --data '{"query":"backup timestamp","mode":"fts","limit":5}' \
-  "http://127.0.0.1:8000/v1/plugins/knowledge-base/api/scopes/$KNOWLEDGE_BASE_SCOPE_ID/retrieve"
+  "${SERVER_URL:-http://127.0.0.1:8000}/v1/plugins/knowledge-base/api/scopes/$KNOWLEDGE_BASE_SCOPE_ID/retrieve"
 ```
 
 Each `hits` entry contains `text`, `chunk_id`, `heading_path`, `locator`, and `source`; `scope_id` and `document`
-identify the knowledge base and exact revision. Omit the `Authorization` header when `ACCESS_MODE=disabled`.
+identify the knowledge base and exact revision. For a Markdown hit, `locator` gives the source line range; `source` is a
+reference, not a filename. To check the filename, use `GET /v1/plugins/knowledge-base/api/scopes/{scope_id}/documents` and
+match the hit's `document.artifact_id` to an item's `ref.artifact_id`. Its `content.relative_path` is the original path
+(`restart.md` in this walkthrough). Omit the `Authorization` header when `ACCESS_MODE=disabled`.
 
 For SeekDB, also install `--extra seekdb` and configure the core SeekDB database. For OceanBase, provision a MySQL user tenant
 and core database according to the Server deployment guide. The plugin uses the same backend/account but a separate database,

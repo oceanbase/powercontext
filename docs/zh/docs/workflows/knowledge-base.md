@@ -17,17 +17,18 @@ description: 导入 Markdown 和图片，维护文档版本，并跨知识库 Sc
 2. 创建内容为 `Check the backup timestamp before restarting.` 的 `restart.md` 并上传。浏览器能读取文件时可拖拽上传；使用 Server 目录导入时，路径必须位于 `POWERCONTEXT_KB_IMPORT_ROOTS` 之下。
 3. 等待文档的处理记录显示 `completed`，并出现当前 revision。上传只表示请求已受理；解析、向量化和索引发布由 Worker 完成。
 4. 打开**检索测试**，保持目标知识库选中，选择**全文检索**（`fts`），搜索 `backup timestamp`。
-5. 打开命中项。结果会显示匹配段落、所属知识库 Scope、document revision、chunk ID、标题路径或行号位置，以及原文来源 `restart.md`。检索结果只是段落证据，不是生成式回答；全文检索不需要模型，混合／向量检索还需要已配置的向量模型。
+5. 命中项显示匹配段落、所属知识库、文档 revision 和原文来源路径（`restart.md`）。点击**定位分块**，在阅读器中打开该版本，查看分块序号（例如 `#1`）和原文行号范围。如需原始 `chunk_id`，请使用[带认证的 HTTP 示例](#访问入口与权限边界)。全文查询不调用向量模型，文档处理、混合检索和向量检索则需要调用。检索结果是匹配段落，不是生成式回答。
 
 ## 在现有 Server 上启用
 
-插件采用复制安装：只安装 Python extra 不会启用插件。Server 与 Worker 进程必须使用相同的 Python 环境、插件目录内容、数据目录和本地文件系统。
+插件采用复制安装：只安装 Python extra 不会启用插件。Server 与 Worker 必须使用相同的 Python 环境、插件文件和本地文件系统。
 
-1. 确认正在运行的版本。`powercontext --version` 输出 CLI 版本，运行中的 Server 在 `GET /v1/server-info` 中返回 `package_version`：
+1. 确认正在运行的版本。`powercontext --version` 输出 CLI 版本，运行中的 Server 在 `GET /v1/server-info` 中返回 `package_version`。请在下列步骤中使用现有 Server 的地址：
 
    ```bash
+   SERVER_URL=http://127.0.0.1:8000
    powercontext --version
-   curl --fail http://127.0.0.1:8000/v1/server-info
+   curl --fail "$SERVER_URL/v1/server-info"
    ```
 
 2. 获取同一发布 tag（`powercontext-v<版本>`）的插件文件。在该 tag 的检出目录中，把 extra 安装到 Server 与 Worker 实际使用的环境：
@@ -54,15 +55,27 @@ description: 导入 Markdown 和图片，维护文档版本，并跨知识库 Sc
    cp -R plugins/knowledge-base/. "$POWERCONTEXT_SERVER_PLUGINS_DIR/knowledge-base/"
    ```
 
-   复制内容而不是目录本身，重复执行会原位更新，不会生成 `knowledge-base/knowledge-base/`。如果原 Server 尚未配置插件目录，请在它的环境文件或服务定义中加入该变量并重启；已有插件目录的 Server 默认每 60 秒扫描一次，新插件通常在两个扫描周期内加载。
+   如果原实例已配置插件目录，请沿用原目录。复制目录中的内容，避免重复执行时生成 `knowledge-base/knowledge-base/`。
 
-4. 验证原实例已加载插件：
+4. 为知识库准备一个持久化的本地目录，例如：
 
    ```bash
-   curl --fail -H "Authorization: Bearer $ADMIN_TOKEN" http://127.0.0.1:8000/v1/plugins
+   export POWERCONTEXT_KB_DATA_DIR=/srv/powercontext/kb-data
+   mkdir -p "$POWERCONTEXT_KB_DATA_DIR"
    ```
 
-   确认 `knowledge-base` 已加载且没有 `last_check_failure`，然后在同一地址打开 `/dashboard/plugins/knowledge-base`。若两个扫描周期后仍未出现，先检查插件目录和报告的加载失败原因。
+   在 Server 与 Worker 的环境文件或服务定义中，将 `POWERCONTEXT_KB_DATA_DIR` 设为同一个绝对路径，并将 `POWERCONTEXT_SERVER_PLUGINS_DIR` 设为第 3 步的插件目录。所有进程都要能写入该数据目录，且目录在重启后仍须保留，其中保存上传快照和向量模型缓存。若插件已有数据，请沿用原有数据目录。使用容器时，将同一个持久化本地目录挂载到两端的同一路径。重启原有 Server 和所有 Worker，让环境变量生效。在终端执行 `export` 或等待插件重新扫描，都不会更新正在运行的进程环境。
+
+5. 在原 Server 地址检查插件是否被发现，并验证插件接口实际可用。使用部署的管理员 token；若未启用鉴权，可省略认证请求头。
+
+   ```bash
+   curl --fail -H "Authorization: Bearer $ADMIN_TOKEN" "$SERVER_URL/v1/plugins"
+   curl --fail -H "Authorization: Bearer $ADMIN_TOKEN" "$SERVER_URL/v1/plugins/knowledge-base/api/me/default-space"
+   ```
+
+   确认 `knowledge-base` 已加载且没有 `last_check_failure`，并确认第二个请求返回 HTTP 200 及 `space_scope_id`。列表显示已加载，不代表插件已完成初始化。如果插件接口返回 HTTP 503 `plugin_unavailable`，请检查实际服务环境中的共享目录配置与权限。
+
+   如需验证文档处理，在支持 Dashboard 的部署中按[第一次检索](#第一次检索)在同一 Server 上操作。等待 Worker 发布 `restart.md` 后，确认全文检索 `backup timestamp` 能返回示例段落，并标明原文来源为 `restart.md`。若 Dashboard 已关闭，在示例文档发布后，使用[带认证的 HTTP 示例](#访问入口与权限边界)请求同一 Server，核对命中内容与来源。无需 Dashboard 即可[通过 HTTP 上传示例文件](#导入与处理)。
 
 ## 本地演示安装与启动
 
@@ -105,17 +118,17 @@ uv run --no-sync powercontext server run --host 127.0.0.1 --port 8765
 
 插件页面无法访问会话凭据；Dashboard 桥接仅转发已声明的插件路由及本插件 family 操作，并保留调用者身份与版本前置条件。重放已接受的请求时，沿用原先固定的版本基准和回执。
 
-对某个知识库拥有 Scope `read` 权限的调用者，可在不切换默认空间的情况下直接检索：
+对某个知识库拥有 Scope `read` 权限的调用者，可在不切换默认空间的情况下直接检索。将 `SERVER_URL` 设为目标 Server 地址，未设置时使用下方的本机地址：
 
 ```bash
 curl --fail \
   -H "Authorization: Bearer $POWERCONTEXT_TOKEN" \
   -H "Content-Type: application/json" \
   --data '{"query":"backup timestamp","mode":"fts","limit":5}' \
-  "http://127.0.0.1:8000/v1/plugins/knowledge-base/api/scopes/$KNOWLEDGE_BASE_SCOPE_ID/retrieve"
+  "${SERVER_URL:-http://127.0.0.1:8000}/v1/plugins/knowledge-base/api/scopes/$KNOWLEDGE_BASE_SCOPE_ID/retrieve"
 ```
 
-每个 `hits` 项包含 `text`、`chunk_id`、`heading_path`、`locator` 和 `source`；`scope_id` 与 `document` 标识知识库和精确 revision。`ACCESS_MODE=disabled` 时可省略 `Authorization` 请求头。
+每个 `hits` 项包含 `text`、`chunk_id`、`heading_path`、`locator` 和 `source`；`scope_id` 与 `document` 标识知识库和精确 revision。对 Markdown 命中，`locator` 给出原文行号范围，`source` 是来源引用而非文件名。要核对文件名，请调用 `GET /v1/plugins/knowledge-base/api/scopes/{scope_id}/documents`，用命中的 `document.artifact_id` 匹配文档项的 `ref.artifact_id`，再查看该项的 `content.relative_path`（本演练中为 `restart.md`）。`ACCESS_MODE=disabled` 时可省略 `Authorization` 请求头。
 
 ### 数据库后端与导入限制
 
