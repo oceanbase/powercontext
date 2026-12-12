@@ -623,7 +623,7 @@ class Store:
                 items.append({**details, "ordinal": row["ordinal"], "text": row["text"]})
             return items, total
 
-    async def has_unindexed_chunks(self, scopes):
+    async def unindexed_result(self, scopes, *, only_result=None):
         indexed = (
             select(doc_index.c.result_id)
             .where(
@@ -633,14 +633,21 @@ class Store:
             )
             .exists()
         )
-        # Keep the common case's per-chunk existence probe on the covering primary key.
-        incomplete = select(doc_index.c.result_id).where(
+        # Return an exact witness. On subsequent reads both union branches can probe
+        # that result's index key or chunk-key prefix until repair or deletion.
+        incomplete = select(doc_index.c.scope_id, doc_index.c.document_id, doc_index.c.result_id).where(
             doc_index.c.lexical_version < _LEXICAL_VERSION, doc_index.c.scope_id.in_(scopes)
         )
-        missing = select(chunks.c.row_id).where(chunks.c.scope_id.in_(scopes), ~indexed)
-        stmt = incomplete.union_all(missing).limit(1)
+        missing = select(chunks.c.scope_id, chunks.c.document_id, chunks.c.result_id).where(
+            chunks.c.scope_id.in_(scopes), ~indexed
+        )
+        if only_result is not None:
+            document, result = only_result
+            incomplete = incomplete.where(doc_index.c.document_id == document, doc_index.c.result_id == result)
+            missing = missing.where(chunks.c.document_id == document, chunks.c.result_id == result)
         async with self.engine.connect() as c:
-            return await c.scalar(stmt) is not None
+            row = (await c.execute(incomplete.union_all(missing).limit(1))).first()
+            return tuple(row) if row is not None else None
 
     async def indexed_results(self, scope, results):
         if not results:

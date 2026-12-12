@@ -1260,6 +1260,52 @@ def test_identifier_aliases_share_path_lookup_with_search_and_expansion(tmp_path
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("legacy", ["chunks", "lexical"])
+def test_known_plugin_gap_uses_point_lookups_until_repaired_or_removed(tmp_path, legacy):
+    from pc_knowledge_base.store import chunks
+    from sqlalchemy import event
+
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("normal", "c", "guide.md", "guide")
+            await ingest("zz", "c", "batch_late.md", "legacy body")
+            indexed = (await store.rows(doc_index, scope_id="s1", document_id="zz"))[0]
+            async with store.engine.begin() as c:
+                if legacy == "chunks":
+                    await c.execute(doc_index.delete().where(doc_index.c.document_id == "zz"))
+                else:
+                    await c.execute(doc_index.update().where(doc_index.c.document_id == "zz").values(lexical_version=0))
+            assert await kb._has_partial_index(["s1"])
+            statements = []
+
+            @event.listens_for(store.engine.sync_engine, "before_cursor_execute")
+            def capture(conn, cursor, statement, params, context, many):
+                if "UNION ALL" in statement and "NOT (EXISTS" in statement:
+                    statements.append((statement, params))
+
+            assert await kb._has_partial_index(["s2"]) is False
+            statements.clear()
+            assert await kb._has_partial_index(["s2", "s1"])
+            assert len(statements) == 1
+            sql, params = statements[0]
+            async with store.engine.connect() as c:
+                plan = await c.exec_driver_sql("EXPLAIN QUERY PLAN " + sql, params)
+                probes = [row[-1] for row in plan if "pc_knowledge_base" in row[-1]]
+                assert len(probes) == 3
+                assert all("scope_id=? AND document_id=? AND result_id=?" in probe for probe in probes)
+            if legacy == "lexical":
+                # Removing a stale revision entirely also clears its witness.
+                async with store.engine.begin() as c:
+                    await c.execute(doc_index.delete().where(doc_index.c.document_id == "zz"))
+                    await c.execute(chunks.delete().where(chunks.c.document_id == "zz"))
+            else:
+                async with store.engine.begin() as c:
+                    await c.execute(insert(doc_index).values(**indexed))
+            assert await kb._has_partial_index(["s1"]) is False
+
+    asyncio.run(scenario())
+
+
 def test_rolling_empty_coverage_is_read_only_and_rechecks_only_the_known_gap(tmp_path, monkeypatch):
     async def scenario():
         async with indexed_library(tmp_path) as (kb, store, ingest):
@@ -1284,7 +1330,7 @@ def test_rolling_empty_coverage_is_read_only_and_rechecks_only_the_known_gap(tmp
                         pytest.fail("an unchanged empty gap must not rescan the library")
 
                     patch.setattr(restarted, "_active_empty_results", reject_scan)
-                    patch.setattr(store, "has_unindexed_chunks", reject_scan)
+                    patch.setattr(store, "unindexed_result", reject_scan)
                     assert (await restarted.kb_list_tree(req))["index_coverage"] == "partial"
                     signals = await restarted._probe_identifier_signals(["s1"], "batch_late", "fts", {})
                     assert signals[0]["status"] == "unverified"
@@ -1309,5 +1355,32 @@ def test_rolling_empty_coverage_is_read_only_and_rechecks_only_the_known_gap(tmp
             assert signals == [
                 {"identifier": "batch_late", "status": "unverified", "reason": "vector_mode_skips_exact"}
             ]
+
+    asyncio.run(scenario())
+
+
+def test_link_list_resolves_40_edges_to_one_path_once_per_request(tmp_path, monkeypatch):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("src", "c", "guide.md", "\n\n".join(f"[label {i}](d.md)" for i in range(40)))
+            lookup = store.doc_index_by_path
+            calls = []
+
+            async def counted(scope, collection, path):
+                calls.append((scope, collection, path))
+                return await lookup(scope, collection, path)
+
+            monkeypatch.setattr(store, "doc_index_by_path", counted)
+            request = SimpleNamespace(
+                scope_id="s1", path_params={"document_id": "src", "revision": "1"}, query={"direction": ["out"]}
+            )
+            missing = await kb.kb_list_links(request)
+            assert len(missing["items"]) == 40 and all(row["target_document_id"] is None for row in missing["items"])
+            assert calls == [("s1", "c", "d.md")]
+
+            await ingest("target", "c", "d.md", "# Dictionary")
+            found = await kb.kb_list_links(request)
+            assert len(found["items"]) == 40 and all(row["target_document_id"] == "target" for row in found["items"])
+            assert calls == [("s1", "c", "d.md")] * 2
 
     asyncio.run(scenario())

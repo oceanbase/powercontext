@@ -106,7 +106,7 @@ def integer(value, name, minimum, maximum):
 class KnowledgeBase:
     def __init__(self, ctx, store, snapshots, embedding):
         self.ctx, self.store, self.snapshots, self.embedding = ctx, store, snapshots, embedding
-        self._empty_index_gaps: dict[str, tuple[str, str]] = {}
+        self._index_gaps: dict[str, tuple[str, str, bool]] = {}
 
     async def visible_space(self, space):
         row = await self.store.one(spaces, space_scope_id=space)
@@ -843,6 +843,18 @@ class KnowledgeBase:
 
     retrieve_scope = retrieve
 
+    def _cached_path_lookup(self):
+        """Cache path resolution for the duration of one retrieval or link-list request."""
+        path_index_cache: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+
+        async def cached_doc_index_by_path(scope_id: str, coll_id: str, target_path: str) -> list[dict[str, Any]]:
+            pkey = (scope_id, coll_id, target_path)
+            if pkey not in path_index_cache:
+                path_index_cache[pkey] = await self.store.doc_index_by_path(scope_id, coll_id, target_path)
+            return path_index_cache[pkey]
+
+        return cached_doc_index_by_path
+
     async def _active_head(self, heads: HeadCache, scope: str, doc_id: str, *, readers=None):
         key = (scope, doc_id)
         if key not in heads:
@@ -883,26 +895,39 @@ class KnowledgeBase:
                     return
                 cursor = rows[-1][0]
 
+    def _remember_index_gap(self, scope, document, result, *, empty_manifest):
+        if len(self._index_gaps) >= 256:
+            self._index_gaps.pop(next(iter(self._index_gaps)))
+        self._index_gaps[scope] = (document, result, empty_manifest)
+
+    async def _gap_remains(self, scope, gap):
+        document, result, empty_manifest = gap
+        if not empty_manifest:
+            return await self.store.unindexed_result([scope], only_result=(document, result)) is not None
+        # Unlike chunks/lexical gaps, a missing empty projection is a witness
+        # only while that exact result is still the active head.
+        head = await self._active_head({}, scope, document)
+        return (
+            head is not None
+            and head.content["result_id"] == result
+            and not await self.store.indexed_results(scope, [(document, result)])
+        )
+
     async def _has_partial_index(self, scopes):
-        # A missing projection remains a proof of partial coverage only as long
-        # as its exact empty result is active and still absent from the plugin.
         for scope in scopes:
-            if gap := self._empty_index_gaps.get(scope):
-                document, result = gap
-                head = await self._active_head({}, scope, document)
-                if head and head.content["result_id"] == result and not await self.store.indexed_results(scope, [gap]):
+            if gap := self._index_gaps.get(scope):
+                if await self._gap_remains(scope, gap):
                     return True
-                self._empty_index_gaps.pop(scope, None)
-        if await self.store.has_unindexed_chunks(scopes):
+                self._index_gaps.pop(scope, None)
+        if gap_key := await self.store.unindexed_result(scopes):
+            self._remember_index_gap(*gap_key, empty_manifest=False)
             return True
         for scope in scopes:
             async for rows in self._active_empty_results(scope):
                 indexed = await self.store.indexed_results(scope, rows)
-                for pair in rows:
-                    if pair not in indexed:
-                        if len(self._empty_index_gaps) >= 256:
-                            self._empty_index_gaps.pop(next(iter(self._empty_index_gaps)))
-                        self._empty_index_gaps[scope] = pair
+                for document, result in rows:
+                    if (document, result) not in indexed:
+                        self._remember_index_gap(scope, document, result, empty_manifest=True)
                         return True
         return False
 
@@ -1105,13 +1130,7 @@ class KnowledgeBase:
         active_head = partial(self._active_head, heads, readers={})
 
         # Resolve active explicit link aliases for query identifiers to boost exact matches.
-        path_index_cache: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
-
-        async def cached_doc_index_by_path(scope_id: str, coll_id: str, target_path: str) -> list[dict[str, Any]]:
-            pkey = (scope_id, coll_id, target_path)
-            if pkey not in path_index_cache:
-                path_index_cache[pkey] = await self.store.doc_index_by_path(scope_id, coll_id, target_path)
-            return path_index_cache[pkey]
+        cached_doc_index_by_path = self._cached_path_lookup()
 
         alias_boost_docs: set[tuple[str, str]] = set()
         alias_boost_chunks: set[tuple[str, str, str]] = set()
@@ -1548,12 +1567,13 @@ class KnowledgeBase:
 
         run_out = direction in {"out", "both"} and cursor_phase != "in"
         if run_out:
+            lookup_path = self._cached_path_lookup()
             out_after = cursor_id if cursor_phase == "out" else None
             out_rows = await self.store.links_out(scope, doc_id, res_id, after_link_id=out_after, limit=limit + 1)
             for lrow in out_rows[:limit]:
                 target_rev = None
                 target_doc_id = None
-                for trow in await self.store.doc_index_by_path(scope, coll_id, lrow["target_path"]):
+                for trow in await lookup_path(scope, coll_id, lrow["target_path"]):
                     tgt_head = await self._active_head(heads, scope, trow["document_id"])
                     if tgt_head is not None and tgt_head.content.get("result_id") == trow["result_id"]:
                         target_rev = tgt_head.ref.revision
