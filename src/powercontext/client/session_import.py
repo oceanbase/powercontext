@@ -34,7 +34,11 @@ from powercontext.http import (
     ScopeDescriptor,
 )
 from powercontext.redaction import redact_known_secrets
-from powercontext_integration_lifecycle.git_worktree import workspace_paths
+from powercontext_integration_lifecycle.git_worktree import (
+    SHARED_WORKSPACE_INTEGRATION,
+    workspace_identity,
+    workspace_locations,
+)
 
 SUPPORTED_SESSION_IMPORT_HOSTS = ("codex",)
 _MAX_CONTENT_LENGTH = 200_000
@@ -567,15 +571,27 @@ def _session_binding_keys(session_id: str | None) -> tuple[ScopeBindingKey, ...]
 
 
 def _workspace_binding_keys(cwd: str) -> list[ScopeBindingKey]:
-    # Codex keys the Git top level; in a linked worktree that still exists, its main checkout's key follows.
-    return [
-        ScopeBindingKey(
-            integration="codex",
-            kind="workspace",
-            external_id=sha256(os.fsencode(Path(path).resolve(strict=False))).hexdigest(),
-        )
-        for path in workspace_paths(cwd, git_root=True)
-    ]
+    # Try the shared workspace key ahead of Codex's legacy key at both the checkout and, in a linked worktree, its main.
+    keys: list[ScopeBindingKey] = []
+    for shared_root, host_path in workspace_locations(cwd, git_root=True):
+        shared_id = workspace_identity(shared_root)
+        if shared_id is not None:
+            keys.append(
+                ScopeBindingKey(
+                    integration=SHARED_WORKSPACE_INTEGRATION,
+                    kind="workspace",
+                    external_id=shared_id,
+                )
+            )
+        if host_path is not None:
+            keys.append(
+                ScopeBindingKey(
+                    integration="codex",
+                    kind="workspace",
+                    external_id=sha256(os.fsencode(Path(host_path).expanduser().resolve())).hexdigest(),
+                )
+            )
+    return keys
 
 
 def _metadata(prompt: ImportedPrompt) -> dict[str, object]:

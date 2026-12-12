@@ -94,6 +94,18 @@ python3 "${HOME}/.gemini/config/plugins/powercontext/scripts/scope_binding.py" \
   --cwd "$PWD" --bind-scope "SCOPE_ID"
 ```
 
+- **绑定一次，所有宿主共用**：workspace 指向 Git 根目录，绑定写入跨宿主的 `shared` workspace 键（解析时优先于旧的 `antigravity` workspace 键），本机所有 PowerContext 宿主都会使用该 Scope。
+- **清除绑定**：`--clear-scope` 同时删除 `shared` 绑定与 Antigravity 的旧 workspace 绑定，其他宿主在该 checkout 上也随之解绑；仍保留升级前单宿主绑定的宿主会改用各自的旧绑定。
+- **Linked worktree**：未单独绑定的 linked Git worktree 使用主仓库的绑定；在 worktree 内绑定或清除只改动该 worktree 自己的绑定。
+
+<details>
+<summary>展开查看清除后恢复共享绑定、清理升级前旧绑定的步骤</summary>
+
+- **恢复共享绑定**：执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`，再对每个宿主执行 `powercontext scope resolve --integration <host> --cwd <DIR>` 核对解析结果，也可对照宿主诊断输出交叉检查。
+- **清理升级前的单宿主绑定**：为免以后清除时又改用这些旧绑定，请在主仓库（不是 linked worktree）中，按各宿主当初绑定时的目录与路径写法，逐个宿主执行 `powercontext scope binding clear --cwd <DIR> --integration <host>`，再在主仓库重新执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`。
+
+</details>
+
 ## 配置 Server 地址和提示词采集
 
 安装时设置 endpoint 或关闭提示词自动采集：

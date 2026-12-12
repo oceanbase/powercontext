@@ -85,16 +85,27 @@ approval_mode = "approve"
 - **优先级与绑定**：Session 启动时按 `POWERCONTEXT_CODEX_SCOPE_ID` -> 已有 Session binding -> 持久化 workspace binding -> Server 默认 Scope 顺序固定 Scope。`PreToolUse` 将该绑定注入所有数据类 MCP 工具（参数传入 `null` 等同于省略，Server 级控制面调用无 Scope 限制）。
 - **拒绝与降级**：无法解析绑定、载荷不完整或 Hook 报错时直接拒绝调用；仅当 Hook 进程未能启动或超过 10 秒超时未返回时，Codex 才按自身参数执行（仍受已保存凭据权限约束）。
 
-将当前 Git 根目录注册为持久化 workspace binding（不创建新 Scope）：
+将当前 Git 根目录注册为跨宿主共享的持久化 workspace binding（不创建新 Scope）：
 
 ```bash
 uv run --frozen --quiet --project "$PLUGIN_ROOT" python "$PLUGIN_ROOT/scripts/scope_binding.py" \
   --cwd "$PWD" --bind-scope "SCOPE_ID"
 ```
 
-在普通终端中将 `$PLUGIN_ROOT` 替换为插件目录（如缓存路径 `powercontext/powercontext/<version>` 或 `integrations/codex/plugins/powercontext`）；省略 `--bind-scope` 可查看解析结果，`--clear-scope` 仅移除绑定而不删数据。
+在普通终端中将 `$PLUGIN_ROOT` 替换为插件目录（如缓存路径 `powercontext/powercontext/<version>` 或 `integrations/codex/plugins/powercontext`）。
 
-未单独绑定的 linked Git worktree 沿用主仓库绑定；如需隔离，请在对应 worktree 内单独执行绑定（`powercontext session import` 在该 worktree 存在时同样适用）。
+- **绑定一次，所有宿主共用**：命令写入 `integration=shared`、`kind=workspace` 的绑定，外部身份为真实 Git 根路径的 SHA-256，解析时优先于旧的 `integration=codex` 绑定，本机所有 PowerContext 宿主都会使用该 Scope。
+- **查看解析结果**：省略 `--bind-scope` 可查看当前解析到的 Scope，加 `--diagnose` 可查看 `matched_key`（`"explicit"`、`"<integration>:<kind>:<id>"` 或 `"default"`）。
+- **清除绑定**：`--clear-scope` 同时删除该 checkout 的 `shared` 绑定与 Codex 的旧 workspace 绑定，不删除数据；其他宿主在该 checkout 上也随之解绑，仍保留升级前单宿主绑定的宿主会改用各自的旧绑定。
+- **Linked worktree**：未单独绑定的 linked Git worktree 沿用主仓库绑定；如需隔离，请在对应 worktree 内单独执行绑定（`powercontext session import` 在该 worktree 存在时同样适用）。
+
+<details>
+<summary>展开查看清除后恢复共享绑定、清理升级前旧绑定的步骤</summary>
+
+- **恢复共享绑定**：执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`，再对每个宿主执行 `powercontext scope resolve --integration <host> --cwd <DIR>` 核对解析结果，也可对照宿主诊断输出交叉检查。
+- **清理升级前的单宿主绑定**：为免以后清除时又改用这些旧绑定，请在主仓库（不是 linked worktree）中，按各宿主当初绑定时的目录与路径写法，逐个宿主执行 `powercontext scope binding clear --cwd <DIR> --integration <host>`，再在主仓库重新执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`。
+
+</details>
 
 ### 提示词召回边界
 

@@ -270,8 +270,17 @@ Desktop profile 请将 `--profile` 替换为 `desktop`（上述命令无法撤�
 - **显式写入拒绝**：显式 MCP 写入（包含嵌套 Handoff 状态、Draft 与准备载体）在审批发送前若检测到凭据或配置 token，会直接以 `secret_rejected` 拒绝（常规词如 `task-runner`、`risk-based` 不受影响）。
 - **MCP Scope 约束**：依赖 Scope 的 MCP 工具必须使用本轮路由元数据或运行时上下文中由宿主解析的 Scope（禁止通过 `resolve_scope_binding(allow_default=true)` 另选默认 Scope）；插件会拒绝越界 Scope 参数。
 - **转发安全与初始化**：插件启动时最多等待 5 秒完成可选 MCP 初始化（不阻塞正常对话）。原生 MCP 消息仅转发至固定端点并拒绝所有 HTTP 重定向。
-- **Scope 解析与 Worktree**：按 `POWERCONTEXT_DSH_SCOPE_ID` -> session workspace 持久 binding -> Server 默认 Scope 解析（缺少 workspace 时使用 Server 默认 Scope，不以进程工作目录推导 ID）。未单独绑定的 linked Git worktree 会共享主仓库绑定（基于 Git 返回的真实路径，建立主仓库绑定时路径不应包含符号链接）。
+- **Scope 解析**：按 `POWERCONTEXT_DSH_SCOPE_ID` -> 当前 checkout 的跨宿主 `shared` workspace binding（取真实 Git 根路径，优先于 DSH 旧的目录 binding）-> Server 默认 Scope 解析（缺少 workspace 时使用 Server 默认 Scope，不以进程工作目录推导 ID）。
+- **共享绑定与 Worktree**：通过 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` 或其他宿主的绑定脚本绑定一次 checkout，DSH 在它的子目录与符号链接路径下都会使用该绑定；未单独绑定的 linked Git worktree 使用主仓库的绑定。通过 CLI 或任一宿主清除 checkout 绑定，会删除所有宿主共用的 `shared` 绑定，仍保留升级前单宿主绑定的宿主会改用各自的旧绑定。
 - **Handoff 原值传递**：`mcp__powercontext__handoff_current_work` 直接采集边界并返回 `{boundary, handoff}`，将完整 `handoff` 成员按 `selection: "prepared"` 传给 `mcp__powercontext__continue_handoff`；底层 `capture/activate/finalize` 流程也需完整原样传递 `draft` 与最终结果。
+
+<details>
+<summary>展开查看清除后恢复共享绑定、清理升级前旧绑定的步骤</summary>
+
+- **恢复共享绑定**：执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`，再对每个宿主执行 `powercontext scope resolve --integration <host> --cwd <DIR>` 核对解析结果，也可对照宿主诊断输出交叉检查。
+- **清理升级前的单宿主绑定**：为免以后清除时又改用这些旧绑定，请在主仓库（不是 linked worktree）中，按各宿主当初绑定时的目录与路径写法，逐个宿主执行 `powercontext scope binding clear --cwd <DIR> --integration <host>`，再在主仓库重新执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`。
+
+</details>
 
 ## 排查 MCP 和命令的直接调用失败
 

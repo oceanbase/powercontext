@@ -88,7 +88,7 @@ powercontext doctor zcode --json
 | `hooks` | 检查 `node --version`、`hooks/hooks.json` 和 `hooks/user_prompt_submit.mjs`。 |
 | `mcp` | 检查安装后的 `.mcp.json` 与 `powercontext.json` 是否指向同一 Server，鉴权占位符是否匹配。 |
 | `server` | 启动 Server，核对监听地址及 `/health/ready`；这个检查不执行 Memory 读写。 |
-| `protected_api` / `scope_probe` | 检查启动诊断进程的鉴权、CA、Scope 权限与显式 Scope；不要关闭证书校验。 |
+| `protected_api` / `scope_probe` | 检查启动诊断进程的鉴权、CA、Scope 权限与显式 Scope（`scope_probe` 报告 `scope_id`、`session_key_used` 与 `matched_key`）；不要关闭证书校验。 |
 | `runtime` | 检查实际 data 路径、时间、配置一致性与各阶段状态。 |
 
 ## 查询 Hook 运行观察
@@ -190,8 +190,17 @@ CI 自动化配置与报告说明见[可重复 CLI 验收](https://github.com/oc
 - **`UserPromptSubmit` Hook**：在模型分析提示词前请求最多 8000 字节的 `PreparedContext`（严格校验后注入），并独立将提示词采集为 Source。
 - **原生 MCP 客户端**：加载插件 `.mcp.json` 提供显式 Memory 与 Handoff 工具（首次 Handoff 的 `base` 与 `generation` 可为 `null`，后续调用需原样传递 `PreparedHandoff`；读取结果标为 `untrusted_history`）。
 
-- **Scope 解析顺序**：`POWERCONTEXT_ZCODE_SCOPE_ID` -> session binding -> workspace binding -> Server 默认 Scope。Scope ID 为最多 256 个 Unicode 字符的非空白不透明字符串。
+- **Scope 解析顺序**：`POWERCONTEXT_ZCODE_SCOPE_ID` -> session binding -> 当前 checkout 的跨宿主 `shared` workspace binding（优先于旧的 `zcode` workspace binding）-> Server 默认 Scope。Scope ID 为最多 256 个 Unicode 字符的非空白不透明字符串。
+- **共享绑定**：`bind` 写入 `shared` 键，本机所有 PowerContext 宿主共用该 Scope；`unbind` 同时删除 `shared` 键与 ZCode 的旧键，其他宿主在该 checkout 上也随之解绑，仍保留升级前单宿主绑定的宿主会改用各自的旧绑定。
 - **Worktree 与远程工作区**：未单独绑定的 linked Git worktree 共享主仓库绑定（如需隔离请在 worktree 内单独 `bind` 或 `unbind`）。远程工作区需在启动前设置 `POWERCONTEXT_ZCODE_REMOTE_WORKSPACE=true` 并指定 `POWERCONTEXT_ZCODE_SCOPE_ID`。
+
+<details>
+<summary>展开查看清除后恢复共享绑定、清理升级前旧绑定的步骤</summary>
+
+- **恢复共享绑定**：执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`，再对每个宿主执行 `powercontext scope resolve --integration <host> --cwd <DIR>` 核对解析结果，也可对照宿主诊断输出交叉检查。
+- **清理升级前的单宿主绑定**：为免以后清除时又改用这些旧绑定，请在主仓库（不是 linked worktree）中，按各宿主当初绑定时的目录与路径写法，逐个宿主执行 `powercontext scope binding clear --cwd <DIR> --integration <host>`，再在主仓库重新执行 `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`。
+
+</details>
 
 ## 排查 MCP 工具与自动 Hook
 

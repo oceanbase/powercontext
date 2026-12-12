@@ -307,6 +307,9 @@ def test_zcode_doctor_uses_installed_url_with_stale_environment_override(
         assert report["checks"]["server"]["status"] == ("ok" if readiness == "ready" else "degraded")
         assert "transport" not in report["checks"]
         assert report["checks"]["protected_api"]["status"] == "ok"
+        assert report["checks"]["scope_probe"]["status"] == "ok"
+        assert report["checks"]["scope_probe"]["checks"]["scope_id"] == "scope-probe"
+        assert "matched_key" in report["checks"]["scope_probe"]["checks"]
         assert report["checks"]["mcp_session"]["status"] == "skipped"
         monkeypatch.delenv("POWERCONTEXT_ZCODE_SERVER_URL")
         monkeypatch.delenv("POWERCONTEXT_CLIENT_SERVER_URL")

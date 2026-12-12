@@ -23,6 +23,7 @@ import { authenticationRejection, bodyFailureDetails, type BodyFailureDetails, I
 import type { PluginRuntime } from './invoke.ts'
 import { OPERATIONS, type OperationId } from './operations.generated.ts'
 import { PREPARED_CONTEXT_SCHEMA, validatePreparedContext } from './prepared-context.ts'
+import { sessionCwd, workspaceBindingKeys } from './scope.ts'
 
 export interface DoctorCheck extends BodyFailureDetails {
   state: 'ok' | 'failed' | 'degraded' | 'skipped'
@@ -36,6 +37,7 @@ export interface DoctorCheck extends BodyFailureDetails {
   dependencies?: Record<string, string>
   operations?: string[]
   tools?: string[]
+  matched_key?: string
 }
 
 const CORE_OPERATIONS: OperationId[] = [
@@ -361,9 +363,11 @@ export async function diagnoseServer(
   let scopeId: string | undefined
   checks.scope = await probe('resolve_scope_binding', async () => {
     scopeId = await runtime.resolveScope(cwd, signal)
-    return scopeId ? check('resolve_scope_binding', 'scope_resolved', 'The Server resolved the current session Scope.', undefined, 'ok')
-      : check('resolve_scope_binding', 'unscoped', 'Scope resolution returned no usable Scope.',
+    if (!scopeId) {
+      return check('resolve_scope_binding', 'unscoped', 'Scope resolution returned no usable Scope.',
         'Check the explicit Scope override, workspace binding and Server default Scope. Doctor does not create bindings.')
+    }
+    return check('resolve_scope_binding', 'scope_resolved', 'The Server resolved the current session Scope.', undefined, 'ok')
   })
   checks.prepare = scopeId ? await probe('prepare_context', async () => {
     const response = await runtime.client.request('prepare_context', {
@@ -382,6 +386,45 @@ export async function diagnoseServer(
         : 'The prepare route returned valid context; Doctor discarded the content without injecting it.')
   }) : check('prepare_context', 'scope_unavailable', 'Not checked because the current Scope could not be resolved.',
     'Resolve the Scope check first.', 'skipped')
+  if (scopeId && checks.scope.state === 'ok' && !signal?.aborted) {
+    if (runtime.config.scopeId) {
+      checks.scope.matched_key = 'explicit'
+    } else {
+      const workspace = sessionCwd(cwd)
+      if (workspace) {
+        const keySignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(1500)]) : AbortSignal.timeout(1500)
+        let keyProbeFailed = false
+        for (const candidate of await workspaceBindingKeys(workspace)) {
+          if (keySignal.aborted) {
+            keyProbeFailed = true
+            break
+          }
+          try {
+            const single = await runtime.client.request('resolve_scope_binding', {
+              explicit_scope_id: undefined,
+              allow_default: false,
+              binding_keys: [candidate],
+            }, keySignal)
+            const singleScope = record(single.value) && typeof single.value.scope_id === 'string'
+              ? single.value.scope_id.trim() : ''
+            if (singleScope) {
+              checks.scope.matched_key = `${candidate.integration}:${candidate.kind}:${candidate.external_id}`
+              break
+            }
+          } catch (error) {
+            if (error instanceof ServerResponseError && error.statusCode === 404 && error.code === 'scope_not_found') {
+              continue
+            }
+            keyProbeFailed = true
+            break
+          }
+        }
+        if (!keyProbeFailed && !checks.scope.matched_key) {
+          checks.scope.matched_key = 'default'
+        }
+      }
+    }
+  }
   checks.mcp_catalog = nativeMcpCatalog(toolCatalog, toolScope)
   return {
     ok: Object.entries(checks).every(([name, value]) => (name === 'mcp_catalog' && value.code !== 'legacy_memory_operation_unsupported') || value.state === 'ok'),

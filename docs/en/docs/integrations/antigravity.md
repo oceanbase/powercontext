@@ -95,6 +95,10 @@ python3 "${HOME}/.gemini/config/plugins/powercontext/scripts/scope_binding.py" \
   --cwd "$PWD" --bind-scope "SCOPE_ID"
 ```
 
+The workspace is the Git root. Binding writes the cross-host `shared` workspace key, resolved ahead of any legacy `antigravity` workspace key, so binding a checkout once applies across every PowerContext host on the machine. A linked Git worktree that has no workspace binding of its own uses its main checkout's binding; binding and clearing there change only the worktree's own binding.
+
+`--clear-scope` removes both the shared binding and Antigravity's legacy workspace binding, which also unbinds the checkout for every other host; hosts that still have older per-host bindings return to them. To restore a shared Scope, re-bind with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and verify each host with `powercontext scope resolve --integration <host> --cwd <DIR>` (optionally cross-checking host diagnostics). To retire pre-upgrade per-host bindings so they do not return on a later clear, run `powercontext scope binding clear --cwd <DIR> --integration <host>` once per host in the main checkout (not a linked worktree) at the directory and path spelling that host originally bound, then re-bind the main checkout.
+
 ## Configure the Server endpoint and prompt capture
 
 Set the endpoint or disable automatic prompt capture during setup:

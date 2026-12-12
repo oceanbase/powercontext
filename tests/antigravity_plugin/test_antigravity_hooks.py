@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib
 import io
 import json
@@ -35,6 +36,7 @@ from fastmcp import Client
 from powercontext.http._generated import operations as generated_operations
 from powercontext.server.app import create_app
 from powercontext.server.mcp import create_mcp_server
+from tests.git_worktree_support import ScopeBindings, check_shared_workspace_precedence, make_git_layout
 
 _PLUGIN_ROOT = Path(__file__).resolve().parents[2] / "integrations" / "antigravity" / "plugins" / "powercontext"
 _FIXTURES = Path(__file__).resolve().parent / "fixtures" / "recorded_antigravity_payloads.json"
@@ -206,6 +208,50 @@ def test_resolve_cwd_prioritizes_workspace_paths_and_never_falls_back_to_getcwd(
     )
     assert antigravity_host.resolve_cwd({"cwd": str(tmp_path)}) == str(tmp_path)
     assert antigravity_host.resolve_cwd({}) is None
+
+
+def test_workspace_resolution_keeps_existing_antigravity_bindings_behind_shared_keys(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    scope_binding = importlib.import_module("powercontext_lifecycle.scope_binding")
+    layout = make_git_layout(tmp_path, monkeypatch)
+    bindings = ScopeBindings()
+
+    def request(path, payload, *, host, settings, deadline, method="POST"):
+        if path == "/v1/scope-bindings/resolve":
+            return {"scope_id": bindings.resolve(payload["binding_keys"])}
+        if path == "/v1/scope-bindings":
+            bindings.set(payload["key"], payload["scope_id"])
+            return {"scope_id": payload["scope_id"]}
+        return {"cleared": bindings.clear(payload["key"])}
+
+    monkeypatch.setattr(scope_binding, "_request_json", request)
+    host = antigravity_host.ANTIGRAVITY
+    settings = AntigravityPluginSettings.from_environment().scope_binding_settings()
+    deadline = float("inf")
+    worktree_id = hashlib.sha256(os.fsencode(layout.worktree)).hexdigest()
+    checkout_id = hashlib.sha256(os.fsencode(layout.checkout)).hexdigest()
+
+    # A binding that --bind-scope wrote before shared keys stays reachable behind each level's shared key.
+    assert scope_binding.binding_keys(host, str(layout.worktree_sub), session_id="conversation-a") == [
+        {"integration": "antigravity", "kind": "session", "external_id": "conversation-a"},
+        {"integration": "shared", "kind": "workspace", "external_id": worktree_id},
+        {"integration": "antigravity", "kind": "workspace", "external_id": worktree_id},
+        {"integration": "shared", "kind": "workspace", "external_id": checkout_id},
+        {"integration": "antigravity", "kind": "workspace", "external_id": checkout_id},
+    ]
+    check_shared_workspace_precedence(
+        bindings=bindings,
+        checkout=layout.checkout_sub,
+        legacy_key={"integration": "antigravity", "kind": "workspace", "external_id": checkout_id},
+        resolve=lambda cwd: scope_binding.resolve_scope_id(
+            host, str(cwd), session_id=None, settings=settings, deadline=deadline
+        ),
+        bind=lambda cwd, scope_id: scope_binding.bind_scope(
+            host, str(cwd), scope_id, settings=settings, deadline=deadline
+        ),
+        clear=lambda cwd: scope_binding.clear_scope_binding(host, str(cwd), settings=settings, deadline=deadline),
+    )
 
 
 def test_settings_defaults_bootstrap_false_and_native_capture_prompts(

@@ -1699,8 +1699,11 @@ def test_scope_resolution_uses_session_workspace_and_server_default(tmp_path, he
 
     status = json.loads(provider.handle_slash_command("scope status"))
     assert status["active_scope_id"] == client.default_scope_id
-    assert [key["kind"] for key in client.resolved_binding_keys] == ["session", "workspace"]
-    assert all(key["integration"] == "hermes" for key in client.resolved_binding_keys)
+    assert [(key["integration"], key["kind"]) for key in client.resolved_binding_keys] == [
+        ("hermes", "session"),
+        ("shared", "workspace"),
+        ("hermes", "workspace"),
+    ]
     provider.shutdown()
 
 
@@ -1736,11 +1739,12 @@ def test_a_linked_worktree_resolves_to_its_checkouts_binding_until_it_has_its_ow
     )
     with provider_in(layout.worktree_sub):
         pass
-    # The first workspace key is still the hash of the resolved working directory, so existing bindings keep matching.
-    assert [key["external_id"] for key in client.resolved_binding_keys] == [
-        "session-1",
-        hashlib.sha256(os.fsencode(layout.worktree_sub)).hexdigest(),
-        hashlib.sha256(os.fsencode(layout.checkout_sub)).hexdigest(),
+    assert [(key["integration"], key["external_id"]) for key in client.resolved_binding_keys] == [
+        ("hermes", "session-1"),
+        ("shared", hashlib.sha256(os.fsencode(layout.worktree)).hexdigest()),
+        ("hermes", hashlib.sha256(os.fsencode(layout.worktree_sub)).hexdigest()),
+        ("shared", hashlib.sha256(os.fsencode(layout.checkout)).hexdigest()),
+        ("hermes", hashlib.sha256(os.fsencode(layout.checkout_sub)).hexdigest()),
     ]
 
 

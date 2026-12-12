@@ -63,11 +63,14 @@ commands. Hermes 0.20.4 does not provide enough invocation context to route gate
 companion rejects gateway invocations; use the provider's Hermes tools in gateway sessions.
 
 The provider uses `http://127.0.0.1:8000` by default. The Server resolves an explicit Scope first, then durable session
-and workspace bindings, and finally its default Scope. Hermes hashes the workspace path only as an external binding
-key; it does not generate Scope IDs from profiles, users, repositories, or directories. In a linked Git worktree that
-has no workspace binding of its own, resolution uses the binding of the same directory in the main checkout, so a
-checkout's binding also covers its linked worktrees. A binding made in the worktree takes precedence, and binding or
-clearing there changes only the worktree's own binding.
+bindings, the checkout's cross-host `shared` workspace binding (real Git root path) ahead of Hermes's legacy directory
+binding, and finally its default Scope. Hermes hashes the workspace path only as an external binding key; it does not
+generate Scope IDs from profiles, users, repositories, or directories. Binding a checkout writes the `shared` workspace
+key so every PowerContext host shares the Scope, while clearing removes both the shared binding and Hermes's legacy
+binding (which also removes the shared binding for every other host, returning hosts that still have older per-host
+bindings to them; re-bind with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>` and verify each host with `powercontext scope resolve --integration <host> --cwd <DIR>` (optionally cross-checking host diagnostics); to retire pre-upgrade per-host bindings so they do not return on a later clear, run `powercontext scope binding clear --cwd <DIR> --integration <host>` once per host in the main checkout (not a linked worktree) at the directory and path spelling that host originally bound, then re-bind the main checkout with `powercontext scope binding set <SCOPE_ID> --cwd <DIR>`). In a linked Git worktree that has no workspace binding of its own, resolution uses the main checkout's
+binding; a binding made in the worktree takes precedence, and binding or clearing there changes only the worktree's own
+binding.
 
 ## Configure the connection
 
