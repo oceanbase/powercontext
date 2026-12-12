@@ -335,3 +335,56 @@ def test_edit_split_table_body_keeps_copied_prefix_and_authored_links_distinct(t
             await apply(f"{copied.removeprefix(label)} authored {label}", 1)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+def test_split_header_and_identical_body_link_own_their_actual_source_cells(mode):
+    spelling = "[same](d.md)"
+    first = f"| {'A' * 90} | {'w' * 500} BODY {spelling} |"
+    source = f"| id | {'x' * 245} {spelling} |\n| --- | --- |\n{first}\n| z | ok |"
+    chunks = parse(source.encode(), "a.md", {"max_chars": 360, "overlap": 0, "table_row_mode": mode})
+    origins = {c["chunk_id"]: c for c in chunks}
+    links = [origins[e["source_chunk_id"]] for e in extract_markdown_links(chunks, "a.md")]
+    assert len(links) == 2
+    assert [(c["row_id"], spelling in c["text"]) for c in links] == [("t0:r0", True), ("t0:r1", True)]
+    assert "BODY " + spelling in links[0]["text"]
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+def test_repeated_anchor_never_claims_later_body_link_with_same_spelling(mode):
+    spelling = "[same](d.md)"
+    source = f"| {spelling} | note |\n| --- | --- |\n| first | ordinary |\n| id | {'w' * 960} BODY {spelling} |"
+    chunks = parse(source.encode(), "a.md", {"max_chars": 360, "overlap": 0, "table_row_mode": mode})
+    origins = {c["chunk_id"]: c for c in chunks}
+    links = [origins[e["source_chunk_id"]] for e in extract_markdown_links(chunks, "a.md")]
+    assert len(links) == 2
+    assert links[0]["row_id"] == "t0:r0"
+    assert links[1]["part_index"] > 0 and "BODY " + spelling in links[1]["text"]
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+def test_cut_occurrences_sharing_reference_retain_independent_evidence(mode):
+    source = (
+        f"| id | {'x' * 245} [hdr][r] |\n| --- | --- |\n"
+        f"| {'A' * 90} | {'w' * 600} |\n| {'B' * 90} | {'y' * 203} [body][r] {'z' * 400} |\n\n[r]: dict.md"
+    )
+    chunks = parse(source.encode(), "a.md", {"max_chars": 360, "overlap": 0, "table_row_mode": mode})
+    origins = {c["chunk_id"]: c for c in chunks}
+    edges = extract_markdown_links(chunks, "a.md")
+    assert {e["anchor_text"]: e["target_path"] for e in edges} == {"hdr": "dict.md", "body": "dict.md"}
+    assert len(edges) == 2
+    for edge in edges:
+        text = origins[edge["source_chunk_id"]]["text"]
+        assert f"[{edge['anchor_text']}][r]" in text and "[R]: <dict.md>" in text
+        assert len(text) <= 360
+
+
+@pytest.mark.parametrize("mode", ["packed", "per_row"])
+def test_cut_reference_image_keeps_its_reference_without_creating_an_edge(mode):
+    source = (
+        f"| id | label |\n| --- | --- |\n| {'A' * 90} | {'w' * 216} ![diagram][img] {'z' * 400} |\n\n[img]: diagram.png"
+    )
+    chunks = parse(source.encode(), "a.md", {"max_chars": 360, "overlap": 0, "table_row_mode": mode})
+    assert all(len(c["text"]) <= 360 for c in chunks)
+    assert any("![diagram][img]" in c["text"] and "[IMG]: <diagram.png>" in c["text"] for c in chunks)
+    assert extract_markdown_links(chunks, "a.md") == []

@@ -22,7 +22,7 @@ import json
 import os
 import posixpath
 import re
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict, deque
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
@@ -35,6 +35,7 @@ from urllib.parse import unquote
 from uuid import uuid4
 
 from markdown_it import MarkdownIt
+from markdown_it.rules_inline import image as parse_inline_image
 from markdown_it.rules_inline import link as parse_inline_link
 from PIL import Image
 from pydantic import Field, FiniteFloat, TypeAdapter
@@ -555,71 +556,61 @@ def _format_table_header(headers: tuple[str, ...]) -> str:
     return f"{_format_table_row(headers)}\n{sep}"
 
 
-def _oversized_row_cells(headers: tuple[str, ...], row: tuple[str, ...], maximum: int) -> list[tuple[str, str]]:
-    limit = max(8, min(32, maximum // 6))
-    names = [headers[i] if i < len(headers) else f"col{i}" for i in range(len(row))]
-    if all(len(name) <= limit for name in names):
-        return list(zip(names, row, strict=True))
+@dataclass(frozen=True)
+class _TableText:
+    """Rendered text and the original header/body markup spans it still contains."""
 
-    # Keep full column names in searchable evidence. If the label itself takes
-    # too much of the row budget, split it with its value under a stable ordinal.
-    cells = []
-    for index, (name, value) in enumerate(zip(names, row, strict=True), start=1):
-        if len(name) <= maximum // 3:
-            cells.append((name, value))
-        else:
-            cells.append((f"Column {index}", f"{name}: {value}"))
-    return cells
+    text: str
+    # (start, end, is_header, occurrence index); negative indices identify images.
+    spans: tuple[tuple[int, int, bool, int], ...] = ()
+
+    def join(self, separator, other):
+        offset = len(self.text) + len(separator)
+        shifted = tuple((start + offset, end + offset, header, index) for start, end, header, index in other.spans)
+        return _TableText(self.text + separator + other.text, self.spans + shifted)
+
+    def cut(self, start, end):
+        if start == 0 and end >= len(self.text):
+            return self
+        # Spans are ordered by their source offset. A partial occurrence
+        # cannot provide evidence for a link that crossed the cut.
+        first = bisect_left(self.spans, (start,))
+        last = bisect_left(self.spans, (end,))
+        kept = tuple((a - start, b - start, h, i) for a, b, h, i in self.spans[first:last] if b <= end)
+        return _TableText(self.text[start:end], kept)
 
 
-def _split_oversized_row(
-    headers: tuple[str, ...],
-    row: tuple[str, ...],
-    maximum: int,
-    row_id: str,
-) -> list[tuple[str, int, int]]:
-    """Split an oversized single table row with bounded header prefixes and guaranteed progress."""
+def _split_oversized_row(headers, row, maximum):
+    """Render bounded row pieces while keeping the origin of each copied label and cell."""
     max_anchor = max(16, maximum // 3)
-    cells = _oversized_row_cells(headers, row, maximum)
-    pairs = [f"{label}: {value}" for label, value in cells]
-    anchor = pairs[0] if len(row) > 1 and len(pairs[0]) <= max_anchor else ""
-    if anchor and len(anchor) + len(pairs[1]) + 3 <= max_anchor:
-        anchor = f"{anchor} | {pairs[1]}"
+    cells = [
+        (header, value)
+        if len(header.text) <= maximum // 3
+        else (_TableText(f"Column {index}"), header.join(": ", value))
+        for index, (header, value) in enumerate(zip(headers, row, strict=True), start=1)
+    ]
+    pairs = [label.join(": ", value) for label, value in cells]
+    anchor = pairs[0] if len(row) > 1 and len(pairs[0].text) <= max_anchor else _TableText("")
+    if anchor.text and len(anchor.text) + len(pairs[1].text) + 3 <= max_anchor:
+        anchor = anchor.join(" | ", pairs[1])
         rest_start = 2
     else:
-        rest_start = int(bool(anchor))
+        rest_start = int(bool(anchor.text))
 
-    segments: list[str] = []
-    for label, val in cells[rest_start:]:
-        prefix = f"{label}: "
-        # Reserve space for optional anchor + separator + column label so step is strictly >= 1.
-        prefix_budget = (len(anchor) + 3 if anchor else 0) + len(prefix)
-        step = max(1, maximum - prefix_budget)
-        if len(val) <= step:
-            segments.append(f"{prefix}{val}")
-            continue
-        for pos in range(0, len(val), step):
-            segments.append(f"{prefix}{val[pos : pos + step]}")
-
-    if not segments:
-        segments = [anchor[:maximum]] if anchor else [""]
-        anchor = ""
-
-    grouped: list[str] = []
+    grouped = []
     current = anchor
-    for seg in segments:
-        candidate = f"{current} | {seg}" if current else seg
-        if len(candidate) <= maximum:
-            current = candidate
-        else:
-            if current:
-                grouped.append(current[:maximum])
-            with_anchor = f"{anchor} | {seg}" if anchor else seg
-            current = with_anchor if len(with_anchor) <= maximum else seg[:maximum]
-    if current:
-        grouped.append(current[:maximum])
-    total = len(grouped)
-    return [(text, idx, total) for idx, text in enumerate(grouped)]
+    for label, value in cells[rest_start:]:
+        prefix_budget = (len(anchor.text) + 3 if anchor.text else 0) + len(label.text) + 2
+        step = max(1, maximum - prefix_budget)
+        for start in range(0, max(1, len(value.text)), step):
+            segment = label.join(": ", value.cut(start, start + step))
+            if current.text and len(current.text) + 3 + len(segment.text) > maximum:
+                grouped.append(current.cut(0, maximum))
+                current = anchor if len(anchor.text) + 3 + len(segment.text) <= maximum else _TableText("")
+            current = current.join(" | ", segment) if current.text else segment
+    if current.text or not grouped:
+        grouped.append(current.cut(0, maximum))
+    return grouped
 
 
 class MarkdownLink(TypedDict):
@@ -683,54 +674,60 @@ def _source_links(value, environment):
                 yield bases[line] + begin - starts[line], bases[last] + finish - starts[last], _link_at(children, i)
 
 
-def _visible_link_locator(texts):
-    """Return successive rendered chunk positions for each authored link."""
-    parts = defaultdict(list)
-    for i, text in enumerate(texts):
-        for link in _inline_links(_TABLE_MD.parse(text, {})):
-            parts[link["anchor"], link["href"]].append(i)
-    positions = {key: iter(indices) for key, indices in parts.items()}
-
-    def take_part(link):
-        indices = positions.get((link["anchor"], link["href"]))
-        return next(indices, None) if indices is not None else None
-
-    return take_part
+def _positioned_image(state, silent):
+    start, count = state.pos, len(state.tokens)
+    matched = parse_inline_image(state, silent)
+    if matched and not silent:
+        state.tokens[count].meta["source_span"] = (start, state.pos)
+    return matched
 
 
-def _split_table_link_origins(texts, header_links, pending_headers, row_links, final_snippets):
-    take_part = _visible_link_locator(texts)
+_TABLE_SOURCE_MD = MarkdownIt("commonmark")
+_TABLE_SOURCE_MD.inline.ruler.at("link", _positioned_link)
+_TABLE_SOURCE_MD.inline.ruler.at("image", _positioned_image)
 
-    header_positions = [[] for _ in texts]
-    for index, link in list(pending_headers.items()):
-        part = take_part(link)
-        if part is not None:
-            header_positions[part].append(index)
-            del pending_headers[index]
 
-    if pending_headers and final_snippets is not None:
-        for index, snippet in final_snippets():
-            if snippet:
-                header_positions.append([index])
-                texts.append(snippet)
-            else:
-                # The authored link itself exceeds the budget. Retain its row locator.
-                header_positions[0].append(index)
+def _table_source_cells(cells, environment, *, header):
+    """Record Markdown spelling and unique source occurrence, even for identical destinations."""
+    pieces, markup = [], {}
+    next_link = 0
+    next_image = -1
+    for cell in cells:
+        spans = []
+        if "[" in cell:
+            children = _TABLE_SOURCE_MD.parseInline(cell, environment)[0].children or ()
+            for pos, token in enumerate(children):
+                if not (span := token.meta.get("source_span")):
+                    continue
+                if token.type == "link_open":
+                    index, next_link = next_link, next_link + 1
+                    link = _link_at(children, pos)
+                else:
+                    index, next_image = next_image, next_image - 1
+                    link = None
+                start, end = span
+                markup[header, index] = (cell[start:end], link)
+                spans.append((start, end, header, index))
+        pieces.append(_TableText(cell, tuple(spans)))
+    return pieces, markup
 
-    by_part = [[] for _ in texts]
-    for link in row_links:
-        by_part[take_part(link) or 0].append(link)
 
-    def provenance(idx):
-        indices = sorted(header_positions[idx])
-        origin = {"table_body_links": by_part[idx]}
-        if indices:
-            origin["table_header_links"] = [header_links[i] for i in indices]
-            if len(indices) != len(header_links):
-                origin["table_header_indices"] = indices
-        return origin
+def _table_evidence_positions(parts):
+    positions = {}
+    for idx, part in enumerate(parts):
+        for _, _, header, index in part.spans:
+            positions.setdefault((header, index), idx)
+    return positions
 
-    return [(text, idx, len(texts), provenance(idx)) for idx, text in enumerate(texts)]
+
+def _table_part_origin(header_links, indices, body_links):
+    origin = {"table_body_links": body_links}
+    if indices:
+        indices.sort()
+        origin["table_header_links"] = [header_links[i] for i in indices]
+        if len(indices) != len(header_links):
+            origin["table_header_indices"] = indices
+    return origin
 
 
 class TableChunk(TypedDict):
@@ -765,15 +762,9 @@ def _chunk_table(  # noqa: C901
 
     # Preserve source occurrences before formatting repeats the same header in every
     # chunk (and before oversized-row formatting truncates or repeats column labels).
-    def cell_links(cells):
-        return [
-            link for cell in cells if "[" in cell for link in _inline_links(_TABLE_MD.parseInline(cell, environment))
-        ]
-
-    header_links = cell_links(table.headers)
-    # A split header may first appear intact on a later row. Keep the authored
-    # occurrence indices until each has a chunk that displays its evidence.
-    pending_headers = dict(enumerate(header_links))
+    header_cells, header_markup = _table_source_cells(table.headers, environment, header=True)
+    header_links = [link for _, link in header_markup.values() if link is not None]
+    pending_headers = set(header_markup)
 
     def whole_header_origin(first_slice):
         pending_headers.clear()
@@ -785,65 +776,51 @@ def _chunk_table(  # noqa: C901
         definitions = required_references(text, environment)
         return "\n\n" + "\n".join(definitions.values()) if definitions else ""
 
-    def missing_reference_snippets(row, suffix, resolved):
-        included = {line for text, _, _ in resolved for line in text.splitlines()}
-        missing = set(suffix.strip().splitlines()) - included
-        supplements = []
-        if missing:
-            for cell in (*table.headers, *row):
-                if "[" not in cell:
-                    continue
-                for start, end, _ in _source_links(cell, environment):
-                    spelling = cell[start:end]
-                    definitions = definition_suffix(spelling)
-                    if missing.intersection(definitions.strip().splitlines()):
-                        snippet = spelling + definitions
-                        if len(snippet) > maximum:
-                            raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
-                        supplements.append(snippet)
-                        missing.difference_update(definitions.strip().splitlines())
-            if missing:
-                raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
-            return supplements
-        return []
+    def append_evidence(texts, spelling):
+        definitions = definition_suffix(spelling)
+        snippet = spelling + definitions
+        if len(snippet) <= maximum:
+            texts.append(snippet)
+            return len(texts) - 1
+        if definitions:
+            raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
+        # An inline link wider than the budget retains its source row locator.
+        return 0
 
-    def final_header_snippets():
-        # All rows have been cut through these header links. Preserve the
-        # original inline syntax and any referenced definition in a bounded part.
-        snippets = {}
-        for cell in table.headers:
-            children = _SOURCE_MD.parseInline(cell, environment)[0].children or ()
-            for i, token in enumerate(children):
-                if span := token.meta.get("source_span"):
-                    link = _link_at(children, i)
-                    spelling = cell[span[0] : span[1]]
-                    snippet = spelling + definition_suffix(spelling)
-                    if len(snippet) <= maximum:
-                        snippets.setdefault((link["anchor"], link["href"]), snippet)
-        for index, link in pending_headers.items():
-            yield index, snippets.get((link["anchor"], link["href"]))
-
-    def oversized_parts(row, row_id, suffix, *, last_row):
+    def oversized_parts(row, suffix, *, last_row):
         budget = maximum - len(suffix)
         if budget < 32:
             raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
-        parts = _split_oversized_row(table.headers, row, budget, row_id)
-        resolved = [(text + definition_suffix(text), idx, total) for text, idx, total in parts]
-        if suffix and (extra := missing_reference_snippets(row, suffix, resolved)):
-            texts = extra + [text for text, _, _ in resolved]
-            resolved = [(text, idx, len(texts)) for idx, text in enumerate(texts)]
-        # A long row can split a link across chunks. Its first part remains a
-        # valid row locator; prefer the actual part when the link is intact.
-        if not header_links and all("[" not in cell for cell in (*table.headers, *row)):
-            # Plain slices have no link syntax to reinterpret. Keep their existing chunk identities.
-            return [(text, idx, total, {}) for text, idx, total in resolved]
-        return _split_table_link_origins(
-            [text for text, _, _ in resolved],
-            header_links,
-            pending_headers,
-            cell_links(row),
-            final_header_snippets if last_row else None,
-        )
+        cells, row_markup = _table_source_cells(row, environment, header=False)
+        parts = _split_oversized_row(header_cells, cells, budget)
+        if not header_markup and not row_markup and all("[" not in cell for cell in (*table.headers, *row)):
+            return [(part.text, idx, len(parts), {}) for idx, part in enumerate(parts)]
+
+        markup = header_markup | row_markup
+        texts = [part.text + definition_suffix(part.text) for part in parts]
+        positions = _table_evidence_positions(parts)
+        headers_by_part = defaultdict(list)
+        bodies_by_part = defaultdict(list)
+        for key, (spelling, link) in markup.items():
+            header, index = key
+            if header and key not in pending_headers:
+                continue
+            idx = positions.get(key)
+            if idx is None:
+                if header and not last_row:
+                    continue
+                idx = append_evidence(texts, spelling)
+            if header:
+                pending_headers.discard(key)
+            if link is not None:
+                if header:
+                    headers_by_part[idx].append(index)
+                else:
+                    bodies_by_part[idx].append(link)
+        return [
+            (text, idx, len(texts), _table_part_origin(header_links, headers_by_part[idx], bodies_by_part[idx]))
+            for idx, text in enumerate(texts)
+        ]
 
     if table_row_mode == "per_row":
         for row_idx, row in enumerate(table.rows):
@@ -867,7 +844,7 @@ def _chunk_table(  # noqa: C901
                 }
             else:
                 for text, p_idx, p_total, origin in oversized_parts(
-                    row, row_id, suffix, last_row=row_idx == len(table.rows) - 1
+                    row, suffix, last_row=row_idx == len(table.rows) - 1
                 ):
                     yield {
                         **origin,
@@ -939,9 +916,7 @@ def _chunk_table(  # noqa: C901
             if flushed is not None:
                 yield flushed
             row_id = f"{table.table_id}:r{row_idx}"
-            for text, p_idx, p_total, origin in oversized_parts(
-                row, row_id, suffix, last_row=row_idx == len(table.rows) - 1
-            ):
+            for text, p_idx, p_total, origin in oversized_parts(row, suffix, last_row=row_idx == len(table.rows) - 1):
                 yield {
                     **origin,
                     "text": text,

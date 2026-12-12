@@ -21,7 +21,7 @@ import base64
 import hashlib
 import json
 import os
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from typing import Any, NoReturn, NotRequired, TypedDict
 
@@ -83,6 +83,14 @@ class RetrievalHit(TypedDict):
 
 
 HeadCache = dict[tuple[str, str], ArtifactSnapshot | None]
+
+
+class _RequestReads:
+    def __init__(self, ctx):
+        reader = self.for_scope = cache(ctx.reads)
+        # The host constructs the underlying writer when a checked method is bound.
+        # Keep that bound get too, so one scope uses one writer for its head reads.
+        self.get_for_scope = cache(lambda scope: reader(scope).get)
 
 
 def fail(message: str, status: int = 409) -> NoReturn:
@@ -855,23 +863,17 @@ class KnowledgeBase:
 
         return cached_doc_index_by_path
 
-    async def _active_head(self, heads: HeadCache, scope: str, doc_id: str, *, readers=None):
+    @staticmethod
+    async def _active_head(heads: HeadCache, scope: str, doc_id: str, *, reads):
         key = (scope, doc_id)
         if key not in heads:
-            if readers is None:
-                get = self.ctx.reads(scope).get
-            else:
-                if scope not in readers:
-                    readers[scope] = self.ctx.reads(scope).get
-                get = readers[scope]
-            heads[key] = await get(doc_id)
+            heads[key] = await reads.get_for_scope(scope)(doc_id)
         head = heads[key]
         if head is None or head.lifecycle_state != "active":
             return None
         return head
 
-    async def _active_empty_results(self, scope):
-        reader = self.ctx.reads(scope)
+    async def _active_empty_results(self, reader):
         project = getattr(reader, "active_content_values", None)
         cursor = None
         while True:
@@ -900,30 +902,32 @@ class KnowledgeBase:
             self._index_gaps.pop(next(iter(self._index_gaps)))
         self._index_gaps[scope] = (document, result, empty_manifest)
 
-    async def _gap_remains(self, scope, gap):
+    async def _gap_remains(self, scope, gap, reads):
         document, result, empty_manifest = gap
         if not empty_manifest:
             return await self.store.unindexed_result([scope], only_result=(document, result)) is not None
         # Unlike chunks/lexical gaps, a missing empty projection is a witness
         # only while that exact result is still the active head.
-        head = await self._active_head({}, scope, document)
+        head = await self._active_head({}, scope, document, reads=reads)
         return (
             head is not None
             and head.content["result_id"] == result
             and not await self.store.indexed_results(scope, [(document, result)])
         )
 
-    async def _has_partial_index(self, scopes):
+    async def _has_partial_index(self, scopes, *, reads=None):
+        if reads is None:
+            reads = _RequestReads(self.ctx)
         for scope in scopes:
             if gap := self._index_gaps.get(scope):
-                if await self._gap_remains(scope, gap):
+                if await self._gap_remains(scope, gap, reads):
                     return True
                 self._index_gaps.pop(scope, None)
         if gap_key := await self.store.unindexed_result(scopes):
             self._remember_index_gap(*gap_key, empty_manifest=False)
             return True
         for scope in scopes:
-            async for rows in self._active_empty_results(scope):
+            async for rows in self._active_empty_results(reads.for_scope(scope)):
                 indexed = await self.store.indexed_results(scope, rows)
                 for document, result in rows:
                     if (document, result) not in indexed:
@@ -941,6 +945,7 @@ class KnowledgeBase:
         collection_id=None,
         path_prefix=None,
         lookup_path=None,
+        reads=None,
     ):
         """Per-identifier bounded batched 4-state signal verification."""
         high_conf = extract_high_confidence_identifiers(query_text, limit=5)
@@ -951,7 +956,10 @@ class KnowledgeBase:
                 {"identifier": ident, "status": "unverified", "reason": "vector_mode_skips_exact"}
                 for ident in high_conf
             ]
-        has_legacy = await self._has_partial_index(scopes)
+        if reads is None:
+            reads = _RequestReads(self.ctx)
+        active_head = partial(self._active_head, heads, reads=reads)
+        has_legacy = await self._has_partial_index(scopes, reads=reads)
         if lookup_path is None:
             lookup_path = self.store.doc_index_by_path
 
@@ -991,7 +999,7 @@ class KnowledgeBase:
                 scopes, ident, collection_id=collection_id, path_prefix=path_prefix, limit=100
             )
             for lrow in alias_rows:
-                src_head = await self._active_head(heads, lrow["scope_id"], lrow["source_document_id"])
+                src_head = await active_head(lrow["scope_id"], lrow["source_document_id"])
                 if src_head is None or src_head.content.get("result_id") != lrow["result_id"]:
                     continue
                 if not in_range(src_head.content):
@@ -1000,7 +1008,7 @@ class KnowledgeBase:
                 for trow in target_rows:
                     if not in_range(trow):
                         continue
-                    tgt_head = await self._active_head(heads, trow["scope_id"], trow["document_id"])
+                    tgt_head = await active_head(trow["scope_id"], trow["document_id"])
                     if tgt_head is None or tgt_head.content.get("result_id") != trow["result_id"]:
                         continue
                     record_definition(trow, tgt_head, "anchor_alias")
@@ -1020,7 +1028,7 @@ class KnowledgeBase:
                     index_cache.update((key, batch.get(key)) for key in pending)
                 for key in keys:
                     scope, document, result = key
-                    head = await self._active_head(heads, scope, document)
+                    head = await active_head(scope, document)
                     if head is None or head.content.get("result_id") != result:
                         continue
                     di = index_cache[key]
@@ -1039,7 +1047,7 @@ class KnowledgeBase:
                 scopes, ident, collection_id=collection_id, path_prefix=path_prefix, limit=100
             )
             for row in empty_rows:
-                head = await self._active_head(heads, row["scope_id"], row["document_id"])
+                head = await active_head(row["scope_id"], row["document_id"])
                 if head is not None and head.content.get("result_id") == row["result_id"]:
                     record_definition(row, head, "doc_identifier")
             complete = exhausted and not has_legacy and len(alias_rows) < 100 and len(empty_rows) < 100
@@ -1127,7 +1135,8 @@ class KnowledgeBase:
         heads = {}
         # Reuse the host's checked reader per scope for this invocation. Every
         # distinct document still goes through the normal current-head read.
-        active_head = partial(self._active_head, heads, readers={})
+        reads = _RequestReads(self.ctx)
+        active_head = partial(self._active_head, heads, reads=reads)
 
         # Resolve active explicit link aliases for query identifiers to boost exact matches.
         cached_doc_index_by_path = self._cached_path_lookup()
@@ -1354,6 +1363,7 @@ class KnowledgeBase:
                 collection_id=collection_id,
                 path_prefix=path_prefix,
                 lookup_path=cached_doc_index_by_path,
+                reads=reads,
             )
             if include_identifier_signals
             else []
@@ -1384,6 +1394,7 @@ class KnowledgeBase:
         limit = integer(query(request, "limit", 100), "limit", 1, 200)
         after_path, after_doc_id = self._decode_tree_cursor(cursor) if cursor else (None, None)
 
+        reads = _RequestReads(self.ctx)
         heads = {}
         items = []
         after_result_id = None
@@ -1405,7 +1416,7 @@ class KnowledgeBase:
                 if prefix and not row["relative_path"].startswith(prefix):
                     continue
                 doc_id = row["document_id"]
-                head = await self._active_head(heads, scope, doc_id)
+                head = await self._active_head(heads, scope, doc_id, reads=reads)
                 if head is None or head.content.get("result_id") != row["result_id"]:
                     continue
                 if doc_id in seen_docs:
@@ -1429,7 +1440,7 @@ class KnowledgeBase:
 
         has_more = len(items) > limit
         page_items = items[:limit]
-        has_legacy = await self._has_partial_index([scope])
+        has_legacy = await self._has_partial_index([scope], reads=reads)
         next_cursor = (
             self._encode_tree_cursor(page_items[-1]["relative_path"], page_items[-1]["document_id"])
             if has_more and page_items
@@ -1447,43 +1458,35 @@ class KnowledgeBase:
         scope = request.scope_id
         await self.settings(scope)
         doc_id = request.path_params["document_id"]
+        reads = _RequestReads(self.ctx)
         rev_param = query(request, "revision")
         if rev_param is not None:
             rev = integer(rev_param, "revision", 1, 2**31 - 1)
-            current = await self.ctx.reads(scope).get(doc_id, revision=rev)
+            current = await reads.get_for_scope(scope)(doc_id, revision=rev)
         else:
-            current = await self.ctx.reads(scope).get(doc_id)
+            current = await reads.get_for_scope(scope)(doc_id)
         if current is None or (rev_param is None and current.lifecycle_state != "active"):
             fail("Document not found", 404)
         res_id = current.content["result_id"]
-        di = await self.store.doc_index_row(scope, doc_id, res_id)
-        if di is None:
-            return {
-                "document_id": doc_id,
-                "revision": current.ref.revision,
-                "relative_path": current.content.get("relative_path"),
-                "doc_title": current.content.get("title"),
-                "identifiers": [],
-                "outline": [],
-                "out_link_count": 0,
-                "in_link_count": 0,
-            }
-        path_hash = hashlib.sha256(di["relative_path"].encode("utf-8")).hexdigest()
-        out_count, source_counts = await self.store.outline_link_counts(
-            scope, doc_id, res_id, di["collection_id"], path_hash
-        )
+        di = await self.store.doc_index_row(scope, doc_id, res_id) or {}
+        # The manifest is authoritative even if this revision predates the document index.
+        # Incoming links use its path and the active revision of each source, as in list_links.
+        path = current.content.get("relative_path")
+        collection = current.content.get("collection_id") or ""
+        path_hash = hashlib.sha256(path.encode("utf-8")).hexdigest() if path else None
+        out_count, source_counts = await self.store.outline_link_counts(scope, doc_id, res_id, collection, path_hash)
         heads = {}
         in_count = 0
         for source_document, source_result, count in source_counts:
-            src_head = await self._active_head(heads, scope, source_document)
+            src_head = await self._active_head(heads, scope, source_document, reads=reads)
             if src_head is not None and src_head.content.get("result_id") == source_result:
                 in_count += count
         return {
             "document_id": doc_id,
             "revision": current.ref.revision,
-            "collection_id": di["collection_id"],
-            "relative_path": di["relative_path"],
-            "doc_title": di["doc_title"],
+            "collection_id": collection,
+            "relative_path": path,
+            "doc_title": di.get("doc_title", current.content.get("title")),
             "identifiers": di.get("identifiers_json") or [],
             "outline": di.get("outline_json") or [],
             "out_link_count": out_count,
@@ -1538,7 +1541,8 @@ class KnowledgeBase:
             fail("direction must be in, out, or both", 422)
         cursor = query(request, "cursor")
         limit = integer(query(request, "limit", 50), "limit", 1, 100)
-        current = await self.ctx.reads(scope).get(doc_id, revision=revision)
+        reads = _RequestReads(self.ctx)
+        current = await reads.get_for_scope(scope)(doc_id, revision=revision)
         if current is None:
             fail("Document revision not found", 404)
         res_id = current.content["result_id"]
@@ -1574,7 +1578,7 @@ class KnowledgeBase:
                 target_rev = None
                 target_doc_id = None
                 for trow in await lookup_path(scope, coll_id, lrow["target_path"]):
-                    tgt_head = await self._active_head(heads, scope, trow["document_id"])
+                    tgt_head = await self._active_head(heads, scope, trow["document_id"], reads=reads)
                     if tgt_head is not None and tgt_head.content.get("result_id") == trow["result_id"]:
                         target_rev = tgt_head.ref.revision
                         target_doc_id = trow["document_id"]
@@ -1610,7 +1614,7 @@ class KnowledgeBase:
                 if not in_rows:
                     break
                 for lrow in in_rows:
-                    src_head = await self._active_head(heads, scope, lrow["source_document_id"])
+                    src_head = await self._active_head(heads, scope, lrow["source_document_id"], reads=reads)
                     if src_head is None or src_head.content.get("result_id") != lrow["result_id"]:
                         continue
                     active_in.append({

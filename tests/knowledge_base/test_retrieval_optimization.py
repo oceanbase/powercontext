@@ -1384,3 +1384,93 @@ def test_link_list_resolves_40_edges_to_one_path_once_per_request(tmp_path, monk
             assert calls == [("s1", "c", "d.md")] * 2
 
     asyncio.run(scenario())
+
+
+def test_legacy_outline_counts_links_at_the_requested_path_and_revision(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("dst", "c", "old.md", "legacy body")
+            old = await kb.ctx.reads("s1").get("dst")
+            await ingest("dst", "c", "new.md", "current body")
+            new = await kb.ctx.reads("s1").get("dst")
+            kb.ctx._docs["s1"]["dst"] = {1: old, 2: type(new)("dst", 2, new.content)}
+            await ingest("oldsrc", "c", "oldsrc.md", "[then](old.md)")
+            await ingest("newsrc", "c", "newsrc.md", "[now](new.md) [more](new.md)")
+            await ingest("stale", "c", "stale.md", "[stale](old.md)")
+            await ingest("stale", "c", "stale.md", "revised source")
+            await ingest("foreign", "elsewhere", "foreign.md", "[other collection](old.md)")
+            async with store.engine.begin() as conn:
+                await conn.execute(doc_index.delete().where(doc_index.c.document_id == "dst"))
+
+            for revision, path, source, count in ((1, "old.md", "oldsrc", 1), (2, "new.md", "newsrc", 2)):
+                outline_req = SimpleNamespace(
+                    scope_id="s1", path_params={"document_id": "dst"}, query={"revision": [str(revision)]}
+                )
+                outline = await kb.kb_get_outline(outline_req)
+                assert (outline["collection_id"], outline["relative_path"], outline["revision"]) == (
+                    "c",
+                    path,
+                    revision,
+                )
+                assert outline["outline"] == [] and outline["identifiers"] == []
+                incoming = await kb.kb_list_links(
+                    SimpleNamespace(
+                        scope_id="s1",
+                        path_params={"document_id": "dst", "revision": str(revision)},
+                        query={"direction": ["in"]},
+                    )
+                )
+                assert outline["in_link_count"] == len(incoming["items"]) == count
+                assert {link["source_document_id"] for link in incoming["items"]} == {source}
+            current = await kb.kb_get_outline(
+                SimpleNamespace(scope_id="s1", path_params={"document_id": "dst"}, query={})
+            )
+            assert current == outline
+
+    asyncio.run(scenario())
+
+
+def test_navigation_and_exact_search_reuse_checked_readers_only_within_the_request(tmp_path, monkeypatch):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, _, ingest):
+            await ingest("dst", "c", "widget.service.md", "# widget.service")
+            await ingest("src1", "c", "guide.md", "[widget.service](widget.service.md)")
+            await ingest("src2", "c", "faq.md", "Use [widget.service](widget.service.md)")
+            factory = kb.ctx.reads
+            readers = []
+            allowed = True
+
+            def checked(scope):
+                if not allowed:
+                    raise PermissionError("scope access was revoked")
+                readers.append(scope)
+                return factory(scope)
+
+            monkeypatch.setattr(kb.ctx, "reads", checked)
+            tree_req = SimpleNamespace(scope_id="s1", query={})
+            outline_req = SimpleNamespace(scope_id="s1", path_params={"document_id": "dst"}, query={})
+            links_req = SimpleNamespace(scope_id="s1", path_params={"document_id": "dst", "revision": "1"}, query={})
+            for endpoint, request in [
+                (kb.kb_list_tree, tree_req),
+                (kb.kb_get_outline, outline_req),
+                (kb.kb_list_links, links_req),
+            ]:
+                readers.clear()
+                await endpoint(request)
+                assert readers == ["s1"]
+                allowed = False
+                with pytest.raises(PermissionError, match="revoked"):
+                    await endpoint(request)
+                allowed = True
+
+            readers.clear()
+            hits, signals = await kb.search_with_signals(
+                ["s1", "s2"], "widget.service", "fts", 5, expand_links=1, include_identifier_signals=True
+            )
+            assert hits and signals[0]["status"] == "resolved_object"
+            assert sorted(readers) == ["s1", "s2"]
+            allowed = False
+            with pytest.raises(PermissionError, match="revoked"):
+                await kb.search_with_signals(["s1"], "widget.service", "fts", 5, include_identifier_signals=True)
+
+    asyncio.run(scenario())
