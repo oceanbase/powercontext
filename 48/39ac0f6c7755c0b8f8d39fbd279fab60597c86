@@ -1,19 +1,26 @@
-desktop/VALIDATION.md
-  s_608daf1eb5517b::t_30800edf490cc8 4028-4043
 desktop/src-tauri/src/connections/compatibility.json
-  s_608daf1eb5517b::t_aaf7794446df08 2127-2148
+  s_624ad8983708a5::t_c6cc636afcd296 2127-2130,2132,2148
+  h_231a34833395a1 2131,2133-2147
+desktop/VALIDATION.md
+  s_624ad8983708a5::t_c6cc636afcd296 4028-4041
+  s_624ad8983708a5::t_e92ccb99a01684 4042-4043
 ---
 {
   "schema_version": "authorship/3.0.0",
-  "git_ai_version": "1.7.4",
+  "git_ai_version": "1.7.8",
   "base_commit_sha": "4839ac0f6c7755c0b8f8d39fbd279fab60597c86",
   "prompts": {},
+  "humans": {
+    "h_231a34833395a1": {
+      "author": "Frey <370805886@qq.com>"
+    }
+  },
   "sessions": {
-    "s_608daf1eb5517b": {
+    "s_624ad8983708a5": {
       "agent_id": {
         "tool": "codex",
-        "id": "01a22c2d-448c-70a3-81ba-b4bd147250dd",
-        "model": "gpt-6.2-astra"
+        "id": "01a1ab57-e572-7090-b0f7-d55ee829f4b0",
+        "model": "gpt-6-astra"
       },
       "human_author": "Frey <370805886@qq.com>"
     }
