@@ -147,7 +147,7 @@ enum Format {
 pub(crate) struct ModelContent;
 
 /// 网关密钥认证（替代服务商 key；上游凭据由受控配置持有）。
-fn unauthorized(state: &AppState, headers: &HeaderMap) -> Option<Response> {
+pub(crate) fn unauthorized(state: &AppState, headers: &HeaderMap) -> Option<Response> {
     let expected = state.api_key.as_ref()?;
     (!crate::authentication::authenticate(expected, headers)).then(|| {
         (
@@ -2212,6 +2212,7 @@ pub(crate) mod tests {
             upstream_responses_api_key: String::new(),
             subscription: None,
             api_key: Some("gateway-key".into()),
+            models_upstream: None,
             injection: Injection::Off,
             inject_responses: false,
             inject_code: false,
@@ -2820,6 +2821,7 @@ pub(crate) mod tests {
             upstream_responses_api_key: "SYNTHETIC_STATIC_KEY".into(),
             subscription,
             api_key: Some("gateway-key".into()),
+            models_upstream: None,
             injection: Injection::Off,
             inject_responses: false,
             inject_code: false,
