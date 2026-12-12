@@ -252,13 +252,16 @@ class Store:
                 cursor.close()
 
     @staticmethod
-    async def _ensure_sqlite_schema(c):
-        # SQLite serializes conditional DDL at execution time. A separate
-        # existence check races another Server/Worker creating the same table.
+    async def _ensure_tables(c):
+        # Checking first races concurrent Server/Worker upgrades. Conditional
+        # DDL also installs missing indexes on previously created tables.
         for table in metadata.sorted_tables:
             await c.execute(CreateTable(table, if_not_exists=True))
             for index in table.indexes:
                 await c.execute(CreateIndex(index, if_not_exists=True))
+
+    @staticmethod
+    async def _ensure_sqlite_schema(c):
         await c.execute(text("CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5(row_id UNINDEXED, tokens)"))
         # Global FTS joins check the scope of every match before LIMIT. Keep
         # that lookup in the index, away from chunk bodies and embeddings.
@@ -282,12 +285,12 @@ class Store:
 
     async def initialize(self):
         async with self.engine.begin() as c:
+            await self._ensure_tables(c)
             if self.backend == "sqlite":
                 await self._ensure_sqlite_schema(c)
             else:
-                await c.run_sync(metadata.create_all)
                 # Caller IDs include the principal kind: "service:" plus up to 255 characters.
-                # create_all does not widen existing tables. Each additive DDL can be repeated
+                # Conditional DDL does not widen existing tables. Each additive DDL can be repeated
                 # after interruption or concurrent Server/Worker startup without rewriting identities.
                 for table, column, definition in (
                     (spaces.name, "personal_owner_id", "VARCHAR(263) COLLATE utf8mb4_bin NULL"),

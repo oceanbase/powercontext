@@ -27,7 +27,7 @@ from sqlalchemy import select, text
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
 from pc_knowledge_base.content import identifier_token
 from pc_knowledge_base.models import identity
-from pc_knowledge_base.store import Store, chunks, tokens
+from pc_knowledge_base.store import Store, chunks, defaults, metadata, resources, spaces, tokens
 
 from powercontext.builtin.persistence.oceanbase.profile import OceanBaseConfig
 from powercontext.builtin.persistence.seekdb.profile import SeekDBConfig, SeekDBProfile
@@ -57,7 +57,11 @@ def test_native_indexes_and_plugin_storage_isolation(tmp_path, index_state):
                 connection_options=connection_options,
             )
             store = Store(storage, 2)
-            await store.initialize()
+            if index_state == "legacy":
+                # The original release has neither the document nor link projection.
+                async with store.engine.begin() as connection:
+                    await connection.run_sync(metadata.create_all, tables=[spaces, defaults, resources, chunks])
+            await asyncio.gather(store.initialize(), store.initialize())
             block = {
                 "chunk_id": "a",
                 "text": "database backups restart 发布 备份 回滚 窗口 中",
