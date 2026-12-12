@@ -53,6 +53,8 @@ interface ResolvedConfig {
   gatewayProvider: string | undefined;
   capturePrompts: boolean;
   requestTimeoutMs: number;
+  /** Generation calls run a Server-side model and need a longer bound than ordinary operations. */
+  generationTimeoutMs: number;
   httpBudgetMs: number;
   maxBytes: number;
   flushOnCapture: boolean;

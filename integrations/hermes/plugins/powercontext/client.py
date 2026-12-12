@@ -46,6 +46,9 @@ MEMORY_PROTOCOL_RECOVERY = (
 
 MAX_RESPONSE_BYTES = 1_048_576
 
+# These operations run a Server-side model, so they need the longer generation timeout.
+GENERATION_OPERATIONS = frozenset({"activate_handoff", "prepare_handoff", "generate_experience", "generate_skill"})
+
 
 # Keep this table aligned with the public PowerContext operation identifiers.
 # The Hermes provider uses ``request_operation`` for less frequently used
@@ -155,6 +158,7 @@ class PowerContextClient:
         authorization: str | None = None,
         allow_insecure_http: bool | None = None,
         timeout: float = 5.0,
+        generation_timeout: float = 120.0,
         transport: Transport | None = None,
     ) -> None:
         self.allow_insecure_http = resolve_allow_insecure_http(
@@ -166,6 +170,7 @@ class PowerContextClient:
         self.base_url = normalize_server_url(base_url, allow_insecure_http=self.allow_insecure_http)
         self.authorization = authorization.strip() if authorization else None
         self.timeout = timeout
+        self.generation_timeout = generation_timeout
         self._opener = build_opener(_NoRedirectHandler())
         self._transport = transport
 
@@ -177,6 +182,7 @@ class PowerContextClient:
         method: str = "POST",
         headers: dict[str, str] | None = None,
         response_headers: dict[str, str] | None = None,
+        timeout: float | None = None,
     ) -> dict[str, Any]:
         body = None
         if method != "GET":
@@ -198,9 +204,10 @@ class PowerContextClient:
                 url = f"{url}?{query}"
         request = Request(url, data=body, headers=request_headers, method=method)  # noqa: S310
 
+        request_timeout = self.timeout if timeout is None else timeout
         try:
             if self._transport is not None:
-                response = self._transport(request, self.timeout)
+                response = self._transport(request, request_timeout)
                 status = int(getattr(response, "status", 200))
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
                 if response_headers is not None:
@@ -208,7 +215,7 @@ class PowerContextClient:
                     if etag:
                         response_headers["ETag"] = str(etag)
             else:
-                with self._opener.open(request, timeout=self.timeout) as response:
+                with self._opener.open(request, timeout=request_timeout) as response:
                     status = int(getattr(response, "status", 200))
                     raw = response.read(MAX_RESPONSE_BYTES + 1)
                     if response_headers is not None:
@@ -271,7 +278,8 @@ class PowerContextClient:
             method, path = _OPERATION_SPECS[operation]
         except KeyError as error:
             raise ValueError(f"unsupported PowerContext operation: {operation}") from error  # noqa: TRY003
-        return self._request(path, payload, method=method)
+        timeout = self.generation_timeout if operation in GENERATION_OPERATIONS else self.timeout
+        return self._request(path, payload, method=method, timeout=timeout)
 
     def get_liveness(self) -> dict[str, Any]:
         return self._request("/health/live", method="GET")

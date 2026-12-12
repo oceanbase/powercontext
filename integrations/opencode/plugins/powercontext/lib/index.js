@@ -2168,6 +2168,7 @@ const DEFAULTS = {
 	gatewayProvider: void 0,
 	capturePrompts: true,
 	requestTimeoutMs: 3e3,
+	generationTimeoutMs: 6e4,
 	httpBudgetMs: 6e3,
 	maxBytes: 8e3,
 	flushOnCapture: false,
@@ -2214,6 +2215,7 @@ function envInteger(env, name, fallback, minimum, maximum) {
 function resolveConfig(env = process.env) {
 	const transport = resolveTransport("opencode", env, void 0, void 0, DEFAULTS.baseUrl);
 	const requestTimeoutMs = envInteger(env, "POWERCONTEXT_OPENCODE_REQUEST_TIMEOUT_MS", DEFAULTS.requestTimeoutMs, 50, 3e4);
+	const generationTimeoutMs = envInteger(env, "POWERCONTEXT_OPENCODE_GENERATION_TIMEOUT_MS", DEFAULTS.generationTimeoutMs, 1e3, 3e5);
 	const httpBudgetMs = envInteger(env, "POWERCONTEXT_OPENCODE_HTTP_BUDGET_MS", DEFAULTS.httpBudgetMs, 100, 6e4);
 	if (requestTimeoutMs > httpBudgetMs) throw new Error("POWERCONTEXT_OPENCODE_REQUEST_TIMEOUT_MS must not exceed POWERCONTEXT_OPENCODE_HTTP_BUDGET_MS");
 	return {
@@ -2226,6 +2228,7 @@ function resolveConfig(env = process.env) {
 		gatewayProvider: envString(env, "POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER"),
 		capturePrompts: envBoolean(env, "POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS") ?? DEFAULTS.capturePrompts,
 		requestTimeoutMs,
+		generationTimeoutMs,
 		httpBudgetMs,
 		maxBytes: envInteger(env, "POWERCONTEXT_OPENCODE_MAX_BYTES", DEFAULTS.maxBytes, 512, 32768),
 		flushOnCapture: envBoolean(env, "POWERCONTEXT_OPENCODE_FLUSH_ON_CAPTURE") ?? DEFAULTS.flushOnCapture,
@@ -2811,15 +2814,22 @@ async function loadSessionContext(input, client, config, sessionID) {
 }
 function createRuntime(input, config) {
 	const sessionContexts = /* @__PURE__ */ new Map();
-	const client = new PowerContextClient({
+	const clientOptions = {
 		baseUrl: config.baseUrl,
 		allowInsecureHttp: config.allowInsecureHttp,
-		authorization: config.authorization,
+		authorization: config.authorization
+	};
+	const client = new PowerContextClient({
+		...clientOptions,
 		requestTimeoutMs: config.requestTimeoutMs
 	});
 	return {
 		config,
 		client,
+		generationClient: new PowerContextClient({
+			...clientOptions,
+			requestTimeoutMs: config.generationTimeoutMs
+		}),
 		sessionContexts,
 		cacheSessionContext(sessionID, cwd) {
 			const context = sessionContextFromDirectory(client, cwd, sessionID, config);
@@ -2859,6 +2869,11 @@ const atomicMemoryReference = z.object({
 	artifact_id: z.string().min(1).max(128),
 	revision: z.number().int().min(1)
 });
+const artifactReference = z.object({
+	family: z.string().min(1).max(128),
+	artifact_id: z.string().min(1).max(128),
+	revision: z.number().int().min(1)
+}).describe("Exact Artifact reference as {family, artifact_id, revision}; no other fields are accepted.");
 const sourceReference = z.object({
 	name: z.string(),
 	source_id: z.string()
@@ -2984,7 +2999,7 @@ function operationTool(runtime, definition) {
 			let result;
 			try {
 				const scopeId = (await runtime.resolveSessionContext(context.sessionID)).scopeId;
-				result = await invokeOperation(runtime.client, definition.operationId, definition.payload(args), scopeId, context.abort);
+				result = await invokeOperation(definition.client ?? runtime.client, definition.operationId, definition.payload(args), scopeId, context.abort);
 			} catch {
 				result = {
 					ok: false,
@@ -3202,11 +3217,12 @@ function createTools(runtime) {
 			})
 		}),
 		pc_experience_generate: operationTool(runtime, {
-			description: "Generate a proposed PowerContext Experience from exact evidence only when the user requests generation. Report the returned status. The Scope policy can approve a new Experience. Review mutations are not exposed as model tools in this host.",
+			description: "Generate a proposed PowerContext Experience from exact evidence only when the user requests generation. Report the returned status. The Scope policy can approve a new Experience. Review mutations are not exposed as model tools in this host. Omit target to create a new Experience; set it only to replace an existing one, as {family: \"experience\", artifact_id, revision}.",
+			client: runtime.generationClient,
 			args: {
 				source_refs: z.array(jsonObject()),
-				artifact_refs: z.array(jsonObject()),
-				target: jsonObject().optional(),
+				artifact_refs: z.array(artifactReference),
+				target: artifactReference.optional(),
 				reason: z.string().optional()
 			},
 			operationId: "generate_experience",
@@ -3224,7 +3240,8 @@ function createTools(runtime) {
 			payload: (args) => ({ artifact: args.artifact })
 		}),
 		pc_skill_generate: operationTool(runtime, {
-			description: "Generate a Skill from exact evidence when requested. Report the returned status. The Scope policy can approve a new Skill derived from Experience. Host installation and execution remain explicit. Review mutations are not exposed as model tools in this host.",
+			description: "Generate a Skill from exact evidence when requested. Report the returned status. The Scope policy can approve a new Skill derived from Experience. Host installation and execution remain explicit. Review mutations are not exposed as model tools in this host. Omit target to create a new Skill; set it only to replace an existing one, as {family: \"skill\", artifact_id, revision}.",
+			client: runtime.generationClient,
 			args: {
 				origin: z.enum([
 					"experience",
@@ -3232,8 +3249,8 @@ function createTools(runtime) {
 					"usage"
 				]),
 				source_refs: z.array(jsonObject()),
-				artifact_refs: z.array(jsonObject()),
-				target: jsonObject().optional(),
+				artifact_refs: z.array(artifactReference),
+				target: artifactReference.optional(),
 				reason: z.string().optional()
 			},
 			operationId: "generate_skill",

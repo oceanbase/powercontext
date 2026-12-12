@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "source_path": "integrations/agent-plugin/powercontext/skills/powercontext-project-context",
-  "source_commit": "c9b1a436fd87aba6f6c90e5b6510f53edcf47550",
+  "source_commit": "42807f294dfbfb9a1c2c8b5f1a310def8f044949",
   "files": {
     "SKILL.md": "2fca38e121338a24b85581bc24acb9089640ecd8c634642ee24b7b3055c36676",
     "agents/openai.yaml": "2500c7e1d329158214626d203c70e7e9975f6ce7273be7fd4e758cbe4320bdbb",
     "references/examples.json": "3af536b88e12f0c0285c94c339e230dfa78b130b720f0e0a01b3086aa2255a1a",
     "references/experience-skill.md": "082f1ef8cb30ebc601be83898aa417fb4d5361e806f37d9493873ffaed9042af",
-    "references/experience-skills.md": "4582fbb9859de361c78ec8015ed9bd02218cbaae3c3adb5b30e6851ecc80f4f9",
+    "references/experience-skills.md": "501a0c643efc3512038048b34c3301f38db2dd829597a19656f734d791bbacd7",
     "references/host.md": "f16d33081061ebe49416afe986fee249b68f3cf9cce419e3fd370d8363f24561",
     "references/http-boundaries.md": "c012a88b6fb96f5a2e9cfbb6d39a8c9ce897451c4ff3d10f38c7471340ace7e7",
     "references/review-publication.md": "8f97c758e0877e38a542afaeb2c6ec33ae7a17fce86210efb6cd0e0e14148393",

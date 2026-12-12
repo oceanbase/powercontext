@@ -640,6 +640,7 @@ def test_memory_setup_schema_exposes_powercontext_configuration(hermes_modules):
     assert fields["authorization"]["env_var"] == "POWERCONTEXT_HERMES_AUTHORIZATION"
     assert fields["capture_pre_compress"]["choices"] == ["true", "false"]
     assert "capture_turns" in fields
+    assert fields["generation_timeout"]["default"] == "120"
     assert fields["prompt_recall"]["default"] == "true"
     assert fields["prompt_recall"]["choices"] == ["true", "false"]
     assert "flush_on_session_end" in fields
@@ -2090,6 +2091,29 @@ def test_http_client_dispatches_operation_paths_and_get_query(hermes_modules):
     assert requests[0].method == "GET"
 
 
+def test_http_client_uses_the_generation_timeout_only_for_model_operations(hermes_modules):
+    provider_module, _cli_module = hermes_modules
+    seen_timeouts: list[float] = []
+
+    class Response:
+        status = 200
+
+        def read(self, _limit):
+            return b'{"ok":true}'
+
+    client = provider_module.PowerContextClient(
+        "http://powercontext.test:8000",
+        allow_insecure_http=True,
+        timeout=5.0,
+        generation_timeout=120.0,
+        transport=lambda _request, timeout: seen_timeouts.append(timeout) or Response(),
+    )
+    client.request_operation("generate_experience", {})
+    client.request_operation("get_stats", {})
+
+    assert seen_timeouts == [120.0, 5.0]
+
+
 def test_http_client_classifies_malformed_success_response_separately(hermes_modules):
     provider_module, _cli_module = hermes_modules
     from plugins.powercontext.client import PowerContextInvalidResponseError  # ty: ignore[unresolved-import]
@@ -2189,6 +2213,32 @@ def test_legacy_memory_citation_is_rejected_before_any_request(hermes_modules, p
     result = json.loads(provider.handle_tool_call("powercontext_get_memory", {"reference": legacy}))
     assert "MemoryCitation is unsupported" in result["error"]
     assert fake.calls == []
+
+
+def test_generation_and_lookup_tools_require_exact_artifact_references(hermes_modules) -> None:
+    plugin, _ = hermes_modules
+    provider = plugin.PowerContextMemoryProvider({})
+    schemas = {schema["name"]: schema["parameters"] for schema in provider.get_tool_schemas()}
+    reference = schemas["powercontext_generate_experience"]["properties"]["target"]
+
+    assert reference["additionalProperties"] is False
+    assert reference["required"] == ["family", "artifact_id", "revision"]
+    validate({"family": "experience", "artifact_id": "exp-1", "revision": 1}, reference)
+    with pytest.raises(ValidationError):
+        validate({"kind": "experience", "scope_id": "project:test"}, reference)
+
+    for tool in (
+        "powercontext_generate_experience",
+        "powercontext_generate_skill",
+        "powercontext_propose_experience",
+        "powercontext_propose_skill",
+    ):
+        with pytest.raises(ValidationError):
+            validate([{"kind": "experience"}], schemas[tool]["properties"]["artifact_refs"])
+
+    for tool in ("powercontext_get_experience", "powercontext_get_skill"):
+        with pytest.raises(ValidationError):
+            validate({"artifact": {"kind": "experience"}}, schemas[tool])
 
 
 def test_guidance_references_available_provider_tools_without_a_skill(hermes_modules) -> None:
