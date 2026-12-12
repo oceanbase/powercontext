@@ -218,7 +218,7 @@ test('prompt recall can be turned off while capture continues', async () => {
   assert.equal(observation.stages.prepare.reason, 'prompt_recall_disabled')
   assert.equal(observation.stages.capture.state, 'accepted')
   assert.equal(observation.stages.context_output.reason, 'prompt_recall_disabled')
-  for (const value of ['true', 'on', 'unexpected']) {
+  for (const value of ['true', 'on', '']) {
     requests.length = 0
     const result = await invoke({ ...payload, sessionId: 'session-recall-on' }, { POWERCONTEXT_ZCODE_PROMPT_RECALL: value })
     assert.match(JSON.parse(result.stdout).hookSpecificOutput.additionalContext, /current-request binding[\s\S]*blue deployment/)

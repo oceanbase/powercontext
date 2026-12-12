@@ -205,6 +205,7 @@ CI 自动化配置与报告说明见[可重复 CLI 验收](https://github.com/oc
 | `unauthorized` / `forbidden` | 检查运行中的 ZCode 进程是否取得完整 Authorization header，以及主体权限。 |
 | `not_found` / `conflict` | 核对 Scope、路由及相关业务状态。 |
 | `invalid_response` / `invalid_server_url` | 核对 Server 响应契约或重新运行 setup 保存有效地址。 |
+| `invalid_settings` | 修正取值无效的布尔环境变量，见[环境变量](#环境变量)。 |
 
 ## 控制提示词采集
 
@@ -332,12 +333,20 @@ Server 鉴权与访问控制配置见[部署认证](../operate/deploy-server.md)
 | 变量 | 默认值 | 用途 |
 | --- | --- | --- |
 | `ZCODE_CLI_BIN` | 未设置 | 显式指定 CLI 入口，优先于 PATH 和 macOS 或 Windows 桌面版的标准安装位置。 |
-| `POWERCONTEXT_ZCODE_SCOPE_ID` | 未设置 | 在 session/workspace binding 与默认 Scope 前显式选择已有 Scope。 |
+| `POWERCONTEXT_ZCODE_SCOPE_ID` | 未设置 | 在 session/workspace binding 与默认 Scope 前显式选择已有 Scope。首尾空白会被去除，空白值视为未设置。 |
 | `POWERCONTEXT_ZCODE_REMOTE_WORKSPACE` | `false` | 远程工作区禁用本地路径 binding；需同时设置 Scope ID。 |
 | `POWERCONTEXT_ZCODE_CAPTURE_PROMPTS` | 安装时设置，默认 `true` | 在运行时覆盖提示词采集开关。 |
 | `POWERCONTEXT_ZCODE_PROMPT_RECALL` | `true` | gateway 注入上下文时设为 `false`，停止提示词时召回；参见[把提示词时上下文交给 gateway](#把提示词时上下文交给-gateway)。 |
 | `POWERCONTEXT_ZCODE_BOUNDARY_FLUSH` | 保存值，默认 `false` | 开启有预算的 Stop Memory 处理；setup 保存显式环境值。 |
 | `POWERCONTEXT_ZCODE_AUTHORIZATION` | 未设置 | Hook 与 MCP 使用的完整 `Bearer <token>` header。 |
+
+`POWERCONTEXT_ZCODE_REMOTE_WORKSPACE`、`POWERCONTEXT_ZCODE_CAPTURE_PROMPTS`、`POWERCONTEXT_ZCODE_PROMPT_RECALL` 与 `POWERCONTEXT_ZCODE_BOUNDARY_FLUSH` 接受 `true`、`1`、`yes`、`on` 和 `false`、`0`、`no`、`off`，不区分大小写，首尾空白会被去除。
+空值视为未设置，使用保存值或默认值。
+其他取值（例如 `flase`）会使插件拒绝整份设置：
+
+- **Hook**：不发送 Server 请求，不注入上下文，也不记录运行观察；向 `stderr` 写出 `invalid_settings`，ZCode 对话照常继续。
+- **诊断**：`powercontext doctor zcode` 的 `server`、`protected_api`、`scope_probe` 与 `runtime` 检查报告 `invalid_settings`；状态脚本和 Scope 脚本以同一 code 失败。
+- **安装**：`POWERCONTEXT_ZCODE_BOUNDARY_FLUSH` 取值无效时，`powercontext setup zcode` 报错并保留已保存的设置。
 
 Server URL、非环回明文 HTTP 同意与默认采集设置由 `setup zcode` 保存在插件的 `powercontext.json` 中。`POWERCONTEXT_ZCODE_SERVER_URL` 仅在插件未保存 URL 时作为 Hook 默认值，修改地址请重跑 `setup` 并重启 ZCode。
 
