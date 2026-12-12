@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from powercontext.builtin.inference import InferenceUsage, StructuredGenerator
 
-MEMORY_RERANK_INSTRUCTIONS_VERSION = "powercontext.memory.rerank.listwise.v1"
+MEMORY_RERANK_INSTRUCTIONS_VERSION = "powercontext.memory.rerank.listwise.v2"
 MEMORY_RERANK_INSTRUCTIONS = f"""
 You select the retrieved Memory entries most likely to contain the exact evidence needed to answer a query.
 
@@ -39,7 +39,7 @@ Rules:
   evidence unless the query asks for a current state or the evidence truly conflicts.
 - Preserve enough complementary candidates for queries that require more than one fact.
 - Select no more than max_results ranks. Use each rank at most once and never invent a rank.
-- If no candidate directly answers the query, select the closest candidates rather than returning an empty list.
+- If no candidate contains relevant evidence for the query, set none_relevant to true and return an empty selected_ranks list.
 """.strip()  # noqa: S608 - Natural-language prompt, not an SQL query.
 
 
@@ -73,6 +73,7 @@ class MemoryRerankOutput(_StrictModel):
     """Original coarse ranks selected in descending answer utility."""
 
     selected_ranks: tuple[int, ...]
+    none_relevant: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +151,20 @@ class LLMMemoryReranker:
                 ),
             )
         )
+        if result.output.none_relevant:
+            if not result.output.selected_ranks:
+                return MemoryRerankDecision(
+                    selected_ranks=(),
+                    usage=result.usage,
+                    discarded_rank_count=0,
+                )
+            return MemoryRerankDecision(
+                selected_ranks=tuple(range(1, limit + 1)),
+                usage=result.usage,
+                discarded_rank_count=len(result.output.selected_ranks),
+                used_fallback=True,
+                fallback_reason="contradictory_selection",
+            )
         selected_ranks, discarded_rank_count = _normalize_ranks(
             result.output.selected_ranks,
             candidate_count=len(candidates),

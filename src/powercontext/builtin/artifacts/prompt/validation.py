@@ -105,8 +105,11 @@ def validate_demonstration(value: BaseModel, output: BaseModel) -> None:  # noqa
         ranks = tuple(candidate.rank for candidate in value.candidates)
         _require(bool(ranks) and ranks == tuple(range(1, len(ranks) + 1)))
         selected = output.selected_ranks
-        _require(0 < len(selected) <= value.max_results and len(set(selected)) == len(selected))
-        _require(set(selected) <= set(ranks))
+        if output.none_relevant:
+            _require(not selected)
+        else:
+            _require(0 < len(selected) <= value.max_results and len(set(selected)) == len(selected))
+            _require(set(selected) <= set(ranks))
     elif isinstance(value, ExperienceIncubationInput) and isinstance(output, ExperienceIncubationOutput):
         evidence = _identities(item.evidence_id for item in value.evidence)
         for candidate in output.candidates:
