@@ -46,6 +46,9 @@ from .helpers import (
     DEFAULT_BASE_URL as _DEFAULT_BASE_URL,
 )
 from .helpers import (
+    DEFAULT_GENERATION_TIMEOUT as _DEFAULT_GENERATION_TIMEOUT,
+)
+from .helpers import (
     DEFAULT_MAX_BYTES as _DEFAULT_MAX_BYTES,
 )
 from .helpers import (
@@ -398,6 +401,13 @@ class PowerContextMemoryProvider(MemoryProvider):
                 "key": "timeout",
                 "description": "HTTP timeout in seconds",
                 "default": str(int(_DEFAULT_TIMEOUT)),
+                "type": "number",
+                "minimum": 0.1,
+            },
+            {
+                "key": "generation_timeout",
+                "description": "HTTP timeout in seconds for operations that run a Server-side model",
+                "default": str(int(_DEFAULT_GENERATION_TIMEOUT)),
                 "type": "number",
                 "minimum": 0.1,
             },
@@ -766,6 +776,10 @@ class PowerContextMemoryProvider(MemoryProvider):
             authorization=authorization,
             allow_insecure_http=allow_insecure_http,
             timeout=_as_float(_config_value(config, "timeout", "POWERCONTEXT_HERMES_TIMEOUT"), _DEFAULT_TIMEOUT),
+            generation_timeout=_as_float(
+                _config_value(config, "generation_timeout", "POWERCONTEXT_HERMES_GENERATION_TIMEOUT"),
+                _DEFAULT_GENERATION_TIMEOUT,
+            ),
         )
 
     def system_prompt_block(self) -> str:

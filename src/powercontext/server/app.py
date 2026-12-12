@@ -7716,7 +7716,12 @@ def _map_access_error(error: Exception) -> tuple[int, str, str, dict[str, Any] |
     if isinstance(error, AccessConflictError):
         return status.HTTP_409_CONFLICT, error.code, "The Access Binding conflicts with current state.", None
     if isinstance(error, AccessInvalidRequestError):
-        return status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_access_request", "The Access request is invalid.", None
+        return (
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "invalid_access_request",
+            "The Access request is invalid.",
+            {"reason": error.code},
+        )
     if isinstance(error, AccessUnavailableError):
         return status.HTTP_503_SERVICE_UNAVAILABLE, error.code, "Access Control is unavailable.", None
     return None

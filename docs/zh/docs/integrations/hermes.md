@@ -72,6 +72,7 @@ hermes powercontext search "Python package manager"
 | `POWERCONTEXT_HERMES_SCOPE_ID` | 显式的服务端 Scope ID |
 | `POWERCONTEXT_HERMES_MAX_BYTES` | Prepared Context 上限，范围为 512 到 32768 字节 |
 | `POWERCONTEXT_HERMES_TIMEOUT` | HTTP 请求超时秒数 |
+| `POWERCONTEXT_HERMES_GENERATION_TIMEOUT` | 需要运行服务端模型的操作用的 HTTP 请求超时秒数，例如 Experience 和 Skill 生成；默认为 `120` |
 | `POWERCONTEXT_HERMES_PROMPT_RECALL` | 是否为每个提示词准备并注入上下文，并提供 `powercontext_prepare_context`；默认为 `true`，设为 `false` 时[把提示词时上下文交给 gateway](#把提示词时上下文交给-gateway) |
 | `POWERCONTEXT_HERMES_CAPTURE_TURNS` | 是否把完成的 turn 采集为 Source |
 | `POWERCONTEXT_HERMES_FLUSH_ON_SESSION_END` | 是否在会话结束时执行 Memory extraction |

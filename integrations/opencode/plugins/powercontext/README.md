@@ -32,7 +32,7 @@ remain in the separate Server plugin entrypoint.
 Each Session resolves an explicit Scope, its durable Session or workspace binding, or the Server default. Set
 `POWERCONTEXT_OPENCODE_SCOPE_ID` only to force an existing Scope. Other configuration uses the same prefix with `BASE_URL`,
 `AUTHORIZATION`, `PROMPT_RECALL`, `GATEWAY_PROVIDER`, `CAPTURE_PROMPTS`, `FLUSH_ON_CAPTURE`, `REQUEST_TIMEOUT_MS`,
-`HTTP_BUDGET_MS`, `MAX_BYTES`, and `FLUSH_MAX_CALLS`.
+`GENERATION_TIMEOUT_MS`, `HTTP_BUDGET_MS`, `MAX_BYTES`, and `FLUSH_MAX_CALLS`.
 
 Remote HTTP is rejected by default. Explicitly allow it with `POWERCONTEXT_OPENCODE_ALLOW_INSECURE_HTTP=true`,
 or use `POWERCONTEXT_CLIENT_ALLOW_INSECURE_HTTP=true` as the common fallback. A host flag of `false` overrides

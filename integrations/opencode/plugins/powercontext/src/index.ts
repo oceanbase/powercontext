@@ -78,6 +78,8 @@ type SessionContext = { cwd: string; scopeId: string }
 
 interface Runtime {
   client: PowerContextClient
+  /** A client with the longer generation timeout; ordinary operations keep the short bound. */
+  generationClient: PowerContextClient
   config: ResolvedConfig
   cacheSessionContext: (sessionID: string, cwd: string) => void
   resolveSessionContext: (sessionID: string) => Promise<SessionContext>
@@ -257,15 +259,20 @@ async function loadSessionContext(
 
 function createRuntime(input: PluginInput, config: ResolvedConfig): Runtime {
   const sessionContexts = new Map<string, Promise<SessionContext>>()
-  const client = new PowerContextClient({
+  const clientOptions = {
     baseUrl: config.baseUrl,
     allowInsecureHttp: config.allowInsecureHttp,
     authorization: config.authorization,
-    requestTimeoutMs: config.requestTimeoutMs,
+  }
+  const client = new PowerContextClient({ ...clientOptions, requestTimeoutMs: config.requestTimeoutMs })
+  const generationClient = new PowerContextClient({
+    ...clientOptions,
+    requestTimeoutMs: config.generationTimeoutMs,
   })
   return {
     config,
     client,
+    generationClient,
     sessionContexts,
     cacheSessionContext(sessionID, cwd) {
       const context = sessionContextFromDirectory(client, cwd, sessionID, config)
@@ -306,6 +313,9 @@ const jsonObject = () => z.record(z.string(), z.unknown())
 const atomicMemoryReference = z.object({
   family: z.literal('atomic-memory'), artifact_id: z.string().min(1).max(128), revision: z.number().int().min(1),
 })
+const artifactReference = z.object({
+  family: z.string().min(1).max(128), artifact_id: z.string().min(1).max(128), revision: z.number().int().min(1),
+}).describe('Exact Artifact reference as {family, artifact_id, revision}; no other fields are accepted.')
 const sourceReference = z.object({ name: z.string(), source_id: z.string() })
   .describe('Copy the exact returned data.source object, including name and source_id.')
 const handoffEvidence = z.union([
@@ -369,6 +379,7 @@ function operationTool(
     args: Record<string, any>
     operationId: OperationId
     payload: (args: Record<string, any>) => JsonObject
+    client?: PowerContextClient
   },
 ) {
   return tool({
@@ -387,7 +398,7 @@ function operationTool(
       try {
         const scopeId = (await runtime.resolveSessionContext(context.sessionID)).scopeId
         result = await invokeOperation(
-          runtime.client,
+          definition.client ?? runtime.client,
           definition.operationId,
           definition.payload(args),
           scopeId,
@@ -616,11 +627,13 @@ function createTools(runtime: Runtime) {
       description:
         'Generate a proposed PowerContext Experience from exact evidence only when the user requests ' +
         'generation. Report the returned status. The Scope policy can approve a new Experience. ' +
-        'Review mutations are not exposed as model tools in this host.',
+        'Review mutations are not exposed as model tools in this host. Omit target to create a new ' +
+        'Experience; set it only to replace an existing one, as {family: "experience", artifact_id, revision}.',
+      client: runtime.generationClient,
       args: {
         source_refs: z.array(jsonObject()),
-        artifact_refs: z.array(jsonObject()),
-        target: jsonObject().optional(),
+        artifact_refs: z.array(artifactReference),
+        target: artifactReference.optional(),
         reason: z.string().optional(),
       },
       operationId: 'generate_experience',
@@ -640,12 +653,14 @@ function createTools(runtime: Runtime) {
       description:
         'Generate a Skill from exact evidence when requested. Report the returned status. The Scope policy ' +
         'can approve a new Skill derived from Experience. Host installation and execution remain explicit. ' +
-        'Review mutations are not exposed as model tools in this host.',
+        'Review mutations are not exposed as model tools in this host. Omit target to create a new Skill; ' +
+        'set it only to replace an existing one, as {family: "skill", artifact_id, revision}.',
+      client: runtime.generationClient,
       args: {
         origin: z.enum(['experience', 'source', 'usage']),
         source_refs: z.array(jsonObject()),
-        artifact_refs: z.array(jsonObject()),
-        target: jsonObject().optional(),
+        artifact_refs: z.array(artifactReference),
+        target: artifactReference.optional(),
         reason: z.string().optional(),
       },
       operationId: 'generate_skill',
