@@ -178,7 +178,6 @@ function configuration(config: ResolvedConfig, cwd?: string) {
   } catch { /* An invalid URL may contain credentials; never echo it. */ }
   return {
     valid,
-    timeoutValid: Number.isInteger(config.requestTimeoutMs) && config.requestTimeoutMs > 0 && config.requestTimeoutMs <= 4_294_967_295,
     summary: {
       observation: 'running_plugin',
       endpoint: { ...(origin ? { origin } : {}), source: config.sources.baseUrl, path_prefix: pathPrefix },
@@ -314,16 +313,13 @@ export async function diagnoseServer(
 ) {
   const config = configuration(runtime.config, cwd)
   const checks: Record<string, DoctorCheck> = {
-    configuration: !config.timeoutValid
-      ? check('configuration', 'invalid_timeout', 'The plugin requestTimeoutMs is not a positive supported millisecond duration.',
-        'Set requestTimeoutMs in the plugin patch to an integer between 1 and 4294967295, then restart DSH.')
-      : config.valid
+    configuration: config.valid
       ? check('configuration', 'effective_configuration', 'Using the running plugin resolved configuration.', undefined, 'ok')
       : check('configuration', 'invalid_endpoint', 'The plugin base URL is not an HTTP(S) base URL without userinfo, query or fragment.',
         'Correct POWERCONTEXT_DSH_BASE_URL or plugin baseUrl. Put credentials in POWERCONTEXT_DSH_AUTHORIZATION and restart DSH.'),
   }
   async function probe(operation: string, run: () => Promise<DoctorCheck>): Promise<DoctorCheck> {
-    if (!config.valid || !config.timeoutValid) return check(operation, 'invalid_configuration', 'Not checked because the plugin configuration is invalid.',
+    if (!config.valid) return check(operation, 'invalid_configuration', 'Not checked because the plugin configuration is invalid.',
       'Correct the configuration check first.', 'skipped')
     try {
       signal?.throwIfAborted()
