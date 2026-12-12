@@ -1,0 +1,23 @@
+tests/test_managed_startup_concurrency.py
+  s_0030ea3c43626b::t_88317aae0ff381 43-46
+  s_0030ea3c43626b::t_14b7707a6f521e 50-55
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "73cc2b4187261cbc501cd5f2f2a9db246c8b922c",
+  "prompts": {},
+  "sessions": {
+    "s_0030ea3c43626b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a16808-92a2-7910-a001-450647b62309",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_88317aae0ff381": 5
+  }
+}
