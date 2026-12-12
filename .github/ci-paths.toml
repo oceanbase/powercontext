@@ -23,7 +23,7 @@ ignore = [
 
 [suites]
 
-knowledge_base = ["evaluation/knowledge_base/**", "frontend/knowledge-base/**", "plugins/knowledge-base/**", "tests/knowledge_base/**", "tests/e2e/test_knowledge_base*.py"]
+knowledge_base = ["evaluation/knowledge_base/**", "plugins/knowledge-base/**", "tests/knowledge_base/**", "tests/e2e/test_knowledge_base*.py"]
 
 gateway = [
   "gateway/**", ".github/workflows/gateway.yml", "tests/e2e/gateway_tck.py",
@@ -48,11 +48,13 @@ tests = [
   "scripts/check_atomic_memory_migration_shards.py",
   "scripts/oceanbase_ci.py", ".github/oceanbase-migration-durations.json",
   "scripts/ci_role_smoke.py", "scripts/ci_installation_roles.py",
+  "scripts/ci_docker_release.py", ".github/workflows/publish-docker.yml",
   ".github/workflows/gateway-distribution.yml", "scripts/gateway_distribution.py",
   # Release tooling is covered by unit tests; the packaging and publication workflows are manual.
   ".github/workflows/desktop-candidate.yml", "scripts/desktop_candidate.py",
   ".github/workflows/desktop-release.yml", "scripts/desktop_publication_manifest.py",
   "scripts/publish_desktop_release.py", "scripts/prepare_desktop_product.py",
+  "scripts/desktop_linux_package.py",
   # These evaluator suites still live under the root tests/ directory.
   "evaluation/memory/locomo/**", "evaluation/memory/locomo_plus/**", "evaluation/memory/write_gate/**",
   "evaluation/performance/input_encoding/**",
@@ -142,12 +144,22 @@ oceanbase_acceptance = [
   "tests/e2e/server_storage.py", "tests/e2e/dream_support.py", "tests/builtin/persistence/contract.py",
   "tests/e2e/atomic_memory_migration_fixture.py", "tests/legacy_memory.py",
 ]
-# ZCode acceptance also exercises the Pi plugin and cross-host handoff fixtures.
+# ZCode acceptance also exercises the Pi plugin and cross-host handoff fixtures; the ZCode gateway chain also reuses
+# the Responses host model and the gateway and UDS Server fixtures.
 zcode = [
   "integrations/zcode/**", "evaluation/zcode_guidance/**", "tests/*zcode*", "integrations/pi/**",
   "tests/e2e/test_cross_host_work_continuity.py", "tests/e2e/cross_host_work_continuity/**",
+  "tests/e2e/host_models/responses.py", "tests/e2e/host_models/script.py",
+  "tests/e2e/test_gateway_authentication.py", "tests/e2e/test_server_uds.py",
 ]
-kimi = ["integrations/kimi-code/**", "tests/*kimi*", ".github/workflows/kimi-code-acceptance.yml"]
+# The Kimi gateway chain reuses the Responses host model, the gateway and UDS Server fixtures, and the ZCode acceptance
+# wire fixtures.
+kimi = [
+  "integrations/kimi-code/**", "tests/*kimi*", ".github/workflows/kimi-code-acceptance.yml",
+  "tests/e2e/zcode_acceptance/protocol.py", "tests/e2e/zcode_acceptance/runner.py",
+  "tests/e2e/host_models/responses.py", "tests/e2e/host_models/script.py",
+  "tests/e2e/test_gateway_authentication.py", "tests/e2e/test_server_uds.py",
+]
 upgrade = [
   "scripts/oceanbase_ci.py",
   "scripts/run_atomic_memory_clean_migration.py", "scripts/build_ops_bundle.py",
@@ -172,11 +184,13 @@ packaging = [
   "tests/test_installation.py", "tests/test_upgrade_publication.py", "scripts/ci_role_smoke.py",
   "scripts/ci_installation_roles.py", "tests/test_ci_installation_roles.py", "release/**",
   ".github/workflows/release.yml", ".github/workflows/build-artifacts.yml",
-  ".github/workflows/build-docker.yml", "docker/**",
+  ".github/workflows/build-docker.yml", ".github/workflows/publish-docker.yml",
+  "scripts/ci_docker_release.py", "docker/**",
 ]
 desktop = [
-  "desktop/**", "tests/test_desktop_fixture_qualification.py", "website/assets/**",
-  ".github/workflows/desktop.yml", ".github/actions/setup-openapi-generator/**",
+  "desktop/**", "tests/test_desktop_fixture_qualification.py", "tests/test_desktop_linux_installed.py", "website/assets/**",
+  ".github/workflows/desktop.yml", ".github/actions/setup-openapi-generator/**", "scripts/desktop_linux_package.py",
+  "tests/test_desktop_linux_package.py",
 ]
 managed_resources = [
   "scripts/*managed_resource*", "scripts/build_ops_bundle.py", "scripts/ci_ops_bundle_smoke.py",

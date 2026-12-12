@@ -5,7 +5,7 @@ description: 配置 Embedding 模型，启用 Memory 向量与混合检索，并
 
 # 配置向量检索
 
-向量检索需要 embedding model、稳定的 profile ID 和该模型的输出 dimension。
+本指南说明如何配置 Embedding 模型、启用 Memory 的向量与混合检索，并验证 Runtime 的检索能力。启用向量检索需要提供 Embedding 模型、稳定的 profile ID 以及模型的输出维度。
 
 ## 1. 设置一份 embedding profile
 
@@ -41,16 +41,11 @@ powercontext capabilities
 
 结果会报告已启用的 search mode。未配置 embedding profile 时，SQLite full-text search 仍可使用。
 
-能力标记说明 Runtime 已加载向量通道；实际调用还需核对 Source 抽取、投影写入和命中结果。
-[配置模型](../get-started/configure-models.md)介绍 Source 与 flush 的检查方法。
-搜索响应中，`mode` 应与实际使用模式一致，目标身份位于 `hits[].memory.artifact`，`matched_by` 应包含 `vector`。
-显式 `vector` / `hybrid` 在向量不可用时返回错误，不会静默降级。
+### 运行与索引维护说明
 
-首次启用或更换 Embedding profile，需要停服重建当前投影；命令与恢复流程见
-[Atomic Memory 迁移](../operate/atomic-memory-migration.md)。重建不改变 Artifact 身份、内容版本或状态版本。
-不能仅修改 profile ID 或 dimension 来绕过不匹配错误。
+- **调用验收**：能力标记表示 Runtime 已加载向量通道；实际调用时还需核对 Source 抽取、向量写入与命中结果（检查方法见[配置模型](../get-started/configure-models.md)）。响应中的 `mode` 应与请求一致，目标身份位于 `hits[].memory.artifact`，`matched_by` 包含 `vector`。
+- **严格模式语义**：显式请求 `vector` 或 `hybrid` 时，如果向量服务不可用，接口直接报错，不会静默降级为文本检索。
+- **重建向量索引**：首次启用或更换 Embedding profile 时，需要停服重建向量索引，详见 [Atomic Memory 迁移](../operate/atomic-memory-migration.md)。重建不改变 Artifact 身份、内容版本或状态版本，也无法仅靠修改 profile ID 或维度绕过不匹配错误。
+- **计算成本**：当前 Atomic Memory 的普通向量搜索与抽取阈值枚举均使用精确 L2 距离。普通搜索受返回条数限制，抽取枚举则返回全部符合过滤条件与阈值的结果；耗时随候选向量数和维度增长，评估容量时需计入扫描成本。
 
-当前 Atomic Memory 的普通向量搜索和抽取阈值枚举均使用精确 L2 距离。普通搜索有返回数量限制；
-抽取枚举返回全部符合资格和阈值的结果。计算量随合格向量数和维度增长，不能把返回条数当成扫描成本。
-
-timeout、batch size、storage 设置和准确默认值见[配置](../operate/configuration.md)。
+`timeout`、`batch size`、存储设置及默认值见[配置](../operate/configuration.md)。
