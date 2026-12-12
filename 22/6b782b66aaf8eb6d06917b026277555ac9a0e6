@@ -1,5 +1,6 @@
 plugins/knowledge-base/pc_knowledge_base/service.py
   s_7f765d4c7223be::t_72e4dd1d1a49e8 744
+  s_7f765d4c7223be::t_8c29a02e7b5b8d 744
 ---
 {
   "schema_version": "authorship/3.0.0",
@@ -15,6 +16,14 @@ plugins/knowledge-base/pc_knowledge_base/service.py
     }
   },
   "sessions": {
+    "s_0030ea3c43626b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a16808-92a2-7910-a001-450647b62309",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    },
     "s_7f765d4c7223be": {
       "agent_id": {
         "tool": "codex",
