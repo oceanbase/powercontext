@@ -46,7 +46,7 @@ powercontext server processing-migrate --action verify --env-file powercontext.e
 ```
 
 - **执行校验**：`plan` 输出 `apply` 所需的 `plan_id`。非交互运行 `apply` 缺少 `--plan-id`、`--backup` 或 `--yes` 时返回 `confirmation_required`；migration ID 与 `plan` 不一致时返回 `plan_changed`。
-- **启动时机与限制**：仅在 `verify` 报告 `"state": "ready"` 后再用新配置启动 Server。已存储向量的数据库不支持 `processing-migrate`。交互式确认与中断恢复见[后台处理状态迁移](../operate/artifact-processing-migration.md)。
+- **启动时机与限制**：仅在 `verify` 报告 `"state": "ready"` 后再用新配置启动 Server。已存储向量的数据库也走同一套切换：每一步加载的配置中，除了新的 Generation 设置，还要保留创建这些向量的 Embedding 设置；Embedding Profile 缺失或与库中不一致时，切换会以 `embedding_profile_mismatch` 停止，切换前已存储的向量仍可检索。交互式确认与中断恢复见[后台处理状态迁移](../operate/artifact-processing-migration.md)。
 
 ## 使用已有订阅
 

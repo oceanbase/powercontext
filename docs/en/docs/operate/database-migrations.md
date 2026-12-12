@@ -357,12 +357,11 @@ invalidation together. Reopen the plan after an interruption and resume with the
 backup policy, and evidence directory; the original maintenance window and recovery point are retained.
 Successful retry does not invalidate leases again. Full Server validators run before and after the change.
 An already matching configuration is a read-only no-op. Both Processing and Atomic Memory projection maintenance
-validate the original migration evidence and recorded revision checksums before accepting work. They inspect the
-stored embedding profile and reject vector storage before creating a plan, backup or maintenance journal, even
-when embedding settings are omitted from the command configuration. Both Processing and Atomic Memory projection maintenance
-validate the original migration evidence and recorded revision checksums before accepting work. They inspect the
-stored embedding profile and reject vector storage before creating a plan, backup or maintenance journal, even
-when embedding settings are omitted from the command configuration.
+validate the original migration evidence and recorded revision checksums before accepting work. Atomic Memory
+projection maintenance inspects the stored embedding profile and rejects vector storage before creating a plan, backup
+or maintenance journal, even when embedding settings are omitted from the command configuration. Processing
+configuration maintenance accepts vector storage only with the Embedding settings that created the vectors; a missing
+or different profile stops it with `embedding_profile_mismatch` before anything is written.
 
 ## Atomic Memory projection maintenance
 

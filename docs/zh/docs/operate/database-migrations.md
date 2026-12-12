@@ -211,7 +211,7 @@ powercontext server db-migrate verify --bundle processing --env-file .env \
 
 - **前置与锁协调**：执行前须自行停止全部写入者并暂停自动重启；操作复用结构迁移的目标锁、备份策略与维护连接。OceanBase 须指定固定维护主机、`--evidence-dir` 与 `--lock-coordination single-host`，上次运行未结束时需传入准确确认 token。
 - **单事务与幂等恢复**：所有权声明与租约撤销在同一事务中提交，提交前失败整体回滚。中断后保留原配置、迁移 ID、备份策略与证据目录继续；配置已匹配时只读返回，成功后重试不再撤销租约。
-- **前置证据与向量校验**：接受操作前校验原迁移证据、revision 校验和以及数据库保存的 embedding profile；即使命令行遗漏 embedding 配置，也会在生成计划前拒绝向量存储。
+- **前置证据与向量校验**：接受操作前校验原迁移证据、revision 校验和以及数据库保存的 embedding profile。Atomic Memory 投影维护即使命令行遗漏 embedding 配置，也会在生成计划前拒绝向量存储；Processing 配置维护只接受创建这些向量的 Embedding 设置，profile 缺失或与库中不一致时，在写入任何内容前以 `embedding_profile_mismatch` 停止。
 
 ## Atomic Memory 投影维护
 
