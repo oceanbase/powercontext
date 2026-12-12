@@ -1,10 +1,30 @@
 plugins/knowledge-base/pc_knowledge_base/service.py
   s_608daf1eb5517b::t_bebe7e891a71fe 24-26,31-32,740
   s_7f765d4c7223be::t_72e4dd1d1a49e8 24-26,31-32,740
+  s_7f765d4c7223be::t_8c29a02e7b5b8d 24-26,31-32,740
 plugins/knowledge-base/pc_knowledge_base/content.py
   s_608daf1eb5517b::t_c1df9d5895dce5 327,408,409
   s_608daf1eb5517b::t_7f966bebc835a7 71-72
   s_96469a3cb53df0::t_a3ecbf99252fc8 71-72,327,408,409
+  s_96469a3cb53df0::t_6f0ce599370668 71-72,327,408,409
+src/powercontext/server/dashboard/labels.json
+  s_624ad8983708a5::t_fe2c043cf1fc53 728
+src/powercontext/server/dashboard/labels.en.json
+  s_624ad8983708a5::t_fe2c043cf1fc53 728
+desktop/src-tauri/src/connections/compatibility.json
+  s_624ad8983708a5::t_b1c0c9089f0fdc 1947-1960
+  s_624ad8983708a5::t_1e16f4c7327a06 1941-1942,1947-1960
+  s_624ad8983708a5::t_0e2471d41a1fb3 1920-1921,1926-1939
+  s_624ad8983708a5::t_be7d08aa7fb7d6 1941-1942,1947-1960
+  s_624ad8983708a5::t_05592a73fc264b 1941-1942,1947-1960
+  s_624ad8983708a5::t_1ea9ef57f49f05 1941-1942,1947-1960
+  s_624ad8983708a5::t_c6980dd7d1b50e 1941-1942,1947-1960
+  s_624ad8983708a5::t_a70747af7efa3d 1941-1942,1947-1960
+  h_d8db45f291afbe 1920-1921,1926-1939,1941-1942,1947-1960
+integrations/dsh/plugins/powercontext/lib/index.js
+  s_624ad8983708a5::t_d95a66fd074df8 1118
+integrations/opencode/plugins/powercontext/lib/tui.js
+  s_624ad8983708a5::t_c7428992005cb1 1018
 ---
 {
   "schema_version": "authorship/3.0.0",
@@ -14,6 +34,9 @@ plugins/knowledge-base/pc_knowledge_base/content.py
   "humans": {
     "h_231a34833395a1": {
       "author": "Frey <370805886@qq.com>"
+    },
+    "h_d8db45f291afbe": {
+      "author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
     }
   },
   "sessions": {
@@ -22,6 +45,14 @@ plugins/knowledge-base/pc_knowledge_base/content.py
         "tool": "codex",
         "id": "01a22c2d-448c-70a3-81ba-b4bd147250dd",
         "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
+    },
+    "s_624ad8983708a5": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1ab57-e572-7090-b0f7-d55ee829f4b0",
+        "model": "gpt-6-astra"
       },
       "human_author": "Frey <370805886@qq.com>"
     },
@@ -37,6 +68,14 @@ plugins/knowledge-base/pc_knowledge_base/content.py
       "agent_id": {
         "tool": "codex",
         "id": "01a26480-0537-7193-b381-4a93fd3bda45",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    },
+    "s_f0617d74e9afa8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a23b85-a8c0-7130-a95a-cf6ed396a927",
         "model": "gpt-6.2-astra"
       },
       "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
