@@ -20,7 +20,7 @@ import { PageFeedback } from "@/components/ui/feedback";
 import type { DesktopState } from "../generated/ipc";
 import { desktopApi } from "../shared/ipc";
 import { connectionError } from "./connection-messages";
-import { operationSupported, refreshConnectionState } from "./context";
+import { canAttemptOperation, refreshConnectionState } from "./context";
 import type { MemorySubmissions } from "./memory-submissions";
 import { messages, type Language } from "./messages";
 import { ConnectionRequiredGuide } from "./ConnectionRequiredGuide";
@@ -140,7 +140,7 @@ export function MemoryWorkspace({
       />
     );
   }
-  if (!active?.scope && operationSupported(active?.report, "list_scopes")) {
+  if (!active?.scope && canAttemptOperation(active?.report, "list_scopes")) {
     const t = messages[language];
     return (
       <PageFeedback kind="empty" title={t.chooseSpace}>

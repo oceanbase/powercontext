@@ -68,7 +68,7 @@ import { PageFeedback } from "@/components/ui/feedback";
 import { ErrorFeedback } from "./ErrorFeedback";
 import { connectionErrorCode, connectionMessages } from "./connection-messages";
 import { useConfirmation } from "./useConfirmation";
-import { connectionPrincipal } from "./context";
+import { connectionPrincipal, canAttemptOperation } from "./context";
 import { useMemoryInventory } from "./memory-inventory";
 import type { MemorySubmissions } from "./memory-submissions";
 import { desktopApi } from "../shared/ipc";
@@ -818,7 +818,7 @@ export function MemoryWorkspaceContent({
     useState<MemoryState | null>(null);
   const generation = nativeContext?.generation;
   const native = generation !== undefined;
-  const operations = nativeContext?.report.supportedOperations;
+  const report = nativeContext?.report;
   const [contextBlocked, setContextBlocked] = useState(false);
   const [readAccessDenied, setReadAccessDenied] = useState(false);
   // Search errors belong to their query. This is the feedback for a detail read.
@@ -827,14 +827,18 @@ export function MemoryWorkspaceContent({
   // Responses started before access was denied cannot restore private results.
   const readAccessVersion = useRef(0);
   const canList =
-    native && !contextBlocked && operations?.includes("list_atomic_memories");
+    native &&
+    !contextBlocked &&
+    canAttemptOperation(report, "list_atomic_memories");
   const canSearch =
-    !native || (!contextBlocked && operations?.includes("search_memory"));
+    !native ||
+    (!contextBlocked && canAttemptOperation(report, "search_memory"));
   const canRead =
     !native ||
-    (!contextBlocked && operations?.includes("get_artifact_revision"));
+    (!contextBlocked && canAttemptOperation(report, "get_artifact_revision"));
   const canSave =
-    !native || (!contextBlocked && operations?.includes("remember_memory"));
+    !native ||
+    (!contextBlocked && canAttemptOperation(report, "remember_memory"));
   const searchTerm = query.trim();
   const searchTermRef = useRef(searchTerm);
   searchTermRef.current = searchTerm;

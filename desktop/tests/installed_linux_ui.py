@@ -61,24 +61,21 @@ from real_server import HarnessFailure  # noqa: E402
 
 PACKAGE_NAME = "power-context-desktop"
 PACKAGED_ORIGIN = ("tauri", "localhost")
-PRODUCT_COMPATIBILITY = ROOT / "desktop/src-tauri/src/connections/compatibility.json"
 
 
-def product_profile_for_wheel(wheel: Path) -> dict[str, str]:
-    require(wheel.is_file() and not wheel.is_symlink(), "qualified Server wheel must be a regular file")
+def product_wheel_info(wheel: Path) -> dict[str, str]:
+    require(wheel.is_file() and not wheel.is_symlink(), "Server wheel must be a regular file")
     digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
-    profiles = json.loads(PRODUCT_COMPATIBILITY.read_text(encoding="utf-8"))
-    matches = [profile for profile in profiles if profile["artifactSha256"] == digest]
-    require(len(matches) == 1, "Server wheel is not uniquely qualified by the product compatibility records")
-    profile = matches[0]
-    current_contract = hashlib.sha256((ROOT / "openapi/powercontext.yaml").read_bytes()).hexdigest()
+    contract_path = ROOT / "desktop/src-tauri/src/transport/operations.json"
+    contract = json.loads(contract_path.read_text(encoding="utf-8"))
+    current_contract = hashlib.sha256(
+        (ROOT / "openapi/powercontext.yaml").read_text(encoding="utf-8").replace("\r\n", "\n").encode("utf-8")
+    ).hexdigest()
     require(
-        profile["contractSha256"] == current_contract,
-        "qualified Server profile does not support the current anonymous Desktop client contract",
+        contract["contractSha256"] == current_contract,
+        "Desktop generated HTTP contract does not match openapi/powercontext.yaml",
     )
-    required = {"list_scopes", "get_default_scope", "remember_memory", "search_memory", "get_artifact_revision"}
-    require(required <= set(profile["operations"]), "qualified Server profile lacks the memory workflow operations")
-    return {"id": profile["id"], "serverCommit": profile["serverCommit"], "artifactSha256": digest}
+    return {"wheel": wheel.name, "artifactSha256": digest, "contractSha256": current_contract}
 
 
 def free_port() -> int:
@@ -236,7 +233,6 @@ def run_ui(
     *,
     server: httpx.Client | None = None,
     scope: str | None = None,
-    compatibility_profile_id: str | None = None,
 ) -> None:
     driver = executable_in_path("tauri-driver", environment)
     native_driver = executable_in_path("WebKitWebDriver", environment)
@@ -278,11 +274,9 @@ def run_ui(
                 report["browserVersion"] = value.get("capabilities", {}).get("browserVersion")
                 report["stage"] = "packaged_page"
                 report["page"] = wait_packaged_page(client, session_prefix, PERSISTED_PROFILE_NAME)
-                if server is not None and scope is not None and compatibility_profile_id is not None:
+                if server is not None and scope is not None:
                     report["stage"] = "memory_workflow"
-                    report["workflow"] = exercise_memory(
-                        client, session_prefix, server, scope, compatibility_profile_id
-                    )
+                    report["workflow"] = exercise_memory(client, session_prefix, server, scope)
                 report["screenshotCaptured"] = screenshot(client, session_prefix, screenshot_path)
                 report["stage"] = "startup_or_memory_complete"
             except (httpx.HTTPError, HarnessFailure) as error:
@@ -318,10 +312,8 @@ def qualify(
         not (exercise_fixture_workflow and product_server_wheel is not None),
         "choose either fixture or normal-product Server qualification",
     )
-    product_profile = product_profile_for_wheel(product_server_wheel) if product_server_wheel is not None else None
-    workflow_profile_id = (
-        product_profile["id"] if product_profile else "desktop-ci-fixture" if exercise_fixture_workflow else None
-    )
+    product_wheel = product_wheel_info(product_server_wheel) if product_server_wheel is not None else None
+    run_workflow = product_wheel is not None or exercise_fixture_workflow
     initial_status = package_status()
     require(package_is_absent(initial_status), "refusing to replace a pre-existing Desktop package")
     package_evidence = verify_package(package, expected_version=expected_version)
@@ -354,7 +346,7 @@ def qualify(
             "status": "installed_ui_qualification_failed",
             "session": session,
             "package": package_evidence,
-            "serverQualification": product_profile,
+            "serverWheel": product_wheel,
             "previousPackageEvidence": previous_evidence,
             "packageSha256": hashlib.sha256(package.read_bytes()).hexdigest(),
             "executable": str(EXECUTABLE),
@@ -365,8 +357,8 @@ def qualify(
             },
         })
         server_fixture = (
-            isolated_server(qualified_wheel=product_server_wheel, expected_sha256=product_profile["artifactSha256"])
-            if product_profile is not None
+            isolated_server(qualified_wheel=product_server_wheel, expected_sha256=product_wheel["artifactSha256"])
+            if product_wheel is not None
             else isolated_server()
         )
         with server_fixture as (server, scope, wheel_digest):
@@ -406,9 +398,8 @@ def qualify(
                     environment,
                     artifact_directory / "current",
                     report,
-                    server=server if workflow_profile_id else None,
-                    scope=scope if workflow_profile_id else None,
-                    compatibility_profile_id=workflow_profile_id,
+                    server=server if run_workflow else None,
+                    scope=scope if run_workflow else None,
                 )
             finally:
                 if installed:
@@ -433,7 +424,7 @@ def qualify(
             "high_contrast",
             "small_window_and_scaling",
         ]
-        if workflow_profile_id:
+        if run_workflow:
             covered.extend(["connection_and_exact_scope", "save_search_exact_read", "clipboard_paste_back"])
         else:
             not_covered.extend(["connection_and_exact_scope", "save_search_exact_read", "clipboard_paste_back"])
@@ -442,7 +433,7 @@ def qualify(
         report["qualification"] = {
             "covered": covered,
             "not_covered": not_covered,
-            "workflow_source": "product" if product_profile else "ci_fixture" if exercise_fixture_workflow else "none",
+            "workflow_source": "product" if product_wheel else "ci_fixture" if exercise_fixture_workflow else "none",
         }
         report["installation"] = {
             "installed": True,
@@ -466,12 +457,12 @@ def main() -> None:
     parser.add_argument(
         "--product-server-wheel",
         type=Path,
-        help="Exact wheel from a bundled normal-product compatibility profile; exercise the installed product workflow",
+        help="Server wheel to run in isolation while exercising the installed product workflow",
     )
     parser.add_argument(
         "--exercise-fixture-workflow",
         action="store_true",
-        help="Exercise the installed connection and memory UI; requires a package built with ci-fixtures",
+        help="Exercise the installed connection and memory UI against the locally built Server wheel",
     )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()

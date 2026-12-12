@@ -221,10 +221,7 @@ impl OpsHost {
             },
         }
     }
-    pub fn connection_target(
-        &self,
-        qualifications: &[crate::connections::session::CompatibilityProfile],
-    ) -> Result<(String, String, String), OpsBridgeError> {
+    pub fn connection_target(&self) -> Result<(String, String), OpsBridgeError> {
         let reply = self.inspect();
         if reply.outcome != OpsOutcome::Succeeded {
             return Err(reply.bridge_error.unwrap_or(OpsBridgeError::ProcessFailure));
@@ -234,11 +231,8 @@ impl OpsHost {
             .as_ref()
             .ok_or(OpsBridgeError::InvalidResponse)?;
         let endpoint = Self::owned_endpoint(components)?;
-        let (qualification, version) = self
-            .0
-            .trust
-            .connection_qualification(components, qualifications)?;
-        Ok((endpoint, qualification, version))
+        let version = self.0.trust.connection_server_version(components)?;
+        Ok((endpoint, version))
     }
     fn owned_endpoint(components: &OpsComponents) -> Result<String, OpsBridgeError> {
         if components.manager_ownership != Some(OpsManagerOwnership::Owned)

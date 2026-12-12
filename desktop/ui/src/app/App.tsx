@@ -91,7 +91,7 @@ import {
   isActiveReportVerified,
   isRetryableStartupError,
   matchesSavedIdentity,
-  operationSupported,
+  canAttemptOperation,
   readSavedStartupContext,
   refreshConnectionState,
   startupContextFromState,
@@ -488,7 +488,7 @@ export function App() {
   const activeWithoutSpace =
     !!active && !active.scope && isActiveReportVerified(active.report);
   const canChooseSpace =
-    !!activeProfile && operationSupported(active?.report, "get_scope");
+    !!activeProfile && canAttemptOperation(active?.report, "get_scope");
   const shouldChooseSavedConnection =
     !stateLoading &&
     !!displayedDesktop?.profiles.length &&
@@ -847,7 +847,7 @@ export function App() {
         return;
       }
 
-      if (!operationSupported(activated.active.report, "get_scope")) {
+      if (!canAttemptOperation(activated.active.report, "get_scope")) {
         clearSavedStartupContext(profile.id);
         receiveState(activated);
         setStartupNotice({ kind: "space_changed" });

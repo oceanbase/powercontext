@@ -18,7 +18,7 @@
 use powercontext_desktop::{
     connections::{
         profiles::ProfileRepository,
-        session::{CompatibilityProfile, ConnectionManager, WriteStatus},
+        session::{ConnectionManager, WriteStatus},
     },
     credentials::{NativeVault, Secret},
     error::SafeError,
@@ -30,9 +30,6 @@ use powercontext_desktop::{
 use serde::Deserialize;
 #[derive(Deserialize)]
 struct Fixture {
-    compatibility_profile: CompatibilityProfile,
-    #[serde(default)]
-    product_qualification: bool,
     response_loss_path: Option<String>,
     statistics_usage_path: Option<String>,
     identity_change_path: Option<String>,
@@ -78,11 +75,6 @@ async fn run() {
     }
     let mut fixture: Fixture = serde_json::from_slice(&std::fs::read(&args[1]).unwrap()).unwrap();
     let has_token = fixture.token.is_some();
-    let has_stats = fixture
-        .compatibility_profile
-        .operations
-        .iter()
-        .any(|op| op == "get_stats");
     let endpoint = Endpoint::parse(&fixture.endpoint).unwrap();
     let api = ServerApi::new(
         endpoint.clone(),
@@ -102,25 +94,9 @@ async fn run() {
         return;
     }
     api.live().await.unwrap();
-    let legacy = !fixture
-        .compatibility_profile
-        .operations
-        .iter()
-        .any(|op| op == "get_connection_identity");
-    if legacy {
-        assert!(
-            has_token,
-            "legacy qualification requires authenticated identity"
-        );
-        assert_eq!(
-            api.connection_identity().await.err().unwrap().code,
-            SafeError::NotFound
-        );
-    } else {
-        let identity = api.connection_identity().await.unwrap();
-        assert_eq!(identity.server_id, server_id);
-        assert_eq!(identity.principal.is_some(), has_token);
-    }
+    let identity = api.connection_identity().await.unwrap();
+    assert_eq!(identity.server_id, server_id);
+    assert_eq!(identity.principal.is_some(), has_token);
     api.readiness().await.unwrap();
     if has_token {
         api.principal().await.unwrap();
@@ -156,14 +132,12 @@ async fn run() {
     let keyword = format!("desktop{}", uuid::Uuid::new_v4().simple());
     // No model is configured: a fresh Scope must expose real empty inventory
     // and the Server's zero-filled usage, through the reviewed stats contract.
-    if has_stats {
-        let empty_stats = api
-            .stats(&fixture.scope_id, StatsPeriod::Today)
-            .await
-            .unwrap();
-        assert_eq!(empty_stats.inventory.memory.entries.total, 0);
-        assert_eq!(empty_stats.usage.totals.generation.requests, 0);
-    }
+    let empty_stats = api
+        .stats(&fixture.scope_id, StatsPeriod::Today)
+        .await
+        .unwrap();
+    assert_eq!(empty_stats.inventory.memory.entries.total, 0);
+    assert_eq!(empty_stats.usage.totals.generation.requests, 0);
     let text = format!("{keyword} 中文记录 café\nSecond line.");
     let saved = api.remember(&fixture.scope_id, &text).await.unwrap();
     assert_eq!(saved.records.len(), 1);
@@ -187,44 +161,15 @@ async fn run() {
         std::sync::Arc::new(NativeVault),
     )
     .unwrap();
-    let product = fixture.product_qualification;
-    if fixture.product_qualification && cfg!(feature = "ci-fixtures") {
-        panic!("product qualification must not inject CI records");
-    }
-    let manager = if fixture.product_qualification {
-        ConnectionManager::new(repository)
-    } else {
-        ConnectionManager::with_compatibility(
-            repository,
-            vec![fixture.compatibility_profile.clone()],
-        )
-    };
+    let manager = ConnectionManager::new(repository);
     let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&args[1]).unwrap()).unwrap();
-    let compatibility = if product {
-        manager
-            .state()
-            .unwrap()
-            .compatibility_profiles
-            .into_iter()
-            .find(|profile| {
-                profile.id == fixture.compatibility_profile.id
-                    && profile.operations == fixture.compatibility_profile.operations
-                    && profile.server_commit == fixture.compatibility_profile.server_commit
-                    && profile.contract_sha256 == fixture.compatibility_profile.contract_sha256
-                    && profile.artifact_sha256 == fixture.compatibility_profile.artifact_sha256
-            })
-            .expect("independently qualified product record for the actual wheel")
-            .id
-    } else {
-        fixture.compatibility_profile.id.clone()
-    };
     let credential = raw["token"]
         .as_str()
         .map(|value| serde_json::json!({"secret":value,"storage":"session_only"}));
     let profile = manager.save_profile(serde_json::from_value(serde_json::json!({
         "id":null,"revision":null,"name":"Synthetic integration", "endpoint":fixture.endpoint,
         "authentication":if has_token { "bearer" } else { "unauthenticated_loopback" },
-        "caPem":fixture.ca_pem,"compatibility":compatibility,"keepCredential":false,"credential":credential
+        "caPem":fixture.ca_pem,"keepCredential":false,"credential":credential
     })).unwrap()).unwrap().profiles[0].id.clone();
     assert!(manager.state().unwrap().active.is_none());
     let checked = manager.check(&profile, false).await.unwrap();
@@ -237,16 +182,6 @@ async fn run() {
             .any(|report| report.connection_id == profile)
     );
     let state = manager.check(&profile, true).await.unwrap();
-    if legacy {
-        let report = &state.active.as_ref().unwrap().report;
-        assert!(report.compatibility_verified);
-        assert!(report.connection_identity.is_none());
-        assert!(!report.anonymous_access);
-        assert_eq!(
-            report.supported_operations.len(),
-            fixture.compatibility_profile.operations.len()
-        );
-    }
     let generation = state.generation;
     let revision = state.active.as_ref().unwrap().report.revision;
     let probed = manager.probe_readiness(&profile, revision).await.unwrap();
@@ -261,9 +196,7 @@ async fn run() {
         .unwrap();
     let runtime_capabilities = capabilities.fact.value.unwrap();
     assert!(!runtime_capabilities.memory_extraction);
-    if !legacy {
-        assert!(runtime_capabilities.extraction.is_some());
-    }
+    assert!(runtime_capabilities.extraction.is_some());
     let readiness = manager.probe_runtime_readiness(generation).await.unwrap();
     assert!(readiness.fact.value.is_some());
     let generation = manager
@@ -272,37 +205,35 @@ async fn run() {
         .unwrap()
         .generation;
     let keyword = format!("context{}", uuid::Uuid::new_v4().simple());
-    if has_stats {
-        for period in [
-            StatsPeriod::Today,
-            StatsPeriod::Variant7d,
-            StatsPeriod::Variant30d,
-        ] {
-            let stats = manager.stats(generation, period).await.unwrap();
-            assert_eq!(stats.scope_ids, [fixture.scope_id.clone()]);
-            assert_eq!(stats.inventory.memory.entries.total, 1);
-            assert_eq!(stats.usage.period.preset, period);
-            assert_eq!(stats.usage.totals.generation.requests, 0);
-            assert_eq!(stats.usage.totals.generation.input_tokens, Some(0));
-            assert_eq!(stats.usage.totals.embedding.requests, 0);
-            assert_eq!(stats.recall.totals.preparations, 0);
-            assert_eq!(
-                stats.usage.daily.len(),
-                match period {
-                    StatsPeriod::Today => 1,
-                    StatsPeriod::Variant7d => 7,
-                    StatsPeriod::Variant30d => 30,
-                }
-            );
-        }
-        if let Some(path) = &fixture.statistics_usage_path {
-            std::fs::write(path, b"seed-partial-usage").unwrap();
-            let partial = manager.stats(generation, StatsPeriod::Today).await.unwrap();
-            assert_eq!(partial.usage.totals.generation.requests, 2);
-            assert_eq!(partial.usage.totals.generation.input_tokens, None);
-            assert_eq!(partial.usage.totals.generation.output_tokens, Some(9));
-            assert_eq!(partial.usage.daily.last().unwrap().generation.requests, 2);
-        }
+    for period in [
+        StatsPeriod::Today,
+        StatsPeriod::Variant7d,
+        StatsPeriod::Variant30d,
+    ] {
+        let stats = manager.stats(generation, period).await.unwrap();
+        assert_eq!(stats.scope_ids, [fixture.scope_id.clone()]);
+        assert_eq!(stats.inventory.memory.entries.total, 1);
+        assert_eq!(stats.usage.period.preset, period);
+        assert_eq!(stats.usage.totals.generation.requests, 0);
+        assert_eq!(stats.usage.totals.generation.input_tokens, Some(0));
+        assert_eq!(stats.usage.totals.embedding.requests, 0);
+        assert_eq!(stats.recall.totals.preparations, 0);
+        assert_eq!(
+            stats.usage.daily.len(),
+            match period {
+                StatsPeriod::Today => 1,
+                StatsPeriod::Variant7d => 7,
+                StatsPeriod::Variant30d => 30,
+            }
+        );
+    }
+    if let Some(path) = &fixture.statistics_usage_path {
+        std::fs::write(path, b"seed-partial-usage").unwrap();
+        let partial = manager.stats(generation, StatsPeriod::Today).await.unwrap();
+        assert_eq!(partial.usage.totals.generation.requests, 2);
+        assert_eq!(partial.usage.totals.generation.input_tokens, None);
+        assert_eq!(partial.usage.totals.generation.output_tokens, Some(9));
+        assert_eq!(partial.usage.daily.last().unwrap().generation.requests, 2);
     }
     let submitted = format!("  {keyword} 中文 café\nSecond line.  ");
     let expected = format!("{keyword} 中文 café\nSecond line.");
@@ -324,22 +255,15 @@ async fn run() {
     assert_eq!(result.records.len(), 1);
     let entry = &result.records[0];
     assert_eq!(entry.text, expected);
-    if fixture
-        .compatibility_profile
-        .operations
-        .iter()
-        .any(|op| op == "list_atomic_memories")
-    {
-        let page = manager
-            .list_atomic_memories(generation, None, None)
-            .await
-            .unwrap();
-        assert!(
-            page.items
-                .iter()
-                .any(|record| record.artifact == entry.artifact)
-        );
-    }
+    let page = manager
+        .list_atomic_memories(generation, None, None)
+        .await
+        .unwrap();
+    assert!(
+        page.items
+            .iter()
+            .any(|record| record.artifact == entry.artifact)
+    );
     let matches = manager.search_memory(generation, &keyword).await.unwrap();
     assert!(
         matches
@@ -469,14 +393,15 @@ async fn run() {
             SafeError::Unauthorized
         );
     }
+    let contract: serde_json::Value =
+        serde_json::from_str(include_str!("../src/transport/operations.json")).unwrap();
     println!(
         "{}",
         serde_json::json!({
             "result":"passed",
-            "qualificationSource": if fixture.product_qualification { "bundled product records" } else { "disposable fixture" },
-            "qualificationId":fixture.compatibility_profile.id,
+            "compatibilitySource": "server discovery",
             "scopedAuthorizationWithoutObservation":scoped_authorization,
-            "contractSha256":fixture.compatibility_profile.contract_sha256,
+            "contractSha256":contract["contractSha256"],
             "performance": {
                 "scope":"Native ConnectionManager round trips, including identity recheck; local fixture; no UI latency or approved budget",
                 "noteCount":13,
@@ -503,19 +428,17 @@ async fn verify_scoped_native_access(fixture: &Fixture, reader: &ServerApi, read
         std::sync::Arc::new(NativeVault),
     )
     .unwrap();
-    let scoped = if fixture.product_qualification {
-        ConnectionManager::new(repository)
-    } else {
-        ConnectionManager::with_compatibility(
-            repository,
-            vec![fixture.compatibility_profile.clone()],
+    let scoped = ConnectionManager::new(repository);
+    let state = scoped
+        .save_profile(
+            serde_json::from_value(serde_json::json!({
+                "id":null,"revision":null,"name":"Scoped principal","endpoint":fixture.endpoint,
+                "authentication":"bearer","caPem":null,
+                "keepCredential":false,"credential":{"secret":reader_token,"storage":"session_only"}
+            }))
+            .unwrap(),
         )
-    };
-    let state = scoped.save_profile(serde_json::from_value(serde_json::json!({
-            "id":null,"revision":null,"name":"Scoped principal","endpoint":fixture.endpoint,
-            "authentication":"bearer","caPem":null,"compatibility":fixture.compatibility_profile.id,
-            "keepCredential":false,"credential":{"secret":reader_token,"storage":"session_only"}
-        })).unwrap()).unwrap();
+        .unwrap();
     let state = scoped.check(&state.profiles[0].id, true).await.unwrap();
     assert_eq!(
         state
@@ -564,17 +487,10 @@ async fn verify_scoped_native_access(fixture: &Fixture, reader: &ServerApi, read
         .await
         .unwrap();
     assert_eq!(exact.text, text);
-    if fixture
-        .compatibility_profile
-        .operations
-        .iter()
-        .any(|op| op == "get_stats")
-    {
-        scoped
-            .stats(state.generation, StatsPeriod::Today)
-            .await
-            .unwrap();
-    }
+    scoped
+        .stats(state.generation, StatsPeriod::Today)
+        .await
+        .unwrap();
 }
 
 async fn verify_revocation(
@@ -610,17 +526,8 @@ async fn verify_revocation(
     )
     .unwrap();
     let principal = reader.principal().await.unwrap();
-    let scoped_authorization = if fixture
-        .compatibility_profile
-        .operations
-        .iter()
-        .any(|op| op == "get_connection_identity")
-    {
-        Box::pin(verify_scoped_native_access(fixture, &reader, reader_token)).await;
-        true
-    } else {
-        false
-    };
+    Box::pin(verify_scoped_native_access(fixture, &reader, reader_token)).await;
+    let scoped_authorization = true;
     reader
         .stats(&fixture.scope_id, StatsPeriod::Today)
         .await

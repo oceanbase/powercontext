@@ -103,10 +103,7 @@ jobs:
       - name: Build Server wheel for isolated acceptance
         working-directory: .
         run: uv build --wheel --out-dir desktop/.artifacts/server-wheel
-      - name: Qualify the disposable checkout and built-wheel fixture
-        working-directory: .
-        run: uv run --no-sync python desktop/tests/fixture_qualification.py --server-commit $env:GITHUB_SHA
-      - name: Check fixture qualification regressions
+      - name: Check native harness and contract regressions
         working-directory: .
         run: uv run --no-sync python -m pytest tests/test_desktop_fixture_qualification.py
       - name: Build native API acceptance client
@@ -134,7 +131,6 @@ jobs:
           name: desktop-windows-failure-diagnostics
           include-hidden-files: true
           path: |
-            desktop/.artifacts/ci-compatibility.json
             desktop/.artifacts/real-server.json
             desktop/.artifacts/real-server-*/
             desktop/.artifacts/installed-ui-failure.png
