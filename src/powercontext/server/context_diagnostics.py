@@ -39,6 +39,9 @@ from powercontext.server.settings import DiagnosticsConfig
 logger = logging.getLogger(__name__)
 
 DEFAULT_CHUNK_SIZE = 1000
+# Keep one DELETE below SQLite's conservative 999-variable default as well as
+# larger MySQL/OceanBase limits; a cleanup chunk may be configured up to 100k.
+_DELETE_PARAMETER_BATCH = 900
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,10 +240,7 @@ class PrepareDiagnosticsRetention:
                 if dry_run:
                     deleted = len(selected)
                 else:
-                    result = await connection.execute(
-                        delete(table).where(table.c.record_id.in_([row.record_id for row in selected]))
-                    )
-                    deleted = int(result.rowcount or 0)
+                    deleted = await self._delete_rows(connection, table, selected)
                     if deleted == 0:
                         # Another sweep removed the rows we selected; do not turn
                         # its progress into a second deletion budget.
@@ -253,6 +253,16 @@ class PrepareDiagnosticsRetention:
                     # A concurrent sweep removed part of this batch. Stop here;
                     # the next sweep recomputes the remaining budget.
                     break
+
+    async def _delete_rows(self, connection: AsyncConnection, table, selected: list[Any]) -> int:
+        deleted = 0
+        record_ids = [row.record_id for row in selected]
+        for start in range(0, len(record_ids), _DELETE_PARAMETER_BATCH):
+            result = await connection.execute(
+                delete(table).where(table.c.record_id.in_(record_ids[start : start + _DELETE_PARAMETER_BATCH]))
+            )
+            deleted += int(result.rowcount or 0)
+        return deleted
 
     async def _refill(
         self,
