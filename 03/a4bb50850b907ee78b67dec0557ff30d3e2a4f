@@ -1,45 +1,45 @@
-desktop/src-tauri/src/transport/operations.json
-  s_624ad8983708a5::t_ca2d1a01ef1144 2
 desktop/ui/src/generated/operations.ts
   s_624ad8983708a5::t_ca2d1a01ef1144 18
+desktop/src-tauri/src/transport/operations.json
+  s_624ad8983708a5::t_ca2d1a01ef1144 2
 desktop/ui/src/generated/api.d.ts
-  s_7f765d4c7223be::t_c06a92c0b773a9 1586,1646,3409-3410,5545,9393,9486
+  s_7f765d4c7223be::t_1e19a3004781fb 1586,1646,3409-3410,5545,9393,9486
 docs/en/docs/operate/configuration.md
-  s_7f765d4c7223be::t_cc9683a6a813f1 585-598
+  s_7f765d4c7223be::t_66f8f4d51e96a5 585-598
 docs/zh/docs/get-started/configure-models.md
-  s_7f765d4c7223be::t_aae2664fe4f97a 97
+  s_7f765d4c7223be::t_62cc58da0e4c34 97
 docs/zh/docs/operate/configuration.md
-  s_7f765d4c7223be::t_32d036c7a92af5 531-544
+  s_7f765d4c7223be::t_db5270d948fe6b 531-544
 docs/zh/docs/workflows/create-and-export-skill.md
-  s_7f765d4c7223be::t_30b3a07a71c2f9 57
+  s_7f765d4c7223be::t_cee42ff857c0fb 57
 docs/zh/docs/workflows/create-and-review-experience.md
-  s_7f765d4c7223be::t_ba4edea85b803c 44,46,50,112
+  s_7f765d4c7223be::t_016ede191a308b 44,46,50,112
 docs/zh/docs/workflows/experience-and-skill-lifecycle.md
-  s_7f765d4c7223be::t_dea3457e7e1824 9,40
+  s_7f765d4c7223be::t_118329ed237836 9,40
 integrations/dify/plugin/powercontext_dify/contract.json
-  s_7f765d4c7223be::t_d5edc25feef5e8 1379-1389,2354
+  s_7f765d4c7223be::t_dabfe7df3678a0 1379-1389,2354
 openapi/powercontext.yaml
-  s_7f765d4c7223be::t_0720e18dbe65fc 3258-3260,3272,3377-3379,3391,7887-7890,12805
+  s_7f765d4c7223be::t_198fad92ccf603 3258-3260,3272,3377-3379,3391,7887-7890,12805
 release/upgrade-support.json
-  s_7f765d4c7223be::t_773c87bbba84bf 6-7
+  s_7f765d4c7223be::t_fbf86a1512dc17 6-7
 src/powercontext/builtin/review/generation.py
-  s_7f765d4c7223be::t_c75530373a9a01 68
+  s_7f765d4c7223be::t_b08857ada8ef15 68
 src/powercontext/builtin/runtime/application.py
-  s_7f765d4c7223be::t_ffc14a161513be 3960,4750-4755
+  s_7f765d4c7223be::t_d892418ca980f2 3960,4750-4755
 src/powercontext/builtin/runtime/composition.py
-  s_7f765d4c7223be::t_b05de984c48d4b 248,565,752-754
+  s_7f765d4c7223be::t_4a4161b5ace2da 248,565,752-754
 src/powercontext/builtin/runtime/config.py
-  s_7f765d4c7223be::t_f31f728fd825dd 273-274
+  s_7f765d4c7223be::t_c634200e73dd72 273-274
 src/powercontext/builtin/runtime/relational.py
-  s_7f765d4c7223be::t_b6079f7e1660ea 27,274,351-353,417-454,456-458,465,681-683,1670-1671,1677-1680,1752-1754,2064-2066
+  s_7f765d4c7223be::t_c8db4ea0ec9da3 27,274,351-353,417-454,456-458,465,681-683,1670-1671,1677-1680,1752-1754,2064-2066
 src/powercontext/http/_generated/models.py
-  s_7f765d4c7223be::t_9dda2cd76b6dea 3174,6686-6691
+  s_7f765d4c7223be::t_b7537e85bcd970 3174,6686-6691
 src/powercontext/http/_generated/operations.py
-  s_7f765d4c7223be::t_ea6829ce34b402 2590,2673
+  s_7f765d4c7223be::t_871f3164efc94b 2590,2673
 src/powercontext/http/_generated/schema.py
-  s_7f765d4c7223be::t_d4ef37af8030ff 3901-3908,3918,4013-4020,4028,8365-8380,14188
+  s_7f765d4c7223be::t_54584e98d58064 3901-3908,3918,4013-4020,4028,8365-8380,14188
 src/powercontext/server/factory.py
-  s_7f765d4c7223be::t_596f661b158a1d 57,308-317
+  s_7f765d4c7223be::t_aa1940fc34e964 57,308-317
 ---
 {
   "schema_version": "authorship/3.0.0",
