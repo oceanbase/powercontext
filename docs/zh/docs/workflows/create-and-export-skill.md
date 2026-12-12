@@ -5,8 +5,7 @@ description: 根据精确证据生成托管 Skill 候选，审核批准后将指
 
 # 创建与导出 Skill
 
-当经过审核的证据能够支撑可复用 instructions 和 validation checks 时，可以生成 managed Skill。批准会创建不可变的
-Skill Revision；另一次显式导出才会让 Codex 使用某个精确 Revision。
+本指南面向构建技能复用流程的开发者和团队负责人，说明如何基于已审核的经验或证据生成托管 Skill 候选、完成审核批准，并将精确版本导出到 Codex 本地目录。批准会创建不可变的 Skill Revision，而显式导出才会将其写入宿主目录供 Codex 使用。
 
 ## 开始之前
 
@@ -54,7 +53,7 @@ powercontext skill generate \
   --reason "根据已批准的操作规程创建 Skill。"
 ```
 
-响应可为 `pending`、`no_op` 或 `approved`。在 Scope 开启自动审批时，由已批准 Experience 生成的新 Skill 可以直接进入导出步骤。
+响应可为 `pending`、`no_op`（没有 Candidate）或 `approved`。Scope 开启自动审批时，由已批准 Experience 生成的新 Skill 可以直接进入导出步骤。生成操作不会自动安装、导出或执行 Skill。
 
 ## 2. 检查并批准 Candidate
 
@@ -73,8 +72,7 @@ powercontext candidate approve \
   CANDIDATE_ID
 ```
 
-响应应包含 `status: approved` 和精确的 Skill `result_artifact`。批准不会安装 Skill，也不会授予执行权限。需要修订或
-拒绝 proposal 时，按照[审核 Candidate](review-candidates.md) 操作。
+响应应包含 `status: approved` 和精确的 Skill `result_artifact`。批准仅生成不可变 Revision，不会自动安装 Skill 或授予执行权限。需要修订或拒绝 proposal 时，按照[审核 Candidate](review-candidates.md) 操作。
 
 ## 3. 读取精确 Skill Revision
 
@@ -111,10 +109,11 @@ powercontext skill export \
 └── SKILL.md
 ```
 
-如果 Revision 包含标准包中的 `scripts/`、`references/` 等文件，它们也会按包内路径导出；不要依赖额外的
-`powercontext.json` sidecar。请保存命令输出中的精确 Artifact ID 和 Revision，并在需要审计时重新执行 `skill show`
-核对 package digest。目标目录已存在时，命令会拒绝覆盖。Managed Skill Revision 始终是内容权威，目录只是 host-local
-projection。
+导出行为与核对规则如下：
+
+- **标准包文件**：如果 Revision 包含 `scripts/`、`references/` 等标准包文件，会按包内路径一并导出，无需依赖额外的 `powercontext.json` sidecar。
+- **审计与校验**：保存输出中的精确 Artifact ID 和 Revision，审计时重新运行 `skill show` 核对 package digest。
+- **防覆盖与权威版本**：目标目录已存在时命令拒绝覆盖。托管 Skill Revision 始终为权威版本，导出目录只是宿主本地副本。
 
 Codex 会自动检测导出的代码库级 Skill。如果没有出现，再重启 Codex。
 
@@ -131,7 +130,6 @@ powercontext skill generate \
   --reason "根据实际使用结果更新验证步骤。"
 ```
 
-CLI 会自动把 target 加入 Artifact 证据。审核并批准 replacement Candidate 后，才能导出新 Revision。如果导出目录已经
-存在，应先明确检查和处理该 projection，再重新导出；命令不会覆盖已有目录。
+CLI 会自动把 target 加入 Artifact 证据。审核并批准 replacement Candidate 后，才能导出新 Revision。如果导出目录已经存在，应先明确检查并清理该本地副本，再重新导出；命令不会覆盖已有目录。
 
 外部 Agent-native Skill 的发现和导入契约见[接口](../develop/interfaces.md)。
