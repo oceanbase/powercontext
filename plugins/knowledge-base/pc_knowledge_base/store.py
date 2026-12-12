@@ -36,7 +36,6 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     and_,
-    bindparam,
     cast,
     event,
     func,
@@ -369,6 +368,14 @@ class Store:
             .order_by(*key)
             .limit(_LEXICAL_UPGRADE_BATCH)
         )
+        fts_ids: dict[str, int] | None = None
+        if self.backend == "sqlite":
+            # FTS5's logical row_id is UNINDEXED; a per-batch lookup scans the
+            # whole virtual table. Resolve it once for this upgrade instead.
+            async with self.engine.connect() as lookup_connection:
+                fts_ids = dict(
+                    (await lookup_connection.execute(text("SELECT row_id, rowid FROM kb_fts"))).tuples().all()
+                )
         while True:
             async with self.engine.begin() as c:
                 # Serialize concurrent startup repairs and keep the projection and
@@ -392,13 +399,7 @@ class Store:
                     await c.execute(
                         text("UPDATE pc_knowledge_base_chunks SET tokens=:tokens WHERE row_id=:id"), updates
                     )
-                    if self.backend == "sqlite":
-                        # FTS5's logical row_id is unindexed. Resolve all physical
-                        # rowids in one pass, then update each posting by primary key.
-                        lookup = text("SELECT row_id, rowid FROM kb_fts WHERE row_id IN :ids").bindparams(
-                            bindparam("ids", expanding=True)
-                        )
-                        fts_ids = dict((await c.execute(lookup, {"ids": [u["id"] for u in updates]})).tuples().all())
+                    if self.backend == "sqlite" and fts_ids is not None:
                         await c.execute(
                             text("UPDATE kb_fts SET tokens=:tokens WHERE rowid=:fts_id"),
                             [{"fts_id": fts_ids[u["id"]], "tokens": u["tokens"]} for u in updates],
@@ -624,6 +625,8 @@ class Store:
             return items, total
 
     async def has_unindexed_chunks(self, scopes):
+        # Legacy zero-chunk revisions leave no chunk row to probe here; the
+        # service's active-manifest empty-v1 audit covers those separately.
         indexed = (
             select(doc_index.c.result_id)
             .where(

@@ -570,54 +570,64 @@ def _oversized_row_cells(headers: tuple[str, ...], row: tuple[str, ...], maximum
     return cells
 
 
-def _split_oversized_row(
+def _split_oversized_row(  # noqa: C901
     headers: tuple[str, ...],
     row: tuple[str, ...],
     maximum: int,
     row_id: str,
-) -> list[tuple[str, int, int]]:
+    *,
+    separate_cells: bool = False,
+) -> list[tuple[str, int, int, int]]:
     """Split an oversized single table row with bounded header prefixes and guaranteed progress."""
     max_anchor = max(16, maximum // 3)
     cells = _oversized_row_cells(headers, row, maximum)
     pairs = [f"{label}: {value}" for label, value in cells]
-    anchor = pairs[0] if len(row) > 1 and len(pairs[0]) <= max_anchor else ""
+    anchor = "" if separate_cells else (pairs[0] if len(row) > 1 and len(pairs[0]) <= max_anchor else "")
     if anchor and len(anchor) + len(pairs[1]) + 3 <= max_anchor:
         anchor = f"{anchor} | {pairs[1]}"
         rest_start = 2
     else:
         rest_start = int(bool(anchor))
 
-    segments: list[str] = []
-    for label, val in cells[rest_start:]:
+    segments: list[tuple[str, int]] = []
+    for cell_index, (label, val) in enumerate(cells[rest_start:], start=rest_start):
         prefix = f"{label}: "
         # Reserve space for optional anchor + separator + column label so step is strictly >= 1.
         prefix_budget = (len(anchor) + 3 if anchor else 0) + len(prefix)
         step = max(1, maximum - prefix_budget)
         if len(val) <= step:
-            segments.append(f"{prefix}{val}")
+            segments.append((f"{prefix}{val}", cell_index))
             continue
         for pos in range(0, len(val), step):
-            segments.append(f"{prefix}{val[pos : pos + step]}")
+            segments.append((f"{prefix}{val[pos : pos + step]}", cell_index))
 
     if not segments:
-        segments = [anchor[:maximum]] if anchor else [""]
+        segments = [(anchor[:maximum], 0)] if anchor else [("", 0)]
         anchor = ""
 
-    grouped: list[str] = []
+    grouped: list[tuple[str, int]] = []
     current = anchor
-    for seg in segments:
+    current_cell: int | None = None
+    for seg, cell_index in segments:
+        if separate_cells and current and current_cell is not None and cell_index != current_cell:
+            grouped.append((current[:maximum], 0))
+            current = ""
         candidate = f"{current} | {seg}" if current else seg
         if len(candidate) <= maximum:
             current = candidate
+            current_cell = cell_index
         else:
             if current:
-                grouped.append(current[:maximum])
+                prefix = len(anchor) if anchor and current.startswith(anchor) else 0
+                grouped.append((current[:maximum], prefix))
             with_anchor = f"{anchor} | {seg}" if anchor else seg
             current = with_anchor if len(with_anchor) <= maximum else seg[:maximum]
+            current_cell = cell_index
     if current:
-        grouped.append(current[:maximum])
+        prefix = len(anchor) if anchor and current.startswith(anchor) else 0
+        grouped.append((current[:maximum], prefix))
     total = len(grouped)
-    return [(text, idx, total) for idx, text in enumerate(grouped)]
+    return [(text, idx, total, anchor_len) for idx, (text, anchor_len) in enumerate(grouped)]
 
 
 class MarkdownLink(TypedDict):
@@ -681,8 +691,13 @@ def _source_links(value, environment):
                 yield bases[line] + begin - starts[line], bases[last] + finish - starts[last], _link_at(children, i)
 
 
-def _split_table_link_origins(resolved, header_links, row_links, environment):
-    visible = [list(_inline_links(_TABLE_MD.parse(text, environment))) for text, _, _ in resolved]
+def _split_table_link_origins(resolved, header_links, row_links, environment, anchor_lengths):
+    # The anchor prefix is copied into every split part. A link inside that copy
+    # is synthetic and must not claim a later occurrence from the original row.
+    visible = []
+    for index, (text, _, _, _) in enumerate(resolved):
+        links = _source_links(text, environment)
+        visible.append([link for start, _, link in links if index == 0 or start >= anchor_lengths[index]])
 
     def take_part(link):
         for i, remaining in enumerate(visible):
@@ -707,7 +722,7 @@ def _split_table_link_origins(resolved, header_links, row_links, environment):
                 origin["table_header_indices"] = indices
         return origin
 
-    return [(text, idx, total, provenance(idx)) for text, idx, total in resolved]
+    return [(text, idx, total, provenance(idx)) for text, idx, total, _ in resolved]
 
 
 class TableChunk(TypedDict):
@@ -756,43 +771,39 @@ def _chunk_table(  # noqa: C901
         definitions = required_references(text, environment)
         return "\n\n" + "\n".join(definitions.values()) if definitions else ""
 
-    def missing_reference_snippets(row, suffix, resolved):
-        included = {line for text, _, _ in resolved for line in text.splitlines()}
-        missing = set(suffix.strip().splitlines()) - included
-        supplements = []
-        if missing:
-            for cell in (*table.headers, *row):
-                if "[" not in cell:
-                    continue
-                for start, end, _ in _source_links(cell, environment):
-                    spelling = cell[start:end]
-                    definitions = definition_suffix(spelling)
-                    if missing.intersection(definitions.strip().splitlines()):
-                        snippet = spelling + definitions
-                        if len(snippet) > maximum:
-                            raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
-                        supplements.append(snippet)
-                        missing.difference_update(definitions.strip().splitlines())
-            if missing:
+    def oversized_parts(row, row_id, *, first_slice):
+        # Reserve space for the largest single reference definition. Definitions
+        # are charged per emitted part below, so the old sum-of-all-definitions
+        # budget is not needed and must not reject a row whose links fit one by one.
+        largest_definition = max((len(line) for line in suffix.strip().splitlines()), default=0)
+        split_maximum = max(32, maximum - largest_definition - 2)
+        parts = _split_oversized_row(
+            table.headers,
+            row,
+            split_maximum,
+            row_id,
+            separate_cells=bool(references),
+        )
+        resolved = []
+        for text, idx, total, anchor_len in parts:
+            # Reference definitions are charged to the part that actually contains
+            # the link, so one row's combined definitions need not fit in one chunk.
+            part_suffix = definition_suffix(text)
+            if len(text) + len(part_suffix) > maximum:
                 raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
-            return supplements
-        return []
-
-    def oversized_parts(row, row_id, suffix, *, first_slice):
-        budget = maximum - len(suffix)
-        if budget < 32:
-            raise ContentError("Reference links do not fit the chunk size; increase max_chars")  # noqa: TRY003
-        parts = _split_oversized_row(table.headers, row, budget, row_id)
-        resolved = [(text + definition_suffix(text), idx, total) for text, idx, total in parts]
-        if suffix and (extra := missing_reference_snippets(row, suffix, resolved)):
-            texts = extra + [text for text, _, _ in resolved]
-            resolved = [(text, idx, len(texts)) for idx, text in enumerate(texts)]
+            resolved.append((text + part_suffix, idx, total, anchor_len))
         # A long row can split a link across chunks. Its first part remains a
         # valid row locator; prefer the actual part when the link is intact.
         if not header_links and all("[" not in cell for cell in (*table.headers, *row)):
             # Plain slices have no link syntax to reinterpret. Keep their existing chunk identities.
-            return [(text, idx, total, {}) for text, idx, total in resolved]
-        return _split_table_link_origins(resolved, header_links if first_slice else [], cell_links(row), environment)
+            return [(text, idx, total, {}) for text, idx, total, _ in resolved]
+        return _split_table_link_origins(
+            resolved,
+            header_links if first_slice else [],
+            cell_links(row),
+            environment,
+            [anchor_len for _, _, _, anchor_len in resolved],
+        )
 
     if table_row_mode == "per_row":
         for row_idx, row in enumerate(table.rows):
@@ -815,7 +826,7 @@ def _chunk_table(  # noqa: C901
                     "synthetic_prefix": row_idx > 0,
                 }
             else:
-                for text, p_idx, p_total, origin in oversized_parts(row, row_id, suffix, first_slice=row_idx == 0):
+                for text, p_idx, p_total, origin in oversized_parts(row, row_id, first_slice=row_idx == 0):
                     yield {
                         **origin,
                         "text": text,
@@ -886,7 +897,7 @@ def _chunk_table(  # noqa: C901
             if flushed is not None:
                 yield flushed
             row_id = f"{table.table_id}:r{row_idx}"
-            for text, p_idx, p_total, origin in oversized_parts(row, row_id, suffix, first_slice=row_idx == 0):
+            for text, p_idx, p_total, origin in oversized_parts(row, row_id, first_slice=row_idx == 0):
                 yield {
                     **origin,
                     "text": text,
@@ -966,11 +977,19 @@ def assign_section_keys(blocks: list[dict[str, object]]) -> None:
 
 
 def extract_doc_title(relative_doc_path: str, blocks: list[dict[str, object]]) -> str:
-    """Derive display title from first H1 heading or relative path stem."""
+    """Derive display title from the first real H1 heading or the path stem.
+
+    ``heading_path`` only contains titles, so a document whose first heading is
+    H2 would otherwise use that H2 as its title. The chunk text still starts with
+    the original ATX heading; inspect it and ignore H2+ blocks.
+    """
     for block in blocks:
-        hp = _heading_path(block)
-        if hp:
-            return str(hp[0]).strip()[:512]
+        lines = str(block.get("text") or "").lstrip().splitlines()
+        if not lines or not lines[0].startswith("# "):
+            continue
+        title = lines[0][2:].strip().rstrip("#").strip()
+        if title:
+            return title[:512]
     return PurePosixPath(relative_doc_path).stem[:512] if relative_doc_path else ""
 
 
@@ -1023,8 +1042,28 @@ def _header_occurrences(table_id, links, seen, indices=None) -> Iterator[Markdow
             yield link
 
 
-def _block_links(block, seen_headers) -> Iterator[MarkdownLink]:
+def _block_links(block, seen_headers) -> Iterator[MarkdownLink]:  # noqa: C901
     text = block["text"]
+    if block.get("manually_modified"):
+        # A manual edit re-parses only the edited chunk. Preserve the links that
+        # were already attributed to it (including overlap/table spans) and add
+        # links introduced by the edit, instead of counting overlap links twice.
+        preserved = list(block.get("source_links") or block.get("table_body_links") or ())
+        if preserved:
+            current = [link for _, _, link in _source_links(text, {})] if "[" in text else []
+            remaining = current.copy()
+            for link in preserved:
+                if link in remaining:
+                    remaining.remove(link)
+                    yield link
+                elif not current:
+                    yield link
+            yield from remaining
+            if block.get("table_header_links"):
+                yield from _header_occurrences(
+                    block.get("table_id"), block["table_header_links"], seen_headers, block.get("table_header_indices")
+                )
+            return
     if "source_links" in block and not block.get("manually_modified"):
         yield from block["source_links"]
         return
