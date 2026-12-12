@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
-from pc_knowledge_base.content import ContentError, Snapshots, parse, relative_path
+from pc_knowledge_base.content import ContentError, Snapshots, extract_markdown_links, parse, relative_path
 from pc_knowledge_base.store import Store
 
 from powercontext.builtin.plugins.storage import SQLitePluginStorage
@@ -213,3 +213,21 @@ def test_reference_destination_larger_than_chunk_budget_requires_larger_chunks()
     chunks = parse(body, "guide.md", {"max_chars": 800, "overlap": 40})
     assert len(chunks) == 1
     assert f'href="{url}"' in MarkdownIt().render(chunks[0]["text"])
+
+
+def test_reference_definition_newlines_do_not_duplicate_links_in_overlapping_chunks():
+    source = "xxxxx [a] [b] [c]" + " y" * 9 + "\n\n[a]: a.md\n[b]: b.md\n[c]: c.md\n"
+    chunks = parse(source.encode(), "guide.md", {"max_chars": 80, "overlap": 20})
+    assert len(chunks) == 2
+    assert all("[c]" in chunk["text"] for chunk in chunks)
+    edges = extract_markdown_links(chunks, "guide.md")
+    assert [edge["target_path"] for edge in edges] == ["a.md", "b.md", "c.md"]
+
+
+def test_link_positions_follow_commonmark_lines_after_unicode_separator():
+    label = "[a](a.md)"
+    source = "ppp\u2028" + "x" * 54 + "\nyyy " + label + " " + "z" * 100
+    chunks = parse(source.encode(), "guide.md", {"max_chars": 80, "overlap": 16})
+    (edge,) = extract_markdown_links(chunks, "guide.md")
+    evidence = next(chunk for chunk in chunks if chunk["chunk_id"] == edge["source_chunk_id"])
+    assert label in evidence["text"]

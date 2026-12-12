@@ -659,7 +659,7 @@ _SOURCE_MD.inline.ruler.at("link", _positioned_link)
 
 def _source_links(value, environment):
     """Map CommonMark inline positions back through heading/list prefixes to original lines."""
-    lines = value.splitlines(keepends=True)
+    lines = io.StringIO(value, newline="").readlines()
     offsets = [0]
     for line in lines:
         offsets.append(offsets[-1] + len(line))
@@ -672,7 +672,7 @@ def _source_links(value, environment):
         for i, line in enumerate(token.content.split("\n"), token.map[0]):
             if i >= len(lines):
                 break
-            bases.append(offsets[i] + max(0, lines[i].find(line)))
+            bases.append(offsets[i] + max(0, lines[i].rfind(line)))
             starts.append(cursor)
             cursor += len(line) + 1
         for i, child in enumerate(children):
@@ -1353,10 +1353,11 @@ def chunk_document(document: ParsedDocument, config, *, structured=True):  # noq
 
         included_references = set()
         environment = {}
-        if references:
-            _COMMONMARK_MD.parse("\n".join(references.values()), environment)
+        definitions = "\n".join(references.values())
+        if definitions:
+            _COMMONMARK_MD.parse(definitions, environment)
         positioned = None
-        if markdown and "[" in value and len(value) + sum(map(len, references.values())) + 2 > maximum:
+        if markdown and "[" in value and len(value) + len(definitions) + 2 > maximum:
             positioned = iter(_source_links(value, environment))
         next_link = next(positioned, None) if positioned is not None else None
         body_limit = maximum
