@@ -156,7 +156,7 @@ pi
 - `PC_GATEWAY_API_KEY`：设为 Pi 发送的 `apiKey`（监听非环回地址时必填）。
 - `PC_GATEWAY_CORE_TOKEN`：Core 启用鉴权时配置对应服务身份。
 - `PC_GATEWAY_SEDIMENT=on`：由 gateway 将完成的轮次采集为 Source。
-- `PC_GATEWAY_DEFAULT_SCOPE`：设为扩展为当前工作区解析出的 Scope（可通过 `/pc` 查看），gateway 会将所有请求置于该 Scope 下准备和采集。
+- `PC_GATEWAY_DEFAULT_SCOPE`：设为不带 Scope 请求头的请求所用的 Scope。未设置 `POWERCONTEXT_PI_GATEWAY_PROVIDER` 时，将其设为扩展为当前工作区解析出的 Scope（可通过 `/pc` 查看）。
 
 Core 启用鉴权时，请在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）上为 `PC_GATEWAY_CORE_TOKEN` 授予 `server.observer`，并在 `PC_GATEWAY_DEFAULT_SCOPE` 及所有工作区 Scope 上授予 `scope.contributor`（含 `scope.read`；开启采集时须使用 `scope.contributor` 而非 `scope.viewer`）。注意 gateway 密钥本身不限制客户端选择 Scope，任何可访问 gateway 的客户端均可使用凭据有权访问的任意 Scope。详见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)与[网关认证边界](../operate/deploy-server.md#网关认证边界)。
 
