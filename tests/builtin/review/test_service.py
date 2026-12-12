@@ -1077,3 +1077,39 @@ def test_scoped_artifact_write_logs_validation_rejection(family, caplog: pytest.
     assert fields["failure_location"] == "invalid_artifact_write"
     assert "failure_reason" not in fields and record.exc_info is None
     assert "private-content" not in repr(fields)
+
+
+def test_scoped_review_approve_omits_on_commit_when_not_supplied(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def scenario() -> None:
+        async with open_builtin_runtime(BuiltinConfig(database=SQLiteConfig())) as runtime:
+            scope = await _create_scope(runtime)
+            captured = await runtime.sources.for_scope(scope).capture(
+                CaptureSource(
+                    source_id="legacy-adapter", content="Approve through positional-only adapter.", metadata={}
+                )
+            )
+            candidate = await runtime.experience.for_scope(scope).propose(
+                ProposeExperienceRequest(proposal=_proposal(), sources=(captured.source_ref,))
+            )
+            original_review = runtime._review
+
+            class _PositionalOnlyReviewAdapter:
+                def __init__(self, wrapped) -> None:
+                    self._wrapped = wrapped
+
+                def __getattr__(self, name: str):
+                    return getattr(self._wrapped, name)
+
+                async def approve(self, candidate_id: str, expected_version: int, /):
+                    return await self._wrapped.approve(candidate_id, expected_version)
+
+            monkeypatch.setattr(
+                runtime, "_review", lambda scope_id: _PositionalOnlyReviewAdapter(original_review(scope_id))
+            )
+            approved = await runtime.review.for_scope(scope).approve(
+                ApproveCandidateRequest(candidate_id=candidate.candidate_id, expected_version=candidate.version)
+            )
+            assert approved.status is CandidateStatus.APPROVED
+            assert approved.result_artifact is not None
+
+    asyncio.run(scenario())

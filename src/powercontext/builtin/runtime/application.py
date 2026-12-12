@@ -3976,7 +3976,17 @@ class ScopedReviewApplication:
                 return await self._runtime._catalog_review(self.scope_id).evidence(candidate_id)
             return await self._runtime._review(self.scope_id).inspect_evidence(candidate_id, expected_version)
 
-    async def approve(self, request: ApproveCandidateRequest, /) -> ReviewedCandidate:
+    async def approve(
+        self,
+        request: ApproveCandidateRequest,
+        /,
+        *,
+        on_commit: CandidateCommitHook | None = None,
+    ) -> ReviewedCandidate:
+        """Approve a Candidate; ``on_commit`` follows ``ReviewService.approve``.
+
+        Tag Candidates publish no result Artifact and never run ``on_commit``.
+        """
         async with self._runtime._scoped_operation(self.scope_id), self._runtime._locked(self.scope_id):
             current = await self.get(GetCandidateRequest(candidate_id=request.candidate_id))
             if current.candidate_kind == "tag":
@@ -3990,6 +4000,7 @@ class ScopedReviewApplication:
                 return await self._runtime._review(self.scope_id).approve(
                     request.candidate_id,
                     request.expected_version,
+                    **({"on_commit": on_commit} if on_commit is not None else {}),
                 )
 
     async def reject(self, request: RejectCandidateRequest, /) -> ReviewedCandidate:

@@ -40,6 +40,7 @@ from powercontext.builtin.authz import (
     AccessAction,
     AccessAuditContext,
     AccessConflictError,
+    AccessControlService,
     AccessRole,
     AccessUnavailableError,
     BindingSearchRequest,
@@ -567,9 +568,15 @@ def test_disabled_data_becomes_mutable_again_after_ownership_migration(tmp_path:
 
 
 @asynccontextmanager
-async def _enforced_server(database: SQLiteConfig, tmp_path: Path):
+async def _enforced_server(
+    database: SQLiteConfig,
+    tmp_path: Path,
+    *,
+    access_database: SQLiteConfig | None = None,
+    profile_generator: Any = None,
+):
     async with open_builtin_access_control(
-        database, bootstrap_administrators=(ADMIN,), deployment_id=DEPLOYMENT
+        access_database or database, bootstrap_administrators=(ADMIN,), deployment_id=DEPLOYMENT
     ) as access:
         app = create_server_app(
             settings=_settings(database, "enforced"),
@@ -580,6 +587,8 @@ async def _enforced_server(database: SQLiteConfig, tmp_path: Path):
             app.router.lifespan_context(app),
             httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
         ):
+            if profile_generator is not None:
+                app.state.application.profiles.generator = profile_generator
             yield client, access
 
 
@@ -1101,75 +1110,162 @@ def test_migration_audit_preserves_request_context(tmp_path: Path, monkeypatch: 
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize(("migration_owner", "retry_status"), [(AGENT, 200), (ADMIN, 409)])
-def test_approval_retry_after_migration_accepts_only_the_attested_owner(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, migration_owner: PrincipalRef, retry_status: int
+async def _agent_experience_candidate(client: httpx.AsyncClient) -> tuple[str, dict[str, Any]]:
+    """Create a Scope with one pending Experience Candidate proposed and attested by AGENT."""
+
+    scope = checked(
+        await client.post("/v1/scopes", json={"title": "S", "summary": "S", "idempotency_key": "scope"}), 201
+    )["scope_id"]
+    checked(
+        await client.post(
+            "/v1/access/bindings/create",
+            json={
+                "subject": {"type": AGENT.type, "id": AGENT.id},
+                "resource": {"type": "scope", "scope_id": scope},
+                "role": "scope.contributor",
+                "idempotency_key": "agent-contribution",
+            },
+        ),
+        201,
+    )
+    agent = {"Authorization": f"Bearer {AGENT.id}"}
+    source = checked(
+        await client.post(
+            "/v1/sources/content",
+            headers=agent,
+            json={"scope_id": scope, "source_id": "evidence", "content": "A test passed."},
+        ),
+        202,
+    )["source"]
+    candidate = checked(
+        await client.post(
+            "/v1/experience/propose",
+            headers=agent,
+            json={
+                "scope_id": scope,
+                "source_refs": [source],
+                "artifact_refs": [],
+                "proposal": {
+                    "situation": "API changes.",
+                    "action": "Run tests.",
+                    "outcome": "Tests pass.",
+                    "lesson": "Run tests before delivery.",
+                },
+            },
+        ),
+        201,
+    )
+    return scope, candidate
+
+
+async def _agent_profile_candidate(client: httpx.AsyncClient) -> tuple[str, dict[str, Any]]:
+    """Create a Scope with one pending Profile Candidate generated and attested by AGENT."""
+
+    scope = checked(
+        await client.post("/v1/scopes", json={"title": "S", "summary": "S", "idempotency_key": "scope"}), 201
+    )["scope_id"]
+    checked(
+        await client.post(
+            "/v1/access/bindings/create",
+            json={
+                "subject": {"type": AGENT.type, "id": AGENT.id},
+                "resource": {"type": "scope", "scope_id": scope},
+                "role": "scope.contributor",
+                "idempotency_key": "agent-contribution",
+            },
+        ),
+        201,
+    )
+    checked(
+        await client.put(
+            f"/v1/scopes/{scope}/profile-policy",
+            json={"generation_enabled": True, "activation_mode": "review_required", "expected_version": 0},
+        ),
+        200,
+    )
+    agent = {"Authorization": f"Bearer {AGENT.id}"}
+    checked(
+        await client.post(
+            f"/v1/scopes/{scope}/sources",
+            headers=agent,
+            json={"content": "Preserve the attested owner."},
+        ),
+        201,
+    )
+    flushed = checked(await client.post("/v1/profile/flush", headers=agent, json={"scope_id": scope}), 200)
+    assert flushed["status"] == "review_pending"
+    candidate = checked(
+        await client.post(
+            "/v1/candidates/get",
+            json={"scope_id": scope, "candidate_id": flushed["candidate_id"]},
+        ),
+        200,
+    )
+    return scope, candidate
+
+
+class _StaticProfileGenerator:
+    async def generate(self, _value: Any) -> str:
+        return "# Profile\n\n- Preserve the attested owner."
+
+
+async def _agent_candidate(client: httpx.AsyncClient, family: str) -> tuple[str, dict[str, Any]]:
+    if family == "profile":
+        return await _agent_profile_candidate(client)
+    return await _agent_experience_candidate(client)
+
+
+@pytest.mark.parametrize("store", ["local", "external"])
+@pytest.mark.parametrize("migration_owner", [AGENT, ADMIN])
+def test_migration_after_failed_approval_owner_write_keeps_the_attested_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: str, migration_owner: PrincipalRef
 ) -> None:
+    """A failed result-owner write never leaves an ownerless approval result for migration to take."""
+
     async def scenario() -> None:
         database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'approval-retry.db'}")
+        access_database = (
+            None if store == "local" else SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'approval-access.db'}")
+        )
         bootstrap = create_server_app(settings=_settings(database, "disabled"))
         async with bootstrap.router.lifespan_context(bootstrap):
             pass
-        async with _enforced_server(database, tmp_path) as (client, access):
-            scope = checked(
-                await client.post("/v1/scopes", json={"title": "S", "summary": "S", "idempotency_key": "scope"}), 201
-            )["scope_id"]
-            checked(
-                await client.post(
-                    "/v1/access/bindings/create",
-                    json={
-                        "subject": {"type": AGENT.type, "id": AGENT.id},
-                        "resource": {"type": "scope", "scope_id": scope},
-                        "role": "scope.contributor",
-                        "idempotency_key": "agent-contribution",
-                    },
-                ),
-                201,
-            )
-            agent = {"Authorization": f"Bearer {AGENT.id}"}
-            source = checked(
-                await client.post(
-                    "/v1/sources/content",
-                    headers=agent,
-                    json={"scope_id": scope, "source_id": "evidence", "content": "A test passed."},
-                ),
-                202,
-            )["source"]
-            candidate = checked(
-                await client.post(
-                    "/v1/experience/propose",
-                    headers=agent,
-                    json={
-                        "scope_id": scope,
-                        "source_refs": [source],
-                        "artifact_refs": [],
-                        "proposal": {
-                            "situation": "API changes.",
-                            "action": "Run tests.",
-                            "outcome": "Tests pass.",
-                            "lesson": "Run tests before delivery.",
-                        },
-                    },
-                ),
-                201,
-            )
-            original_establish = access.establish_artifact_owner
-            failed: list[ResourceRef] = []
+        async with _enforced_server(database, tmp_path, access_database=access_database) as (client, access):
+            scope, candidate = await _agent_experience_candidate(client)
+            failures: list[str] = []
+            if store == "local":
+                # Same-database owner writes join the approval transaction.
+                original_establish = AccessControlService.establish_artifact_owner
 
-            async def fail_first_approval_owner(resource, owner, *, idempotency_key, context):
-                if idempotency_key.startswith("candidate-artifact-owner") and not failed:
-                    failed.append(resource)
-                    raise AccessUnavailableError("owner_store_unavailable")
-                return await original_establish(resource, owner, idempotency_key=idempotency_key, context=context)
+                async def fail_first_approval_owner(service, resource, owner, *, idempotency_key, context):
+                    if idempotency_key.startswith("candidate-artifact-owner") and not failures:
+                        failures.append(idempotency_key)
+                        raise AccessUnavailableError("owner_store_unavailable")
+                    return await original_establish(
+                        service, resource, owner, idempotency_key=idempotency_key, context=context
+                    )
 
-            monkeypatch.setattr(access, "establish_artifact_owner", fail_first_approval_owner)
+                monkeypatch.setattr(AccessControlService, "establish_artifact_owner", fail_first_approval_owner)
+            else:
+                # External owner writes are staged with the approval and delivered after it commits.
+                relationships = access.relationships
+                assert relationships is not None
+                original_relation = relationships.establish_artifact_owner
+
+                async def fail_first_owner_delivery(relation):
+                    if relation.idempotency_key.startswith("candidate-artifact-owner") and not failures:
+                        failures.append(relation.idempotency_key)
+                        raise AccessUnavailableError("owner_store_unavailable")
+                    return await original_relation(relation)
+
+                monkeypatch.setattr(relationships, "establish_artifact_owner", fail_first_owner_delivery)
             approve = {
                 "scope_id": scope,
                 "candidate_id": candidate["candidate_id"],
                 "expected_version": candidate["version"],
             }
             checked(await client.post("/v1/candidates/approve", json=approve), 503)
-            [resource] = failed
+            assert failures
             applied = checked(
                 await client.post(
                     "/v1/access/ownership/apply",
@@ -1177,7 +1273,131 @@ def test_approval_retry_after_migration_accepts_only_the_attested_owner(
                 ),
                 200,
             )
-            assert [item["artifact_id"] for item in applied["applied"]] == [resource.artifact_id]
+            assert applied["applied"] == []
+            if store == "external":
+                # The staged owner protects the committed result until it is delivered.
+                assert [item["conflict_code"] for item in applied["conflicts"]] == ["owner-recovery-pending"]
+
+            approved = checked(await client.post("/v1/candidates/approve", json=approve), 200)
+            result = approved["result_artifact"]
+            relation = await access.artifact_owner(
+                ResourceRef.artifact(scope, family=result["family"], artifact_id=result["artifact_id"])
+            )
+            assert relation is not None and relation.owner == AGENT
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("family", ["experience", "profile"])
+@pytest.mark.parametrize("store", ["local", "external"])
+def test_migration_racing_an_approval_keeps_the_attested_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: str, family: str
+) -> None:
+    """Online migration must not take ownership of the Artifact a concurrent approval publishes (#2456)."""
+
+    async def scenario() -> None:
+        database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'approval-race.db'}")
+        access_database = (
+            None if store == "local" else SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'approval-access.db'}")
+        )
+        bootstrap = create_server_app(settings=_settings(database, "disabled"))
+        async with bootstrap.router.lifespan_context(bootstrap):
+            pass
+        async with _enforced_server(
+            database,
+            tmp_path,
+            access_database=access_database,
+            profile_generator=_StaticProfileGenerator(),
+        ) as (client, access):
+            scope, candidate = await _agent_candidate(client, family)
+            migration = {"scope_ids": [scope], "owner": {"type": ADMIN.type, "id": ADMIN.id}}
+            raced: list[dict[str, Any]] = []
+
+            async def migrate() -> None:
+                if not raced:
+                    raced.append(checked(await client.post("/v1/access/ownership/apply", json=migration), 200))
+
+            original_establish = AccessControlService.establish_artifact_owner
+
+            async def migrate_before_approval_owner(service, resource, owner, *, idempotency_key, context):
+                # Run the administrator's migration at the moment approval writes the result owner.
+                if idempotency_key.startswith("candidate-artifact-owner"):
+                    await migrate()
+                return await original_establish(
+                    service, resource, owner, idempotency_key=idempotency_key, context=context
+                )
+
+            monkeypatch.setattr(AccessControlService, "establish_artifact_owner", migrate_before_approval_owner)
+            if store == "external":
+                relationships = access.relationships
+                assert relationships is not None
+                original_relation = relationships.establish_artifact_owner
+
+                async def migrate_before_owner_delivery(relation):
+                    # A staged owner reaches the external store after the approval commits; race that gap too.
+                    if relation.idempotency_key.startswith("candidate-artifact-owner"):
+                        await migrate()
+                    return await original_relation(relation)
+
+                monkeypatch.setattr(relationships, "establish_artifact_owner", migrate_before_owner_delivery)
+            approved = checked(
+                await client.post(
+                    "/v1/candidates/approve",
+                    json={
+                        "scope_id": scope,
+                        "candidate_id": candidate["candidate_id"],
+                        "expected_version": candidate["version"],
+                    },
+                ),
+                200,
+            )
+            assert raced
+            result = approved["result_artifact"]
+            resource = ResourceRef.artifact(scope, family=result["family"], artifact_id=result["artifact_id"])
+            relation = await access.artifact_owner(resource)
+            assert relation is not None and relation.owner == AGENT
+            after = checked(await client.post("/v1/access/ownership/apply", json=migration), 200)
+            for report in (*raced, after):
+                assert resource.artifact_id not in [item.get("artifact_id") for item in report["applied"]]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("migration_owner", "retry_status"), [(AGENT, 200), (ADMIN, 409)])
+def test_approval_retry_after_migrating_an_ownerless_result_accepts_only_the_attested_owner(
+    tmp_path: Path, migration_owner: PrincipalRef, retry_status: int
+) -> None:
+    """An approval committed while Access was disabled has no result owner until migration records one."""
+
+    async def scenario() -> None:
+        database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'ownerless-approval.db'}")
+        bootstrap = create_server_app(settings=_settings(database, "disabled"))
+        async with bootstrap.router.lifespan_context(bootstrap):
+            pass
+        async with _enforced_server(database, tmp_path) as (client, _):
+            scope, candidate = await _agent_experience_candidate(client)
+        approve = {
+            "scope_id": scope,
+            "candidate_id": candidate["candidate_id"],
+            "expected_version": candidate["version"],
+        }
+        disabled = create_server_app(settings=_settings(database, "disabled"))
+        async with (
+            disabled.router.lifespan_context(disabled),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=disabled), base_url="http://test") as client,
+        ):
+            result = checked(await client.post("/v1/candidates/approve", json=approve), 200)["result_artifact"]
+        resource = ResourceRef.artifact(scope, family=result["family"], artifact_id=result["artifact_id"])
+        async with _enforced_server(database, tmp_path) as (client, access):
+            assert await access.artifact_owner(resource) is None
+            applied = checked(
+                await client.post(
+                    "/v1/access/ownership/apply",
+                    json={"scope_ids": [scope], "owner": {"type": migration_owner.type, "id": migration_owner.id}},
+                ),
+                200,
+            )
+            assert resource.artifact_id in [item["artifact_id"] for item in applied["applied"]]
 
             retry = await client.post("/v1/candidates/approve", json=approve)
             assert retry.status_code == retry_status, retry.json()
@@ -1185,6 +1405,78 @@ def test_approval_retry_after_migration_accepts_only_the_attested_owner(
                 assert retry.json()["error"]["code"] == "artifact-owner"
             relation = await access.artifact_owner(resource)
             assert relation is not None and relation.owner == migration_owner
+
+    asyncio.run(scenario())
+
+
+def test_approval_retry_completes_fallback_ownership_audit_after_audit_failure(tmp_path: Path) -> None:
+    """Fallback owner recovery must still record its audit event after an audit-store outage."""
+
+    class _FlakyAuditStore:
+        def __init__(self, wrapped: Any) -> None:
+            self._wrapped = wrapped
+            self.fail_owner_audit = True
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._wrapped, name)
+
+        async def append_audit(self, event: Any) -> Any:
+            if self.fail_owner_audit and event.reason_code == "artifact-owner-established":
+                raise AccessUnavailableError("audit_store_unavailable")
+            return await self._wrapped.append_audit(event)
+
+        async def list_audit(self, *args: Any, **kwargs: Any) -> Any:
+            return await self._wrapped.list_audit(*args, **kwargs)
+
+    async def scenario() -> None:
+        database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'ownerless-audit-retry.db'}")
+        bootstrap = create_server_app(settings=_settings(database, "disabled"))
+        async with bootstrap.router.lifespan_context(bootstrap):
+            pass
+        async with _enforced_server(database, tmp_path) as (client, _):
+            scope, candidate = await _agent_experience_candidate(client)
+        approve = {
+            "scope_id": scope,
+            "candidate_id": candidate["candidate_id"],
+            "expected_version": candidate["version"],
+        }
+        disabled = create_server_app(settings=_settings(database, "disabled"))
+        async with (
+            disabled.router.lifespan_context(disabled),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=disabled), base_url="http://test") as client,
+        ):
+            result = checked(await client.post("/v1/candidates/approve", json=approve), 200)["result_artifact"]
+        resource = ResourceRef.artifact(scope, family=result["family"], artifact_id=result["artifact_id"])
+
+        async with open_builtin_access_control(
+            database, bootstrap_administrators=(ADMIN,), deployment_id=DEPLOYMENT
+        ) as access:
+            flaky_audit = _FlakyAuditStore(access.audit)
+            access.audit = flaky_audit
+            app = create_server_app(
+                settings=_settings(database, "enforced"),
+                access_control=access,
+                authentication_provider=_Authentication(),
+            )
+            async with (
+                app.router.lifespan_context(app),
+                httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client,
+            ):
+                assert await access.artifact_owner(resource) is None
+                checked(await client.post("/v1/candidates/approve", json=approve), 503)
+                relation = await access.artifact_owner(resource)
+                assert relation is not None and relation.owner == AGENT
+                before = await access.audit.list_audit(resource=resource, limit=100)
+                assert [event for event in before if event.reason_code == "artifact-owner-established"] == []
+
+                flaky_audit.fail_owner_audit = False
+                checked(await client.post("/v1/candidates/approve", json=approve), 200)
+                relation = await access.artifact_owner(resource)
+                assert relation is not None and relation.owner == AGENT
+                after = await access.audit.list_audit(resource=resource, limit=100)
+                owner_events = [event for event in after if event.reason_code == "artifact-owner-established"]
+                assert len(owner_events) == 1
+                assert owner_events[0].principal == AGENT
 
     asyncio.run(scenario())
 
