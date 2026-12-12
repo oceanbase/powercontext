@@ -1,5 +1,6 @@
 plugins/knowledge-base/pc_knowledge_base/service.py
   h_d8db45f291afbe 1088,1290-1291
+  s_7f765d4c7223be::t_72e4dd1d1a49e8 1114
 plugins/knowledge-base/pc_knowledge_base/store.py
   h_d8db45f291afbe 20,141-203,202-203,359,379-390,540-541,670-673
 tests/knowledge_base/test_retrieval_optimization.py
@@ -11,11 +12,22 @@ tests/knowledge_base/test_retrieval_optimization.py
   "base_commit_sha": "c992adf467bad0da67e909543646f47aeb0656c7",
   "prompts": {},
   "humans": {
+    "h_231a34833395a1": {
+      "author": "Frey <370805886@qq.com>"
+    },
     "h_d8db45f291afbe": {
       "author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
     }
   },
   "sessions": {
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    },
     "s_7f765d4c7223be": {
       "agent_id": {
         "tool": "codex",
@@ -23,6 +35,14 @@ tests/knowledge_base/test_retrieval_optimization.py
         "model": "gpt-6.2-astra"
       },
       "human_author": "Frey <370805886@qq.com>"
+    },
+    "s_96469a3cb53df0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26480-0537-7193-b381-4a93fd3bda45",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
     }
   }
 }

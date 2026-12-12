@@ -8,7 +8,20 @@ tests/e2e/test_knowledge_base_dashboard.py
   "git_ai_version": "1.7.7",
   "base_commit_sha": "a1d7801cbd6166c3e12cf68fd21354dfb86c5bfa",
   "prompts": {},
+  "humans": {
+    "h_d8db45f291afbe": {
+      "author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
   "sessions": {
+    "s_0030ea3c43626b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a16808-92a2-7910-a001-450647b62309",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    },
     "s_2ef0feea0a110d": {
       "agent_id": {
         "tool": "codex",
