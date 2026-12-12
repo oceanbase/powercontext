@@ -403,7 +403,7 @@ class AtomicMemoryProjectionPublisher:
     ) -> None:
         """Publish active revisions with their current tags in the caller's transaction."""
         tags = await load_atomic_memory_tags_many(
-            connection, scope_id, tuple(record.artifact.artifact_id for record, _ in records)
+            connection, scope_id, tuple(record.artifact.artifact_id for record, _ in records), for_update=True
         )
         await self.index.replace_many(
             connection,
@@ -434,31 +434,33 @@ class AtomicMemoryProjectionPublisher:
         await self.index.delete(connection, scope_id, artifact_id)
 
 
-async def load_atomic_memory_tags(connection: AsyncConnection, scope_id: str, artifact_id: str) -> tuple[str, ...]:
-    return (await load_atomic_memory_tags_many(connection, scope_id, (artifact_id,)))[artifact_id]
+async def load_atomic_memory_tags(
+    connection: AsyncConnection, scope_id: str, artifact_id: str, *, for_update: bool = False
+) -> tuple[str, ...]:
+    tags = await load_atomic_memory_tags_many(connection, scope_id, (artifact_id,), for_update=for_update)
+    return tags[artifact_id]
 
 
 async def load_atomic_memory_tags_many(
-    connection: AsyncConnection, scope_id: str, artifact_ids: Sequence[str]
+    connection: AsyncConnection, scope_id: str, artifact_ids: Sequence[str], *, for_update: bool = False
 ) -> dict[str, tuple[str, ...]]:
     tags: dict[str, list[str]] = {identity: [] for identity in artifact_ids}
     identities = tuple(tags)
     for offset in range(0, len(identities), SELECTION_BATCH_SIZE):
-        rows = (
-            await connection.execute(
-                select(ARTIFACT_TAGS_TABLE.c.artifact_id, ARTIFACT_TAGS_TABLE.c.tag_key)
-                .where(
-                    ARTIFACT_TAGS_TABLE.c.scope_id == scope_id,
-                    ARTIFACT_TAGS_TABLE.c.family == "atomic-memory",
-                    ARTIFACT_TAGS_TABLE.c.artifact_id.in_(identities[offset : offset + SELECTION_BATCH_SIZE]),
-                    ARTIFACT_TAGS_TABLE.c.target_type == "artifact",
-                    ARTIFACT_TAGS_TABLE.c.target_id == ARTIFACT_TAGS_TABLE.c.artifact_id,
-                )
-                .order_by(ARTIFACT_TAGS_TABLE.c.artifact_id, ARTIFACT_TAGS_TABLE.c.tag_key)
-                .with_for_update()
+        statement = (
+            select(ARTIFACT_TAGS_TABLE.c.artifact_id, ARTIFACT_TAGS_TABLE.c.tag_key)
+            .where(
+                ARTIFACT_TAGS_TABLE.c.scope_id == scope_id,
+                ARTIFACT_TAGS_TABLE.c.family == "atomic-memory",
+                ARTIFACT_TAGS_TABLE.c.artifact_id.in_(identities[offset : offset + SELECTION_BATCH_SIZE]),
+                ARTIFACT_TAGS_TABLE.c.target_type == "artifact",
+                ARTIFACT_TAGS_TABLE.c.target_id == ARTIFACT_TAGS_TABLE.c.artifact_id,
             )
-        ).mappings()
-        for row in rows:
+            .order_by(ARTIFACT_TAGS_TABLE.c.artifact_id, ARTIFACT_TAGS_TABLE.c.tag_key)
+        )
+        if for_update:
+            statement = statement.with_for_update()
+        for row in (await connection.execute(statement)).mappings():
             tags[row["artifact_id"]].append(str(row["tag_key"]))
     return {identity: tuple(values) for identity, values in tags.items()}
 
