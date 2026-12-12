@@ -1526,7 +1526,8 @@ async def _dream_generator(
 ) -> DreamGenerator | None:
     if settings.generation_model is None:
         return None
-    if settings.generation_model.split(":", 1)[0] not in {
+    provider = settings.generation_model.split(":", 1)[0]
+    if provider not in {
         "openai",
         "openai-chat",
         "openai-responses",
@@ -1582,7 +1583,8 @@ async def _dream_generator(
                 limits=limits,
                 model_settings=model_settings,
                 name=f"artifact_dreaming_{spec.operation}",
-                prefer_native_output=True,
+                # Anthropic's native schema cannot express the recursive JSON in Prompt demonstrations.
+                prefer_native_output=not (provider == "anthropic" and spec.operation == "revise_prompt"),
             )
         )
         for spec in DREAM_OPERATIONS
