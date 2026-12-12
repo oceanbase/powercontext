@@ -1,0 +1,39 @@
+docs/en/rfcs/3175-distributed-artifact-processing.md
+  s_7f765d4c7223be::t_32490e3fc3e56f 1-714
+docs/zh/rfcs/3175-distributed-artifact-processing.md
+  s_7f765d4c7223be::t_8ff7c1ff5a0118 1-598
+release/upgrade-support.json
+  s_0030ea3c43626b::t_695d5284abb3c3 6-7
+src/powercontext/builtin/persistence/atomic_memory_index.py
+  s_7f765d4c7223be::t_e082d5903ec449 406,437-441,445,450-457,459-463
+src/powercontext/builtin/runtime/atomic_memory_rebuild.py
+  s_7f765d4c7223be::t_162740c20398c9 20,23,56,337-338,359-361,404-416,474,477-481,486-488,491
+tests/builtin/persistence/test_records.py
+  s_7f765d4c7223be::t_bb506e47b500fc 18,26-27,74,195-298
+tests/e2e/test_managed_startup_read_consistency.py
+  s_7f765d4c7223be::t_39de7a86a527c3 58,60-71,73,112,148-152
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d491abcee2464c12f5c04d245ed2c89922b51548",
+  "prompts": {},
+  "sessions": {
+    "s_0030ea3c43626b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a16808-92a2-7910-a001-450647b62309",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    },
+    "s_7f765d4c7223be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215d1-561d-7c01-b28c-0a90a1cb0428",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
