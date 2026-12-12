@@ -615,6 +615,7 @@ the configured inference request budget; an incomplete or invalid result fails t
 | Custom write or suggestion generation targets a disabled or unsupported component | `422` with `prompt_customization_unavailable` |
 | Historical content is incompatible with the deployed Definition during replacement | `422` with `prompt_definition_incompatible`; no head change |
 | Existing custom head cannot be honored by the effective component or Definition | `503` with `prompt_customization_unavailable` or `prompt_definition_incompatible` |
+| A covered operation uses an assignment whose deployment entry is missing | `503` with `system_prompt_entry_missing` |
 | Handoff generation receipt is invalid or belongs to another Scope | `422` with `invalid_handoff_generation` |
 | Invalid or expired pagination cursor | existing `400` or `410` cursor semantics |
 | Required inference provider is unavailable for demonstration generation | `503 Service Unavailable` |
@@ -850,6 +851,57 @@ require later design work if demanded:
 - automatic evaluation, quality scoring, or A/B traffic allocation;
 - cross-Scope import and publication workflows; and
 - a general Prompt templating language.
+
+# Amendment: Deployment-owned default Prompt guidance
+
+Tracking issue [#3097](https://github.com/oceanbase/powercontext/issues/3097). This amendment proposes a
+deployment-owned layer for operational Prompts. Its initial targets are Atomic Memory extraction and reconciliation,
+Topic Memory generation, and Profile generation. For example, a deployment can select different guidance for
+personal and group memory while allowing each Scope to maintain its own Custom guidance.
+
+## Ownership and assignment
+
+The deployment configures named, versioned entries. Each entry supplies default guidance by supported Prompt key.
+A Scope has at most one assignment to an entry. In enforced mode, creating, changing, or clearing that assignment
+requires `server.admin`. The assignment is independent of the Scope's Prompt Artifacts and their history.
+
+Prompt Artifacts continue to use `powercontext.prompt.v1`. Custom writes, reviews, and rollbacks change only
+Scope-owned guidance and demonstrations. Clearing Custom guidance selects Auto with the same assignment.
+The assignment's storage, concurrency control, and management API remain design questions for review.
+
+## Resolution and failure behavior
+
+For an assigned Scope, a covered key with guidance in the entry compiles the Server-owned invariants followed by
+that guidance. Auto uses this base directly. Custom appends the Scope's instructions and typed demonstrations
+using the existing compilation rules. Without an assignment, Auto and Custom compile exactly as before. A key
+omitted from a configured entry uses the same unassigned resolution and reports that selection in traces and the
+Prompt read view. The Dashboard explains that bound Custom guidance is appended and unassigned Custom guidance
+continues to replace the built-in guidance for Topic Memory and Profile.
+
+Keep evidence handling, identity rules, privacy instructions, and stage contracts in the Server-owned invariants.
+Preserve code-enforced validation and permissions independently of text. The same boundaries apply across
+per-candidate, one-pass, and prefixed processing. Split the shared instruction constants for
+`atomic_memory.extract` and `atomic_memory.reconcile` while preserving the resulting instructions for unassigned Scopes.
+
+An assignment to a missing entry causes covered operations to return `503` with `system_prompt_entry_missing`
+before model dispatch. Processing diagnostics classify this as a configuration failure. Restoring the entry or
+clearing the assignment restores operation. Runtime composition rejects entry keys without a supported Definition.
+
+Freeze the selected entry ID and version with the effective Prompt before the first model request. Traces and the
+Prompt read view report the entry ID and version actually used. Keep the deployment-authored text out of traces
+and read responses. All workers serving one deployment must use the same entries and entry versions, along with
+the same Definitions, built-in versions, and compiler versions.
+
+## Acceptance criteria
+
+- With no assignment, compare the exact compiled instructions for every key across applicable per-candidate,
+  one-pass, and prefixed paths. The resulting bytes match the pre-amendment output in Auto and Custom.
+- With an assignment, verify that the deployment text replaces default guidance in Auto and Custom and that
+  Custom guidance follows the protected base. Bound Auto `atomic_memory.reconcile` retains the Auto candidate gate.
+- Verify that ordinary Prompt edits and rollbacks preserve the assignment, that assignment changes require
+  `server.admin` in enforced mode, and that a missing entry fails with a coded error before model dispatch.
+- Verify that both Auto and Custom traces and the Prompt read view report the effective entry ID and version.
+  Verify that traces and read responses omit the deployment-authored text.
 
 # Future possibilities
 
