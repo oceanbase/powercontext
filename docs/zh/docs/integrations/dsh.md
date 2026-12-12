@@ -76,10 +76,14 @@ dsh web
 
 需要调试插件、测试未发布改动或固定仓库 commit 时，可从同一源码分支安装 CLI/Server 与插件：
 
+源码安装会编译原生分析器，需要 Rust 1.97.1 和平台 C 工具链（Windows 使用 MSVC）；见[平台支持](../get-started/install-and-run.md#平台支持)。
+
+此命令从源码安装并编译原生分析器，需要 Rust 1.97.1 和平台 C 工具链（Windows 使用 MSVC）；见[平台支持](../get-started/install-and-run.md#平台支持)。
+
 ```bash
 git clone --branch master https://github.com/oceanbase/powercontext.git powercontext-dsh-dev
 git -C powercontext-dsh-dev rev-parse HEAD
-uv tool install --force "./powercontext-dsh-dev[cli,server]"
+uv tool install --python ">=3.11,<3.15" --force "./powercontext-dsh-dev[cli,server]"
 powercontext setup dsh --source ./powercontext-dsh-dev
 ```
 

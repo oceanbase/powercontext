@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import unicodedata
 from collections import Counter
 from collections.abc import Sequence
 
@@ -29,6 +28,7 @@ from powercontext.builtin.artifacts.search import (
     analyze_fts_query,
     analyze_text_with_spans,
     lexical_search_score,
+    normalize_with_spans,
     unit_l2_cosine_similarity,
 )
 from powercontext.builtin.artifacts.topic_memory.models import (
@@ -252,7 +252,7 @@ def _snippet(query: str, value: str, *, lexical: bool) -> str:
 
 
 def _lexical_focus(query: str, value: str) -> int:
-    normalized, spans = _normalized_spans(value)
+    normalized, spans = normalize_with_spans(value)
     query_terms = set(analyze_fts_query(query).split())
     occurrences = sorted(
         (start, end - start, term) for term, start, end in analyze_text_with_spans(normalized) if term in query_terms
@@ -281,34 +281,6 @@ def _lexical_focus(query: str, value: str) -> int:
             best = candidate
             best_focus = (start + position + length) // 2
     return sum(spans[best_focus]) // 2
-
-
-def _normalized_spans(value: str) -> tuple[str, tuple[tuple[int, int], ...]]:
-    """Map each NFC+casefold code point back to its complete source span."""
-
-    normalized = unicodedata.normalize("NFC", value).casefold()
-    parts: list[str] = []
-    spans: list[tuple[int, int]] = []
-    start = 0
-    for end in range(1, len(value) + 1):
-        if end < len(value) and unicodedata.combining(value[end]):
-            continue
-        part = unicodedata.normalize("NFC", value[start:end]).casefold()
-        parts.append(part)
-        spans.extend(((start, end),) * len(part))
-        start = end
-    if "".join(parts) == normalized:
-        return normalized, tuple(spans)
-
-    # NFC can compose across code points whose combining class is zero (for
-    # example Hangul Jamo). Prefix lengths provide an exact, bounded fallback.
-    prefix_lengths = tuple(len(unicodedata.normalize("NFC", value[:end]).casefold()) for end in range(len(value) + 1))
-    spans = []
-    for position in range(len(normalized)):
-        source_start = max(end for end, length in enumerate(prefix_lengths) if length <= position)
-        source_end = max(end for end, length in enumerate(prefix_lengths) if length <= position + 1)
-        spans.append((source_start, max(source_start + 1, source_end)))
-    return normalized, tuple(spans)
 
 
 __all__ = ["admits_topic_memory_vector_distance", "fuse_topic_memory_rankings"]

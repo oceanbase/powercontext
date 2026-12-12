@@ -14,6 +14,8 @@
 
 """Exercise the actual cumulative Server draft on the registered source paths."""
 
+import json
+
 import pytest
 
 from tests.builtin.persistence.test_release140_server_migrations import _source
@@ -34,3 +36,17 @@ def test_registered_source_replays_complete_cumulative_draft(tmp_path, release, 
     assert result.revision == plan.target_revision
     assert runner.verify().state == "ready"
     assert not runner.apply().changed
+
+
+def test_draft_without_schema_operation_registers_on_both_backends():
+    from powercontext.builtin.persistence.migrations.deployment import server_bundle
+    from powercontext.builtin.persistence.migrations.mysql_schema import MySQLSchema
+
+    bundle = server_bundle()
+    assert bundle.head == "000"
+    # The draft owns derived data only, so neither backend may register a
+    # schema operation for it and MySQL keeps the previous layout.
+    assert json.loads((bundle.snapshot_directory / "schemas/sqlite-000.json").read_text())["statements"] == []
+    schema = MySQLSchema(bundle)
+    assert schema.statements("000") == ()
+    assert schema.required("000") == schema.required("v1_6_0")

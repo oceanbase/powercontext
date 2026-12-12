@@ -16,6 +16,8 @@ description: 安装最新稳定版 PowerContext，并运行本地 Server。
 
 Windows 的 CLI、Server 和个人服务支持为试验性，且嵌入式 seekDB 不支持 Windows。下文 Bash 示例需在 Bash 环境中执行。
 
+PowerContext 包含原生词法分析器。兼容 wheel 覆盖 Linux x86_64/arm64、macOS x86_64/arm64 和 Windows x86_64 上的 CPython 3.11–3.14。安装 wheel 无需编译器；源码安装需要 Rust 1.97.1 和平台 C 工具链，Windows 使用 MSVC。内置搜索路径会自动使用原生分析器。Python 3.15 及更高版本暂不受支持，待实现并验证对应的 Unicode 行为后再扩展。uv 不强制执行 `Requires-Python` 的上限，因此安装和升级时应保留显式的 `--python ">=3.11,<3.15"` 选择。升级已有 tool 环境时使用 `uv tool upgrade --python ">=3.11,<3.15" powercontext`，由 uv 在替换环境前选择兼容解释器。
+
 ## 使用推荐安装脚本
 
 脚本在独立的 `uv tool` 环境中安装 CLI 和本地 Server，优先复用兼容的 Python 和 `uv`，缺少时在用户目录自动补齐，无需管理员权限。
@@ -158,7 +160,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 --region cn
 已有 Python 3.11+、Git 和 [`uv`](https://docs.astral.sh/uv/) 时，可直接安装或升级最新稳定版并接入 Agent：
 
 ```bash
-uv tool install --upgrade --force "powercontext[cli,server]"
+uv tool install --python ">=3.11,<3.15" --upgrade --force "powercontext[cli,server]"
 powercontext setup codex --ref "powercontext-v$(powercontext --version)"
 ```
 
@@ -167,7 +169,7 @@ powercontext setup codex --ref "powercontext-v$(powercontext --version)"
 固定版本时需确保包与 Agent 集成一致。以 PowerContext 1.6.2 为例：Python 包版本为 `1.6.2`，对应 Git tag 为 `powercontext-v1.6.2`：
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.6.2"
+uv tool install --python ">=3.11,<3.15" --force "powercontext[cli,server]==1.6.2"
 powercontext setup codex --ref powercontext-v1.6.2
 ```
 
@@ -175,16 +177,16 @@ powercontext setup codex --ref powercontext-v1.6.2
 
 ### 从源码安装与角色选择
 
-从 PyPI 安装最新稳定版：
+需要在 macOS、Linux 或 Windows 上准备 CPython 3.11–3.14、Git 和 [`uv`](https://docs.astral.sh/uv/)，然后从 PyPI 安装 PowerContext：
 
 ```bash
-uv tool install --upgrade --force "powercontext[cli,server]"
+uv tool install --python ">=3.11,<3.15" --upgrade --force "powercontext[cli,server]"
 ```
 
 从源码安装固定版本（以 PowerContext 1.6.2 为例）：
 
 ```bash
-uv tool install --force "powercontext[cli,server] @ git+https://github.com/oceanbase/powercontext.git@powercontext-v1.6.2"
+uv tool install --python ">=3.11,<3.15" --force "powercontext[cli,server] @ git+https://github.com/oceanbase/powercontext.git@powercontext-v1.6.2"
 ```
 
 - **角色按需选择**：仅连接远程 Server 时安装 `cli` extra 即可使用 `setup`、`doctor` 和远程内容命令；运行本地 Server 或使用 `service` 命令还需 `server` extra。缺少依赖时，CLI 会提示缺失模块。
@@ -240,7 +242,7 @@ powercontext server run --env-file /path/to/powercontext.env
 在提供兼容 `pylibseekdb` wheel 的 Linux 和 macOS 上可使用嵌入式 seekDB（Windows 不支持）。安装时加入 `seekdb` extra：
 
 ```bash
-uv tool install --force "powercontext[cli,server,seekdb]==1.6.2"
+uv tool install --python ">=3.11,<3.15" --force "powercontext[cli,server,seekdb]==1.6.2"
 ```
 
 从 SQLite 切换时，先移除 `POWERCONTEXT_SERVER_DATABASE_URL`（seekDB 不接受 SQLAlchemy URL），再指定后端启动：

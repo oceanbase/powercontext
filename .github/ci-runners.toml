@@ -26,6 +26,14 @@ reason = "The native lifecycle acceptance exercises logind and loginctl linger t
 evidence = "tests/native/test_personal_service_lifecycle.py"
 
 [[hosted_exceptions]]
+workflow = ".github/workflows/native-wheels.yml"
+job = "wheels"
+runner = "ubuntu-24.04-arm"
+matrix = { arch = "aarch64" }
+reason = "The aarch64 wheel must be built and repaired on native ARM64. The internal runner pools currently provide only x86_64 workers; QEMU emulation does not establish native ARM64 wheel acceptance."
+evidence = "docs/en/development/ci-scope.md#hosted-linux-exceptions"
+
+[[hosted_exceptions]]
 workflow = ".github/workflows/build-docker.yml"
 job = "build"
 runner = "ubuntu-24.04-arm"

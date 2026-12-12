@@ -1,0 +1,16 @@
+{
+  "python": "3.14.3 (main, Mar 24 2026, 22:56:56) [MSC v.1944 64 bit (AMD64)]",
+  "unicode": "16.0.0",
+  "analyzer_version": "unicode16-caseless0.2.2-jieba0.42.1-words-v2",
+  "native": "<venv>/Lib/site-packages/powercontext/_lexical.pyd",
+  "native_sha256": "99214f2930b801af1222017c4337f4492a7a210735b00d0951ae01a191526dee",
+  "corpus_sha256": "5c8c0dfd8c0cfaff821fa21775a9e15ed62e039c75384cd917849a7cf2f090f4",
+  "default_is_native": true,
+  "corpus_cases": 2033,
+  "edge_cases": 15,
+  "span_cases": 5,
+  "mismatches": [],
+  "edge_mismatches": [],
+  "span_mismatches": [],
+  "non_string_type_errors": 7
+}

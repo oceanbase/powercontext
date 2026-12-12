@@ -36,6 +36,9 @@ jobs:
       - uses: ./.github/actions/setup-uv
         with:
           version: '0.13.5'
+      - name: Prepare the native analyzer toolchain
+        run: rustup run 1.97.1 rustc --version || rustup toolchain install 1.97.1 --profile minimal
+
       - run: python3 scripts/ci_python_mirror.py sync --locked --no-dev --group resource-build --python 3.12
       - name: Verify candidate handoff
         run: |
@@ -103,6 +106,10 @@ jobs:
         with:
           version: '0.13.5'
           enable-cache: true
+      - name: Prepare the native analyzer toolchain
+        uses: ./.github/actions/setup-rust-toolchain
+        with:
+          toolchain: 1.97.1-${{ matrix.triple }}
       - name: Verify exact source and version before building
         run: |
           if [[ "$RESOURCE_TARGET" == linux-* ]]; then
@@ -151,11 +158,11 @@ jobs:
         if: matrix.target == 'linux-x86_64'
         uses: ./.github/actions/setup-rust-toolchain
         with:
-          toolchain: '1.95.0'
+          toolchain: '1.97.1'
       - name: Install pinned Rust target
         if: matrix.target != 'linux-x86_64'
         run: |
-          rustup toolchain install "1.95.0-$RUST_TARGET" --profile minimal
+          rustup toolchain install "1.97.1-$RUST_TARGET" --profile minimal
       # Candidate packaging must start with an empty target directory; only
       # restore Cargo downloads, never compilation output, on the Linux leg.
       - name: Cache Linux Cargo downloads
@@ -171,7 +178,7 @@ jobs:
         uses: ./.github/actions/setup-cargo-mirror
         with:
           manifest-path: desktop/src-tauri/Cargo.toml
-          toolchain: '1.95.0'
+          toolchain: '1.97.1'
           target: ${{ matrix.triple }}
       - name: Save Linux Cargo downloads
         if: matrix.target == 'linux-x86_64' && steps.linux-rust-cache.outputs.cache-backend == 's3' && steps.linux-rust-cache.outputs.cache-hit != 'true'
@@ -274,6 +281,9 @@ jobs:
         with:
           name: desktop-candidate-leg-macos-x86_64
           path: build/desktop-candidate/macos-x86_64
+      - name: Prepare the native analyzer toolchain
+        run: rustup toolchain install 1.97.1 --profile minimal
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: desktop-candidate-leg-linux-x86_64

@@ -39,7 +39,7 @@ jobs:
       - name: Install pinned Rust toolchain
         uses: ./.github/actions/setup-rust-toolchain
         with:
-          toolchain: '1.95.0-x86_64-unknown-linux-gnu'
+          toolchain: '1.97.1-x86_64-unknown-linux-gnu'
           components: rustfmt clippy
       - name: Cache Rust dependencies and compilation
         id: cargo-cache
@@ -53,7 +53,7 @@ jobs:
         uses: ./.github/actions/setup-cargo-mirror
         with:
           manifest-path: gateway/Cargo.toml
-          toolchain: '1.95.0-x86_64-unknown-linux-gnu'
+          toolchain: '1.97.1-x86_64-unknown-linux-gnu'
       - name: Format check
         run: cargo fmt --manifest-path gateway/Cargo.toml --all --check
       - name: Clippy

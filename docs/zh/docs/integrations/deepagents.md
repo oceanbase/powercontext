@@ -18,8 +18,10 @@ icon: langchain
 
 先安装并运行 PowerContext Server（已有独立 Server 可跳过），再安装 `powercontext-deepagents`（依赖 `powercontext-langchain` 与 `deepagents`）：
 
+此命令从源码安装并编译原生分析器，需要 Rust 1.97.1 和平台 C 工具链（Windows 使用 MSVC）；见[平台支持](../get-started/install-and-run.md#平台支持)。
+
 ```bash
-uv tool install --force "powercontext[cli,server] @ git+https://github.com/oceanbase/powercontext.git@master"
+uv tool install --python ">=3.11,<3.15" --force "powercontext[cli,server] @ git+https://github.com/oceanbase/powercontext.git@master"
 powercontext server run
 ```
 

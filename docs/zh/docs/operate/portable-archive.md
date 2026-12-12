@@ -22,7 +22,7 @@ description: 创建、验证并恢复经过校验的 PowerContext 逻辑归档�
 安装与源数据创建时同一 PowerContext revision 的 CLI，并设置与源部署一致的 `POWERCONTEXT_HOME`（未设置时默认读取操作系统用户数据目录中的 `powercontext.db`）：
 
 ```bash
-uv tool install "powercontext[cli] @ git+https://github.com/oceanbase/powercontext.git@master"
+uv tool install --python ">=3.11,<3.15" "powercontext[cli] @ git+https://github.com/oceanbase/powercontext.git@master"
 export POWERCONTEXT_HOME="$HOME/.local/share/powercontext"
 ```
 

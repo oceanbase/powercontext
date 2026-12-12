@@ -86,12 +86,12 @@ jobs:
           uv run --frozen python -c "import sqlite3; print('Core SQLite:', sqlite3.sqlite_version); assert sqlite3.sqlite_version_info >= (3, 38, 0)"
       - name: Install pinned Rust on hosted platforms
         if: ${{ !inputs.published && runner.environment != 'self-hosted' }}
-        run: rustup toolchain install 1.95.0 --profile minimal
+        run: rustup toolchain install 1.97.1 --profile minimal
       - name: Reuse or download pinned Rust through the internal cache
         if: ${{ !inputs.published && runner.environment == 'self-hosted' }}
         uses: $/.github/actions/setup-rust-toolchain
         with:
-          toolchain: '1.95.0'
+          toolchain: '1.97.1'
       - name: Install pinned Linux linker tools
         if: ${{ runner.os == 'Linux' && !inputs.published }}
         run: |
@@ -115,16 +115,16 @@ jobs:
         uses: $/.github/actions/setup-cargo-mirror
         with:
           manifest-path: gateway/Cargo.toml
-          toolchain: '1.95.0'
+          toolchain: '1.97.1'
           target: ${{ matrix.target }}
       - name: Build release executable
         if: ${{ !inputs.published }}
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            cargo +1.95.0 zigbuild --locked --manifest-path gateway/Cargo.toml --release \
+            cargo +1.97.1 zigbuild --locked --manifest-path gateway/Cargo.toml --release \
               -p pc-gateway-app --target "$PC_GATEWAY_BUILD_TARGET.$GATEWAY_GLIBC_VERSION"
           else
-            cargo +1.95.0 build --locked --manifest-path gateway/Cargo.toml --release \
+            cargo +1.97.1 build --locked --manifest-path gateway/Cargo.toml --release \
               -p pc-gateway-app --target "$PC_GATEWAY_BUILD_TARGET"
           fi
       - name: Package executable

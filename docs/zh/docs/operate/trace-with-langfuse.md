@@ -43,7 +43,7 @@ docker compose up -d
 录制并导出 OTLP span 需要安装 `tracing-otlp` 可选依赖（未安装时启用 tracing 会在启动阶段直接报错）：
 
 ```bash
-uv tool install --force "powercontext[cli,server,tracing-otlp] @ git+https://github.com/oceanbase/powercontext.git@master"
+uv tool install --python ">=3.11,<3.15" --force "powercontext[cli,server,tracing-otlp] @ git+https://github.com/oceanbase/powercontext.git@master"
 ```
 
 > [!NOTE]
