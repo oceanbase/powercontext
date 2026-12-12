@@ -1,0 +1,35 @@
+plugins/knowledge-base/pc_knowledge_base/service.py
+  s_7f765d4c7223be::t_72e4dd1d1a49e8 744
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6e08b3e456195f89e01012034ca23edd6851204b",
+  "prompts": {},
+  "humans": {
+    "h_231a34833395a1": {
+      "author": "Frey <370805886@qq.com>"
+    },
+    "h_d8db45f291afbe": {
+      "author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "sessions": {
+    "s_7f765d4c7223be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215d1-561d-7c01-b28c-0a90a1cb0428",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    },
+    "s_96469a3cb53df0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26480-0537-7193-b381-4a93fd3bda45",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
