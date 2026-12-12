@@ -360,6 +360,16 @@ def test_large_dry_run_uses_a_bounded_boundary(tmp_path: Path) -> None:
         assert planned.remaining_rows == 0
         assert asyncio.run(_count(database)) == 33_000
 
+        # The accepted maximum chunk size must still fit backend parameter limits.
+        applied = asyncio.run(
+            PrepareDiagnosticsRetention(chunk_size=100_000).sweep(
+                database, DiagnosticsRetentionPolicy(max_records=0)
+            )
+        )
+        assert applied.deleted_rows == 33_000
+        assert applied.remaining_rows == 0
+        assert asyncio.run(_count(database)) == 0
+
 
 def test_cli_cleanup_reports_json_and_is_durable(tmp_path: Path, monkeypatch) -> None:
     from typer.testing import CliRunner
