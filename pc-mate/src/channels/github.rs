@@ -394,6 +394,14 @@ impl GithubSource {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) async fn cache_test_token(&self) {
+        *self.token.lock().await = Some(CachedToken {
+            value: "test-token".to_string(),
+            expires_at: Utc::now() + ChronoDuration::minutes(10),
+        });
+    }
+
     /// Validate M2 credentials when writes are enabled. M1 only needs the configured bot login.
     pub async fn own_login(&self) -> Result<String> {
         if self.config.bot_login.trim().is_empty() {

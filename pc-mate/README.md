@@ -677,6 +677,18 @@ holds. The local branch survives unless `--delete-branch` is given.
 `doctor` checks the configured binaries, the GitHub App credentials when
 `writeMode: approved`, the Feishu CLI and writable state.
 
+### Request an issue draft for approval
+
+An authorized sender can address PC Mate and ask in natural language for
+a GitHub issue about a bug or feature. The structured command above
+publishes the sender's supplied title and body under its own settings. In `response` or `auto` mode,
+with GitHub enabled and `github.writeMode: approved`, PC Mate saves the
+draft and sends its exact target, title and body to `feishu.approvalChat`.
+A configured Feishu maintainer approves in that chat. After GitHub confirms
+creation, PC Mate replies to the original Feishu request with the issue link.
+The approval and the Feishu reply have separate delivery state, so retrying
+a failed reply does not create another issue.
+
 ### The pull request and the review loop
 
 A finished implementation ends at a pushed branch by default. With

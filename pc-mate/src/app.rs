@@ -289,6 +289,8 @@ impl App {
             ))?;
         }
         self.deliver_pending().await?;
+        self.workflow.retry_approval_notices().await?;
+        self.workflow.deliver_issue_results().await?;
         Ok(())
     }
 
@@ -573,6 +575,9 @@ impl App {
                         self.state.append_main_log(&format!(
                             "approval notice retry failed: {error:#}"
                         ))?;
+                    }
+                    if let Err(error) = self.workflow.deliver_issue_results().await {
+                        self.state.append_main_log(&format!("reply delivery failed: {error:#}"))?;
                     }
                     if let Err(error) = self.poll_github(true).await {
                         self.state
@@ -1320,6 +1325,19 @@ impl App {
                 .await?;
             return Ok(());
         }
+        if matches!(
+            &action.target,
+            ActionTarget::GithubIssue {
+                origin: Some(_),
+                ..
+            }
+        ) && (trigger.source != Source::Feishu
+            || trigger.channel.chat_id.as_deref() != self.settings.approval_chat())
+        {
+            self.reply(trigger, "请在配置的飞书审批会话中确认这项写入。")
+                .await?;
+            return Ok(());
+        }
         // The text was written for a problem that was open when it was proposed. If the problem has
         // been resolved since, publishing now would open an issue about something already fixed, so
         // the approval is refused and the offer is retired instead of honoured.
@@ -1475,6 +1493,10 @@ impl App {
             },
         )?;
         self.reply(trigger, &body).await?;
+        if let Err(error) = self.workflow.deliver_issue_results().await {
+            self.state
+                .append_main_log(&format!("reply delivery failed: {error:#}"))?;
+        }
         Ok(())
     }
 
@@ -1485,7 +1507,9 @@ impl App {
             };
         };
         match &action.target {
-            ActionTarget::GithubIssue { repository, title } => {
+            ActionTarget::GithubIssue {
+                repository, title, ..
+            } => {
                 github
                     .create_issue(repository, title, &action.content)
                     .await
@@ -2782,6 +2806,7 @@ printf '%s' '{"code":0}'
             ActionTarget::GithubIssue {
                 repository: "oceanbase/powercontext".to_string(),
                 title: "Fix startup".to_string(),
+                origin: None,
             },
             "body",
             Utc::now(),
@@ -2839,6 +2864,7 @@ printf '%s' '{"code":0}'
             crate::approvals::ActionTarget::GithubIssue {
                 repository: "oceanbase/powercontext".into(),
                 title: "Fix startup".into(),
+                origin: None,
             },
             "body",
             Utc::now(),
@@ -2933,6 +2959,219 @@ printf '%s' '{"code":0}'
 
         let found = app.lookup_case(&trigger).unwrap().expect("case");
         assert_eq!(found.id, desired.id);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn explicit_feishu_issue_request_creates_once_and_replies_to_the_thread() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::os::unix::fs::PermissionsExt;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_in(&temp);
+        settings.github.enabled = true;
+        settings.github.repository = "oceanbase/powercontext".into();
+        settings.github.api_base = format!("http://{}", listener.local_addr().unwrap());
+        settings.github.write_mode = crate::config::GithubWriteMode::Approved;
+        settings.feishu.enabled = true;
+        settings.feishu.allowed = vec!["ou_alice".into(), "ou_maintainer".into()];
+        settings.feishu.maintainers = vec!["ou_maintainer".into()];
+        let cli = temp.path().join("lark-cli");
+        std::fs::write(
+            &cli,
+            r#"#!/bin/sh
+body=$(cat)
+case "$body" in
+  *'"reply_in_thread":true'*)
+    if [ ! -f retried ]; then
+      touch retried
+      exit 1
+    fi
+    ;;
+esac
+printf '%s\n%s\n' "$*" "$body" >> feishu.log
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        settings.feishu.cli = cli.to_string_lossy().into_owned();
+        settings.feishu.approval_chat = "oc_approvals".into();
+        settings.triage.mode = IntentMode::Response;
+        settings.supervisor.batch_window_seconds = 0;
+        let mut app = App::with_runner(
+            settings,
+            Arc::new(StubRunner {
+                calls: Arc::new(AtomicUsize::new(0)),
+                answer: r#"{"category":"feature_request","decision":"file_issue","title":"Read Feishu screenshots","issueBody":"Support screenshot feedback in Feishu.","reply":"I will create an issue."}"#.into(),
+            }),
+        )
+        .unwrap();
+        let trigger = InboundEvent::feishu(
+            "oc_feedback",
+            "om_request",
+            "ou_alice",
+            "把你不支持看截图的这个事，创建一个新 issue。",
+            Utc::now(),
+            false,
+            true,
+            None,
+            Some("om_root".into()),
+            None,
+        );
+        assert!(app.process_trigger_result(trigger.clone()).await.unwrap());
+        app.supervisor.tick().await.unwrap();
+        assert!(!app.process_trigger_result(trigger.clone()).await.unwrap());
+        let actions = app.store.open_actions().unwrap();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(actions[0].status, ActionStatus::Pending);
+        assert_eq!(actions[0].content, "Support screenshot feedback in Feishu.");
+        assert!(actions[0]
+            .target
+            .describe()
+            .contains("Read Feishu screenshots"));
+        let replies = app.supervisor.pending_replies();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].channel, trigger.channel);
+        assert!(replies[0].text.contains("待审批"));
+        assert!(!replies[0].text.contains("I will create"));
+        app.deliver_pending().await.unwrap();
+        app.workflow.retry_approval_notices().await.unwrap();
+        let feishu_log = temp.path().join("feishu.log");
+        let before_approval = std::fs::read_to_string(&feishu_log).unwrap();
+        assert!(before_approval.contains("oc_approvals"));
+        assert!(before_approval.contains("Support screenshot feedback in Feishu."));
+
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        app.github.as_ref().unwrap().cache_test_token().await;
+        let issue_url = "https://github.com/oceanbase/powercontext/issues/42";
+        let approve_text = format!("确认写入 {} {}", actions[0].id, actions[0].token());
+        let approval_message = |id, actor, chat| {
+            InboundEvent::feishu(
+                chat,
+                id,
+                actor,
+                &approve_text,
+                Utc::now(),
+                false,
+                false,
+                None,
+                None,
+                None,
+            )
+        };
+        assert!(app
+            .process_trigger_result(approval_message(
+                "om_wrong_chat",
+                "ou_maintainer",
+                "oc_feedback"
+            ))
+            .await
+            .unwrap());
+        assert!(app
+            .process_trigger_result(approval_message(
+                "om_wrong_user",
+                "ou_alice",
+                "oc_approvals"
+            ))
+            .await
+            .unwrap());
+        assert_eq!(
+            app.store
+                .load_action(&actions[0].id)
+                .unwrap()
+                .unwrap()
+                .status,
+            ActionStatus::Pending
+        );
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+
+        let server = tokio::net::TcpListener::from_std(listener).unwrap();
+        let request = async {
+            let (socket, _) = server.accept().await.unwrap();
+            let socket = socket.into_std().unwrap();
+            tokio::task::spawn_blocking(move || {
+                socket.set_nonblocking(false).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = BufReader::new(socket);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert!(line.starts_with("POST /repos/oceanbase/powercontext/issues "));
+                let mut length = None;
+                loop {
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = Some(value.trim().parse::<usize>().unwrap());
+                    }
+                }
+                let mut body = vec![0; length.unwrap()];
+                reader.read_exact(&mut body).unwrap();
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+                    serde_json::json!({
+                        "title": "Read Feishu screenshots",
+                        "body": "Support screenshot feedback in Feishu.",
+                    })
+                );
+                let body = serde_json::json!({"html_url": issue_url}).to_string();
+                write!(
+                    reader.get_mut(),
+                    "HTTP/1.1 201 Created\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            })
+            .await
+            .unwrap();
+        };
+        let approval = approval_message("om_approve", "ou_maintainer", "oc_approvals");
+        let (_, result) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(request, app.process_trigger_result(approval.clone()))
+        })
+        .await
+        .unwrap();
+        assert!(result.unwrap());
+        assert!(temp.path().join("retried").is_file());
+        assert_eq!(app.store.outstanding_issue_results().unwrap().len(), 1);
+        assert!(!app.process_trigger_result(approval).await.unwrap());
+        let repeated = approval_message("om_repeat", "ou_maintainer", "oc_approvals");
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), app.process_trigger_result(repeated))
+                .await
+                .unwrap()
+                .unwrap()
+        );
+        app.workflow.deliver_issue_results().await.unwrap();
+        let log = std::fs::read_to_string(feishu_log).unwrap();
+        let result_reply = log
+            .lines()
+            .find_map(|line| {
+                let payload = serde_json::from_str::<serde_json::Value>(line).ok()?;
+                (payload["reply_in_thread"] == true).then_some(payload)
+            })
+            .expect("the result goes to the original thread");
+        assert!(result_reply["content"]
+            .as_str()
+            .unwrap()
+            .contains(issue_url));
+        assert_eq!(log.matches(r#""reply_in_thread":true"#).count(), 1);
+        assert!(log.contains("/open-apis/im/v1/messages/om_request/reply"));
+        let action = app.store.load_action(&actions[0].id).unwrap().unwrap();
+        assert_eq!(action.status, ActionStatus::Sent);
+        assert_eq!(action.remote_id.as_deref(), Some(issue_url));
     }
 
     #[tokio::test]
@@ -3203,6 +3442,7 @@ printf '%s' '{"code":0}'
             ActionTarget::GithubIssue {
                 repository: "oceanbase/powercontext".to_string(),
                 title: "Fix startup".to_string(),
+                origin: None,
             },
             "body",
             now,
@@ -3295,6 +3535,7 @@ printf '%s' '{"code":0}'
             ActionTarget::GithubIssue {
                 repository: "oceanbase/powercontext".to_string(),
                 title: "Fix startup".to_string(),
+                origin: None,
             },
             "body",
             Utc::now(),

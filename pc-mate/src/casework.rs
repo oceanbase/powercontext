@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 
-use crate::approvals::PendingAction;
+use crate::approvals::{ActionStatus, ActionTarget, PendingAction};
 use crate::channels::FeishuSource;
 use crate::config::{GithubWriteMode, Settings};
 use crate::domain::IntentMode;
@@ -74,6 +74,42 @@ impl Workflow {
             }
         }
         Ok(())
+    }
+
+    /// Deliver persisted creation results independently of the maintainer's approval reply.
+    pub async fn deliver_issue_results(&self) -> Result<()> {
+        if !self.settings.feishu.enabled {
+            return Ok(());
+        }
+        let source = FeishuSource::from_settings(&self.settings);
+        let mut delivery_error = None;
+        for action in self.store.outstanding_issue_results()? {
+            let ActionTarget::GithubIssue {
+                origin: Some(origin),
+                ..
+            } = &action.target
+            else {
+                continue;
+            };
+            let text = match action.status {
+                ActionStatus::Sent => match &action.remote_id {
+                    Some(url) => format!("GitHub Issue 已创建：{url}"),
+                    None => "GitHub 已确认创建 Issue，但未返回链接。".to_string(),
+                },
+                ActionStatus::Failed => "创建 GitHub Issue 失败，等待维护者处理。".to_string(),
+                ActionStatus::Unknown => "GitHub Issue 创建结果未知，等待维护者核对。".to_string(),
+                ActionStatus::Cancelled => "GitHub Issue 建单请求已撤回。".to_string(),
+                _ => continue,
+            };
+            let result = source
+                .reply_issue_result(origin, &action.id, &text)
+                .await
+                .and_then(|_| self.store.record_notice(&action, "issue-result"));
+            if let Err(error) = result {
+                delivery_error.get_or_insert(error);
+            }
+        }
+        delivery_error.map_or(Ok(()), Err)
     }
 
     /// Ask a person to approve one public write.

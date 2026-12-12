@@ -146,14 +146,35 @@ impl FeishuSource {
     }
 
     pub async fn reply(&self, trigger: &InboundEvent, text: &str) -> Result<Option<String>> {
-        let message_id = trigger
-            .channel
+        self.reply_to_message(&trigger.channel, &trigger.id, &trigger.actor, text, false)
+            .await
+    }
+
+    pub async fn reply_issue_result(
+        &self,
+        channel: &crate::domain::Channel,
+        id: &str,
+        text: &str,
+    ) -> Result<Option<String>> {
+        self.reply_to_message(channel, id, "", text, channel.thread_id.is_some())
+            .await
+    }
+
+    async fn reply_to_message(
+        &self,
+        channel: &crate::domain::Channel,
+        event_id: &str,
+        actor: &str,
+        text: &str,
+        in_thread: bool,
+    ) -> Result<Option<String>> {
+        let message_id = channel
             .message_id
             .as_deref()
             .ok_or_else(|| anyhow!("Feishu trigger has no message id"))?;
-        let key = short_hash(&format!("{}:{}", trigger.id, text));
-        let args = reply_args(trigger.channel.direct, &trigger.actor, message_id, &key);
-        let body = reply_body(trigger.channel.direct, &trigger.actor, text, &key);
+        let key = short_hash(&format!("{event_id}:{text}"));
+        let args = reply_args(channel.direct, actor, message_id, &key);
+        let body = reply_body(channel.direct, actor, text, &key, in_thread);
         let output = run_command(
             &self.config.cli,
             &args,
@@ -344,7 +365,7 @@ fn reply_args(_direct: bool, _actor: &str, message_id: &str, _key: &str) -> Vec<
     ]
 }
 
-fn reply_body(direct: bool, actor: &str, text: &str, key: &str) -> String {
+fn reply_body(direct: bool, actor: &str, text: &str, key: &str, in_thread: bool) -> String {
     let markdown = serde_json::json!({"tag": "md", "text": protect_identifiers(text)});
     let actor = actor.trim();
     let paragraphs = if !direct && !actor.is_empty() && !actor.eq_ignore_ascii_case("all") {
@@ -354,13 +375,16 @@ fn reply_body(direct: bool, actor: &str, text: &str, key: &str) -> String {
         serde_json::json!([[markdown]])
     };
     let content = serde_json::json!({"zh_cn": {"content": paragraphs}}).to_string();
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "msg_type": "post",
         "content": content,
         "uuid": format!("pc-mate-{key}"),
     });
     // Group responses must land in the chat timeline. Feishu's reply_in_thread=true hides the
     // response in a side thread, which users experience as "the bot did not answer".
+    if in_thread {
+        body["reply_in_thread"] = Value::Bool(true);
+    }
     body.to_string()
 }
 
@@ -1333,7 +1357,7 @@ mod tests {
         let data = chat.iter().position(|arg| arg == "--data").unwrap();
         assert_eq!(chat[data + 1], "-");
 
-        let body = reply_body(false, "ou_alice", "hello **world**", "key");
+        let body = reply_body(false, "ou_alice", "hello **world**", "key", false);
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(parsed["msg_type"], "post");
         assert!(parsed["reply_in_thread"].is_null());
@@ -1344,15 +1368,21 @@ mod tests {
         assert!(direct
             .iter()
             .any(|arg| arg == "/open-apis/im/v1/messages/om_direct/reply"));
-        let direct_body = reply_body(true, "", "hello", "key");
+        let direct_body = reply_body(true, "", "hello", "key", false);
         let parsed: serde_json::Value = serde_json::from_str(&direct_body).unwrap();
         assert!(parsed.get("receive_id").is_none());
     }
 
     #[test]
     fn group_replies_mention_the_recipient_without_combining_nodes_with_markdown() {
-        let body: Value =
-            serde_json::from_str(&reply_body(false, "ou_alice", "hello **world**", "key")).unwrap();
+        let body: Value = serde_json::from_str(&reply_body(
+            false,
+            "ou_alice",
+            "hello **world**",
+            "key",
+            false,
+        ))
+        .unwrap();
         let content: Value = serde_json::from_str(body["content"].as_str().unwrap()).unwrap();
         assert_eq!(content["zh_cn"]["content"][0][0]["tag"], "at");
         assert_eq!(content["zh_cn"]["content"][0][0]["user_id"], "ou_alice");
@@ -1361,7 +1391,7 @@ mod tests {
 
         for (direct, actor) in [(true, "ou_alice"), (false, ""), (false, "all")] {
             let body: Value =
-                serde_json::from_str(&reply_body(direct, actor, "hello", "key")).unwrap();
+                serde_json::from_str(&reply_body(direct, actor, "hello", "key", false)).unwrap();
             let content: Value = serde_json::from_str(body["content"].as_str().unwrap()).unwrap();
             assert_eq!(content["zh_cn"]["content"][0][0]["tag"], "md");
             assert_eq!(content["zh_cn"]["content"].as_array().unwrap().len(), 1);
@@ -1422,7 +1452,7 @@ mod tests {
 
     #[test]
     fn the_reply_carries_the_protected_identifier() {
-        let body = reply_body(false, "ou_alice", "use scope_id", "key");
+        let body = reply_body(false, "ou_alice", "use scope_id", "key", false);
         let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
         let content = parsed["content"].as_str().unwrap();
         assert!(content.contains("`scope_id`"), "content was {content}");
