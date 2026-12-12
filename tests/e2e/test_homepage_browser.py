@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Browser regressions for the built homepage.
+"""Browser regressions for the built website.
 
 Run after ``make docs-test`` with Playwright's Chromium installed:
 ``uv run --group website-tests pytest tests/e2e/test_homepage_browser.py -q``.
@@ -30,6 +30,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
 from pathlib import Path
 from threading import Thread
+from urllib.parse import unquote
 
 import pytest
 
@@ -240,3 +241,30 @@ def test_visible_repeated_testimonial_opens_its_link(page, homepage_url: str, wi
     original.focus()
     page.keyboard.press("Tab")
     assert not page.locator(".pc-quotes-set[data-repeat] a:focus").count()
+
+
+@pytest.mark.parametrize("direction", [-1, 1], ids=["left", "right"])
+def test_contributor_deck_horizontal_scroll_selects_another_card(page, homepage_url: str, direction: int) -> None:
+    page.clock.install(time="2024-12-10T00:00:00Z")
+    page.goto(f"{homepage_url}/en/contributor/")
+    deck = page.get_by_role("region", name="Contributor deck")
+    position = deck.get_by_role("slider", name="Browse deck")
+    profile = deck.get_by_role("link", name="Open profile")
+    position.press("Home")
+    position.press("ArrowRight")
+    playwright.expect(position).to_have_value("1")
+    page.clock.pause_at("2024-12-10T01:00:00Z")
+    page.clock.run_for(1500)
+    deck.get_by_role("button", name=re.compile(r" · Flip card$")).hover()
+    original = profile.get_attribute("href")
+
+    for _ in range(6):
+        page.mouse.wheel(84 * direction, 0)
+        page.clock.run_for(100)
+    page.clock.run_for(1500)
+
+    playwright.expect(position).to_have_value(str(1 + direction))
+    href = profile.get_attribute("href")
+    assert href and href != original
+    login = unquote(href.rstrip("/").rsplit("/", 1)[1])
+    playwright.expect(deck.get_by_role("button", name=f"{login} · Flip card")).to_be_visible()
