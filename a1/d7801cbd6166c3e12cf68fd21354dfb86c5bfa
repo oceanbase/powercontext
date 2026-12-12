@@ -9,6 +9,14 @@ tests/e2e/test_knowledge_base_dashboard.py
   "base_commit_sha": "a1d7801cbd6166c3e12cf68fd21354dfb86c5bfa",
   "prompts": {},
   "sessions": {
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    },
     "s_7f765d4c7223be": {
       "agent_id": {
         "tool": "codex",

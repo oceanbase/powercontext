@@ -1,7 +1,7 @@
 plugins/knowledge-base/pc_knowledge_base/service.py
   h_d8db45f291afbe 1088,1290-1291
 plugins/knowledge-base/pc_knowledge_base/store.py
-  h_d8db45f291afbe 20,141-203,359,379-390,540-541,670-673
+  h_d8db45f291afbe 20,141-203,202-203,359,379-390,540-541,670-673
 tests/knowledge_base/test_retrieval_optimization.py
   h_d8db45f291afbe 738-807
 ---
@@ -13,6 +13,16 @@ tests/knowledge_base/test_retrieval_optimization.py
   "humans": {
     "h_d8db45f291afbe": {
       "author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "sessions": {
+    "s_7f765d4c7223be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215d1-561d-7c01-b28c-0a90a1cb0428",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <370805886@qq.com>"
     }
   }
 }

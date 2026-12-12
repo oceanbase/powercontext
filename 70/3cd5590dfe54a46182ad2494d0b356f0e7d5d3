@@ -12,6 +12,7 @@ tests/knowledge_base/test_lexical_upgrade.py
   s_7f765d4c7223be::t_dd8332683028d9 1-17,26-102
 plugins/knowledge-base/pc_knowledge_base/service.py
   s_7f765d4c7223be::t_8677fa7cd4813d 1163-1167,1171-1173,1200-1205,1230-1232
+  s_7f765d4c7223be::t_72e4dd1d1a49e8 1114
 tests/knowledge_base/test_sql_backends.py
   s_7f765d4c7223be::t_1768a8301e7566 70-75,88-91,94-96
   s_7f765d4c7223be::t_7fe25f4fe4e5f1 28,30,68-69,76-77,92-93,111-112
@@ -25,6 +26,14 @@ tests/knowledge_base/test_table_header_links.py
   "git_ai_version": "1.7.8",
   "base_commit_sha": "703cd5590dfe54a46182ad2494d0b356f0e7d5d3",
   "prompts": {},
+  "humans": {
+    "h_231a34833395a1": {
+      "author": "Frey <370805886@qq.com>"
+    },
+    "h_d8db45f291afbe": {
+      "author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
   "sessions": {
     "s_7f765d4c7223be": {
       "agent_id": {
@@ -33,6 +42,14 @@ tests/knowledge_base/test_table_header_links.py
         "model": "gpt-6.2-astra"
       },
       "human_author": "Frey <370805886@qq.com>"
+    },
+    "s_96469a3cb53df0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26480-0537-7193-b381-4a93fd3bda45",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
     }
   },
   "trace_turns": {
