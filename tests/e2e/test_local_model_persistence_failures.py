@@ -27,10 +27,11 @@ import pytest
 from powercontext.service.model import ServiceError
 from tests.e2e.test_local_model_persistence_e2e import (
     _build_live_workspace,
+    _plan_step,
     _step_failure,
     _unused_port,
 )
-from tests.test_ops import _apply_request, _plan
+from tests.test_ops import _apply_request, _request
 
 pytestmark = pytest.mark.skipif(
     os.name != "posix",
@@ -100,7 +101,7 @@ def test_step_failure_formats_full_ops_result_start_error_and_log_marker(
         start_immediately=False,
     )
 
-    result = ops.handle(_apply_request(_plan(ops, "start"), "start-fail"))
+    result = ops.handle(_apply_request(_plan_step(ops, adapter, "start"), "start-fail"))
     assert result["outcome"] != "succeeded"
 
     detail = _step_failure("start-fail", result, adapter)
@@ -112,3 +113,22 @@ def test_step_failure_formats_full_ops_result_start_error_and_log_marker(
     assert adapter.start_error is not None
     assert adapter.start_error in detail
     assert marker in detail
+
+
+def test_first_preflight_failure_includes_adapter_diagnostics(tmp_path: Path) -> None:
+    _, adapter, ops, *_ = _build_live_workspace(tmp_path, "ws-preflight", _unused_port(), start_immediately=False)
+    adapter.start_error = "previous startup failed"
+    adapter.log_path.write_text("server log marker\n", encoding="utf-8")
+    options = {"invalid_option": True}
+    result = ops.handle(_request("preflight", operation="start", options=options))
+    assert result["error"]["code"] == "invalid_request"
+
+    with pytest.raises(AssertionError) as exc_info:
+        _plan_step(ops, adapter, "start", **options)
+
+    (detail,) = exc_info.value.args
+    assert isinstance(detail, str)
+    assert "preflight:start" in detail
+    assert json.dumps(result, indent=2, sort_keys=True) in detail
+    assert "previous startup failed" in detail
+    assert "server log marker" in detail
