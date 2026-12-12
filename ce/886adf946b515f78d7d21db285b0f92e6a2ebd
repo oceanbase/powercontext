@@ -1,13 +1,20 @@
 tests/builtin/test_processing_status.py
   s_624ad8983708a5::t_b4a3fdd4e13c28 657,659-680
+  h_231a34833395a1 658,661
 tests/test_dashboard_artifact_processing.py
   s_624ad8983708a5::t_1d5f244afd5502 809
+  h_231a34833395a1 809
 ---
 {
   "schema_version": "authorship/3.0.0",
   "git_ai_version": "1.7.4",
   "base_commit_sha": "ce886adf946b515f78d7d21db285b0f92e6a2ebd",
   "prompts": {},
+  "humans": {
+    "h_231a34833395a1": {
+      "author": "Frey <370805886@qq.com>"
+    }
+  },
   "sessions": {
     "s_624ad8983708a5": {
       "agent_id": {
