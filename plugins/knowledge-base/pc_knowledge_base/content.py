@@ -28,6 +28,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from importlib.metadata import version
 from inspect import getsource
+from itertools import groupby
 from pathlib import Path, PurePosixPath
 from typing import Annotated, NotRequired, TypedDict
 from urllib.parse import unquote
@@ -585,9 +586,11 @@ class _TableText:
         last = bisect_left(self.spans, (end,))
         kept = tuple((a - start, b - start, h, i) for a, b, h, i in self.spans[first:last] if b <= end)
         trailing = self.trailing
-        if last > first and self.spans[last - 1][1] > end:
-            a, _, h, i = self.spans[last - 1]
-            trailing = (a, h, i)
+        # A complete nested image can follow the opening of an incomplete link.
+        for a, b, h, i in self.spans[first:last]:
+            if b > end and i >= 0:
+                trailing = (a, h, i)
+                break
         cut_tail = None
         if trailing and start <= trailing[0] < end:
             cut_tail = (trailing[0] - start, trailing[1], trailing[2])
@@ -1068,6 +1071,13 @@ def _leading_heading(text):
     return None
 
 
+def _section_runs(blocks):
+    # A heading level is observable on the first slice only. Keep continuations
+    # together even if Markdown skipped a level or omitted its H1.
+    for _, group in groupby(blocks, key=lambda b: (b.get("section_key"), _heading_path(b))):
+        yield list(group)
+
+
 def reconcile_heading_edit(blocks, match, edited_text):
     """Propagate a renamed heading through its own section and descendants."""
     old = _leading_heading(match["text"])
@@ -1080,7 +1090,8 @@ def reconcile_heading_edit(blocks, match, edited_text):
     if new:
         parent = parent[: new[0] - 1]
     replacement = [*parent, new[1]] if new else parent
-    for block in blocks[start:]:
+    for section in _section_runs(blocks[start:]):
+        block = section[0]
         current = _heading_path(block)
         if current[: len(path)] != path:
             break
@@ -1091,7 +1102,8 @@ def reconcile_heading_edit(blocks, match, edited_text):
             heading = _leading_heading(block["text"])
             if (heading[0] if heading else len(current)) <= new[0]:
                 break
-        block["heading_path"] = replacement + current[len(path) :]
+        for part in section:
+            part["heading_path"] = replacement + current[len(path) :]
 
 
 def assign_section_keys(blocks: list[dict[str, object]]) -> None:
@@ -1116,17 +1128,17 @@ def assign_section_keys(blocks: list[dict[str, object]]) -> None:
 def extract_doc_title(relative_doc_path: str, blocks: list[dict[str, object]]) -> str:
     """Derive display title from first H1 heading or relative path stem."""
     fallback = None
-    for block in blocks:
+    for section in _section_runs(blocks):
+        block = section[0]
         hp = _heading_path(block)
         if not hp:
             continue
+        heading = _leading_heading(str(block.get("text") or "")) if len(hp) == 1 else None
+        if heading and heading[0] == 1:
+            return hp[0].strip()[:512]
         if fallback is None:
             fallback = hp[0]
-        if len(hp) == 1:
-            heading = _leading_heading(str(block.get("text") or ""))
-            if heading and heading[0] == 1:
-                return hp[0].strip()[:512]
-            if heading is None and fallback == hp[0]:
+            if heading is None:
                 return fallback.strip()[:512]
     if fallback is not None:
         return fallback.strip()[:512]
@@ -1294,12 +1306,23 @@ def _retain_header_copies(block, previous, retained, origins):
         block["table_header_copies"] = kept
 
 
+def _keeps_link_fragment(edited_text, fragment):
+    # A trailing fragment belongs to the source link. Do not confuse a new
+    # complete link with the same opening, even if only "[" fit before the cut.
+    if not fragment.startswith("["):
+        return False
+    if edited_text.endswith(fragment):
+        return True
+    _, separator, definitions = edited_text.rpartition(fragment + "\n\n")
+    return bool(separator) and not _COMMONMARK_MD.parse(definitions, {})
+
+
 def _discard_removed_table_fragments(block, edited_text, headers, bodies_unseen):
     if headers or any(bodies_unseen.values()):
         fragment = block.get("table_link_fragment")
         if not fragment:  # Legacy rows only retained the source row locator.
             fragment = block["text"][block["text"].rfind("[") :]
-        if not fragment.startswith("[") or fragment not in edited_text:
+        if not _keeps_link_fragment(edited_text, fragment):
             headers.clear()
             bodies_unseen.clear()
             block.pop("table_link_fragment", None)
@@ -1404,8 +1427,7 @@ def reconcile_paragraph_link_edit(block, edited_text):
             block["source_link_fragment"] = fragment
         # Only the unfinished Markdown belongs to this link. Rendered reference
         # definitions after the body can independently change or disappear.
-        _, found, suffix = edited_text.rpartition(fragment) if fragment else ("", "", "")
-        if found.startswith("[") and (not suffix or (suffix.startswith("\n") and not _COMMONMARK_MD.parse(suffix, {}))):
+        if _keeps_link_fragment(edited_text, fragment):
             links.extend(
                 MarkdownLink(anchor=anchor, href=href) for (anchor, href), n in unseen.items() for _ in range(n)
             )

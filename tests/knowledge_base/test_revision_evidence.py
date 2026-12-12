@@ -255,11 +255,25 @@ def test_healthy_scopes_skip_repeated_audit_and_batch_empty_lookups(tmp_path):
 def test_insert_heading_preserves_subsequent_top_level_sections(tmp_path, level, title):
     async def scenario():
         async with fixtures.indexed_library(tmp_path) as (kb, store, ingest):
-            await ingest("src", "c", "guide.md", "Preface.\n\n# Alpha\n\nBody A.\n\n# Beta\n\nBody B.")
+            await ingest(
+                "src", "c", "guide.md", "Preface.\n\n" + "x" * 500 + "\n\n# Alpha\n\nBody A.\n\n# Beta\n\nBody B."
+            )
             result = await edit_chunk(kb, store, new=lambda s: f"{level} Intro\n\n{s}")
             index = await store.doc_index_row("s1", "src", result)
             assert index["doc_title"] == title
             assert [e["section_key"] for e in index["outline_json"]] == ["Intro#0", "Alpha#0", "Beta#0"]
+
+    asyncio.run(scenario())
+
+
+def test_insert_heading_adopts_all_slices_of_child_section(tmp_path):
+    async def scenario():
+        async with fixtures.indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("src", "c", "guide.md", "Preface.\n\n## Alpha\n\n" + "x" * 500 + "\n\nMore.")
+            result = await edit_chunk(kb, store, new=lambda s: "# Intro\n\n" + s)
+            index = await store.doc_index_row("s1", "src", result)
+            assert [e["section_key"] for e in index["outline_json"]] == ["Intro#0", "Intro > Alpha#0"]
+            assert index["outline_json"][1]["chunk_count"] > 1
 
     asyncio.run(scenario())
 
@@ -276,20 +290,22 @@ def test_insert_subheading_preserves_following_sibling(tmp_path):
 
 
 @pytest.mark.parametrize("mode", ["packed", "per_row"])
-@pytest.mark.parametrize("header", [True, False])
-def test_replace_oversized_inline_link_drops_only_removed_evidence(tmp_path, mode, header):
+@pytest.mark.parametrize(
+    ("prefix", "opening", "owner"), [(None, "[", 0), (470, "[", 1), (353, "[", 0), (370, "[![p](p.png)", 1)]
+)
+def test_replace_oversized_inline_link_drops_only_removed_evidence(tmp_path, mode, prefix, opening, owner):
     async def scenario():
         async with fixtures.indexed_library(tmp_path) as (kb, store, ingest):
-            wide = "[" + "a" * 440 + "](d.md)"
-            label, body = (wide, "row") if header else ("Name", "x" * 470 + wide)
+            wide = opening + "a" * 440 + "](d.md)"
+            label, body = (wide, "row") if prefix is None else ("Name", "x" * prefix + wide)
             source = f"| {label} |\n| --- |\n| {body} |"
             await ingest("src", "c", "guide.md", source, table_row_mode=mode)
-            owner = 0 if header else 1
             result = await edit_chunk(kb, store, index=owner, new=lambda s: "Note: " + s)
             (edge,) = await store.links_out("s1", "src", result)
             blocks = await store.blocks("s1", "src", result)
             assert edge["source_chunk_id"] == blocks[owner]["chunk_id"]
-            result = await edit_chunk(kb, store, index=owner, new=lambda s: "removed")
-            assert not await store.links_out("s1", "src", result)
+            result = await edit_chunk(kb, store, index=owner, new=lambda s: "[other](other.md)")
+            (edge,) = await store.links_out("s1", "src", result)
+            assert edge["target_path"] == "other.md"
 
     asyncio.run(scenario())
