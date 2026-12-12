@@ -8,5 +8,15 @@
     "h_d8db45f291afbe": {
       "author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
     }
+  },
+  "sessions": {
+    "s_2ef0feea0a110d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a9cf-a4e7-7f63-9c51-1284f7c332e8",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "frf12 <rongfeng.frf@antgroup.com>"
+    }
   }
 }

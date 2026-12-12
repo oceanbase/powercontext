@@ -1,0 +1,14 @@
+plugins/knowledge-base/pc_knowledge_base/store.py
+  h_d8db45f291afbe 94-95
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "caf9f7f2f227286a75e5a1e7f73ce221bc6129e1",
+  "prompts": {},
+  "humans": {
+    "h_d8db45f291afbe": {
+      "author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  }
+}
