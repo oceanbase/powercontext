@@ -67,6 +67,65 @@ def test_heading_line_breaks_keep_separate_words():
     assert blocks[1].heading_path == ("Restart Checklist",)
 
 
+def test_unwrapped_root_text_and_uncovered_tails_keep_document_order_and_locations():
+    xml = (
+        '<doc><main>Root text.<head rend="h1">Heading</head>Heading tail.'
+        "<div>Outer text.<p>Paragraph.</p>Inner tail.</div>Outer tail.</main></doc>"
+    )
+    blocks = map_tree(xml)
+    assert [block.text for block in blocks] == [
+        "Root text.",
+        "Heading",
+        "Heading tail.",
+        "Outer text.",
+        "Paragraph.",
+        "Inner tail.",
+        "Outer tail.",
+    ]
+    assert blocks[0].heading_path == ()
+    assert all(block.heading_path == ("Heading",) for block in blocks[1:])
+    root = etree.fromstring(xml.encode())
+    for index in (0, 2, 3, 5, 6):
+        block = blocks[index]
+        assert root.xpath(block.locator.path) == [block.text]
+        assert block.locator.block == "paragraph"
+
+
+def test_uncovered_text_is_published_without_duplicating_recognized_subtrees():
+    blocks = map_tree(
+        "<doc><main><quote><p>Quoted text.</p>Inside quote.</quote>After quote."
+        "<p>Body <hi>inline</hi> text.</p><!-- omitted -->After comment.</main></doc>"
+    )
+    assert [block.text for block in blocks] == [
+        "Quoted text.\n\nInside quote.",
+        "After quote.",
+        "Body inline text.",
+        "After comment.",
+    ]
+    assert [block.locator.block for block in blocks] == ["quote", "paragraph", "paragraph", "paragraph"]
+
+
+def test_root_text_only_keeps_its_literal_markdown_meaning():
+    blocks = map_tree("<doc><main>Write &amp;copy; or &lt;img&gt; literally. *Example*</main></doc>")
+    assert len(blocks) == 1
+    assert (
+        MarkdownIt("commonmark").render(blocks[0].text)
+        == "<p>Write &amp;copy; or &lt;img&gt; literally. *Example*</p>\n"
+    )
+
+
+def test_article_body_after_a_heading_is_preserved_in_the_published_chunk():
+    body = (
+        "Restart requires BACKUP_APPROVED before the service can be stopped. "
+        "Verify the backup and drain the traffic before restarting."
+    )
+    source = f"<html><body><article><h1>Restart guide</h1>{body}</article></body></html>".encode()
+    chunks = parse(source, "guide.html", {"max_chars": 12000, "overlap": 0})
+    assert len(chunks) == 1
+    assert MarkdownIt("commonmark").render(chunks[0]["text"]) == f"<p>Restart guide</p>\n<p>{body}</p>\n"
+    assert chunks[0]["heading_path"] == ["Restart guide"]
+
+
 @pytest.mark.parametrize(
     ("xml", "expected"),
     [

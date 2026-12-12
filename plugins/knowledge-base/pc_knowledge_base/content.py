@@ -553,19 +553,44 @@ def _block_for(element, headings, tree):  # noqa: C901
     return None
 
 
+def _html_tree_blocks(main, headings):
+    """Visit each extracted text node once, retaining document order and replayable paths."""
+    tree = main.getroottree()
+
+    def text_block(text, path):
+        text = re.sub(r"\s+", " ", text or "").strip()
+        if text:
+            return ParsedBlock(text=text, locator=MarkupLocator(path=path, block="paragraph"))
+        return None
+
+    def walk(element):
+        if not isinstance(element.tag, str):
+            return
+        block = _block_for(element, headings, tree)
+        if block is not None:
+            # Its renderer owns all descendant text. Only its tail belongs to the parent.
+            yield element, block
+            return
+        path = tree.getpath(element)
+        yield element, text_block(element.text, f"{path}/text()[1]")
+        text_index = int(element.text is not None)
+        for child in element:
+            yield from walk(child)
+            if child.tail is not None:
+                text_index += 1
+                yield element, text_block(child.tail, f"{path}/text()[{text_index}]")
+
+    yield from walk(main)
+
+
 def html_blocks(xml_text, preformatted=(), pattern=None):
     root = etree.fromstring(xml_text.encode("utf-8"))
     main = root.find("main")
     if main is None:
         return ()
 
-    tree = root.getroottree()
     headings, blocks = [], []
-    covered = set()
-    for element in main.iter():
-        if any(ancestor in covered for ancestor in element.iterancestors()):
-            continue
-        block = _block_for(element, headings, tree)
+    for element, block in _html_tree_blocks(main, headings):
         if block is None or not block.text.strip():
             continue
         if preformatted and pattern is not None and pattern.search(block.text):
@@ -582,7 +607,6 @@ def html_blocks(xml_text, preformatted=(), pattern=None):
         elif block.locator.block != "code":
             block = block.model_copy(update={"text": _markdown_literal(block.text)})
         blocks.append(block.model_copy(update={"heading_path": tuple(title for _, title in headings)}))
-        covered.add(element)
     return tuple(blocks)
 
 
@@ -736,6 +760,7 @@ _HTML_ADAPTER_SOURCE = tuple(
             html_output,
             parse_html,
             html_blocks,
+            _html_tree_blocks,
             _block_for,
             _render,
             _table_text,
