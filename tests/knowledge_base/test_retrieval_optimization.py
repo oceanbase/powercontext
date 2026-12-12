@@ -33,7 +33,10 @@ from sqlalchemy import insert, text
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
 from pc_knowledge_base.content import (
+    _block_links,
+    _split_table_link_origins,
     assign_section_keys,
+    extract_doc_title,
     extract_high_confidence_identifiers,
     extract_markdown_links,
     identifier_token,
@@ -45,6 +48,67 @@ from pc_knowledge_base.store import Store, _sqlite_ranked_fts, doc_index
 
 from powercontext.builtin.persistence.oceanbase.profile import OceanBaseConfig
 from powercontext.builtin.plugins.storage import SQLitePluginStorage, sql_plugin_storage
+
+
+def test_manual_edit_preserves_prior_link_attribution_and_adds_new_links() -> None:
+    old = {"anchor": "A", "href": "a.md"}
+    new = {"anchor": "B", "href": "b.md"}
+    block = {
+        "text": "edited [A](a.md) and [B](b.md)",
+        "manually_modified": True,
+        "source_links": [old],
+    }
+    assert list(_block_links(block, set())) == [old, new]
+
+
+def test_oversized_row_trailing_duplicate_link_uses_its_own_part() -> None:
+    anchor_text = "name: [A](a.md)"
+    links = [
+        {"anchor": "A", "href": "a.md"},
+        {"anchor": "A", "href": "a.md"},
+    ]
+    resolved = [
+        (f"{anchor_text} | first", 0, 3, len(anchor_text)),
+        (f"{anchor_text} | synthetic", 1, 3, len(anchor_text)),
+        (f"{anchor_text} | tail [A](a.md)", 2, 3, len(anchor_text)),
+    ]
+    parts = _split_table_link_origins(
+        resolved,
+        [],
+        links,
+        {},
+        [anchor_len for _, _, _, anchor_len in resolved],
+    )
+    assert parts[0][3]["table_body_links"] == [links[0]]
+    assert parts[1][3]["table_body_links"] == []
+    assert parts[2][3]["table_body_links"] == [links[1]]
+
+
+def test_reference_definitions_are_budgeted_per_split_chunk() -> None:
+    source = """| A | B |
+| --- | --- |
+| [one][1] | [two][2] |
+
+[1]: https://example.com/a "one"
+[2]: https://example.com/b "two"
+"""
+    chunks = parse(
+        source.encode(),
+        "refs.md",
+        {"max_chars": 80, "overlap": 0, "table_row_mode": "per_row"},
+    )
+    assert len(chunks) == 2
+    assert [len(c.get("table_body_links", [])) for c in chunks] == [1, 1]
+    assert "[1]:" in chunks[0]["text"] and "[2]:" in chunks[1]["text"]
+
+
+def test_doc_title_prefers_first_h1_over_earlier_h2_and_falls_back_to_stem() -> None:
+    blocks = [
+        {"text": "## Details\n\nbody", "heading_path": ["Details"]},
+        {"text": "# Real title\n\nbody", "heading_path": ["Details", "Real title"]},
+    ]
+    assert extract_doc_title("guide.md", blocks) == "Real title"
+    assert extract_doc_title("guide.md", [{"text": "## Only", "heading_path": ["Only"]}]) == "guide"
 
 
 def test_empty_heading_eliminated_and_table_rows_inherit_headers():
