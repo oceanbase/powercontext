@@ -69,7 +69,7 @@ framework observations. Do not sum the three units or count delivery events as a
 | Call `release_authorized` or `degraded`, observed upstream status < 400 | `success` |
 | Same terminals with observed upstream status >= 400 | `failure` |
 | Same terminals with missing upstream status | null |
-| Call `blocked`, `withheld`, `admission_expired` | `blocked` |
+| Call `blocked`, `withheld`, `admission_expired`, `gate_rejected` | `blocked` |
 | Call `send_indeterminate`, `not_sent`, `gate_paused`, or a confirmed `stopped` cause | `failure` |
 | Call `abandoned`, regardless of observed interruption intent/deadline | null |
 | Attempt `delivered` | `success` |
@@ -83,12 +83,19 @@ interruption and attempt outcome fields: the common outcome does not replace the
 strict release authorization for degraded output, client receipt, task adoption or task success.
 Top-level `duration_ms` copies call/attempt duration; it is null for delivery, whose `elapsed_ms` has a different origin.
 
-The existing managed Collector receives Server OTLP logs and reduces them through the Server field allowlist.
-It does **not** ingest Gateway stdout by default, and that transform would discard nested `schema/evidence/loss`.
-Keep the complete JSONL in a collector with bounded retention; feeding it through the Server formatter or current
-OTLP pipeline is not a supported evidence-preserving path. The common fields enable vocabulary-compatible queries;
-this implementation adds no Prometheus metrics, OTLP exporter or duplicate monitoring stack. External Collector/Loki
-storage and readback have not been verified for this stream.
+Set `PC_GATEWAY_OTLP_LOGS=on` to also send evidence through OTLP/HTTP JSON. Use
+`OTEL_EXPORTER_OTLP_ENDPOINT` for the receiver base URL or `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` for the full logs URL.
+Use `OTEL_EXPORTER_OTLP_HEADERS` or `OTEL_EXPORTER_OTLP_LOGS_HEADERS` for authentication. The reference Collector preserves
+the complete Gateway JSON body in Loki under `service_name="powercontext-gateway"`. It continues to reduce Server
+logs through the Server field allowlist. Gateway stdout can still serve local audit needs. Enable rotation and retention
+in the tool that captures stdout, and avoid collecting that stream again into the same Loki deployment.
+
+The OTLP path has its own bounded best-effort queue. Collector failures do not change Gateway request outcomes or stdout.
+The `loss` object reports stdout sink counters. Loki retention and export failures can cause gaps in the remote copy.
+`PC_GATEWAY_EVIDENCE=off` disables both evidence outputs. Sampled calls include the trace ID in the OTLP JSON body.
+Use `trace_id` for Grafana trace and log navigation. For a call without a sampled trace, query
+`{service_name="powercontext-gateway"} | json | evidence_call_id="<call-id>"`.
+These identifiers remain in the log body.
 
 ## Correlation and coverage
 
@@ -140,12 +147,20 @@ and `RUST_LOG` filtering applies.
 
 ## Terminal and send facts
 
+The optional `route` on call and attempt records identifies the Gateway ingress as `chat` (Chat Completions)
+or `responses` (Responses). Records omit this field when the evidence sink lacks the route.
+
 The `call` record contains `terminal`, `sending`, `attempts`, `upstream_status`, normalized `usage`, optional
-`interruption`, `internal`, and timing fields. `internal` is true when the host marks the request with
+`interruption`, `internal`, `early_release`, `core_status`, `core_error_code`, `core_reason`, and timing fields. `internal` is true when the host marks the request with
 `X-PowerContext-Turn: internal` or the Gateway creates a follow-up disambiguation call. Both kinds go through
 the model checks and bypass preparation, injection, replay and capture. The auxiliary call has its own
-`call_id`, shares the parent request fingerprint when present, and has a null `turn_kind`. Terminal values are `release_authorized`, `blocked`, `withheld`, `send_indeterminate`,
-`not_sent`, `gate_paused`, `degraded`, `admission_expired`, and `abandoned`.
+`call_id`, shares the parent request fingerprint when present, and has a null `turn_kind`.
+`core_status`, `core_error_code` and `core_reason` are always present; they are `null` unless Core rejected a context
+check with HTTP 400 or 422. When present they carry the HTTP status, Core's error code and its bounded reason code,
+never request content. Terminal values are `release_authorized`, `blocked`, `withheld`, `send_indeterminate`,
+`not_sent`, `gate_paused`, `gate_rejected`, `degraded`, `admission_expired`, and `abandoned`.
+`gate_rejected` is Core's non-retryable 400/422 request rejection with a request-level reason code; it is classified as
+`blocked`, not as a retryable pause. A 400/422 with only an access-layer error code stays `gate_paused`.
 A known lifecycle stop is encoded as `{"stopped":"deadline_exceeded"}`, `{"stopped":"gateway_shutdown"}`,
 or `{"stopped":"request_cancelled"}`.
 Lifecycle snapshots and evidence share `ExecutionTerminal` and `ModelSendState` from `pc-gateway-types`;
@@ -161,6 +176,13 @@ observations at destruction; the shared execution terminal identifies a confirme
 cancellation authority or timer. Cancellation during transport remains `possibly_sent`, with unknown usage,
 never `not_sent`.
 
+`early_release` is true when the gateway, with Core's permission, forwarded the reply to the client while it arrived
+(see [Streamed replies](deploy-server.md#streamed-replies)). For such a call, `terminal`, `release_decision_ms` and
+`release_authorized_ms` describe the release record and capture made after the client had the reply, not a gate
+before delivery: a terminal other than `release_authorized` means the turn was not captured, not that the reply was
+withheld from the client. `delivery` records show what was handed to the framework. The field is false for every
+call that was released only when complete.
+
 Each `attempt` contains `attempt`, `outcome`, `started_ms`, `duration_ms`, `upstream_status`, normalized `usage`,
 `response_first_byte_ms`, and `response_complete_ms`. Outcomes are `possibly_sent` (interrupted pending send),
 `delivered`, `upstream_error` (complete HTTP response with status >= 400), `connect_refused`, `rejected_locally`,
@@ -168,10 +190,35 @@ Each `attempt` contains `attempt`, `outcome`, `started_ms`, `duration_ms`, `upst
 its observed status/first-byte timing but keeps completion and usage unknown. `timeout_awaiting_response` covers
 both waiting for response headers and timing out while reading the body, including after a partial body;
 `lost_after_handoff` covers other transport/body failures. Neither permits automatic retry. Once the transport reports delivery,
-usage survives decoding/release failures. A dropped pending transport cannot provide its private partial observations.
+usage survives decoding/release failures.
 A response-buffer overflow produces a `withheld` call with `possibly_sent`, one `buffer_limit_exceeded` attempt,
 unknown usage/completion, and any observed status/first-byte timing. It releases no response prefix and does not retry,
-including degraded passthrough. This preserves the capacity-limit decision separately from possible billing.
+including degraded passthrough; with `early_release`, the reply was forwarded to its end and only the capture and
+release record are missing. This preserves the capacity-limit decision separately from possible billing.
+
+The optional `request_body_bytes` field records the final HTTP entity body offered to the HTTP client after
+enrichment, rendering and provider translation. It excludes HTTP headers and framing. A connection refusal can
+have known size because the HTTP client had the body, even though the provider received zero bytes. If request
+construction fails, the transport never reaches the HTTP client, or the transport is a CLI, the size is unknown.
+A pre-send block has no attempt record. `http_status` is present only when the transport observed real upstream
+HTTP response headers. Transport facts already observed survive cancellation. HTTP completion measures body EOF
+and can be known even if later adapter conversion fails. A CLI attempt can carry its execution duration in
+`response_complete_ms` but has no `http_status` and contributes no HTTP latency sample.
+In a sampled trace, the `upstream.send` span carries the corresponding `attempt` number.
+
+### Session fingerprint
+
+Set `PC_GATEWAY_SESSION_EVIDENCE=on` to add `session_fingerprint` to call, attempt and delivery records and to
+the sampled root span. The Gateway derives it from its existing namespaced host conversation identity and selected
+Scope, using a random key local to this Gateway process and its configured Core connection. The same host
+conversation and Scope correlate until restart. Distinct processes, Scopes and host identity namespaces use
+separate correlation domains. Calls without a host conversation ID and internal turns omit the field. This
+includes requests that only carry a provider cache key or use a history-derived preparation replay identity.
+
+Session search uses the JSON body in Loki. The fingerprint is absent from metric labels and Loki stream indexes.
+It is an operator correlation value and grants no access. Anyone who can query the telemetry backend can read
+fingerprints and associated operational records. Use the authenticated monitoring stack, limit viewer access,
+and treat its retention as the lifetime of stored observations.
 
 ## Usage mapping
 
@@ -188,8 +235,12 @@ provider-reported `known` values or `unknown`; it performs no estimates or recon
 | Cache write | Unknown | Unknown |
 
 Input **includes** cached input: do not add cache reads to input or subtract them from the reported input field.
-No Anthropic cache-creation/write fields are guessed into the OpenAI mapping. Missing, null, malformed or negative
-counts remain unknown; a reported zero is known zero. `total_tokens` alone cannot establish input/output counts.
+The Claude Code print-mode adapter uses `anthropic` when it receives native usage. It uses
+`cache_read_input_tokens` and `cache_creation_input_tokens` directly, and sums those two counts with uncached
+`input_tokens` when all three are known. It reads `output_tokens` directly. See the
+[Anthropic prompt caching contract](https://platform.claude.com/docs/en/build-with-claude/prompt-caching).
+Other current adapters leave cache writes unknown. Missing, null, malformed or negative counts remain unknown,
+and a reported zero is known zero. `total_tokens` alone cannot establish input/output counts.
 SSE uses an explicitly present usage object from a Chat usage chunk or Responses event's `response.usage`.
 It retains the last such object, without summing cumulative chunks. Missing/malformed SSE usage remains unknown.
 The SSE media type is compared case-insensitively after separating parameters. Usage and first-content inspection
@@ -207,7 +258,7 @@ All durations are monotonic milliseconds, truncated to integers. Null means unav
 | Attempt `started_ms` | Request-control creation to transport handoff |
 | Attempt `duration_ms` | Handoff to transport result or future destruction |
 | `response_first_byte_ms` | Transport send start, **before** awaiting headers, to first nonempty HTTP body chunk |
-| `response_complete_ms` | Same transport origin to complete buffered response |
+| `response_complete_ms` | Same transport origin to complete buffered response; a forwarded reply is buffered too |
 | `upstream_ttft_ms` | Always null: HTTP JSON/SSE bytes do not establish a model's first token |
 | `release_decision_ms` | Request-control creation to before-release check result, including error/refusal |
 | `release_authorized_ms` | Request-control creation to validated, unexpired release after optional capture |
@@ -220,13 +271,15 @@ A `delivery` record reports `framework_handoff` when the released/degraded body 
 `first_body_frame` when the framework first polls a nonempty data frame, `first_model_content` when it polls
 the frame containing the first encoded byte of recognized model output, `body_completed` when the wrapped body
 reports completion, or `body_dropped` if dropped before observed completion. Strict release authorization precedes
-framework handoff and both first-frame/content observations. A degraded response has no release authorization timestamp.
+framework handoff and both first-frame/content observations; with `early_release` it follows them. A degraded response has no release authorization timestamp.
 
 The content boundary recognizes nonempty assistant text, refusal strings, and function-call names/arguments in
 OpenAI Chat/Responses JSON and their supported SSE output, including Responses replay. It skips role-only, usage,
 reasoning, error and other control events. An item-added event containing an actual function name or output text
 can establish content; the event name alone cannot. The locator inspects the exact buffered outgoing body and passes
-only a byte offset to the observer. The observer counts polled data bytes across arbitrary frame splits; it neither
+only a byte offset to the observer. A reply forwarded under `early_release` has no complete body at handoff: the
+observer keeps the frames polled so far, up to 256 KiB, until a complete SSE event establishes content, reports the
+boundary with that frame, and then drops them. The observer counts polled data bytes across arbitrary frame splits; it neither
 retains content nor changes response bytes. This measures the frame containing the first **encoded** content byte,
 which can be a JSON escape, rather than waiting for a complete decoded character or SSE event.
 
@@ -245,13 +298,18 @@ Operators should inspect their protected configuration for endpoints and paths.
 The additive top-level `outcome` and `duration_ms` fields preserve the nested domain records. Consumers must accept
 null classifications, including abandoned execution and delivery observations.
 The additive `delivery.boundary=first_model_content` value requires consumers with exhaustive enum matching to
-accept the new value; consumers must not assume a fixed number of records per call.
+accept the new value; consumers must not assume a fixed number of records per call. The additive call `terminal`
+value `gate_rejected` likewise requires consumers that match terminal values exhaustively to accept it.
 Collectors that previously consumed human tracing from stdout must move that input to stderr and parse evidence
 stdout separately. No database migration, new HTTP endpoint, Python operational field or OpenAPI regeneration is
 required. The JSON schema is separate from the Server's allowlisted Python log fields and existing exporters.
 The Gateway's client-visible HTTP 503 `gate_paused` body normalizes `detail` for Core-unavailable errors to
 `gate_unavailable`, and for malformed Core-response errors to `malformed_gate_response`, instead of exposing raw
 diagnostic text. Clients must not depend on the former free-form detail; use the status and `decision` for handling.
+A Core 400/422 request rejection is instead a non-retryable HTTP 400 body with `decision=gate_rejected`,
+Core's `code` when available, and `reason_codes`; a missing or unusable Core code falls back to
+`core_http_<status>`. A rejected body that stalls past 2 seconds or exceeds 8 KiB is status-only and, having no Core
+envelope, also falls back to retryable `gate_paused`. 401/403, 408, 409, 413 and 429 stay on that path.
 Custom embedding sinks must keep synchronous callbacks bounded, nonblocking and free of I/O; route blocking writers
 through `JsonEvidenceSink` and keep one sink per host. Custom writers must return I/O errors without panicking.
 Rust integrations consume the nested per-field `CallEvidence.usage` instead of the demo record's former flat token/completeness fields. There is no production record-store migration. They must replace `RawResponse.ttft_ms` with the explicit first-byte/completion fields and handle

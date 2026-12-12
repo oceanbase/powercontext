@@ -358,16 +358,51 @@ def safe_log_fields(diagnostics: ProcessingDiagnostics | None) -> dict[str, str 
         return {}
 
 
+MIGRATION_FAILURE_CODES = frozenset({
+    "storage_lock_contention",
+    "storage_connection_unavailable",
+    "database_access_denied",
+    "target_identity_unavailable",
+    "domain_validation_failed",
+    "projection_verification_failed",
+})
+
+
+def safe_error_attribute(error: BaseException, name: str, fallback: str) -> str:
+    """A custom exception's diagnostic properties must not interrupt worker cleanup."""
+    try:
+        value = getattr(error, name, None)
+        return value if isinstance(value, str) and value else fallback
+    except Exception:
+        return fallback
+
+
+def processing_exception_code(error: BaseException) -> str:
+    """Normalize live exceptions to the same allowlist used for worker reports."""
+    from powercontext.builtin.persistence.database import storage_error_code
+    from powercontext.builtin.persistence.migrations.models import MigrationError
+
+    if isinstance(error, MigrationError):
+        code = error.code
+    elif isinstance(error, DBAPIError):
+        code = storage_error_code(error)
+    else:
+        code = safe_error_attribute(error, "error_code", "")
+    return processing_error_code(type(error), code if isinstance(code, str) else "")
+
+
 def processing_error_code(exception_type: type[BaseException] | str, error_code: str = "") -> str:
     """Expose only known categories, never exception messages or custom codes."""
 
     known_codes = {
+        "InferenceBudgetExceededError": "inference_budget_exceeded",
         "InferenceConfigurationError": "model_configuration_error",
         "PydanticAIConfigurationError": "model_configuration_error",
         "InferenceTimeoutError": "model_timeout",
         "InferenceUnavailableError": "model_unavailable",
         "InvalidInferenceOutputError": "invalid_model_output",
         "AccessDeniedError": "access_denied",
+        "DatabaseAccessError": "database_access_denied",
         "AccessIdentityRequiredError": "access_identity_required",
         "AccessUnavailableError": "access_unavailable",
     }
@@ -377,6 +412,7 @@ def processing_error_code(exception_type: type[BaseException] | str, error_code:
             return known_codes[name]
     if error_code in {
         *known_codes.values(),
+        *MIGRATION_FAILURE_CODES,
         "worker_timeout",
         "worker_crash",
         "invalid_worker_result",
@@ -438,7 +474,7 @@ async def observe_processing_failure(
         with suppress(Exception):
             diagnostics = safe_classify_processing_error(error)
             fields = safe_log_fields(diagnostics)
-            code = processing_error_code(type(error))
+            code = processing_exception_code(error)
             reason = diagnostics.reason if diagnostics is not None else None
             if allow_processing_failure_log(family, operation, code, reason):
                 log_safely(
@@ -482,6 +518,25 @@ def classify_processing_error(error: BaseException) -> ProcessingDiagnostics | N
     names = {base.__name__ for base in type(error).__mro__}
     operation = getattr(error, "operation", None)
     stage = stage_for_operation(operation)
+    if "InferenceBudgetExceededError" in names:
+        decision = getattr(error, "decision", None)
+        dimension = getattr(decision, "dimension", None)
+        tokens = getattr(decision, "unit", None) == "tokens"
+        input_tokens = tokens and dimension in {"input_tokens", "embedding_item_tokens", "embedding_batch_tokens"}
+        reason = (
+            ProcessingFailureReason.TIMEOUT
+            if dimension == "deadline"
+            else ProcessingFailureReason.CONTEXT_OVERFLOW
+            if dimension in {"context_tokens", "input_tokens", "embedding_item_tokens", "embedding_batch_tokens"}
+            else ProcessingFailureReason.USAGE_LIMIT
+        )
+        return ProcessingDiagnostics(
+            stage=stage_for_operation(getattr(decision, "operation", None)) or ProcessingStage.BUSINESS_VALIDATION,
+            reason=reason,
+            estimated_input_tokens=getattr(decision, "estimated_value", None) if input_tokens else None,
+            effective_budget=getattr(decision, "limit_value", None) if tokens else None,
+            token_estimator_id=getattr(decision, "estimator_id", None) if tokens else None,
+        )
     if "InferenceTimeoutError" in names or isinstance(error, TimeoutError):
         return ProcessingDiagnostics(stage=stage, reason=ProcessingFailureReason.TIMEOUT)
     if "InferenceUnavailableError" in names:
@@ -689,6 +744,7 @@ __all__ = [
     "observe_processing_failure",
     "processing_error_code",
     "safe_classify_processing_error",
+    "safe_error_attribute",
     "safe_log_fields",
     "stage_for_operation",
 ]

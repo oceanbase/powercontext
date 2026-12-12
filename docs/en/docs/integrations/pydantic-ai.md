@@ -2,6 +2,7 @@
 title: Pydantic AI
 description: Review the current Pydantic AI adapter API and its installation status.
 status: community
+icon: pydantic-ai
 ---
 
 # Pydantic AI
@@ -130,7 +131,7 @@ logs accordingly.
 When the Agent sends its model requests through the PowerContext gateway, the gateway prepares and injects context for
 each model request and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards
 and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP 422 and
-the gateway returns HTTP 503 `gate_paused`. Two parts of this adapter produce such a block:
+the Gateway returns a non-retryable HTTP 400 `gate_rejected` with `reason_codes: ["context-binding-required"]`. Two parts of this adapter produce such a block:
 
 - The `PowerContext` capability adds one to each run. Use `PowerContextToolset` instead; the gateway captures the turns.
 - `powercontext_context` returns one as its tool result, which makes Core reject the request that returns it to the

@@ -44,7 +44,7 @@ from powercontext.builtin.runtime import atomic_memory_rebuild
 from .bundle import sqlite_inventory
 from .connections import BackendIdentity
 from .maintenance import ManagedMaintenanceRunner
-from .models import MigrationError, digest
+from .models import MigrationError, digest, migration_storage_error
 from .mysql_schema import mysql_inventory
 from .pinned import finish, pinned
 from .server_readiness import check_server_layout
@@ -109,7 +109,11 @@ class AtomicProjectionMigrationRunner(ManagedMaintenanceRunner):
                     require_evidence_projection=True,
                 )
             )
+        except MigrationError:
+            raise
         except Exception as error:
+            if (storage := migration_storage_error(error)) is not None:
+                raise storage from error
             raise MigrationError("invalid_authority", "Repair requires valid Atomic Memory authority.") from error
         required = not report.ready
         if isinstance(index, SQLiteAtomicMemoryIndex):

@@ -98,6 +98,7 @@ from powercontext.builtin.evidence.resolver import AuthorizationContext
 from powercontext.builtin.handoff_report.adapters import RuntimeHandoffReadAdapter
 from powercontext.builtin.handoff_report.application import HandoffReportApplication
 from powercontext.builtin.inference import EmbeddingModel, TokenEstimator, character_token_estimator
+from powercontext.builtin.inference.budget import EffectiveRequestBudget
 from powercontext.builtin.inference.input_encoding import INPUT_ENCODING_SCHEMA_V2
 from powercontext.builtin.inference.observability import (
     ProviderObservationReport,
@@ -944,6 +945,7 @@ async def open_builtin_runtime(  # noqa: C901
                 decision_model=configured_decision,
                 publication_application=contexts.publications,
                 scope_application=contexts.scopes,
+                supervisor_required=config.runtime.artifact_processing_role == "background",
                 readiness=RuntimeReadinessChecks(
                     readiness_probes,
                     disabled_dependencies=(name for name, probe in inference_readiness if probe is None),
@@ -1269,6 +1271,7 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             tables=BUILTIN_TABLES + topic_index.tables + atomic_index.tables,
             load_vector_extension=embedding_model is not None,
             _archive_recovery=_archive_recovery,
+            _spawned_worker=_topic_memory_worker,
         ) as profile:
             async with profile.database.transaction() as connection:
                 managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
@@ -1283,14 +1286,17 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                     managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
                 if managed:
                     await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                    await atomic_index.validate_current(connection)
-                    await _initialize_archive_aware_topics(
-                        connection,
-                        topic_index,
-                        worker=_topic_memory_worker,
-                        recovery=_archive_recovery,
-                        validate_only=True,
-                    )
+                    if _topic_memory_worker:
+                        await TopicMemoryRepository(index=topic_index).check_retrieval_shape(connection)
+                    else:
+                        await atomic_index.validate_current(connection)
+                        await _initialize_archive_aware_topics(
+                            connection,
+                            topic_index,
+                            worker=False,
+                            recovery=_archive_recovery,
+                            validate_only=True,
+                        )
                 else:
                     await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
                     await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
@@ -1371,9 +1377,13 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
     atomic_index = OceanBaseAtomicMemoryIndex(None if embedding_model is None else embedding_model.profile)
     tables = BUILTIN_TABLES + topic_index.tables + atomic_index.tables
     if isinstance(database, OceanBaseConfig):
-        profile_context = OceanBaseProfile.open(database, tables=tables, _archive_recovery=_archive_recovery)
+        profile_context = OceanBaseProfile.open(
+            database, tables=tables, _archive_recovery=_archive_recovery, _spawned_worker=_topic_memory_worker
+        )
     elif isinstance(database, SeekDBConfig):
-        profile_context = SeekDBProfile.open(database, tables=tables, _archive_recovery=_archive_recovery)
+        profile_context = SeekDBProfile.open(
+            database, tables=tables, _archive_recovery=_archive_recovery, _spawned_worker=_topic_memory_worker
+        )
     else:
         raise BuiltinConfigurationError("database")
     async with profile_context as profile:
@@ -1382,10 +1392,13 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
             if managed:
                 await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                await atomic_index.validate_current(connection)
-                await _initialize_archive_aware_topics(
-                    connection, topic_index, worker=_topic_memory_worker, recovery=_archive_recovery, validate_only=True
-                )
+                if _topic_memory_worker:
+                    await TopicMemoryRepository(index=topic_index).check_retrieval_shape(connection)
+                else:
+                    await atomic_index.validate_current(connection)
+                    await _initialize_archive_aware_topics(
+                        connection, topic_index, worker=False, recovery=_archive_recovery, validate_only=True
+                    )
             else:
                 await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
                 await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
@@ -1499,12 +1512,19 @@ def _register_prompt_demonstrators(
     model: Model,
     limits: InferenceLimits,
     settings: ModelSettings | None,
+    budget: EffectiveRequestBudget | None,
 ) -> None:
     if target is None:
         return
     from powercontext.builtin.inference.prompt_demonstrations import PromptDemonstrationGenerator
 
-    generator = PromptDemonstrationGenerator(model, limits=limits, model_settings=settings)
+    generator = PromptDemonstrationGenerator(
+        model,
+        limits=limits,
+        model_settings=settings,
+        budget=budget,
+        operation="prompt_demonstrations",
+    )
     target.update(dict.fromkeys(keys, generator))
 
 
@@ -1528,6 +1548,7 @@ async def _dream_generator(
     from pydantic_ai.settings import ModelSettings
 
     from powercontext.builtin.inference.pydantic_ai import InferenceLimits, PydanticAIStructuredGenerator
+    from powercontext.builtin.inference.request_accounting import BudgetedModel
 
     provider_model, model = await _open_pydantic_ai_model(
         settings.generation_model,
@@ -1541,7 +1562,10 @@ async def _dream_generator(
         protection=settings.protection,
     )
     model_settings = cast(ModelSettings, dict(settings.generation_model_settings))
-    model_settings["max_tokens"] = min(int(model_settings.get("max_tokens") or 4096), budget.max_output_tokens)
+    request_budget = settings.generation_deployment_budget.with_output_limit(
+        min(int(model_settings.get("max_tokens") or 4096), budget.max_output_tokens)
+    )
+    model_settings["max_tokens"] = request_budget.output_reserve_tokens
     identity = settings.model_dump_json(
         include={
             "generation_model",
@@ -1551,12 +1575,12 @@ async def _dream_generator(
         }
     )
     identity = json.dumps(
-        [identity, getattr(provider_model, "base_url", None), model_settings],
+        [identity, getattr(provider_model, "base_url", None), model_settings, request_budget.model_dump()],
         sort_keys=True,
         default=str,
     )
     generator = PydanticAIStructuredGenerator(
-        model=model,
+        model=BudgetedModel.wrap(model),
         instructions=DREAM_INSTRUCTIONS,
         input_type=DreamGenerationInput,
         output_type=DreamPlan,
@@ -1569,6 +1593,7 @@ async def _dream_generator(
     return LLMDreamGenerator(
         UsageReportingStructuredGenerator(generator),
         config_id=content_digest(identity.encode()),
+        budget=request_budget,
     )
 
 
@@ -1711,10 +1736,6 @@ async def _generation_pipelines(
         generation_request_settings = _composed_model_settings(
             generation_provider_model, cast(ModelSettings, dict(settings.generation_model_settings))
         )
-        generation_limits = InferenceLimits(
-            timeout_seconds=settings.generation_timeout_seconds,
-            max_requests=settings.generation_max_requests,
-        )
         _register_prompt_demonstrators(
             prompt_demonstrators,
             (
@@ -1731,8 +1752,9 @@ async def _generation_pipelines(
                 ),
             ),
             generation_model,
-            generation_limits,
+            settings.generation_limits("prompt_demonstrations"),
             generation_request_settings,
+            settings.generation_budget("prompt_demonstrations"),
         )
         generated_profile = LLMProfileGenerator(
             UsageReportingStructuredGenerator(
@@ -1741,12 +1763,15 @@ async def _generation_pipelines(
                     instructions=PROFILE_INSTRUCTIONS,
                     input_type=ProfileGenerationInput,
                     output_type=ProfileGenerationOutput,
-                    limits=generation_limits,
+                    limits=settings.generation_limits("profile.generate"),
                     model_settings=generation_request_settings,
                     name="profile_generation",
                     prompt_key="profile.generate",
+                    budget=settings.generation_budget("profile.generate"),
+                    operation="profile.generate",
                 )
-            )
+            ),
+            timeout_seconds=settings.generation_limits("profile.generate").timeout_seconds,
         )
         memory_estimator = character_token_estimator()
         input_policy = PrivacyPolicy(settings.protection)
@@ -1769,10 +1794,12 @@ async def _generation_pipelines(
             instructions=atomic_memory_extraction_instructions(runtime.memory_extraction_profile),
             input_type=AtomicMemoryExtractionInput,
             output_type=AtomicMemoryExtractionOutput,
-            limits=generation_limits,
+            limits=settings.generation_limits("atomic_memory.extract"),
             model_settings=generation_request_settings,
             name="atomic_memory_extraction",
             prompt_key="atomic_memory.extract",
+            budget=settings.generation_budget("atomic_memory.extract"),
+            operation="atomic_memory.extract",
             output_check=validate_extraction_output,
             input_renderer=memory_send_renderer,
         )
@@ -1781,10 +1808,12 @@ async def _generation_pipelines(
             instructions=ATOMIC_MEMORY_RECONCILIATION_INSTRUCTIONS,
             input_type=AtomicMemoryReconciliationInput,
             output_type=AtomicMemoryReconciliationOutput,
-            limits=generation_limits,
+            limits=settings.generation_limits("atomic_memory.reconcile"),
             model_settings=generation_request_settings,
             name="atomic_memory_reconciliation",
             prompt_key="atomic_memory.reconcile",
+            budget=settings.generation_budget("atomic_memory.reconcile"),
+            operation="atomic_memory.reconcile",
             output_check=validate_reconciliation_decision,
             input_renderer=memory_send_renderer,
         )
@@ -1793,10 +1822,12 @@ async def _generation_pipelines(
             instructions=EXPERIENCE_INCUBATION_INSTRUCTIONS,
             input_type=ExperienceIncubationInput,
             output_type=ExperienceIncubationOutput,
-            limits=generation_limits,
+            limits=settings.generation_limits("experience.incubate"),
             model_settings=generation_request_settings,
             name="experience_incubation",
             prompt_key="experience.incubate",
+            budget=settings.generation_budget("experience.incubate"),
+            operation="experience.incubate",
             input_renderer=(
                 partial(
                     render_input,
@@ -1816,10 +1847,12 @@ async def _generation_pipelines(
             instructions=EXPERIENCE_GENERATION_INSTRUCTIONS,
             input_type=ArtifactGenerationInput,
             output_type=ExperienceGenerationOutput,
-            limits=generation_limits,
+            limits=settings.generation_limits("experience.generate"),
             model_settings=generation_request_settings,
             name="experience_generation",
             prompt_key="experience.generate",
+            budget=settings.generation_budget("experience.generate"),
+            operation="experience.generate",
             input_renderer=(
                 partial(
                     render_input,
@@ -1839,23 +1872,34 @@ async def _generation_pipelines(
             instructions=SKILL_GENERATION_INSTRUCTIONS,
             input_type=ArtifactGenerationInput,
             output_type=SkillGenerationOutput,
-            limits=generation_limits,
+            limits=settings.generation_limits("skill.generate"),
             model_settings=generation_request_settings,
             name="skill_generation",
             prompt_key="skill.generate",
+            budget=settings.generation_budget("skill.generate"),
+            operation="skill.generate",
         )
         handoff_generator = PydanticAIStructuredGenerator(
             model=generation_model,
             instructions=HANDOFF_GENERATION_INSTRUCTIONS,
             input_type=HandoffGenerationInput,
             output_type=HandoffGenerationOutput,
-            limits=generation_limits,
+            limits=settings.generation_limits("handoff.generate"),
             model_settings=generation_request_settings,
             name="handoff_generation",
             prompt_key="handoff.generate",
+            budget=settings.generation_budget("handoff.generate"),
+            operation="handoff.generate",
         )
         prefixed, prefixed_conversation = _prefixed_generators(
-            settings, runtime, resources, memory_estimator, generation_limits
+            settings,
+            runtime,
+            resources,
+            memory_estimator,
+            InferenceLimits(
+                timeout_seconds=settings.generation_timeout_seconds,
+                max_requests=settings.generation_max_requests,
+            ),
         )
         generated_memory = AtomicMemoryGenerationPipeline(
             extractor=UsageReportingStructuredGenerator(memory_generator),
@@ -1863,14 +1907,29 @@ async def _generation_pipelines(
             estimator=memory_estimator,
             extraction_instructions=atomic_memory_extraction_instructions(runtime.memory_extraction_profile),
             input_renderer=memory_input_renderer,
+            request_budgets={
+                key: settings.generation_budget(key) for key in ("atomic_memory.extract", "atomic_memory.reconcile")
+            },
             prefixed=prefixed,
             prefixed_conversation=prefixed_conversation,
             conversation=UsageReportingStructuredGenerator(
                 PydanticAIConversationGenerator(
                     model=generation_model,
-                    limits=generation_limits,
+                    limits=settings.generation_limits("atomic_memory.extract"),
                     model_settings=generation_request_settings,
                     name="atomic_memory_one_pass",
+                    budget=settings.generation_budget("atomic_memory.extract"),
+                    operation="atomic_memory.extract",
+                )
+            ),
+            reconciliation_conversation=UsageReportingStructuredGenerator(
+                PydanticAIConversationGenerator(
+                    model=generation_model,
+                    limits=settings.generation_limits("atomic_memory.reconcile"),
+                    model_settings=generation_request_settings,
+                    name="atomic_memory_one_pass",
+                    budget=settings.generation_budget("atomic_memory.reconcile"),
+                    operation="atomic_memory.reconcile",
                 )
             ),
         )
@@ -1929,29 +1988,36 @@ async def _generation_pipelines(
             rerank_request_settings = _composed_model_settings(
                 rerank_provider_model, cast(ModelSettings, dict(rerank_values)), deterministic=True
             )
+            # A rerank model on its own endpoint has its own context window. Without a
+            # declared capacity the workload keeps no budget instead of borrowing the
+            # generation window, and demonstrations follow the same rule as the call.
+            rerank_budget = (
+                settings.generation_budget("memory.rerank") if settings.rerank_model is None else settings.rerank_budget
+            )
             rerank_generator = PydanticAIStructuredGenerator(
                 model=rerank_model,
                 instructions=MEMORY_RERANK_INSTRUCTIONS,
                 input_type=MemoryRerankInput,
                 output_type=MemoryRerankOutput,
-                limits=InferenceLimits(
-                    timeout_seconds=settings.rerank_timeout_seconds or settings.generation_timeout_seconds,
-                    max_requests=settings.rerank_max_requests or settings.generation_max_requests,
-                ),
+                limits=settings.generation_limits("memory.rerank"),
                 model_settings=rerank_request_settings,
                 name="memory_rerank",
                 prompt_key="memory.rerank",
+                budget=rerank_budget,
+                operation="memory.rerank" if rerank_budget is not None else None,
             )
             generated_reranker = LLMMemoryReranker(UsageReportingStructuredGenerator(rerank_generator))
             _register_prompt_demonstrators(
                 prompt_demonstrators,
                 ("memory.rerank",),
                 rerank_model,
-                InferenceLimits(
-                    timeout_seconds=settings.rerank_timeout_seconds or settings.generation_timeout_seconds,
-                    max_requests=settings.rerank_max_requests or settings.generation_max_requests,
-                ),
+                settings.generation_limits("prompt_demonstrations")
+                if inherits_generation
+                else settings.rerank_demonstration_limits(),
                 rerank_request_settings,
+                settings.generation_budget("prompt_demonstrations")
+                if inherits_generation
+                else settings.rerank_demonstration_budget,
             )
 
             if separate_rerank_model or settings.rerank_model_settings:
@@ -2012,7 +2078,6 @@ async def _generation_decision(
     from pydantic_ai.settings import ModelSettings
 
     from powercontext.builtin.inference.pydantic_ai import (
-        InferenceLimits,
         PydanticAIStructuredGenerator,
         probe_pydantic_ai_model,
     )
@@ -2052,17 +2117,22 @@ async def _generation_decision(
     decision_request_settings = _composed_model_settings(
         decision_provider_model, cast(ModelSettings, dict(decision_values)), deterministic=True
     )
+    # A separate decision model may have a different context window; the deployment
+    # declares that endpoint's capacity with decision_request_budget, and without it the
+    # gate keeps no budget instead of borrowing the generation window.
+    decision_budget = (
+        settings.generation_budget("memory.write-gate") if settings.decision_model is None else settings.decision_budget
+    )
     decision_generator = PydanticAIStructuredGenerator(
         model=decision_model,
         instructions=DECISION_INSTRUCTIONS,
         input_type=DecisionInput,
         output_type=DecisionOutput,
-        limits=InferenceLimits(
-            timeout_seconds=settings.decision_timeout_seconds or settings.generation_timeout_seconds,
-            max_requests=settings.decision_max_requests or settings.generation_max_requests,
-        ),
+        limits=settings.generation_limits("memory.write-gate"),
         model_settings=decision_request_settings,
         name="decision_evaluate",
+        budget=decision_budget,
+        operation="memory.write-gate" if decision_budget is not None else None,
     )
     generated_decision = LLMDecisionModel(
         UsageReportingStructuredGenerator(decision_generator),
@@ -2593,6 +2663,7 @@ async def _embedding_models(
             batch_size=settings.embedding_batch_size,
             profile=profile,
             limits=limits,
+            budget=settings.embedding_budget,
         )
 
     # Readiness runs outside an application operation, so use the same provider model
@@ -2635,6 +2706,7 @@ def _minimax_embedding_models(
             batch_size=settings.embedding_batch_size,
             timeout_seconds=settings.embedding_timeout_seconds,
             protection=settings.protection,
+            budget=settings.embedding_budget,
         )
         resources.push_async_callback(model.aclose)
         return model

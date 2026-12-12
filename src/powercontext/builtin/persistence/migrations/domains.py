@@ -25,7 +25,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import Connection
 
-from .models import MigrationError
+from .models import MigrationError, migration_storage_error
 
 Backend = Literal["sqlite", "seekdb", "oceanbase"]
 
@@ -203,6 +203,8 @@ class DomainRegistry:
         except MigrationError:
             raise
         except Exception as error:
+            if (storage := migration_storage_error(error)) is not None:
+                raise storage from error
             raise MigrationError(
                 "domain_validation_failed",
                 f"Domain {step.id} failed during {operation}; stored data requires maintenance.",

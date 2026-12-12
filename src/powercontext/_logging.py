@@ -64,7 +64,10 @@ def error_category(code: str | None, *, status_code: int | None = None, outcome:
         ("timeout" in value, "timeout"),
         (status_code == 401 or "authentication" in value or value == "access_identity_required", "authentication"),
         (
-            status_code == 403 or "authorization" in value or "accessdenied" in value or value == "access_denied",
+            status_code == 403
+            or "authorization" in value
+            or "accessdenied" in value
+            or value in {"access_denied", "database_access_denied"},
             "authorization",
         ),
         # A diagnostic code that names a vocabulary term describes its boundary more precisely than a
@@ -74,9 +77,10 @@ def error_category(code: str | None, *, status_code: int | None = None, outcome:
             "configuration",
         ),
         ("integrity_failed" in value or "build_failed" in value, "internal"),
+        (value == "storage_connection_unavailable", "unavailable"),
         (status_code == 429 or "rate_limit" in value, "rate_limit"),
         (status_code == 404, "not_found"),
-        (status_code == 409 or "conflict" in value, "conflict"),
+        (status_code == 409 or "conflict" in value or value == "storage_lock_contention", "conflict"),
         (status_code is not None and 400 <= status_code < 500, "invalid_request"),
         (
             status_code in (502, 503, 504) or "unavailable" in value or is_inference_failure_code(value),

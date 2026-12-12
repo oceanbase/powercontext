@@ -40,6 +40,9 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 from prometheus_client import CollectorRegistry
+from pymysql.err import OperationalError as MySQLError
+from sqlalchemy import create_engine, event
+from sqlalchemy.exc import OperationalError
 
 from powercontext.builtin import processing_diagnostics
 from powercontext.builtin.authz.errors import AccessDeniedError
@@ -50,6 +53,9 @@ from powercontext.builtin.inference import (
     InferenceUnavailableError,
     InvalidInferenceOutputError,
 )
+from powercontext.builtin.persistence.bootstrap import DatabaseAccessError
+from powercontext.builtin.persistence.migrations.deployment import server_bundle
+from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.supervision import ArtifactProcessingFence
@@ -485,6 +491,47 @@ def _raise_inference_failure(scope_id: str) -> None:
         )
 
 
+_MIGRATION_FAILURES = {
+    "connection": "storage_connection_unavailable",
+    "session-limit": "storage_connection_unavailable",
+    "identity": "target_identity_unavailable",
+    "lock": "storage_lock_contention",
+    "disconnect": "storage_connection_unavailable",
+    "permission": "database_access_denied",
+    "database-grant": "database_access_denied",
+    "projection": "projection_verification_failed",
+    "invalid-data": "domain_validation_failed",
+}
+
+
+def _fail_migration_probe(scope_id: str) -> None:
+    if scope_id == "connection":
+        raise OperationalError(_PRIVATE, None, MySQLError(2003, _PRIVATE))
+    if scope_id == "session-limit":
+        raise OperationalError(_PRIVATE, None, MySQLError(1203, _PRIVATE))
+    if scope_id == "database-grant":
+        raise DatabaseAccessError(_PRIVATE, _PRIVATE)
+    if scope_id == "identity":
+        raise MigrationError("target_identity_unavailable", _PRIVATE)
+    if scope_id == "projection":
+        raise MigrationError("projection_verification_failed", _PRIVATE)
+
+    def fail_read(*_args):
+        if scope_id == "invalid-data":
+            raise ValueError(_PRIVATE)
+        code = {"lock": 1205, "disconnect": 2013, "permission": 1142}[scope_id]
+        raise OperationalError(_PRIVATE, None, MySQLError(code, _PRIVATE))
+
+    bundle = server_bundle()
+    engine = create_engine("sqlite://")
+    try:
+        with engine.connect() as connection:
+            event.listen(connection, "before_cursor_execute", fail_read)
+            bundle.domains.validate(connection, bundle.head, backend="sqlite", configuration={})
+    finally:
+        engine.dispose()
+
+
 def _logging_worker(assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion:
     logging.getLogger("powercontext.worker.domain").info(
         "Worker domain observation", extra={"event": "artifact_processing.domain", "source_body": _PRIVATE}
@@ -492,6 +539,8 @@ def _logging_worker(assignment: ArtifactProcessingWorkAssignment) -> ArtifactPro
     if assignment.scope_id == "code-stage":
         with stage("query") as fields:
             fields["selected_count"] = 1
+    if assignment.scope_id in _MIGRATION_FAILURES:
+        _fail_migration_probe(assignment.scope_id)
     _raise_inference_failure(assignment.scope_id)
     if assignment.scope_id == "cancellation":
         raise asyncio.CancelledError(_PRIVATE)
@@ -614,6 +663,15 @@ def test_supervisor_traces_preserve_spawned_worker_failure_semantics(
         ("cancellation-subclass", "cancelled", "cancelled"),
         ("cancellation-name-collision", "internal", "failure"),
         ("diagnosed-failure", "dependency", "failure"),
+        ("connection", "unavailable", "failure"),
+        ("session-limit", "unavailable", "failure"),
+        ("identity", "dependency", "failure"),
+        ("lock", "conflict", "failure"),
+        ("disconnect", "unavailable", "failure"),
+        ("permission", "authorization", "failure"),
+        ("database-grant", "authorization", "failure"),
+        ("projection", "internal", "failure"),
+        ("invalid-data", "internal", "failure"),
     ],
 )
 def test_supervisor_logs_isolate_request_identity_and_preserve_child_cancellation(
@@ -645,7 +703,7 @@ def test_supervisor_logs_isolate_request_identity_and_preserve_child_cancellatio
             try:
                 async with ArtifactProcessingSupervisor(
                     database=profile.database, bindings=(binding,), lease_mode="single-process"
-                ):
+                ) as supervisor:
                     assert current_request_id() == "unrelated-parent-request"
                     parent_logger.info("Caller observation", extra={"event": "caller.observed"})
                     async with asyncio.timeout(_WORKER_LIFECYCLE_TIMEOUT_SECONDS):
@@ -654,6 +712,8 @@ def test_supervisor_logs_isolate_request_identity_and_preserve_child_cancellatio
                             for record in _json_records(output.getvalue())
                         ):
                             await asyncio.sleep(0.01)
+                    if scope_id in _MIGRATION_FAILURES:
+                        assert supervisor.family_status["memory"]["last_error"] == _MIGRATION_FAILURES[scope_id]
             finally:
                 reset_request_id(token)
 
@@ -664,6 +724,8 @@ def test_supervisor_logs_isolate_request_identity_and_preserve_child_cancellatio
     child_output = capfd.readouterr()
     child_records = _json_records(child_output.out)
     child = next(record for record in child_records if record.get("event") == "artifact_processing.worker.failed")
+    if scope_id in _MIGRATION_FAILURES:
+        assert failure["error_code"] == child["error_code"] == _MIGRATION_FAILURES[scope_id]
     assert failure["worker_id"] == child["worker_id"]
     assert failure["outcome"] == child["outcome"] == outcome
     assert failure["error_category"] == child["error_category"] == category
@@ -1092,3 +1154,52 @@ def test_concurrent_spawned_workers_share_file_output(tmp_path, capfd, log_forma
         assert len(output.splitlines()) == 9
         for index in range(3):
             assert output.count(f'worker_id="file-attempt-{index}"') == 3
+
+
+def _budget_logging_probe(initializer: WorkerLogging) -> None:
+    initializer()
+    from powercontext.builtin.inference.budget import AdmissionDecision
+    from powercontext.builtin.inference.errors import InferenceBudgetExceededError
+    from powercontext.server.app import _observe_inference_budget_rejection
+
+    _observe_inference_budget_rejection(
+        InferenceBudgetExceededError(
+            AdmissionDecision(
+                allowed=False,
+                operation="profile.generate",
+                dimension="input_tokens",
+                estimated_value=100,
+                limit_value=50,
+                estimator_id="character:weighted",
+                estimator_version="1",
+            )
+        )
+    )
+
+
+def test_budget_rejection_fields_survive_real_worker_logging(tmp_path) -> None:
+    config = ServerLoggingConfig(file=True, directory=tmp_path, format="json")
+    with worker_logging(config, role="background") as initializer:
+        assert isinstance(initializer, WorkerInitializerPreparation)
+        with initializer.prepare() as child_initializer:
+            process = multiprocessing.get_context("spawn").Process(
+                target=_budget_logging_probe, args=(child_initializer,)
+            )
+            process.start()
+        try:
+            process.join(timeout=30)
+            assert process.exitcode == 0
+        finally:
+            if process.is_alive():
+                process.kill()
+                process.join(timeout=5)
+            process.close()
+    records = _json_records((tmp_path / "background.log").read_text(encoding="utf-8"))
+    record = next(record for record in records if record.get("event") == "inference.budget.rejected")
+    assert record["operation"] == "profile.generate"
+    assert record["budget_dimension"] == "input_tokens"
+    assert record["estimated_value"] == 100
+    assert record["limit_value"] == 50
+    assert record["budget_unit"] == "tokens"
+    assert record["estimator_version"] == "1"
+    assert "request_id" not in record

@@ -143,7 +143,8 @@ On completion, `duration_ms` measures the supervisor attempt separately from que
 These are execution diagnostics, not counts of newly published Artifacts.
 
 `error_category` is absent when not applicable. Its vocabulary is `authentication`, `authorization`, `configuration`,
-`rate_limit`, `dependency`, `timeout`, `not_found`, `conflict`, `invalid_request`, `internal`, `cancelled`, and `blocked`.
+`rate_limit`, `dependency`, `unavailable`, `timeout`, `not_found`, `conflict`, `invalid_request`, `internal`, `cancelled`, and `blocked`.
+A database connection failure with code `storage_connection_unavailable` uses category `unavailable`.
 Server spans use the same vocabulary in `powercontext.error.category`; each boundary classifies its own observed result.
 Existing diagnostic codes remain available for more specific investigation.
 Supervisor worker and wait spans preserve the child's bounded failure category across the process boundary.
@@ -291,17 +292,30 @@ or an idle observation do not establish a zero error fraction. Overview's execut
 transport failures and is distinct from an HTTP 5xx fraction. An absent failure series is zero only when an observed,
 positive total execution rate supplies the denominator. Background-only processes have no REST traffic to classify.
 
-`powercontext_server_runtime_ready=1` means only that the Runtime can accept operations. It may still be `1` while the
-Server is `degraded`, so it does not prove that model capabilities are fully available. Combine it with the `status` from
-`/health/ready` and `powercontext capabilities`.
-
-`runtime_ready=1` may coexist with `degraded`: it means operations can be admitted, not that all models are available.
-Use `runtime_readiness_state` with dependency states and freshness, or request `powercontext ready` and
-`powercontext capabilities` to diagnose an unavailable database versus an optional model failure. A background-only
-process evaluates readiness at startup and every 30 seconds when metrics are enabled; `/metrics` itself never probes.
-Before a completed evaluation, or in an embedding application that does not evaluate readiness, `unobserved` is valid.
+`powercontext_server_runtime_ready=1` means the Runtime can accept operations. An authentication or access provider
+failure alone can leave this gauge at `1` while the Server returns HTTP 503. For the full Server status, use
+`powercontext_server_readiness_state`. For the Runtime's last dependency observations, use
+`powercontext_server_runtime_readiness_state` and the corresponding freshness metrics. The Runtime state is
+`unobserved` until the first evaluation.
 
 ### Processing metrics
+
+To alert on a degraded local Artifact Processing Supervisor, evaluate this expression for each `all` or `background` instance:
+
+```text
+powercontext_server_dependency_state{dependency="artifact_processing_supervisor",state="degraded"} == 1
+```
+
+For each enabled processing family, also alert on `powercontext_server_artifact_processing_supervisor_alive == 0`.
+An unexpectedly stopped scheduler task can still report standby. On a standalone `background` instance, a degraded
+Supervisor sets `readiness_state{state="not_ready"}` to 1 and `runtime_ready` to 0.
+
+The dependency check covers family discovery failures, errors caught by the Supervisor loop, and workers whose exit cannot be confirmed.
+It retains the Supervisor observation when another dependency also fails. The per-family
+`powercontext_server_artifact_processing_degraded` gauge measures discovery failures. The overall Server status can
+also be `degraded` from an inference failure alone. With metrics enabled, a standalone `background` process evaluates
+readiness before opening its listener and every 30 seconds thereafter. Scrape that process's own `/metrics` endpoint
+(default port `8001`) to see its Supervisor. A scrape uses the latest evaluation.
 
 The following suffixes have the prefix `powercontext_server_artifact_processing_`. All per-Family series use `family`;
 additional labels are listed explicitly. Only registered, validated Family names are exported. No scope, worker,
@@ -461,6 +475,94 @@ Provider and capability, then shows per-call duration, HTTP status or final mode
 trace. Exact-instance filtering requires `service_target` to match the Prometheus `instance`. Missing logs or traces
 remain an evidence gap; an ID alone does not establish sampling, export or retention as the cause.
 
+## Gateway telemetry [#gateway-telemetry]
+
+The Rust Gateway exports process-local OpenMetrics at `/gateway/metrics`, and at `/metrics` when running
+standalone. With Core forwarding over UDS, `/metrics` continues to use the Server's authentication and metrics
+handler. The [reference stack](reference-observability-stack.md) can scrape the Gateway under
+`job="powercontext-gateway"`.
+
+The `powercontext_gateway_` prefix identifies these metric families. The `route` label uses `chat_completions`
+or `responses`.
+
+- `calls_total` groups managed model calls by route, turn kind, execution terminal, and send outcome.
+  Turn kinds are `user_turn`, `tool_continuation`, `assistant_only`, and `empty`. The `outcome` label uses
+  `no_send` (no send attempted), `definitely_not_sent` (confirmed unsent), `possibly_sent` (possibly sent without
+  a complete response), `upstream_error` (response with HTTP status 400 or higher), or `response_received`
+  (other complete upstream responses). Invalid ingress and extraction requests are outside this counter.
+  `attempts_total` counts executor handoffs by route and attempt outcome.
+- `in_flight` covers model ingress through framework body observation when available. `admitted_in_flight` counts
+  the subset with a validated Core send admission. These process gauges do not establish delivery to the client.
+- `tokens_total` sums known and reconciled usage by completeness at call completion.
+  `tokens_missing_total` counts missing usage at that same boundary. For upstream activity, use
+  `attempt_tokens_total{direction}` for the token sum and
+  `attempt_token_observations_total{direction,observation}` for coverage. Both update when the attempt reports
+  a complete adapter response (`delivered` or `upstream_error`). Adapter responses can come from a non-HTTP
+  transport. Each direction (`input`, `output`, `cache_read`, `cache_write`) counts a response as
+  `known` when the provider reported that value, including an explicit zero. Other complete responses count
+  as `missing`.
+  Input includes cache reads when reported under the OpenAI contract. Cache writes can remain unknown.
+- `call_duration_ms`, `attempt_duration_ms`, `response_first_byte_ms`, `release_decision_ms`,
+  `release_authorized_ms`, `prepare_duration_ms`, and both `check_before_*_duration_ms` are histograms in
+  milliseconds. Their largest finite bucket is 180,000 ms. Response first byte measures from HTTP send start to
+  the first nonempty upstream HTTP body chunk, which can carry protocol metadata. Release milestones are elapsed
+  from request-control creation.
+- `request_body_bytes` measures final entity bytes handed to the HTTP client per attempt.
+  `response_complete_ms` measures the time from HTTP send start to body EOF. Both histograms are unlabelled.
+- `upstream_events_total` counts attempts numbered two or higher (`retry`), observed HTTP headers
+  (`http_response`), and blocked, withheld, expired or Core-rejected calls with zero attempts (`pre_send_block`).
+  At attempt observation, `upstream_http_responses_total{route,status_class}` counts attempts with observed
+  HTTP response headers. The classes are `1xx`, `2xx`, `3xx`, `4xx`, `5xx`, and `other`.
+  `upstream_http_rate_limited_total{route}` counts HTTP 429 responses, a subset of `4xx`. An attempt can
+  report headers even when the response body is incomplete.
+  `cache_responses_total{population}` counts complete adapter responses (`complete`), responses with paired
+  known input and cache reads (`paired`), responses with any known cache read (`read_known`), and responses
+  with positive cache reads (`hit`).
+  `cache_reuse_tokens_total` sums input and cache-read tokens from the same paired responses by `direction`.
+  `delivery_events_total` counts observed local delivery milestones by `boundary`.
+- `context_disambiguation_enabled` reports effective process configuration (1 on, 0 off).
+  `main_call_duration_ms{route}` measures completed main pipeline duration in milliseconds, including tool continuations.
+  `recall_queries_total{route,path}` counts each eligible user turn once by initial path.
+  `rewritten_prepare_total{route,result}` counts recorded results for changed queries, including refreshes.
+  `recall_rewrite_total{route,result}` counts auxiliary recall decisions.
+  `recall_aux_calls_total{route,terminal}`, `recall_aux_attempts_total{route,status}`,
+  `recall_aux_cache_tokens_total{route,direction}` and `recall_aux_cache_responses_total{route,usage}`
+  count auxiliary calls, their transport attempts, paired cache tokens and cache usage coverage.
+  `recall_aux_duration_ms{route}` and `recall_aux_attempt_duration_ms{route}` record auxiliary pipeline and attempt duration in milliseconds.
+  `rewritten_context_bytes{route}` records reusable context size in UTF-8 bytes for changed queries.
+  On sampled traces, `recall_path`, `recall_rewrite`, `prepare_prepared`, `prepare_empty`, and `prepare_failed`
+  support search by observed path, decision and outcomes. `before_send_result`, `context_handoff` and
+  `model_send_outcome` describe gate and transport observations. The `phases_truncated` flag marks traces where the bounded phase buffer filled.
+- `prepare_total` counts preparation decisions as `hit_replay`, `prepared`, `skipped`, `failed`, or `empty`.
+  `injected_bytes_total` and `injected_contexts_total` count UTF-8 bytes and declared blocks at send admission.
+  `context_refresh_total` counts recovery after a stale prepared-context binding.
+- `blocked_total` groups blocks and Core request-level rejections by `local`, `core_send`, or `core_release`.
+  `withheld_total` groups withholds
+  by retryability. `degraded_total`, `send_indeterminate_total`, `evidence_dropped_total`, and
+  `evidence_write_failed_total` count degraded calls, calls possibly sent without a complete response, stdout
+  evidence queue drops, and stdout evidence write failures respectively.
+- `otlp_enabled{signal}` is `1` when the signal exporter is active and `0` otherwise.
+  `otlp_queued_events{signal}` measures events waiting for export. `otlp_queue_dropped_total{signal}`
+  counts events rejected at queue admission. `otlp_exported_events_total{signal,result}` counts individual
+  events in export batches as `success` or `failed`. The `signal` is `logs` (records) or `traces` (spans).
+  A successful batch received HTTP 2xx from the receiver. The exporter does not inspect partial-success
+  response bodies. Check Loki or Tempo separately to verify records or spans are queryable.
+
+Set `PC_GATEWAY_OTLP=on` to enable OTLP/HTTP JSON traces and configure `OTEL_EXPORTER_OTLP_ENDPOINT` with the
+receiver base URL. For a full traces URL, set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. Use
+`OTEL_EXPORTER_OTLP_HEADERS` or `OTEL_EXPORTER_OTLP_TRACES_HEADERS` for export credentials.
+A valid version-00 `traceparent` supplies the parent and sampling flag. Calls without a valid parent start a
+Gateway trace when export is enabled. The `gateway.model_call` span uses the evidence `call_id` as an attribute.
+Child spans cover classification, enrichment, checks, upstream attempts, and framework delivery as observed.
+Export uses a bounded, best-effort queue. An exemplar identifies a sampled call whose trace may still be pending or
+may have been dropped. Metrics and spans exclude bodies, credentials, model names, raw URLs, and conversation IDs.
+Call identity appears in spans, and trace IDs appear in exemplars. These observations do not establish billing,
+token savings, or task success.
+
+Set `PC_GATEWAY_OTLP_LOGS=on` to send Gateway evidence logs to the same Collector. The reference stack stores
+these records in Loki with the service label `powercontext-gateway`. See [Gateway evidence](gateway-evidence.md)
+for the record format, trace navigation and delivery limits.
+
 ## Tracing
 
 Install the `tracing-otlp` extra, enable `POWERCONTEXT_SERVER_TRACING_ENABLED=true`, and configure an OTLP HTTP
@@ -552,10 +654,27 @@ completion events with available event duration, queue wait, worker identity and
 its trace. Links and logs still require `service_target` to match the Prometheus `instance`. Missing logs or traces remain
 an evidence gap; an ID alone does not establish sampling, export or retention as the cause.
 
-Worker failure codes preserve `access_denied`, `access_identity_required` and `access_unavailable` across the child
-boundary. Denial is classified as `authorization`; missing identity as `authentication`; unavailable authorization as
-`dependency`. They carry no Principal, binding, exception message or credential. Generic failures remain
-`processing_failed`. Per-Scope retry diagnostics in the statistics API are local observations, not durable audit history;
+The worker passes these access and database error codes to the supervisor without a Principal, binding,
+exception message or credential. Unclassified failures use `processing_failed`.
+
+| `error_code` | `error_category` |
+| --- | --- |
+| `access_denied`, `database_access_denied` | `authorization` |
+| `access_identity_required` | `authentication` |
+| `access_unavailable`, `target_identity_unavailable` | `dependency` |
+| `storage_lock_contention` | `conflict` |
+| `storage_connection_unavailable` | `unavailable` |
+| `domain_validation_failed`, `projection_verification_failed` | `internal` |
+
+A failed or lost database connection is `unavailable`. An unavailable authorization service or an unverifiable
+database identity is a `dependency` failure.
+
+For the Memory family, `GET /v1/capabilities` reports the latest observed failure in
+`extraction.observation.last_failure`. Its `code` can be any of the six database error codes above.
+Use `stage` to distinguish worker execution, supervision, lease renewal and Scope discovery.
+A later success does not clear this historical observation.
+
+Per-Scope retry diagnostics in the statistics API are local observations, not durable audit history;
 see [Scope and business dashboards](reference-observability-stack.md#scope-and-business-dashboards).
 
 `last_error_worker_id` identifies the failed execution. Optional `last_error_trace_id` reuses that execution's existing
@@ -612,6 +731,8 @@ trace storage, log shipping and alert delivery are separate deployment capabilit
 `powercontext_server_retrieval_requests_total` and `powercontext_server_retrieval_duration_seconds` use only bounded operation/family/outcome labels. The histogram unit is seconds; log duration is milliseconds. They count application dispatch once across an MCP internal HTTP bridge. Entry authentication/validation rejections remain transport observations. Empty/nonempty cannot establish semantic relevance or host adoption. Cancellation is counted separately and still propagates. Metrics reset with the process and logs remain best-effort.
 
 ### Direct Artifact read observations
+
+`inference.budget.rejected` records one inference request rejected before dispatch: `operation` is the protected generation operation, `stage` is a Topic Memory stage (empty elsewhere), `budget_dimension` and `budget_phase` name the failing dimension and dispatch phase, `estimated_value`, `limit_value`, and `budget_unit` carry the bounded comparison, `estimator_id` and `estimator_version` name the estimator, and `outcome` is always `rejected`. The record carries no Prompt, message, evidence text, or Scope content, and one exception produces at most one record.
 
 `artifact.read.completed` observes dispatched `get_artifact` and `get_artifact_revision` operations after the conditional-read decision and response assembly. The `family` field is a supported Artifact read family or `other`. The string field `read_outcome` is `success` when content is returned, `not_modified` for HTTP 304, `failure`, or `cancelled`. A 304 keeps the ordinary `outcome` as `success`. Failures retain the mapped `error_code`, `status_code`, and bounded `error_category`. JSON and console output share the allowlist; the reference Collector retains `read_outcome` as a structured field, not an indexed label.
 
