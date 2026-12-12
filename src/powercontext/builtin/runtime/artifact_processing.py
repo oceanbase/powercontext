@@ -379,6 +379,17 @@ class SpawnArtifactProcessingWorkerLauncher:
                 raise
             handle = _SpawnedWorkerHandle(process, receiver)
             sender.close()
+            try:
+                # Own the launch resources until the handle can be handed off.
+                # A failing initializer exit must not strand the child or receiver.
+                launch_resources.close()
+            except BaseException:
+                cleanup_task = asyncio.create_task(
+                    handle.terminate(),
+                    name=f"powercontext-artifact-worker-cleanup-{assignment.worker_id}",
+                )
+                await _complete_cleanup(cleanup_task, propagate_cancellation=True)
+                raise
             socket_resources.pop_all()  # The handle owns the receiver; the parent writer is closed.
             return handle
 
@@ -401,15 +412,19 @@ async def _cleanup_cancelled_spawn_start(
     await _SpawnedWorkerHandle(process, receiver).terminate()
 
 
-async def _complete_cleanup(cleanup_task: asyncio.Task[None]) -> None:
-    """Keep cleanup running to completion across repeated outer cancellation."""
+async def _complete_cleanup(cleanup_task: asyncio.Task[None], *, propagate_cancellation: bool = False) -> None:
+    """Keep cleanup running across repeated outer cancellation, then optionally deliver it."""
 
+    cancellation: asyncio.CancelledError | None = None
     while not cleanup_task.done():
         try:
             await asyncio.shield(cleanup_task)
-        except asyncio.CancelledError:
-            continue
+        except asyncio.CancelledError as exc:
+            if propagate_cancellation and cancellation is None:
+                cancellation = exc
     cleanup_task.result()
+    if cancellation is not None:
+        raise cancellation
 
 
 async def _cleanup_failed_spawn_start(
