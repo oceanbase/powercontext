@@ -69,17 +69,33 @@ impl PrefixEntry {
 
 struct Kept {
     handle: String,
+    owner: Arc<()>,
     entry: Arc<PrefixEntry>,
     bytes: usize,
     expires_ms: u64,
 }
 
+/// One retention budget shared by the executors serving a gateway.
+/// Sharing the budget does not grant access to another executor's prefixes.
+#[derive(Clone, Default)]
+pub struct PrefixBudget {
+    entries: Arc<Mutex<VecDeque<Kept>>>,
+}
+
 #[derive(Default)]
 pub struct PrefixStore {
-    entries: Mutex<VecDeque<Kept>>,
+    budget: PrefixBudget,
+    owner: Arc<()>,
 }
 
 impl PrefixStore {
+    pub fn new(budget: PrefixBudget) -> Self {
+        Self {
+            budget,
+            owner: Arc::new(()),
+        }
+    }
+
     /// 保存一个前缀，返回 128 位随机句柄。取不到随机数，或这一个前缀就超过总字节数上限时不保存：没有句柄的
     /// 回合走普通抽取。
     pub fn add(&self, entry: PrefixEntry, now_ms: u64) -> Option<String> {
@@ -90,7 +106,7 @@ impl PrefixStore {
         let mut random = [0u8; 16];
         getrandom::fill(&mut random).ok()?;
         let handle: String = random.iter().map(|b| format!("{b:02x}")).collect();
-        let mut entries = lock(&self.entries);
+        let mut entries = lock(&self.budget.entries);
         entries.retain(|kept| kept.expires_ms > now_ms);
         let mut total: usize = entries.iter().map(|kept| kept.bytes).sum();
         while entries.len() >= MAX_PREFIXES || total + bytes > MAX_PREFIX_BYTES {
@@ -101,6 +117,7 @@ impl PrefixStore {
         }
         entries.push_back(Kept {
             handle: handle.clone(),
+            owner: self.owner.clone(),
             entry: Arc::new(entry),
             bytes,
             expires_ms: now_ms + PREFIX_TTL_MS,
@@ -108,12 +125,15 @@ impl PrefixStore {
         Some(handle)
     }
 
-    /// 句柄对应的前缀；句柄未知、已过期或属于其他 Scope 时为 `None`。
+    /// 句柄对应的前缀；句柄未知、已过期或属于其他执行器或 Scope 时为 `None`。
     pub fn get(&self, handle: &str, scope_id: &str, now_ms: u64) -> Option<Arc<PrefixEntry>> {
-        lock(&self.entries)
+        lock(&self.budget.entries)
             .iter()
             .find(|kept| {
-                kept.handle == handle && kept.entry.scope_id == scope_id && kept.expires_ms > now_ms
+                Arc::ptr_eq(&kept.owner, &self.owner)
+                    && kept.handle == handle
+                    && kept.entry.scope_id == scope_id
+                    && kept.expires_ms > now_ms
             })
             .map(|kept| kept.entry.clone())
     }
@@ -156,36 +176,53 @@ mod tests {
     }
 
     #[test]
-    fn the_store_is_bounded() {
-        let store = PrefixStore::default();
-        let oldest = store.add(entry("s"), 0).unwrap();
-        for _ in 0..MAX_PREFIXES {
-            store.add(entry("s"), 0);
-        }
-        assert!(store.get(&oldest, "s", 1).is_none());
+    fn sharing_a_budget_keeps_prefixes_private_to_their_owner() {
+        let budget = PrefixBudget::default();
+        let first = PrefixStore::new(budget.clone());
+        let second = PrefixStore::new(budget);
+        let handle = first.add(entry("s"), 0).unwrap();
+        assert!(first.get(&handle, "s", 1).is_some());
+        assert!(second.get(&handle, "s", 1).is_none());
     }
 
     #[test]
-    fn the_store_is_bounded_in_bytes() {
+    fn the_budget_bounds_entries_across_owners() {
+        let budget = PrefixBudget::default();
+        let first = PrefixStore::new(budget.clone());
+        let second = PrefixStore::new(budget);
+        let oldest = first.add(entry("s"), 0).unwrap();
+        for _ in 1..MAX_PREFIXES {
+            second.add(entry("s"), 0).unwrap();
+        }
+        assert!(first.get(&oldest, "s", 1).is_some());
+        let newest = second.add(entry("s"), 0).unwrap();
+        assert!(first.get(&oldest, "s", 1).is_none());
+        assert!(second.get(&newest, "s", 1).is_some());
+    }
+
+    #[test]
+    fn the_budget_bounds_bytes_across_owners() {
         let sized = |bytes: usize| PrefixEntry {
             request_body: bytes::Bytes::from(vec![b'x'; bytes]),
             ..entry("s")
         };
-        let store = PrefixStore::default();
-        let first = store.add(sized(MAX_PREFIX_BYTES / 2), 0).unwrap();
-        let second = store.add(sized(MAX_PREFIX_BYTES / 2), 0).unwrap();
-        assert!(store.get(&first, "s", 1).is_some(), "both fit the limit");
-        let third = store.add(sized(MAX_PREFIX_BYTES / 2), 0).unwrap();
+        let budget = PrefixBudget::default();
+        let alpha = PrefixStore::new(budget.clone());
+        let beta = PrefixStore::new(budget);
+        let first = alpha.add(sized(MAX_PREFIX_BYTES / 2), 0).unwrap();
+        let second = beta.add(sized(MAX_PREFIX_BYTES / 2), 0).unwrap();
+        assert!(alpha.get(&first, "s", 1).is_some(), "both fit the limit");
+        let third = beta.add(sized(MAX_PREFIX_BYTES / 2), 0).unwrap();
         assert!(
-            store.get(&first, "s", 1).is_none(),
+            alpha.get(&first, "s", 1).is_none(),
             "the oldest is evicted for room"
         );
-        assert!(store.get(&second, "s", 1).is_some());
-        assert!(store.get(&third, "s", 1).is_some());
+        assert!(beta.get(&second, "s", 1).is_some());
+        assert!(beta.get(&third, "s", 1).is_some());
         assert!(
-            store.add(sized(MAX_PREFIX_BYTES + 1), 0).is_none(),
+            alpha.add(sized(MAX_PREFIX_BYTES + 1), 0).is_none(),
             "a prefix over the limit is not kept"
         );
-        assert!(store.get(&third, "s", 1).is_some(), "and evicts nothing");
+        assert!(beta.get(&third, "s", 1).is_some(), "and evicts nothing");
     }
 }

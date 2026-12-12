@@ -1,6 +1,8 @@
 # OAuth subscriptions
 
-Configure one subscription channel per Gateway process. Clients still choose a model in each request; the account must have access to that model and API. Subscription credentials authenticate the upstream service, separately from Gateway and Core authentication.
+A Gateway process can serve several API-key providers and subscription channels at once. Clients choose a model in each request; the resolved channel's account must have access to that model and API. Subscription credentials authenticate the upstream service, separately from Gateway and Core authentication.
+
+For one subscription, the legacy `PC_GATEWAY_SUBSCRIPTION` settings still select the only channel. To run several destinations, configure named channels (see [Multiple channels](#multiple-channels)).
 
 ## Choose a channel
 
@@ -13,6 +15,48 @@ Configure one subscription channel per Gateway process. Clients still choose a m
 | `kimi` | Independent Gateway device login with automatic refresh. | Coding Chat Completions and Responses at the supported `.com` or `.ai` endpoint. Account, region and model access must match. |
 | `gemini` | Read-only Gemini CLI `oauth_creds.json`; the CLI owns renewal and onboarding. | Chat ingress converted to non-streaming Code Assist. Context injection is disabled; images and signed thought continuations are unsupported. |
 | `claude` | An installed Claude Code CLI signed in to `claude.ai`; the CLI owns renewal. | Fresh text-only Chat turns. Tools, MCP, streaming and persistent sessions are disabled. Requires a confirmed non-enforcing Core deployment. |
+
+## Multiple channels
+
+`PC_GATEWAY_CHANNELS` accepts a JSON array (or an object keyed by channel ID) and `PC_GATEWAY_CHANNELS_FILE` reads the same document from a file. Set only one of them. Each channel has its own adapter, endpoints, server-side credentials, Core profile and optional model alias map:
+
+```json
+[
+  {
+    "id": "openai",
+    "profile": "approved-openai",
+    "upstream_url_chat": "https://api.example/v1/chat/completions",
+    "upstream_url_responses": "https://api.example/v1/responses",
+    "upstream_api_key": "provider-secret",
+    "models": {"fast": "provider-fast-model"}
+  },
+  {
+    "id": "codex",
+    "profile": "approved-codex",
+    "adapter": "codex",
+    "subscription_credentials": "/private/codex/auth.json",
+    "upstream_url_responses": "https://chatgpt.com/backend-api/codex/responses",
+    "models": {"fast": "gpt-5-codex"}
+  }
+]
+```
+
+`adapter` is `api_key` by default, or one of `codex`, `copilot`, `grok`, `qwen`, `kimi`, `gemini` or `claude`. A subscription channel requires `subscription_credentials`; Claude uses `cli-managed`. `profile` defaults to the channel ID; `responses_profile` can override it for Responses. `upstream_api_key_chat` and `upstream_api_key_responses` override the shared `upstream_api_key` per route.
+
+Selection precedence is:
+
+1. The `X-PowerContext-Channel` request header.
+2. A `channel/model` model ID whose prefix is a configured channel ID.
+3. A model alias mapped by exactly one channel.
+4. `PC_GATEWAY_DEFAULT_CHANNEL` for model names that match no alias.
+
+A bare model mapped by two channels is rejected as `ambiguous_model` even when a default channel exists. An unknown explicit channel returns `unknown_channel`, and a model with no alias or default returns `unknown_model`. These responses never select a different account. If a slash model is both a literal alias and a channel-qualified model, the Gateway rejects it as `ambiguous_model` unless both interpretations resolve to the same channel and upstream model. Use the header to select the intended channel. An exact alias on that channel is treated literally; otherwise a different channel qualifier returns `conflicting_channel`.
+
+`PC_GATEWAY_DEFAULT_CHANNEL` is optional when exactly one channel is configured. Channel IDs are unique, nonempty, at most 64 characters, and contain only ASCII letters, digits, `.`, `_` or `-`. Duplicate IDs and malformed configuration refuse startup.
+
+The selected channel supplies the upstream endpoint, model translation, protocol adaptation, credentials and Core `target_profile`. Named channels namespace Gateway-generated conversation identities for Core capture, and each channel owns its prepared-context replay, prefix retention and renewal state, so one expired login does not prevent another channel from serving requests. The gateway still sends every resolved request through the same Core admission and release checks.
+
+For named Responses channels, provider-managed `previous_response_id` and `conversation` are accepted only when a completed, Core-released response registered that ID for the same Scope and channel. The process-local registry retains up to 32,768 links for 15 minutes and does not preserve them across a restart. Unknown, expired or cross-channel links return `409 continuation_channel_unverified`; resume with full history instead. This does not change the legacy one-channel configuration.
 
 ## Configure credentials
 

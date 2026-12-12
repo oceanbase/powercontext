@@ -94,7 +94,7 @@ Model HTTP traffic retains environment proxy support; `PC_GATEWAY_UPSTREAM_PROXY
 
 ## OAuth subscriptions
 
-`PC_GATEWAY_SUBSCRIPTION` selects `codex`, `copilot`, `grok`, `qwen`, `kimi`, `gemini` or `claude`. HTTP channels require an explicit credential path in `PC_GATEWAY_SUBSCRIPTION_CREDENTIALS`. Copilot, Qwen and Kimi also support `pc-gateway login <provider> <new-file>`.
+`PC_GATEWAY_SUBSCRIPTION` selects `codex`, `copilot`, `grok`, `qwen`, `kimi`, `gemini` or `claude`. HTTP channels require an explicit credential path in `PC_GATEWAY_SUBSCRIPTION_CREDENTIALS`. Copilot, Qwen and Kimi also support `pc-gateway login <provider> <new-file>`. To serve several API-key providers and subscription channels from one process, configure `PC_GATEWAY_CHANNELS` or `PC_GATEWAY_CHANNELS_FILE`, select a channel with `X-PowerContext-Channel` or a `channel/model` ID, and set `PC_GATEWAY_DEFAULT_CHANNEL` for unlisted models.
 
 See [OAuth subscriptions](SUBSCRIPTIONS.md) for login steps, credential renewal, supported routes and protection limits. Gemini disables context injection. Claude CLI requires a confirmed non-enforcing Core deployment. Codex can be withheld when Core requires an output token cap its endpoint cannot enforce.
 

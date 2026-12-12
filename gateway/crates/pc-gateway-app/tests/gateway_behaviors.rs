@@ -3346,14 +3346,34 @@ async fn upgrading_core_does_not_migrate_compatible_destinations() {
 
 #[test]
 fn required_binding_rejects_unobservable_claude_before_listening() {
-    let output = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
-        .env_clear()
-        .env("PC_GATEWAY_SUBSCRIPTION", "claude")
-        .env("PC_GATEWAY_TARGET_BINDING", "required")
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unobservable internal sends"));
+    for (key, value) in [
+        ("PC_GATEWAY_SUBSCRIPTION", "claude"),
+        ("PC_GATEWAY_CHANNELS", r#"{"claude":{"adapter":"claude"}}"#),
+    ] {
+        let core = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        core.set_nonblocking(true).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
+            .env_clear()
+            .env(key, value)
+            .env("PC_GATEWAY_TARGET_BINDING", "required")
+            .env(
+                "PC_GATEWAY_CORE_BASE",
+                format!("http://{}", core.local_addr().unwrap()),
+            )
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{key}: {stderr}");
+        assert!(
+            stderr.contains("unobservable internal sends"),
+            "{key}: {stderr}"
+        );
+        assert_eq!(
+            core.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "{key}: Claude rejection must precede Core discovery"
+        );
+    }
 }
 
 #[tokio::test]
