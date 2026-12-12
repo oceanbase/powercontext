@@ -1,0 +1,38 @@
+plugins/knowledge-base/pc_knowledge_base/content.py
+  s_7f765d4c7223be::t_f4bba658097eac 748-759,773,832,837-842,851-852,1088-1095,1098-1099,1102-1103,1119,1125-1126,1132,1194-1218,1221
+  s_7f765d4c7223be::t_c4694f9fd8cc35 717-718,722-737
+plugins/knowledge-base/pc_knowledge_base/service.py
+  s_7f765d4c7223be::t_c7a179a4b84380 43,743
+tests/knowledge_base/test_table_header_links.py
+  s_7f765d4c7223be::t_44623147e1e3e3 430-452
+  s_7f765d4c7223be::t_955a3ad155ff65 426-429,453-505
+.github/workflows/e2e-harness.yml
+  s_7f765d4c7223be::t_95a7edf4c00e69 758
+tests/e2e/test_knowledge_base_context.py
+  s_7f765d4c7223be::t_300667fc83dc59 160-247
+tests/e2e/test_plugin_content_projection.py
+  s_7f765d4c7223be::t_690a89eea3d04e 1-73
+tests/knowledge_base/test_content_store.py
+  s_7f765d4c7223be::t_36e1591a7ef3d5 234-274
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d213659e112fc911b39fb675286fcbcb3f93959b",
+  "prompts": {},
+  "sessions": {
+    "s_7f765d4c7223be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215d1-561d-7c01-b28c-0a90a1cb0428",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_44623147e1e3e3": 3,
+    "t_c7a179a4b84380": 1,
+    "t_f4bba658097eac": 3
+  }
+}
