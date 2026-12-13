@@ -259,15 +259,6 @@ def _heading_level(element):
     return 1
 
 
-def _append_inline(parts, tail, collapse):
-    if not tail:
-        return
-    if collapse:
-        parts.append(re.sub(r"\s+", " ", tail))
-    elif tail.strip():
-        parts.append(tail)
-
-
 _PREFORMATTED_BREAKS = frozenset({
     "address",
     "article",
@@ -459,33 +450,48 @@ def _markdown_literal(text):
     return re.sub(r"(?<=[0-9])([.)])(?=\s)", r"\\\1", text)
 
 
-def _render(element, collapse):
+def _render(element, collapse):  # noqa: C901 - keep nested block boundaries in one traversal
     """Render element text, keeping block boundaries and explicit line breaks."""
     parts = []
-    if element.text:
-        parts.append(re.sub(r"\s+", " ", element.text) if collapse else element.text)
-    for child in element:
-        tag = child.tag if isinstance(child.tag, str) else None
-        if tag is None:
-            # Comments and processing instructions have no text, but their tail still separates siblings.
-            _append_inline(parts, child.tail, collapse)
-            continue
-        if tag == "lb":
-            parts.append("\n")
-            _append_inline(parts, child.tail, collapse)
-            continue
-        separated = _BLOCK_SEPARATORS.get(tag)
-        if separated is not None and parts:
-            parts.append(separated)
-        if tag == "table":
-            parts.append(_table_text(child)[0])
-        else:
-            parts.append(_render(child, collapse))
-        if separated is None:
-            _append_inline(parts, child.tail, collapse)
-        elif child.tail and child.tail.strip():
-            parts.append(separated)
-            parts.append(re.sub(r"\s+", " ", child.tail) if collapse else child.tail)
+    pending = ""
+
+    def append(text, *, tail=False):
+        nonlocal pending
+        if not text or (tail and not collapse and not text.strip()):
+            return
+        text = re.sub(r"\s+", " ", text) if collapse else text
+        if text.strip():
+            if pending and parts:
+                parts.append(pending)
+            pending = ""
+        parts.append(text)
+
+    def boundary(separator):
+        nonlocal pending
+        pending = max((pending, separator), key=lambda value: (value.count("\n"), len(value)))
+
+    def walk(node):
+        nonlocal pending
+        append(node.text)
+        for child in node:
+            tag = child.tag if isinstance(child.tag, str) else None
+            if tag == "lb":
+                parts.append("\n")
+                pending = ""
+            elif tag is not None:
+                separator = _BLOCK_SEPARATORS.get(tag, "")
+                # Keep one boundary across nested wrappers until visible content
+                # follows it. Empty nodes and comments cannot consume or repeat it.
+                boundary(separator)
+                if tag == "table":
+                    append(_table_text(child)[0])
+                else:
+                    walk(child)
+                boundary(separator)
+            # Comments and processing instructions contribute only their visible tail.
+            append(child.tail, tail=True)
+
+    walk(element)
     text = "".join(parts)
     return re.sub(r" *\n *", "\n", text) if collapse else text
 
@@ -772,7 +778,6 @@ _HTML_ADAPTER_SOURCE = tuple(
             _fenced_code,
             _markdown_literal,
             _heading_level,
-            _append_inline,
         ),
     )
 )
