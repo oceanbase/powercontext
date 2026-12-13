@@ -115,6 +115,25 @@ It does not measure model progress. Inspect `blocked_position`, `blocked_reason`
 `?before_revision=<next_before_revision>`. Use the current revision as `expected_revision` to change the rule
 or stop the subscription. On HTTP 409, read the current revision before deciding whether to retry.
 
+## Plan for large groups and short replies
+
+Reuse one Scope per group and one per consumer. Subscribing, stopping and delivering messages create no
+Scopes. If 64 people subscribe with `all`, one published message can add 64 references and 64 evidence
+bindings. Each consumer with processing enabled can incur its own model costs. For short messages, the
+references, grants and indexes can take more space than separate copies. Each subscription change also
+retains a revision.
+
+The worker checks up to 128 journal positions per subscription revision in a batch. With `related`, it still
+checks the interval for every subscriber, but only matching subscribers receive references. A group used
+only for storage and delivery can keep `processing_enabled` off.
+
+For a reply such as “Yes”, set `metadata.context_ref` to the earlier message in the same original Scope,
+for example `{"source_type":"content","source_id":"M1"}`. If the recipient needs M1, deliver it separately
+before the reply. Generation can add at most one earlier message per input, using only readable, eligible
+material already in the local journal through the window's upper bound. It uses spare slots and the same
+text and model budgets as the rest of the window. It never follows another hop or replays a completed
+window when M1 arrives late.
+
 ## Stop delivery or clear a message
 
 Stopping lets the worker finish the interval up to `stop_after` while the original grant remains valid.

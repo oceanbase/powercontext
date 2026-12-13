@@ -94,6 +94,14 @@ print(current, api("GET", inbox)["items"])
 
 分发水位表示已检查到的 journal 位置，包含规则跳过的消息，不代表模型加工进度。消息缺失时可检查 `blocked_position`、`blocked_reason`、`conflict_count` 和 `last_conflict_reason`。用 `?before_revision=<next_before_revision>` 翻阅更早的修订。修改规则或停止订阅时，把当前修订号传入 `expected_revision`。如果收到 HTTP 409，先读取当前修订，再决定是否重试。
 
+## 控制大群开销并为简短回复提供前文
+
+每个群和每个消费者各自复用一个 Scope。订阅、停止和消息分发都不会创建 Scope。如果 64 人都用 `all` 订阅，发布一条消息最多会增加 64 条引用和 64 条证据绑定。每个开启加工的消费者都可能独立产生模型费用。消息很短时，引用、授权记录和索引的总开销可能超过逐份复制。每次变更订阅还会保留一个修订。
+
+后台每批对每个订阅修订最多检查 128 个 journal 位置。使用 `related` 时，后台仍会为每位订阅者检查区间，但只给匹配的人写入引用。群只负责存储和分发时，可以关闭 `processing_enabled`。
+
+对于“可以”这样的回复，用 `metadata.context_ref` 指定同一原文 Scope 中的前文，例如 `{"source_type":"content","source_id":"M1"}`。如果接收方需要 M1，请在回复之前单独交付 M1。生成时每条输入最多补读一条前文，且前文必须在本次窗口上界内已进入本地 journal，仍可读且符合加工资格。补读使用窗口剩余名额，共用文本和模型预算。后台不会继续追溯，M1 迟到也不会触发已完成窗口的重放。
+
 ## 停止分发或清除消息
 
 停止订阅后，只要原授权有效，后台仍会处理到 `stop_after`。已经交付的引用仍可读取。重新建立订阅时，从那时的 journal 末尾开始。
