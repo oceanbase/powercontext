@@ -109,6 +109,23 @@ def _link_heading_matcher(query: str) -> Callable[[str], bool] | None:
     return matches
 
 
+def _auto_link_candidates(query, hits, keys):
+    # Only prioritize within the returned hits. Include digit-leading compound
+    # names without changing the identifier index or boosting the main ranking.
+    fragments = set(re.findall(r"(?<![a-z0-9])[a-z0-9]+(?:[._-][a-z0-9]+)+", query.lower()))
+    ranked = list(dict.fromkeys(keys))
+    if not fragments:
+        return ranked[:2]
+    pattern = re.compile(r"(?<![a-z0-9])(?:" + "|".join(map(re.escape, sorted(fragments))) + r")(?![a-z0-9])")
+    preferred = []
+    for hit, key in zip(hits, keys, strict=True):
+        filename = Path(hit["relative_path"] or "").name
+        heading = hit["heading_path"]
+        if pattern.search(filename.lower()) or (heading and pattern.search(heading[0].lower())):
+            preferred.append(key)
+    return list(dict.fromkeys([*preferred, *ranked[:2]]))
+
+
 def _link_evidence(row, target_path, heading=None):
     # A compact rendering of the *source citation*, even if its destination is not indexed.
     if heading is None:
@@ -118,7 +135,10 @@ def _link_evidence(row, target_path, heading=None):
             # The delimiter can also be part of a literal title. Keep the path when no outline is loaded.
             heading = path
     prefix = f"【{heading[:256]}】 " if heading else ""
-    return f"{prefix}{row['anchor_text']} → {target_path}"
+    anchor = row["anchor_text"]
+    if not row.get("target_fragment") and Path(target_path).stem in anchor.split():
+        return f"{prefix}{anchor}"
+    return f"{prefix}{anchor} → {target_path}"
 
 
 class _RequestReads:
@@ -1346,7 +1366,7 @@ class KnowledgeBase:
 
         auto_links = expand_links == "auto"
         matches_heading = _link_heading_matcher(query_text) if auto_links and hits else None
-        auto_docs = list(dict.fromkeys(hit_di_keys))[:2] if matches_heading else []
+        auto_docs = _auto_link_candidates(query_text, hits, hit_di_keys) if matches_heading else []
         index_keys = hit_di_keys if query_ids or include_outline else [key[:3] for key in sections] + auto_docs
         doc_index_by_key = await self.store.doc_index_rows(index_keys) if index_keys else {}
         if query_ids or include_outline:
@@ -1399,10 +1419,23 @@ class KnowledgeBase:
         if expand_links and hits:
             max_links = 10
             document_hits: dict[tuple[str, str, str], list[RetrievalHit]] = {}
+            auto_headings = {}
+            if matches_heading:
+                for key in auto_docs:
+                    index = doc_index_by_key.get(key)
+                    headings = {
+                        entry["section_key"]: path[-1]
+                        for entry in (index or {}).get("outline_json") or ()
+                        if (path := entry.get("heading_path")) and matches_heading(path[-1])
+                    }
+                    if headings:
+                        auto_headings[key] = headings
+                        if len(auto_headings) == 2:
+                            break
             citations = {}
             titles = {}
             for hit, key in zip(hits, hit_di_keys, strict=True):
-                if auto_links and (key not in auto_docs or key in document_hits):
+                if auto_links and (key not in auto_headings or key in document_hits):
                     continue
                 if hit["heading_path"]:
                     titles[key, hit["section_key"]] = hit["heading_path"][-1]
@@ -1412,15 +1445,7 @@ class KnowledgeBase:
                 coll_id = head.content.get("collection_id") or ""
                 rel_path = head.content.get("relative_path") or ""
                 related = []
-                headings = {}
-                if auto_links:
-                    index = doc_index_by_key.get((scope_id, doc_id, res_id))
-                    for entry in (index or {}).get("outline_json") or ():
-                        path = entry.get("heading_path")
-                        if matches_heading and path and matches_heading(path[-1]):
-                            headings[entry["section_key"]] = path[-1]
-                    if not headings:
-                        continue
+                headings = auto_headings.get((scope_id, doc_id, res_id), {})
                 out_rows = await self.store.links_out(
                     scope_id,
                     doc_id,
@@ -1429,6 +1454,11 @@ class KnowledgeBase:
                     section_keys=list(headings) if auto_links else None,
                     limit=max_links + 1,
                 )
+                # Avoid selecting arbitrary summaries by link hash in high fan-out sections.
+                summarize = auto_links and (
+                    len(out_rows) <= max_links and len({row["target_path"] for row in out_rows}) <= 2
+                )
+                summarized = set()
                 for lrow in out_rows:
                     if len(related) >= max_links:
                         break
@@ -1438,7 +1468,9 @@ class KnowledgeBase:
                         tgt_head = await active_head(scope_id, trow["document_id"])
                         if tgt_head is not None and tgt_head.content.get("result_id") == trow["result_id"]:
                             target_rev = tgt_head.ref.revision
-                            target_abstract = trow.get("abstract_text")
+                            if not auto_links or (summarize and lrow["target_path"] not in summarized):
+                                target_abstract = trow.get("abstract_text")
+                                summarized.add(lrow["target_path"])
                             break
                     related.append({
                         "direction": "out",
@@ -1447,7 +1479,7 @@ class KnowledgeBase:
                         "target_path": lrow["target_path"],
                         "target_fragment": lrow["target_fragment"],
                         "target_revision": target_rev,
-                        "target_abstract": None if auto_links else target_abstract,
+                        "target_abstract": target_abstract,
                     })
                     if auto_links:
                         related[-1]["evidence_text"] = _link_evidence(

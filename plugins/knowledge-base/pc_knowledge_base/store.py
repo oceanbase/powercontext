@@ -802,7 +802,11 @@ class Store:
             links.c.result_id == result,
         )
         if section_keys is not None:
-            stmt = stmt.where(links.c.source_section_key.in_(section_keys))
+            # Section identities are exact even on accent-insensitive native collations.
+            section = links.c.source_section_key
+            if self.backend != "sqlite":
+                section = section.collate("utf8mb4_bin")
+            stmt = stmt.where(section.in_(section_keys))
         if path_prefix:
             stmt = stmt.where(self._path_prefix_filter(links.c.target_path, path_prefix))
         if after_link_id:

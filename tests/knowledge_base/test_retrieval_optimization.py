@@ -865,6 +865,15 @@ def test_path_prefix_case_sensitivity_consistent_across_surfaces(tmp_path, backe
                 tree = await kb.kb_list_tree(SimpleNamespace(scope_id="s1", query={"prefix": [path]}))
                 assert [item["relative_path"] for item in tree["items"]] == [path + "a.md", path + "b.md"]
 
+            await ingest(
+                "accents",
+                "c",
+                "index.md",
+                "# Resume\n\n[good](first.md)\n\n# Résumé\n\n[other](second.md)",
+            )
+            hits, _ = await kb.search_with_signals(["s1"], "resume", "fts", 10, expand_links="auto")
+            assert [link["target_path"] for link in hits[0]["related_links"]] == ["first.md"]
+
     asyncio.run(scenario())
 
 

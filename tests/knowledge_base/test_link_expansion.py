@@ -91,7 +91,7 @@ def test_auto_selects_source_headings_before_limiting_and_preserves_scope(tmp_pa
     asyncio.run(scenario())
 
 
-def test_citation_direction_and_auto_no_summary(tmp_path):
+def test_citation_direction_and_resolved_summary(tmp_path):
     async def scenario():
         async with indexed_library(tmp_path) as (kb, store, ingest):
             await ingest("src", "a", "start.md", "# 集合\n\n## 联系人\n\n[小林](red.md)\n")
@@ -100,7 +100,7 @@ def test_citation_direction_and_auto_no_summary(tmp_path):
                 hits, _ = await kb.search_with_signals(["s1"], "联系人", "fts", 10, expand_links=option)
                 (outgoing,) = hits[0]["related_links"]
                 assert outgoing["target_revision"] == 1
-                assert bool(outgoing["target_abstract"]) == (option == 1)
+                assert "A long description" in outgoing["target_abstract"]
                 assert outgoing["evidence_text"] == "【联系人】 小林 → red.md"
             store.doc_index_rows = AsyncMock(wraps=store.doc_index_rows)
             hits, _ = await kb.search_with_signals(["s1"], "description", "fts", 10, expand_links=1)
@@ -141,5 +141,92 @@ def test_citations_batch_only_missing_hashed_titles_and_keep_literal_separator(t
             hits, _ = await kb.search_with_signals(["s1"], "budget", "fts", 10, expand_links=1)
             assert {link["evidence_text"] for hit in hits for link in hit["related_links"]} == expected
             store.doc_index_rows.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+def test_auto_uses_matching_active_summary_without_more_target_lookups(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            await ingest("guide", "a", "guide.md", "# Guide\n\n## Maintainers\n\n[Ada](ada.md) [Lin](lin.md)")
+            await ingest("one", "a", "ada.md", "# Ada\n\nRotations every Friday")
+            await ingest("two", "a", "lin.md", "# Lin\n\nOutside team")
+            store.doc_index_by_path = AsyncMock(wraps=store.doc_index_by_path)
+            hits, _ = await kb.search_with_signals(["s1"], "maintainers rotations", "fts", 10, expand_links="auto")
+            guide = next(h for h in hits if h["relative_path"] == "guide.md" and "related_links" in h)
+            links = {link["target_path"]: link for link in guide["related_links"]}
+            assert "Rotations" in links["ada.md"]["target_abstract"]
+            assert "Outside team" in links["lin.md"]["target_abstract"]
+            assert store.doc_index_by_path.await_count == 2
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fragment", ["2b_rev8", "chapter_2b_rev8.md"])
+def test_auto_can_expand_a_later_filename_match_without_reranking(tmp_path, fragment):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            for doc in ("alpha", "beta", "gamma"):
+                await ingest(doc, "a", doc + ".md", "# Owners\n\n[Maintainer](team.md)")
+            await ingest("ref", "a", "guide/chapter_2b_rev8.md", "# Owners\n\n[Directory](contacts.md)")
+            candidates = store.candidates
+
+            async def ranked(*args, **kwargs):
+                rows = await candidates(*args, **kwargs)
+                return [{**row, "score": 0.0 if row["document_id"] == "ref" else 1.0} for row in rows]
+
+            store.candidates = ranked
+            store.links_out = AsyncMock(wraps=store.links_out)
+            hits, _ = await kb.search_with_signals(
+                ["s1"], f"owners {fragment}", "fts", 10, expand_document=False, expand_links="auto"
+            )
+            assert len(hits) == 4 and hits[-1]["relative_path"] == "guide/chapter_2b_rev8.md"
+            assert hits[-1]["related_links"][0]["anchor_text"] == "Directory"
+            assert "related_links" in hits[0]
+            assert store.links_out.await_count == 2
+
+    asyncio.run(scenario())
+
+
+def test_auto_summary_deduplication_and_fanout_limit(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, _, ingest):
+            for name in ("blue", "red", "green"):
+                await ingest(name, "a", f"{name}.md", f"# Palette\n\nColour {name}")
+            await ingest("pair", "a", "pair.md", "# Pair\n\n[blue](blue.md) [another](blue.md#more)")
+            await ingest("many", "a", "many.md", "# Many\n\n[blue](blue.md) [red](red.md) [green](green.md)")
+            repeated = " ".join(f"[blue](blue.md#{i})" for i in range(11))
+            await ingest("long", "a", "long.md", "# Long\n\n" + repeated)
+            for name, count, expected in (("pair", 2, 1), ("many", 3, 0), ("long", 10, 0)):
+                for option in ("auto", 1):
+                    hits, _ = await kb.search_with_signals(["s1"], name, "fts", 10, expand_links=option)
+                    links = hits[0]["related_links"]
+                    assert len(links) == count
+                    assert hits[0]["links_truncated"] == (name == "long")
+                    assert all(link["target_revision"] == 1 for link in links)
+                    assert sum(bool(link["target_abstract"]) for link in links) == (
+                        expected if option == "auto" else len(links)
+                    )
+
+    asyncio.run(scenario())
+
+
+def test_compact_citation_keeps_heading_and_distinct_destinations(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, _, ingest):
+            await ingest(
+                "source",
+                "a",
+                "start.md",
+                "# Partners\n\n[core.v2 team](dir/core.v2.md) [score.v2](core.v2.md) [core.v2](core.v2.md#notes)",
+            )
+            for option in ("auto", 1):
+                hits, _ = await kb.search_with_signals(["s1"], "partners", "fts", 10, expand_links=option)
+                links = {link["anchor_text"]: link for link in hits[0]["related_links"]}
+                assert links["core.v2 team"]["evidence_text"] == "【Partners】 core.v2 team"
+                assert links["core.v2 team"]["target_path"] == "dir/core.v2.md"
+                assert links["score.v2"]["evidence_text"] == "【Partners】 score.v2 → core.v2.md"
+                assert links["core.v2"]["evidence_text"] == "【Partners】 core.v2 → core.v2.md"
+                assert links["core.v2"]["target_fragment"] == "notes"
 
     asyncio.run(scenario())
