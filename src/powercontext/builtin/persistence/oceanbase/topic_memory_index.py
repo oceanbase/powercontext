@@ -148,13 +148,14 @@ class OceanBaseTopicMemoryFTSIndex:
     async def initialize(self, connection: AsyncConnection, /) -> None:
         if connection.dialect.name != "mysql":
             raise TopicMemoryCapabilityError("oceanbase-fts")
-        await ensure_fulltext_index(connection, TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.name, _TOPIC_FTS_INDEX)
-        await ensure_fulltext_index(connection, TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE.name, _CHUNK_FTS_INDEX)
-        await connection.execute(
-            select(TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.artifact_id)
-            .where(match(TOPIC_MEMORY_ACTIVE_TOPICS_TABLE.c.searchable_text, against="powercontext"))
-            .limit(1)
-        )
+        for table, index_name in (
+            (TOPIC_MEMORY_ACTIVE_TOPICS_TABLE, _TOPIC_FTS_INDEX),
+            (TOPIC_MEMORY_ACTIVE_CHUNKS_TABLE, _CHUNK_FTS_INDEX),
+        ):
+            await ensure_fulltext_index(connection, table.name, index_name)
+            await connection.execute(
+                select(table.c.artifact_id).where(match(table.c.searchable_text, against="powercontext")).limit(1)
+            )
 
     async def replace(
         self,
@@ -391,7 +392,9 @@ class OceanBaseTopicMemoryVectorIndex:
                 )
         for attempt in range(len(_INDEX_DDL_RETRY_DELAYS) + 1):
             try:
-                await connection.run_sync(lambda sync: self._topic_index.create(sync, checkfirst=True))
+                from powercontext.builtin.persistence.oceanbase.schema import create_vector_index
+
+                await create_vector_index(connection, self._topic_index)
             except OperationalError as error:
                 if (
                     error.orig is None

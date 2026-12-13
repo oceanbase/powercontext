@@ -239,12 +239,12 @@ class OceanBaseAtomicMemoryIndex(RelationalAtomicMemoryIndex):
                 f"Atomic Memory uses {column_type!r}; expected {expected}. "
                 "Reconfigure the current vector column offline and rebuild vectors before vector search.",
             )
-        if self._vector_index is not None and not await connection.scalar(
-            _INDEX_EXISTS, {"index_name": _VECTOR_INDEX_NAME}
-        ):
+        if self._vector_index is not None:
             vector_index = self._vector_index
             try:
-                await connection.run_sync(lambda sync: vector_index.create(sync, checkfirst=False))
+                from powercontext.builtin.persistence.oceanbase.schema import create_vector_index
+
+                await create_vector_index(connection, vector_index)
             except SQLAlchemyError as error:
                 raise AtomicMemoryIndexError(
                     "oceanbase-vector", "OceanBase native Atomic Memory vector index is unavailable"

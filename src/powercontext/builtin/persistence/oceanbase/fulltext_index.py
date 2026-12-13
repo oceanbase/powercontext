@@ -38,7 +38,9 @@ async def ensure_fulltext_index(connection: AsyncConnection, table_name: str, in
         if int(count or 0):
             return
         try:
-            await connection.exec_driver_sql(f"CREATE FULLTEXT INDEX {index_name} ON {table_name} (searchable_text)")
+            await connection.exec_driver_sql(
+                f"CREATE FULLTEXT INDEX IF NOT EXISTS {index_name} ON {table_name} (searchable_text)"
+            )
         except OperationalError as error:
             # OceanBase maps a NOWAIT DDL lock conflict to MySQL 1205.
             # Retry only this idempotent DDL, checking for an index another
