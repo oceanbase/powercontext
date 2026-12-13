@@ -17,10 +17,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncIterator, Callable
 from hashlib import sha256
 from itertools import groupby
-from operator import itemgetter
 from time import perf_counter
 
 from pydantic import BaseModel, Field
@@ -33,13 +32,18 @@ from powercontext.builtin.artifacts.atomic_memory.models import (
     AtomicMemory,
     AtomicMemoryContent,
     AtomicMemoryRecord,
+    AtomicMemoryState,
     AtomicMemoryStateValue,
 )
 from powercontext.builtin.artifacts.memory.canonical import canonical_json
 from powercontext.builtin.artifacts.search import analyze_text
 from powercontext.builtin.inference import EmbeddingModel
+from powercontext.builtin.persistence.artifact_governance import decode_artifact_governance
 from powercontext.builtin.persistence.artifacts import ArtifactRepository
-from powercontext.builtin.persistence.atomic_memory import AtomicMemoryStateRepository
+from powercontext.builtin.persistence.atomic_memory import (
+    AtomicMemoryStateRepository,
+    _atomic_state,
+)
 from powercontext.builtin.persistence.atomic_memory_evidence import (
     AtomicMemoryEvidenceAnnotation,
     AtomicMemoryEvidenceRepository,
@@ -52,8 +56,7 @@ from powercontext.builtin.persistence.atomic_memory_index import (
     atomic_memory_embedding_input_hash,
     atomic_memory_profile_fingerprint,
     drop_obsolete_atomic_memory_projection,
-    load_atomic_memory_tags,
-    load_atomic_memory_tags_many,
+    load_verification_tags,
 )
 from powercontext.builtin.persistence.atomic_memory_index_schema import (
     ATOMIC_MEMORY_EVIDENCE_PROJECTION_TABLE,
@@ -146,9 +149,11 @@ async def _evidence_history(
     sources: SourceRepository | None,
     *,
     selected_scope: str | None = None,
-) -> AsyncIterator[AtomicMemoryEvidenceAnnotation]:
+) -> AsyncIterator[tuple[AtomicMemoryEvidenceAnnotation, ...]]:
     table = ARTIFACTS_TABLE
     evidence = AtomicMemoryEvidenceRepository()
+    if connection.dialect.name == "sqlite":
+        batch_size = min(batch_size, 400)
     after: tuple[str, str, int] | None = None
     while True:
         statement = select(*ARTIFACT_REVISION_COLUMNS).where(table.c.family == AtomicMemory.family)
@@ -188,6 +193,7 @@ async def _evidence_history(
                 by_revision.setdefault((str(row["artifact_id"]), int(row["revision"])), []).append(
                     SourceRef(source_type=row["source_type"], source_id=row["source_id"])
                 )
+            inputs = []
             for row in revisions:
                 reference = ArtifactRef(
                     family=AtomicMemory.family, artifact_id=str(row.artifact_id), revision=int(row.revision)
@@ -195,14 +201,9 @@ async def _evidence_history(
                 AtomicMemoryContent.model_validate(artifacts.decode_content(row._mapping))
                 # Evidence binds exact Source identities, independently of citation
                 # positions introduced by a later schema revision.
-                yield await evidence.verify(
-                    connection,
-                    scope_id,
-                    reference,
-                    by_revision.get((reference.artifact_id, reference.revision), ()),
-                    sources=sources,
-                )
+                inputs.append((reference, by_revision.get((reference.artifact_id, reference.revision), ())))
                 after = scope_id, reference.artifact_id, reference.revision
+            yield await evidence.verify_many(connection, scope_id, inputs, sources=sources)
 
 
 def _obsolete_evidence():
@@ -233,9 +234,10 @@ async def rebuild_atomic_memory_evidence(
     if isinstance(batch_size, bool) or not 1 <= batch_size <= 1000:
         raise AtomicMemoryIndexError("batch-size", "Projection rebuild batch size must be between 1 and 1000")
     artifacts = ArtifactRepository((AtomicMemory,))
-    async for annotation in _evidence_history(connection, artifacts, batch_size, sources, selected_scope=scope_id):
-        guard()
-        await index.project_evidence(connection, annotation)
+    async for batch in _evidence_history(connection, artifacts, batch_size, sources, selected_scope=scope_id):
+        for annotation in batch:
+            guard()
+            await index.project_evidence(connection, annotation)
     table = ATOMIC_MEMORY_EVIDENCE_PROJECTION_TABLE
     statement = table.delete().where(_obsolete_evidence())
     if scope_id is not None:
@@ -252,15 +254,18 @@ async def _verify_history(
     require_projection: bool,
 ) -> dict[str, int]:
     revisions = neutral_sources = differing = 0
-    async for annotation in _evidence_history(connection, artifacts, batch_size, sources):
-        revisions += 1
+    async for batch in _evidence_history(connection, artifacts, batch_size, sources):
+        revisions += len(batch)
         neutral_sources += sum(
             source.declaration.authority == "untrusted" and source.declaration.verification == "unknown"
+            for annotation in batch
             for source in annotation.sources
         )
         if require_projection:
-            projected = await index.read_evidence_projection(connection, annotation.scope_id, annotation.artifact_ref)
-            differing += projected != annotation
+            projected = await index.read_evidence_projections(
+                connection, batch[0].scope_id, tuple(item.artifact_ref for item in batch)
+            )
+            differing += sum(expected != actual for expected, actual in zip(batch, projected, strict=True))
     counts = {"historical_revisions": revisions, "neutral_sources": neutral_sources}
     if require_projection:
         counts["evidence_projection_differences"] = differing + int(
@@ -272,39 +277,33 @@ async def _verify_history(
     return counts
 
 
-async def _record(
-    connection: AsyncConnection,
-    artifacts: ArtifactRepository,
-    scope_id: str,
-    artifact_id: str,
-    *,
-    for_update: bool,
-) -> AtomicMemoryRecord:
-    state_repository = AtomicMemoryStateRepository()
-    state = await state_repository.get(connection, scope_id, artifact_id)
-    if for_update:
-        await state_repository.require_summary(connection, scope_id, artifact_id, state)
-    # Projection repair needs only exact content and authoritative state. Historical
-    # migration checkpoints must not depend on lineage tables added by later steps.
+def _current_records():
+    # Historical migration checkpoints may predate lineage and revision metadata.
     heads, bodies = ARTIFACT_HEADS_TABLE, ARTIFACTS_TABLE
-    statement = (
-        select(heads.c.artifact_id, heads.c.family, heads.c.revision, bodies.c.content)
+    return (
+        select(
+            heads.c.scope_id,
+            heads.c.family,
+            heads.c.artifact_id,
+            heads.c.revision,
+            heads.c.lifecycle_state,
+            heads.c.replacement_artifact_id,
+            heads.c.merged_into_id,
+            heads.c.governance_generation,
+            bodies.c.content,
+        )
         .select_from(
             heads.outerjoin(
                 bodies,
                 and_(*(heads.c[name] == bodies.c[name] for name in ("scope_id", "family", "artifact_id", "revision"))),
             )
         )
-        .where(
-            heads.c.scope_id == scope_id,
-            heads.c.family == AtomicMemory.family,
-            heads.c.artifact_id == artifact_id,
-        )
+        .where(heads.c.family == AtomicMemory.family)
     )
-    if for_update:
-        statement = statement.with_for_update()
-    row = (await connection.execute(statement)).mappings().one_or_none()
-    if row is None or row["content"] is None:
+
+
+def _decode_record(artifacts: ArtifactRepository, row: RowMapping, state: AtomicMemoryState) -> AtomicMemoryRecord:
+    if row["content"] is None:
         raise AtomicMemoryIndexError("authority-content", "Atomic Memory head has no authoritative content")
     artifact = AtomicMemory(
         artifact_id=str(row["artifact_id"]),
@@ -312,6 +311,20 @@ async def _record(
         content=AtomicMemoryContent.model_validate(artifacts.decode_content(row)),
     )
     return AtomicMemoryRecord(artifact=artifact, state=state)
+
+
+async def _locked_record(
+    connection: AsyncConnection, artifacts: ArtifactRepository, scope_id: str, artifact_id: str
+) -> AtomicMemoryRecord:
+    state_repository = AtomicMemoryStateRepository()
+    state = await state_repository.get(connection, scope_id, artifact_id)
+    await state_repository.require_summary(connection, scope_id, artifact_id, state)
+    heads = ARTIFACT_HEADS_TABLE.c
+    statement = _current_records().where(heads.scope_id == scope_id, heads.artifact_id == artifact_id).with_for_update()
+    row = (await connection.execute(statement)).mappings().one_or_none()
+    if row is None:
+        raise AtomicMemoryIndexError("authority-content", "Atomic Memory head has no authoritative content")
+    return _decode_record(artifacts, row, state)
 
 
 def _obsolete_current(index: AtomicMemoryIndex):
@@ -328,16 +341,14 @@ def _obsolete_current(index: AtomicMemoryIndex):
     )
 
 
-async def _projection_differences(
+def _projection_differences(
     connection: AsyncConnection,
     index: AtomicMemoryIndex,
-    scope_id: str,
     record: AtomicMemoryRecord,
     row: RowMapping,
     *,
-    tags: tuple[str, ...] | None = None,
+    tags: tuple[str, ...],
 ) -> list[str]:
-    artifact_id = record.ref.artifact_id
     content = record.artifact.content
     profile = index.capabilities.embedding_profile
     fingerprint = None if profile is None else atomic_memory_profile_fingerprint(profile)
@@ -356,8 +367,6 @@ async def _projection_differences(
         else atomic_memory_embedding_input_hash(content.kind, content.text),
     }
     differing = [name for name, value in expected.items() if row[name] != value]
-    if tags is None:
-        tags = await load_atomic_memory_tags(connection, scope_id, artifact_id, for_update=False)
     if tuple(json.loads(row["tag_keys"])) != tags:
         differing.append("tag_keys")
     if (row["embedding"] is None) != (profile is None):
@@ -401,17 +410,32 @@ def _verification_columns(index: AtomicMemoryIndex, available: set[str], dialect
     return projection_columns
 
 
-async def _load_verification_tags(
-    connection: AsyncConnection, identities: Iterable[tuple[str, str]]
-) -> dict[tuple[str, str], tuple[str, ...]]:
-    # Filtering the ordered identity page keeps each scope's IDs contiguous.
-    tags = {}
-    for scope_id, group in groupby(identities, key=itemgetter(0)):
-        scoped_tags = await load_atomic_memory_tags_many(
-            connection, scope_id, tuple(artifact_id for _, artifact_id in group), for_update=False
-        )
-        tags.update(((scope_id, artifact_id), keys) for artifact_id, keys in scoped_tags.items())
-    return tags
+async def _verification_pages(
+    connection: AsyncConnection, artifacts: ArtifactRepository, batch_size: int
+) -> AsyncIterator[dict[tuple[str, str], AtomicMemoryRecord]]:
+    """Scan authoritative records in the caller's snapshot, including inactive heads."""
+    after = None
+    # Two bound values per identity must fit older SQLite parameter limits.
+    page_size = min(batch_size, 400) if connection.dialect.name == "sqlite" else batch_size
+    heads = ARTIFACT_HEADS_TABLE.c
+    page = _current_records().order_by(heads.scope_id, heads.artifact_id).limit(page_size)
+    while True:
+        statement = page
+        if after is not None:
+            statement = statement.where(tuple_(heads.scope_id, heads.artifact_id) > after)
+        rows = (await connection.execute(statement)).mappings().all()
+        if not rows:
+            break
+        after = (str(rows[-1]["scope_id"]), str(rows[-1]["artifact_id"]))
+        active_records = {}
+        for row in rows:
+            state = _atomic_state(decode_artifact_governance(row))
+            # Decode inactive bodies too: corrupt history must still fail verification.
+            record = _decode_record(artifacts, row, state)
+            if state.state is AtomicMemoryStateValue.ACTIVE:
+                active_records[str(row["scope_id"]), str(row["artifact_id"])] = record
+        if active_records:
+            yield active_records
 
 
 async def verify_atomic_memory_current(
@@ -454,41 +478,28 @@ async def verify_atomic_memory_current(
         errors.append(
             f"{history_counts['evidence_projection_differences']} evidence projections differ from retained history"
         )
-    after = None
     active = 0
-    # Two bound values per identity must fit older SQLite parameter limits.
-    page_size = min(batch_size, 400) if connection.dialect.name == "sqlite" else batch_size
-    while batch := await _identity_batch(connection, after, page_size):
-        # The caller owns the same consistent snapshot used for authority reads.
-        # Bound the projection read to this page; preserve every per-row verdict.
+    async for active_records in _verification_pages(connection, artifacts, batch_size):
         projected = {
             (str(row["scope_id"]), str(row["artifact_id"])): row
             for row in (
                 await connection.execute(
                     select(*projection_columns).where(
-                        tuple_(index.table.c.scope_id, index.table.c.artifact_id).in_(batch)
+                        tuple_(index.table.c.scope_id, index.table.c.artifact_id).in_(tuple(active_records))
                     )
                 )
             ).mappings()
         }
-        active_records = {}
-        for scope_id, artifact_id in batch:
-            record = await _record(connection, artifacts, scope_id, artifact_id, for_update=False)
-            if record.state.state is AtomicMemoryStateValue.ACTIVE:
-                active_records[scope_id, artifact_id] = record
-        tags = await _load_verification_tags(connection, (key for key in active_records if key in projected))
+        tags = await load_verification_tags(connection, tuple(key for key in active_records if key in projected))
         active += len(active_records)
         for (scope_id, artifact_id), record in active_records.items():
             row = projected.get((scope_id, artifact_id))
             if row is None:
                 errors.append(f"{scope_id}/{artifact_id}: active projection is missing")
                 continue
-            differing = await _projection_differences(
-                connection, index, scope_id, record, row, tags=tags[scope_id, artifact_id]
-            )
+            differing = _projection_differences(connection, index, record, row, tags=tags[scope_id, artifact_id])
             if differing:
                 errors.append(f"{scope_id}/{artifact_id}: projection differs: {', '.join(differing)}")
-        after = batch[-1]
     obsolete = int(
         await connection.scalar(select(func.count()).select_from(index.table).where(_obsolete_current(index))) or 0
     )
@@ -539,7 +550,7 @@ async def rebuild_atomic_memory_current(
     while batch := await _identity_batch(connection, after, batch_size):
         guard()
         for scope_id, artifact_id in batch:
-            record = await _record(connection, artifacts, scope_id, artifact_id, for_update=True)
+            record = await _locked_record(connection, artifacts, scope_id, artifact_id)
             if record.state.state is AtomicMemoryStateValue.ACTIVE:
                 await publisher.publish(connection, scope_id, record, await publisher.prepare(record.artifact.content))
             else:
@@ -601,7 +612,7 @@ async def rebuild_atomic_memory_projection(
             break
         for scope_id, artifact_id in batch:
             async with database.transaction() as connection:
-                before = await _record(connection, artifacts, scope_id, artifact_id, for_update=True)
+                before = await _locked_record(connection, artifacts, scope_id, artifact_id)
             prepared = (
                 await publisher.prepare(before.artifact.content)
                 if before.state.state is AtomicMemoryStateValue.ACTIVE
@@ -609,7 +620,7 @@ async def rebuild_atomic_memory_projection(
             )
             async with database.transaction() as connection:
                 await artifacts.lock_heads(connection, scope_id, (before.ref,))
-                current = await _record(connection, artifacts, scope_id, artifact_id, for_update=True)
+                current = await _locked_record(connection, artifacts, scope_id, artifact_id)
                 if current.as_read() != before.as_read():
                     raise AtomicMemoryIndexError(
                         "rebuild-conflict", "Atomic Memory authority changed during projection preparation"

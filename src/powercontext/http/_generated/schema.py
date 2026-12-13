@@ -3902,7 +3902,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "name": "operation",
                         "in": "query",
                         "required": False,
-                        "schema": {"type": "string", "enum": ["refine_experience", "derive_skill"]},
+                        "schema": {"$ref": "#/components/schemas/DreamOperation"},
                     },
                     {"name": "cursor", "in": "query", "required": False, "schema": {"type": "string"}},
                     {
@@ -3914,6 +3914,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 ],
                 "responses": {
                     "426": {"$ref": "#/components/responses/ClientUpgradeRequired"},
+                    "400": {"$ref": "#/components/responses/BadRequest"},
                     "200": {
                         "description": "The requested Dream state.",
                         "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
@@ -8447,7 +8448,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "input_manifest": {"$ref": "#/components/schemas/DreamInputManifest", "nullable": True},
                     "usage": {"$ref": "#/components/schemas/DreamUsage"},
                     "budget": {"$ref": "#/components/schemas/DreamBudget"},
-                    "prompt_version": {"type": "string", "default": "powercontext.dream.v1.4"},
+                    "prompt_version": {"type": "string", "default": "powercontext.dream.v1.5"},
                     "model_config_id": {"type": "string", "nullable": True},
                     "historical_data": {
                         "additionalProperties": True,

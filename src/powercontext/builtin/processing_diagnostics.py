@@ -58,6 +58,7 @@ class ProcessingFailureReason(StrEnum):
     RATE_LIMIT = "rate_limit"
     TIMEOUT = "timeout"
     SCHEMA_INVALID = "schema_invalid"
+    JSON_INVALID = "json_invalid"
     PROVIDER_UNAVAILABLE = "provider_unavailable"
     CONFIGURATION = "configuration"
     INVALID_OUTPUT = "invalid_output"
@@ -72,6 +73,8 @@ _TEXT_LIMITS = {
     "finish_reason": 64,
     "failure_location": 128,
     "cause_exception_type": 128,
+    "validation_rule": 96,
+    "invalid_fields": 512,
 }
 
 
@@ -118,6 +121,8 @@ class ProcessingDiagnostics:
     finish_reason: str | None = None
     failure_location: str | None = None
     cause_exception_type: str | None = None
+    validation_rule: str | None = None
+    invalid_fields: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "stage", _enum(ProcessingStage, self.stage))
@@ -145,6 +150,8 @@ class ProcessingDiagnostics:
             "finish_reason",
             "failure_location",
             "cause_exception_type",
+            "validation_rule",
+            "invalid_fields",
         ):
             value = getattr(self, name)
             if value is not None:
