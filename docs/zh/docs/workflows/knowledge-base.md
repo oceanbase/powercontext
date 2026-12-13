@@ -23,29 +23,39 @@ description: 导入 Markdown 和图片，维护文档版本，并跨知识库 Sc
 
 插件采用复制安装：只安装 Python extra 不会启用插件。Server 与 Worker 必须使用相同的 Python 环境、插件文件和本地文件系统。
 
-1. 确认正在运行的版本。`powercontext --version` 输出 CLI 版本，运行中的 Server 在 `GET /v1/server-info` 中返回 `package_version`。请在下列步骤中使用现有 Server 的地址：
+1. 确认正在运行的版本。将 `SERVER_URL` 设为现有 Server 的地址，后续步骤沿用该地址。
 
    ```bash
    SERVER_URL=http://127.0.0.1:8000
-   powercontext --version
+   ```
+
+   启用强制鉴权时，将 shell 中的 `POWERCONTEXT_TOKEN` 设为该部署中具有 `server.observe` 权限的 Bearer token：
+
+   ```bash
+   curl --fail -H "Authorization: Bearer $POWERCONTEXT_TOKEN" "$SERVER_URL/v1/server-info"
+   ```
+
+   如果 `POWERCONTEXT_SERVER_ACCESS_MODE=disabled`，省略认证请求头：
+
+   ```bash
    curl --fail "$SERVER_URL/v1/server-info"
    ```
 
-2. 获取同一发布 tag（`powercontext-v<版本>`）的插件文件。在该 tag 的检出目录中，把 extra 安装到 Server 与 Worker 实际使用的环境：
+2. 将 shell 中的 `SERVER_VERSION` 设为上述响应中的 `package_version`（例如 `SERVER_VERSION=1.6.2`）。本地 CLI 的版本可能不同。请使用匹配的发布 tag，并将同一版本的软件包和 extra 安装到 Server 与 Worker 实际使用的环境：
 
    ```bash
-   git clone --depth 1 --branch "powercontext-v$(powercontext --version)" https://github.com/oceanbase/powercontext.git
+   git clone --depth 1 --branch "powercontext-v${SERVER_VERSION}" https://github.com/oceanbase/powercontext.git
    cd powercontext
-   uv pip install "powercontext[server,knowledge-base]==$(powercontext --version)" --python /path/to/server/python
+   uv pip install "powercontext[server,knowledge-base]==${SERVER_VERSION}" --python /path/to/server/python
    ```
 
    若使用 `uv tool` 安装，可改为在原工具环境中重装同一版本并加入 extra：
 
    ```bash
-   uv tool install --force "powercontext[cli,server,knowledge-base]==1.6.2"
+   uv tool install --force "powercontext[cli,server,knowledge-base]==${SERVER_VERSION}"
    ```
 
-   请把 `1.6.2` 替换为第 1 步确认的版本。插件 README（[v1.6.2 示例](https://github.com/oceanbase/powercontext/blob/powercontext-v1.6.2/plugins/knowledge-base/README.md)）也列出了依赖与目录安装步骤。
+   插件 README（[v1.6.2 示例](https://github.com/oceanbase/powercontext/blob/powercontext-v1.6.2/plugins/knowledge-base/README.md)）也列出了依赖与目录安装步骤。
 
 3. 把插件内容（保留目录名 `knowledge-base`）复制到 Server 配置的插件目录：
 

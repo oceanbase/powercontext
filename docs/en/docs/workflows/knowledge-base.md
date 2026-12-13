@@ -38,31 +38,42 @@ Office, and other formats are not parsed in this release.
 The plugin is copy-installed: installing the Python extra alone does not enable it. Server and Workers must use
 the same Python environment, plugin files, and local filesystem.
 
-1. Identify the running release. `powercontext --version` prints the CLI version, and the running Server reports
-   `package_version` from `GET /v1/server-info`. Use your existing Server's address throughout these steps:
+1. Identify the running release. Set `SERVER_URL` to your existing Server's address and use it throughout these steps.
 
    ```bash
    SERVER_URL=http://127.0.0.1:8000
-   powercontext --version
+   ```
+
+   With enforced authentication, set `POWERCONTEXT_TOKEN` in your shell to the deployment's Bearer token with
+   `server.observe` permission:
+
+   ```bash
+   curl --fail -H "Authorization: Bearer $POWERCONTEXT_TOKEN" "$SERVER_URL/v1/server-info"
+   ```
+
+   If `POWERCONTEXT_SERVER_ACCESS_MODE=disabled`, omit the authorization header:
+
+   ```bash
    curl --fail "$SERVER_URL/v1/server-info"
    ```
 
-2. Obtain the plugin files from the matching release tag, `powercontext-v<version>`. From a checkout of that tag, install
-   the extra into the environment used by the Server and Workers:
+2. Set `SERVER_VERSION` in your shell to `package_version` from that response (for example, `SERVER_VERSION=1.6.2`).
+   The local CLI may report a different version. Use the matching release tag and install the same package version
+   with the extra into the environment used by the Server and Workers:
 
    ```bash
-   git clone --depth 1 --branch "powercontext-v$(powercontext --version)" https://github.com/oceanbase/powercontext.git
+   git clone --depth 1 --branch "powercontext-v${SERVER_VERSION}" https://github.com/oceanbase/powercontext.git
    cd powercontext
-   uv pip install "powercontext[server,knowledge-base]==$(powercontext --version)" --python /path/to/server/python
+   uv pip install "powercontext[server,knowledge-base]==${SERVER_VERSION}" --python /path/to/server/python
    ```
 
    For a `uv tool` installation, reinstall the same version with the extra instead:
 
    ```bash
-   uv tool install --force "powercontext[cli,server,knowledge-base]==1.6.2"
+   uv tool install --force "powercontext[cli,server,knowledge-base]==${SERVER_VERSION}"
    ```
 
-   Replace `1.6.2` with the version identified in step 1. The [plugin README](https://github.com/oceanbase/powercontext/blob/powercontext-v1.6.2/plugins/knowledge-base/README.md)
+   The [v1.6.2 plugin README](https://github.com/oceanbase/powercontext/blob/powercontext-v1.6.2/plugins/knowledge-base/README.md)
    lists the same dependency and directory steps.
 
 3. Stage the plugin contents under the configured plugin directory, keeping the directory name `knowledge-base`:
