@@ -36,7 +36,7 @@ var ClientError = class extends Error {
 		this.requestId = requestId;
 	}
 };
-var TransportError = class extends ClientError {
+var UnavailableError = class extends ClientError {
 	path;
 	constructor(path, cause) {
 		super(`request to ${path} failed`);
@@ -44,7 +44,6 @@ var TransportError = class extends ClientError {
 		this.cause = cause;
 	}
 };
-var UnavailableError = class extends TransportError {};
 var RequestTimeoutError = class extends UnavailableError {};
 var InvalidResponseError = class extends ClientError {
 	constructor(path, requestId) {
@@ -2089,8 +2088,9 @@ var PowerContextClient = class {
 		const spec = OPERATIONS[id];
 		const prepared = prepareRequest(spec, payload);
 		const timeoutSignal = createTimeoutSignal(this.options.requestTimeoutMs);
+		const requestSignal = signal ? combineSignals([timeoutSignal, signal]) : timeoutSignal;
 		try {
-			const response = await this.fetchImpl(this.url(prepared), this.init(spec, prepared, combineSignals(signal ? [timeoutSignal, signal] : [timeoutSignal])));
+			const response = await this.fetchImpl(this.url(prepared), this.init(spec, prepared, requestSignal));
 			const success = response.status >= 200 && response.status < 300 || hasStatus(spec.successStatuses, response.status);
 			if (isRedirect(response.status) && !success) throw new InvalidResponseError(spec.path);
 			const bytes = await readLimitedBody(response);
@@ -2130,7 +2130,7 @@ var PowerContextClient = class {
 			}
 		} catch (error) {
 			if (error instanceof ServerResponseError || error instanceof InvalidResponseError || error instanceof UnknownOperationError) throw error;
-			if (timeoutSignal.aborted && !signal?.aborted) throw new RequestTimeoutError(prepared.path, error);
+			if (timeoutSignal.aborted && requestSignal.reason === timeoutSignal.reason) throw new RequestTimeoutError(prepared.path, error);
 			throw new UnavailableError(prepared.path, error);
 		}
 	}
