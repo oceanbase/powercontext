@@ -38,6 +38,7 @@ Gateway 的[请求 Scope](../operate/deploy-server.md#gateway-请求-scope) 与�
 | Agent Host | 维护归属 | 接入方式 | 可用状态 |
 | --- | --- | --- | --- |
 | [Codex](codex.md) | `official` | Prompt Hook + MCP + Skill | `master_only` |
+| [Antigravity](antigravity.md) | `community` | Lifecycle Hooks + MCP + Skill | `master_only` |
 | [Claude Code](claude-code.md) | `community` | Prompt Hook + MCP + Skill | `master_only` |
 | [DeepSeek Harness](dsh.md) | `community` | HTTP plugin + pc_* + /pc | `master_only` |
 | [Hermes](hermes.md) | `community` | MemoryProvider + /pc | `master_only` |
@@ -79,6 +80,7 @@ powercontext setup
 
 | 宿主 | 自动输入边界 | 关闭捕获 |
 | --- | --- | --- |
+| Antigravity | `PreInvocation` 的 `lastUserInput` 文本（含 `<USER_REQUEST>` 时解包） | `POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS=false` 或 setup `--no-capture-prompts` |
 | Claude Code | `UserPromptSubmit` 文本 | `POWERCONTEXT_CLAUDE_CAPTURE_PROMPTS=false` 或 setup `--no-capture-prompts` |
 | Codex | `UserPromptSubmit` 文本 | `POWERCONTEXT_CODEX_CAPTURE_PROMPTS=false` |
 | DSH | 每轮模型调用前消息中的用户文本 | `POWERCONTEXT_DSH_CAPTURE_PROMPTS=false` |
