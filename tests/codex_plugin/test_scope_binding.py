@@ -27,7 +27,7 @@ from http.client import BadStatusLine, HTTPMessage
 from pathlib import Path
 from types import ModuleType
 from typing import Any
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 import pytest
 from fastmcp import Client
@@ -404,7 +404,71 @@ def test_pre_tool_hook_names_missing_permission_for_a_denied_credential(
     assert "403" in str(result["permissionDecisionReason"])
 
 
-def test_pre_tool_hook_keeps_the_binding_reason_for_a_transport_failure(
+@pytest.mark.parametrize(
+    ("status", "code", "reason"),
+    [
+        (404, "scope_not_found", "No Scope matched"),
+        (409, "scope_binding_target_missing", "missing Scope"),
+        (502, None, "HTTP 502"),
+        (503, None, "HTTP 503"),
+        (504, None, "HTTP 504"),
+        (404, "unrelated", "HTTP 404"),
+    ],
+)
+def test_pre_tool_hook_explains_resolution_status_without_echoing_server_content(
+    bind_tools_module: ModuleType,
+    scope_binding_client: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    code: str | None,
+    reason: str,
+) -> None:
+    def fail(*_args, **_kwargs):
+        body = json.dumps({"error": {"code": code, "message": "private detail"}}).encode()
+        raise HTTPError("http://private/resolve", status, "private", HTTPMessage(), io.BytesIO(body))
+
+    monkeypatch.setattr(scope_binding_client, "open_bounded", fail)
+    result = _run_hook(bind_tools_module, monkeypatch)
+    assert result["permissionDecision"] == "deny"
+    message = str(result["permissionDecisionReason"])
+    assert reason in message
+    assert "private" not in message
+
+
+@pytest.mark.parametrize("failure", [TimeoutError("private"), URLError(TimeoutError("private"))])
+def test_pre_tool_hook_reports_a_lookup_timeout(
+    bind_tools_module: ModuleType,
+    scope_binding_client: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: OSError,
+) -> None:
+    def fail(*_args, **_kwargs):
+        raise failure
+
+    monkeypatch.setattr(scope_binding_client, "open_bounded", fail)
+    result = _run_hook(bind_tools_module, monkeypatch)
+    assert result["permissionDecision"] == "deny"
+    assert "timed out" in str(result["permissionDecisionReason"])
+    assert "private" not in str(result["permissionDecisionReason"])
+
+
+@pytest.mark.parametrize("body", [b"not JSON", b'{"scope_id":""}'])
+def test_pre_tool_hook_reports_an_invalid_scope_response(
+    bind_tools_module: ModuleType,
+    scope_binding_client: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    body: bytes,
+) -> None:
+    class Response(io.BytesIO):
+        status = 200
+
+    monkeypatch.setattr(scope_binding_client, "open_bounded", lambda *_args, **_kwargs: Response(body))
+    result = _run_hook(bind_tools_module, monkeypatch)
+    assert result["permissionDecision"] == "deny"
+    assert "invalid response" in str(result["permissionDecisionReason"])
+
+
+def test_pre_tool_hook_names_a_transport_failure(
     bind_tools_module: ModuleType,
     scope_binding_client: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -416,7 +480,7 @@ def test_pre_tool_hook_keeps_the_binding_reason_for_a_transport_failure(
     )
 
     assert result["permissionDecision"] == "deny"
-    assert result["permissionDecisionReason"] == bind_tools_module._BINDING_FAILURE_REASON
+    assert "unavailable" in str(result["permissionDecisionReason"])
 
 
 def test_pre_tool_hook_keeps_the_binding_reason_for_a_protocol_failure(
@@ -433,7 +497,7 @@ def test_pre_tool_hook_keeps_the_binding_reason_for_a_protocol_failure(
     assert result["permissionDecisionReason"] == bind_tools_module._BINDING_FAILURE_REASON
 
 
-def test_pre_tool_hook_keeps_the_binding_reason_for_an_unclassified_status(
+def test_pre_tool_hook_preserves_an_unclassified_http_status(
     bind_tools_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -444,7 +508,7 @@ def test_pre_tool_hook_keeps_the_binding_reason_for_an_unclassified_status(
     )
 
     assert result["permissionDecision"] == "deny"
-    assert result["permissionDecisionReason"] == bind_tools_module._BINDING_FAILURE_REASON
+    assert "HTTP 500" in str(result["permissionDecisionReason"])
 
 
 @pytest.mark.parametrize(

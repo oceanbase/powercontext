@@ -37,6 +37,7 @@ from .host_profile import HostProfile
 from .scope_binding_errors import (
     ScopeBindingError,
     ScopeBindingRejectedError,
+    ScopeBindingResponseError,
     ScopeBindingStatusError,
     ScopeBindingUnavailableError,
 )
@@ -113,7 +114,7 @@ def resolve_scope_id(
 
     scope_id = response.get("scope_id")
     if not isinstance(scope_id, str) or not scope_id.strip() or scope_id != scope_id.strip():
-        raise ScopeBindingError
+        raise ScopeBindingResponseError
     if persist_session and session_id is not None and settings.scope_id is None:
         _request_json(
             "/v1/scope-bindings",
@@ -344,9 +345,9 @@ def _request_json(
         value: Any = json.loads(raw)
     except (ValueError, RecursionError) as error:
         # Besides JSONDecodeError, json raises ValueError for an over-long integer and RecursionError for deep nesting.
-        raise ScopeBindingError from error
+        raise ScopeBindingResponseError from error
     if not isinstance(value, dict):
-        raise ScopeBindingError
+        raise ScopeBindingResponseError
     return value
 
 
@@ -395,7 +396,7 @@ def _read_bounded(response: _Response, *, deadline: float) -> bytes:
             return complete_body(response, b"".join(chunks))
         size += len(chunk)
         if size > _MAX_RESPONSE_BYTES:
-            raise ScopeBindingError
+            raise ScopeBindingResponseError
         chunks.append(chunk)
 
 
