@@ -112,7 +112,7 @@ Scope 解析规则如下（回调在每个 Agent run 内仅执行一次）：
 
 Core 在所有隐私模式下都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块（Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`）。本适配器有两处会产生该块：
 
-- 改用 `PowerContextToolset` 替代 `PowerContext` Capability，避免 Capability 在每次运行时注入上下文块。
+- 改用 `PowerContextToolset` 替代 `PowerContext` Capability：Capability 在召回返回内容时会向该次运行注入上下文块，因此 Scope 中尚无相关记忆时请求可以通过，召回命中后则会被拒绝。
 - 构造 Toolset 时传入 `include_context_tool=False`，移除 `powercontext_context` 工具及其说明，防止其结果留存在消息历史中触发拦截。
 
 `openai:` 简写字符串默认选择 Responses 模型；指向 gateway 的 `/gateway/v1` 时请显式构造 Provider：
