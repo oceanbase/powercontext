@@ -1849,3 +1849,60 @@ def test_embedding_rejects_even_empty_input_overrides_without_a_budget(input_ove
         assert rejected.value.code == "embedding-input-override"
 
     asyncio.run(scenario())
+
+
+def test_embedding_adapter_slices_batches_within_batch_token_limit() -> None:
+    from powercontext.builtin.inference.budget import EmbeddingBudget
+
+    async def scenario():
+        recording = RecordingEmbeddingModel()
+        adapter = PydanticAIEmbeddingModel(
+            embedder=Embedder(recording),
+            profile=TEST_PROFILE,
+            batch_size=10,
+            budget=EmbeddingBudget(max_input_tokens_per_text=4, max_input_tokens_per_batch=6),
+        )
+        result = await adapter.embed(("abcdefgh", "abcdefgh", "abcdefgh", "abcdefgh"))
+        assert len(result.vectors) == 4
+        assert [len(call) for call in recording.calls] == [3, 1]
+
+    asyncio.run(scenario())
+
+
+def test_embedding_adapter_applies_timeout_per_provider_batch() -> None:
+    class SlowRecordingModel(RecordingEmbeddingModel):
+        def __init__(self, delays: list[float]) -> None:
+            super().__init__()
+            self._delays = list(delays)
+
+        async def embed(self, inputs, *, input_type, settings=None):
+            await asyncio.sleep(self._delays.pop(0))
+            return await super().embed(inputs, input_type=input_type, settings=settings)
+
+    async def scenario() -> None:
+        # Two 80 ms batches exceed one 120 ms deadline cumulatively, yet each fits independently.
+        timely = SlowRecordingModel([0.08, 0.08])
+        adapter = PydanticAIEmbeddingModel(
+            embedder=Embedder(timely),
+            profile=TEST_PROFILE,
+            batch_size=1,
+            limits=InferenceLimits(timeout_seconds=0.12),
+        )
+        result = await adapter.embed(("first", "second"))
+        assert len(result.vectors) == 2
+        assert result.usage.requests == 2
+
+        # A single batch exceeding the deadline still raises InferenceTimeoutError and retains prior usage.
+        slow_second = SlowRecordingModel([0.02, 0.25])
+        failing = PydanticAIEmbeddingModel(
+            embedder=Embedder(slow_second),
+            profile=TEST_PROFILE,
+            batch_size=1,
+            limits=InferenceLimits(timeout_seconds=0.1),
+        )
+        with pytest.raises(InferenceTimeoutError) as timed_out:
+            await failing.embed(("first", "second"))
+        assert timed_out.value.usage is not None
+        assert timed_out.value.usage.requests == 1
+
+    asyncio.run(scenario())
