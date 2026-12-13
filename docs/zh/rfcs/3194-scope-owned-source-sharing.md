@@ -212,11 +212,11 @@ worker 在修订区间和本次扫描上界内，按来源位置从水位之后�
 
 share 要求目标列表非空且有上限。原文不存在返回 404。先识别墓碑，重复 purge 仍返回 200，share 对每个目标返回 `failed/source_purged`。其余记录再检查共享资格，拒绝不合格的原文或引用。有效批次返回 200 和逐目标 `delivered`、`existing` 或 `failed`。成功项带目标 SourceRef 和位置，失败项标明原因，包括向自己交付、身份或上下文冲突和授权失效。响应丢失后按原始身份和相同目标重试。
 
-PUT 首建返回 201，修改或重放返回 200，版本冲突返回 409。stop 和 purge 成功返回 200。读取响应区分 `storage_kind=inline|scope_reference`，引用另带来源 Scope、原始 SourceRef 和解析出的 `reference_state`。授权不足返回 403，授权通过后读取已清除的原文或其引用返回 410。列表和加工窗口跳过已确认不可用的项，内部 journal 保留位置。开启加工时，若整个窗口都已失效，按空窗口提交进度，不调用模型。暂时无法核验时返回可重试错误。
+PUT 首建返回 201，修改或重放返回 200，版本冲突返回 409。stop 和 purge 成功返回 200。读取响应区分 `storage_kind=inline|scope_reference`，引用另带来源 Scope、原始 SourceRef 和解析出的 `reference_state`。授权不足返回 403，授权通过后读取已清除的原文或其引用返回 410。列表隐藏不可用项。加工时先按原位置读取连续的 journal 窗口，再从模型输入中排除已确认不可用的项。开启加工时，若整个窗口都已失效，按空窗口提交进度，不调用模型。暂时无法核验时返回可重试错误。
 
 ## 读取上下文与判断事实新旧
 
-[GenerationSourceAccess](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/persistence/generation_sources.py) 统一解析普通材料和引用，交给各 family 的材料保留目标 SourceRef、来源身份、原始位置、原始时间和消费视角。证据定位与加工进度使用消费 Scope 的位置。
+[GenerationSourceAccess](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/persistence/generation_sources.py) 和直接读取存储记录的加工路径遵循相同的引用解析规则。各 family 收到的材料保留目标 SourceRef、来源身份、原始位置、原始时间和消费视角。证据定位与加工进度使用消费 Scope 的位置。
 
 **交付顺序不决定事实新旧。** 优先比较明确的生效或事件时间，再比较原始记录时间。缺少可比时间时，仅在同一正文所属 Scope 内用原始位置判断先后。跨来源不能仅凭到达顺序覆盖事实。[Atomic Memory 的时间判断](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/artifacts/atomic_memory/extraction.py#L68)也遵循此规则。例如配送群的第 52 条消息已改为“同事代收”，随后补发的第 51 条“本人签收”不能覆盖它。
 
@@ -226,7 +226,9 @@ PUT 首建返回 201，修改或重放返回 200，版本冲突返回 409。stop
 
 ## 提交、审核与清除竞态
 
-模型调用期间不持锁。提交和审核时复核模型实际看过的全部 Source，包括补读的前文和未被模型引用的材料。每个待审候选版本在[现有候选记录](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/persistence/candidates.py#L366)中另存这组输入的本地 SourceRef、原始身份和证据摘要，不复制正文。正式引用仍只列支持该结论的证据。升级前没有完整输入记录的待审候选沿用原审核契约，不补造历史输入。
+[Atomic Memory 的多轮复查](https://github.com/oceanbase/powercontext/blob/95e8664fcb365a2958b52670d6a3ffa39f304c29/src/powercontext/builtin/artifacts/atomic_memory/one_pass.py#L302)可以改引首轮窗口中的其他证据。每轮调用前都要复核本轮将发送或复用的全部 Source，包括会话历史和补读的前文。检查原文是否已清除、引用首次交付时的授权是否已撤销或过期。若确认材料已失效，停止使用旧会话，从原游标重新取证。模型调用期间不持锁。
+
+提交和审核时复核模型实际看过的全部 Source，包括未被模型引用的材料。每个待审候选版本在[现有候选记录](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/persistence/candidates.py#L366)中另存这组输入的本地 SourceRef、原始身份和证据摘要，不复制正文。正式引用仍只列支持该结论的证据。升级前没有完整输入记录的待审候选沿用原审核契约，不补造历史输入。
 
 例如模型读了前文 Q 和回复 R，候选只引用 R。即使服务重启，审批仍须检查 Q。复核结果决定如何处理。
 
@@ -236,7 +238,7 @@ PUT 首建返回 201，修改或重放返回 200，版本冲突返回 409。stop
 
 purge 只清空原文，保留身份、摘要及不含正文的 Definition 和 declaration 证据。拒绝通过引用清除原文。清除先提交则后续交付失败，交付先提交则引用随即失效。重试写入不得复活墓碑。反向索引用于通知受影响的 Scope，通知不能代替提交时复核。
 
-读取、证据捕获和 [verify/rebuild](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/persistence/atomic_memory_evidence.py#L275) 共用上述解析规则。清除后只能核对历史绑定，须明确标示正文已清除，不能报告正文重验通过，也不能将存储损坏解释为正常清除。
+证据捕获、[批量核验](https://github.com/oceanbase/powercontext/blob/95e8664fcb365a2958b52670d6a3ffa39f304c29/src/powercontext/builtin/persistence/atomic_memory_evidence.py#L302)和重建沿用同一解析规则。批内可按完整原始身份复用材料，但每个制品修订都要保留自己的本地 SourceRef 和引用顺序。只读核验沿用一致快照或独占维护事务，不锁业务行。遇到墓碑时，仅对相应证据标明“正文已清除，只能核对历史绑定”，其余证据照常核验。缺失或损坏仍报错。
 
 ## 保留、迁移与恢复
 
@@ -255,7 +257,8 @@ purge 只清空原文，保留身份、摘要及不含正文的 Definition 和 d
 | 并发与重试 | 直接共享和订阅并发只产生一条引用。双向订阅不循环。永久冲突不阻塞后续位置 |
 | 订阅变更 | 验证旧 PUT 晚于 stop、停止重试晚于重新订阅、丢通知和重启。撤权中断排空，重授不恢复旧引用 |
 | 前文与时间 | 缺失前文不扩大读取范围。历史补发不覆盖较新事实。结构化 Work 记录不参与共享 |
-| 清除与审核 | 覆盖生成中清除、清除未引用的输入后重启审批、待审时游标已推进和未推进两种情况、墓碑核验和原身份重放 |
+| 清除与审核 | 覆盖两轮调用之间撤权、生成中清除、清除未引用的输入后重启审批、待审时游标已推进和未推进两种情况，以及原身份重放 |
+| 批量核验 | 两个修订以不同顺序引用相同材料。清除其中一条后，核验和重建均保留各自的引用顺序及其余证据 |
 | 恢复与兼容 | 旧数据可读，在用来源无法删除。恢复保留证据、授权依赖及两类进度，缺依赖提前拒绝 |
 | 真实链路 | 在受支持数据库验证长身份、索引和并发锁序。用真实 worker 和模型验证独立生成、重启恢复及分消费者用量 |
 
