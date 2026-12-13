@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext, suppress
 from datetime import datetime
 from typing import Any, Literal
 from uuid import uuid4
@@ -48,7 +48,7 @@ from powercontext.builtin.dream.bindings import (
     operation_spec,
     operations_for_binding,
 )
-from powercontext.builtin.dream.generation import DreamGenerationInput, DreamGenerator
+from powercontext.builtin.dream.generation import DreamGenerationInput, DreamGenerator, LLMDreamGenerator
 from powercontext.builtin.dream.models import (
     DREAM_PROMPT_VERSION,
     CreateDreamRunRequest,
@@ -73,6 +73,7 @@ from powercontext.builtin.evidence.models import (
 from powercontext.builtin.evidence.resolver import EvidenceAuthorizer, EvidenceReference, EvidenceResolver, evidence_id
 from powercontext.builtin.evidence.selection import select_evidence
 from powercontext.builtin.inference.errors import (
+    InferenceBudgetExceededError,
     InferenceTimeoutError,
     InferenceUnavailableError,
     InvalidInferenceOutputError,
@@ -86,7 +87,15 @@ from powercontext.builtin.persistence.errors import ArtifactProcessingLeadership
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.profile import ProfilePolicyRepository
 from powercontext.builtin.persistence.tables import CANDIDATE_HEADS_TABLE, SCOPES_TABLE
-from powercontext.builtin.processing_diagnostics import safe_classify_processing_error, safe_log_fields
+from powercontext.builtin.processing_diagnostics import (
+    ProcessingDiagnostics,
+    ProcessingFailureReason,
+    ProcessingStage,
+    allow_processing_failure_log,
+    attach_diagnostics,
+    safe_classify_processing_error,
+    safe_log_fields,
+)
 from powercontext.builtin.review.errors import ArtifactTargetConflictError, InvalidCandidateError
 from powercontext.builtin.review.generation import SkillGenerationOrigin, validate_skill_lineage
 from powercontext.builtin.review.models import Candidate, CandidateStatus
@@ -328,23 +337,32 @@ class DreamService:
     ) -> None:
         work = self.processing
         diagnostic_error = error if classification_error is None else classification_error
+        diagnostics = safe_classify_processing_error(diagnostic_error)
+        operation = record.run.operation
+        family = operation_spec(operation).processing_family
+        code = processing_error_code(type(error))
+        with suppress(Exception):
+            if not allow_processing_failure_log(
+                family or "", operation, code, None if diagnostics is None else diagnostics.reason
+            ):
+                return
         log_safely(
             logger,
             logging.WARNING,
             "Dream processing attempt failed",
             extra={
                 "event": "dream.attempt.failed",
-                "operation": record.run.operation,
+                "operation": operation,
                 "unit": "stage",
                 "outcome": "failure",
-                "family": operation_spec(record.run.operation).processing_family,
+                "family": family,
                 "scope": record.run.scope_id,
                 "binding": None if work is None else work.assignment.binding_name,
                 "worker_id": None if work is None else work.assignment.worker_id,
                 "request_generation": None if work is None else work.assignment.claimed_request_generation,
                 "exception_type": type(error).__name__,
-                "error_code": processing_error_code(type(error)),
-                **safe_log_fields(safe_classify_processing_error(diagnostic_error)),
+                "error_code": code,
+                **safe_log_fields(diagnostics),
             },
         )
 
@@ -368,11 +386,13 @@ class DreamService:
         run = record.run
         if record.request is None:
             raise DreamError("dream_request_unavailable")
-        if (
-            self.generator is None
-            or self.generator.config_id != run.model_config_id
-            or run.prompt_version != DREAM_PROMPT_VERSION
-        ):
+        if self.generator is None or self.generator.config_id != run.model_config_id:
+            raise DreamError("capability_unavailable")
+        if isinstance(self.generator, LLMDreamGenerator):
+            supports_prompt_version = self.generator.supports_prompt_version(run.prompt_version)
+        else:
+            supports_prompt_version = run.prompt_version == DREAM_PROMPT_VERSION
+        if not supports_prompt_version:
             raise DreamError("capability_unavailable")
         await self._authorize(run.scope_id, record.principal_id, "contribute")
         prompt_definition = None
@@ -406,6 +426,7 @@ class DreamService:
         generated = await self.generator.generate(
             DreamGenerationInput(
                 operation=run.operation,
+                prompt_version=run.prompt_version,
                 target_evidence_id=_target_evidence_id(record.request),
                 evidence=resolved.projection,
                 profile_policy=record.profile_policy,
@@ -428,10 +449,34 @@ class DreamService:
         if generated.usage.requests > 1 or (
             generated.usage.output_tokens is not None and generated.usage.output_tokens > run.budget.max_output_tokens
         ):
-            raise DreamError("budget_exceeded")
+            raise attach_diagnostics(
+                DreamError("budget_exceeded"),
+                ProcessingDiagnostics(
+                    stage=ProcessingStage.GENERATION,
+                    reason=ProcessingFailureReason.USAGE_LIMIT,
+                    effective_budget=run.budget.max_output_tokens,
+                    failure_location="requests" if generated.usage.requests > 1 else "output-tokens",
+                    validation_rule=(
+                        "max_requests_per_attempt" if generated.usage.requests > 1 else "max_output_tokens_per_attempt"
+                    ),
+                ),
+            )
         if record.request is None:
             raise DreamError("dream_request_unavailable")
-        operation_spec(run.operation).validator(generated.output, record.request)
+        try:
+            operation_spec(run.operation).validator(generated.output, record.request)
+        except DreamError as error:
+            if error.code != "invalid_generation_output":
+                raise
+            raise attach_diagnostics(
+                error,
+                ProcessingDiagnostics(
+                    stage=ProcessingStage.BUSINESS_VALIDATION,
+                    reason=ProcessingFailureReason.INVALID_OUTPUT,
+                    failure_location="operation-contract",
+                    validation_rule=f"{run.operation}:operation_contract",
+                ),
+            ) from error
         plan = _supported_plan(record, generated.output, resolved)
         if isinstance(plan.proposal, TagChangeProposal) and plan.proposal.after_tags == before_tags:
             plan = DreamPlan(outcome="no_change", reason="The proposed labels already match the current tag set.")
@@ -590,7 +635,7 @@ class DreamService:
                 policy_snapshot=policy,
                 policy_digest=policy.digest,
                 generator_id=self.generator.config_id,
-                generator_version=DREAM_PROMPT_VERSION,
+                generator_version=record.run.prompt_version,
                 created_at=await database_now(connection),
             )
             candidate = await review.propose_profile_dream(
@@ -874,4 +919,6 @@ def _error_code(error: Exception) -> str:
         return "tag_precondition_failed"
     if isinstance(error, (InvalidInferenceOutputError, InvalidCandidateError)):
         return "invalid_generation_output"
+    if isinstance(error, InferenceBudgetExceededError):
+        return "input_budget_exceeded"
     return "generation_failed"

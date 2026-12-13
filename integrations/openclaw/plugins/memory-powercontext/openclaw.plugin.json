@@ -76,6 +76,11 @@
         "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
         "default": "POWERCONTEXT_CLIENT_API_TOKEN"
       },
+      "caFile": {
+        "type": "string",
+        "minLength": 1,
+        "description": "PEM CA bundle used only to verify the configured HTTPS PowerContext endpoint. When unset, Node.js default trust applies."
+      },
       "timeoutMs": {
         "type": "integer",
         "minimum": 250,
@@ -133,6 +138,10 @@
     "tokenEnv": {
       "label": "PowerContext Token Environment Variable",
       "help": "Environment variable containing the Bearer token, read by the Gateway process."
+    },
+    "caFile": {
+      "label": "PowerContext CA file",
+      "help": "Optional PEM CA bundle trusted only for this plugin's HTTPS PowerContext requests."
     },
     "scopeId": {
       "label": "Explicit Scope ID",

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 from pydantic import ValidationError
@@ -192,6 +193,9 @@ from powercontext.http import (
     CandidateStatus,
     CaptureContentSourceRequest,
     CaptureContentSourceResponse,
+    CaptureContentSourcesRequest,
+    CaptureContentSourcesResponse,
+    CapturedContentSource,
     CaptureStatus,
     CaptureWorkingNoteRequest,
     CatalogChangeProposal,
@@ -388,6 +392,23 @@ def capture_request(value: CaptureContentSourceRequest) -> CaptureSource:
     )
 
 
+# The most Sources one batch ContentSource capture accepts, as the contract states; capabilities report it.
+MAX_CAPTURE_BATCH_SOURCES = 128
+
+
+def capture_requests(value: CaptureContentSourcesRequest) -> tuple[CaptureSource, ...]:
+    if len({item.source_id for item in value.sources}) != len(value.sources):
+        raise InvalidRuntimeRequestError("capture-batch-duplicate-source")
+    return tuple(
+        CaptureSource(
+            source_id=item.source_id,
+            content=item.content,
+            metadata={} if item.metadata is None else item.metadata,
+        )
+        for item in value.sources
+    )
+
+
 def working_note_capture_request(value: CaptureWorkingNoteRequest) -> CaptureWorkingNote:
     try:
         return CaptureWorkingNote(
@@ -542,6 +563,16 @@ def capture_response(value: SourceReceipt) -> CaptureContentSourceResponse:
         status=CaptureStatus.ACCEPTED,
         source=source_reference(value.source_ref),
         position=value.sequence,
+    )
+
+
+def captures_response(values: Sequence[SourceReceipt]) -> CaptureContentSourcesResponse:
+    return CaptureContentSourcesResponse(
+        status=CaptureStatus.ACCEPTED,
+        sources=[
+            CapturedContentSource(source=source_reference(value.source_ref), position=value.sequence)
+            for value in values
+        ],
     )
 
 
@@ -1021,6 +1052,7 @@ def candidate_response(value: RuntimeCandidate[Any] | RuntimeTagCandidate) -> Ca
         target=None if value.target is None else artifact_reference(value.target),
         reason=value.reason,
         result_artifact=None if value.result_artifact is None else artifact_reference(value.result_artifact),
+        auto_approved_by=value.auto_approved_by,
         decision_reason=value.decision_reason,
         audit=None if value.audit is None else CandidateAudit.model_validate(value.audit.model_dump(mode="json")),
     )
@@ -1028,7 +1060,9 @@ def candidate_response(value: RuntimeCandidate[Any] | RuntimeTagCandidate) -> Ca
 
 def generated_candidate_response(value: RuntimeGeneratedCandidateResult) -> GeneratedCandidateResponse:
     return GeneratedCandidateResponse(
-        status=GeneratedCandidateStatus.PENDING if value.generated else GeneratedCandidateStatus.NO_OP,
+        status=GeneratedCandidateStatus(value.candidate.status.value)
+        if value.candidate is not None
+        else GeneratedCandidateStatus.NO_OP,
         candidate=None if value.candidate is None else candidate_response(value.candidate),
     )
 

@@ -1051,6 +1051,20 @@ pub struct ContextProtectionCapabilitiesLimits {
     pub send_seconds: i64,
     #[serde(rename = "correlate_seconds")]
     pub correlate_seconds: i64,
+    /// The effective estimated-token limit of one Atomic Memory model input, including a deployment override. A gateway sizes each captured Source against it. Absent when the runtime does not report the limit.
+    #[ts(optional)]
+    #[serde(
+        rename = "atomic_memory_input_tokens",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub atomic_memory_input_tokens: Option<i64>,
+    /// The most Sources one batch ContentSource capture request accepts. Absent when the Server does not offer the batch capture operation.
+    #[ts(optional)]
+    #[serde(
+        rename = "capture_batch_sources",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub capture_batch_sources: Option<i64>,
 }
 
 impl ContextProtectionCapabilitiesLimits {
@@ -1070,6 +1084,8 @@ impl ContextProtectionCapabilitiesLimits {
             dependencies,
             send_seconds,
             correlate_seconds,
+            atomic_memory_input_tokens: None,
+            capture_batch_sources: None,
         }
     }
 }
@@ -1129,6 +1145,47 @@ impl std::fmt::Display for DreamOperation {
             Self::RevisePrompt => write!(f, "revise_prompt"),
             Self::ReviseTags => write!(f, "revise_tags"),
         }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ErrorDetail {
+    #[serde(rename = "code")]
+    pub code: String,
+    #[serde(rename = "message")]
+    pub message: String,
+    #[ts(type = "Record<string, unknown> | null")]
+    #[serde(rename = "details", deserialize_with = "Option::deserialize")]
+    pub details: Option<std::collections::HashMap<String, serde_json::Value>>,
+}
+
+impl ErrorDetail {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        code: String,
+        message: String,
+        details: Option<std::collections::HashMap<String, serde_json::Value>>,
+    ) -> ErrorDetail {
+        ErrorDetail {
+            code,
+            message,
+            details,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ErrorResponse {
+    #[serde(rename = "error")]
+    pub error: ErrorDetail,
+}
+
+impl ErrorResponse {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(error: ErrorDetail) -> ErrorResponse {
+        ErrorResponse { error }
     }
 }
 
@@ -1467,6 +1524,78 @@ impl InventoryStatistics {
             candidates,
             memory,
         }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ListAtomicMemoryRequest {
+    #[serde(rename = "scope_id")]
+    pub scope_id: String,
+    #[ts(optional)]
+    #[serde(rename = "states", skip_serializing_if = "Option::is_none")]
+    pub states: Option<Vec<AtomicMemoryState>>,
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "kind",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub kind: Option<Option<String>>,
+    #[ts(optional)]
+    #[serde(rename = "tags", skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    #[ts(optional)]
+    #[serde(rename = "tag_match", skip_serializing_if = "Option::is_none")]
+    pub tag_match: Option<TagMatch>,
+    #[ts(optional)]
+    #[serde(rename = "limit", skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    #[ts(optional)]
+    #[ts(type = "string | null")]
+    #[serde(
+        rename = "cursor",
+        default,
+        with = "::serde_with::rust::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cursor: Option<Option<String>>,
+}
+
+impl ListAtomicMemoryRequest {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(scope_id: String) -> ListAtomicMemoryRequest {
+        ListAtomicMemoryRequest {
+            scope_id,
+            states: None,
+            kind: None,
+            tags: None,
+            tag_match: None,
+            limit: None,
+            cursor: None,
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ListAtomicMemoryResponse {
+    #[serde(rename = "items")]
+    pub items: Vec<AtomicMemoryRecord>,
+    #[ts(type = "string | null")]
+    #[serde(rename = "next_cursor", deserialize_with = "Option::deserialize")]
+    pub next_cursor: Option<String>,
+}
+
+impl ListAtomicMemoryResponse {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        items: Vec<AtomicMemoryRecord>,
+        next_cursor: Option<String>,
+    ) -> ListAtomicMemoryResponse {
+        ListAtomicMemoryResponse { items, next_cursor }
     }
 }
 
@@ -2864,6 +2993,7 @@ pub enum SubtreeScopeSelectionMode {
     Subtree,
 }
 
+/// TagFilter : Exact label filter. The deployment's configured query-label limit, 16 by default, applies.
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct TagFilter {
@@ -2875,6 +3005,7 @@ pub struct TagFilter {
 }
 
 impl TagFilter {
+    /// Exact label filter. The deployment's configured query-label limit, 16 by default, applies.
     #[allow(clippy::too_many_arguments)]
     pub fn new(tags: Vec<String>) -> TagFilter {
         TagFilter {
@@ -2992,6 +3123,8 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <ContractVersion as ts_rs::TS>::decl(config),
         <DreamOperation as ts_rs::TS>::decl(config),
         <Effect as ts_rs::TS>::decl(config),
+        <ErrorDetail as ts_rs::TS>::decl(config),
+        <ErrorResponse as ts_rs::TS>::decl(config),
         <ExactScopeSelection as ts_rs::TS>::decl(config),
         <ExactScopeSelectionMode as ts_rs::TS>::decl(config),
         <ExtractionBackground as ts_rs::TS>::decl(config),
@@ -3004,6 +3137,8 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <GetStatsRequest as ts_rs::TS>::decl(config),
         <HealthResponse as ts_rs::TS>::decl(config),
         <InventoryStatistics as ts_rs::TS>::decl(config),
+        <ListAtomicMemoryRequest as ts_rs::TS>::decl(config),
+        <ListAtomicMemoryResponse as ts_rs::TS>::decl(config),
         <Location as ts_rs::TS>::decl(config),
         <MatchedBy as ts_rs::TS>::decl(config),
         <MemoryEntryInventoryStatistics as ts_rs::TS>::decl(config),

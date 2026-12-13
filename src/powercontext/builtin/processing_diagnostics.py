@@ -58,6 +58,7 @@ class ProcessingFailureReason(StrEnum):
     RATE_LIMIT = "rate_limit"
     TIMEOUT = "timeout"
     SCHEMA_INVALID = "schema_invalid"
+    JSON_INVALID = "json_invalid"
     PROVIDER_UNAVAILABLE = "provider_unavailable"
     CONFIGURATION = "configuration"
     INVALID_OUTPUT = "invalid_output"
@@ -72,6 +73,8 @@ _TEXT_LIMITS = {
     "finish_reason": 64,
     "failure_location": 128,
     "cause_exception_type": 128,
+    "validation_rule": 96,
+    "invalid_fields": 512,
 }
 
 
@@ -118,6 +121,8 @@ class ProcessingDiagnostics:
     finish_reason: str | None = None
     failure_location: str | None = None
     cause_exception_type: str | None = None
+    validation_rule: str | None = None
+    invalid_fields: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "stage", _enum(ProcessingStage, self.stage))
@@ -145,6 +150,8 @@ class ProcessingDiagnostics:
             "finish_reason",
             "failure_location",
             "cause_exception_type",
+            "validation_rule",
+            "invalid_fields",
         ):
             value = getattr(self, name)
             if value is not None:
@@ -235,9 +242,11 @@ def _topic_memory_diagnostics(code: str) -> ProcessingDiagnostics | None:
     return None
 
 
-def _dream_error_diagnostics(code: str) -> ProcessingDiagnostics | None:
+def classify_dream_code(code: str | None) -> ProcessingDiagnostics | None:
     """Classify the bounded Dream and Evidence rejection vocabulary."""
 
+    if not code:
+        return None
     value = code.lower()
     if value == "capability_unavailable":
         return ProcessingDiagnostics(
@@ -356,16 +365,51 @@ def safe_log_fields(diagnostics: ProcessingDiagnostics | None) -> dict[str, str 
         return {}
 
 
+MIGRATION_FAILURE_CODES = frozenset({
+    "storage_lock_contention",
+    "storage_connection_unavailable",
+    "database_access_denied",
+    "target_identity_unavailable",
+    "domain_validation_failed",
+    "projection_verification_failed",
+})
+
+
+def safe_error_attribute(error: BaseException, name: str, fallback: str) -> str:
+    """A custom exception's diagnostic properties must not interrupt worker cleanup."""
+    try:
+        value = getattr(error, name, None)
+        return value if isinstance(value, str) and value else fallback
+    except Exception:
+        return fallback
+
+
+def processing_exception_code(error: BaseException) -> str:
+    """Normalize live exceptions to the same allowlist used for worker reports."""
+    from powercontext.builtin.persistence.database import storage_error_code
+    from powercontext.builtin.persistence.migrations.models import MigrationError
+
+    if isinstance(error, MigrationError):
+        code = error.code
+    elif isinstance(error, DBAPIError):
+        code = storage_error_code(error)
+    else:
+        code = safe_error_attribute(error, "error_code", "")
+    return processing_error_code(type(error), code if isinstance(code, str) else "")
+
+
 def processing_error_code(exception_type: type[BaseException] | str, error_code: str = "") -> str:
     """Expose only known categories, never exception messages or custom codes."""
 
     known_codes = {
+        "InferenceBudgetExceededError": "inference_budget_exceeded",
         "InferenceConfigurationError": "model_configuration_error",
         "PydanticAIConfigurationError": "model_configuration_error",
         "InferenceTimeoutError": "model_timeout",
         "InferenceUnavailableError": "model_unavailable",
         "InvalidInferenceOutputError": "invalid_model_output",
         "AccessDeniedError": "access_denied",
+        "DatabaseAccessError": "database_access_denied",
         "AccessIdentityRequiredError": "access_identity_required",
         "AccessUnavailableError": "access_unavailable",
     }
@@ -375,6 +419,7 @@ def processing_error_code(exception_type: type[BaseException] | str, error_code:
             return known_codes[name]
     if error_code in {
         *known_codes.values(),
+        *MIGRATION_FAILURE_CODES,
         "worker_timeout",
         "worker_crash",
         "invalid_worker_result",
@@ -399,6 +444,26 @@ def allow_processing_failure_log(family: str, operation: str, code: str, reason:
 
 
 @asynccontextmanager
+async def classify_processing_storage_failure(location: str | None, /) -> AsyncIterator[None]:
+    """Attach safe database evidence outside the transaction that owns the write."""
+    try:
+        yield
+    except DBAPIError as error:
+        with suppress(Exception):
+            if location is not None and safe_classify_processing_error(error) is None:
+                attach_diagnostics(
+                    error,
+                    ProcessingDiagnostics(
+                        stage=ProcessingStage.PERSISTENCE,
+                        reason=ProcessingFailureReason.STORAGE_FAILURE,
+                        failure_location=location,
+                        cause_exception_type=None if error.orig is None else type(error.orig).__name__,
+                    ),
+                )
+        raise
+
+
+@asynccontextmanager
 async def observe_processing_failure(
     family: str,
     operation: str,
@@ -410,21 +475,13 @@ async def observe_processing_failure(
 ) -> AsyncIterator[None]:
     """Observe one failed Artifact operation without changing its outcome."""
     try:
-        yield
+        async with classify_processing_storage_failure(storage_location):
+            yield
     except Exception as error:
         with suppress(Exception):
             diagnostics = safe_classify_processing_error(error)
-            if diagnostics is None and storage_location is not None and isinstance(error, DBAPIError):
-                with suppress(Exception):
-                    diagnostics = ProcessingDiagnostics(
-                        stage=ProcessingStage.PERSISTENCE,
-                        reason=ProcessingFailureReason.STORAGE_FAILURE,
-                        failure_location=storage_location,
-                        cause_exception_type=None if error.orig is None else type(error.orig).__name__,
-                    )
-                    attach_diagnostics(error, diagnostics)
             fields = safe_log_fields(diagnostics)
-            code = processing_error_code(type(error))
+            code = processing_exception_code(error)
             reason = diagnostics.reason if diagnostics is not None else None
             if allow_processing_failure_log(family, operation, code, reason):
                 log_safely(
@@ -468,6 +525,25 @@ def classify_processing_error(error: BaseException) -> ProcessingDiagnostics | N
     names = {base.__name__ for base in type(error).__mro__}
     operation = getattr(error, "operation", None)
     stage = stage_for_operation(operation)
+    if "InferenceBudgetExceededError" in names:
+        decision = getattr(error, "decision", None)
+        dimension = getattr(decision, "dimension", None)
+        tokens = getattr(decision, "unit", None) == "tokens"
+        input_tokens = tokens and dimension in {"input_tokens", "embedding_item_tokens", "embedding_batch_tokens"}
+        reason = (
+            ProcessingFailureReason.TIMEOUT
+            if dimension == "deadline"
+            else ProcessingFailureReason.CONTEXT_OVERFLOW
+            if dimension in {"context_tokens", "input_tokens", "embedding_item_tokens", "embedding_batch_tokens"}
+            else ProcessingFailureReason.USAGE_LIMIT
+        )
+        return ProcessingDiagnostics(
+            stage=stage_for_operation(getattr(decision, "operation", None)) or ProcessingStage.BUSINESS_VALIDATION,
+            reason=reason,
+            estimated_input_tokens=getattr(decision, "estimated_value", None) if input_tokens else None,
+            effective_budget=getattr(decision, "limit_value", None) if tokens else None,
+            token_estimator_id=getattr(decision, "estimator_id", None) if tokens else None,
+        )
     if "InferenceTimeoutError" in names or isinstance(error, TimeoutError):
         return ProcessingDiagnostics(stage=stage, reason=ProcessingFailureReason.TIMEOUT)
     if "InferenceUnavailableError" in names:
@@ -590,7 +666,7 @@ def classify_processing_error(error: BaseException) -> ProcessingDiagnostics | N
             failure_location=capability or None,
         )
     if "DreamError" in names:
-        return _dream_error_diagnostics(str(getattr(error, "code", "") or ""))
+        return classify_dream_code(str(getattr(error, "code", "") or ""))
     if "InvalidHandoffGenerationError" in names:
         return _handoff_error_diagnostics(str(getattr(error, "code", "") or ""))
     if "HandoffGenerationUnavailableError" in names:
@@ -613,7 +689,7 @@ def classify_processing_error(error: BaseException) -> ProcessingDiagnostics | N
         return _prompt_error_diagnostics(getattr(error, "code", None))
     if "EvidenceResolutionError" in names:
         code = str(getattr(error, "code", "") or "").lower()
-        return _dream_error_diagnostics(code)
+        return classify_dream_code(code)
     return None
 
 
@@ -670,10 +746,12 @@ __all__ = [
     "attach_diagnostics",
     "classify_block_code",
     "classify_processing_error",
+    "classify_processing_storage_failure",
     "diagnostics_of",
     "observe_processing_failure",
     "processing_error_code",
     "safe_classify_processing_error",
+    "safe_error_attribute",
     "safe_log_fields",
     "stage_for_operation",
 ]

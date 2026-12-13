@@ -1,5 +1,8 @@
 docs/source
 
+# Local pc-mate state. It holds private approval text and SQLite cases.
+/.pc-mate/
+
 # Agent skills are restored from skills-lock.json.
 .agents/skills/
 
@@ -283,3 +286,6 @@ dev-*.db-shm
 powercontext/gateway/
 !integrations/dsh/plugins/dsh-pet/lib/
 !integrations/dsh/plugins/dsh-pet/lib/index.js
+
+# Local PC-Mate settings created by pc-mate init .
+/settings.yaml

@@ -447,3 +447,35 @@ test('real DSH enforces the host Scope for native MCP path arguments before disp
     assert.ok(result?.content.includes(env.scopeId))
   } finally { await env.close() }
 })
+
+test('a custom Responses provider with supportsStrictMode sends each PowerContext MCP tool non-strict with its schema unchanged',
+  { timeout: 120000 }, async () => {
+    const env = await environment()
+    try {
+      const { instance } = env.harness({}, {
+        provider: 'responses-fixture', model: 'fixture',
+        patches: [{ id: 'llm-pi-ai', config: { providers: { 'responses-fixture': {
+          api: 'openai-responses', baseURL: env.modelUrl + '/v1', apiKeyEnv: 'DEEPSEEK_API_KEY',
+          compat: { supportsStrictMode: true },
+          models: [{ id: 'fixture', contextWindow: 128000, maxTokens: 4096 }],
+        } } } }],
+      })
+      const run = await instance.run('Reply with an acknowledgement.')
+      assert.ok(run.finalResponse)
+      const catalog = env.mcpCalls.filter(call => call.body?.method === 'tools/list')
+        .flatMap(call => call.result?.tools ?? [])
+      assert.ok(catalog.length, 'catalog must be observed on the actual Server MCP connection')
+      // The OpenAI Responses API applies strict mode to a tool that omits `strict` and then fails on these unions.
+      assert.ok(JSON.stringify(catalog).includes('"anyOf"'), 'the Server catalog no longer contains a union schema')
+      const request = env.modelRequests.find(r => Array.isArray(r.input) && r.tools?.length)
+      assert.ok(request, 'the agent step must reach the Responses fixture')
+      const sent = new Map(request.tools.filter(tool => tool.name.startsWith('mcp__powercontext__'))
+        .map(tool => [tool.name, tool]))
+      assert.equal(sent.size, catalog.length)
+      for (const tool of catalog) {
+        const definition = sent.get(`mcp__powercontext__${tool.name}`)
+        assert.equal(definition?.strict, false, `${tool.name} must be sent with strict: false`)
+        assert.deepEqual(definition.parameters, tool.inputSchema)
+      }
+    } finally { await env.close() }
+  })

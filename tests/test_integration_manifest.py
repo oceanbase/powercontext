@@ -18,11 +18,13 @@ import json
 import shutil
 from copy import deepcopy
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import pytest
 import yaml
 from integration_manifest import (
     DOCUMENTATION_PATHS,
+    IMPLEMENTED_AVAILABILITY,
     MANIFEST_PATH,
     IntegrationAvailability,
     IntegrationKind,
@@ -34,6 +36,7 @@ from integration_manifest import (
     render_integration_capability_reference,
     tool_surface_errors,
 )
+from markdown_it import MarkdownIt
 from pydantic import ValidationError
 
 
@@ -162,6 +165,7 @@ def test_manifest_v2_declares_pre_compaction_mode_for_every_maintained_agent_hos
         if integration.kind is IntegrationKind.AGENT_HOST and integration.lifecycle is not None
     }
     assert modes == {
+        "antigravity": "unsupported",
         "codex": "unsupported",
         "claude-code": "unsupported",
         "dsh": "unsupported",
@@ -262,6 +266,45 @@ def test_generated_capability_matrix_is_current(locale: str) -> None:
     )
 
 
+@pytest.fixture
+def implemented_agent_hosts() -> set[str]:
+    return {
+        integration.id
+        for integration in load_integration_manifest().integrations
+        if integration.kind is IntegrationKind.AGENT_HOST and integration.availability in IMPLEMENTED_AVAILABILITY
+    }
+
+
+@pytest.mark.parametrize("locale", ["en", "zh"])
+@pytest.mark.parametrize("entry", ["integrations/index.md", "get-started/agent-install.md"])
+def test_implemented_agent_guides_are_linked_from_installation_entries(
+    implemented_agent_hosts: set[str], locale: str, entry: str
+) -> None:
+    docs_root = (MANIFEST_PATH.parent.parent / "docs" / locale / "docs").resolve()
+    page = docs_root / entry
+    expected = {(docs_root / "integrations" / f"{host}.md").resolve() for host in implemented_agent_hosts}
+    linked = set()
+    for token in MarkdownIt().parse(page.read_text(encoding="utf-8")):
+        for child in token.children or ():
+            href = child.attrGet("href")
+            if child.type == "link_open" and isinstance(href, str):
+                target = urlsplit(href)
+                if target.path and not target.scheme and not target.netloc:
+                    linked.add((page.parent / unquote(target.path)).resolve())
+
+    missing = {path.relative_to(docs_root).as_posix() for path in expected - linked}
+    assert not missing, f"docs/{locale}/docs/{entry} omits Agent guides: {sorted(missing)}"
+
+
+@pytest.mark.parametrize("locale", ["en", "zh"])
+def test_implemented_agent_guides_are_in_the_sidebar(implemented_agent_hosts: set[str], locale: str) -> None:
+    integrations_root = MANIFEST_PATH.parent.parent / "docs" / locale / "docs/integrations"
+    sidebar = json.loads((integrations_root / "meta.json").read_text(encoding="utf-8"))
+
+    missing = implemented_agent_hosts - set(sidebar["pages"])
+    assert not missing, f"{locale} integration sidebar omits Agent guides: {sorted(missing)}"
+
+
 def test_tool_surface_probe_rejects_renamed_or_added_tools() -> None:
     payload = load_integration_manifest().model_dump(mode="json")
     payload["toolsets"][0]["tools"][0]["id"] = "renamed_memory_search"
@@ -300,6 +343,12 @@ def test_tool_surface_probe_rejects_renamed_or_added_tools() -> None:
             "uv run --frozen /bin/true python ${PLUGIN_ROOT}/hooks/recall.py",
             None,
         ),
+        (
+            "codex",
+            "hooks.json",
+            'uv run --frozen --quiet --project "${PLUGIN_ROOT}" python "${PLUGIN_ROOT}/hooks/token_savings.py"',
+            None,
+        ),
     ],
 )
 def test_prompt_hook_probe_follows_registered_command(
@@ -310,8 +359,12 @@ def test_prompt_hook_probe_follows_registered_command(
     arguments: list[str] | None,
 ) -> None:
     for target_id in ("codex", "claude-code", "workbuddy"):
-        relative_path = Path(target_id, "plugins", "powercontext", "hooks")
-        shutil.copytree(MANIFEST_PATH.parent / relative_path, tmp_path / "integrations" / relative_path)
+        relative_path = Path(target_id, "plugins", "powercontext")
+        shutil.copytree(
+            MANIFEST_PATH.parent / relative_path,
+            tmp_path / "integrations" / relative_path,
+            ignore=shutil.ignore_patterns("__pycache__", ".venv"),
+        )
 
     config_path = tmp_path / "integrations" / integration_id / "plugins/powercontext/hooks" / config_name
     config = json.loads(config_path.read_text(encoding="utf-8"))

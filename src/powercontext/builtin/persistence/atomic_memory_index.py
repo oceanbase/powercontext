@@ -403,7 +403,7 @@ class AtomicMemoryProjectionPublisher:
     ) -> None:
         """Publish active revisions with their current tags in the caller's transaction."""
         tags = await load_atomic_memory_tags_many(
-            connection, scope_id, tuple(record.artifact.artifact_id for record, _ in records)
+            connection, scope_id, tuple(record.artifact.artifact_id for record, _ in records), for_update=True
         )
         await self.index.replace_many(
             connection,
@@ -434,31 +434,33 @@ class AtomicMemoryProjectionPublisher:
         await self.index.delete(connection, scope_id, artifact_id)
 
 
-async def load_atomic_memory_tags(connection: AsyncConnection, scope_id: str, artifact_id: str) -> tuple[str, ...]:
-    return (await load_atomic_memory_tags_many(connection, scope_id, (artifact_id,)))[artifact_id]
+async def load_atomic_memory_tags(
+    connection: AsyncConnection, scope_id: str, artifact_id: str, *, for_update: bool = False
+) -> tuple[str, ...]:
+    tags = await load_atomic_memory_tags_many(connection, scope_id, (artifact_id,), for_update=for_update)
+    return tags[artifact_id]
 
 
 async def load_atomic_memory_tags_many(
-    connection: AsyncConnection, scope_id: str, artifact_ids: Sequence[str]
+    connection: AsyncConnection, scope_id: str, artifact_ids: Sequence[str], *, for_update: bool = False
 ) -> dict[str, tuple[str, ...]]:
     tags: dict[str, list[str]] = {identity: [] for identity in artifact_ids}
     identities = tuple(tags)
     for offset in range(0, len(identities), SELECTION_BATCH_SIZE):
-        rows = (
-            await connection.execute(
-                select(ARTIFACT_TAGS_TABLE.c.artifact_id, ARTIFACT_TAGS_TABLE.c.tag_key)
-                .where(
-                    ARTIFACT_TAGS_TABLE.c.scope_id == scope_id,
-                    ARTIFACT_TAGS_TABLE.c.family == "atomic-memory",
-                    ARTIFACT_TAGS_TABLE.c.artifact_id.in_(identities[offset : offset + SELECTION_BATCH_SIZE]),
-                    ARTIFACT_TAGS_TABLE.c.target_type == "artifact",
-                    ARTIFACT_TAGS_TABLE.c.target_id == ARTIFACT_TAGS_TABLE.c.artifact_id,
-                )
-                .order_by(ARTIFACT_TAGS_TABLE.c.artifact_id, ARTIFACT_TAGS_TABLE.c.tag_key)
-                .with_for_update()
+        statement = (
+            select(ARTIFACT_TAGS_TABLE.c.artifact_id, ARTIFACT_TAGS_TABLE.c.tag_key)
+            .where(
+                ARTIFACT_TAGS_TABLE.c.scope_id == scope_id,
+                ARTIFACT_TAGS_TABLE.c.family == "atomic-memory",
+                ARTIFACT_TAGS_TABLE.c.artifact_id.in_(identities[offset : offset + SELECTION_BATCH_SIZE]),
+                ARTIFACT_TAGS_TABLE.c.target_type == "artifact",
+                ARTIFACT_TAGS_TABLE.c.target_id == ARTIFACT_TAGS_TABLE.c.artifact_id,
             )
-        ).mappings()
-        for row in rows:
+            .order_by(ARTIFACT_TAGS_TABLE.c.artifact_id, ARTIFACT_TAGS_TABLE.c.tag_key)
+        )
+        if for_update:
+            statement = statement.with_for_update()
+        for row in (await connection.execute(statement)).mappings():
             tags[row["artifact_id"]].append(str(row["tag_key"]))
     return {identity: tuple(values) for identity, values in tags.items()}
 
@@ -1156,10 +1158,14 @@ class RelationalAtomicMemoryIndex:
         if not recoverable:
             return False
         new_channels = [f"({lower} AND NOT {admitted})" for admitted, lower in zip(current, recoverable, strict=True)]
-        probe = (
-            "SELECT 1 FROM pc_atomic_memory_current WHERE scope_id = :scope_id "  # noqa: S608
-            f"AND ({eligibility}) AND ({' OR '.join(new_channels)}) LIMIT 1"
-        )
+        # Keep channel predicates in separate query blocks. Expanding their OR
+        # inside one WHERE can make OceanBase duplicate long lexical expressions
+        # while planning, before it has inspected any eligible rows.
+        probes = [
+            "EXISTS (SELECT 1 FROM pc_atomic_memory_current WHERE scope_id = :scope_id "  # noqa: S608
+            f"AND ({eligibility}) AND {channel} LIMIT 1)"
+            for channel in new_channels
+        ]
         invalid = "0 = 1"
         profile = self.profile
         if request.mode in {"vector", "hybrid"} and profile is not None:
@@ -1175,7 +1181,7 @@ class RelationalAtomicMemoryIndex:
                 "OR profile_fingerprint IS NULL OR profile_fingerprint <> :profile "
                 f"OR projection_format <> :projection_format{length}) LIMIT 1)"
             )
-        statement = text(f"SELECT CASE WHEN {invalid} THEN -1 ELSE EXISTS ({probe}) END")
+        statement = text(f"SELECT CASE WHEN {invalid} THEN -1 ELSE ({' OR '.join(probes)}) END")
         if request.mode in {"vector", "hybrid"} and dialect == "mysql":
             statement = statement.bindparams(bindparam("probe_vector", type_=self.table.c.embedding.type))
         result = await connection.scalar(statement, parameters)

@@ -130,8 +130,13 @@ async fn provider(State(state): State<Arc<Receiver>>, body: Bytes) -> axum::resp
         .unwrap()
 }
 
+#[path = "support/gateway_process.rs"]
+mod gateway_process;
+use gateway_process::GatewayFiles;
+
 struct Gateway {
     process: Child,
+    files: GatewayFiles,
     evidence: Arc<Mutex<Vec<Value>>>,
     evidence_reader: Option<std::thread::JoinHandle<()>>,
     server: tokio::task::JoinHandle<()>,
@@ -159,26 +164,36 @@ impl Drop for Gateway {
 }
 impl Gateway {
     fn take_stderr(&mut self) -> String {
-        let mut output = String::new();
-        if let Some(mut stderr) = self.process.stderr.take() {
-            let _ = std::io::Read::read_to_string(&mut stderr, &mut output);
-        }
-        output
+        self.files.read_log()
     }
 
     fn assert_running(&mut self) {
-        if let Some(status) = self.process.try_wait().unwrap() {
-            panic!(
-                "gateway exited during startup: {status}; {}",
-                self.take_stderr()
-            );
-        }
+        self.files.assert_running(&mut self.process);
     }
 
     async fn start(
         caps: Value,
         deployment_limit: usize,
         injection: bool,
+        steering: bool,
+        chunked_response: bool,
+        combined: bool,
+    ) -> Self {
+        Self::start_with_injection(
+            caps,
+            deployment_limit,
+            Some(injection),
+            steering,
+            chunked_response,
+            combined,
+        )
+        .await
+    }
+
+    async fn start_with_injection(
+        caps: Value,
+        deployment_limit: usize,
+        injection: Option<bool>,
         steering: bool,
         chunked_response: bool,
         combined: bool,
@@ -201,6 +216,7 @@ impl Gateway {
                     "content": "准".repeat(128), "content_bytes": 384},
                 "reuse": {"schema": "powercontext.context-reuse.v1", "expires_at": "2999-01-01T00:00:00Z", "binding": "reuse"}
             })) }))
+            .route("/metrics", get(|| async { "fixture_core_metric 1\n" }))
             .route("/echo", post(echo))
             .route("/sse", get(|| async { axum::response::Response::builder()
                 .header("content-type", "text/event-stream").body(Body::new(OpenSse(false))).unwrap() }))
@@ -211,15 +227,11 @@ impl Gateway {
         let server = tokio::spawn(async move {
             axum::serve(receiver, tcp_app).await.unwrap();
         });
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        drop(listener);
+        let files = GatewayFiles::new();
         let mut command = Command::new(env!("CARGO_BIN_EXE_pc-gateway"));
         command
             .env_clear()
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .env("PC_GATEWAY_LISTEN", address.to_string())
             .env(
                 "PC_GATEWAY_UPSTREAM_API_KEY",
                 "SYNTHETIC_CAPACITY_PROVIDER_KEY",
@@ -233,11 +245,13 @@ impl Gateway {
                 "PC_GATEWAY_UPSTREAM_URL_RESPONSES",
                 format!("http://{receiver_addr}/provider"),
             )
-            .env("PC_GATEWAY_MAX_BODY_BYTES", deployment_limit.to_string())
-            .env("PC_GATEWAY_INJECTION", if injection { "on" } else { "off" });
+            .env("PC_GATEWAY_MAX_BODY_BYTES", deployment_limit.to_string());
+        if let Some(injection) = injection {
+            command.env("PC_GATEWAY_INJECTION", if injection { "on" } else { "off" });
+        }
         command.env("PC_GATEWAY_MAX_CONCURRENT", "1");
         let uds = combined.then(|| {
-            let path = std::env::temp_dir().join(format!("pc2464-{}-{}.sock", std::process::id(), address.port()));
+            let path = files.path().join("core.sock");
             let listener = tokio::net::UnixListener::bind(&path).unwrap();
             command.env("PC_GATEWAY_CORE_UDS", &path);
             let task = tokio::spawn(async move {
@@ -262,16 +276,14 @@ impl Gateway {
             });
             (task, path)
         });
+        command.env("PC_GATEWAY_STEERING", if steering { "on" } else { "off" });
         let steering = steering.then(|| {
-            let path = std::env::temp_dir().join(format!(
-                "pc2464-{}-{}.txt",
-                std::process::id(),
-                address.port()
-            ));
+            let path = files.path().join("steering.txt");
             std::fs::write(&path, "指令".repeat(100)).unwrap();
             command.env("PC_GATEWAY_STEERING_FILE", &path);
             path
         });
+        files.configure(&mut command);
         let mut process = command.spawn().unwrap();
         let stdout = process.stdout.take().unwrap();
         let evidence = Arc::new(Mutex::new(Vec::new()));
@@ -286,34 +298,38 @@ impl Gateway {
         });
         let mut gateway = Self {
             process,
+            files,
             evidence,
             evidence_reader: Some(evidence_reader),
             server,
             state,
-            base: format!("http://{address}"),
+            base: String::new(),
             steering,
             uds,
         };
         let client = reqwest::Client::new();
-        tokio::time::timeout(Duration::from_secs(10), async {
+        let address = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 gateway.assert_running();
-                if let Ok(response) = client.get(format!("{}/healthz", gateway.base)).send().await {
-                    if response.status() == StatusCode::OK
-                        && response.json::<Value>().await.unwrap_or(Value::Null)["service"]
-                            == "pc-gateway"
+                if let Some(address) = gateway.files.bound_address(&mut gateway.process) {
+                    if let Ok(response) =
+                        client.get(format!("http://{address}/healthz")).send().await
                     {
-                        // The reserved port is released before spawn. A different
-                        // receiver's HTTP response is not this child's readiness.
-                        gateway.assert_running();
-                        break;
+                        if response.status() == StatusCode::OK
+                            && response.json::<Value>().await.unwrap_or(Value::Null)["service"]
+                                == "pc-gateway"
+                        {
+                            gateway.assert_running();
+                            break address;
+                        }
                     }
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .unwrap();
+        .unwrap_or_else(|_| panic!("Gateway startup timed out:\n{}", gateway.files.read_log()));
+        gateway.base = format!("http://{address}");
         gateway
     }
     async fn request(&self, route: &str, body: String, chunked: bool) -> (u16, String) {
@@ -354,6 +370,36 @@ impl Gateway {
         let response = String::from_utf8(response).unwrap();
         let status = response.split_whitespace().nth(1).unwrap().parse().unwrap();
         (status, response.split_once("\r\n\r\n").unwrap().1.into())
+    }
+
+    async fn request_when_model_capacity_available(
+        &self,
+        route: &str,
+        body: String,
+        chunked: bool,
+    ) -> (u16, String) {
+        // Receiving a response, including EOF, can precede the connection owner's
+        // final permit drop. Only an explicit pre-admission refusal is safe to repeat.
+        let sends = self.state.sends.load(Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let response = self.request(route, body.clone(), chunked).await;
+                let at_capacity = response.0 == 503
+                    && serde_json::from_str::<Value>(&response.1)
+                        .is_ok_and(|body| body["error"] == "concurrency_limit");
+                if !at_capacity {
+                    return response;
+                }
+                assert_eq!(
+                    self.state.sends.load(Ordering::SeqCst),
+                    sends,
+                    "a concurrency refusal must not reach the provider"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("model capacity was not released after the completed response")
     }
 }
 const CHAT: &str = "/gateway/v1/chat/completions";
@@ -439,14 +485,20 @@ async fn ingress_and_final_wire_bytes_obey_both_limits() {
         for chunked in [false, true] {
             assert_eq!(
                 gateway
-                    .request(CHAT, chat(&"界".repeat(100)), chunked)
+                    .request_when_model_capacity_available(CHAT, chat(&"界".repeat(100)), chunked)
                     .await
                     .0,
                 413
             );
         }
         assert_eq!(gateway.state.sends.load(Ordering::SeqCst), 0);
-        assert_eq!(gateway.request(CHAT, chat("ok"), false).await.0, 200);
+        assert_eq!(
+            gateway
+                .request_when_model_capacity_available(CHAT, chat("ok"), false)
+                .await
+                .0,
+            200
+        );
     }
     // Client bytes fit; renderer-added defaults and control-character escaping make final bytes larger.
     let gateway = Gateway::start(capabilities(json!(256)), 4096, false, false, false, false).await;
@@ -464,6 +516,7 @@ async fn ingress_and_final_wire_bytes_obey_both_limits() {
 async fn prepared_context_and_steering_cannot_bypass_final_capacity() {
     for (injection, steering, route, body) in [
         (true, false, CHAT, chat("hello")),
+        (false, true, CHAT, chat("hello")),
         (
             false,
             true,
@@ -484,6 +537,39 @@ async fn prepared_context_and_steering_cannot_bypass_final_capacity() {
         assert_eq!(status, 403, "{result}");
         assert!(result.contains("request_payload_too_large"));
         assert_eq!(gateway.state.sends.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn combined_default_injects_headerless_history_and_diagnoses_missing_identity() {
+    let mut gateway =
+        Gateway::start_with_injection(capabilities(json!(8192)), 8192, None, false, false, true)
+            .await;
+    let responses = "/gateway/v1/responses";
+    for (route, payload, injected) in [
+        (CHAT, chat("hello"), true),
+        (responses, json!({"model":"test", "input":"hello"}).to_string(), true),
+        (CHAT, json!({"model":"test", "messages":[{"role":"system", "content":"SYNTHETIC_INSTRUCTIONS"}]}).to_string(), false),
+        (responses, json!({"model":"test", "input":"hello", "previous_response_id":"resp_prior"}).to_string(), false),
+        (responses, json!({"model":"test", "input":"hello", "conversation":"conv_prior"}).to_string(), false),
+    ] {
+        let (status, response) = gateway
+            .request_when_model_capacity_available(route, payload, false)
+            .await;
+        assert_eq!(status, 200, "{response}");
+        let checked = gateway.state.checked.lock().unwrap();
+        assert_eq!(checked.last().unwrap().contains(&"准".repeat(128)), injected);
+    }
+    gateway.process.kill().unwrap();
+    gateway.process.wait().unwrap();
+    let logs = gateway.take_stderr();
+    assert_eq!(
+        logs.matches("context injection skipped: no conversation identity")
+            .count(),
+        3
+    );
+    for private in ["SYNTHETIC_INSTRUCTIONS", "resp_prior", "conv_prior", "准"] {
+        assert!(!logs.contains(private));
     }
 }
 
@@ -521,7 +607,13 @@ async fn lowered_core_limit_still_requires_a_new_send_verdict() {
     let gateway = Gateway::start(capabilities(json!(4096)), 4096, false, false, false, false).await;
     assert_eq!(gateway.request(CHAT, chat("hello"), false).await.0, 200);
     gateway.state.check_limit.store(32, Ordering::SeqCst);
-    assert_eq!(gateway.request(CHAT, chat("hello"), false).await.0, 503);
+    let (status, body) = gateway
+        .request_when_model_capacity_available(CHAT, chat("hello"), false)
+        .await;
+    assert_eq!(status, 503, "{body}");
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["decision"], "gate_paused");
+    assert!(body["detail"].as_str().unwrap().contains("HTTP 413"));
     assert_eq!(gateway.state.sends.load(Ordering::SeqCst), 1);
 }
 
@@ -541,7 +633,11 @@ async fn response_ceiling_is_independent_of_input_capacity_and_never_releases_a_
             .response_bytes
             .store(CONTEXT_CHECK_BODY_LIMIT + 1, Ordering::SeqCst);
         let (status, result) = gateway
-            .request(CHAT, chat("SYNTHETIC_CAPACITY_PROMPT_SECRET"), false)
+            .request_when_model_capacity_available(
+                CHAT,
+                chat("SYNTHETIC_CAPACITY_PROMPT_SECRET"),
+                false,
+            )
             .await;
         assert_eq!(status, 400);
         assert!(result.contains("response_buffer_limit_exceeded"));
@@ -604,7 +700,11 @@ async fn response_ceiling_is_independent_of_input_capacity_and_never_releases_a_
             "no automatic resend"
         );
         gateway.state.response_bytes.store(0, Ordering::SeqCst);
-        assert_eq!(gateway.request(CHAT, chat("hello"), false).await.0, 200);
+        let (status, result) = gateway
+            .request_when_model_capacity_available(CHAT, chat("hello"), false)
+            .await;
+        assert_eq!(status, 200, "{result}");
+        assert_eq!(gateway.state.sends.load(Ordering::SeqCst), 3);
     }
 }
 
@@ -670,6 +770,35 @@ async fn echo(State(state): State<Arc<Receiver>>, mut body: Body) -> (StatusCode
         },
         size.to_string(),
     )
+}
+
+#[tokio::test]
+async fn combined_deployment_keeps_the_core_metrics_route() {
+    let gateway = Gateway::start(capabilities(json!(256)), 4096, false, false, false, true).await;
+    let client = reqwest::Client::new();
+    let core_metrics = client
+        .get(format!("{}/metrics", gateway.base))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(core_metrics, "fixture_core_metric 1\n");
+
+    let gateway_metrics = client
+        .get(format!("{}/gateway/metrics", gateway.base))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(gateway_metrics.contains("powercontext_gateway_in_flight 0"));
 }
 
 #[tokio::test]

@@ -16,6 +16,7 @@
 
 import { access, readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { contributors } from '../src/lib/contributors';
 import { getHomeContent } from '../src/lib/home-content';
 import { absoluteSiteUrl, basePath, withBasePath } from '../src/lib/urls';
 
@@ -75,6 +76,20 @@ const exportedDocuments = new Map(
     htmlFiles.map(async (file) => [routeFromOutputFile(file), await readFile(file, 'utf8')] as const),
   ),
 );
+for (const locale of locales) {
+  for (const { login, serial } of contributors) {
+    const route = `/${locale}/contributor/${login}`;
+    const markup = renderedMarkup(exportedDocuments.get(route) ?? '');
+    const imagePath = `/contributor-art/social/${locale}/${serial}.webp`;
+    await access(path.join(outputDirectory, imagePath));
+    if (!markup.includes(`property="og:image" content="${absoluteSiteUrl(imagePath)}"`)) {
+      throw new Error(`Missing localized share image metadata: ${route}`);
+    }
+    if (!markup.includes('id="history"') || !markup.includes(`<h1>${login}</h1>`)) {
+      throw new Error(`Contributor profile missing from static HTML: ${route}`);
+    }
+  }
+}
 const requiredRoutes = ['/', '/en', '/zh', '/en/docs', '/zh/docs', '/api', '/en/modules', '/zh/modules'];
 const missingRequiredRoutes = requiredRoutes.filter((route) => !exportedDocuments.has(route));
 const missingRfcRoutes = [...rfcRoutes].filter((route) => !exportedDocuments.has(route));

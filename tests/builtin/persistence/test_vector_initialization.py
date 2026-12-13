@@ -45,7 +45,7 @@ def test_native_vector_initialization_is_idempotent_and_preserves_hnsw(family, m
             )
             connection = AsyncMock(spec=AsyncConnection)
             connection.dialect = dialect()
-            connection.scalar.return_value = "VECTOR(3)"
+            connection.scalar.side_effect = lambda sql, *args: 0 if "statistics" in str(sql) else "VECTOR(3)"
             connection.run_sync.side_effect = lambda callback: callback(mock_provisioned_mysql_connection)
             connection.execute.return_value.all.return_value = []
 

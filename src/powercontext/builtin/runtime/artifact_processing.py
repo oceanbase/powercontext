@@ -18,19 +18,22 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import multiprocessing
 import re
+import socket
+import struct
 import sys
 import time
 import traceback as traceback_module
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from multiprocessing.context import SpawnProcess
+from multiprocessing.context import SpawnProcess, get_spawning_popen
 from multiprocessing.process import BaseProcess
+from multiprocessing.reduction import ForkingPickler
 from random import SystemRandom
 from typing import Literal, Protocol
 from uuid import uuid4
@@ -46,6 +49,7 @@ if sys.platform == "win32":
 else:
     from multiprocessing.popen_spawn_posix import Popen as SpawnPopen
 
+from powercontext._blas import set_default_openblas_threads
 from powercontext._logging import error_category, is_inference_failure_code, log_context, log_safely
 from powercontext.builtin.inference.observability import (
     ProviderObservationCollector,
@@ -64,9 +68,13 @@ from powercontext.builtin.persistence.supervision import (
 )
 from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_LEASES_TABLE
 from powercontext.builtin.processing_diagnostics import (
+    MIGRATION_FAILURE_CODES,
     ProcessingDiagnostics,
+    allow_processing_failure_log,
     classify_block_code,
+    processing_exception_code,
     safe_classify_processing_error,
+    safe_error_attribute,
     safe_log_fields,
 )
 from powercontext.builtin.runtime.observations import DurationObservations, DurationObservationSnapshot
@@ -104,6 +112,8 @@ _RETRY_STATE_LIMIT = 1000
 _CHANNEL_QUEUE_LIMIT = _DISCOVERY_PAGE_SIZE // 2
 _DISCOVERY_PAGE_DELAY_SECONDS = 0.01
 _DISCOVERY_TIMEOUT_SECONDS = 2.0
+_DISCOVERY_DEGRADE_THRESHOLD = 3
+_DISCOVERY_RECOVER_THRESHOLD = 2
 _SPAWN_SIGTERM_GRACE_SECONDS = 1.0
 _WORKER_SHUTDOWN_TIMEOUT_SECONDS = 5.0
 ProcessingKey = tuple[str, str]
@@ -174,22 +184,98 @@ class ArtifactProcessingBinding:
             CronTrigger.from_crontab(self.cron, timezone=ZoneInfo(self.timezone))
 
 
-class _WorkerResultSender(Protocol):
-    """The child's end of the result pipe; POSIX yields `Connection`, Windows `PipeConnection`."""
+_RESULT_LENGTH = struct.Struct("!Q")
+_RESULT_READ_SIZE = 64 * 1024
+# Worker reports carry control metadata, not the durable artifact itself.
+_MAX_RESULT_BYTES = 64 * 1024 * 1024
+_POST_EXIT_RESULT_DRAIN_SECONDS = 1.0
 
-    def send(self, obj: object, /) -> None: ...
 
-    def close(self) -> None: ...
+class _InvalidWorkerResultSize(ValueError):
+    pass
 
 
-class _WorkerResultReceiver(Protocol):
-    """The owner's end of the result pipe; POSIX yields `Connection`, Windows `PipeConnection`."""
+def _check_worker_result_size(size: int) -> None:
+    if not 0 < size <= _MAX_RESULT_BYTES:
+        raise _InvalidWorkerResultSize
 
-    def poll(self) -> bool: ...
 
-    def recv(self) -> object: ...
+class _WorkerResultSender:
+    """Write one framed report over the private socket shared with the parent."""
 
-    def close(self) -> None: ...
+    def __init__(self, channel: socket.socket) -> None:
+        self._channel = channel
+        self._channel.setblocking(True)
+
+    @override
+    def __reduce__(self) -> tuple[object, tuple[object, ...]]:
+        if sys.platform == "win32":
+            popen = get_spawning_popen()
+            if popen is None:
+                raise RuntimeError("Worker results are shared only during spawn")  # noqa: TRY003
+            # Share directly with the spawned process. The default Windows
+            # socket reducer retains a writer in the parent's resource sharer
+            # until the child unpickles it, which it may never get to do.
+            return _restore_worker_result_sender, (self._channel.share(popen.pid),)
+        return type(self), (self._channel,)
+
+    def send(self, result: object) -> None:
+        payload = ForkingPickler.dumps(result)
+        _check_worker_result_size(len(payload))
+        self._channel.sendall(_RESULT_LENGTH.pack(len(payload)))
+        self._channel.sendall(payload)
+
+    def close(self) -> None:
+        self._channel.close()
+
+
+if sys.platform == "win32":
+
+    def _restore_worker_result_sender(shared: bytes) -> _WorkerResultSender:
+        return _WorkerResultSender(socket.fromshare(shared))
+
+
+async def _read_worker_result(channel: socket.socket) -> bytearray:
+    loop = asyncio.get_running_loop()
+
+    async def read_exactly(size: int) -> bytearray:
+        data = bytearray()
+        while len(data) < size:
+            try:
+                chunk = await loop.sock_recv(channel, min(size - len(data), _RESULT_READ_SIZE))
+            except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError) as error:
+                # An abruptly exited worker can reset the private socket rather than send EOF.
+                raise EOFError from error
+            if not chunk:
+                raise EOFError
+            data.extend(chunk)
+        return data
+
+    (size,) = _RESULT_LENGTH.unpack(await read_exactly(_RESULT_LENGTH.size))
+    _check_worker_result_size(size)
+    return await read_exactly(size)
+
+
+def _decode_worker_result(payload: bytearray) -> object:
+    try:
+        return ForkingPickler.loads(payload)
+    except Exception as error:
+        return _invalid_worker_result(type(error).__name__)
+
+
+def _invalid_worker_result(exception_type: str) -> ArtifactProcessingWorkerFailure:
+    return ArtifactProcessingWorkerFailure(
+        stage="worker_process",
+        error_code="invalid_worker_result",
+        exception_type=exception_type,
+        traceback="",
+    )
+
+
+def _verify_worker_socket_pair(receiver: socket.socket, sender: socket.socket) -> None:
+    # On Windows socketpair uses TCP. Verify both endpoints before sharing either socket.
+    if receiver.getpeername() != sender.getsockname() or sender.getpeername() != receiver.getsockname():
+        raise ConnectionError("Worker result socket peers do not match")  # noqa: TRY003
 
 
 @dataclass(slots=True)
@@ -246,12 +332,17 @@ class SpawnArtifactProcessingWorkerLauncher:
         self._collect_provider_observations = collect_provider_observations
 
     async def start(self, assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerHandle:
-        with ExitStack() as launch_resources:
+        with ExitStack() as launch_resources, ExitStack() as socket_resources:
             initializer = self._initializer
             if isinstance(initializer, WorkerInitializerPreparation):
                 initializer = launch_resources.enter_context(initializer.prepare())
-            context = multiprocessing.get_context("spawn")
-            receiver, sender = context.Pipe(duplex=False)
+            receiver, child_socket = socket.socketpair()
+            socket_resources.enter_context(receiver)
+            socket_resources.enter_context(child_socket)
+            if sys.platform == "win32":
+                _verify_worker_socket_pair(receiver, child_socket)
+            receiver.setblocking(False)
+            sender = _WorkerResultSender(child_socket)
             entrypoint = self._entrypoint
             if self._entrypoint_wrapper is not None:
                 with suppress(Exception):
@@ -259,8 +350,8 @@ class SpawnArtifactProcessingWorkerLauncher:
             process = _OwnedSpawnProcess(
                 target=_run_spawned_worker,
                 args=(
-                    sender,
                     entrypoint,
+                    sender,
                     assignment,
                     initializer,
                     self._collect_model_usage,
@@ -290,15 +381,28 @@ class SpawnArtifactProcessingWorkerLauncher:
                 )
                 await _complete_cleanup(cleanup_task)
                 raise
+            handle = _SpawnedWorkerHandle(process, receiver)
             sender.close()
-            return _SpawnedWorkerHandle(process, receiver)
+            try:
+                # Own the launch resources until the handle can be handed off.
+                # A failing initializer exit must not strand the child or receiver.
+                launch_resources.close()
+            except BaseException:
+                cleanup_task = asyncio.create_task(
+                    handle.terminate(),
+                    name=f"powercontext-artifact-worker-cleanup-{assignment.worker_id}",
+                )
+                await _complete_cleanup(cleanup_task, propagate_cancellation=True)
+                raise
+            socket_resources.pop_all()  # The handle owns the receiver; the parent writer is closed.
+            return handle
 
 
 async def _cleanup_cancelled_spawn_start(
     start_task: asyncio.Task[None],
     process: BaseProcess,
     owner: _SpawnStartOwner,
-    receiver: _WorkerResultReceiver,
+    receiver: socket.socket,
     sender: _WorkerResultSender,
 ) -> None:
     """Own and reap a partially-started child before cancellation returns."""
@@ -312,20 +416,24 @@ async def _cleanup_cancelled_spawn_start(
     await _SpawnedWorkerHandle(process, receiver).terminate()
 
 
-async def _complete_cleanup(cleanup_task: asyncio.Task[None]) -> None:
-    """Keep cleanup running to completion across repeated outer cancellation."""
+async def _complete_cleanup(cleanup_task: asyncio.Task[None], *, propagate_cancellation: bool = False) -> None:
+    """Keep cleanup running across repeated outer cancellation, then optionally deliver it."""
 
+    cancellation: asyncio.CancelledError | None = None
     while not cleanup_task.done():
         try:
             await asyncio.shield(cleanup_task)
-        except asyncio.CancelledError:
-            continue
+        except asyncio.CancelledError as exc:
+            if propagate_cancellation and cancellation is None:
+                cancellation = exc
     cleanup_task.result()
+    if cancellation is not None:
+        raise cancellation
 
 
 async def _cleanup_failed_spawn_start(
     owner: _SpawnStartOwner,
-    receiver: _WorkerResultReceiver,
+    receiver: socket.socket,
     sender: _WorkerResultSender,
 ) -> None:
     """Terminate a child whose Popen exists but was never published by BaseProcess."""
@@ -356,21 +464,24 @@ def _wait_for_spawn_popen_exit(popen: SpawnPopen, timeout_seconds: float) -> Non
 
 
 class _SpawnedWorkerHandle:
-    def __init__(self, process: BaseProcess, receiver: _WorkerResultReceiver) -> None:
+    def __init__(self, process: BaseProcess, receiver: socket.socket) -> None:
         self._process = process
         self._receiver = receiver
+        # Reaping has its own thread so it cannot starve another launch.
+        # Result reads use cancellable event-loop I/O, not executor threads.
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=process.name)
         self._closed = False
         self._close_lock = asyncio.Lock()
-        self._join_task: asyncio.Task[None] | None = None
+        self._join_future: asyncio.Future[None] | None = None
+        self._result_future: asyncio.Task[bytearray] | None = None
+        self._decode_future: asyncio.Future[object] | None = None
 
     async def wait(self) -> ArtifactProcessingWorkerCompletion:
-        # Start reaping immediately, but drain the report while join is pending.
-        # Cancellation must retain the join owner through exit-status publication.
-        if self._join_task is None:
-            self._join_task = asyncio.create_task(asyncio.to_thread(self._process.join))
+        join = self._start_join()
+        result: object
         try:
-            # Drain the bounded report before joining: send() can block on a full pipe.
-            result = await asyncio.to_thread(self._receiver.recv)
+            payload = await self._receive_result(join)
+            result = await self._decode_result_after_join(join, payload)
         except EOFError:
             result = ArtifactProcessingWorkerFailure(
                 stage="worker_process",
@@ -378,20 +489,50 @@ class _SpawnedWorkerHandle:
                 exception_type="WorkerProcessExit",
                 traceback="",
             )
-        await self._join()
+        except _InvalidWorkerResultSize:
+            # The body was not drained, so the sender may be blocked in sendall.
+            await self.terminate()
+            raise _WorkerExecutionError(_invalid_worker_result("WorkerResultSize")) from None
+        await asyncio.shield(join)
         await self._close()
         if isinstance(result, ArtifactProcessingWorkerFailure):
             raise _WorkerExecutionError(result)
         if not isinstance(result, ArtifactProcessingWorkerCompletion):
-            raise _WorkerExecutionError(
-                ArtifactProcessingWorkerFailure(
-                    stage="worker_process",
-                    error_code="invalid_worker_result",
-                    exception_type=type(result).__name__,
-                    traceback="",
-                )
-            )
+            raise _WorkerExecutionError(_invalid_worker_result(type(result).__name__))
         return result
+
+    async def _decode_result_after_join(self, join: asyncio.Future[None], payload: bytearray) -> object:
+        # Reuse the handle's join thread after it has reaped the child.
+        # Decoding owns neither the process nor the socket and does not run
+        # on the Server event loop or its default executor.
+        await asyncio.shield(join)
+        if self._decode_future is None:
+            if self._closed:
+                raise EOFError
+            self._decode_future = asyncio.get_running_loop().run_in_executor(
+                self._executor, _decode_worker_result, payload
+            )
+        return await asyncio.shield(self._decode_future)
+
+    async def _receive_result(self, join: asyncio.Future[None]) -> bytearray:
+        if self._result_future is None:
+            self._result_future = asyncio.create_task(
+                _read_worker_result(self._receiver), name=f"{self._process.name}-result"
+            )
+        receive = self._result_future
+        # Drain while the child is alive, since sending a large frame can block.
+        await asyncio.wait((receive, join), return_when=asyncio.FIRST_COMPLETED)
+        if not receive.done():
+            # The child is gone. Let buffered data finish draining without
+            # waiting indefinitely for another writer to close.
+            await asyncio.shield(join)
+            await asyncio.wait((receive,), timeout=_POST_EXIT_RESULT_DRAIN_SECONDS)
+            if not receive.done():
+                receive.cancel()
+                await asyncio.wait((receive,))
+        if receive.cancelled():
+            raise EOFError
+        return receive.result()
 
     async def terminate(self) -> None:
         async with self._close_lock:
@@ -401,30 +542,39 @@ class _SpawnedWorkerHandle:
                 self._process.terminate()
                 try:
                     async with asyncio.timeout(_SPAWN_SIGTERM_GRACE_SECONDS):
-                        await self._join()
+                        await asyncio.shield(self._start_join())
                 except TimeoutError:
                     pass
             if self._process.is_alive():
                 self._process.kill()
-            await self._join()
-            self._receiver.close()
-            self._process.close()
-            self._closed = True
+            await asyncio.shield(self._start_join())
+            if self._result_future is not None:
+                # After reaping, a completion can no longer be used on this
+                # path. Abort the read even if a writer is still open or left
+                # a partial report, then close the socket after I/O stops.
+                self._result_future.cancel()
+                await asyncio.wait((self._result_future,))
+                if not self._result_future.cancelled():
+                    self._result_future.exception()
+            self._close_resources()
 
-    async def _join(self) -> None:
-        # Cancelling an async waiter cannot stop its executor thread. Keep one
-        # join owner until it publishes the exit status, including on shutdown.
-        if self._join_task is None:
-            self._join_task = asyncio.create_task(asyncio.to_thread(self._process.join))
-        await asyncio.shield(self._join_task)
+    def _start_join(self) -> asyncio.Future[None]:
+        # Retain one join owner through cancellation and shutdown so it can
+        # publish the exit status before the Process is closed.
+        if self._join_future is None:
+            self._join_future = asyncio.get_running_loop().run_in_executor(self._executor, self._process.join)
+        return self._join_future
 
     async def _close(self) -> None:
         async with self._close_lock:
-            if self._closed:
-                return
-            self._receiver.close()
-            self._process.close()
-            self._closed = True
+            if not self._closed:
+                self._close_resources()
+
+    def _close_resources(self) -> None:
+        self._receiver.close()
+        self._process.close()
+        self._executor.shutdown(wait=False)
+        self._closed = True
 
 
 class _WorkerExecutionError(RuntimeError):
@@ -496,6 +646,8 @@ class _FamilyState:
     overflow_not_before: float = 0.0
     blocked_rescan_at: float | None = None
     degraded: bool = False
+    discovery_consecutive_failures: int = 0
+    discovery_consecutive_successes: int = 0
     completed: int = 0
     failed: int = 0
     timeouts: int = 0
@@ -681,16 +833,16 @@ class ArtifactProcessingSupervisor:
             retry = state.retries.get(scope_id)
             queued = scope_id in state.queued
             status = "idle"
-            reason = "waiting_schedule" if state.next_schedule_at is not None else "idle"
-            next_check = state.next_schedule_at
+            reason = "idle"
+            # The periodic scan belongs to the binding. Only a scoped retry has a deadline here.
+            next_check = None
             if running is not None:
-                status, reason, next_check = "running", "executing", None
+                status, reason = "running", "executing"
             elif queued:
                 status, reason = (
                     "queued",
                     "waiting_capacity" if len(state.running) >= state.binding.max_workers else "waiting_dispatch",
                 )
-                next_check = None
             elif retry is not None:
                 status, reason = (
                     ("blocked", "policy_block") if retry.block is not None else ("retry_wait", "retry_backoff")
@@ -886,41 +1038,58 @@ class ArtifactProcessingSupervisor:
                 state.discovery_pending = True
             # Reserve fresh admission before retries can occupy a newly freed
             # Worker. FIFO ready order then shares execution between channels.
-            discoverable = (
-                len(state.running) < state.binding.max_workers
-                and self._fresh_capacity(state) > 0
-                and now >= max(state.next_discovery_at, state.overflow_not_before)
-            )
-            if discoverable:
-                discovery_outcome = "success"
-                try:
-                    async with asyncio.timeout(_DISCOVERY_TIMEOUT_SECONDS):
-                        await self._discover(state)
-                    state.degraded = False
-                    state.discovered_at = time.time()
-                except ArtifactProcessingLeadershipLostError:
-                    discovery_outcome = "leadership_lost"
-                    raise
-                except asyncio.CancelledError:
-                    discovery_outcome = "cancelled"
-                    raise
-                except Exception as error:
-                    discovery_outcome = "failure"
-                    state.degraded = True
-                    state.next_discovery_at = now + self._tick
-                    self._record_failure(state, error, "scope_discovery")
-                    self._log_failure(state, None, error, "scope_discovery")
-                finally:
-                    state.discovery_seconds = asyncio.get_running_loop().time() - now
-                    with suppress(Exception):
-                        state.discovery_durations.record(discovery_outcome, state.discovery_seconds)
+            discovery_deadline = self._discovery_deadline(state)
+            discovery_succeeded = False
+            if discovery_deadline is not None and now >= discovery_deadline:
+                discovery_succeeded = await self._discover_with_health(state, now)
             await self._observe_pending_requests(state)
             await self._activate_retries(state)
             await self._dispatch(state)
+            if state.degraded and state.discovery_consecutive_successes > 0:
+                if not self._has_discovery_capacity(state):
+                    state.degraded = False
+                    state.discovery_consecutive_successes = 0
+                elif discovery_succeeded:
+                    state.next_discovery_at = max(state.next_discovery_at, now + self._tick)
             retained = state.queued | state.running.keys() | state.retries.keys()
             state.pending_observed = {
                 key: observed for key, observed in state.pending_observed.items() if key in retained
             }
+
+    async def _discover_with_health(self, state: _FamilyState, started_at: float) -> bool:
+        outcome = "success"
+        try:
+            async with asyncio.timeout(_DISCOVERY_TIMEOUT_SECONDS):
+                await self._discover(state)
+        except ArtifactProcessingLeadershipLostError:
+            outcome = "leadership_lost"
+            raise
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
+        except Exception as error:
+            outcome = "failure"
+            state.discovery_consecutive_failures += 1
+            state.discovery_consecutive_successes = 0
+            if state.discovery_consecutive_failures >= _DISCOVERY_DEGRADE_THRESHOLD:
+                state.degraded = True
+            state.next_discovery_at = started_at + self._tick
+            self._record_failure(state, error, "scope_discovery")
+            self._log_failure(state, None, error, "scope_discovery")
+            return False
+        else:
+            state.discovery_consecutive_failures = 0
+            if state.degraded:
+                state.discovery_consecutive_successes += 1
+                if state.discovery_consecutive_successes >= _DISCOVERY_RECOVER_THRESHOLD:
+                    state.degraded = False
+                    state.discovery_consecutive_successes = 0
+            state.discovered_at = time.time()
+            return True
+        finally:
+            state.discovery_seconds = asyncio.get_running_loop().time() - started_at
+            with suppress(Exception):
+                state.discovery_durations.record(outcome, state.discovery_seconds)
 
     async def _observe_pending_requests(self, state: _FamilyState) -> None:
         # Independent of worker capacity: a stalled worker must not freeze the
@@ -1289,7 +1458,7 @@ class ArtifactProcessingSupervisor:
         retry = state.retries.get(assignment.scope_id)
         now = asyncio.get_running_loop().time()
         if retry is not None and retry.block is not None:
-            probe_error = (type(error).__name__, _safe_error_attribute(error, "error_code", type(error).__name__))
+            probe_error = (type(error).__name__, _local_log_error_code(error))
             if retry.probe_error != probe_error:
                 log_safely(
                     logger,
@@ -1458,9 +1627,14 @@ class ArtifactProcessingSupervisor:
                         # Check the durable acknowledgement before finishing the trace;
                         # the reaper still checks the current fence before dispatching a successor.
                         with (
-                            nullcontext()
-                            if self._tracing is None
-                            else self._tracing.stage("artifact_processing.worker.acknowledge", attributes=attributes)
+                            (
+                                nullcontext()
+                                if self._tracing is None
+                                else self._tracing.stage(
+                                    "artifact_processing.worker.acknowledge", attributes=attributes
+                                )
+                            ) as acknowledgement_span,
+                            _observe_worker_error(acknowledgement_span),
                         ):
                             await self._verify_acknowledgement(assignment)
                         log_safely(
@@ -1760,6 +1934,10 @@ class ArtifactProcessingSupervisor:
             state.requested_after = state.scan_after = state.scan_generation = 0
             state.scan_in_progress = False
             state.discovery_pending = True
+            state.next_discovery_at = 0
+            state.degraded = False
+            state.discovery_consecutive_failures = 0
+            state.discovery_consecutive_successes = 0
 
     async def _reap_unconfirmed_exits(self) -> None:
         for handle in tuple(self._unreaped):
@@ -1774,6 +1952,26 @@ class ArtifactProcessingSupervisor:
         if self._fence is None or self._lease_lost:
             raise ArtifactProcessingLeadershipLostError(self._supervisor_group, self.holder_id, 0)
         return self._fence
+
+    def _has_discovery_capacity(self, state: _FamilyState) -> bool:
+        return len(state.running) < state.binding.max_workers and self._fresh_capacity(state) > 0
+
+    def _discovery_deadline(self, state: _FamilyState) -> float | None:
+        if not self._has_discovery_capacity(state):
+            return None
+        gate = max(state.next_discovery_at, state.overflow_not_before)
+        if (
+            self._lease_mode == "oceanbase"
+            or state.discovery_pending
+            or state.scan_in_progress
+            or not state.reconcile_complete
+            or state.discovery_consecutive_failures > 0
+            or state.degraded
+        ):
+            return gate
+        if state.next_schedule_at is not None:
+            return max(gate, state.next_schedule_at)
+        return None
 
     def _next_wake_seconds(self) -> float | None:
         if self._fence is None or self._lease_mode == "oceanbase":
@@ -1791,13 +1989,8 @@ class ArtifactProcessingSupervisor:
             )
             if state.blocked_rescan_at is not None:
                 deadlines.append(state.blocked_rescan_at)
-            if state.overflow_not_before > now:
-                deadlines.append(state.overflow_not_before)
-                continue
-            if state.next_schedule_at is not None:
-                deadlines.append(state.next_schedule_at)
-            if state.discovery_pending or state.scan_in_progress or not state.reconcile_complete or state.degraded:
-                deadlines.append(max(now, state.next_discovery_at))
+            if (discovery_deadline := self._discovery_deadline(state)) is not None:
+                deadlines.append(discovery_deadline)
         return None if not deadlines else max(0.001, min(deadlines) - now)
 
     def _record_failure(
@@ -1830,6 +2023,19 @@ class ArtifactProcessingSupervisor:
             if isinstance(error, _WorkerExecutionError) and error.failure.diagnostics is not None
             else safe_classify_processing_error(error)
         )
+        with suppress(Exception):
+            # Discovery is already paced by the scheduler; report every failed pass.
+            if (
+                not cancelled
+                and stage != "scope_discovery"
+                and not allow_processing_failure_log(
+                    "",
+                    "artifact_processing.failed",
+                    _worker_error_code(error),
+                    None if diagnostics is None else diagnostics.reason,
+                )
+            ):
+                return
         log_safely(
             logger,
             logging.INFO if cancelled else logging.ERROR,
@@ -1839,7 +2045,7 @@ class ArtifactProcessingSupervisor:
                 **safe_log_fields(diagnostics),
                 "stage": error.failure.stage
                 if isinstance(error, _WorkerExecutionError)
-                else _safe_error_attribute(error, "stage", stage),
+                else safe_error_attribute(error, "stage", stage),
                 "binding": None if state is None else state.binding.binding_name,
                 "family": None if state is None else state.binding.artifact_family,
                 "scope": None if assignment is None else assignment.scope_id,
@@ -1858,7 +2064,7 @@ class ArtifactProcessingSupervisor:
                 if cancelled
                 else error.failure.error_code
                 if isinstance(error, _WorkerExecutionError)
-                else _safe_error_attribute(error, "error_code", type(error).__name__),
+                else _local_log_error_code(error),
                 "operation": "process_artifact_scope",
                 "unit": "background",
                 "outcome": "cancelled" if cancelled else "failure",
@@ -1945,13 +2151,16 @@ class ArtifactProcessingSupervisors:
 
 
 def _run_spawned_worker(
-    sender: _WorkerResultSender,
     entrypoint: WorkerEntrypoint,
+    sender: _WorkerResultSender,
     assignment: ArtifactProcessingWorkAssignment,
     initializer: Callable[[], None] | None = None,
     collect_model_usage: bool = False,
     collect_provider_observations: bool = False,
 ) -> None:
+    # The built-in entrypoints load their backend after this point. Do not change
+    # the launching application's environment or assume it owns BLAS settings.
+    set_default_openblas_threads()
     with log_context(_worker_log_fields(assignment)):
         if initializer is not None:
             try:
@@ -2036,14 +2245,14 @@ def _run_spawned_worker(
             )
             sender.send(
                 ArtifactProcessingWorkerFailure(
-                    stage=_safe_error_attribute(error, "stage", "worker"),
+                    stage=safe_error_attribute(error, "stage", "worker"),
                     error_code=(
-                        _safe_error_attribute(error, "error_code", "worker_failed")
+                        safe_error_attribute(error, "error_code", "worker_failed")
                         if error_code == "processing_failed"
                         else error_code
                     ),
                     exception_type=type(error).__name__,
-                    traceback=_safe_traceback(error),
+                    traceback="" if error_code in MIGRATION_FAILURE_CODES else _safe_traceback(error),
                     block=error.block if isinstance(error, ArtifactProcessingBlockedError) else None,
                     cancelled=isinstance(error, asyncio.CancelledError),
                     model_usage=None if collector is None else collector.snapshot(),
@@ -2072,30 +2281,18 @@ def _worker_log_fields(assignment: ArtifactProcessingWorkAssignment) -> dict[str
     }
 
 
-def _safe_error_attribute(error: BaseException, name: str, fallback: str) -> str:
-    value = getattr(error, name, None)
-    return value if isinstance(value, str) and value else fallback
-
-
 @contextmanager
 def _observe_worker_error(span: RuntimeSpan | None) -> Iterator[None]:
-    """Keep child failure semantics across the worker transport wrapper."""
+    """Record the same failure classification on attempt spans and metrics."""
 
     try:
         yield
     except BaseException as error:
-        if span is not None and isinstance(error, (_WorkerExecutionError, ArtifactProcessingBlockedError)):
+        if span is not None:
             with suppress(Exception):
-                outcome = "failure"
-                if isinstance(error, ArtifactProcessingBlockedError) or error.failure.block is not None:
-                    outcome = category = "blocked"
-                elif error.failure.cancelled:
-                    outcome = category = "cancelled"
-                else:
-                    code = processing_error_code(error.failure.exception_type, error.failure.error_code)
-                    category = error_category(code, outcome=outcome)
-                span.set_outcome(outcome)
-                if category is not None:
+                outcome, category = _attempt_failure_observation(error)
+                if category:
+                    span.set_outcome(outcome)
                     span.set_attributes({"powercontext.error.category": category})
         raise
 
@@ -2112,11 +2309,7 @@ def _attempt_failure_observation(error: BaseException) -> tuple[str, str]:
         return "blocked", "blocked"
     if isinstance(error, _WorkerExecutionError) and error.failure.cancelled:
         return "cancelled", "cancelled"
-    code = (
-        processing_error_code(error.failure.exception_type, error.failure.error_code)
-        if isinstance(error, _WorkerExecutionError)
-        else processing_error_code(type(error))
-    )
+    code = _worker_error_code(error)
     return "failure", "timeout" if isinstance(error, TimeoutError) else error_category(code) or "internal"
 
 
@@ -2126,17 +2319,24 @@ def _worker_error_code(error: BaseException) -> str:
         if error.failure.exception_type == "TimeoutError":
             return "worker_timeout"
         return processing_error_code(error.failure.exception_type, error.failure.error_code)
-    code = processing_error_code(type(error), _safe_error_attribute(error, "error_code", ""))
+    code = processing_exception_code(error)
     if code == "processing_failed" and isinstance(error, TimeoutError):
         return "worker_timeout"
     return code
+
+
+def _local_log_error_code(error: BaseException) -> str:
+    code = _worker_error_code(error)
+    if code in MIGRATION_FAILURE_CODES:
+        return code
+    return safe_error_attribute(error, "error_code", type(error).__name__)
 
 
 def _processing_failure(error: BaseException, stage: str) -> tuple[str, str]:
     """Classify local/serialized failures without exposing child messages or stages."""
     code = _worker_error_code(error)
     if stage in {"supervisor", "lease_renewal", "scope_discovery"}:
-        return f"{stage}_failed", stage
+        return (code if code in MIGRATION_FAILURE_CODES else f"{stage}_failed"), stage
     if code in {"access_denied", "access_identity_required", "access_unavailable"}:
         return code, "authorization"
     if is_inference_failure_code(code):

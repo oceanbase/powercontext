@@ -59,6 +59,7 @@ from powercontext.builtin.plugins.storage import open_plugin_resources
 from powercontext.builtin.plugins.writer import PluginArtifactWriter, PluginContractError, PluginWriteError, UserChange
 from powercontext.builtin.records import ArtifactRevisionPreconditionError, BaseValueConflictError
 from powercontext.builtin.runtime.artifact_merge import ArtifactMergeAccess
+from powercontext.builtin.scope.models import PLUGIN_SCOPE_REFERENCE_KIND
 from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY
 from powercontext.errors import RevisionConflictError
 from powercontext.plugins import (
@@ -311,6 +312,8 @@ class _Host:
             begin=authorize,
             transaction_timeout_seconds=spec.transaction_timeout_seconds,
             security=security,
+            tag_limit=self.spec.tag_max_per_artifact,
+            tag_query_limit=self.spec.tag_max_query_labels,
         )
 
     def _no_caller(self) -> None:
@@ -460,6 +463,8 @@ class _Host:
             context=_CURRENT.get().context,
             change=change,
             caller_scoped=True,
+            tag_limit=self.spec.tag_max_per_artifact,
+            tag_query_limit=self.spec.tag_max_query_labels,
         )
 
     async def _authorize(self, scope_id: str, action: str, artifact_id: str | None) -> None:
@@ -738,7 +743,7 @@ class _Sources:
 
 
 class _Scopes:
-    _KIND = "powercontext.plugin"
+    _KIND = PLUGIN_SCOPE_REFERENCE_KIND
 
     def __init__(self, host: _Host) -> None:
         self._host = host

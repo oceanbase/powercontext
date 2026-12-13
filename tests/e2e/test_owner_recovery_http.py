@@ -26,8 +26,17 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
-from powercontext.builtin.authz import AccessUnavailableError, PrincipalRef, RelationshipStore, ResourceRef
+from powercontext.builtin.authz import (
+    AccessAction,
+    AccessDecision,
+    AccessUnavailableError,
+    PrincipalRef,
+    RelationshipStore,
+    ResourceRef,
+    bounded_idempotency_key,
+)
 from powercontext.builtin.authz.composition import open_builtin_access_control
+from powercontext.builtin.authz.service import AccessRepository, BuiltinAuthorizationProvider
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.runtime import RuntimeConfig
@@ -46,6 +55,19 @@ class _Authentication:
 
     async def readiness(self):
         return ProviderReadiness(ready=True)
+
+
+class _CollaborativeProfiles(BuiltinAuthorizationProvider):
+    """An embedder policy that lets any authenticated Principal revise a Scope's Profile."""
+
+    async def check_batch(self, requests, /):
+        decisions = await super().check_batch(requests)
+        return tuple(
+            AccessDecision(True, "collaborative-profile", decision.policy_revision, matched_subject=request.subject)
+            if request.action is AccessAction.ARTIFACT_WRITE and request.resource.family == "profile"
+            else decision
+            for request, decision in zip(requests, decisions, strict=True)
+        )
 
 
 class _InterruptedRelationships:
@@ -68,12 +90,15 @@ class _InterruptedRelationships:
 
 
 @asynccontextmanager
-async def _server(tmp_path, *, interrupted=False):
+async def _server(tmp_path, *, interrupted=False, collaborative_profiles=False):
     primary = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'domain.db'}")
     external = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'relationships.db'}")
     async with open_builtin_access_control(
         external, bootstrap_administrators=(ALICE,), deployment_id="external-test"
     ) as access:
+        if collaborative_profiles:
+            repository = cast("AccessRepository", access.relationships)
+            access.provider = _CollaborativeProfiles(repository, deployment_id="external-test")
         writer = _InterruptedRelationships(access.relationships)
         access.relationships = cast("RelationshipStore", writer)
         app = create_server_app(
@@ -501,8 +526,13 @@ def test_idempotent_retry_requires_the_original_owner_audit_to_complete(tmp_path
                 pending = await app.state.owner_recovery.pending()
                 assert len(pending) == 1
                 resource = pending[0].resource
-                assert resource is not None
-                assert (await access.artifact_owner(resource)).owner == ALICE
+                assert resource is not None and resource.artifact_id is not None
+                stored_owner = await access.artifact_owner(resource)
+                assert stored_owner is not None
+                assert stored_owner.owner == ALICE
+                assert stored_owner.idempotency_key == bounded_idempotency_key(
+                    "handoff-owner", destination, resource.artifact_id
+                )
                 retried = await client.post(
                     path, json=payload, headers={"X-PowerContext-Request-ID": "retry-owner-request"}
                 )
@@ -676,5 +706,65 @@ def test_non_idempotent_external_audit_fails_before_the_domain_commit(tmp_path):
             assert await app.state.owner_recovery.pending() == ()
             records = await app.state.application.records.for_scope(scope_id).logical_artifacts()
             assert records == ()
+
+    asyncio.run(scenario())
+
+
+class _RevisingGenerator:
+    def __init__(self):
+        self.calls = 0
+
+    async def generate(self, value):
+        self.calls += 1
+        return f"# Profile\n\n- Revision {self.calls}."
+
+
+@pytest.mark.parametrize("still_unavailable", [False, True])
+def test_profile_flush_by_another_principal_keeps_the_pending_first_owner(tmp_path, still_unavailable):
+    bob = PrincipalRef(type="user", id="bob")
+
+    async def scenario():
+        async with _server(tmp_path, interrupted=True, collaborative_profiles=True) as (app, client, access):
+            scope_id = await _scope(client)
+            granted = await client.post(
+                "/v1/access/bindings/create",
+                json={
+                    "subject": {"type": bob.type, "id": bob.id},
+                    "resource": {"type": "scope", "scope_id": scope_id},
+                    "role": "scope.contributor",
+                    "idempotency_key": "bob-profile-contributor",
+                },
+            )
+            assert granted.status_code == 201, granted.text
+            policy = await client.put(
+                f"/v1/scopes/{scope_id}/profile-policy", json={"generation_enabled": True, "expected_version": 0}
+            )
+            assert policy.status_code == 200, policy.text
+            app.state.application.profiles.generator = _RevisingGenerator()
+            headers = {"Authorization": "Bearer bob"}
+            source = await client.post(f"/v1/scopes/{scope_id}/sources", json={"content": "Tea."}, headers=headers)
+            assert source.status_code == 201, source.text
+            first = await client.post("/v1/profile/flush", json={"scope_id": scope_id}, headers=headers)
+            assert first.status_code == 503, first.text
+            (intent,) = await app.state.owner_recovery.pending(scope_id=scope_id)
+            assert intent.principal == bob
+
+            # Alice revises the Profile before Bob's accepted ownership reaches the external store.
+            access.relationships.unavailable = still_unavailable
+            source = await client.post(f"/v1/scopes/{scope_id}/sources", json={"content": "Green tea."})
+            assert source.status_code == 201, source.text
+            second = await client.post("/v1/profile/flush", json={"scope_id": scope_id})
+            assert second.status_code == (503 if still_unavailable else 200), second.text
+            profile = await client.get(f"/v1/scopes/{scope_id}/artifacts/profile/profile")
+            assert profile.status_code == 200, profile.text
+            assert profile.json()["revision"] == 2
+            pending = await app.state.owner_recovery.pending(scope_id=scope_id)
+            assert pending == ((intent,) if still_unavailable else ())
+
+            access.relationships.unavailable = False
+            await app.state.owner_recovery.replay(intent.operation_id)
+            assert await app.state.owner_recovery.pending(scope_id=scope_id) == ()
+            relation = await access.artifact_owner(intent.resource)
+            assert relation is not None and relation.owner == bob
 
     asyncio.run(scenario())

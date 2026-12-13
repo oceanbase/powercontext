@@ -25,7 +25,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
-    task::{Context, Poll},
+    task::{Context, Poll, Waker},
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -42,8 +42,23 @@ pub(crate) fn is_model_route(path: &str) -> bool {
     )
 }
 
+/// Routes that send a model request upstream: their 180-second deadline starts at request intake. Prefixed
+/// extraction is one of them, but it keeps the fallback body limit and concurrency of a non-model route.
+fn has_model_deadline(path: &str) -> bool {
+    is_model_route(path) || path == "/gateway/v1/extract"
+}
+
+/// After a live reply is complete and its connection has ended, the release record and capture
+/// may still run for this long: room for the two Core requests, each bounded by its own timeout.
+/// The model permit stays held until they finish or are stopped.
+const COMPLETION_GRACE: std::time::Duration = std::time::Duration::from_secs(20);
+
+// Field order is drop order: the owned execution is destroyed before its permit is released.
 #[derive(Default)]
 struct ModelState {
+    work: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+    work_waker: Option<Waker>,
+    reply_complete: bool,
     control: Option<RequestControl>,
     lifecycle: Option<RequestLifecycle>,
     permit: Option<OwnedSemaphorePermit>,
@@ -76,6 +91,54 @@ impl ModelConnection {
 
     pub(crate) fn hold(&self, permit: OwnedSemaphorePermit) {
         self.state.lock().unwrap().permit = Some(permit);
+    }
+
+    /// Hand an execution that forwards its reply while it arrives to the connection driver. The
+    /// driver polls it beside Hyper, so it can outlive the response body without a detached task.
+    pub(crate) fn own(&self, work: impl Future<Output = ()> + Send + 'static) {
+        let waker = {
+            let mut state = self.state.lock().unwrap();
+            state.work = Some(Box::pin(work));
+            state.work_waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    /// The client has been handed the reply's protocol end, or the whole upstream body.
+    pub(crate) fn reply_complete(&self) {
+        self.state.lock().unwrap().reply_complete = true;
+    }
+
+    /// Owned execution that is still running after its complete reply was handed over.
+    fn completing(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        state.work.is_some() && state.reply_complete
+    }
+
+    /// Advance the owned execution. Resolves once when it finishes; pending while there is none.
+    async fn work(&self) {
+        std::future::poll_fn(|cx| {
+            let work = {
+                let mut state = self.state.lock().unwrap();
+                let work = state.work.take();
+                if work.is_none() {
+                    state.work_waker = Some(cx.waker().clone());
+                }
+                work
+            };
+            // Polled outside the lock: the execution reads this connection's lifecycle.
+            let Some(mut work) = work else {
+                return Poll::Pending;
+            };
+            if work.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(());
+            }
+            self.state.lock().unwrap().work = Some(work);
+            Poll::Pending
+        })
+        .await
     }
 
     fn lifecycle(&self) -> Option<RequestLifecycle> {
@@ -200,7 +263,7 @@ where
     let service =
         hyper::service::service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
             let mut request = request.map(Body::new);
-            let model = is_model_route(request.uri().path()).then(|| service_owner.clone());
+            let model = has_model_deadline(request.uri().path()).then(|| service_owner.clone());
             if let Some(model) = &model {
                 let id = crate::middleware::request_id::resolve(request.headers());
                 request.extensions_mut().insert(id.clone());
@@ -227,6 +290,8 @@ where
             .serve_connection(hyper_util::rt::TokioIo::new(io), service),
     );
     let mut draining = None;
+    // A live reply reached its end, but the client closed before Hyper finished the connection.
+    let mut closed_at_end = false;
     loop {
         let requested = shutdown.borrow_and_update().clone();
         if draining.is_none() {
@@ -262,11 +327,17 @@ where
                 owner.interrupt(LifecycleStopReason::GatewayShutdown);
                 break;
             }
+            _ = owner.work() => {}
             result = &mut connection => {
-                if result.is_err() {
+                if result.is_ok() {
+                    if let Some(lifecycle) = owner.lifecycle() {
+                        lifecycle.complete_local_delivery();
+                    }
+                } else if owner.completing() {
+                    // Interrupting now would stop the execution; record the delivery after it.
+                    closed_at_end = true;
+                } else {
                     owner.interrupt(LifecycleStopReason::RequestCancelled);
-                } else if let Some(lifecycle) = owner.lifecycle() {
-                    lifecycle.complete_local_delivery();
                 }
                 break;
             }
@@ -275,6 +346,37 @@ where
     // Destruction is synchronous: includes the service future, body and write
     // buffers. Only afterwards may the final owner release the model permit.
     drop(connection);
+    if owner.completing() {
+        let grace = tokio::time::Instant::now() + COMPLETION_GRACE;
+        loop {
+            if draining.is_none() {
+                draining = shutdown.borrow_and_update().clone();
+            }
+            tokio::select! {
+                biased;
+                reason = owner.stopped() => {
+                    owner.interrupt(reason);
+                    break;
+                }
+                _ = shutdown.changed(), if draining.is_none() => {}
+                _ = async {
+                    if let Some(deadlines) = &draining { deadlines.drain_expired().await; }
+                    else { std::future::pending::<()>().await; }
+                } => {
+                    owner.interrupt(LifecycleStopReason::GatewayShutdown);
+                    break;
+                }
+                _ = tokio::time::sleep_until(grace) => {
+                    owner.interrupt(LifecycleStopReason::RequestCancelled);
+                    break;
+                }
+                _ = owner.work() => break,
+            }
+        }
+    }
+    if closed_at_end {
+        owner.interrupt(LifecycleStopReason::RequestCancelled);
+    }
     drop(resources);
     drop(owner);
 }
@@ -486,6 +588,68 @@ mod tests {
 
     #[tokio::test]
     async fn handed_off_calls_drain_normally_or_stop_at_the_earlier_absolute_deadline() {
+        if std::env::var_os("PC_TEST_ISOLATED_DRAIN").is_none() {
+            use std::process::{Command, Stdio};
+            const TEST: &str = "connection::tests::handed_off_calls_drain_normally_or_stop_at_the_earlier_absolute_deadline";
+            struct Child {
+                process: std::process::Child,
+                output: std::path::PathBuf,
+            }
+            impl Drop for Child {
+                fn drop(&mut self) {
+                    let _ = self.process.kill();
+                    let _ = self.process.wait();
+                    let _ = std::fs::remove_dir_all(&self.output);
+                }
+            }
+            // Parallel process-spawning tests can inherit a live listener until
+            // exec closes it. Keep this socket-closure observation in its own
+            // process, while the rest of the test binary remains parallel.
+            let output = std::env::temp_dir().join(format!(
+                "pc-drain-test-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir(&output).unwrap();
+            // Files avoid waiting for EOF on a pipe temporarily inherited by
+            // another parallel test's child. Only failures include child output.
+            let stdout = std::fs::File::create(output.join("stdout")).unwrap();
+            let stderr = std::fs::File::create(output.join("stderr")).unwrap();
+            let mut child = Child {
+                process: Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env("PC_TEST_ISOLATED_DRAIN", "1")
+                    .stdout(Stdio::from(stdout))
+                    .stderr(Stdio::from(stderr))
+                    .spawn()
+                    .unwrap(),
+                output,
+            };
+            let started = std::time::Instant::now();
+            let status = loop {
+                if let Some(status) = child.process.try_wait().unwrap() {
+                    break Some(status);
+                }
+                if started.elapsed() >= Duration::from_secs(30) {
+                    child.process.kill().unwrap();
+                    child.process.wait().unwrap();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            let output = std::fs::read_to_string(child.output.join("stdout")).unwrap();
+            let errors = std::fs::read_to_string(child.output.join("stderr")).unwrap();
+            assert!(
+                status.is_some_and(|status| status.success())
+                    && output.lines().any(|line| line == format!("test {TEST} ... ok"))
+                    && output.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
+                "isolated drain test did not complete its sole case: {status:?}\n{output}\n{errors}"
+            );
+            return;
+        }
         for mode in [
             "normal",
             "drain",
@@ -505,7 +669,11 @@ mod tests {
                     async move { next.run(req).await }
                 },
             ));
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            // Avoid address reuse interfering with the listener-closure probe.
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            socket.set_reuseaddr(false).unwrap();
+            socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let listener = socket.listen(128).unwrap();
             let addr = listener.local_addr().unwrap();
             let (shutdown, signal) = tokio::sync::oneshot::channel();
             let coordinated = Arc::new(Notify::new());
@@ -554,7 +722,7 @@ mod tests {
             tokio::task::yield_now().await;
             assert!(
                 std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(100)).is_err(),
-                "listener must be closed"
+                "listener must be closed ({mode}, {addr})"
             );
             assert_eq!(observation.snapshot().stop_reason, None);
             assert!(!server.is_finished(), "{mode}");
@@ -1187,6 +1355,67 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::CREATED);
+        server.abort();
+        server.await.unwrap_err();
+        upstream.abort();
+        upstream.await.unwrap_err();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn real_listener_slow_extract_body_stops_at_the_model_deadline() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (router, upstream, received) = crate::ingress::tests::lifecycle_router().await;
+        let observations = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let retained = observations.clone();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let ingress_entered = entered.clone();
+        let router = router.layer(axum::middleware::from_fn(
+            move |req: Request, next: axum::middleware::Next| {
+                let retained = retained.clone();
+                let ingress_entered = ingress_entered.clone();
+                async move {
+                    if let Some(model) = req.extensions().get::<ModelConnection>() {
+                        retained
+                            .lock()
+                            .unwrap()
+                            .push(model.lifecycle().unwrap().observation());
+                    }
+                    ingress_entered.notify_one();
+                    next.run(req).await
+                }
+            },
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            crate::connection::serve(listener, router, std::future::pending())
+                .await
+                .unwrap()
+        });
+        tokio::time::resume();
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(b"POST /gateway/v1/extract HTTP/1.1\r\nHost: local\r\nAuthorization: Bearer gateway-key\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{").await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), entered.notified())
+            .await
+            .unwrap();
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(181)).await;
+        tokio::time::resume();
+        let mut response = Vec::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client.read_to_end(&mut response),
+        )
+        .await
+        .expect("the connection ends at the deadline while the body is still incomplete")
+        .unwrap();
+        assert!(response.is_empty());
+        let observation = observations.lock().unwrap()[0].clone();
+        assert_eq!(
+            observation.snapshot().stop_reason,
+            Some(LifecycleStopReason::DeadlineExceeded)
+        );
+        assert_eq!(received.sends.load(Ordering::SeqCst), 0);
         server.abort();
         server.await.unwrap_err();
         upstream.abort();

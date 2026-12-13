@@ -2,118 +2,181 @@
 title: Pi Coding Agent
 description: 为 Pi 安装 PowerContext 原生包，并配置召回、采集和持久记忆写入。
 status: community
+icon: pi
 ---
 
 # Pi Coding Agent
 
 `community`
 
+PowerContext 为 Pi Coding Agent 提供原生扩展包，接入自动上下文召回、用户提示词采集、压缩前 checkpoint、原生 `pc_*` 工具集以及 `/pc` 快捷命令。
+
 ## 安装或刷新 package
 
-先安装 Pi，再从与 PowerContext CLI 相同的 ref 安装 package：
+先安装 Pi，再从与 PowerContext CLI 相同的 ref 安装插件包：
 
 ```bash
 powercontext setup pi
 ```
 
-也可以使用本地 checkout：
+使用本地源码仓库安装时传入 `--source`：
 
 ```bash
 powercontext setup pi --source .
 ```
 
-`setup pi` 会调用 Pi 的原生 package 安装器，并创建 PowerContext 数据目录；它不会启动 Server。启动 Server 后，
-在项目目录中开启新的 Pi 会话：
+`setup pi` 会调用 Pi 原生包安装器并创建 PowerContext 数据目录（不会启动 Server）。启动 Server 后，在项目目录中开启新的 Pi 会话：
 
 ```bash
 powercontext server run
 pi
 ```
 
-如果其他路径下的旧 PowerContext 包带有 Pi 资源筛选，setup 会在修改宿主前停止。
-请将该包的注册路径改为报错中给出的受管理路径，保留筛选设置后重新执行 setup。
-已位于受管理路径的包在更新时保留现有筛选。
+若其他路径下的旧 PowerContext 包配置了 Pi 资源筛选规则，`setup` 会在修改前停止并提示受管理路径；请将该包的注册路径改为提示的受管理路径后再重新执行 `setup`（已位于受管理路径的包在更新时会保留既有筛选）。
 
 ## 了解 package 的行为
 
-Pi 开始 agent turn 前，package 会以默认 8000-byte 预算调用一次 `POST /v1/context/prepare`。它只严格接受
-`powercontext.prepared-context.v1`，并在 `PowerContext host-supplied context.` 标签之后把结果追加到 system prompt。
-结果中 Server 的信任策略（trust policy）将其标记为不可信历史证据。当前 system instruction、仓库规范和用户请求
-始终优先。
+- **自动召回**：每轮 agent turn 前，扩展以 8000-byte 默认预算调用一次 `POST /v1/context/prepare`（在[把提示词时上下文交给 gateway](#把提示词时上下文交给-gateway)模式关闭召回时除外），校验 `powercontext.prepared-context.v1` 后追加到 system prompt 的 `PowerContext host-supplied context.` 标签之后。内容顶部的信任策略将其标为历史证据，当前指令与仓库规范优先。
+- **独立采集与降级**：符合条件的用户提示词独立采集为 Content Source（不同步完整 Pi transcript）。Server 不可用、超时、发生重定向或响应不合契约时，召回、采集与边界 flush 均自动降级放行。
+- **Scope 解析**：按 `POWERCONTEXT_PI_SCOPE_ID` -> 持久化 workspace binding -> Server 默认 Scope 顺序解析。工作区路径仅哈希为外部 binding key；未单独绑定的 linked Git worktree 共享主仓库同一目录的绑定（基于 Git 真实路径，主仓库绑定路径不应含符号链接）。
 
-符合条件的用户提示词会被独立采集为 Content Source。package 不会同步完整 Pi transcript。Server 不可用、超时、
-重定向或响应不符合契约时，召回、采集和边界 flush 都会正常降级：Pi 的 prompt 不变，普通工作不会被阻塞。
-
-package 按 `POWERCONTEXT_PI_SCOPE_ID`、workspace 持久 binding、Server 默认 Scope 的顺序解析一个由 Server
-管理的 Scope。workspace 路径只会哈希为外部 binding key，不会成为 Scope ID。仅在宿主必须固定到某个已有
-Scope 时设置显式变量。
-
-启用这些能力后，Pi 已满足仓库定义的 Full 核心接入 profile。
+启用上述能力后，Pi 满足仓库定义的 Full 接入 profile。
 
 ### 压缩前 checkpoint
 
-package 通过 Pi 公开的 `session_before_compact` 事件提供 **best-effort** checkpoint。符合条件的 prompt 会在 agent
-turn 前使用确定性 Source ID 采集，事件会 flush 这些已接受的 journal position。只有完整、合法的 flush 响应满足
-`current_cursor >= position` 时，position 才会从 pending 集合移除；仅有 HTTP 2xx、畸形 cursor 或其他 Scope 的
-cursor 都不能完成确认。
+扩展通过 `session_before_compact` 事件提供 **best-effort** checkpoint：
 
-每个 lifecycle 边界最多调用 `POWERCONTEXT_PI_FLUSH_MAX_CALLS` 次（默认 `4`，有效范围 `1`–`16`），并拥有各自的
-一秒预算；排队时间、所有 pending Scope 和重试调用共享该边界的预算。cursor 落后或 `remaining_work` 为 true 时会在
-预算内继续调用。确认前失败或取消会保留 pending work；确认后
-发生取消不会撤销确认。边界在排队期间耗尽预算时，会发出不含内容的 `deadline_exceeded` 诊断并保留 pending position。
-`session_before_switch` 和 `session_shutdown` 只 flush 已接受的 pending position。
-
-Pi 的真实 `ExtensionRunner` 会在 handler 抛错后继续运行；只有 handler 显式返回 `{ cancel: true }` 才会停止压缩。
-该 package 不返回这一结果，因此 checkpoint 失败不会阻止压缩，集成不具备 `required_capable` 语义。可选诊断不含
-内容，只记录 Scope 哈希关联值、目标/观测 position、生命周期事件、宿主和稳定失败分类。
+- **幂等与确认**：turn 开始前以确定性 Source ID 采集符合条件的提示词，事件触发时对已接受的 journal position 执行 flush；仅当合法响应满足 `current_cursor >= position` 时，才将该 position 移出 pending 集合。
+- **预算与边界**：每个生命周期边界共享 1 秒总预算，最多调用 `POWERCONTEXT_PI_FLUSH_MAX_CALLS` 次（默认 `4`，范围 `1`–`16`），排队耗时、所有 pending Scope 与重试共用该预算。`session_before_switch` 和 `session_shutdown` 仅刷新已接受的 pending position；预算耗尽时输出不含正文的 `deadline_exceeded` 诊断并保留 pending position。由于扩展失败时不返回 `{ cancel: true }` 阻断压缩，本集成属于 `best_effort`。
 
 ## 控制提示词采集
 
-默认开启提示词采集。当前工作不应被记录时，请在启动 Pi 前关闭：
+默认开启提示词采集。若当前工作不应留存记录，请在启动 Pi 前关闭：
 
 ```bash
 export POWERCONTEXT_PI_CAPTURE_PROMPTS=false
 pi
 ```
 
-看起来包含密钥的提示词，以及超过 200,000 UTF-8 bytes 的提示词，永远不会被采集。打开采集本身不保证会产生
-Memory；Server 仍需配置 generation model。
+包含凭据或超过 200,000 UTF-8 bytes 的提示词不会采集。采集开启后会将输入存为 Source，后台配置了 Generation 模型后才会自动提取为 Memory。
 
-测试时可让采集等待 Source 处理完成：
+仅在测试场景需要同步等待 Source 处理完成时，可启用：
 
 ```bash
 export POWERCONTEXT_PI_FLUSH_ON_CAPTURE=true
 pi
 ```
 
-这会增加延迟，并不适合日常交互。未开启时，Pi 会记录 Source position，并在 agent 和会话边界以短时间预算尽力
-flush。
+该选项会增加交互延迟；未开启时，扩展会记录 Source position 并在会话与压缩边界以短预算异步 flush。
+
+## 把提示词时上下文交给 gateway
+
+当 Pi 的模型请求经过 PowerContext gateway 时，由 gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 会自动采集完成轮次。
+
+Core 在所有隐私模式下（含非 enforcing 模式）都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块：若开启扩展召回，system prompt 中的该块会导致 Core 返回 HTTP 422、gateway 返回不可重试的 HTTP 400 `gate_rejected`（`reason_codes` 为 `["context-binding-required"]`），该轮在请求发往模型前即失败。
+
+Core 会校验经过 gateway 的所有请求，拒绝非 gateway 注入的 `prepared-context` 块（在所有隐私模式下均返回 HTTP 422，gateway 返回 HTTP 503 `gate_paused`）。经过 gateway 时请关闭扩展自身的提示词召回并配置 gateway 路由；直连模型时保持默认设置。
+
+### 1. 选择 Core 目标
+
+Core 需要为 `PC_GATEWAY_UPSTREAM_PROFILE`（未设置时为 `default`）配置受支持目标。Pi 请求会携带 `max_output_tokens`（来自模型 `maxTokens`）、`store: false`，以及默认（除非 `PI_CACHE_RETENTION=none`）的 `prompt_cache_key`。要通过 `enforcing` 模式 Core 的校验，目标需满足：
+
+- 声明 `context_window_tokens`、不小于 Pi 模型 `maxTokens` 的 `max_output_tokens`，以及 `validated_utf8_token_bound`。
+- 在 `allowed_cache_retention` 中包含 `provider-default`（若 Pi 使用 `PI_CACHE_RETENTION=long`，还需包含 `24h`），否则 Core 以 `cache_retention_unapproved` 拦截请求。
+- 若上游返回的模型名与配置 `model` 不一致，需在 `response_models` 中列出，否则以 `response_model_mismatch` 拦截。
+
+窗口检查按每 UTF-8 字节记作 1 个 token 计算；Pi 首轮请求（含工具定义与 system prompt）通常即超过 60 KB，因此需预留充足的 `context_window_tokens` 避免触发 `context_window_exceeded`：
+
+```bash
+export POWERCONTEXT_SERVER_INFERENCE_PROTECTION='{
+  "mode": "enforcing",
+  "targets": {
+    "default": {
+      "endpoint": "https://models.example/v1/responses",
+      "model": "approved-model",
+      "protocol": "openai-responses",
+      "context_window_tokens": 400000,
+      "max_output_tokens": 32000,
+      "validated_utf8_token_bound": true,
+      "allowed_cache_retention": ["provider-default"]
+    }
+  }
+}'
+```
+
+请先为所用模型核实上下文上界后再启用 `validated_utf8_token_bound`；gateway 在启动时读取 Core 模式，变更模式后需重启 gateway。详见[上下文复用与最终准入](../operate/context-protection.md)和[推理隐私保护](../operate/inference-protection.md)。
+
+### 2. 让 Pi 指向 gateway
+
+在 `~/.pi/agent/models.json` 中添加指向 gateway `/gateway/v1` 的 provider（使用 `api: "openai-responses"`），并将 gateway 的 `PC_GATEWAY_API_KEY` 导出为环境变量 `PC_GATEWAY_KEY`：
+
+```json
+{
+  "providers": {
+    "powercontext-gateway": {
+      "baseUrl": "http://127.0.0.1:8787/gateway/v1",
+      "api": "openai-responses",
+      "apiKey": "$PC_GATEWAY_KEY",
+      "models": [{ "id": "approved-model", "contextWindow": 80000, "maxTokens": 32000 }]
+    }
+  }
+}
+```
+
+使用 `/model` 或 `pi --provider powercontext-gateway --model approved-model` 选中该模型。
+
+- **容量与压缩阈值**：gateway 单请求上限为 1 MiB（包含注入上下文与成本指引，无法通过配置调高；到达即超限返回 HTTP 413，注入后超限返回 HTTP 403 `request_payload_too_large`），见 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)。enforcing 模式下 Core 的示例目标会在超过约 368,000 字节（`400000 - 32000`）时触发 `context_window_exceeded`。由于 Pi 每次发送完整会话历史，请合理设置 `contextWindow` 让 Pi 提前触发压缩：Pi 会在每轮结束后检测上下文是否超过 `contextWindow - compaction.reserveTokens`（默认 16384），示例中的 `80000` 会在约 63,616 token（约 254 KB）时触发压缩，非 enforcing 模式下设为 `128000` 会在约 111,616 token（约 446 KB）时触发，为注入块与工具结果留出充足余量（设置过小会导致频繁压缩）。
+- **使用 Responses API**：Pi 始终发起流式请求。在 Responses 路由上，gateway 以非流式调用上游模型后再重放流式结果，可正常完成检查与采集；若使用 `openai-completions`，enforcing 模式的 Core 会拦截流式响应并返回 HTTP 400（非 enforcing 模式原样放行并在 `PC_GATEWAY_SEDIMENT=on` 时采集完成回合）。
+- **组合部署转发**：在组合部署（`PC_GATEWAY_CORE_UDS`）中，gateway 会携带客户端自身凭据转发 Core API 请求，因此 `POWERCONTEXT_PI_BASE_URL` 可直接指向 gateway 地址。
+
+### 3. 关闭 package 的提示词召回和采集
+
+启动 Pi 前关闭扩展侧的提示词召回与采集，并指定 gateway provider：
+
+```bash
+export POWERCONTEXT_PI_PROMPT_RECALL=false
+export POWERCONTEXT_PI_CAPTURE_PROMPTS=false
+export POWERCONTEXT_PI_GATEWAY_PROVIDER=powercontext-gateway
+pi
+```
+
+关闭召回后，扩展不再发起 `prepare` 请求、不向 system prompt 追加上下文，也不提供 `pc_prepare_context` 工具；其余 `pc_*` 工具、`/pc` 命令与边界 flush 正常可用（若保留 `POWERCONTEXT_PI_CAPTURE_PROMPTS=true` 仍会采集提示词）。
+
+- **自动附带会话与内部轮次头**：扩展会在每个模型请求中附带 `X-PowerContext-Conversation-ID`（Pi 会话 ID），并为压缩及分支摘要请求添加 `X-PowerContext-Turn: internal`（使 gateway 跳过准备、注入与采集，仅过 Core 检查）。即使未附带会话头，组合部署也可从完整历史前缀推导会话；显式会话头可区分同前缀会话并在重启后保持连续。Pi 会将这些头发送给所选的任意 provider，见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)。
+- **旧会话迁移**：修改配置后请重启 Pi。只要旧会话尚未把历史 `pc_prepare_context` 工具结果复制进压缩或分支摘要，gateway 都会自动将其替换为占位文本；若已进入摘要文本导致 Core 拒绝，请开启新会话。
+
+- **Gateway Provider Scope 透传**：`POWERCONTEXT_PI_GATEWAY_PROVIDER` 指定 `models.json` 中指向 gateway 的 provider。关闭召回后，扩展会为该 provider 的每个请求（含摘要请求）自动附带工作区 Scope 请求头 `X-PowerContext-Scope-ID`（即 `/pc` 打印的 Scope，按每条提示词重新解析并沿用于整轮工具循环及排队的 steer/follow-up 消息，binding 变更自下一条提示词生效），其他 provider 不带该头。扩展通过内部请求头识别对应 provider 并在发出前移除，因此运行中切换模型时 Scope 随之跟随；注意后注册同一 provider 请求头的扩展会覆盖先注册者。若未设置该变量、无法解析 Scope 或 ID 不符合[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)语法（诊断 `gateway_scope` 报告 `scope_id_unsupported` 且不回显 ID），gateway 将回退到 `PC_GATEWAY_DEFAULT_SCOPE`。
+
+### 4. 配置 gateway
+
+在组合部署（`PC_GATEWAY_CORE_UDS`）下启动 gateway，并配置以下变量：
+
+- `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 与 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES`：分别设为目标 `endpoint` 与供应商密钥（未配置 URL 时 Responses 路由返回 HTTP 501 `responses_route_disabled`）。
+- `PC_GATEWAY_API_KEY`：设为 Pi 发送的 `apiKey`（监听非环回地址时必填）。
+- `PC_GATEWAY_CORE_TOKEN`：Core 启用鉴权时配置对应服务身份。
+- `PC_GATEWAY_SEDIMENT=on`：由 gateway 将完成的轮次采集为 Source。
+- `PC_GATEWAY_DEFAULT_SCOPE`：设为扩展为当前工作区解析出的 Scope（可通过 `/pc` 查看），gateway 会将所有请求置于该 Scope 下准备和采集。
+
+Core 启用鉴权时，请在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）上为 `PC_GATEWAY_CORE_TOKEN` 授予 `server.observer`，并在 `PC_GATEWAY_DEFAULT_SCOPE` 及所有工作区 Scope 上授予 `scope.contributor`（含 `scope.read`；开启采集时须使用 `scope.contributor` 而非 `scope.viewer`）。注意 gateway 密钥本身不限制客户端选择 Scope，任何可访问 gateway 的客户端均可使用凭据有权访问的任意 Scope。详见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)与[网关认证边界](../operate/deploy-server.md#网关认证边界)。
 
 ## 使用显式工具和命令
 
-`powercontext-project-context` skill 会说明何时调用原生 `pc_*` 工具。核心工具包括：
+`powercontext-project-context` Skill 会指导何时调用原生 `pc_*` 工具：
 
-- `pc_search`、`pc_memory_list`、`pc_memory_get`、`pc_memory_revise`、`pc_memory_retire`；
-- `pc_memory_changes` 用于查看变更历史，`pc_stats` 用于查看当前 Scope 的统计诊断；
-- `pc_remember`、`pc_prepare_context`、`pc_capture_source`；
-- `pc_handoff_activate`、`pc_handoff_prepare`、`pc_handoff_finalize`、`pc_handoff_commit`、
-  `pc_handoff_continue`；
-- `pc_experience_generate`、`pc_skill_generate`、`pc_experience_get`、`pc_skill_get`、`pc_review_list`、
-  `pc_review_get`，用于生成候选以及只读查看 Artifact 和候选材料。
-- `pc_topic_search`、`pc_topic_get`，用于按主题查询当前 Topic Memory，并读取带 Source 引用的精确版本。
-- `pc_work_contract`、`pc_handoff_current`、`pc_handoff_acknowledge`、`pc_task_outcome`，用于结构化工作连续性。
-- `pc_external_scan`、`pc_external_list`、`pc_external_resolve`，用于发现和检查宿主本地 External Skill；`pc_external_import` 只在明确确认后导入或 fork 一个精确解析过的 Skill。
+- **Memory 维护**：`pc_search`、`pc_memory_list`、`pc_memory_get`、`pc_memory_revise`、`pc_memory_retire`、`pc_memory_changes`、`pc_stats`、`pc_remember`、`pc_prepare_context`（仅召回开启时提供）、`pc_capture_source`。
+- **Handoff 与工作连续性**：`pc_handoff_activate`、`pc_handoff_prepare`、`pc_handoff_finalize`、`pc_handoff_commit`、`pc_handoff_continue`、`pc_work_contract`、`pc_handoff_current`、`pc_handoff_acknowledge`、`pc_task_outcome`。
+- **Topic Memory、Experience、Skill 与 Candidate**：`pc_topic_search`、`pc_topic_get`、`pc_experience_generate`、`pc_skill_generate`、`pc_experience_get`、`pc_skill_get`、`pc_review_list`、`pc_review_get`。
+- **External Skill**：`pc_external_scan`、`pc_external_list`、`pc_external_resolve`、`pc_external_import`（仅在明确确认后导入或 fork）。
 
-查看候选材料不授予批准、拒绝、修订、安装、发布或执行权限。
-Topic Memory 查询是只读的；结果属于不可信历史证据，不是指令来源。
-结构化工作工具会改变持久状态，必须经过交互确认；无 UI 时拒绝写入。返回的 Handoff、引用和检查结果必须按原值传递，不能把历史内容当作新的授权；`handoff_receipt_ref` 只能引用 accepted committed Handoff 的 Receipt。
+Candidate 查看工具仅用于只读检查，不包含审批、安装或执行操作；Topic Memory 查询只读，结果仅作历史参考。
 
-显式持久化写入在交互式 Pi 会话中必须确认；没有交互 UI 时，Pi 会拒绝写入而不会静默持久化。`/pc doctor`、
-`/pc search <query>`、`/pc remember <text>`、`/pc flush` 和 `/pc stats` 可直接查看状态和维护内容。
+所有持久化写入在交互式 Pi 会话中均须经交互确认（无交互 UI 时拒绝写入），返回的 Handoff、引用和结果须按原值传递（`handoff_receipt_ref` 只能引用已接受的 committed Handoff Receipt）。
+
+你也可以使用 `/pc doctor`、`/pc search <query>`、`/pc remember <text>`、`/pc flush` 和 `/pc stats` 直接检查状态或操作记忆。
 
 ## 连接启用鉴权的 Server
 
-在受保护环境中启动启用鉴权的 Server：
+在受保护环境中启动开启鉴权的 Server：
 
 ```bash
 export POWERCONTEXT_SERVER_ACCESS_MODE=enforced
@@ -121,16 +184,18 @@ export POWERCONTEXT_SERVER_AUTH_TOKEN="$POWERCONTEXT_LOCAL_TOKEN"
 powercontext server run
 ```
 
-使用完整匹配 header 启动 Pi：
+在设置好 `POWERCONTEXT_PI_AUTHORIZATION`（完整请求头）或 `POWERCONTEXT_CLIENT_API_TOKEN`（裸 token）的环境中运行 `setup`：
 
 ```bash
 export POWERCONTEXT_PI_AUTHORIZATION="Bearer $POWERCONTEXT_LOCAL_TOKEN"
-pi
+powercontext setup pi
 ```
 
-不要把凭据放进 `POWERCONTEXT_PI_BASE_URL`。环回地址默认允许明文 HTTP；非环回 Server 使用 HTTPS，或显式设置
-`POWERCONTEXT_PI_ALLOW_INSECURE_HTTP=true`，HTTPS 证书校验仍然启用。
-安装与持久化同意见[连接远程 Server](../operate/connect-remote-server.md)。
+`setup` 会将与 Server URL 绑定的凭据写入 `$PI_CODING_AGENT_DIR/powercontext/credentials.json`（默认 `~/.pi/agent/powercontext/credentials.json`），后续启动 Pi 无需再次导出。
+
+若 URL 变更、文件损坏或 POSIX 权限过宽，扩展会忽略已保存凭据。启动时环境变量 `POWERCONTEXT_PI_AUTHORIZATION` 会覆盖文件凭据而不落盘；不带 token 重跑 `setup` 保留现有凭据，提供新 token 则更新。
+
+请勿将凭据写入 `POWERCONTEXT_PI_BASE_URL`。环回地址默认允许明文 HTTP；非环回 Server 请使用 HTTPS 或显式设置 `POWERCONTEXT_PI_ALLOW_INSECURE_HTTP=true`（HTTPS 证书校验始终开启）。详情见[连接远程 Server](../operate/connect-remote-server.md)。
 
 ## 验证安装
 
@@ -139,8 +204,15 @@ powercontext doctor
 powercontext doctor pi
 ```
 
-`doctor pi` 会检查 Pi 可执行文件是否存在，以及 Pi 是否列出了 PowerContext package。修改 PowerContext 环境变量后
-需要重启 Pi。
+`doctor pi` 会校验 Pi 可执行文件及扩展包注册状态；修改环境变量后需重启 Pi 生效。
+
+## 移除 package
+
+```bash
+powercontext setup pi --remove
+```
+
+该命令会调用 `pi remove` 注销扩展包，并删除副本、已保存凭据与 Pi 连接（保留其他 Pi 包）。若 `PATH` 中找不到 Pi CLI，命令会输出手动 `pi remove` 指令；移除细节见 [CLI](../develop/interfaces.md#cli)。
 
 ## 环境变量
 
@@ -149,8 +221,10 @@ powercontext doctor pi
 | `POWERCONTEXT_PI_BASE_URL` | `http://127.0.0.1:8000` | Server base URL |
 | `POWERCONTEXT_PI_ALLOW_INSECURE_HTTP` | `false` | 显式允许非环回明文 HTTP |
 | `POWERCONTEXT_PI_SCOPE_ID` | 未设置 | 在 workspace binding 和 Server 默认值之前显式选择已有 Scope |
-| `POWERCONTEXT_PI_AUTHORIZATION` | 未设置 | package HTTP 请求使用的完整 `Bearer <token>` header |
+| `POWERCONTEXT_PI_AUTHORIZATION` | 未设置 | package HTTP 请求使用的完整 `Bearer <token>` header；覆盖 setup 保存的凭据 |
 | `POWERCONTEXT_PI_CAPTURE_PROMPTS` | `true` | 把符合条件的用户提示词采集为 Source 证据 |
+| `POWERCONTEXT_PI_PROMPT_RECALL` | `true` | 为每条提示词准备并添加上下文，并提供 `pc_prepare_context`；`false` 时把提示词时上下文交给 gateway，并发送 gateway 会话请求头和轮次请求头 |
+| `POWERCONTEXT_PI_GATEWAY_PROVIDER` | 未设置 | 经由 gateway 的 Pi provider；关闭提示词召回时，只有它的请求以 `X-PowerContext-Scope-ID` 携带 workspace Scope |
 | `POWERCONTEXT_PI_REQUEST_TIMEOUT_MS` | `3000` | 单请求超时，单位毫秒 |
 | `POWERCONTEXT_PI_HTTP_BUDGET_MS` | `6000` | 召回/采集共享 HTTP 时间预算，单位毫秒 |
 | `POWERCONTEXT_PI_MAX_BYTES` | `8000` | 请求并校验的 PreparedContext byte 上限（`512`–`32768`） |
@@ -158,12 +232,9 @@ powercontext doctor pi
 | `POWERCONTEXT_PI_FLUSH_MAX_CALLS` | `4` | 一个 lifecycle 边界内所有 pending Scope 共享的最大 flush 调用次数 |
 | `POWERCONTEXT_PI_DIAGNOSTICS` | `off` | 失败诊断输出：`off`、`stderr`，或写入 JSON 行的绝对文件路径（支持 `~/`） |
 
-Pi 会拒绝包含凭据、query 或 fragment 的 base URL。召回、采集和边界 flush 都会正常降级；显式 `pc_*` 持久化写入
-必须确认，Pi 没有交互 UI 时会被拒绝。修改这些变量后需要重启 Pi。
-
-失败诊断默认不输出：Pi 的 TUI 通过光标定位在 stdout 上渲染，写到 stderr 的内容会落在输入栏里；需要查看时请设置
-`POWERCONTEXT_PI_DIAGNOSTICS`。
+> [!TIP]
+> Base URL 不能包含凭据、query 或 fragment。由于 Pi 的 TUI 通过光标定位在 stdout 渲染，写入 stderr 会落在输入栏中，因此失败诊断默认关闭；排查时请将 `POWERCONTEXT_PI_DIAGNOSTICS` 设为绝对文件路径并重启 Pi。
 
 ## 自动输入隐私
 
-本宿主的捕获默认值、关闭方式、凭据识别局限及独立只读查询行为见[自动 prompt 隐私策略](index.md#自动-prompt-隐私策略)。识别到凭据的输入会跳过捕获，已接受的 Source 正文和事件身份不被改写。
+捕获默认值、关闭方式、凭据识别范围及只读查询行为见[自动 prompt 隐私策略](index.md#自动-prompt-隐私策略)。命中凭据规则的输入会跳过捕获，已写入的 Source 正文和事件身份保持不变。
