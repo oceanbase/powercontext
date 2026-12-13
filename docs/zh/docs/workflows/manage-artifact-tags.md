@@ -5,25 +5,27 @@ description: 为 Scope 内的逻辑制品添加标签，通过精确标签过滤
 
 # 使用标签整理内容
 
-当前记忆以 Atomic Memory 独立制品保存，每条记忆有自己的标签。标签跟随逻辑 ID，不改变内容版本、lineage 或向量。
-其他制品也可在各自 Scope 内设置标签。
+本指南面向需要按业务维度归类和筛选制品的开发者，说明如何通过 Python Client 与 HTTP API 为 Scope 内的 Artifact 读写标签、执行精确过滤，以及理解标签的权限与存储规则。
 
-对应的 `family` 值为 `atomic-memory`、`topic-memory`、`experience`、`skill`、`handoff`、`profile`、`prompt`。
-Profile 的 `artifact_id` 为 `profile`，Prompt 的 `artifact_id` 为提示词 key（例如 `atomic_memory.extract`）。
-标签要求对象已经保存为制品；尚未保存的内置默认 Prompt 没有独立标签，需要先保存 Prompt 制品，再设置标签。
+标签绑定在制品的逻辑 ID 上，读写标签不会产生新正文 Revision，也不改动 lineage 或检索向量。标签通过 Python Client 或 HTTP API 管理（Dashboard 仅用于只读浏览）。
 
-开启访问控制时，标签遵循所属对象的读取与修改权限。只读分享者可以读取该对象的标签，不能修改标签或执行 Scope 级标签查询。
-跨对象查询需要 `scope.read`；Topic Memory 标签使用 `scope.read` 读取、`scope.admin` 修改。
-Prompt 标签沿用 Prompt 的读取权限，修改需要当前 `scope.admin` 权限；撤销 Scope 管理权限后不能凭保留的制品所有权继续修改标签。
-Profile、Experience、Skill、Handoff 和单条记忆的标签使用对应对象的 `artifact.read` / `artifact.write` 权限。
-权限不足返回 **403**，撤销分享后立即失去相应标签访问权限。
+### 支持的 Family 与权限映射
 
-标签通过下文的 Python Client 或公开 API 管理。Dashboard 用于阅读已保存内容，不提供标签编辑和查询页面。
+支持为 `atomic-memory`、`topic-memory`、`experience`、`skill`、`handoff`、`profile`、`prompt` 设置标签：
+
+- **固定 ID 约定**：`profile` 的 `artifact_id` 固定为 `profile`；`prompt` 的 `artifact_id` 为提示词 key（如 `atomic_memory.extract`）。标签仅可附加在已保存的制品上，内置默认 Prompt 须先保存为制品才能打标。
+- **权限规则**（启用访问控制时，权限不足返回 **403**，撤销分享立即失效）：
+
+| 对象类型 | 读取标签 | 修改标签 |
+| --- | --- | --- |
+| `atomic-memory`、`profile`、`experience`、`skill`、`handoff` | `artifact.read`（含只读分享者） | `artifact.write` |
+| `topic-memory` | `scope.read` | `scope.admin` |
+| `prompt` | Prompt 读权限 | 当前 `scope.admin`（撤销后不可凭保留所有权修改） |
+| 跨对象标签查询 | `scope.read` | — |
 
 ## 使用 Python Client
 
-需要一个运行中的 Server，以及已有的 Scope 和制品。请从 Dashboard 或对应 API 获取 ID，不能用标题代替 ID。
-在终端设置以下非敏感参数：
+准备运行中的 Server 以及已有的 Scope ID 和制品 ID（请从 Dashboard 或 API 获取 ID，不要用标题代替）：
 
 ```bash
 export POWERCONTEXT_TAG_SCOPE='已有的-scope-id'
@@ -31,8 +33,7 @@ export POWERCONTEXT_TAG_FAMILY='skill'
 export POWERCONTEXT_TAG_ARTIFACT='已有的-artifact-id'
 ```
 
-在已安装 `powercontext` 的环境中运行下面的代码。若 Server 开启认证，通过 `POWERCONTEXT_SERVER_AUTH_TOKEN` 提供 bearer token，
-不要把凭据写进代码。
+在已安装 `powercontext` 的环境中运行以下示例（启用认证时通过环境变量 `POWERCONTEXT_SERVER_AUTH_TOKEN` 传入 Bearer token）：
 
 ```python
 import asyncio
@@ -67,61 +68,49 @@ async def main():
 asyncio.run(main())
 ```
 
-输出应包含保存的两个标签和匹配的对象。Atomic Memory 使用同一套 `get_artifact_tags` / `replace_artifact_tags`，
-传入 `family="atomic-memory"` 和搜索或列表返回的 `artifact_id`。
+Atomic Memory 使用同一套 `get_artifact_tags` / `replace_artifact_tags` 方法，传入 `family="atomic-memory"` 与列表或搜索返回的 `artifact_id`。
 
-迁移前的 entry 标签接口仍可接受旧 `(scope_id, artifact_id, entry_id)`，并在 API 层映射到对应的新制品。
-迁移时已经不在旧当前 manifest 中的条目无法通过该逻辑入口定位；保留的旧 citation 用于精确历史读取。
-新记忆不生成旧 entry ID。兼容范围见[原子记忆](atomic-memory.md)。
+> [!NOTE]
+> 迁移前的 entry 标签接口仍接受旧 `(scope_id, artifact_id, entry_id)` 并在 API 层映射到对应新制品（迁移时已不在旧当前 manifest 中的条目无法通过该逻辑入口定位；新记忆不再生成旧 entry ID）。详见[使用 Atomic Memory](atomic-memory.md)。
 
 ## HTTP 接口与检索过滤
 
 | Method | Path | 用途 |
 | --- | --- | --- |
-| GET / PUT | `/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}/tags` | 读取或替换制品标签 |
-| GET / PUT | `/v1/scopes/{scope_id}/artifacts/memory/{artifact_id}/entries/{entry_id}/tags` | 兼容读取或替换迁移前 entry 的标签 |
-| POST | `/v1/scopes/{scope_id}/artifact-tags/query` | 跨制品类型精确查找标签对象 |
+| `GET` / `PUT` | `/v1/scopes/{scope_id}/artifacts/{family}/{artifact_id}/tags` | 读取或替换制品标签 |
+| `GET` / `PUT` | `/v1/scopes/{scope_id}/artifacts/memory/{artifact_id}/entries/{entry_id}/tags` | 兼容读写迁移前 entry 的标签 |
+| `POST` | `/v1/scopes/{scope_id}/artifact-tags/query` | 跨制品类型精确查找标签对象 |
 
-PUT 请求体是 `{"tags":["customer-a","release"]}`，并且必须通过 `If-Match` 提交 GET 返回的 ETag。
-缺少 `If-Match` 返回 **428**；标签状态过期或 ETag 属于其他对象，返回 **412**。
-条件 GET 检测到标签未变化时返回 **304**。`tag_digest` 仅描述规范化的标签集合，不能代替 HTTP 写入使用的 ETag。
+### 条件写入与检索过滤
 
-制品列表支持重复的 `tag` 参数，以及可选的 `tag_match=all|any`，例如：
-`/v1/scopes/{scope_id}/artifacts/skill?tag=release&tag=customer-a&tag_match=all`。
-没有 `tag` 时不能单独传入 `tag_match`。
-
-Atomic Memory 的 list/search 接口使用如下标签字段：
+- **乐观锁写入**：`PUT` 提交 `{"tags":["customer-a","release"]}` 并通过 `If-Match` 携带 `GET` 返回的 `ETag`。缺少 `If-Match` 返回 **428**，过期或错配返回 **412**，条件 `GET` 未变更返回 **304**（`tag_digest` 仅作规范化摘要，不能替代 `ETag`）。
+- **制品列表筛选**：支持重复 `tag` 参数与可选 `tag_match=all|any`（如 `/v1/scopes/{scope_id}/artifacts/skill?tag=release&tag=customer-a&tag_match=all`）；未传 `tag` 时不能单独传 `tag_match`。
+- **Atomic Memory 检索筛选**：list/search 传入以下字段（`/v1/memory/search` 等兼容入口仍支持旧 `tag_filter`）：
 
 ```json
 {"tags":["customer-a","release"],"tag_match":"all"}
 ```
 
-`/v1/memory/search` 等兼容入口仍接受旧 `tag_filter` 请求结构。两者都匹配独立记忆的标签。
-全文和向量查询先应用权限、标签等资格条件，再限制候选数量和重排；搜索只返回在役记忆。
-当前 SQLite 和 OceanBase 的 Atomic Memory 向量搜索使用精确距离排序，计算量随合格向量数和维度增长。
+全文和向量检索均先应用权限与标签过滤，再限制候选数与重排（仅返回在役记忆）。当前 SQLite 和 OceanBase 的 Atomic Memory 向量搜索采用精确距离排序，计算量随候选向量数和维度增长。
 
-标签查询返回当前精确 Artifact 引用，按制品类型、对象类型、制品 ID、对象 ID 排序。
-不传 `families` 时查询当前支持的制品类型，也可指定 `{"tags":["release"],"families":["atomic-memory","skill"]}`。
-旧 `memory` 集合不作为当前记忆的发现入口。标签会在内容更新和服务重启后保留。
-翻页时原样传回 `next_cursor`，并保持 Scope、过滤条件和调用方一致。游标有效期是一小时；无效或不匹配返回 **400**，
-过期返回 **410**。单页内部保持一致，但跨页不固定数据库快照。
+### 跨类型标签查询与分页
+
+- **查询与排序**：`artifact-tags/query` 返回精确 Artifact 引用，按制品类型、对象类型、制品 ID、对象 ID 排序。省略 `families` 时查询全部受支持类型（不含旧 `memory` 集合），也可显式筛选如 `{"tags":["release"],"families":["atomic-memory","skill"]}`。标签在内容更新与服务重启后持久保留。
+- **游标分页**：翻页时原样传回 `next_cursor` 并保持 Scope、过滤条件和调用方一致。游标有效期 1 小时，无效或不匹配返回 **400**，过期返回 **410**；单页一致，跨页不固定数据库快照。
 
 ## 标签规则与存储
 
-- 每个对象最多 32 个标签；一次过滤接受 1–16 个标签。
-- 每个标签包含 1–64 个 Unicode 码点，首尾不能有空白，不能包含控制字符、代理字符或未分配字符。
-- 匹配键由 NFC 规范化后再执行 Unicode case folding 得到，显示文字保留原始写法。
-  `Straße` 和 `STRASSE` 等规范化后重复的标签会让整次请求失败；规范化键不能超过 128 个码点。
-- 标签是 Scope 内的检索元数据，不是权限或可信指令，不会进入模型提示词、Skill 包 frontmatter 或发布/导入内容。
-  发布后的副本不会继承源对象的标签。
-- 非在役记忆的标签仍保留在权威标签表中；重建搜索投影不会删除这些标签。
-- 合并结果的初始标签取自各输入。输入标签按规范化键去重后超过 32 个时，结果只保留 32 个：先选被更多输入共同携带的标签，
-  再按规范化键的 Unicode 码点顺序补足。选择结果与输入顺序无关，重复同一合并会得到相同标签。被合并的输入保留完整标签，
-  恢复后带着这些标签重新进入在役状态。
+- **数量上限**：单制品默认上限 32 个（`POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_PER_ARTIFACT`，范围 1–256）；单次查询默认上限 16 个（`POWERCONTEXT_SERVER_RUNTIME_TAG_MAX_QUERY_LABELS`，范围 1–64）。
+- **字符与规范化**：每个标签含 1–64 个 Unicode 码点，首尾不可有空白，禁止控制字符、代理字符或未分配字符。匹配键经 NFC 规范化并做 Unicode case folding（上限 128 码点），显示保留原始写法；规范化后重复的标签（如 `Straße` 与 `STRASSE`）会导致整次请求失败。
+- **元数据边界**：标签仅作 Scope 内检索元数据，不进入模型提示词、Skill 包 frontmatter 或发布/导入内容，发布副本不继承源对象标签。非在役记忆的标签仍保存在权威标签表中，重建搜索索引不会删除。
+- **合并标签继承**：Atomic Memory 合并结果的初始标签取自各输入；去重后超出上限时，优先保留被更多输入共同携带的标签，再按规范化键的 Unicode 码点顺序补足（与输入顺序无关，可复现）。被合并输入保留原完整标签，恢复后随之生效。
 
-所有关联都存储在 `pc_artifact_tags` 一张表中，通过外键关联所属制品的 head。
-表内保留完整规范化键，并使用 32 字节 SHA-256 键摘要建立索引，以同时满足 OceanBase 的外键列长度要求和 3072 字节索引限制。
-匹配时同时校验摘要与完整键。相同集合的重复替换保留关联时间。已有制品无需回填，初始标签为空；备份时应包含此表，
-恢复时安排在 Artifact heads 之后。
+<details>
+<summary>展开查看底层表结构与备份顺序</summary>
+
+- **表结构与索引**：所有标签关联存储在 `pc_artifact_tags` 表并通过外键关联制品 head，同时保存完整规范化键与 32 字节 SHA-256 键摘要索引（兼容 OceanBase 外键列长度与 3072 字节索引限制），查询时双重校验。
+- **备份与恢复**：相同集合重复替换保留关联时间；已有制品无需回填，默认为空。备份须包含此表，恢复时安排在 Artifact heads 之后。
+
+</details>
 
 完整请求与响应结构见 Server 的 [HTTP API 参考](/api)。

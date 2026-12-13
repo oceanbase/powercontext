@@ -16,7 +16,7 @@
 
 use pc_gateway_core::{GateClient, GateError, HttpGateClient, UdsGateClient};
 use pc_gateway_types::{
-    CaptureContentSourceRequest, ContextCheckRequest, ContextCheckResult, PrepareContextRequest,
+    CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, PrepareContextRequest,
     PrepareContextResult,
 };
 
@@ -40,6 +40,24 @@ impl CoreLink {
     }
 }
 
+impl CoreLink {
+    /// Startup and admission share the HTTP client's privileged transport rules.
+    pub fn validate_target_resolution_transport(&self) -> Result<(), GateError> {
+        match self {
+            Self::Uds(_) => Ok(()),
+            Self::Http(client) => client.validate_target_resolution_transport(),
+        }
+    }
+
+    /// 只在 bound 部署请求 Core 解析批准目标。
+    pub fn with_target_resolution(self, enabled: bool) -> Self {
+        match self {
+            Self::Uds(client) => Self::Uds(client.with_target_resolution(enabled)),
+            Self::Http(client) => Self::Http(client.with_target_resolution(enabled)),
+        }
+    }
+}
+
 impl GateClient for CoreLink {
     async fn check(&self, request: ContextCheckRequest) -> Result<ContextCheckResult, GateError> {
         match self {
@@ -55,6 +73,13 @@ impl GateClient for CoreLink {
         }
     }
 
+    async fn access_principal(&self) -> Result<serde_json::Value, GateError> {
+        match self {
+            CoreLink::Uds(c) => c.access_principal().await,
+            CoreLink::Http(c) => c.access_principal().await,
+        }
+    }
+
     async fn prepare(
         &self,
         request: PrepareContextRequest,
@@ -67,7 +92,7 @@ impl GateClient for CoreLink {
 
     async fn capture(
         &self,
-        request: CaptureContentSourceRequest,
+        request: CaptureContentSourcesRequest,
     ) -> Result<serde_json::Value, GateError> {
         match self {
             CoreLink::Uds(c) => c.capture(request).await,

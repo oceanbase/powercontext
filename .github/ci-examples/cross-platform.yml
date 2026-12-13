@@ -1,0 +1,45 @@
+name: Example native platform matrix
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            runner: powercontext-ci-light
+          - platform: macos
+            runner: macos-15
+          - platform: windows
+            runner: windows-2025
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up locked Python dependencies and platform cache
+        uses: ./.github/actions/setup-python-env
+        with:
+          python-version: '3.12'
+          shared-cache: 'true'
+      - name: Test installation contracts
+        run: >-
+          uv run --no-sync pytest -q tests/test_installation_contract.py
+          --junitxml "$RUNNER_TEMP/platform-contracts.xml"
+      - name: Retain platform diagnostics
+        if: always()
+        uses: ./.github/actions/upload-ci-diagnostics
+        with:
+          name: platform-contracts-${{ matrix.platform }}
+          path: ${{ runner.temp }}/platform-contracts.xml
+          if-no-files-found: ignore

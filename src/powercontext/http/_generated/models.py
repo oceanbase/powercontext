@@ -1327,6 +1327,84 @@ class RecallTokenDay(BaseModel):
     token_reduction: StrictInt
 
 
+class GetArtifactProcessingStatusRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    family: Annotated[StrictStr, Field(max_length=128, min_length=1)]
+
+
+class ArtifactProcessingProgress(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    source_cursor: Annotated[StrictInt, Field(ge=0)]
+    source_head: Annotated[StrictInt, Field(ge=0)]
+    target_source_through: Annotated[StrictInt | None, Field(ge=0)]
+    pending_inputs: StrictBool
+
+
+class ArtifactProcessingBlock(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    reason: Annotated[StrictStr | None, Field(...)]
+    stage: Annotated[StrictStr | None, Field(...)]
+    source_after: Annotated[StrictInt, Field(ge=0)]
+    source_through: Annotated[
+        StrictInt | None, Field(description="Inclusive end of the attempted Source window, when recorded.", ge=0)
+    ]
+    budget_source_through: Annotated[
+        StrictInt | None,
+        Field(description="Inclusive end of the Source window used for budget accounting, when recorded.", ge=0),
+    ]
+    target_source_through: Annotated[StrictInt, Field(ge=0)]
+    attempts: Annotated[StrictInt, Field(ge=0)]
+    requests: Annotated[StrictInt, Field(ge=0)]
+    tokens: Annotated[StrictInt, Field(ge=0)]
+    block_id: Annotated[StrictStr | None, Field(...)]
+    blocked_at: Annotated[AwareDatetime | None, Field(...)]
+    persisted: StrictBool
+
+
+class ArtifactProcessingSummaryState(StrEnum):
+    IDLE = "idle"
+    PENDING = "pending"
+    BLOCKED = "blocked"
+    UNKNOWN = "unknown"
+
+
+class ArtifactProcessingDreamState(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
+class ArtifactProcessingDreamOutcome(StrEnum):
+    PROPOSED = "proposed"
+    NO_CHANGE = "no_change"
+    NEEDS_EVIDENCE = "needs_evidence"
+
+
+class ArtifactProcessingDurability(StrEnum):
+    DURABLE = "durable"
+    PROCESS_LOCAL = "process_local"
+
+
+class ArtifactProcessingFreshness(StrEnum):
+    FRESH = "fresh"
+    STALE = "stale"
+    UNKNOWN = "unknown"
+    NOT_APPLICABLE = "not_applicable"
+
+
+class ArtifactProcessingAvailability(StrEnum):
+    AVAILABLE = "available"
+    UNAVAILABLE = "unavailable"
+    NOT_APPLICABLE = "not_applicable"
+
+
 class ProcessingState(StrEnum):
     IDLE = "idle"
     DIRTY = "dirty"
@@ -1539,8 +1617,8 @@ class CaptureContentSourceRequest(BaseModel):
     content: Annotated[
         StrictStr,
         Field(
-            description="Raw integration content. Server-reserved payload schemas, including handoff receipts, are rejected on this generic capture operation and must be created through their dedicated workflow.",
-            max_length=200000,
+            description="Raw integration content. Server-reserved payload schemas, including handoff receipts, are rejected on this generic capture operation and must be created through their dedicated workflow. The deployment's effective limit is reported by `GET /v1/source-limits` as `source_content_max_chars`.",
+            max_length=1000000,
             min_length=1,
         ),
     ]
@@ -1550,6 +1628,36 @@ class CaptureContentSourceRequest(BaseModel):
             description="Caller metadata. The reserved kind value `working_note` is rejected; use the dedicated Working Note capture operation instead."
         ),
     ] = None
+
+
+class CaptureContentSourceItem(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    source_id: Annotated[StrictStr, Field(max_length=256, min_length=1)]
+    content: Annotated[
+        StrictStr,
+        Field(
+            description="Raw integration content, under the rules of the single ContentSource capture operation.",
+            max_length=1000000,
+            min_length=1,
+        ),
+    ]
+    metadata: Annotated[
+        dict[str, Any] | None,
+        Field(description="Caller metadata, under the rules of the single ContentSource capture operation."),
+    ] = None
+
+
+class CaptureContentSourcesRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
+    sources: Annotated[
+        list[CaptureContentSourceItem],
+        Field(description="Sources in journal order. Each source_id appears once.", max_length=128, min_length=1),
+    ]
 
 
 class WorkingNoteKind(StrEnum):
@@ -1566,7 +1674,7 @@ class CaptureWorkingNoteRequest(BaseModel):
     )
     scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
     source_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
-    content: Annotated[StrictStr, Field(max_length=200000, min_length=1, pattern=".*\\S.*")]
+    content: Annotated[StrictStr, Field(max_length=1000000, min_length=1, pattern=".*\\S.*")]
     session_id: Annotated[
         StrictStr,
         Field(
@@ -1971,6 +2079,21 @@ class ModelJsonPayload(BaseModel):
     ]
 
 
+class UpstreamResponsePayload(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    content_type: Annotated[StrictStr, Field(max_length=1024, min_length=1, pattern="^[^\\r\\n]+$")]
+    body: Annotated[
+        StrictStr,
+        Field(
+            description="Complete raw UTF-8 provider JSON or Responses SSE before conversion.",
+            max_length=1048576,
+            min_length=2,
+        ),
+    ]
+
+
 class Schema8(StrEnum):
     POWERCONTEXT_MODEL_JSON_TEXT_LOCATION_V1 = "powercontext.model-json-text-location.v1"
 
@@ -2025,6 +2148,12 @@ class CheckContextBeforeRelease(BaseModel):
     target_profile: Annotated[StrictStr, Field(max_length=128, min_length=1)]
     request_binding: Annotated[StrictStr, Field(max_length=65536, min_length=1)]
     payload: ModelJsonPayload
+    upstream_payload: Annotated[
+        UpstreamResponsePayload | None,
+        Field(
+            description="Optional pre-conversion response evidence. Core inspects it in addition to the final payload; both bodies share the response byte limit."
+        ),
+    ] = None
     completion: Completion
 
 
@@ -2070,6 +2199,9 @@ class TargetProtocol(StrEnum):
     OPENAI_EMBEDDINGS = "openai-embeddings"
     MINIMAX_EMBEDDINGS = "minimax-embeddings"
     JEV_RERANK = "jev-rerank"
+    GOOGLE_CODEASSIST = "google-codeassist"
+    GOOGLE_CODEASSIST_CHAT = "google-codeassist-chat"
+    CLAUDE_CLI_PROMPT = "claude-cli-prompt"
 
 
 class ContextCheckResult(BaseModel):
@@ -2093,6 +2225,12 @@ class ContextCheckResult(BaseModel):
             description="Present only for allow, bound to this phase, identity, target, policy, and exact payload.",
             max_length=65536,
             min_length=1,
+        ),
+    ] = None
+    early_release: Annotated[
+        StrictBool | None,
+        Field(
+            description="Present and true only on a before_send allow issued while protection is disabled. The executor may forward the response of this request to its caller while it arrives. The completed response still requires before_release with this request's binding."
         ),
     ] = None
     target_endpoint: Annotated[
@@ -2120,6 +2258,20 @@ class ContextProtectionCapabilitiesLimits(BaseModel):
     dependencies: Annotated[StrictInt, Field(ge=1)]
     send_seconds: Annotated[StrictInt, Field(ge=1)]
     correlate_seconds: Annotated[StrictInt, Field(ge=1)]
+    atomic_memory_input_tokens: Annotated[
+        StrictInt | None,
+        Field(
+            description="The effective estimated-token limit of one Atomic Memory model input, including a deployment override. A gateway sizes each captured Source against it. Absent when the runtime does not report the limit.",
+            ge=1,
+        ),
+    ] = None
+    capture_batch_sources: Annotated[
+        StrictInt | None,
+        Field(
+            description="The most Sources one batch ContentSource capture request accepts. Absent when the Server does not offer the batch capture operation.",
+            ge=1,
+        ),
+    ] = None
 
 
 class RepairSurface(StrEnum):
@@ -3103,6 +3255,7 @@ class SkillGenerationOrigin(StrEnum):
 
 class GeneratedCandidateStatus(StrEnum):
     PENDING = "pending"
+    APPROVED = "approved"
     NO_OP = "no_op"
 
 
@@ -3528,7 +3681,7 @@ class CreateSourceRequest(BaseModel):
     content: Annotated[
         Any,
         Field(
-            description="JSON value persisted by the built-in content Source adapter, or the input of a plugin Source type. Server-reserved payload schemas, including handoff receipts, are rejected and must be created through their dedicated workflow. String values that are empty or whitespace-only are rejected."
+            description="JSON value persisted by the built-in content Source adapter, or the input of a plugin Source type. For the built-in content type, the size counts toward `source_content_max_chars` as raw characters for strings and canonical JSON characters for other values. Server-reserved payload schemas, including handoff receipts, are rejected and must be created through their dedicated workflow. String values that are empty or whitespace-only are rejected."
         ),
     ]
 
@@ -3598,7 +3751,7 @@ class TagFilter(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    tags: Annotated[list[Tag3], Field(max_length=16, min_length=1)]
+    tags: Annotated[list[Tag3], Field(max_length=64, min_length=1)]
     match: TagMatch = TagMatch.ALL
 
 
@@ -3606,14 +3759,14 @@ class ReplaceArtifactTagsRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    tags: Annotated[list[Tag3], Field(max_length=32, min_length=0)]
+    tags: Annotated[list[Tag3], Field(max_length=256, min_length=0)]
 
 
 class QueryArtifactTagsRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    tags: Annotated[list[Tag3], Field(max_length=16, min_length=1)]
+    tags: Annotated[list[Tag3], Field(max_length=64, min_length=1)]
     match: TagMatch = TagMatch.ALL
     families: Annotated[
         list[TaggableArtifactFamily] | None,
@@ -3635,7 +3788,7 @@ class ArtifactTagSet(BaseModel):
     )
     scope_id: StrictStr
     target: TagTarget
-    tags: Annotated[list[Tag3], Field(max_length=32, min_length=0)]
+    tags: Annotated[list[Tag3], Field(max_length=256, min_length=0)]
     tag_digest: Annotated[
         StrictStr,
         Field(
@@ -3651,7 +3804,7 @@ class TaggedTarget(BaseModel):
     )
     scope_id: StrictStr
     target: TagTarget
-    tags: Annotated[list[Tag3], Field(max_length=32, min_length=0)]
+    tags: Annotated[list[Tag3], Field(max_length=256, min_length=0)]
     tag_digest: Annotated[
         StrictStr,
         Field(
@@ -3678,7 +3831,7 @@ class ListArtifactsRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    tag: Annotated[list[TagItem] | None, Field(max_length=16, min_length=1)] = None
+    tag: Annotated[list[TagItem] | None, Field(max_length=64, min_length=1)] = None
     tag_match: TagMatch | None = None
     limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50
     cursor: Annotated[StrictStr | None, Field(max_length=4096, min_length=1)] = None
@@ -3902,6 +4055,28 @@ class SourceSequenceLocator(BaseModel):
     )
     kind: Literal["sequence"]
     sequence: Annotated[StrictInt, Field(ge=0)]
+
+
+class SourceLimits(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    source_content_max_chars: Annotated[
+        StrictInt,
+        Field(
+            description="Effective maximum characters accepted in one Content Source write on this deployment. String content counts raw characters; other JSON values count their canonical JSON characters.",
+            ge=1,
+            le=1000000,
+        ),
+    ]
+    source_content_max_chars_ceiling: Annotated[
+        StrictInt,
+        Field(
+            description="Largest limit this build accepts as configuration. Requests above the ceiling fail schema validation before the deployment limit applies.",
+            ge=1,
+            le=1000000,
+        ),
+    ]
 
 
 class Kind11(StrEnum):
@@ -4603,8 +4778,8 @@ class CatalogChangeProposal(BaseModel):
     target: TagTarget
     expected_etag: Annotated[StrictStr, Field(min_length=1)]
     basis_ref: ArtifactReference
-    before_tags: Annotated[list[BeforeTag], Field(max_length=32)]
-    after_tags: Annotated[list[AfterTag], Field(max_length=32)]
+    before_tags: Annotated[list[BeforeTag], Field(max_length=256)]
+    after_tags: Annotated[list[AfterTag], Field(max_length=256)]
 
 
 class CatalogTagResult(BaseModel):
@@ -4613,7 +4788,7 @@ class CatalogTagResult(BaseModel):
     )
     scope_id: Annotated[StrictStr, Field(min_length=1)]
     target: TagTarget
-    tags: Annotated[list[Tag3], Field(max_length=32)]
+    tags: Annotated[list[Tag3], Field(max_length=256)]
     tag_digest: Annotated[StrictStr, Field(min_length=1)]
     etag: Annotated[StrictStr, Field(min_length=1)]
 
@@ -4722,7 +4897,7 @@ class RecallManifestRequest(BaseModel):
     )
     scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
     kind: Annotated[StrictStr | None, Field(min_length=1)] = None
-    tags: Annotated[list[Tag] | None, Field(max_length=16)] = None
+    tags: Annotated[list[Tag] | None, Field(max_length=64)] = None
     tag_match: TagMatch | None = None
     limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50
     cursor: Annotated[StrictStr | None, Field(max_length=4096)] = None
@@ -4859,7 +5034,7 @@ class ListAtomicMemoryRequest(BaseModel):
     scope_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
     states: list[AtomicMemoryState] | None = None
     kind: Annotated[StrictStr | None, Field(min_length=1)] = None
-    tags: Annotated[list[Tag] | None, Field(max_length=16)] = None
+    tags: Annotated[list[Tag] | None, Field(max_length=64)] = None
     tag_match: TagMatch | None = None
     limit: Annotated[StrictInt, Field(ge=1, le=100)] = 50
     cursor: Annotated[StrictStr | None, Field(max_length=4096)] = None
@@ -4881,7 +5056,7 @@ class SearchAtomicMemoryRequest(BaseModel):
     query: Annotated[StrictStr, Field(max_length=8192, min_length=1)]
     mode: AtomicMemorySearchMode = AtomicMemorySearchMode.TEXT
     kind: Annotated[StrictStr | None, Field(min_length=1)] = None
-    tags: Annotated[list[Tag] | None, Field(max_length=16)] = None
+    tags: Annotated[list[Tag] | None, Field(max_length=64)] = None
     tag_match: TagMatch | None = None
     limit: Annotated[StrictInt, Field(ge=1, le=100)] = 20
 
@@ -5219,6 +5394,100 @@ class RecallTokenStatistics(BaseModel):
     daily: Annotated[list[RecallTokenDay], Field(max_length=30)]
 
 
+class ArtifactProcessingObservation(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    binding: StrictStr
+    family: Annotated[StrictStr | None, Field(...)]
+    state: ProcessingState
+    reason: ProcessingReason
+    observed_at: AwareDatetime
+    scheduler_observed: StrictBool
+    requested_generation: Annotated[StrictInt, Field(ge=0)]
+    handled_generation: Annotated[StrictInt, Field(ge=0)]
+    dirty_generation: Annotated[StrictInt, Field(ge=0)]
+    clean_generation: Annotated[StrictInt, Field(ge=0)]
+    running_seconds: Annotated[StrictFloat | None, Field(ge=0.0)]
+    next_check_seconds: Annotated[StrictFloat | None, Field(ge=0.0)]
+    retry_failures: Annotated[StrictInt | None, Field(ge=0)]
+
+
+class ArtifactProcessingExecutor(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    binding: StrictStr
+    family: Annotated[StrictStr | None, Field(...)]
+    state: ProcessingState
+    reason: ProcessingReason
+    observed_at: AwareDatetime
+    scheduler_observed: StrictBool
+    running_seconds: Annotated[StrictFloat | None, Field(ge=0.0)]
+    next_check_seconds: Annotated[StrictFloat | None, Field(ge=0.0)]
+    retry_failures: Annotated[StrictInt | None, Field(ge=0)]
+    last_error_code: Annotated[
+        StrictStr | None,
+        Field(description="Known failure category from the last observed failed attempt for this Scope and binding."),
+    ] = None
+    last_error_stage: Annotated[
+        StrictStr | None, Field(description="Safe observation boundary of that failure, when known.")
+    ] = None
+    last_error_at: Annotated[
+        AwareDatetime | None, Field(description="Time of that failed attempt in the current local retry cycle.")
+    ] = None
+
+
+class ArtifactProcessingDream(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    run_id: StrictStr
+    operation: StrictStr
+    status: ArtifactProcessingDreamState
+    outcome: Annotated[ArtifactProcessingDreamOutcome | None, Field(...)]
+    accepted_at: AwareDatetime
+    completed_at: Annotated[AwareDatetime | None, Field(...)]
+    candidate: Annotated[DreamCandidateRef | None, Field(...)]
+    reason: Annotated[StrictStr | None, Field(...)]
+    stage: Annotated[StrictStr | None, Field(...)]
+
+
+class ArtifactProcessingEvidence(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    origin: StrictStr
+    durability: ArtifactProcessingDurability
+    scope_id: StrictStr
+    binding: Annotated[StrictStr | None, Field(...)]
+    observed_at: Annotated[AwareDatetime | None, Field(...)]
+    read_at: AwareDatetime
+    freshness: ArtifactProcessingFreshness
+
+
+class ArtifactProcessingStatusResponse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    scope_id: StrictStr
+    family: StrictStr
+    state: ArtifactProcessingSummaryState
+    observed_at: AwareDatetime
+    queried_at: AwareDatetime
+    source_consumption_applicable: StrictBool
+    progress: Annotated[ArtifactProcessingProgress | None, Field(...)]
+    invocation: Annotated[ArtifactProcessingObservation | None, Field(...)]
+    executor: Annotated[ArtifactProcessingExecutor | None, Field(...)]
+    executor_expires_at: Annotated[AwareDatetime | None, Field(...)]
+    block: Annotated[ArtifactProcessingBlock | None, Field(...)]
+    dream_operations: Annotated[list[ArtifactProcessingDream], Field(max_length=10)]
+    dream_pending: Annotated[StrictBool | None, Field(...)]
+    unavailable_reason: Annotated[StrictStr | None, Field(...)]
+    availability: dict[str, ArtifactProcessingAvailability]
+    evidence: dict[str, ArtifactProcessingEvidence]
+
+
 class BootstrapDeliveryReading(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -5302,6 +5571,14 @@ class WorkSourceReceipt(BaseModel):
     source: SourceReference
     position: Annotated[StrictInt, Field(ge=1)]
     content_digest: Annotated[StrictStr, Field(max_length=71, min_length=71, pattern="^sha256:[0-9a-f]{64}$")]
+
+
+class CapturedContentSource(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    source: SourceReference
+    position: Annotated[StrictInt, Field(ge=1)]
 
 
 class CaptureContentSourceResponse(BaseModel):
@@ -5958,6 +6235,12 @@ class SourceRecord(BaseModel):
     ]
     source_id: Annotated[StrictStr, Field(max_length=256, min_length=1, pattern=".*\\S.*")]
     content: Annotated[Any, Field(description="Persisted canonical JSON content.")]
+    metadata: Annotated[
+        dict[str, Any] | None,
+        Field(
+            description="Caller-supplied metadata for a Content Source, returned unchanged; an empty object for Sources that carry no caller metadata. Responses from servers that predate this field omit it, which clients report as null and must not treat as proof that the Source has no metadata."
+        ),
+    ] = None
     position: Annotated[StrictInt, Field(ge=1)]
     content_digest: Annotated[StrictStr, Field(pattern="^sha256:[0-9a-f]{64}$")]
 
@@ -6052,7 +6335,7 @@ class DreamRun(BaseModel):
     input_manifest: DreamInputManifest | None = None
     usage: DreamUsage | None = None
     budget: DreamBudget | None = None
-    prompt_version: StrictStr = "powercontext.dream.v1.4"
+    prompt_version: StrictStr = "powercontext.dream.v1.5"
     model_config_id: Annotated[StrictStr | None, Field(...)]
     historical_data: Annotated[
         dict[str, Any] | None,
@@ -6082,6 +6365,16 @@ class ExtractionStatus(BaseModel):
     ]
     background: ExtractionBackground
     observation: ExtractionObservation
+
+
+class CaptureContentSourcesResponse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    status: CaptureStatus
+    sources: Annotated[
+        list[CapturedContentSource], Field(description="One receipt per requested Source, in request order.")
+    ]
 
 
 class HandoffCitation(RootModel[HandoffSourceCitation | HandoffArtifactCitation]):
@@ -6568,6 +6861,12 @@ class Candidate(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    auto_approved_by: Annotated[
+        StrictStr | None,
+        Field(
+            description="Identity that automatically approved this version under its Scope and family configuration."
+        ),
+    ] = Field(default=None, exclude_if=lambda value: value is None)
     audit: CandidateAudit | None = None
     permissions: Annotated[
         CandidatePermissions | None,

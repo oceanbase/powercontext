@@ -21,63 +21,34 @@ if ($packages.Count -ne 1) { throw 'Expected exactly one installer.' }
 $package = $packages[0]
 $testRoot = Join-Path $env:RUNNER_TEMP "desktop-smoke-$([guid]::NewGuid().ToString('N'))"
 $installDir = Join-Path $testRoot '中文安装目录'
+$installedExecutable = Join-Path $installDir 'powercontext-desktop.exe'
+$uninstaller = Join-Path $installDir 'uninstall.exe'
 $sentinel = Join-Path $testRoot 'external-data.txt'
 New-Item -ItemType Directory -Path $testRoot | Out-Null
 Set-Content -LiteralPath $sentinel -Value 'Synthetic external data; not a Server database.' -Encoding utf8
 $sentinelHash = (Get-FileHash -LiteralPath $sentinel).Hash
-$signature = Get-AuthenticodeSignature -LiteralPath $package.FullName
-$os = Get-CimInstance Win32_OperatingSystem
-$report = [ordered]@{
-    scope = 'Hosted runner; not standard-user, absent-WebView2 or visual UI qualification'
-    runnerImage = $env:ImageVersion
-    commit = $env:GITHUB_SHA
-    sourceInstallerCommit = $(if ($env:DESKTOP_INSTALLER_COMMIT) { $env:DESKTOP_INSTALLER_COMMIT } else { $env:GITHUB_SHA })
-    measuredAtUtc = [DateTime]::UtcNow.ToString('o')
-    os = "$($os.Caption) $($os.Version) $($os.OSArchitecture)"
-    buildProfile = 'release'
-    installerBytes = $package.Length
-    installerSha256 = (Get-FileHash -LiteralPath $package.FullName).Hash
-    signature = $signature.Status.ToString()
-    signerSubject = if ($signature.SignerCertificate) { $signature.SignerCertificate.Subject } else { $null }
-    installedExecutableSha256 = $null
-    installedExecutableBytes = $null
-    installExit = $null
-    uninstallExit = $null
-    externalSentinelPreserved = $false
-}
+$uninstall = $null
 try {
     # NSIS /D must be last and unquoted, including paths with spaces.
     $installer = Start-Process -FilePath $package.FullName -ArgumentList "/S /D=$installDir" -PassThru -Wait -WindowStyle Hidden
-    $report.installExit = $installer.ExitCode
-    if ($installer.ExitCode -ne 0) { throw 'Installer failed.' }
-    if (-not (Test-Path -LiteralPath (Join-Path $installDir 'powercontext-desktop.exe'))) {
+    if ($installer.ExitCode -ne 0) { throw "Installer failed with exit code $($installer.ExitCode)." }
+    if (-not (Test-Path -LiteralPath $installedExecutable)) {
         throw 'Installed executable missing.'
     }
-    $installed = Get-Item -LiteralPath (Join-Path $installDir 'powercontext-desktop.exe')
-    $report.installedExecutableSha256 = (Get-FileHash -LiteralPath $installed.FullName).Hash
-    $report.installedExecutableBytes = $installed.Length
-    uv run --no-sync python "$desktopRoot/tests/installed_ui.py" $installed.FullName
+    uv run --no-sync python "$desktopRoot/tests/installed_ui.py" $installedExecutable
     if ($LASTEXITCODE -ne 0) { throw 'Installed native UI check failed.' }
 } finally {
-    try {
-        # Only the exact task-owned installed program may be cleaned up after a failed UI run.
-        $ownedExecutable = Join-Path $installDir 'powercontext-desktop.exe'
-        Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $ownedExecutable } | ForEach-Object { Stop-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
-        $uninstaller = Join-Path $installDir 'uninstall.exe'
-        if (Test-Path -LiteralPath $uninstaller) {
-            $uninstall = Start-Process -FilePath $uninstaller -ArgumentList "/S _?=$installDir" -PassThru -Wait -WindowStyle Hidden
-            $report.uninstallExit = $uninstall.ExitCode
-            if ($uninstall.ExitCode -ne 0 -or (Test-Path -LiteralPath (Join-Path $installDir 'powercontext-desktop.exe'))) {
-                throw 'Uninstall did not remove the application.'
-            }
+    # Only the exact task-owned installed program may be cleaned up after a failed UI run.
+    Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $installedExecutable } | ForEach-Object { Stop-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $uninstaller) {
+        $uninstall = Start-Process -FilePath $uninstaller -ArgumentList "/S _?=$installDir" -PassThru -Wait -WindowStyle Hidden
+        if ($uninstall.ExitCode -ne 0) { throw "Uninstaller failed with exit code $($uninstall.ExitCode)." }
+        if (Test-Path -LiteralPath $installedExecutable) {
+            throw 'Uninstall did not remove the application.'
         }
-        $report.externalSentinelPreserved = (Test-Path -LiteralPath $sentinel) -and ((Get-FileHash -LiteralPath $sentinel).Hash -eq $sentinelHash)
-        if (-not $report.externalSentinelPreserved) { throw 'External sentinel changed.' }
-    } finally {
-        $artifactDir = Join-Path $desktopRoot '.artifacts'
-        New-Item -ItemType Directory -Path $artifactDir -Force | Out-Null
-        $report | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $artifactDir 'windows-smoke.json') -Encoding utf8
-        $report | ConvertTo-Json | Write-Output
+    }
+    if (-not (Test-Path -LiteralPath $sentinel) -or (Get-FileHash -LiteralPath $sentinel).Hash -ne $sentinelHash) {
+        throw 'External sentinel changed.'
     }
 }
-if ($null -eq $report.uninstallExit) { throw 'Installed uninstaller was missing.' }
+if ($null -eq $uninstall) { throw 'Installed uninstaller was missing.' }

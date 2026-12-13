@@ -16,18 +16,23 @@ ENV UV_COMPILE_BYTECODE=1 \
 WORKDIR /app
 
 COPY pyproject.toml uv.lock README.md LICENSE ./
+COPY LICENSES/ ./LICENSES/
 COPY src/ ./src/
 
 ARG POWERCONTEXT_VERSION
+ARG PC_CI_PYTHON_MIRROR
 
 RUN --mount=type=cache,id=powercontext-uv,target=/root/.cache/uv \
+    --mount=type=bind,source=scripts/ci_python_mirror.py,target=/tmp/ci_python_mirror.py \
     test -n "${POWERCONTEXT_VERSION}" \
-    && SETUPTOOLS_SCM_PRETEND_VERSION="${POWERCONTEXT_VERSION}" uv sync \
+    && SETUPTOOLS_SCM_PRETEND_VERSION="${POWERCONTEXT_VERSION}" \
+    PC_CI_PYTHON_MIRROR="${PC_CI_PYTHON_MIRROR}" python /tmp/ci_python_mirror.py sync \
     --frozen \
     --no-dev \
     --no-editable \
     --extra cli \
     --extra server \
+    --extra seekdb \
     --extra tracing-otlp \
     --refresh-package powercontext \
     && test "$(.venv/bin/python -c 'from importlib.metadata import version; print(version("powercontext"))')" \
@@ -36,6 +41,12 @@ RUN --mount=type=cache,id=powercontext-uv,target=/root/.cache/uv \
 
 FROM python:3.11-slim-bookworm AS runtime
 
+ARG POWERCONTEXT_VERSION
+ARG POWERCONTEXT_SOURCE_REVISION
+LABEL org.opencontainers.image.source="https://github.com/oceanbase/powercontext" \
+      org.opencontainers.image.version="${POWERCONTEXT_VERSION}" \
+      org.opencontainers.image.revision="${POWERCONTEXT_SOURCE_REVISION}"
+
 RUN groupadd --gid 10001 powercontext \
     && useradd --uid 10001 --gid powercontext --home-dir /app --no-create-home --shell /usr/sbin/nologin powercontext \
     && mkdir -p /data \
@@ -43,10 +54,12 @@ RUN groupadd --gid 10001 powercontext \
 
 WORKDIR /app
 
+# A whole-object default lets both JSON and nested database settings select another backend.
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     POWERCONTEXT_HOME=/data \
+    POWERCONTEXT_SERVER_DATABASE='{"kind":"seekdb"}' \
     POWERCONTEXT_SERVER_HTTP_HOST=0.0.0.0 \
     POWERCONTEXT_SERVER_HTTP_PORT=8000
 
@@ -63,8 +76,9 @@ USER powercontext
 VOLUME ["/data"]
 EXPOSE 8000
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+# Empty seekdb volumes initialize the native engine and managed schema before HTTP becomes ready.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
+    CMD ["python", "-c", "import os, urllib.request; port = int(os.environ.get('POWERCONTEXT_SERVER_HTTP_PORT', '8000')); urllib.request.urlopen(f'http://127.0.0.1:{port}/health/ready', timeout=3)"]
 
 ENTRYPOINT ["powercontext"]
 CMD ["server", "run"]

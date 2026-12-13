@@ -35,6 +35,7 @@ import subprocess
 import tarfile
 import tempfile
 import tomllib
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -42,7 +43,7 @@ from urllib.parse import unquote, urlsplit
 
 import build_intel_managed_wheel
 from packaging.requirements import Requirement
-from packaging.utils import canonicalize_name, parse_wheel_filename
+from packaging.utils import canonicalize_name, parse_sdist_filename, parse_wheel_filename
 from packaging.version import Version
 
 from powercontext.ops.resources import MAX_FILES, MAX_UNPACKED_BYTES, ResourceFile
@@ -105,7 +106,37 @@ def target_spec(target: str, *, native: bool = True) -> dict[str, Any]:
     return spec
 
 
-def _download(url: str, partial: Path) -> None:
+def _internal_linux_runner() -> bool:
+    return os.environ.get("RUNNER_OS") == "Linux" and os.environ.get("RUNNER_ENVIRONMENT") == "self-hosted"
+
+
+def _download_sources(url: str) -> Iterator[tuple[str, str | None]]:
+    """Yield transport URLs and the host to reach directly for an internal cache request."""
+    pypi = "https://files.pythonhosted.org/packages/"
+    standalone = "https://github.com/astral-sh/python-build-standalone/releases/download/"
+    if _internal_linux_runner() and url.startswith((pypi, standalone)):
+        if url.startswith(pypi):
+            suffix = url.removeprefix(pypi)
+            route = "/pypi/packages/"
+            index = (os.getenv("PC_CI_PYTHON_MIRROR") or "https://mirrors.aliyun.com/pypi/simple/").rstrip("/")
+            mirror = index.removesuffix("/simple") + "/packages/"
+        else:
+            suffix = url.removeprefix(standalone)
+            route = "/python-build-standalone/"
+            mirror = "https://registry.npmmirror.com/-/binary/python-build-standalone/"
+        endpoint = os.environ.get("PC_CI_PACKAGE_CACHE_ENDPOINT", "").rstrip("/")
+        cache = urlsplit(endpoint)
+        if cache.scheme in {"http", "https"} and cache.hostname:
+            yield endpoint + route + suffix, cache.hostname
+        yield mirror + suffix, None
+    yield url, None
+
+
+def _matches_lock(path: Path, item: dict[str, Any]) -> bool:
+    return ("size" not in item or path.stat().st_size == item["size"]) and sha256(path) == item["sha256"]
+
+
+def _download_locked(item: dict[str, Any], url: str, partial: Path, *, cache_host: str | None) -> None:
     command = [
         "curl",
         "--fail",
@@ -113,13 +144,14 @@ def _download(url: str, partial: Path) -> None:
         "--show-error",
         "--location",
         "--proto",
-        "=https",
+        "=http,https" if cache_host else "=https",
         "--proto-redir",
         "=https",
         "--retry",
         "2",
         "--max-time",
         "1800",
+        *(["--noproxy", cache_host] if cache_host else []),
         "--output",
         str(partial),
         url,
@@ -135,7 +167,9 @@ def _download(url: str, partial: Path) -> None:
                 raise
             partial.unlink(missing_ok=True)
         else:
-            return
+            break
+    if not _matches_lock(partial, item):
+        raise ValueError("Downloaded input does not match its locked digest and size")
 
 
 def acquire(item: dict[str, Any], destination: Path, cache: Path | None = None) -> None:
@@ -157,10 +191,16 @@ def acquire(item: dict[str, Any], destination: Path, cache: Path | None = None) 
     partial = destination.with_name(destination.name + ".partial")
     if partial.exists():
         raise ValueError("An incomplete input exists; inspect it before retrying")
-    _download(item["url"], partial)
-    if sha256(partial) != item["sha256"] or ("size" in item and partial.stat().st_size != item["size"]):
-        raise ValueError("Downloaded input does not match its locked digest and size")
-    partial.rename(destination)
+    for url, cache_host in _download_sources(item["url"]):
+        try:
+            _download_locked(item, url, partial, cache_host=cache_host)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError):
+            if url == item["url"]:
+                raise
+            partial.unlink(missing_ok=True)
+        else:
+            partial.rename(destination)
+            return
 
 
 def extract_runtime(  # noqa: C901 - one archive validation boundary
@@ -220,11 +260,19 @@ def extract_runtime(  # noqa: C901 - one archive validation boundary
                 aliases.append({"path": name, "source": member.name.removeprefix("python/")})
         if sum(member.size for _name, member in files) > MAX_UNPACKED_BYTES:
             raise ValueError("Materialized runtime exceeds resource limits")
+        original_names = {member.name: name for name, member in members.items() if member.isfile()}
+        # Keep original files in archive order, then copy their aliases locally.
+        # Backward gzip seeks would decompress the archive prefix for each alias.
+        files.sort(key=lambda item: not members[item[0]].isfile())
         output.mkdir(parents=True)
         for name, member in files:
             destination = output / name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            stream = source.extractfile(member)
+            stream = (
+                source.extractfile(member)
+                if members[name].isfile()
+                else (output / original_names[member.name]).open("rb")
+            )
             if stream is None:
                 raise ValueError("Runtime member has no file content")
             with stream, destination.open("xb") as written:
@@ -264,11 +312,21 @@ def _wheel_identity(path: Path) -> dict[str, Any]:
     }
 
 
+def _wheel_closure(wheels: Path, dependencies: list[dict[str, Any]], server_version: str) -> list[dict[str, Any]]:
+    closure = [_wheel_identity(path) for path in sorted(wheels.glob("*.whl"))]
+    expected = [(canonicalize_name(item["name"]), Version(item["version"])) for item in dependencies]
+    expected.append((canonicalize_name("powercontext"), Version(server_version)))
+    if sorted((item["name"], Version(item["version"])) for item in closure) != sorted(expected):
+        raise ValueError("Built wheel closure does not match the requested Server version and dependencies")
+    return closure
+
+
 def _locked_dependencies(  # noqa: C901 - exact requirement and platform-artifact selection
     export: str, lock: dict[str, Any], markers: dict[str, str], tags: list[str], target: str | None = None
 ) -> list[dict[str, Any]]:
     records = []
     ranks = {tag: index for index, tag in enumerate(tags)}
+    native = json.loads(build_intel_managed_wheel.PINS.read_bytes())
     for line in export.replace("\\\n", " ").splitlines():
         line = line.partition("#")[0].strip()
         if not line:
@@ -291,18 +349,21 @@ def _locked_dependencies(  # noqa: C901 - exact requirement and platform-artifac
         if candidates:
             _rank, filename, artifact = min(candidates)
             kind = "wheel"
-        elif (name, version) == ("jieba", "0.42.1"):
-            artifact = package["sdist"]
-            filename = "jieba-0.42.1.tar.gz"
-            kind = "sdist"
-        elif target == "macos-x86_64" and (name, version) == ("cryptography", "50.0.0"):
-            artifact = package["sdist"]
-            filename = "cryptography-50.0.0.tar.gz"
-            kind = "intel-cryptography-sdist"
         else:
-            raise ValueError(
-                f"No locked compatible wheel for {name}=={version}; source builds are not implicitly allowed"
-            )
+            if "sdist" not in package:
+                raise ValueError(f"No locked compatible wheel or source archive for {name}=={version}")
+            artifact = package["sdist"]
+            filename = unquote(PurePosixPath(urlsplit(artifact["url"]).path).name)
+            source_name, source_version = parse_sdist_filename(filename)
+            if (source_name, source_version) != (name, Version(version)):
+                raise ValueError("Locked source archive identity differs from the exported requirement")
+            kind = "sdist"
+            if target == native["target"] and name == native["package"]:
+                if version != native["version"]:
+                    raise ValueError(
+                        f"The native build recipe does not cover {name}=={version}; update its explicit pins"
+                    )
+                kind = "intel-cryptography-sdist"
         digest = artifact["hash"].removeprefix("sha256:")
         if f"--hash=sha256:{digest}" not in line:
             raise ValueError("Selected artifact is not covered by the exported requirement hashes")
@@ -448,7 +509,7 @@ def prepare(args: argparse.Namespace) -> None:  # noqa: C901 - ordered acquisiti
             if any(item["kind"] == "intel-cryptography-sdist" for item in dependencies)
             else []
         )
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=None if _internal_linux_runner() else 4) as pool:
             list(
                 pool.map(
                     lambda item: acquire(item, downloads / item["filename"], args.download_cache),
@@ -513,10 +574,7 @@ def prepare(args: argparse.Namespace) -> None:  # noqa: C901 - ordered acquisiti
             env=env,
             cwd=work,
         )
-        closure = [_wheel_identity(path) for path in sorted(wheels.glob("*.whl"))]
-        project = [item for item in closure if item["name"] == "powercontext"]
-        if len(project) != 1 or project[0]["version"] != args.server_version or len(closure) != len(dependencies) + 1:
-            raise ValueError("Built wheel closure does not match the requested Server version and dependencies")
+        closure = _wheel_closure(wheels, dependencies, args.server_version)
         requirements = output / "requirements.lock"
         requirements.write_text(
             "".join(

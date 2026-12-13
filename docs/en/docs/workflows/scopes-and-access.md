@@ -72,6 +72,9 @@ recovery = app.state.owner_recovery
 if recovery is not None:
     pending = await recovery.pending(scope_id=scope_id, limit=100)
     for operation in pending:
+        if operation.reason == "payload_invalid":
+            # Investigate the damaged intent by its operation_id; replay rejects it.
+            continue
         await recovery.replay(operation.operation_id)
 
     after = None
@@ -83,7 +86,10 @@ if recovery is not None:
             break
 ```
 
-`pending` also accepts an `after` operation ID for pagination. Use `kind="candidate"` to inventory proposed-owner
+`pending` also accepts an `after` operation ID for pagination. An intent whose stored payload cannot be decoded or
+does not match its stored row identity is listed with `reason="payload_invalid"`, its `operation_id` and `scope_id`,
+and no payload fields; replaying it fails with `owner_recovery_payload_invalid`. Use `kind="candidate"` to inventory
+proposed-owner
 attestations. Inventory returns identity metadata, never Artifact or Candidate bodies. Its `after` cursor follows
 scanned identities, so an empty `items` page may still have a continuation. `unknown` means no trusted intent exists;
 `delivered_relation_missing` means a completed receipt no longer has its relation; `legacy_selector_required` means a

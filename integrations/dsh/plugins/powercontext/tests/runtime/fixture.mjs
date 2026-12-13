@@ -129,6 +129,28 @@ export async function environment({ realModel, fullCatalog = false } = {}) {
   const model = await listen(async (req, res) => {
     const body = await bodyOf(req)
     modelRequests.push(body)
+    if (new URL(req.url, 'http://localhost').pathname.endsWith('/responses')) {
+      const item = {
+        id: 'msg_fixture', type: 'message', role: 'assistant', status: 'completed',
+        content: [{ type: 'output_text', text: 'Task completed.', annotations: [] }],
+      }
+      const response = {
+        id: 'resp_fixture', object: 'response', model: body.model, created_at: 0, status: 'completed',
+        output: [item], usage: { input_tokens: 10, output_tokens: 10, total_tokens: 20 },
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.end([
+        { type: 'response.created', response: { ...response, status: 'in_progress', output: [] } },
+        { type: 'response.output_item.added', output_index: 0, item: { ...item, status: 'in_progress', content: [] } },
+        { type: 'response.content_part.added', item_id: item.id, output_index: 0, content_index: 0,
+          part: { type: 'output_text', text: '', annotations: [] } },
+        { type: 'response.output_text.delta', item_id: item.id, output_index: 0, content_index: 0,
+          delta: item.content[0].text },
+        { type: 'response.output_item.done', output_index: 0, item },
+        { type: 'response.completed', response },
+      ].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''))
+      return
+    }
     if (realModel) {
       const upstream = await fetch(realModel.baseUrl.replace(/\/$/, '') + '/chat/completions', {
         method: 'POST', signal: AbortSignal.timeout(90000),
@@ -360,6 +382,7 @@ export function apply(ctx) {
       { id: 'skill-filesystem', config: { watch: false } },
       { id: 'session-persistence-jsonl', config: { root: join(dshHome, 'sessions'), compression: 'none' } },
       { id: 'llm-deepseek', config: { baseURL: model.url + '/v1', apiKeyEnv: 'DEEPSEEK_API_KEY', thinking: 'disabled' } },
+      ...options.patches ?? [],
       { insert: [{ id: 'powercontext-dsh', name: pathToFileURL(join(installed, 'lib/index.js')).href, config: {
         baseUrl: proxy.url, timeoutMs: 15000, requestTimeoutMs: 5000, flushOnCapture: true, ...config,
       } }] },
@@ -372,7 +395,8 @@ export function apply(ctx) {
       DEEPSEEK_BASE_URL: model.url + '/v1', DSH_TELEMETRY_DISABLED: '1', ...options.env }
     const instance = new DeepSeekHarness({
       dshBin: process.env.DSH_TEST_BIN ?? dshBin, dshHome, patches: [patch], cwd: workspace, processCwd: workspace,
-      provider: 'deepseek-official', model: realModel?.model ?? 'deepseek-v4-flash', maxTokens,
+      provider: options.provider ?? 'deepseek-official',
+      model: options.model ?? realModel?.model ?? 'deepseek-v4-flash', maxTokens,
       initializeTimeoutMs, requestTimeoutMs: realModel ? 120000 : 30000,
       env,
     })
@@ -397,7 +421,7 @@ export function apply(ctx) {
     return { instance, dshHome, workspace, installed, patch, env, diagnostics, contextTraces, doctor, status }
   }
   return {
-    home, api, scopeId, calls, mcpCalls, modelRequests, harness, baseUrl: proxy.url,
+    home, api, scopeId, calls, mcpCalls, modelRequests, harness, baseUrl: proxy.url, modelUrl: model.url,
     setFault(value) {
       fault = value
       if (fault?.path !== '/mcp' || !fault.hold) {

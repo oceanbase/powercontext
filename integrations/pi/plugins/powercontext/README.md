@@ -17,7 +17,10 @@ diagnostics. Candidate inspection is read-only; candidate approve, reject, and r
 
 The package resolves an explicit Scope, a durable workspace binding, or the Server default. Use
 `POWERCONTEXT_PI_BASE_URL`, `POWERCONTEXT_PI_SCOPE_ID`, and `POWERCONTEXT_PI_CAPTURE_PROMPTS` to adjust the connection,
-explicit override, and automatic prompt capture.
+explicit override, and automatic prompt capture. Set `POWERCONTEXT_PI_PROMPT_RECALL=false` when Pi's model requests go
+through the PowerContext gateway, which then injects context itself, and set `POWERCONTEXT_PI_GATEWAY_PROVIDER` to the
+gateway's Pi provider so that the gateway works in the workspace's Scope. A Scope ID that the gateway's
+`X-PowerContext-Scope-ID` header does not accept is not sent, and the gateway then uses its default Scope.
 
 Pi's public `session_before_compact` event performs a best-effort checkpoint for accepted prompt Sources. A Source
 position remains pending until a complete flush response reports `current_cursor` at or beyond it. The package
@@ -42,3 +45,10 @@ Setup-saved URLs and endpoint-specific consent are read from `~/.config/powercon
 (override with `POWERCONTEXT_CLIENT_CONFIG_FILE`). The host URL environment variable, then
 `POWERCONTEXT_CLIENT_SERVER_URL`, override the saved URL and loopback default. Changing the endpoint does not
 reuse saved HTTP consent.
+
+For a Server with bearer authentication, run setup with the token in `POWERCONTEXT_PI_AUTHORIZATION` (complete header)
+or `POWERCONTEXT_CLIENT_API_TOKEN`. Setup saves it for the configured Server URL in
+`$PI_CODING_AGENT_DIR/powercontext/credentials.json` (default `~/.pi/agent/powercontext/credentials.json`), and the
+package sends it only to that Server. The package ignores a credential saved for another URL, a malformed file, or a
+file that group or other users can access. A `POWERCONTEXT_PI_AUTHORIZATION` header in the host's environment overrides
+the saved credential.

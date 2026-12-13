@@ -15,6 +15,11 @@
  */
 
 fn main() {
+    // Tauri embeds platform icons in the native binary. Track the generated
+    // resources explicitly so `tauri dev` rebuilds after the brand icon changes.
+    for icon in ["icons/icon.icns", "icons/icon.ico", "icons/icon.png"] {
+        println!("cargo:rerun-if-changed={icon}");
+    }
     if std::env::var_os("CARGO_FEATURE_CI_FIXTURES").is_some() {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../.artifacts/ci-compatibility.json");
@@ -34,7 +39,9 @@ fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "foundation_info",
-            "local_diagnostics",
+            "set_menu_language",
+            "desktop_login",
+            "notify_connection_lost",
             "connect_local_server",
             "ops_references",
             "ops_inspect",
@@ -44,7 +51,12 @@ fn main() {
             "ops_operation_status",
             "ops_cancel",
             "ops_resume",
+            "ops_local_model_status",
+            "ops_check_local_model",
+            "ops_save_local_model_config",
+            "ops_check_agent_model_config",
             "remember_memory",
+            "list_atomic_memories",
             "search_memory",
             "atomic_memory_entry",
             "cancel_memory_reads",
@@ -58,6 +70,7 @@ fn main() {
             "save_profile",
             "remove_profile",
             "check_connection",
+            "retry_connection",
             "probe_readiness",
             "disconnect",
             "invalidate_profile",

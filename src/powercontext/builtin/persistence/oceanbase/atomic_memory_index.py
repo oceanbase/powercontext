@@ -20,7 +20,6 @@ import asyncio
 import re
 from weakref import WeakKeyDictionary
 
-from pyobvector import VectorIndex
 from sqlalchemy import bindparam, text
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -60,8 +59,7 @@ from powercontext.builtin.persistence.atomic_memory_index_schema import (
     ATOMIC_MEMORY_PROJECTION_FORMAT,
     atomic_memory_current_table,
 )
-from powercontext.builtin.persistence.oceanbase.schema import create_vector_index
-from powercontext.builtin.persistence.oceanbase.vector import OceanBaseVector
+from powercontext.builtin.persistence.oceanbase.fulltext_index import ensure_fulltext_index
 from powercontext.builtin.persistence.schema import create_tables
 
 _FTS_INDEX_NAME = "ix_pc_atomic_memory_current_fts"
@@ -151,18 +149,20 @@ class OceanBaseAtomicMemoryIndex(RelationalAtomicMemoryIndex):
     def __init__(self, profile: EmbeddingProfile | None = None, *, ef_search: int = 1000) -> None:
         if isinstance(ef_search, bool) or not 1 <= ef_search <= 1000:
             raise AtomicMemoryIndexError("vector-search", "Vector search breadth must be between 1 and 1000")
-        super().__init__(
-            atomic_memory_current_table(None if profile is None else OceanBaseVector(profile.dimension)), profile
-        )
+        if profile is None:
+            super().__init__(atomic_memory_current_table(), profile)
+            self._vector_index = None
+        else:
+            from pyobvector import VectorIndex
+
+            from powercontext.builtin.persistence.oceanbase.vector import OceanBaseVector
+
+            super().__init__(atomic_memory_current_table(OceanBaseVector(profile.dimension)), profile)
+            self._vector_index = VectorIndex(_VECTOR_INDEX_NAME, self.table.c.embedding, params="distance=l2,type=hnsw")
         self._ef_search = ef_search
         self._native_fts_support: WeakKeyDictionary[Pool, bool] = WeakKeyDictionary()
         self._native_long_fts_support: WeakKeyDictionary[Pool, bool] = WeakKeyDictionary()
         self._native_fts_locks: WeakKeyDictionary[Pool, asyncio.Lock] = WeakKeyDictionary()
-        self._vector_index = (
-            None
-            if profile is None
-            else VectorIndex(_VECTOR_INDEX_NAME, self.table.c.embedding, params="distance=l2,type=hnsw")
-        )
 
     async def initialize(self, connection: AsyncConnection, /) -> None:
         if connection.dialect.name != "mysql":
@@ -172,13 +172,7 @@ class OceanBaseAtomicMemoryIndex(RelationalAtomicMemoryIndex):
         await create_tables(connection, self.tables)
         await self.require_current_schema(connection)
         try:
-            # Existing deployments may use a DML-only runtime account. Even
-            # IF NOT EXISTS requires CREATE privileges on OceanBase.
-            if not await connection.scalar(_INDEX_EXISTS, {"index_name": _FTS_INDEX_NAME}):
-                await connection.exec_driver_sql(
-                    f"CREATE FULLTEXT INDEX IF NOT EXISTS {_FTS_INDEX_NAME} "
-                    "ON pc_atomic_memory_current (searchable_text) WITH PARSER SPACE"
-                )
+            await ensure_fulltext_index(connection, self.table.name, _FTS_INDEX_NAME)
             await connection.exec_driver_sql(
                 "SELECT artifact_id FROM pc_atomic_memory_current "
                 "WHERE MATCH(searchable_text) AGAINST ('powercontext') > 0 LIMIT 1"
@@ -248,6 +242,8 @@ class OceanBaseAtomicMemoryIndex(RelationalAtomicMemoryIndex):
         if self._vector_index is not None:
             vector_index = self._vector_index
             try:
+                from powercontext.builtin.persistence.oceanbase.schema import create_vector_index
+
                 await create_vector_index(connection, vector_index)
             except SQLAlchemyError as error:
                 raise AtomicMemoryIndexError(
@@ -369,7 +365,7 @@ class OceanBaseAtomicMemoryIndex(RelationalAtomicMemoryIndex):
         recovered = " OR ".join(recoverable) if recoverable else "0 = 1"
         statement = text(f"{common_tables}SELECT CASE WHEN {invalid} THEN -1 ELSE ({recovered}) END")
         if vector and profile is not None:
-            statement = statement.bindparams(bindparam("probe_vector", type_=OceanBaseVector(profile.dimension)))
+            statement = statement.bindparams(bindparam("probe_vector", type_=self.table.c.embedding.type))
         result = await connection.scalar(statement, parameters)
         if result == -1:
             raise AtomicMemoryIndexError(
@@ -440,7 +436,7 @@ class OceanBaseAtomicMemoryIndex(RelationalAtomicMemoryIndex):
         statement = text(atomic_memory_related_hybrid_sql(lexical, vector) if lexical is not None else vector)
         profile = self.profile
         if profile is not None:
-            statement = statement.bindparams(bindparam("query_vector", type_=OceanBaseVector(profile.dimension)))
+            statement = statement.bindparams(bindparam("query_vector", type_=self.table.c.embedding.type))
         rows = (await connection.execute(statement, parameters)).mappings()
         if lexical is not None:
             return atomic_memory_hybrid_ranks(rows)
@@ -619,7 +615,7 @@ class OceanBaseAtomicMemoryIndex(RelationalAtomicMemoryIndex):
                 oceanbase_atomic_memory_vector_sql(eligibility)
                 if limit <= 16384
                 else atomic_memory_vector_sql(eligibility, "mysql", bounded=True, threshold=False)
-            ).bindparams(bindparam("query_vector", type_=OceanBaseVector(profile.dimension)))
+            ).bindparams(bindparam("query_vector", type_=self.table.c.embedding.type))
             rows = (await connection.execute(statement, parameters)).mappings()
             vector = atomic_memory_channel_hits(rows, vector=True)
         return AtomicMemorySearchChannels(fts=fts, vector=vector)

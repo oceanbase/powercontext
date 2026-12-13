@@ -22,16 +22,17 @@ import type {
   WriteOutcome,
   AtomicMemoryDetail,
   ArtifactReference,
+  AtomicMemoryState,
+  ListAtomicMemoryResponse,
   MemorySearchResponse,
-  DiagnosticKind,
   RuntimeFact,
   RuntimeCapabilities,
   HealthResponse,
   ReadinessStatus,
-  DiagnosticReport,
   DesktopState,
   ProfileInput,
   ScopePage,
+  ScopeDescriptor,
   SessionSummary,
 } from "../generated/ipc";
 export async function getFoundationInfo(): Promise<FoundationInfo | null> {
@@ -40,6 +41,8 @@ export async function getFoundationInfo(): Promise<FoundationInfo | null> {
 }
 
 export const desktopApi = {
+  setMenuLanguage: (language: "zh" | "en") =>
+    invoke<void>("set_menu_language", { language }),
   observeRuntimeLiveness: (generation: number) =>
     invoke<RuntimeFact<HealthResponse>>("observe_runtime_liveness", {
       generation,
@@ -64,14 +67,22 @@ export const desktopApi = {
     invoke<string>("preview_session_diagnostics"),
   remember: (generation: number, text: string) =>
     invoke<WriteOutcome>("remember_memory", { generation, text }),
+  listMemories: (
+    generation: number,
+    lifecycle: AtomicMemoryState | null,
+    cursor: string | null,
+  ) =>
+    invoke<ListAtomicMemoryResponse>("list_atomic_memories", {
+      generation,
+      lifecycle,
+      cursor,
+    }),
   search: (generation: number, query: string) =>
     invoke<MemorySearchResponse>("search_memory", { generation, query }),
   atomicEntry: (generation: number, artifact: ArtifactReference) =>
     invoke<AtomicMemoryDetail>("atomic_memory_entry", { generation, artifact }),
   cancelMemory: (generation: number) =>
     invoke<void>("cancel_memory_reads", { generation }),
-  diagnostics: (kind: DiagnosticKind) =>
-    invoke<DiagnosticReport>("local_diagnostics", { kind }),
   state: () => invoke<DesktopState>("desktop_state"),
   save: (input: ProfileInput) =>
     invoke<DesktopState>("save_profile", { input }),
@@ -79,6 +90,8 @@ export const desktopApi = {
     invoke<DesktopState>("remove_profile", { id, revision }),
   check: (id: string, activate: boolean) =>
     invoke<DesktopState>("check_connection", { id, activate }),
+  retryConnection: (generation: number) =>
+    invoke<DesktopState>("retry_connection", { generation }),
   probeReadiness: (id: string, revision: number) =>
     invoke<DesktopState>("probe_readiness", { id, revision }),
   disconnect: () => invoke<DesktopState>("disconnect"),
@@ -86,6 +99,8 @@ export const desktopApi = {
     invoke<DesktopState>("invalidate_profile", { id }),
   scopes: (generation: number, query: string, cursor: string | null) =>
     invoke<ScopePage>("list_scopes", { generation, query, cursor }),
+  defaultScope: (generation: number) =>
+    invoke<ScopeDescriptor>("default_scope", { generation }),
   cancelScopes: (generation: number) =>
     invoke<void>("cancel_scope_reads", { generation }),
   selectScope: (generation: number, id: string) =>

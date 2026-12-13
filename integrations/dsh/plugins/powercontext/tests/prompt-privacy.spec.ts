@@ -33,6 +33,7 @@ const config: ResolvedConfig = {
   timeoutMs: 4000,
   requestTimeoutMs: 1000,
   maxBytes: 8000,
+  promptRecall: true,
   capturePrompts: true,
   flushOnCapture: false,
   flushMaxCalls: 4,
@@ -41,6 +42,7 @@ const config: ResolvedConfig = {
 function expectNoSyntheticSecret(value: string): void {
   expect(value).not.toContain('synthetic-value-2084')
   expect(value).not.toContain('synthetic_value_2084')
+  expect(value).not.toContain('SyntheticValue2084')
 }
 
 describe('shared automatic prompt privacy policy', () => {

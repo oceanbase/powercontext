@@ -191,123 +191,6 @@ fn blocks_remote_navigation_and_userinfo() {
 }
 
 #[test]
-fn diagnostic_command_is_narrow_and_requires_the_trusted_window() {
-    let app = mock_builder()
-        .manage(powercontext_desktop::diagnostics::DiagnosticHost::new(None))
-        .invoke_handler(tauri::generate_handler![
-            powercontext_desktop::commands::local_diagnostics
-        ])
-        .build(test_context())
-        .unwrap();
-    for (label, origin, kind, expected_missing) in [
-        ("main", LOCAL_ORIGIN, "service", true),
-        ("main", LOCAL_ORIGIN, "integrations", true),
-        ("other", LOCAL_ORIGIN, "service", false),
-        ("main", "https://evil.example", "service", false),
-        ("main", LOCAL_ORIGIN, "shell", false),
-    ] {
-        use tauri::Manager;
-        let window = app.get_webview_window(label).unwrap_or_else(|| {
-            tauri::WebviewWindowBuilder::new(&app, label, Default::default())
-                .build()
-                .unwrap()
-        });
-        let result = get_ipc_response(
-            &window,
-            InvokeRequest {
-                cmd: "local_diagnostics".into(),
-                callback: CallbackFn(0),
-                error: CallbackFn(1),
-                url: origin.parse().unwrap(),
-                body: InvokeBody::Json(serde_json::json!({"kind":kind})),
-                headers: Default::default(),
-                invoke_key: INVOKE_KEY.into(),
-            },
-        );
-        let error = result.expect_err("missing CLI or rejected caller");
-        assert_eq!(
-            error == serde_json::json!("not_found"),
-            expected_missing,
-            "{label} {origin} {kind}: {error}"
-        );
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn linux_diagnostic_ipc_runs_only_for_the_trusted_main_window() {
-    use powercontext_desktop::diagnostics::DiagnosticHost;
-    use sha2::{Digest, Sha256};
-    use tauri::Manager;
-
-    let directory = tempfile::tempdir().unwrap();
-    let executable = directory.path().join("powercontext");
-    std::fs::write(
-        &executable,
-        r##"#!/bin/sh
-if [ "$1" = "--version" ]; then
-    printf '1.3.0\n'
-else
-    printf '%s\n' '{"support":"supported","registration":"not_installed","definition":"unknown","manager_ownership":"unknown","manager":"unknown","server_liveness":"unknown","private":"must-not-reach-IPC"}'
-    exit 1
-fi
-"##,
-    )
-    .unwrap();
-    let registration = directory.path().join("diagnostic-cli.json");
-    std::fs::write(
-        &registration,
-        serde_json::to_vec(&serde_json::json!({
-            "executable": executable,
-            "sha256": format!("{:x}", Sha256::digest(std::fs::read(&executable).unwrap())),
-            "source": "explicit_local_installation"
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-
-    let app = mock_builder()
-        .manage(DiagnosticHost::new(Some(directory.path().to_path_buf())))
-        .invoke_handler(tauri::generate_handler![
-            powercontext_desktop::commands::local_diagnostics
-        ])
-        .build(test_context())
-        .unwrap();
-
-    let invoke = |label: &str, origin: &str| {
-        let window = app.get_webview_window(label).unwrap_or_else(|| {
-            tauri::WebviewWindowBuilder::new(&app, label, Default::default())
-                .build()
-                .unwrap()
-        });
-        get_ipc_response(
-            &window,
-            InvokeRequest {
-                cmd: "local_diagnostics".into(),
-                callback: CallbackFn(0),
-                error: CallbackFn(1),
-                url: origin.parse().unwrap(),
-                body: InvokeBody::Json(serde_json::json!({"kind":"service"})),
-                headers: Default::default(),
-                invoke_key: INVOKE_KEY.into(),
-            },
-        )
-    };
-
-    let report = match invoke("main", LOCAL_ORIGIN).unwrap() {
-        tauri::ipc::InvokeResponseBody::Json(value) => {
-            serde_json::from_str::<serde_json::Value>(&value).unwrap()
-        }
-        tauri::ipc::InvokeResponseBody::Raw(_) => panic!("diagnostic response was not JSON"),
-    };
-    assert_eq!(report["exitCode"], 1);
-    assert_eq!(report["cliVersion"], "1.3.0");
-    assert!(!report.to_string().contains("must-not-reach-IPC"));
-    assert!(invoke("other", LOCAL_ORIGIN).is_err());
-    assert!(invoke("main", "https://evil.example").is_err());
-}
-
-#[test]
 fn connection_commands_reject_untrusted_callers_before_accessing_the_connection() {
     use powercontext_desktop::{commands, error::SafeError};
     use tauri::Manager;
@@ -431,11 +314,17 @@ fn session_commands_work_without_a_connection_and_reject_untrusted_callers() {
 
 #[test]
 fn ops_commands_require_the_packaged_main_window_and_reject_arbitrary_input() {
-    use powercontext_desktop::{commands, ops_bridge::OpsHost};
+    use powercontext_desktop::{
+        commands::{self, LocalModelState},
+        local_models::LocalModelStore,
+        ops_bridge::OpsHost,
+    };
     use serde_json::json;
     use tauri::Manager;
+    let vault = std::sync::Arc::new(powercontext_desktop::credentials::NativeVault);
     let app = mock_builder()
         .manage(OpsHost::new(None, None, None))
+        .manage(LocalModelState(Ok(LocalModelStore::ephemeral(vault))))
         .invoke_handler(tauri::generate_handler![
             commands::ops_inspect,
             commands::ops_config_validate,
@@ -444,7 +333,11 @@ fn ops_commands_require_the_packaged_main_window_and_reject_arbitrary_input() {
             commands::ops_resume,
             commands::ops_operation_status,
             commands::ops_cancel,
-            commands::ops_references
+            commands::ops_references,
+            commands::ops_local_model_status,
+            commands::ops_check_local_model,
+            commands::ops_save_local_model_config,
+            commands::ops_check_agent_model_config
         ])
         .build(test_context())
         .unwrap();
@@ -500,6 +393,22 @@ fn ops_commands_require_the_packaged_main_window_and_reject_arbitrary_input() {
             "ops_cancel",
             json!({"input":{"operationId":"operation","attempt":0}}),
             Some("invalid_input"),
+        ),
+        ("ops_local_model_status", json!({}), None),
+        (
+            "ops_check_local_model",
+            json!({"input":{"capability":"generation","protocol":"openai_chat","endpoint":"https://api.example.com/v1","useStoredCredential":false}}),
+            None,
+        ),
+        (
+            "ops_save_local_model_config",
+            json!({"input":{"capability":"generation","protocol":"openai_chat","endpoint":"ftp://invalid","model":"qwen-plus","storage":"persistent"}}),
+            None,
+        ),
+        (
+            "ops_check_agent_model_config",
+            json!({"input":{"capability":"generation"}}),
+            None,
         ),
     ] {
         let permitted = invoke("main", LOCAL_ORIGIN, command, body.clone());

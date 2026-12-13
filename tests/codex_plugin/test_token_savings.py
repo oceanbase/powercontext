@@ -62,10 +62,20 @@ def _serve(handler: type[BaseHTTPRequestHandler]) -> Generator[str, None, None]:
         server.server_close()
 
 
-def _closed_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-        listener.bind(("127.0.0.1", 0))
-        return int(listener.getsockname()[1])
+@contextmanager
+def _unavailable_server() -> Generator[str, None, None]:
+    # Reserve the port without listening so concurrent tests cannot replace a
+    # connection refusal with an unrelated HTTP response between invocations.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        yield f"http://127.0.0.1:{reserved.getsockname()[1]}"
+
+
+def test_unavailable_server_cannot_be_replaced_by_another_listener() -> None:
+    with _unavailable_server() as server_url, socket.socket(socket.AF_INET, socket.SOCK_STREAM) as competitor:
+        port = int(server_url.rsplit(":", 1)[1])
+        with pytest.raises(OSError):
+            competitor.bind(("127.0.0.1", port))
 
 
 def _settings(module: ModuleType, server_url: str, **overrides: object) -> Any:
@@ -161,9 +171,8 @@ def test_transport_failure_reports_server_unavailable(
     token_savings_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    output = _run_main(
-        token_savings_module, monkeypatch, _settings(token_savings_module, f"http://127.0.0.1:{_closed_port()}")
-    )
+    with _unavailable_server() as server_url:
+        output = _run_main(token_savings_module, monkeypatch, _settings(token_savings_module, server_url))
 
     events = _diagnostics(output)
     assert len(events) == 1
@@ -338,12 +347,13 @@ def test_diagnostics_are_throttled_across_hook_invocations(
     token_savings_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    settings = _settings(token_savings_module, f"http://127.0.0.1:{_closed_port()}")
-
-    first = _run_main(token_savings_module, monkeypatch, settings)
-    second = _run_main(token_savings_module, monkeypatch, settings)
+    with _unavailable_server() as server_url:
+        settings = _settings(token_savings_module, server_url)
+        first = _run_main(token_savings_module, monkeypatch, settings)
+        second = _run_main(token_savings_module, monkeypatch, settings)
 
     assert len(_diagnostics(first)) == 1
+    assert _diagnostics(first)[0]["outcome"] == "server_unavailable"
     assert second.getvalue() == ""
 
 
@@ -673,6 +683,7 @@ def test_scope_binding_failures_are_classified(
 
 def test_scope_response_body_respects_the_per_request_timeout(
     scope_module: ModuleType,
+    scope_binding_client: ModuleType,
     tmp_path: Path,
 ) -> None:
     class SlowBodyHandler(BaseHTTPRequestHandler):
@@ -694,10 +705,11 @@ def test_scope_response_body_respects_the_per_request_timeout(
             pass
 
     with _serve(SlowBodyHandler) as server_url:
-        settings = _settings(scope_module, server_url, request_timeout_seconds=0.3)
+        settings = _settings(scope_module, server_url, request_timeout_seconds=0.3).scope_binding_settings()
         started = time.monotonic()
-        with pytest.raises(scope_module.ScopeBindingUnavailableError):
-            scope_module.resolve_scope_id(
+        with pytest.raises(scope_binding_client.ScopeBindingUnavailableError):
+            scope_binding_client.resolve_scope_id(
+                scope_module.CODEX,
                 str(tmp_path),
                 session_id=None,
                 settings=settings,
@@ -773,7 +785,7 @@ def test_stop_process_exits_within_the_host_deadline_against_a_slow_server(tmp_p
                 "import sys",
                 "from pathlib import Path",
                 f"root = Path({str(PLUGIN_ROOT)!r})",
-                "sys.path[:0] = [str(root), str(root / 'scripts')]",
+                "sys.path.insert(0, str(root))",
                 "import settings",
                 f"settings._MCP_CONFIGURATION_PATH = Path({str(config)!r})",
                 "from hooks.token_savings import main",

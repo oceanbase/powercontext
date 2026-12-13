@@ -32,6 +32,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
 from typing_extensions import override
 
+from powercontext._blas import set_default_openblas_threads
 from powercontext.builtin.authz import PrincipalRef
 from powercontext.builtin.authz.composition import open_builtin_access_control
 from powercontext.builtin.authz.owner_recovery import OwnerRecovery
@@ -61,34 +62,26 @@ from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
 from powercontext.env_file import environment_context
 from powercontext.server import database_migration
-from powercontext.server.app import access_readiness_checks
-from powercontext.server.background_metrics import serve_background_metrics
 from powercontext.server.configuration import (
     ServerConfigurationError,
     resolve_server_environment_file,
     server_settings_context,
 )
 from powercontext.server.database_migration import app as database_migration_app
-from powercontext.server.factory import _ServerReadinessProbe, create_background_metrics_app, create_server_app
 from powercontext.server.identity import open_server_identity_repository
 from powercontext.server.inference_notice import write_inference_capability_notice
-from powercontext.server.logging import configure_server_logging, shutdown_server_logging, worker_logging
-from powercontext.server.metrics import ServerMetrics
 from powercontext.server.observability_notice import write_observability_notice
 from powercontext.server.ownership import (
     apply_ownership_migration,
     ownership_report,
     plan_ownership_migration,
 )
-from powercontext.server.processing_security import build_worker_security
 from powercontext.server.settings import (
     MissingAuthenticationProviderError,
     MissingBearerTokenError,
     ServerSettings,
     UnauthenticatedNonLoopbackBindError,
 )
-from powercontext.server.tracing import configure_server_tracing
-from powercontext.server.worker_tracing import WorkerTracing
 
 if TYPE_CHECKING:
     from socket import socket
@@ -902,6 +895,12 @@ def run(
 def _run_configured_server(settings: ServerSettings) -> None:
     """Run one already-validated configuration in the current process."""
 
+    set_default_openblas_threads()
+
+    from powercontext.server.factory import create_server_app
+    from powercontext.server.logging import configure_server_logging, shutdown_server_logging
+    from powercontext.server.tracing import configure_server_tracing
+
     configure_server_logging(settings.logging, role=settings.runtime.artifact_processing_role)
     try:
         tracing = configure_server_tracing(settings.tracing, role=settings.runtime.artifact_processing_role)
@@ -990,6 +989,13 @@ def _run_background(settings: ServerSettings, tracing: Any) -> None:
 
 
 async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
+    from powercontext.server.background_metrics import serve_background_metrics
+    from powercontext.server.factory import _ServerReadinessProbe, create_background_metrics_app
+    from powercontext.server.logging import worker_logging
+    from powercontext.server.metrics import ServerMetrics
+    from powercontext.server.processing_security import build_worker_security
+    from powercontext.server.worker_tracing import WorkerTracing
+
     config = BuiltinConfig(
         code=settings.code,
         runtime=settings.runtime,
@@ -1057,10 +1063,7 @@ async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
                     settings, runtime=runtime, metrics=metrics, access_control=access
                 )
 
-                async def background_access_checks() -> dict[str, str]:
-                    return await access_readiness_checks(application.state)
-
-                probe = _ServerReadinessProbe(metrics, tracing=tracing, access_checks=background_access_checks)
+                probe = _ServerReadinessProbe(application.state, metrics, tracing=tracing)
                 probe.bind(runtime)
                 resources.callback(probe.unbind)
                 await probe()

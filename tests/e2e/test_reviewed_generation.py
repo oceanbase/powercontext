@@ -24,14 +24,16 @@ from powercontext.builtin.artifacts.experience import ExperienceContent
 from powercontext.builtin.artifacts.generation import ArtifactGenerationInput
 from powercontext.builtin.artifacts.skill import SkillContent
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
-from powercontext.builtin.runtime import BuiltinConfig, open_builtin_runtime
+from powercontext.builtin.runtime import BuiltinConfig, RuntimeConfig, open_builtin_runtime
 from powercontext.client import PowerContextClient, ServerResponseError
 from powercontext.http import (
     ApproveCandidateRequest,
     CaptureContentSourceRequest,
+    CreateScopeRequest,
     GeneratedCandidateStatus,
     GenerateExperienceRequest,
     GenerateSkillRequest,
+    GetCandidateRequest,
     SkillGenerationOrigin,
 )
 from powercontext.server.app import ServerApplication, create_app
@@ -57,10 +59,24 @@ class _SkillGenerator:
         )
 
 
-def test_http_sdk_generates_reviewed_experience_and_managed_skill_candidates() -> None:
+@pytest.mark.parametrize(
+    ("auto_experience", "auto_skill"), [(False, False), (True, False), (False, True), (True, True)]
+)
+def test_http_sdk_generates_reviewed_experience_and_managed_skill_candidates(
+    tmp_path, auto_experience, auto_skill
+) -> None:
     async def scenario() -> None:
+        database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'review.db'}")
+        async with open_builtin_runtime(BuiltinConfig(database=database)) as initial:
+            assert initial.scopes is not None
+            scope = await initial.scopes.default_scope_id()
+            assert scope is not None
+        settings = RuntimeConfig(
+            experience_auto_approve_scopes=(scope,) if auto_experience else (),
+            skill_auto_approve_scopes=(scope,) if auto_skill else (),
+        )
         async with open_builtin_runtime(
-            BuiltinConfig(database=SQLiteConfig()),
+            BuiltinConfig(database=database, runtime=settings),
             experience_generator=_ExperienceGenerator(),
             skill_generator=_SkillGenerator(),
         ) as runtime:
@@ -85,7 +101,7 @@ def test_http_sdk_generates_reviewed_experience_and_managed_skill_candidates() -
                         artifact_refs=[],
                     )
                 )
-                assert generated_experience.status is GeneratedCandidateStatus.PENDING
+                assert generated_experience.status == ("approved" if auto_experience else "pending")
                 assert generated_experience.candidate is not None
                 approved_experience = await client.approve_candidate(
                     ApproveCandidateRequest(
@@ -105,8 +121,56 @@ def test_http_sdk_generates_reviewed_experience_and_managed_skill_candidates() -
                     )
                 )
 
-                assert generated_skill.status is GeneratedCandidateStatus.PENDING
+                assert generated_skill.status == ("approved" if auto_skill else "pending")
                 assert generated_skill.candidate is not None
+                for result, enabled in ((generated_skill, auto_skill), (generated_experience, auto_experience)):
+                    assert result.candidate is not None
+                    request = GetCandidateRequest(scope_id=scope_id, candidate_id=result.candidate.candidate_id)
+                    history = await client.get_candidate_history(request)
+                    assert history.versions[0].auto_approved_by == ("runtime" if enabled else None)
+                    if enabled:
+                        assert result.candidate.result_artifact == history.versions[0].result_artifact
+                if auto_experience:
+                    replacement = await client.generate_experience(
+                        GenerateExperienceRequest(
+                            scope_id=scope_id,
+                            target=approved_experience.result_artifact,
+                            source_refs=[captured.source],
+                            artifact_refs=[approved_experience.result_artifact],
+                        )
+                    )
+                    assert replacement.status is GeneratedCandidateStatus.PENDING
+                    other = await client.create_scope(
+                        CreateScopeRequest(
+                            title="Manual review",
+                            summary="Separate review policy",
+                            idempotency_key="manual-review",
+                        )
+                    )
+                    other_source = await client.capture_content_source(
+                        CaptureContentSourceRequest(
+                            scope_id=other.scope_id,
+                            source_id="task-1",
+                            content="The contract checks passed.",
+                        )
+                    )
+                    unconfigured = await client.generate_experience(
+                        GenerateExperienceRequest(
+                            scope_id=other.scope_id,
+                            source_refs=[other_source.source],
+                            artifact_refs=[],
+                        )
+                    )
+                    assert unconfigured.status is GeneratedCandidateStatus.PENDING
+                source_skill = await client.generate_skill(
+                    GenerateSkillRequest(
+                        scope_id=scope_id,
+                        origin=SkillGenerationOrigin.SOURCE,
+                        source_refs=[captured.source],
+                        artifact_refs=[],
+                    )
+                )
+                assert source_skill.status is GeneratedCandidateStatus.PENDING
                 assert generated_skill.candidate.family == "skill"
                 assert generated_skill.candidate.artifact_refs == [approved_experience.result_artifact]
 
@@ -140,5 +204,48 @@ def test_http_generation_reports_missing_model_without_creating_a_candidate() ->
                     )
 
                 assert (unavailable.value.status_code, unavailable.value.code) == (503, "generation_unavailable")
+
+    asyncio.run(scenario())
+
+
+def test_archive_preserves_automatic_approval_after_restore(tmp_path) -> None:
+    from powercontext.builtin.runtime import CaptureSource
+    from powercontext.builtin.runtime import GenerateExperienceRequest as RuntimeGenerateExperienceRequest
+    from powercontext.builtin.runtime import GetCandidateRequest as RuntimeGetCandidateRequest
+    from powercontext.builtin.scope import ScopeDraft
+
+    async def authorize(_scopes):
+        pass
+
+    async def scenario():
+        database = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'original.db'}")
+        async with open_builtin_runtime(BuiltinConfig(database=database)) as initial:
+            assert initial.scopes is not None
+            scope = (
+                await initial.scopes.create(
+                    ScopeDraft(title="Archive", summary="Auto-approved Experience", idempotency_key="archive")
+                )
+            ).scope_id
+        config = BuiltinConfig(database=database, runtime=RuntimeConfig(experience_auto_approve_scopes=(scope,)))
+        archive = tmp_path / "approved.pcb"
+        async with open_builtin_runtime(config, experience_generator=_ExperienceGenerator()) as runtime:
+            receipt = await runtime.sources.for_scope(scope).capture(
+                CaptureSource(source_id="task", content="Tests passed.", metadata={})
+            )
+            result = await runtime.experience.for_scope(scope).generate(
+                RuntimeGenerateExperienceRequest(sources=(receipt.source_ref,))
+            )
+            assert result.candidate is not None and result.candidate.auto_approved_by == "runtime"
+            assert runtime.archive is not None
+            await runtime.archive.export([scope], archive, authorize=authorize)
+        async with open_builtin_runtime(BuiltinConfig()) as restored:
+            assert restored.archive is not None
+            await restored.archive.restore(archive)
+            stored = await restored.review.for_scope(scope).get(
+                RuntimeGetCandidateRequest(candidate_id=result.candidate.candidate_id)
+            )
+            assert stored.candidate_kind == "artifact"
+            assert stored.auto_approved_by == "runtime"
+            assert stored.result_artifact == result.candidate.result_artifact
 
     asyncio.run(scenario())

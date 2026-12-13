@@ -1,0 +1,28 @@
+name: Set up Buildx with the runner network and cache
+description: Pass container-reachable proxies, registry mirrors, and configured cache credentials to BuildKit
+inputs:
+  version:
+    description: Buildx version; empty retains setup-buildx-action's existing selection
+    default: ''
+outputs:
+  name:
+    description: Builder name
+    value: ${{ steps.buildx.outputs.name }}
+  cache-backend:
+    description: Shared build cache backend, s3 or none
+    value: ${{ steps.configure.outputs.cache-backend }}
+runs:
+  using: composite
+  steps:
+    - name: Inherit the runner network and cache configuration
+      id: configure
+      shell: bash
+      run: python3 "$GITHUB_ACTION_PATH/../../../scripts/ci_buildx.py"
+
+    - name: Set up Buildx
+      id: buildx
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      with:
+        version: ${{ inputs.version }}
+        driver-opts: ${{ steps.configure.outputs.driver-opts }}
+        buildkitd-config: ${{ steps.configure.outputs.buildkitd-config }}

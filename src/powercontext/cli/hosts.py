@@ -57,7 +57,7 @@ def select_hosts(requested: Sequence[str] | None, *, json_output: bool = False) 
 def validate_native_options(selected: Sequence[str], **options: Any) -> None:
     """Reject explicit flags that none of the selected agents can use."""
     owners = {
-        "capture_prompts": ("claude-code", "kimi-code", "zcode"),
+        "capture_prompts": ("antigravity", "claude-code", "kimi-code", "zcode"),
         "scope_id": ("kimi-code",),
         "workspace_scope": ("kimi-code",),
         "boundary_flush": ("zcode",),
@@ -96,6 +96,7 @@ def validate_native_options(selected: Sequence[str], **options: Any) -> None:
 def native_options(host: str, **options: Any) -> dict[str, Any]:
     """Pass only options owned by the selected native adapter."""
     fields = {
+        "antigravity": ("capture_prompts",),
         "claude-code": ("capture_prompts",),
         "dsh": ("dsh_target",),
         "kimi-code": ("scope_id", "capture_prompts", "workspace_scope", "profile"),
@@ -136,7 +137,7 @@ def doctor_checks(host: str, **options) -> dict[str, Any]:
         target = {"dsh_target": installer.dsh_target} if host == "dsh" else {}
         endpoint, allowed = resolve_host_transport(host, **target)
         authorization = None
-        if host in {"codex", "claude-code", "workbuddy", "dsh", "pi", "opencode"}:
+        if host in {"antigravity", "codex", "claude-code", "workbuddy", "dsh", "pi", "opencode"}:
             authorization = read_stored_authorization(credential_path(host), server_url=endpoint).authorization
         checks.update(
             server_diagnostics(
@@ -180,7 +181,17 @@ def report_agents(selected: Sequence[str], action: Callable[[str], dict[str, Any
         typer.echo(json.dumps({"ok": not failed, "hosts": rows}, ensure_ascii=False, indent=2))
     else:
         for name, row in rows.items():
-            typer.echo(f"{name}: {row['status']}" + (" (setup complete)" if row.get("setup") == "complete" else ""))
+            suffix = " (setup complete)" if row.get("setup") == "complete" else ""
+            if "removal" in row:
+                suffix = f" ({row['removal'].replace('_', ' ')})"
+                if row.get("host_registration") == "not_checked":
+                    suffix = f"{suffix[:-1]}; host registration not checked)"
+            typer.echo(f"{name}: {row['status']}{suffix}")
+            for item in row.get("result", {}).get("removed", ()):
+                typer.echo(f"  removed: {item}")
+            if "removal" in row:
+                for note in row["result"].get("notes", ()):
+                    typer.echo(f"  note: {note}")
             for key in (
                 "plugin_path",
                 "package_path",

@@ -315,6 +315,7 @@ def test_public_check_rejects_missing_bindings_and_blocks_without_reflecting_sec
                 "/v1/context/check", json=_send(scope_id, prepared.json()["context"]["content"])
             )
             assert missing.status_code == 422, missing.text
+            assert missing.json()["error"]["details"] == {"reason": "context-binding-required"}
             blocked = await client.post("/v1/context/check", json=_send(scope_id, "synthetic-forbidden-value"))
             assert blocked.status_code == 200, blocked.text
             assert blocked.json()["decision"] == "block" and "binding" not in blocked.json()

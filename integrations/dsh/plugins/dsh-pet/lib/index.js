@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -278,6 +278,17 @@ const OPERATIONS = {
 		successStatuses: [200],
 		emptyStatuses: []
 	},
+	get_source_limits: {
+		method: "GET",
+		path: "/v1/source-limits",
+		location: null,
+		scopeMode: "none",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
 	list_scopes: {
 		method: "GET",
 		path: "/v1/scopes",
@@ -411,6 +422,17 @@ const OPERATIONS = {
 	capture_content_source: {
 		method: "POST",
 		path: "/v1/sources/content",
+		location: "body",
+		scopeMode: "current",
+		pathParameters: [],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [202],
+		emptyStatuses: []
+	},
+	capture_content_sources: {
+		method: "POST",
+		path: "/v1/sources/content/batch",
 		location: "body",
 		scopeMode: "current",
 		pathParameters: [],
@@ -1021,6 +1043,17 @@ const OPERATIONS = {
 		scopeMode: "none",
 		pathParameters: [],
 		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	get_artifact_processing_status: {
+		method: "GET",
+		path: "/v1/scopes/{scope_id}/processing-status",
+		location: "query",
+		scopeMode: "current",
+		pathParameters: ["scope_id"],
+		queryParams: ["family"],
 		headerParams: [],
 		successStatuses: [200],
 		emptyStatuses: []
@@ -1837,6 +1870,9 @@ const OPERATION_IDS = Object.keys(OPERATIONS);
 
 //#endregion
 //#region src/transport.ts
+function optionalText(value$1) {
+	return typeof value$1 === "string" ? value$1.trim() || void 0 : void 0;
+}
 function optionalBoolean(value$1, name$1) {
 	if (value$1 === void 0) return void 0;
 	if (typeof value$1 !== "boolean") throw new Error(`${name$1} must be a boolean`);
@@ -1857,6 +1893,36 @@ function normalizeServerUrl(value$1, allowInsecureHttp = false, name$1 = "PowerC
 	const loopback = host === "localhost" || host === "::1" || octets.length === 4 && octets[0] === "127" && octets.every((octet) => /^\d{1,3}$/.test(octet) && Number(octet) <= 255);
 	if (url.protocol === "http:" && !loopback && !allowInsecureHttp) throw new Error(`${name$1} must use HTTPS outside loopback; explicitly enable allow_insecure_http to permit plaintext HTTP`);
 	return url.toString().replace(/\/+$/, "").replace(/\/mcp$/, "").replace(/\/+$/, "");
+}
+const CREDENTIAL_DIRECTORIES = {
+	dsh: ["DSH_HOME", ".dsh"],
+	opencode: ["OPENCODE_CONFIG_DIR", ".config/opencode"],
+	pi: ["PI_CODING_AGENT_DIR", ".pi/agent"]
+};
+/**
+* Return the Authorization header that `powercontext setup` saved for this host and Server, or undefined.
+*
+* As in powercontext.cli.authorization.read_stored_authorization, the record counts only when it is a regular file
+* that no other user can access, has version 1, holds a complete Bearer header, and names the same Server as
+* `baseUrl`, so the credential never reaches another endpoint. Any other record is ignored, not reported.
+*/
+function storedAuthorization(host, env, baseUrl) {
+	const [variable, fallback] = CREDENTIAL_DIRECTORIES[host];
+	const home = optionalText(env.HOME) ?? homedir();
+	const configured = env[variable];
+	const path = join(!configured?.trim() ? join(home, fallback) : configured === "~" ? home : configured.startsWith("~/") ? join(home, configured.slice(2)) : configured, "powercontext", "credentials.json");
+	try {
+		const file = lstatSync(path);
+		if (!file.isFile() || process.platform !== "win32" && (file.mode & 63) !== 0) return void 0;
+		const record$1 = JSON.parse(readFileSync(path, "utf8"));
+		if (!record$1 || typeof record$1 !== "object" || Array.isArray(record$1)) return void 0;
+		const { version, server_url: serverUrl, authorization } = record$1;
+		if (version !== 1 || typeof serverUrl !== "string" || typeof authorization !== "string") return void 0;
+		if (normalizeServerUrl(serverUrl, true) !== normalizeServerUrl(baseUrl, true)) return void 0;
+		return /^Bearer [\x21-\x7e]+$/.test(authorization) ? authorization : void 0;
+	} catch {
+		return;
+	}
 }
 
 //#endregion
@@ -2138,26 +2204,7 @@ var PowerContextClient = class {
 };
 
 //#endregion
-//#region src/config.ts
-function storedAuthorization(env, baseUrl) {
-	const configuredHome = env.DSH_HOME;
-	const path = join(configuredHome?.trim() ? configuredHome : join(homedir(), ".dsh"), "powercontext", "credentials.json");
-	try {
-		if (process.platform !== "win32" && (statSync(path).mode & 63) !== 0) return void 0;
-		const parsed = JSON.parse(readFileSync(path, "utf8"));
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return void 0;
-		const payload = parsed;
-		if (payload.version !== 1 || typeof payload.server_url !== "string" || normalizeServerUrl(payload.server_url, true) !== baseUrl) return void 0;
-		if (typeof payload.authorization !== "string") return void 0;
-		const authorization = payload.authorization;
-		return /^Bearer [^\s]+$/.test(authorization) ? authorization : void 0;
-	} catch {
-		return;
-	}
-}
-
-//#endregion
-//#region src/prepared-context.ts
+//#region src/recall-query.ts
 const MAX_QUERY_CHARACTERS = 8192;
 const MAX_QUERY_BYTES = 8192;
 /**
@@ -2170,7 +2217,7 @@ function boundedRecallQuery(prompt) {
 	let start = characters.length;
 	let bytes = 0;
 	while (start > 0 && characters.length - start < MAX_QUERY_CHARACTERS) {
-		const size = Buffer.byteLength(characters[start - 1], "utf8");
+		const size = Buffer.byteLength(characters[start - 1] ?? "", "utf8");
 		if (bytes + size > MAX_QUERY_BYTES) break;
 		bytes += size;
 		start -= 1;
@@ -2182,10 +2229,10 @@ function boundedRecallQuery(prompt) {
 //#region src/prompt-privacy.ts
 const SECRET_PATTERNS = [
 	/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/giu,
-	/(?<![\w-])["']?\b(?:authorization|proxy-authorization|cookie|set-cookie)\b["']?[ \t]*[:=][ \t]*[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*/giu,
-	/(?<![\w-])["']?\b(?:api[_ -]?key|access[_ -]?(?:key|token)|client[_ -]?secret|secret(?:[_ -]?key)?|private[_ -]?key|password|passwd|passphrase|token|authorization|cookie)\b["']?\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;}\]]+)/giu,
-	/(?<![\w-])bearer\s+[A-Za-z0-9._~+/=-]{8,}(?![\w-])/giu,
-	/(?<![\w-])(?:sk-[A-Za-z0-9][A-Za-z0-9_-]{7,}|github_pat_[A-Za-z0-9_]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|xox[baprs]-[A-Za-z0-9-]{8,})(?![\w-])/giu
+	/(?<![\w-])["']?(?:HTTP(?:_[A-Za-z0-9]+)*_|(?:[A-Za-z0-9]+-)*)(?:authorization|cookie)\b["'`*]*[ \t]*[:=]\**(?![ \t]*(?:true|false|yes|no|on|off|null|none|(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})|"(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})"|'(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})')[`")'\]}]*[,.;]?[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:$|\r?\n(?![ \t])))[ \t]*[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*/giu,
+	/(?<![\w-])["']?(?!(?:bos|eos|pad|unk|sep|cls|mask)_token\b)[\w-]*?(?:api[_ -]?key|access[_ -]?(?:key(?:[_-]id)?|token)|client[_ -]?secret|secret(?:[_ -]?key)?|private[_ -]?key|password|passwd|passphrase|token|authorization|cookie)\b["'`*]*[\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*[:=]\**(?![ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\r?\n[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:true|false|yes|no|on|off|null|none|(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})|"(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})"|'(?:\$\{\{[^{}\r\n]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\})')(?:[\s,;)\]}`'" \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]|\.(?![^\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff])|$))[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*(?:\r?\n[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:(?:bearer|basic)[ \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)?(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`\r\n]*`|[^\s,;}\] \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+)/giu,
+	/(?<![\w-])bearer[\s \t\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+[A-Za-z0-9._~+/=-]{8,}(?![\w-])/giu,
+	/(?<![\w-])(?:sk-[A-Za-z0-9][A-Za-z0-9_-]{7,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|xox[baprs]-[A-Za-z0-9-]{8,})(?![\w-])/giu
 ];
 /** Return text with recognized credential-shaped values replaced. */
 function scrubSecrets(text, authorization) {
@@ -2480,7 +2527,7 @@ function run(slot, root, home) {
 		return !signal.aborted && refresh() === "registered" && !signal.aborted && settings === target;
 	}
 	function authorization(target) {
-		if (target.identity.authentication === "authenticated") return storedAuthorization({ DSH_HOME: home }, target.server_url);
+		if (target.identity.authentication === "authenticated") return storedAuthorization("dsh", { DSH_HOME: home }, target.server_url);
 	}
 	async function connectedClient(target, signal) {
 		if (!current(target, signal)) return;

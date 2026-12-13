@@ -21,7 +21,7 @@ use ts_rs::TS;
 use zeroize::Zeroizing;
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-const SERVICE: &str = "com.powercontext.desktop.preview";
+const SERVICE: &str = "com.powercontext.desktop";
 pub struct Secret(Zeroizing<String>);
 impl Secret {
     pub fn new(value: String) -> Result<Self, SafeError> {

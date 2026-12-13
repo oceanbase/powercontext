@@ -27,7 +27,7 @@ import pytest
 from anthropic import APIConnectionError as AnthropicConnectionError
 from anthropic import AsyncAnthropic
 from openai import AsyncOpenAI
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, SecretStr, ValidationError
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
@@ -1246,3 +1246,30 @@ def test_native_stream_withholds_ambiguous_or_forbidden_tool_identity(carrier: s
 
     with server([(200, "text/event-stream", payload)]) as (_upstream, endpoint):
         asyncio.run(scenario(endpoint))
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://example.invalid:abc/v1",
+        "https://example.invalid:99999/v1",
+        "https://example.invalid:0/v1",
+        "https://example.invalid/v1?",
+        "https://example.invalid/v1#",
+    ],
+)
+def test_upstream_profile_rejects_invalid_endpoint_configuration(endpoint: str) -> None:
+    with pytest.raises(ValidationError):
+        UpstreamProfile(endpoint=endpoint, model="test", protocol="openai-chat")
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://example.invalid/v1",
+        "http://127.0.0.1:8080/v1",
+        "http://[::1]:65535/v1",
+    ],
+)
+def test_upstream_profile_preserves_valid_endpoint(endpoint: str) -> None:
+    assert UpstreamProfile(endpoint=endpoint, model="test", protocol="openai-chat").endpoint == endpoint

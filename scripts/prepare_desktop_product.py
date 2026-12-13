@@ -30,6 +30,8 @@ from produce_managed_resources import measure_windows_paths
 
 from powercontext.ops.resources import MAX_FILES, MAX_UNPACKED_BYTES, ResourceSpec
 
+OPS_PLATFORMS = {"windows": "win32", "macos": "darwin", "linux": "linux"}
+
 
 def prepare(
     resources: Path,
@@ -72,7 +74,7 @@ def prepare(
         "unsupported Ops launcher",
     )
     require(
-        manifest["platform"] == {"windows": "win32", "macos": "darwin"}[spec.platform]
+        manifest["platform"] == OPS_PLATFORMS[spec.platform]
         and manifest["architecture"].lower()
         in ({"arm64", "aarch64"} if spec.architecture == "arm64" else {"x86_64", "amd64"}),
         "Ops and Server target mismatch",

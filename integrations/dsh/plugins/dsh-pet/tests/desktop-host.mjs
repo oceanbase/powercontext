@@ -90,8 +90,8 @@ export async function startDesktop(app, root, env) {
       child.stderr.destroy()
     }
   }
-  const evaluate = async (expression) => {
-    const target = await appRenderer()
+  const evaluate = async (expression, webview) => {
+    const target = webview ?? await appRenderer()
     if (!target) throw new Error('DSH Desktop renderer is not ready')
     const result = await rendererCommand(target, 'Runtime.evaluate', {
       expression, awaitPromise: true, returnByValue: true,
@@ -99,5 +99,5 @@ export async function startDesktop(app, root, env) {
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text)
     return result.result.value
   }
-  return { stop, appRenderer, evaluate }
+  return { stop, appRenderer, evaluate, targets }
 }

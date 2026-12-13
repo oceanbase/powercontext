@@ -274,4 +274,6 @@ export interface PluginRuntime {
   config: ResolvedConfig
   resolveScope: (cwd?: string, signal?: AbortSignal, allowDefault?: boolean) => Promise<string | undefined>
   log: (event: Record<string, unknown>) => void
+  /** Remove the gateway model route from the profile; false when the host cannot edit it. */
+  removeGatewayRoute?: () => Promise<boolean>
 }

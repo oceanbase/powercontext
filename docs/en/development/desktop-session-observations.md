@@ -9,7 +9,7 @@ Desktop owns an in-memory observation window under [#2107](https://github.com/oc
 Collection starts with the native host and does not depend on opening Observation. The typed native commands
 `session_summary`, `reset_session_observations`, and `preview_session_diagnostics` require the trusted main window
 and its capability. They remain available without an active connection or usable profile storage. They do not issue
-HTTP requests, probe readiness, launch diagnostics, write the clipboard, or upload anything. Observation → This session reads these native projections and offers an explicit preview/copy interaction.
+HTTP requests, probe readiness, write the clipboard, or upload anything. Observation → This session reads these native projections and offers an explicit preview/copy interaction.
 
 ## Measurement units and coverage
 
@@ -21,13 +21,13 @@ Every record declares `unit` and the owning operation ID in `operation`.
 | `user_operation` | One native Memory, Scope or statistics action invocation, including rejected invocations | Monotonic time from entering the native action through context/identity checks, response validation and result construction, or failure/cancellation |
 
 HTTP coverage includes `get_server_info`, `get_liveness`, `get_readiness`, `get_capabilities`,
-`get_access_principal`, `get_connection_identity`, `list_scopes`, `get_scope`, `get_default_scope`, `get_stats`, `remember_memory`, `search_memory`, and `get_artifact_revision`. Native connection
+`get_access_principal`, `get_connection_identity`, `list_scopes`, `get_scope`, `get_default_scope`, `get_stats`, `remember_memory`, `list_atomic_memories`, `search_memory`, and `get_artifact_revision`. Native connection
 checks contribute their individual HTTP requests, not an additional user operation. Identity revalidation and its
 lightweight anonymous identity checks also contribute HTTP requests. Readiness requests occur only for explicit diagnostics, not identity fallback. A user action can therefore issue multiple
 HTTP requests. The summary's `coverage.httpOperations` and `coverage.identityChecksIncluded` disclose that coverage.
 
-User-operation coverage is the seven Memory/Scope/statistics operations listed in `coverage.userOperations`: `list_scopes`,
-`get_scope`, `get_default_scope`, `get_stats`, `remember_memory`, `search_memory`, and `get_artifact_revision`. It does not include
+User-operation coverage is the eight Memory/Scope/statistics operations listed in `coverage.userOperations`: `list_scopes`,
+`get_scope`, `get_default_scope`, `get_stats`, `remember_memory`, `list_atomic_memories`, `search_memory`, and `get_artifact_revision`. It does not include
 profile editing, connection checks, renderer debounce, UI confirmation time, or clipboard actions. Native pre-dispatch
 validation/concurrency refusals can produce a failed user operation without an HTTP record. HTTP latency is client
 request time, not Server processing time; user-operation latency is native action time, not the entire UI journey.
@@ -36,7 +36,7 @@ request time, not Server processing time; user-operation latency is native actio
 observation, not global Server/Agent tracing or authoritative evidence of persistence. The application connects the
 native Ops bridge to the same collector (`coverage.installerOps` is true), independently of connection-state storage.
 Its allowlisted snapshots appear in the separate `installerOps` section described below. An unattached collector
-reports false and the UI shows unavailable coverage, not zero setup failures. Local CLI diagnostics are excluded.
+reports false and the UI shows unavailable coverage, not zero setup failures.
 
 ## Outcomes
 

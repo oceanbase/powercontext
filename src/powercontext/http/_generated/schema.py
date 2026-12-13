@@ -7,7 +7,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
     "info": {
         "title": "PowerContext API",
         "description": "Remote PowerContext transport. Runtime behavior is reported by /v1/capabilities.",
-        "version": "1.5.2",
+        "version": "1.6.2",
     },
     "paths": {
         "/v1/recall/manifest": {
@@ -460,17 +460,64 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             "get": {
                 "tags": ["health"],
                 "summary": "Get deployment readiness",
+                "description": "The Runtime, database, and enabled "
+                "authentication and access providers must be "
+                "ready for API traffic. When these checks "
+                "pass, a failed configured inference check or "
+                "a degraded local Artifact Processing "
+                "Supervisor yields HTTP 200 with status "
+                "degraded. Each artifact_processing.<family> "
+                "check reports local processing details. Among "
+                "the processing checks, only "
+                "artifact_processing_supervisor affects "
+                "readiness. HTTP admission can reject a "
+                "request before readiness is evaluated, "
+                "returning a server_overloaded error without "
+                "readiness checks.",
                 "operationId": "get_readiness",
                 "responses": {
                     "200": {
-                        "description": "Required Server bindings are ready; optional capabilities may be degraded.",
+                        "description": "The Server can accept traffic. The status is ready or degraded.",
                         "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
                         "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReadinessResponse"}}},
                     },
                     "503": {
-                        "description": "Required Server bindings are not ready.",
-                        "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
-                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReadinessResponse"}}},
+                        "description": "A required check failed "
+                        "(status not_ready), or "
+                        "HTTP admission rejected "
+                        "the request before "
+                        "evaluating readiness "
+                        "(error code "
+                        "server_overloaded).",
+                        "headers": {
+                            "X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"},
+                            "Retry-After": {
+                                "description": "Seconds "
+                                "to "
+                                "wait "
+                                "before "
+                                "retrying "
+                                "when "
+                                "HTTP "
+                                "admission "
+                                "rejects "
+                                "a "
+                                "request "
+                                "at "
+                                "capacity.",
+                                "schema": {"type": "integer", "minimum": 0.0},
+                            },
+                        },
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "oneOf": [
+                                        {"$ref": "#/components/schemas/ReadinessResponse"},
+                                        {"$ref": "#/components/schemas/ErrorResponse"},
+                                    ]
+                                }
+                            }
+                        },
                     },
                 },
                 "security": [],
@@ -517,6 +564,37 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "x-powercontext-access": {"action": "server.observe", "resource": {"type": "server"}},
             }
         },
+        "/v1/source-limits": {
+            "get": {
+                "tags": ["sources"],
+                "summary": "Get effective Source capture limits",
+                "description": "Report the deployment's effective Content "
+                "Source write limit so collectors can "
+                "validate input before sending it. The "
+                "limit applies to Content Source captures, "
+                "batch items, Working Notes and Source "
+                "creation with `source_type: content`; "
+                "string content counts raw characters and "
+                "other JSON values count their canonical "
+                "JSON characters. The value comes from "
+                "deployment configuration. Storage may "
+                "already hold larger Sources written under "
+                "a higher limit; reads of those Sources "
+                "stay available.",
+                "operationId": "get_source_limits",
+                "responses": {
+                    "200": {
+                        "description": "Effective Source limits for this deployment.",
+                        "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SourceLimits"}}},
+                    },
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                },
+                "x-powercontext-access": {"action": "server.observe", "resource": {"type": "server"}},
+            }
+        },
         "/v1/scopes": {
             "get": {
                 "tags": ["scopes"],
@@ -536,8 +614,12 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "full-width/half-width matching follow the "
                 "underlying database collation; results need not "
                 "be identical across backends. Requests without "
-                "query parameters preserve the existing "
-                "complete-list behavior.",
+                "query parameters return the complete list in one "
+                "response. Scopes created by a plugin (external "
+                "reference kind `powercontext.plugin`) are used "
+                "through that plugin and are left out of every "
+                "listing, unless `external_reference_kind` is "
+                "`powercontext.plugin`.",
                 "operationId": "list_scopes",
                 "x-powercontext-feature-contracts": ["scope.selection"],
                 "x-powercontext-access": {"action": "server.observe", "resource": {"type": "server"}},
@@ -981,6 +1063,62 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "content": {
                             "application/json": {
                                 "schema": {"$ref": "#/components/schemas/CaptureContentSourceResponse"}
+                            }
+                        },
+                    },
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "422": {"$ref": "#/components/responses/InvalidRequest"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                    "500": {"$ref": "#/components/responses/InternalError"},
+                },
+                "x-powercontext-access": {
+                    "action": "scope.contribute",
+                    "resource": {"type": "scope", "scope-id-from": "scope_id"},
+                },
+                "x-powercontext-scope-mode": "current",
+            }
+        },
+        "/v1/sources/content/batch": {
+            "post": {
+                "tags": ["sources"],
+                "summary": "Capture several ContentSources in one transaction",
+                "description": "Accept an ordered group of raw "
+                "content Sources that belong "
+                "together, such as the parts of "
+                "one conversation turn. Each item "
+                "follows the rules of the single "
+                "ContentSource capture operation. "
+                "All items are stored in one "
+                "transaction, or none is stored. "
+                "Newly stored items receive "
+                "consecutive journal positions in "
+                "request order. An exact replay "
+                "is idempotent, and an item whose "
+                "identity already exists with the "
+                "same content and metadata counts "
+                "as stored and keeps its existing "
+                "position. An item whose identity "
+                "exists with different content or "
+                "different metadata rejects the "
+                "whole request. Accepted Source "
+                "evidence does not mean Memory "
+                "was extracted.",
+                "operationId": "capture_content_sources",
+                "requestBody": {
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/CaptureContentSourcesRequest"}}
+                    },
+                    "required": True,
+                },
+                "responses": {
+                    "202": {
+                        "description": "Every Source is durably stored for later processing.",
+                        "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/CaptureContentSourcesResponse"}
                             }
                         },
                     },
@@ -3627,6 +3765,65 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "x-powercontext-scope-mode": "none",
             }
         },
+        "/v1/scopes/{scope_id}/processing-status": {
+            "get": {
+                "tags": ["processing"],
+                "summary": "Inspect existing artifact processing evidence",
+                "description": "Read bounded "
+                "existing progress, "
+                "safe blocks and "
+                "Dream outcomes for "
+                "one Scope and "
+                "family without "
+                "invoking models, "
+                "readiness probes, "
+                "processing, retries "
+                "or business-state "
+                "writes. Requires "
+                "Scope read access. "
+                "Local observations "
+                "are not remote "
+                "worker coverage.",
+                "operationId": "get_artifact_processing_status",
+                "x-powercontext-access": {"resolver": "path_scope_read_access"},
+                "x-powercontext-scope-mode": "current",
+                "parameters": [
+                    {
+                        "name": "scope_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": ".*\\S.*"},
+                    },
+                    {
+                        "name": "family",
+                        "in": "query",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 128},
+                    },
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Existing processing evidence; unsupported families are explicitly unavailable.",
+                        "headers": {
+                            "X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"},
+                            "Cache-Control": {"schema": {"type": "string"}, "description": "Always no-store."},
+                        },
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/ArtifactProcessingStatusResponse"}
+                            }
+                        },
+                    },
+                    "400": {"$ref": "#/components/responses/BadRequest"},
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "422": {"$ref": "#/components/responses/InvalidRequest"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                    "500": {"$ref": "#/components/responses/InternalError"},
+                },
+            }
+        },
         "/v1/scopes/{scope_id}/dream": {
             "post": {
                 "tags": ["dream"],
@@ -3699,7 +3896,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "name": "operation",
                         "in": "query",
                         "required": False,
-                        "schema": {"type": "string", "enum": ["refine_experience", "derive_skill"]},
+                        "schema": {"$ref": "#/components/schemas/DreamOperation"},
                     },
                     {"name": "cursor", "in": "query", "required": False, "schema": {"type": "string"}},
                     {
@@ -3711,6 +3908,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 ],
                 "responses": {
                     "426": {"$ref": "#/components/responses/ClientUpgradeRequired"},
+                    "400": {"$ref": "#/components/responses/BadRequest"},
                     "200": {
                         "description": "The requested Dream state.",
                         "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
@@ -3807,19 +4005,14 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             "post": {
                 "tags": ["experience"],
                 "summary": "Generate an Experience Candidate",
-                "description": "Use the configured model and "
-                "caller-selected exact evidence; "
-                "persist only a schema-valid "
-                "pending Candidate. Generate a "
-                "proposed PowerContext Experience "
-                "from exact evidence only when the "
-                "user requests generation. The "
-                "result is a candidate for human "
-                "review, not an approved, "
-                "published, or executable artifact. "
-                "Inspect and report its actual "
-                "status; never approve it "
-                "automatically.",
+                "description": "Generate an Experience Candidate "
+                "from caller-selected exact "
+                "evidence when the user requests "
+                "generation. Report its actual "
+                "status. The Scope's automatic "
+                "approval policy may publish a new "
+                "Experience. A pending Candidate "
+                "requires explicit review.",
                 "operationId": "generate_experience",
                 "requestBody": {
                     "content": {
@@ -3829,7 +4022,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 },
                 "responses": {
                     "200": {
-                        "description": "A pending Candidate or an explicit semantic no-op.",
+                        "description": "A pending or automatically approved Candidate, or an explicit semantic no-op.",
                         "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
                         "content": {
                             "application/json": {"schema": {"$ref": "#/components/schemas/GeneratedCandidateResponse"}}
@@ -3924,17 +4117,14 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             "post": {
                 "tags": ["skill"],
                 "summary": "Generate a managed Skill Candidate",
-                "description": "Use the configured model with an "
-                "explicit provenance shape; persist only "
-                "a schema-valid pending Candidate. "
-                "Generate a proposed PowerContext Skill "
-                "from exact evidence only when "
-                "requested. The returned candidate "
-                "requires human review; generation does "
-                "not approve, install, publish, or "
-                "execute the Skill. Report the actual "
-                "candidate status and preserve the "
-                "current host approval boundary.",
+                "description": "Generate a Skill Candidate from exact "
+                "evidence when requested. Report its "
+                "actual status. The Scope's automatic "
+                "approval policy may publish a new Skill "
+                "derived from Experience. A pending "
+                "Candidate requires explicit review. "
+                "Export, installation and execution "
+                "remain explicit operations.",
                 "operationId": "generate_skill",
                 "requestBody": {
                     "content": {"application/json": {"schema": {"$ref": "#/components/schemas/GenerateSkillRequest"}}},
@@ -3942,7 +4132,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 },
                 "responses": {
                     "200": {
-                        "description": "A pending Candidate or an explicit semantic no-op.",
+                        "description": "A pending or automatically approved Candidate, or an explicit semantic no-op.",
                         "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
                         "content": {
                             "application/json": {"schema": {"$ref": "#/components/schemas/GeneratedCandidateResponse"}}
@@ -5286,7 +5476,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "schema": {
                             "type": "array",
                             "minItems": 1,
-                            "maxItems": 16,
+                            "maxItems": 64,
                             "items": {"type": "string", "minLength": 1, "maxLength": 64},
                         },
                     },
@@ -5573,6 +5763,23 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "current "
                 "head. "
                 "Replacing "
+                "merged "
+                "or "
+                "retired "
+                "Atomic "
+                "Memory "
+                "returns "
+                "409 "
+                "invalid_memory_state "
+                "even "
+                "when "
+                "If-Match "
+                "matches "
+                "the "
+                "current "
+                "content "
+                "revision. "
+                "Replacing "
                 "a "
                 "Prompt "
                 "requires "
@@ -5741,6 +5948,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "401": {"$ref": "#/components/responses/Unauthorized"},
                     "403": {"$ref": "#/components/responses/Forbidden"},
                     "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
                     "412": {"$ref": "#/components/responses/PreconditionFailed"},
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "428": {"$ref": "#/components/responses/PreconditionRequired"},
@@ -6974,7 +7182,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "properties": {
                     "scope_id": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
                     "kind": {"type": "string", "minLength": 1, "nullable": True},
-                    "tags": {"items": {"type": "string", "minLength": 1}, "type": "array", "maxItems": 16},
+                    "tags": {"items": {"type": "string", "minLength": 1}, "type": "array", "maxItems": 64},
                     "tag_match": {"$ref": "#/components/schemas/TagMatch"},
                     "limit": {"type": "integer", "maximum": 100.0, "minimum": 1.0, "default": 50},
                     "cursor": {"type": "string", "maxLength": 4096, "nullable": True},
@@ -7215,7 +7423,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "scope_id": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
                     "states": {"items": {"$ref": "#/components/schemas/AtomicMemoryState"}, "type": "array"},
                     "kind": {"type": "string", "minLength": 1, "nullable": True},
-                    "tags": {"items": {"type": "string", "minLength": 1}, "type": "array", "maxItems": 16},
+                    "tags": {"items": {"type": "string", "minLength": 1}, "type": "array", "maxItems": 64},
                     "tag_match": {"$ref": "#/components/schemas/TagMatch"},
                     "limit": {"type": "integer", "maximum": 100.0, "minimum": 1.0, "default": 50},
                     "cursor": {"type": "string", "maxLength": 4096, "nullable": True},
@@ -7239,7 +7447,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "query": {"type": "string", "maxLength": 8192, "minLength": 1},
                     "mode": {"$ref": "#/components/schemas/AtomicMemorySearchMode", "default": "text"},
                     "kind": {"type": "string", "minLength": 1, "nullable": True},
-                    "tags": {"items": {"type": "string", "minLength": 1}, "type": "array", "maxItems": 16},
+                    "tags": {"items": {"type": "string", "minLength": 1}, "type": "array", "maxItems": 64},
                     "tag_match": {"$ref": "#/components/schemas/TagMatch"},
                     "limit": {"type": "integer", "maximum": 100.0, "minimum": 1.0, "default": 20},
                 },
@@ -8234,7 +8442,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "input_manifest": {"$ref": "#/components/schemas/DreamInputManifest", "nullable": True},
                     "usage": {"$ref": "#/components/schemas/DreamUsage"},
                     "budget": {"$ref": "#/components/schemas/DreamBudget"},
-                    "prompt_version": {"type": "string", "default": "powercontext.dream.v1.4"},
+                    "prompt_version": {"type": "string", "default": "powercontext.dream.v1.5"},
                     "model_config_id": {"type": "string", "nullable": True},
                     "historical_data": {
                         "additionalProperties": True,
@@ -8279,6 +8487,22 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             },
             "Candidate": {
                 "properties": {
+                    "auto_approved_by": {
+                        "type": "string",
+                        "description": "Identity "
+                        "that "
+                        "automatically "
+                        "approved "
+                        "this "
+                        "version "
+                        "under "
+                        "its "
+                        "Scope "
+                        "and "
+                        "family "
+                        "configuration.",
+                        "nullable": True,
+                    },
                     "audit": {"$ref": "#/components/schemas/CandidateAudit", "nullable": True},
                     "permissions": {
                         "$ref": "#/components/schemas/CandidatePermissions",
@@ -9703,6 +9927,300 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "type": "object",
                 "required": ["period", "estimator", "totals", "daily"],
             },
+            "GetArtifactProcessingStatusRequest": {
+                "properties": {"family": {"type": "string", "maxLength": 128, "minLength": 1}},
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["family"],
+            },
+            "ArtifactProcessingProgress": {
+                "properties": {
+                    "source_cursor": {"type": "integer", "minimum": 0.0},
+                    "source_head": {"type": "integer", "minimum": 0.0},
+                    "target_source_through": {"type": "integer", "minimum": 0.0, "nullable": True},
+                    "pending_inputs": {"type": "boolean"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["source_cursor", "source_head", "target_source_through", "pending_inputs"],
+            },
+            "ArtifactProcessingObservation": {
+                "properties": {
+                    "binding": {"type": "string"},
+                    "family": {"type": "string", "nullable": True},
+                    "state": {"$ref": "#/components/schemas/ProcessingState"},
+                    "reason": {"$ref": "#/components/schemas/ProcessingReason"},
+                    "observed_at": {"type": "string", "format": "date-time"},
+                    "scheduler_observed": {"type": "boolean"},
+                    "requested_generation": {"type": "integer", "minimum": 0.0},
+                    "handled_generation": {"type": "integer", "minimum": 0.0},
+                    "dirty_generation": {"type": "integer", "minimum": 0.0},
+                    "clean_generation": {"type": "integer", "minimum": 0.0},
+                    "running_seconds": {"type": "number", "minimum": 0.0, "nullable": True},
+                    "next_check_seconds": {"type": "number", "minimum": 0.0, "nullable": True},
+                    "retry_failures": {"type": "integer", "minimum": 0.0, "nullable": True},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": [
+                    "binding",
+                    "family",
+                    "state",
+                    "reason",
+                    "observed_at",
+                    "scheduler_observed",
+                    "requested_generation",
+                    "handled_generation",
+                    "dirty_generation",
+                    "clean_generation",
+                    "running_seconds",
+                    "next_check_seconds",
+                    "retry_failures",
+                ],
+            },
+            "ArtifactProcessingExecutor": {
+                "properties": {
+                    "binding": {"type": "string"},
+                    "family": {"type": "string", "nullable": True},
+                    "state": {"$ref": "#/components/schemas/ProcessingState"},
+                    "reason": {"$ref": "#/components/schemas/ProcessingReason"},
+                    "observed_at": {"type": "string", "format": "date-time"},
+                    "scheduler_observed": {"type": "boolean"},
+                    "running_seconds": {"type": "number", "minimum": 0.0, "nullable": True},
+                    "next_check_seconds": {"type": "number", "minimum": 0.0, "nullable": True},
+                    "retry_failures": {"type": "integer", "minimum": 0.0, "nullable": True},
+                    "last_error_code": {
+                        "type": "string",
+                        "description": "Known "
+                        "failure "
+                        "category "
+                        "from "
+                        "the "
+                        "last "
+                        "observed "
+                        "failed "
+                        "attempt "
+                        "for "
+                        "this "
+                        "Scope "
+                        "and "
+                        "binding.",
+                        "nullable": True,
+                    },
+                    "last_error_stage": {
+                        "type": "string",
+                        "description": "Safe observation boundary of that failure, when known.",
+                        "nullable": True,
+                    },
+                    "last_error_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "description": "Time of that failed attempt in the current local retry cycle.",
+                        "nullable": True,
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": [
+                    "binding",
+                    "family",
+                    "state",
+                    "reason",
+                    "observed_at",
+                    "scheduler_observed",
+                    "running_seconds",
+                    "next_check_seconds",
+                    "retry_failures",
+                ],
+            },
+            "ArtifactProcessingBlock": {
+                "properties": {
+                    "reason": {"type": "string", "nullable": True},
+                    "stage": {"type": "string", "nullable": True},
+                    "source_after": {"type": "integer", "minimum": 0.0},
+                    "source_through": {
+                        "type": "integer",
+                        "minimum": 0.0,
+                        "description": "Inclusive end of the attempted Source window, when recorded.",
+                        "nullable": True,
+                    },
+                    "budget_source_through": {
+                        "type": "integer",
+                        "minimum": 0.0,
+                        "description": "Inclusive end of the Source window used for budget accounting, when recorded.",
+                        "nullable": True,
+                    },
+                    "target_source_through": {"type": "integer", "minimum": 0.0},
+                    "attempts": {"type": "integer", "minimum": 0.0},
+                    "requests": {"type": "integer", "minimum": 0.0},
+                    "tokens": {"type": "integer", "minimum": 0.0},
+                    "block_id": {"type": "string", "nullable": True},
+                    "blocked_at": {"type": "string", "format": "date-time", "nullable": True},
+                    "persisted": {"type": "boolean"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": [
+                    "reason",
+                    "stage",
+                    "source_after",
+                    "source_through",
+                    "budget_source_through",
+                    "target_source_through",
+                    "attempts",
+                    "requests",
+                    "tokens",
+                    "block_id",
+                    "blocked_at",
+                    "persisted",
+                ],
+            },
+            "ArtifactProcessingDream": {
+                "properties": {
+                    "run_id": {"type": "string"},
+                    "operation": {"type": "string"},
+                    "status": {"$ref": "#/components/schemas/ArtifactProcessingDreamState"},
+                    "outcome": {
+                        "anyOf": [
+                            {"$ref": "#/components/schemas/ArtifactProcessingDreamOutcome"},
+                            {"type": "string", "enum": [None], "nullable": True},
+                        ]
+                    },
+                    "accepted_at": {"type": "string", "format": "date-time"},
+                    "completed_at": {"type": "string", "format": "date-time", "nullable": True},
+                    "candidate": {
+                        "anyOf": [
+                            {"$ref": "#/components/schemas/DreamCandidateRef"},
+                            {"type": "string", "enum": [None], "nullable": True},
+                        ]
+                    },
+                    "reason": {"type": "string", "nullable": True},
+                    "stage": {"type": "string", "nullable": True},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": [
+                    "run_id",
+                    "operation",
+                    "status",
+                    "outcome",
+                    "accepted_at",
+                    "completed_at",
+                    "candidate",
+                    "reason",
+                    "stage",
+                ],
+            },
+            "ArtifactProcessingEvidence": {
+                "properties": {
+                    "origin": {"type": "string"},
+                    "durability": {"$ref": "#/components/schemas/ArtifactProcessingDurability"},
+                    "scope_id": {"type": "string"},
+                    "binding": {"type": "string", "nullable": True},
+                    "observed_at": {"type": "string", "format": "date-time", "nullable": True},
+                    "read_at": {"type": "string", "format": "date-time"},
+                    "freshness": {"$ref": "#/components/schemas/ArtifactProcessingFreshness"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["origin", "durability", "scope_id", "binding", "observed_at", "read_at", "freshness"],
+            },
+            "ArtifactProcessingStatusResponse": {
+                "properties": {
+                    "scope_id": {"type": "string"},
+                    "family": {"type": "string"},
+                    "state": {"$ref": "#/components/schemas/ArtifactProcessingSummaryState"},
+                    "observed_at": {"type": "string", "format": "date-time"},
+                    "queried_at": {"type": "string", "format": "date-time"},
+                    "source_consumption_applicable": {"type": "boolean"},
+                    "progress": {
+                        "anyOf": [
+                            {"$ref": "#/components/schemas/ArtifactProcessingProgress"},
+                            {"type": "string", "enum": [None], "nullable": True},
+                        ]
+                    },
+                    "invocation": {
+                        "anyOf": [
+                            {"$ref": "#/components/schemas/ArtifactProcessingObservation"},
+                            {"type": "string", "enum": [None], "nullable": True},
+                        ]
+                    },
+                    "executor": {
+                        "anyOf": [
+                            {"$ref": "#/components/schemas/ArtifactProcessingExecutor"},
+                            {"type": "string", "enum": [None], "nullable": True},
+                        ]
+                    },
+                    "executor_expires_at": {"type": "string", "format": "date-time", "nullable": True},
+                    "block": {
+                        "anyOf": [
+                            {"$ref": "#/components/schemas/ArtifactProcessingBlock"},
+                            {"type": "string", "enum": [None], "nullable": True},
+                        ]
+                    },
+                    "dream_operations": {
+                        "items": {"$ref": "#/components/schemas/ArtifactProcessingDream"},
+                        "type": "array",
+                        "maxItems": 10,
+                    },
+                    "dream_pending": {"type": "boolean", "nullable": True},
+                    "unavailable_reason": {"type": "string", "nullable": True},
+                    "availability": {
+                        "additionalProperties": {"$ref": "#/components/schemas/ArtifactProcessingAvailability"},
+                        "type": "object",
+                    },
+                    "evidence": {
+                        "additionalProperties": {"$ref": "#/components/schemas/ArtifactProcessingEvidence"},
+                        "type": "object",
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": [
+                    "scope_id",
+                    "family",
+                    "state",
+                    "observed_at",
+                    "queried_at",
+                    "source_consumption_applicable",
+                    "progress",
+                    "invocation",
+                    "executor",
+                    "executor_expires_at",
+                    "block",
+                    "dream_operations",
+                    "dream_pending",
+                    "unavailable_reason",
+                    "availability",
+                    "evidence",
+                ],
+                "description": "Passive evidence "
+                "for one Scope and "
+                "family. "
+                "Consumption, "
+                "invocation "
+                "acknowledgement, "
+                "local execution, "
+                "blocks and "
+                "historical Dream "
+                "outcomes are "
+                "independent. Idle "
+                "does not prove "
+                "publication. "
+                "Missing execution "
+                "observations do "
+                "not prove stopped "
+                "work.",
+            },
+            "ArtifactProcessingSummaryState": {"type": "string", "enum": ["idle", "pending", "blocked", "unknown"]},
+            "ArtifactProcessingDreamState": {"type": "string", "enum": ["queued", "running", "succeeded", "failed"]},
+            "ArtifactProcessingDreamOutcome": {"type": "string", "enum": ["proposed", "no_change", "needs_evidence"]},
+            "ArtifactProcessingDurability": {"type": "string", "enum": ["durable", "process_local"]},
+            "ArtifactProcessingFreshness": {"type": "string", "enum": ["fresh", "stale", "unknown", "not_applicable"]},
+            "ArtifactProcessingAvailability": {
+                "type": "string",
+                "enum": ["available", "unavailable", "not_applicable"],
+            },
             "ProcessingState": {
                 "type": "string",
                 "enum": ["idle", "dirty", "pending", "acknowledged", "queued", "running", "retry_wait", "blocked"],
@@ -10403,7 +10921,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "source_id": {"type": "string", "maxLength": 256, "minLength": 1},
                     "content": {
                         "type": "string",
-                        "maxLength": 200000,
+                        "maxLength": 1000000,
                         "minLength": 1,
                         "description": "Raw "
                         "integration "
@@ -10428,7 +10946,18 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "through "
                         "their "
                         "dedicated "
-                        "workflow.",
+                        "workflow. "
+                        "The "
+                        "deployment's "
+                        "effective "
+                        "limit "
+                        "is "
+                        "reported "
+                        "by "
+                        "`GET "
+                        "/v1/source-limits` "
+                        "as "
+                        "`source_content_max_chars`.",
                     },
                     "metadata": {
                         "additionalProperties": True,
@@ -10457,6 +10986,84 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "type": "object",
                 "required": ["scope_id", "source_id", "content"],
             },
+            "CaptureContentSourceItem": {
+                "properties": {
+                    "source_id": {"type": "string", "maxLength": 256, "minLength": 1},
+                    "content": {
+                        "type": "string",
+                        "maxLength": 1000000,
+                        "minLength": 1,
+                        "description": "Raw "
+                        "integration "
+                        "content, "
+                        "under "
+                        "the "
+                        "rules "
+                        "of "
+                        "the "
+                        "single "
+                        "ContentSource "
+                        "capture "
+                        "operation.",
+                    },
+                    "metadata": {
+                        "additionalProperties": True,
+                        "type": "object",
+                        "description": "Caller "
+                        "metadata, "
+                        "under "
+                        "the "
+                        "rules "
+                        "of "
+                        "the "
+                        "single "
+                        "ContentSource "
+                        "capture "
+                        "operation.",
+                        "nullable": True,
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["source_id", "content"],
+            },
+            "CaptureContentSourcesRequest": {
+                "properties": {
+                    "scope_id": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
+                    "sources": {
+                        "items": {"$ref": "#/components/schemas/CaptureContentSourceItem"},
+                        "type": "array",
+                        "maxItems": 128,
+                        "minItems": 1,
+                        "description": "Sources in journal order. Each source_id appears once.",
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["scope_id", "sources"],
+            },
+            "CaptureContentSourcesResponse": {
+                "properties": {
+                    "status": {"$ref": "#/components/schemas/CaptureStatus"},
+                    "sources": {
+                        "items": {"$ref": "#/components/schemas/CapturedContentSource"},
+                        "type": "array",
+                        "description": "One receipt per requested Source, in request order.",
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["status", "sources"],
+            },
+            "CapturedContentSource": {
+                "properties": {
+                    "source": {"$ref": "#/components/schemas/SourceReference"},
+                    "position": {"type": "integer", "minimum": 1.0},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["source", "position"],
+            },
             "WorkingNoteKind": {
                 "type": "string",
                 "enum": ["inspection", "abandoned_approach", "validation", "unresolved", "host_context"],
@@ -10465,7 +11072,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "properties": {
                     "scope_id": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
                     "source_id": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
-                    "content": {"type": "string", "maxLength": 200000, "minLength": 1, "pattern": ".*\\S.*"},
+                    "content": {"type": "string", "maxLength": 1000000, "minLength": 1, "pattern": ".*\\S.*"},
                     "session_id": {
                         "type": "string",
                         "maxLength": 256,
@@ -11481,6 +12088,20 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "type": "object",
                 "required": ["schema", "headers", "body"],
             },
+            "UpstreamResponsePayload": {
+                "properties": {
+                    "content_type": {"type": "string", "maxLength": 1024, "minLength": 1, "pattern": "^[^\\r\\n]+$"},
+                    "body": {
+                        "type": "string",
+                        "maxLength": 1048576,
+                        "minLength": 2,
+                        "description": "Complete raw UTF-8 provider JSON or Responses SSE before conversion.",
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["content_type", "body"],
+            },
             "ModelJsonTextLocation": {
                 "properties": {
                     "schema": {"type": "string", "enum": ["powercontext.model-json-text-location.v1"]},
@@ -11524,6 +12145,30 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "target_profile": {"type": "string", "maxLength": 128, "minLength": 1},
                     "request_binding": {"type": "string", "maxLength": 65536, "minLength": 1},
                     "payload": {"$ref": "#/components/schemas/ModelJsonPayload"},
+                    "upstream_payload": {
+                        "$ref": "#/components/schemas/UpstreamResponsePayload",
+                        "description": "Optional "
+                        "pre-conversion "
+                        "response "
+                        "evidence. "
+                        "Core "
+                        "inspects "
+                        "it "
+                        "in "
+                        "addition "
+                        "to "
+                        "the "
+                        "final "
+                        "payload; "
+                        "both "
+                        "bodies "
+                        "share "
+                        "the "
+                        "response "
+                        "byte "
+                        "limit.",
+                        "nullable": True,
+                    },
                     "completion": {"type": "string", "enum": ["complete"]},
                 },
                 "additionalProperties": False,
@@ -11585,6 +12230,47 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "exact "
                         "payload.",
                     },
+                    "early_release": {
+                        "type": "boolean",
+                        "description": "Present "
+                        "and "
+                        "true "
+                        "only "
+                        "on "
+                        "a "
+                        "before_send "
+                        "allow "
+                        "issued "
+                        "while "
+                        "protection "
+                        "is "
+                        "disabled. "
+                        "The "
+                        "executor "
+                        "may "
+                        "forward "
+                        "the "
+                        "response "
+                        "of "
+                        "this "
+                        "request "
+                        "to "
+                        "its "
+                        "caller "
+                        "while "
+                        "it "
+                        "arrives. "
+                        "The "
+                        "completed "
+                        "response "
+                        "still "
+                        "requires "
+                        "before_release "
+                        "with "
+                        "this "
+                        "request's "
+                        "binding.",
+                    },
                     "target_endpoint": {
                         "type": "string",
                         "maxLength": 2048,
@@ -11616,6 +12302,9 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                             "openai-embeddings",
                             "minimax-embeddings",
                             "jev-rerank",
+                            "google-codeassist",
+                            "google-codeassist-chat",
+                            "claude-cli-prompt",
                         ],
                         "description": "Protocol "
                         "of "
@@ -11671,6 +12360,65 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "dependencies": {"type": "integer", "minimum": 1.0},
                     "send_seconds": {"type": "integer", "minimum": 1.0},
                     "correlate_seconds": {"type": "integer", "minimum": 1.0},
+                    "atomic_memory_input_tokens": {
+                        "type": "integer",
+                        "minimum": 1.0,
+                        "description": "The "
+                        "effective "
+                        "estimated-token "
+                        "limit "
+                        "of "
+                        "one "
+                        "Atomic "
+                        "Memory "
+                        "model "
+                        "input, "
+                        "including "
+                        "a "
+                        "deployment "
+                        "override. "
+                        "A "
+                        "gateway "
+                        "sizes "
+                        "each "
+                        "captured "
+                        "Source "
+                        "against "
+                        "it. "
+                        "Absent "
+                        "when "
+                        "the "
+                        "runtime "
+                        "does "
+                        "not "
+                        "report "
+                        "the "
+                        "limit.",
+                    },
+                    "capture_batch_sources": {
+                        "type": "integer",
+                        "minimum": 1.0,
+                        "description": "The "
+                        "most "
+                        "Sources "
+                        "one "
+                        "batch "
+                        "ContentSource "
+                        "capture "
+                        "request "
+                        "accepts. "
+                        "Absent "
+                        "when "
+                        "the "
+                        "Server "
+                        "does "
+                        "not "
+                        "offer "
+                        "the "
+                        "batch "
+                        "capture "
+                        "operation.",
+                    },
                 },
                 "additionalProperties": False,
                 "type": "object",
@@ -13897,7 +14645,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "type": "object",
                 "required": ["scope_id", "origin", "source_refs", "artifact_refs"],
             },
-            "GeneratedCandidateStatus": {"type": "string", "enum": ["pending", "no_op"]},
+            "GeneratedCandidateStatus": {"type": "string", "enum": ["pending", "approved", "no_op"]},
             "GeneratedCandidateResponse": {
                 "properties": {
                     "status": {"$ref": "#/components/schemas/GeneratedCandidateStatus"},
@@ -14640,6 +15388,28 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "plugin "
                         "Source "
                         "type. "
+                        "For "
+                        "the "
+                        "built-in "
+                        "content "
+                        "type, "
+                        "the "
+                        "size "
+                        "counts "
+                        "toward "
+                        "`source_content_max_chars` "
+                        "as "
+                        "raw "
+                        "characters "
+                        "for "
+                        "strings "
+                        "and "
+                        "canonical "
+                        "JSON "
+                        "characters "
+                        "for "
+                        "other "
+                        "values. "
                         "Server-reserved "
                         "payload "
                         "schemas, "
@@ -14726,7 +15496,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "tags": {
                         "items": {"type": "string", "maxLength": 64, "minLength": 1},
                         "type": "array",
-                        "maxItems": 16,
+                        "maxItems": 64,
                         "minItems": 1,
                     },
                     "match": {"$ref": "#/components/schemas/TagMatch", "default": "all"},
@@ -14734,13 +15504,16 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "additionalProperties": False,
                 "type": "object",
                 "required": ["tags"],
+                "description": "Exact label filter. The deployment's "
+                "configured query-label limit, 16 by "
+                "default, applies.",
             },
             "ReplaceArtifactTagsRequest": {
                 "properties": {
                     "tags": {
                         "items": {"type": "string", "maxLength": 64, "minLength": 1},
                         "type": "array",
-                        "maxItems": 32,
+                        "maxItems": 256,
                         "minItems": 0,
                     }
                 },
@@ -14749,22 +15522,26 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "required": ["tags"],
                 "description": "Replace all labels "
                 "atomically. Empty "
-                "clears the set. Labels "
-                "preserve display text, "
-                "use NFC then casefold "
-                "for exact matching, and "
-                "reject normalized "
-                "duplicates, outer "
-                "whitespace, and Unicode "
-                "control, surrogate or "
-                "unassigned characters.",
+                "clears the set. The "
+                "deployment's configured "
+                "Artifact tag limit, 32 "
+                "by default, applies. "
+                "Labels preserve display "
+                "text, use NFC then "
+                "casefold for exact "
+                "matching, and reject "
+                "normalized duplicates, "
+                "outer whitespace, and "
+                "Unicode control, "
+                "surrogate or unassigned "
+                "characters.",
             },
             "QueryArtifactTagsRequest": {
                 "properties": {
                     "tags": {
                         "items": {"type": "string", "maxLength": 64, "minLength": 1},
                         "type": "array",
-                        "maxItems": 16,
+                        "maxItems": 64,
                         "minItems": 1,
                     },
                     "match": {"$ref": "#/components/schemas/TagMatch", "default": "all"},
@@ -14798,7 +15575,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "tags": {
                         "items": {"type": "string", "maxLength": 64, "minLength": 1},
                         "type": "array",
-                        "maxItems": 32,
+                        "maxItems": 256,
                         "minItems": 0,
                     },
                     "tag_digest": {
@@ -14826,7 +15603,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "tags": {
                         "items": {"type": "string", "maxLength": 64, "minLength": 1},
                         "type": "array",
-                        "maxItems": 32,
+                        "maxItems": 256,
                         "minItems": 0,
                     },
                     "tag_digest": {
@@ -14862,7 +15639,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "tag": {
                         "items": {"type": "string", "maxLength": 64, "minLength": 1},
                         "type": "array",
-                        "maxItems": 16,
+                        "maxItems": 64,
                         "minItems": 1,
                     },
                     "tag_match": {"$ref": "#/components/schemas/TagMatch"},
@@ -15254,6 +16031,45 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     },
                     "source_id": {"type": "string", "maxLength": 256, "minLength": 1, "pattern": ".*\\S.*"},
                     "content": {"description": "Persisted canonical JSON content."},
+                    "metadata": {
+                        "additionalProperties": True,
+                        "type": "object",
+                        "description": "Caller-supplied "
+                        "metadata "
+                        "for a "
+                        "Content "
+                        "Source, "
+                        "returned "
+                        "unchanged; "
+                        "an empty "
+                        "object "
+                        "for "
+                        "Sources "
+                        "that "
+                        "carry no "
+                        "caller "
+                        "metadata. "
+                        "Responses "
+                        "from "
+                        "servers "
+                        "that "
+                        "predate "
+                        "this "
+                        "field "
+                        "omit it, "
+                        "which "
+                        "clients "
+                        "report as "
+                        "null and "
+                        "must not "
+                        "treat as "
+                        "proof "
+                        "that the "
+                        "Source "
+                        "has no "
+                        "metadata.",
+                        "nullable": True,
+                    },
                     "position": {"type": "integer", "minimum": 1.0},
                     "content_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
                 },
@@ -15278,6 +16094,67 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "type": "object",
                 "required": ["kind", "sequence"],
                 "description": "Position of this exact Source in its scope journal; zero is distinct from absence.",
+            },
+            "SourceLimits": {
+                "properties": {
+                    "source_content_max_chars": {
+                        "type": "integer",
+                        "maximum": 1000000.0,
+                        "minimum": 1.0,
+                        "description": "Effective "
+                        "maximum "
+                        "characters "
+                        "accepted "
+                        "in "
+                        "one "
+                        "Content "
+                        "Source "
+                        "write "
+                        "on "
+                        "this "
+                        "deployment. "
+                        "String "
+                        "content "
+                        "counts "
+                        "raw "
+                        "characters; "
+                        "other "
+                        "JSON "
+                        "values "
+                        "count "
+                        "their "
+                        "canonical "
+                        "JSON "
+                        "characters.",
+                    },
+                    "source_content_max_chars_ceiling": {
+                        "type": "integer",
+                        "maximum": 1000000.0,
+                        "minimum": 1.0,
+                        "description": "Largest "
+                        "limit "
+                        "this "
+                        "build "
+                        "accepts "
+                        "as "
+                        "configuration. "
+                        "Requests "
+                        "above "
+                        "the "
+                        "ceiling "
+                        "fail "
+                        "schema "
+                        "validation "
+                        "before "
+                        "the "
+                        "deployment "
+                        "limit "
+                        "applies.",
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["source_content_max_chars", "source_content_max_chars_ceiling"],
             },
             "SourceLineRangeLocator": {
                 "properties": {
@@ -16011,12 +16888,12 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "before_tags": {
                         "items": {"type": "string", "maxLength": 64, "minLength": 1},
                         "type": "array",
-                        "maxItems": 32,
+                        "maxItems": 256,
                     },
                     "after_tags": {
                         "items": {"type": "string", "maxLength": 64, "minLength": 1},
                         "type": "array",
-                        "maxItems": 32,
+                        "maxItems": 256,
                     },
                 },
                 "additionalProperties": False,
@@ -16030,7 +16907,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "tags": {
                         "items": {"type": "string", "maxLength": 64, "minLength": 1},
                         "type": "array",
-                        "maxItems": 32,
+                        "maxItems": 256,
                     },
                     "tag_digest": {"type": "string", "minLength": 1},
                     "etag": {"type": "string", "minLength": 1},

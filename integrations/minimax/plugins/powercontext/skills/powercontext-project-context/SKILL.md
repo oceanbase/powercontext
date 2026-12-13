@@ -17,7 +17,7 @@ Use current context for ordinary coding, sufficient-context continuation, concep
 | Save, correct, retire / 记住、纠正、停用记忆 | `remember_memory` for explicit save; [Scope and Memory](references/scope-memory.md). |
 | Transfer or resume work / 交接、接续工作 | `handoff_current_work`; [Work Handoff](references/work-handoff.md). Ordinary transfer is temporary; durable commit needs explicit intent. |
 | Inspect candidates / 审查候选 | `list_candidates`; [Review and publication](references/review-publication.md). Inspection grants no decision authority. |
-| Experience, managed or external Skills / 经验、技能 | [Experience and Skills](references/experience-skills.md). Synthesis and import do not approve or execute content. |
+| Experience, managed or external Skills / 经验、技能 | [Experience and Skills](references/experience-skills.md). Report the returned generation status. External imports require review. |
 
 These names describe Server operations. Use the exact available tool name and input schema from the current catalog, including any host namespace. Native adapters may use different names and result envelopes. Follow their descriptions and schemas rather than guessing aliases or response members. Use the native resource reader or Skill loader to read the linked references.
 

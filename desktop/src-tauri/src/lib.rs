@@ -17,22 +17,30 @@
 pub mod commands;
 pub mod connections;
 pub mod credentials;
-#[cfg(windows)]
-mod diagnostic_process;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-#[path = "diagnostic_process_macos.rs"]
-mod diagnostic_process;
-pub mod diagnostics;
+mod desktop_preferences;
 pub mod error;
 pub mod ipc;
+pub mod local_models;
+pub mod native_menu;
 pub mod ops_bridge;
 pub mod session_observations;
 pub mod transport;
 
 use tauri::Manager;
 
+#[cfg(target_os = "macos")]
+fn set_macos_display_name() {
+    use objc2_foundation::{NSProcessInfo, NSString};
+
+    let display_name = NSString::from_str("PowerContext Desktop");
+    NSProcessInfo::processInfo().setProcessName(&display_name);
+}
+
 pub fn run() {
-    tauri::Builder::default()
+    #[cfg(target_os = "macos")]
+    set_macos_display_name();
+
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             // A second launch only activates the existing editor; never replaces its context.
             if let Some(window) = app.get_webview_window("main") {
@@ -41,9 +49,21 @@ pub fn run() {
                 let _ = window.set_focus();
             }
         }))
+        .plugin(tauri_plugin_opener::init());
+    #[cfg(target_os = "windows")]
+    let builder = builder.plugin(
+        tauri_plugin_autostart::Builder::new()
+            .app_name("PowerContext Desktop")
+            .build(),
+    );
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let builder = builder.plugin(tauri_plugin_notification::init());
+    builder
         .invoke_handler(tauri::generate_handler![
             ipc::foundation_info,
-            commands::local_diagnostics,
+            native_menu::set_menu_language,
+            desktop_preferences::desktop_login,
+            desktop_preferences::notify_connection_lost,
             commands::connect_local_server,
             commands::ops_references,
             commands::ops_inspect,
@@ -53,7 +73,12 @@ pub fn run() {
             commands::ops_operation_status,
             commands::ops_cancel,
             commands::ops_resume,
+            commands::ops_local_model_status,
+            commands::ops_check_local_model,
+            commands::ops_save_local_model_config,
+            commands::ops_check_agent_model_config,
             commands::remember_memory,
+            commands::list_atomic_memories,
             commands::search_memory,
             commands::atomic_memory_entry,
             commands::cancel_memory_reads,
@@ -67,6 +92,7 @@ pub fn run() {
             commands::save_profile,
             commands::remove_profile,
             commands::check_connection,
+            commands::retry_connection,
             commands::probe_readiness,
             commands::disconnect,
             commands::invalidate_profile,
@@ -79,6 +105,9 @@ pub fn run() {
             commands::preview_session_diagnostics
         ])
         .setup(|app| {
+            let menu = native_menu::build(app.handle(), "zh")
+                .map_err(|_| std::io::Error::other("failed to build the desktop menu"))?;
+            app.set_menu(menu)?;
             let manager = app
                 .path()
                 .app_data_dir()
@@ -90,13 +119,23 @@ pub fn run() {
                     )
                 })
                 .map(connections::session::ConnectionManager::new);
-            // Fail closed if another process owns this user's channel storage, including
+            // Fail closed if another process owns this user's profile storage, including
             // the interval before the single-instance plugin's activation window exists.
             if matches!(&manager, Err(error::SafeError::Busy)) {
                 return Err(
                     std::io::Error::other("Desktop profile storage is already in use").into(),
                 );
             }
+            let local_models = app
+                .path()
+                .app_data_dir()
+                .map_err(|_| error::SafeError::Storage)
+                .and_then(|dir| {
+                    local_models::LocalModelStore::open(
+                        dir.join("local-models.json"),
+                        std::sync::Arc::new(credentials::NativeVault),
+                    )
+                });
             let observations = manager
                 .as_ref()
                 .map(|manager| manager.observations().clone())
@@ -108,9 +147,7 @@ pub fn run() {
             );
             app.manage(observations.clone());
             app.manage(commands::HostState { manager });
-            app.manage(diagnostics::DiagnosticHost::new(
-                app.path().app_data_dir().ok(),
-            ));
+            app.manage(commands::LocalModelState(local_models));
             app.manage(
                 ops_bridge::OpsHost::new(app.path().resource_dir().ok(), local_data, home)
                     .with_observations(observations),
@@ -124,13 +161,6 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("desktop host failed")
         .run(|app, event| {
-            if matches!(event, tauri::RunEvent::Exit)
-                && let Some(host) = app.try_state::<diagnostics::DiagnosticHost>()
-            {
-                // Tauri exits directly after this callback; worker Drop alone
-                // cannot supervise child processes once the application exits.
-                host.shutdown();
-            }
             if matches!(event, tauri::RunEvent::Exit)
                 && let Some(host) = app.try_state::<ops_bridge::OpsHost>()
             {

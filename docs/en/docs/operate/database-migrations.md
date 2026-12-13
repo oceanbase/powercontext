@@ -15,10 +15,10 @@ The design follows [RFC #1771](https://github.com/oceanbase/powercontext/pull/17
 `powercontext server db-migrate status/plan/apply/verify` default to `--bundle server` and use the configured persistent SQLite, embedded seekDB, or OceanBase MySQL database. Explicit environment files are authoritative; arbitrary bundle paths are not accepted.
 
 The full Server framework uses two normalization checkpoints before its shared migration chain for the PowerContext
-1.5.2 target (stored compatibility IDs shown below):
+1.6.2 target (stored compatibility IDs shown below):
 
-- **1.3.0:** `s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_2_pr2639`.
-- **1.4.0:** `r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_2_pr2639` through a separate frozen source bridge.
+- **1.3.0:** `s1300 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0`.
+- **1.4.0:** `r1400 → s1400 → s1401 → s1402 → v1_4_1_004 → v1_4_1_005 → v1_4_1_006 → v1_5_0_001 → v1_5_0_002 → v1_5_0_003 → v1_5_0_004 → v1_5_0_005 → v1_5_0_006 → v1_6_0` through a separate frozen source bridge.
 
 Application release numbers and schema revisions are distinct. The 1.4.0 release is not the `s1400` checkpoint:
 its existing Candidate schema is current, but its Topic attempt storage still needs the registered bridge.
@@ -70,6 +70,12 @@ Native source and profile registrations must pass the installed-release gate on 
 
 Only successful schema, domain, projection, and task validation returns `state=ready`, `readiness_scope=server`, and `server_ready=true`. Publication also requires installed-artifact acceptance on all three backends. An implemented path is not evidence that a release passed acceptance; consult the installation guide and release gate for support status.
 
+On managed storage, the parent Server, the SDK and `db-migrate verify` perform full domain business-table validation.
+Built-in spawned background workers skip the domain and runtime projection scans on cold start. They still check the
+database layout, schema revision, portable restore receipts and Processing schema readiness. Workers reject a missing Topic
+retrieval-shape singleton or a mismatch with the configured shape or embedding profile. SQLite workers also check
+local maintenance history.
+
 Stop all writers and drain queued/running 1.3.0 Dream tasks before upgrading: the target cannot execute the old prompt contract. Terminal task payloads and pending Processing counters are preserved; old worker leases are fenced. Registered capability additions retain the old automatic-processing choices instead of replacing ownership with the current configuration.
 
 For the 1.3.0 path, old Candidate tables are retained as `pc_retained_dream_candidate_heads` and `pc_retained_dream_candidate_versions` for migration-copy verification. They and the backup are not live write targets; subsequent business changes are not compared against old snapshots. New historical Artifact provenance fields remain unknown, and existing Source references are preserved. Projection rebuilds and verification scan their tables; budget downtime and capacity for backups and retained copies.
@@ -95,7 +101,7 @@ Revision `v1_5_0_004` registers `pc_artifact_source_locators`, an optional relat
 
 Revision `v1_5_0_005` removes the previous Artifact plugin-framework storage and adds nullable `pc_artifacts.metadata`. The upgrade refuses to proceed while old plugin registrations or data remain. There is currently no supported in-place upgrade path for these databases. Unloading plugins, deleting plugin directories, or exporting archives does not clear the retained framework records, even when no Artifacts were generated. Keep the database on the previous version until a supported migration is available. A separate fresh database can use the new version, but this does not migrate old plugin data; do not manually delete framework records to bypass the check. The immutable revision keeps its original `1.5.0` numbering.
 
-Revision `v1_5_2_pr2639` adds `pc_source_runners` and `pc_source_collect_targets` for Source collection and drops the empty `pc_source_write_plugins`; it rewrites no records. While `pc_source_write_plugins` still holds records (after `source load --kind write`), the upgrade is refused with `unsupported_plugin_data` and the database stays unchanged. The previous version has no operation that removes these registrations, so such a database currently has no supported in-place upgrade path: keep using the previous version or move to a new database, and do not delete the records by hand to bypass the check. The previous Source management service's own SQLite is not migrated. See [Source plugins](../workflows/source-plugins.md).
+Revision `v1_5_0_006` adds `pc_source_runners` and `pc_source_collect_targets` for Source collection and drops the empty `pc_source_write_plugins`; it rewrites no records. While `pc_source_write_plugins` still holds records (after `source load --kind write`), the upgrade is refused with `unsupported_plugin_data` and the database stays unchanged. The previous version has no operation that removes these registrations, so such a database currently has no supported in-place upgrade path: keep using the previous version or move to a new database, and do not delete the records by hand to bypass the check. The previous Source management service's own SQLite is not migrated. See [Source plugins](../workflows/source-plugins.md).
 
 Revision `v1_4_1_006` registers `pc_source_write_plugins` for persisted Source write plugin declarations.
 Revision `v1_5_0_001` adds Artifact plugin registration fields, family schemas, search state and projections,
@@ -126,7 +132,7 @@ identity value and explicitly rotating a stopped clone's identity retain their e
 
 Vector maintenance requires the exact historical embedding profile: profile ID, model, dimension, distance and normalization. For existing Atomic data it preserves historical embeddings and Topic retrieval shape without calling an embedding provider; older Memory conversion regenerates Atomic embeddings as described above. The registered SQLite transition adds and backfills Atomic Memory's vec0 helper and transactional triggers; native backends retain the registered vector columns and HNSW parameters. `pc_server_storage_profile` stores the complete embedding configuration, not another revision or recovery journal. Generic storage readers validate this declaration, and Server startup uses the configured or injected model's actual profile. Missing managed helpers and profile changes are rejected before startup repair or writes.
 
-Empty persistent SQLite/seekDB Server storage with vectors initializes through the selected profile of the same chain. Existing unmanaged storage requires explicit maintenance, state-based normalization and verification of the registered checkpoint requirements. Changing configuration cannot bypass admission, enable vectors on no-vector managed storage, or implicitly add vector/Code objects. Enabling embedded Code on an already managed database without its tables requires a separately registered configuration transition; startup and the standalone Code CLI reject it. The catalog retains twelve combinations of the 1.3.0 source, three backends, vectors enabled or disabled, and Code enabled or disabled. Embedded seekDB requires pylibseekdb 1.4.0.post2 or newer with the recovered-transaction lock fix. Automatic CI and publication require all twelve configurations, including both embedded seekDB Code configurations; none are waived. Main workflow dispatch with `upgrade_selection=seekdb-code` runs a diagnostic subset and cannot authorize publication. The 1.4.0 bridge remains registered but is outside CI upgrade acceptance; passing this gate does not certify that path. Code cases build an index with each installed source release, preserve its cache files and embedded graph rows, and query the original fingerprint and symbols after the upgrade. Vector cases preserve nonempty historical Atomic and Topic embeddings, verify semantic reads and new writes through the installed target, reject profile drift, and compare fresh/upgraded storage. SQLite also tests missing-helper rejection and backup restoration. A successful no-vector case does not establish vector support; each configuration needs passing evidence for the actual target artifact before upgrade support can be claimed.
+Empty persistent SQLite/seekDB Server storage with vectors initializes through the selected profile of the same chain. Existing unmanaged storage requires explicit maintenance, state-based normalization and verification of the registered checkpoint requirements. Changing configuration cannot bypass admission, enable vectors on no-vector managed storage, or implicitly add vector/Code objects. Enabling embedded Code on an already managed database without its tables requires a separately registered configuration transition; startup and the standalone Code CLI reject it. The catalog retains twelve combinations of the 1.3.0 source, three backends, vectors enabled or disabled, and Code enabled or disabled. Embedded seekDB requires exactly `pylibseekdb==1.4.0.post2`, which includes the recovered-transaction lock fix. Automatic CI and publication require all twelve configurations, including both embedded seekDB Code configurations; none are waived. Main workflow dispatch with `upgrade_selection=seekdb-code` runs a diagnostic subset and cannot authorize publication. The 1.4.0 bridge remains registered but is outside CI upgrade acceptance; passing this gate does not certify that path. Code cases build an index with each installed source release, preserve its cache files and embedded graph rows, and query the original fingerprint and symbols after the upgrade. Vector cases preserve nonempty historical Atomic and Topic embeddings, verify semantic reads and new writes through the installed target, reject profile drift, and compare fresh/upgraded storage. SQLite also tests missing-helper rejection and backup restoration. A successful no-vector case does not establish vector support; each configuration needs passing evidence for the actual target artifact before upgrade support can be claimed.
 
 `--bundle artifacts` retains the partial Artifact prototype chain starting at `p0001`; `--bundle topic-memory-recovery` covers only registered Topic recovery layouts. Both report `server_ready=false`. Neither establishes full Server readiness, and their revisions cannot be stamped as full Server revisions.
 
@@ -149,15 +155,14 @@ read-only no-op. See [Migrate to Atomic Memory](atomic-memory-migration.md).
 
 ## Migration names and software versions
 
-The target release is **PowerContext 1.5.2**. New Server migration names use
-`v<major>_<minor>_<patch>_pr<PR number>`, for example `v1_5_2_pr2674`.
-The version is the target release declared when the migration is registered, the PR number
-identifies the introducing PR in this repository. Each PR adds at most one logical schema
-revision, shared by its backend implementations; there is no PR-local sequence. Keep the full ID within the existing 32-character storage limit.
+The target release is **PowerContext 1.6.2**. Schema changes for the next release accumulate
+in the shared unpublished revision `000`. A release PR freezes that draft as `v<major>_<minor>_<patch>`;
+there is no PR number or step suffix. Execution follows `down_revision`, not name sorting.
+Without a schema change, a release keeps the previous database head and adds no revision.
 
-Historical names retain `v<major>_<minor>_<patch>_<sequence>`, with a three-digit sequence
-within the release. Historical sequence `000` identifies a registered baseline; upgrade
-steps start at `001`. The following registered names remain unchanged:
+Published three-digit sequence names, PR-based names and legacy aliases remain readable and immutable.
+Historical sequence `000` in a name such as `v1_3_0_000` identifies a baseline; it is distinct from the
+literal mutable draft ID `000`. The registered revisions are:
 
 | Migration name | Software release | Step | Compatible stored revision | Meaning |
 | --- | --- | --- | --- | --- |
@@ -174,13 +179,14 @@ steps start at `001`. The following registered names remain unchanged:
 | `v1_5_0_003` | 1.5.0 | 3 | `v1_5_0_003` | Disposable exact-revision evidence projection |
 | `v1_5_0_004` | 1.5.0 | 4 | `v1_5_0_004` | Source citation position locators |
 | `v1_5_0_005` | 1.5.0 | 5 | `v1_5_0_005` | Remove previous plugin-framework storage and add nullable Artifact metadata |
-| `v1_5_2_pr2639` | 1.5.2 | PR #2639 | `v1_5_2_pr2639` | Source collection runner and target tables; remove the write plugin registry |
+| `v1_5_0_006` | 1.5.0 | 6 | `v1_5_0_006` | Source collection runner and target tables; remove the write plugin registry |
+| `v1_6_0` | 1.6.0 | — | `v1_6_0` | Independent prepare diagnostics |
 
-Both registered source paths reach `v1_5_2_pr2639`; only 1.3.0 is selected for CI upgrade acceptance:
+Both registered source paths reach `v1_6_0` after `v1_5_0_006`; only 1.3.0 is selected for CI upgrade acceptance:
 
 ```text
-1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_2_pr2639
-1.4.0: v1_4_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_2_pr2639
+1.3.0: v1_3_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0
+1.4.0: v1_4_0_000 -> v1_4_1_001 -> v1_4_1_002 -> v1_4_1_003 -> v1_4_1_004 -> v1_4_1_005 -> v1_4_1_006 -> v1_5_0_001 -> v1_5_0_002 -> v1_5_0_003 -> v1_5_0_004 -> v1_5_0_005 -> v1_5_0_006 -> v1_6_0
 ```
 
 `status` and `plan` show `source_migration`, `target_migration` and `pending_migrations`
@@ -191,13 +197,15 @@ contains `name`, `software_version`, `sequence` and the compatible `revision` ID
 {"revision":"v1_5_0_001","name":"v1_5_0_001","software_version":"1.5.0","sequence":1}
 ```
 
-For a PR-scoped name, the same fields describe the registration target; `sequence` is `null`:
+For the unpublished draft, the descriptor is:
 
 ```json
-{"revision":"v1_5_2_pr2674","name":"v1_5_2_pr2674","software_version":"1.5.2","sequence":null}
+{"revision":"000","name":"000","software_version":null,"sequence":null}
 ```
 
-`sequence` remains populated for historical release-sequence names only. It does not define execution order.
+After a release PR declares a target version and freezes the draft, `software_version` reports
+that release and `sequence` remains `null`. Historical sequence names retain their numeric sequence;
+previous PR-based names also remain supported. These descriptors never define execution order.
 
 The software version describes the registered database state, not the currently running binary
 or the source of an interrupted maintenance window. A release without storage changes may reuse
@@ -208,33 +216,93 @@ frozen resources and recovery evidence. Their release-based names are display al
 additional executable revisions or accepted replacement IDs for stamping a database. This keeps
 existing plans and original backups usable. Partial prototype bundles keep their own opaque IDs.
 
-For a new Server migration, create a draft PR first and use its PR-scoped name directly as
-Alembic `revision`. Register its schema, domain steps and recovery checkpoints as usual.
-Agree on the target release before the first schema PR registers a revision, using the version
-already declared in `openapi/powercontext.yaml` and `release/upgrade-support.json`; feature PRs
-must not independently bump it. At registration, the new prefix must match both declarations;
-this requirement does not apply retroactively when the target release changes. A single revision
-may contain multiple DDL operations, data tasks and validations, all executed during stopped-write
-maintenance. If independent revision checkpoints are necessary, split the work into dependent PRs. The names above illustrate the naming format; they
-do not register additional migrations or change the current head.
+### Develop the shared cumulative migration
 
-Before merging, update against master and check the combined changes for duplicate IDs.
-Reconcile unpublished dependencies and any conflicting schema operations, then rerun migration
-validation and keep a single head, as required by [RFC #1771](../../rfcs/1771-unified-database-migrations.md).
-`down_revision` references the actual predecessor (`v1_5_2_pr2639` when appending directly to the
-current head). The framework follows this chain, not version, PR-number or lexical ordering.
-For example, if the PR containing `v1_5_2_pr2688` merges first, `v1_5_2_pr2674` can depend
-on it without either ID changing. A development database that already ran the earlier branch
-chain must be rebuilt or use an explicitly validated conversion; editing `down_revision` does
-not apply missing predecessors to that database.
+The first schema-changing PR after a release creates
+`src/powercontext/builtin/persistence/migrations/server_resources/versions/000.py` with
+`revision = "000"` and `down_revision` pointing to the latest frozen head. The corresponding native
+entry is `server_resources/mysql/versions/000.py`. Later PRs edit this same logical migration.
+A migration can contain multiple table changes, data transformations and validations; all execute
+within stopped-write maintenance, without restarting the service between operations.
 
-Release preparation records the package version and database head in the release notes and
-verifies the supported upgrades. It must not defer dependency reconciliation until publication.
-`make version-bump` updates release references, not migration IDs. Once registered, names and
-version prefixes remain unchanged even if a PR ships later than planned; release notes identify
-the actual shipping version. A release without schema changes adds no revision and keeps its head.
-Existing `pc_schema_revision` values, frozen resources, plans and checksums remain unchanged;
-`v1_5_0_005` is the database head of the published 1.5.2, and `v1_5_2_pr2639` is registered after it. Published migrations must not be rewritten.
+SQL alone is not the complete migration contract. Update the main and registered source manifests,
+SQLite fingerprints, native recovery layouts and applicable vector/Code profiles together. Register
+new domain tasks and their resources under `000`. Keep draft-owned filenames explicit, such as
+`schemas/sqlite-000.json`, `schemas/mysql-000.json` or `domain_000.py`, and use complete literal IDs
+and paths in Python/JSON registrations. Keep SQL/data literals unchanged; the freeze tool rewrites
+identity and registered path strings, not arbitrary text or generated paths. Do not share mutable
+draft resources with frozen revisions. Do not add an empty draft to releases without storage changes.
+
+Before merging, update against master and resolve the cumulative script and registration conflicts.
+Run `make schema-check` and the affected migration tests. CI compares frozen history with the PR base,
+checks the SQLite/native dependency chains, and executes the cumulative SQLite upgrade from registered
+sources with and without vectors. Existing selected installed-release acceptance also runs before merge;
+PRs currently select SQLite, while full native acceptance remains scheduled/manual and release-gated.
+A passing individual branch is insufficient: require checks on the merged result and enforce an
+up-to-date branch or merge queue through repository settings. This PR workflow does not configure
+GitHub branch protection automatically.
+
+Only upgrades between supported released versions are promised. Databases and plans produced by
+unpublished `000` are disposable. Rebuild development databases when `000` changes or is frozen;
+do not replay the edited draft on an already-stamped database or stamp `000` as a release. No
+compatibility bridge from a development draft to the frozen release is provided.
+
+### Transition existing schema PRs
+
+The cumulative workflow applies when a schema PR updates against master. Legacy sequence and PR-based
+revisions already in the master baseline remain immutable. The baseline comparison protects their IDs,
+resources and dependencies. The 1.6.0 release has one explicit exception: the unpublished Source collection
+revision from [PR #2639](https://github.com/oceanbase/powercontext/pull/2639) is named `v1_5_0_006`.
+The baseline validator is unchanged and rejects this rename when compared with a base containing the
+former identity. This known CI failure does not authorize SQL or published-history changes.
+
+An unmerged PR that introduces an unpublished revision such as `v1_5_2_pr2674` must:
+
+1. Update against the latest master and identify only changes not already present in its frozen history
+   or shared draft. Do not copy SQL from a previous release back into the new draft.
+2. Fold those changes into the existing `000`, or create it with `down_revision` pointing to the latest
+   frozen head if no draft exists. Reconcile execution order and dependencies with the cumulative changes.
+3. Replace the superseded unpublished SQLite/native revision entries and draft-owned resource names;
+   update manifests, fingerprints, checkpoints, domain tasks and applicable source/vector/Code registrations
+   together. Preserve every frozen revision and its resources.
+4. Rebuild development databases and plans created from the unpublished revision. Run `make schema-check`,
+   `uv run --locked python scripts/schema_release.py check --base-ref origin/master`, affected migration
+   tests and the selected upgrade acceptance on the merged result before merging.
+
+The PR opening date does not exempt new revisions from the gate. An open PR can merge after adoption by
+following this conversion; it does not have to merge first. A legacy revision already merged into master
+before adoption becomes part of the protected baseline. Published revisions must never be converted to
+`000`; any further changes belong in the next cumulative migration. Release PRs freeze the accumulated
+`000` through the normal release process.
+
+### Freeze in the release PR
+
+After resolving the release version, run these commands with its actual stable `X.Y.Z`:
+
+```bash
+make version-bump VERSION=X.Y.Z
+make schema-freeze VERSION=X.Y.Z
+make release-check
+```
+
+The first command synchronizes release declarations and generated APIs. The second requires those
+declarations to agree, validates all source chains, and freezes `000` as `vX_Y_Z`. It renames
+000-owned resources and updates literal references in manifests, scripts and profiles. It validates
+the complete staged result and unchanged historical revision checksums before writing, then refreshes
+the persistence digest. Review the existing compatibility rationale rather than treating this digest
+refresh as upgrade acceptance. If no draft exists, freezing is a no-op; existing heads remain unchanged.
+
+The release PR records the software version and schema head in release notes and verifies the exact
+publication artifacts using the existing upgrade gate. Both release source checks and wheel acceptance
+reject an unfrozen `000`, including releases that skip upgrade acceptance. Freezing does not merge SQL
+at publication time: CI already validated the cumulative changes before their PRs merged. After release,
+the next schema change starts a new `000` depending on the frozen head. The released scripts and resources
+then remain immutable; failures are fixed in the next cumulative migration.
+
+Published revision identities, resources and checksums remain unchanged. The released 1.5.2 database
+head is `v1_5_0_005`; Source collection follows it as `v1_5_0_006`. Development databases and recovery
+plans using the former PR-based Source collection identity must be rebuilt; there is no runtime alias. The 1.6.0 release freezes the following cumulative migration as `v1_6_0`; new drafts depend on that head. No production
+draft is introduced without a real storage change.
 
 ## Initialization and maintenance ownership
 
@@ -248,7 +316,7 @@ that database for Server use. Full profile admission checks the registered Serve
 | Runtime composition: Skill distribution, tag families, Scope search, revision metadata and Artifact head columns | Skip compatibility DDL and backfills; the registered Server chain owns these objects | Retain the existing compatibility helpers |
 | Runtime Atomic Memory authority/current indexes and SQLite FTS helpers | Validate current data; repair through `db-migrate --bundle atomic-projection` after layout admission | Retain domain initialization and offline projection repair |
 | Runtime Experience/Skill searchable text and FTS indexes | The registered Server domain step builds and validates projections; startup does not rebuild them | Retain domain initialization and projection recovery |
-| Runtime Topic Memory indexes, recovery tables and retrieval shape | Initialize with `validate_only=True`; partial Topic recovery rejects managed storage | Retain domain initialization; registered partial recovery covers only its declared layouts |
+| Runtime Topic Memory indexes, recovery tables and retrieval shape | Spawned workers check the retrieval-shape singleton. Other runtimes initialize with `validate_only=True`; partial Topic recovery rejects managed storage | Retain domain initialization; registered partial recovery covers only its declared layouts |
 | Processing schema and ownership configuration | Validate at startup; change configuration through `db-migrate --bundle processing` | Retain domain bootstrap and `processing-migrate` |
 | `ServerIdentityRepository.initialize` | Check the identity table without DDL; identity value creation and explicit rotation are ordinary transactions | Retain concurrent-safe identity table initialization |
 | Offline Memory archive | The Server chain registers its structure at `s1401`; runtime admission checks it | Legacy offline Memory conversion owns its archive and conversion receipts |
@@ -441,6 +509,19 @@ OceanBase maintenance must be able to read the tenant ID, cluster ID, and tenant
 `effective_tenant_id()`, `oceanbase.GV$OB_PARAMETERS`, and `oceanbase.DBA_OB_TENANTS`. Unavailable permissions or incomplete
 identity return `target_identity_unavailable`; a proxy hostname is not used as a substitute database identity.
 
+A lock wait timeout, deadlock, or SQLite lock conflict during domain migration or validation returns
+`storage_lock_contention`. An identifiable failure to establish or maintain a database connection returns
+`storage_connection_unavailable`. A denied login or domain operation returns `database_access_denied`. If
+`apply` stops on a lock conflict or connection loss, inspect the migration state and recovery evidence before
+deciding whether to run it again.
+
+### Embedded seekdb storage format
+
+When replaying historical DDL, new tables and indexes use the engine defaults for physical storage and the default SPACE full-text configuration.
+The native migration checks still verify tokenization, index definitions and vector parameters. Embedded seekdb 1.4.0 and 1.4.1 use different
+on-disk formats. To move an existing database between them, export it with the matching engine
+and restore it into a fresh directory with the target engine. For a new deployment, start with an empty directory.
+
 ### Standalone seekdb server
 
 A standalone seekdb server is not a new storage kind. It connects through the existing `oceanbase` kind with a
@@ -560,7 +641,7 @@ the additional explicit DBA declaration; PC never invents it when showing the pl
 
 ## Native SeekDB restart and recovery acceptance
 
-The embedded engine must use `pylibseekdb>=1.4.0.post2,<2`. The native transaction recovery fix is supplied by
+The embedded engine must use `pylibseekdb==1.4.0.post2`. The native transaction recovery fix is supplied by
 that dependency. The migration checks retain `SHOW TRIGGERS` and release the last client between operations.
 Run the following from the repository root, separately under Python 3.11 and Python 3.14:
 
@@ -740,8 +821,8 @@ Breaking public API replacements require deprecation, alternatives, and removal 
 can change together with callers. Retained API adapters can translate requests/responses into one current implementation
 without every handler supporting two table layouts.
 
-Legacy tasks require inspection in the read-only plan, after stopped-write locking, after migration, and before Worker
-startup. Unknown formats or unobservable sources must not be reported as an empty queue. Use declared compatible
+Legacy tasks require inspection in the read-only plan, after stopped-write locking, after migration, and at parent Server
+startup before it launches workers. Unknown formats or unobservable sources must not be reported as an empty queue. Use declared compatible
 consumption, idempotent conversion, or bounded draining. Preserve task IDs, idempotency keys, Scope, retries, and domain
 receipts. The partial Artifact bundle does not cover these complete business checks. The full Server path checks its
 registered 1.3.0 Dream formats and rejects queued/running old tasks before migration; terminal payloads remain intact.
@@ -839,3 +920,10 @@ remaining missing values from the original text and completes `NOT NULL` constra
 `NOT NULL` do not receive another `MODIFY COLUMN`. Original Scope titles, summaries, external references, and binding
 identifiers are preserved. This compatibility repair remains for unmanaged profiles. Managed Server storage uses the
 registered migration chain and read-only startup admission; its startup never invokes this repair to upgrade the schema.
+
+### Prepare diagnostic storage
+
+Revision `v1_6_0` adds only `pc_context_prepare_diagnostics` and its Scope/time/status indexes. It does not change existing
+records or backfill past prepare calls. The table has no Scope deletion foreign key or cascade. Existing managed
+installations must migrate before startup. Capture is always on for the Server; recovery uses the existing
+verified-backup workflow and never automatically drops diagnostic records.
