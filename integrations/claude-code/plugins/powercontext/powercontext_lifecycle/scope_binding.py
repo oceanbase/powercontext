@@ -101,9 +101,13 @@ def resolve_scope_id(
         if not retry_transient or status not in {None, 502, 503, 504}:
             raise
         backoff = 0.3
-        if deadline - monotonic() <= backoff:
+        min_retry_budget = 0.5
+        if deadline - monotonic() <= backoff + min_retry_budget:
             raise
         sleep(backoff)
+        # Scheduling delays can consume the time reserved for the lookup.
+        if deadline - monotonic() <= min_retry_budget:
+            raise
         response = lookup()
 
     scope_id = response.get("scope_id")
