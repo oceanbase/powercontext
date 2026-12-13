@@ -67,6 +67,7 @@ from powercontext.http._generated.operations import (
     GET_EXPERIENCE,
     GET_HANDOFF_REPORT,
     GET_MEMORY_ENTRY,
+    GET_RECALL_MANIFEST,
     GET_SCOPE,
     GET_SKILL,
     GET_TOPIC_MEMORY,
@@ -237,13 +238,18 @@ _MCP_REVIEW_WRITE_OPERATION_IDS = frozenset({
     REVISE_CANDIDATE.operation_id,
 })
 _MCP_CONTENT_ETAG_OPERATION_IDS = frozenset({GET_ARTIFACT.operation_id, REPLACE_ARTIFACT.operation_id})
-# Tool selection notes that MCP_GUIDANCE cannot hold within host instruction limits.
-_MCP_SELECTION_NOTES = {
+# Operation-specific guidance that MCP_GUIDANCE cannot hold within host instruction limits.
+_MCP_GUIDANCE_NOTES = {
     PROPOSE_EXPERIENCE.operation_id: " Use for caller-authored content; generate_experience synthesizes from evidence.",
     PROPOSE_SKILL.operation_id: " Use for caller-authored content; generate_skill synthesizes from evidence.",
     SCAN_EXTERNAL_SKILLS.operation_id: (
         " Roots are configured on the Server host; a remote Server cannot scan the Agent's workstation."
     ),
+    GET_RECALL_MANIFEST.operation_id: " Null summaries are historical metadata gaps, not absent memories.",
+    HANDOFF_CURRENT_WORK.operation_id: (
+        " Prepared content is not proof of injection, a committed milestone, acceptance, or work execution."
+    ),
+    QUERY_CODE.operation_id: " Code evidence is separate from durable history and grants no execution authority.",
 }
 
 
@@ -451,7 +457,7 @@ def _annotate_mcp_component(
         # object output schema would require structured content for both formats.
         component.output_schema = None
     _describe_artifact_content_tool(route, component)
-    component.description = (component.description or "") + _MCP_SELECTION_NOTES.get(route.operation_id, "")
+    component.description = (component.description or "") + _MCP_GUIDANCE_NOTES.get(route.operation_id, "")
     if route.operation_id in _MCP_READ_ONLY_OPERATION_IDS:
         component.annotations = ToolAnnotations(
             readOnlyHint=True,
