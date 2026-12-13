@@ -76,7 +76,7 @@ from powercontext.builtin.artifacts.memory.protocols import (
 )
 from powercontext.builtin.artifacts.prompt.errors import PromptError
 from powercontext.builtin.artifacts.prompt.service import PromptService, current_prompt
-from powercontext.builtin.artifacts.search import analyze_text, fts_query_requirements
+from powercontext.builtin.artifacts.search import analyze_text, fts_query_requirements, prepare_lexical_search
 from powercontext.builtin.decision_observations import DecisionObservation
 from powercontext.builtin.inference import (
     InferencePrivacyError,
@@ -87,6 +87,7 @@ from powercontext.builtin.inference import (
 )
 from powercontext.builtin.inference.budget import AdmissionDecision
 from powercontext.builtin.inference.errors import InferenceBudgetExceededError
+from powercontext.builtin.inference.input_guard import recheck_model_retries
 from powercontext.builtin.inference.models import ConversationReply, ConversationTurn
 from powercontext.builtin.inference.protocols import StructuredGenerator
 from powercontext.builtin.persistence.atomic_memory_index import (
@@ -104,6 +105,7 @@ from powercontext.builtin.persistence.errors import (
     GenerationConflictError,
     RepositoryNotFoundError,
 )
+from powercontext.builtin.persistence.generation_sources import require_processing_enabled
 from powercontext.builtin.persistence.memory_windows import MemorySourceWindowRepository
 from powercontext.builtin.persistence.sources import SourceRepository
 from powercontext.builtin.persistence.tables import (
@@ -249,6 +251,7 @@ class AtomicMemorySourceWindowProcessor:
         async with application.database.transaction() as connection:
             if processing is not None:
                 await processing.start(connection)
+            scope_version = await require_processing_enabled(connection, scope_id)
             await application.security.authorize(connection, scope_id, context, "read")
             await application.security.authorize(connection, scope_id, context, "create")
             cursor = await self.cursors.load(connection, scope_id, SOURCE_WINDOW_TRIGGER_NAME)
@@ -263,7 +266,10 @@ class AtomicMemorySourceWindowProcessor:
             action = transition.actions[0]
             window = await self.sources.list_window(connection, scope_id, after=action.after, through=action.through)
             self._require_window(window, action.after, action.through)
-            eligible = tuple(item for item in window if is_generation_eligible(item.value))
+            primary = tuple(item for item in window if is_generation_eligible(item.value))
+            eligible = await self.sources.with_predecessors(
+                connection, scope_id, primary, through=action.through, limit=limit
+            )
             if span is not None:
                 span.set_attributes({"powercontext.memory.flush.source_count": len(eligible)})
             await application.security.authorize_sources(
@@ -283,7 +289,9 @@ class AtomicMemorySourceWindowProcessor:
                 else context.access.point_decision_batch(context.principal, context=context.audit)
             )
             async with policy_batch:
-                workset, consulted_artifacts = await self._prepare(scope_id, eligible, pipeline, context)
+                workset, consulted_artifacts, eligible = await self._prepare(
+                    scope_id, eligible, pipeline, context, primary_count=len(primary)
+                )
             prepared, decision, observation = await self._inspect_decisions(scope_id, workset, context)
         except (InferenceTimeoutError, InvalidInferenceOutputError, InferenceBudgetExceededError) as error:
             reducible = (isinstance(error, InferenceTimeoutError) and error.operation == "generate") or (
@@ -308,6 +316,7 @@ class AtomicMemorySourceWindowProcessor:
                 action,
                 window,
                 eligible,
+                scope_version,
                 consulted_artifacts,
                 workset,
                 prepared,
@@ -324,7 +333,7 @@ class AtomicMemorySourceWindowProcessor:
             action.after,
             action.through,
             high_watermark,
-            len(eligible),
+            len(primary),
             held=decision is not None and decision.verdict is MemoryWriteVerdict.HOLD,
             hold_codes=() if decision is None or decision.code is None else (decision.code.value,),
         )
@@ -333,6 +342,7 @@ class AtomicMemorySourceWindowProcessor:
         async with self.application.database.transaction() as connection:
             if processing is not None:
                 await processing.guard(connection)
+            await require_processing_enabled(connection, scope_id, for_update=True)
             await self.cursors.save(
                 connection,
                 scope_id,
@@ -403,6 +413,7 @@ class AtomicMemorySourceWindowProcessor:
         action,
         window,
         eligible,
+        scope_version,
         consulted_artifacts,
         workset,
         prepared,
@@ -433,6 +444,11 @@ class AtomicMemorySourceWindowProcessor:
                 )
                 if processing is not None:
                     await processing.guard(connection)
+                await require_processing_enabled(connection, scope_id, expected_version=scope_version)
+                if eligible and not await self.sources.check_inputs(
+                    connection, scope_id, tuple(item.ref for item in eligible), for_update=True
+                ):
+                    _conflict("Source input is no longer available")
                 actual = await self.cursors.load(connection, scope_id, SOURCE_WINDOW_TRIGGER_NAME, for_update=True)
                 actual_generation = None if actual is None else actual.generation
                 expected_generation = None if cursor is None else cursor.generation
@@ -446,8 +462,6 @@ class AtomicMemorySourceWindowProcessor:
                 self._require_window(current_window, action.after, action.through)
                 if current_window != window:
                     _conflict("Source window changed during preparation")
-                if tuple(item for item in current_window if is_generation_eligible(item.value)) != eligible:
-                    _conflict("Source generation eligibility changed during preparation")
                 local_policy = False
                 if context is not None and context.access is not None:
                     from powercontext.builtin.authz import BuiltinAuthorizationProvider
@@ -505,6 +519,9 @@ class AtomicMemorySourceWindowProcessor:
                     ),
                     subject_refs=tuple(_artifact_reference(result.primary.ref) for result in results),
                 )
+                # Usage accounting also locks the Scope. Serialize with the switch only at
+                # the final commit boundary. A concurrent change rolls back all writes.
+                await require_processing_enabled(connection, scope_id, expected_version=scope_version, for_update=True)
                 await self.cursors.save(
                     connection,
                     scope_id,
@@ -517,18 +534,25 @@ class AtomicMemorySourceWindowProcessor:
                     await processing.complete(connection, remaining_work=action.through < high_watermark)
         return finalized
 
-    async def _prepare(self, scope_id, eligible, pipeline, context):  # noqa: C901 - keep recovery in the authorized window
+    async def _prepare(self, scope_id, eligible, pipeline, context, *, primary_count):  # noqa: C901
         workset = AtomicMemoryWindowWorkset()
         artifacts: dict[tuple[str, str, int], ArtifactRef] = {}
         compared_keys: set[str] = set()
         admissions: dict[tuple[str, str, int, int], bool] = {}
         if pipeline is None:
-            return workset, ()
+            return workset, (), eligible
         evidence = tuple([
             await project_atomic_memory_evidence(item, self.sources, evidence_id=f"source:{item.journal_position}")
             for item in eligible
         ])
         extraction_input = AtomicMemoryExtractionInput(evidence=evidence, scope_id=scope_id)
+        # Optional context must never shrink or indefinitely block the primary window.
+        if len(eligible) > primary_count and self._estimate(
+            pipeline, extraction_input, "atomic_memory.extract"
+        ) > self._input_limit(pipeline, "atomic_memory.extract"):
+            eligible = eligible[:primary_count]
+            evidence = evidence[:primary_count]
+            extraction_input = AtomicMemoryExtractionInput(evidence=evidence, scope_id=scope_id)
         self._require_budget(pipeline, extraction_input, "atomic_memory.extract")
         extraction_prompt = current_prompt("atomic_memory.extract")
         prompt_refs = (
@@ -540,18 +564,20 @@ class AtomicMemorySourceWindowProcessor:
             and context.access.supports_read_snapshot(self.application.database.engine)
         )
         if self.config.processing_mode == "one_pass":
-            prepared = await self._prepare_one_pass(
-                scope_id, eligible, pipeline, context, extraction_input, local_policy=local_policy
-            )
+            with recheck_model_retries(partial(self._authorize_model_input, scope_id, context, eligible, prompt_refs)):
+                prepared = await self._prepare_one_pass(
+                    scope_id, eligible, pipeline, context, extraction_input, local_policy=local_policy
+                )
             if prepared is not None:
-                return prepared
+                return *prepared, eligible
         await self._authorize_model_input(
             scope_id,
             context,
             eligible,
             prompt_refs,
         )
-        candidates = await pipeline.extract(extraction_input)
+        with recheck_model_retries(partial(self._authorize_model_input, scope_id, context, eligible, prompt_refs)):
+            candidates = await pipeline.extract(extraction_input)
         await self._authorize_model_input(scope_id, context, eligible, prompt_refs)
         admitted_prompts = {(ref.family, ref.artifact_id, ref.revision) for ref in prompt_refs}
         for ref in prompt_refs:
@@ -658,8 +684,12 @@ class AtomicMemorySourceWindowProcessor:
                     await self._authorize_comparison_basis(
                         scope_id, context, (workset.items[workset.resolve(key)], *related)
                     )
+                    await self._authorize_model_input(scope_id, context, eligible, prompt_refs)
                     try:
-                        result = await pipeline.reconciler.generate(value)
+                        with recheck_model_retries(
+                            partial(self._authorize_model_input, scope_id, context, eligible, prompt_refs)
+                        ):
+                            result = await pipeline.reconciler.generate(value)
                         key = workset.apply(
                             key, related, AtomicMemoryReconciliationOutput.model_validate(result.output)
                         )
@@ -685,7 +715,7 @@ class AtomicMemorySourceWindowProcessor:
             )
             if not compared:
                 await compare_pending([], required=True)
-        return self._with_prompt_refs(workset, artifacts, prompt_refs)
+        return *self._with_prompt_refs(workset, artifacts, prompt_refs), eligible
 
     @staticmethod
     def _with_prompt_refs(workset, artifacts, prompt_refs):
@@ -814,6 +844,7 @@ class AtomicMemorySourceWindowProcessor:
             return None
         basis = tuple(workset.items[key] for key in shown.values())
         await self._authorize_comparison_basis(scope_id, context, basis)
+        await self._authorize_model_input(scope_id, context, eligible, prompt_refs)
         operations = await conversation.turn(
             message,
             lambda reply: apply_one_pass_operations(workset, reply, shown, extraction_input, entries.output),
@@ -822,13 +853,34 @@ class AtomicMemorySourceWindowProcessor:
         workset, created = operations.output
 
         workset = await self._recheck_one_pass(
-            scope_id, context, conversation, workset, created, basis, recall, operations, extraction_input
+            scope_id,
+            context,
+            conversation,
+            workset,
+            created,
+            basis,
+            recall,
+            operations,
+            extraction_input,
+            eligible,
+            prompt_refs,
         )
         _log_one_pass("success", conversation)
         return self._with_prompt_refs(workset, {}, prompt_refs)
 
     async def _recheck_one_pass(
-        self, scope_id, context, conversation, workset, created, basis, recall, operations, extraction_input
+        self,
+        scope_id,
+        context,
+        conversation,
+        workset,
+        created,
+        basis,
+        recall,
+        operations,
+        extraction_input,
+        eligible,
+        prompt_refs,
     ):
         """Decide created memories again beside the memories that only their own text recalls.
 
@@ -881,6 +933,7 @@ class AtomicMemorySourceWindowProcessor:
                 ),
             )
             try:
+                await self._authorize_model_input(scope_id, context, eligible, prompt_refs)
                 rechecked = await conversation.turn(
                     message,
                     partial(
@@ -1125,6 +1178,8 @@ class AtomicMemorySourceWindowProcessor:
         profile = application.index.capabilities.embedding_profile
         if mode == "auto":
             mode = "fts" if profile is None else "hybrid"
+        if mode in {"fts", "hybrid"}:
+            await prepare_lexical_search(queries)
         vectors: tuple[tuple[float, ...] | None, ...] = (None,) * len(queries)
         if mode in {"vector", "hybrid"}:
             try:
@@ -1213,6 +1268,7 @@ class AtomicMemorySourceWindowProcessor:
     async def _observe_model_input(self, connection, scope_id, generation_sources, *, include_policy=False):
         # Decode stored Sources through their supported formats; re-encoding an
         # older payload could mistake a serialization difference for a mutation.
+        await require_processing_enabled(connection, scope_id)
         sources = tuple({(item.ref.source_type, item.ref.source_id): item for item in generation_sources}.values())
         policy = literal(None)
         if include_policy:
@@ -1249,11 +1305,10 @@ class AtomicMemorySourceWindowProcessor:
                 .mappings()
                 .all()
             )
-            current = {
-                (row["source_type"], row["source_id"]): self.sources.decode_source(row)
-                for row in rows
-                if row["source_id"] is not None
-            }
+            resolved = await self.sources.resolve_rows(
+                connection, scope_id, tuple(row for row in rows if row["source_id"] is not None)
+            )
+            current = {(item.ref.source_type, item.ref.source_id): item for item in resolved if not item.unavailable}
             if any(current.get((item.ref.source_type, item.ref.source_id)) != item for item in source_rows):
                 _conflict("Model input Source basis changed")
             observed = rows[0]["policy_revision"]

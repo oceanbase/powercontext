@@ -922,6 +922,11 @@ def test_base_access_contract_includes_revision_history_and_tags() -> None:
         ): "replace_memory_entry_tags",
         ("/v1/scopes/{scope_id}/sources", "post"): "create_source",
         ("/v1/scopes/{scope_id}/sources", "get"): "list_sources",
+        ("/v1/scopes/{scope_id}/sources/{source_type}/{source_id}/share", "post"): "share_source",
+        ("/v1/scopes/{scope_id}/sources/{source_type}/{source_id}/purge", "post"): "purge_source",
+        ("/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}", "put"): "put_source_subscription",
+        ("/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}", "get"): "list_source_subscriptions",
+        ("/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}/stop", "post"): "stop_source_subscription",
         ("/v1/scopes/{scope_id}/sources/{source_type}/{source_id}", "get"): "get_source",
         ("/v1/scopes/{scope_id}/artifacts", "post"): "create_artifact",
         ("/v1/scopes/{scope_id}/artifact-handles/{family}/{key}", "get"): "resolve_artifact_handle",
@@ -944,6 +949,7 @@ def test_base_access_contract_includes_revision_history_and_tags() -> None:
         (path, method): operation["operationId"]
         for path, path_item in paths.items()
         if path.startswith("/v1/scopes/{scope_id}/sources")
+        or path.startswith("/v1/scopes/{scope_id}/source-subscriptions")
         or path.startswith("/v1/scopes/{scope_id}/artifacts")
         or path.startswith("/v1/scopes/{scope_id}/artifact-handles")
         for method, operation in path_item.items()

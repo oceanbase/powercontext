@@ -871,6 +871,7 @@ async def open_builtin_runtime(  # noqa: C901
                 catalog_change_service=contexts.catalog_changes,
                 profiles=contexts.profiles,
                 subject_sources=contexts.subject_sources,
+                source_sharing=contexts.source_sharing,
                 generation_service=contexts.generation,
                 dream_service=contexts.dream(
                     dream_generator,

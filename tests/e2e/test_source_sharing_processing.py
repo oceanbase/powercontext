@@ -1,0 +1,434 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Shared evidence must remain usable through the last generation/approval boundary."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import pytest
+
+from powercontext.builtin.artifacts.experience import ExperienceCandidateInput, ExperienceContent
+from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.runtime import (
+    ApproveCandidateRequest,
+    BuiltinConfig,
+    CaptureSource,
+    InvalidRuntimeRequestError,
+    ListCandidatesRequest,
+    open_builtin_runtime,
+)
+from powercontext.builtin.scope import ScopeDraft, ScopeMutation
+from powercontext.sources import SourceRef
+
+
+async def _scopes(runtime, *, enabled=True):
+    origin = await runtime.scopes.create(
+        ScopeDraft(title="Group", summary="Originals", idempotency_key="group", processing_enabled=False)
+    )
+    consumer = await runtime.scopes.create(
+        ScopeDraft(title="User", summary="Consumer", idempotency_key="consumer", processing_enabled=enabled)
+    )
+    return origin.scope_id, consumer.scope_id
+
+
+async def _set_processing(runtime, scope, enabled):
+    current = await runtime.scopes.get(scope)
+    await runtime.scopes.update(
+        scope,
+        ScopeMutation(
+            title=current.title, summary=current.summary, processing_enabled=enabled, expected_version=current.version
+        ),
+    )
+
+
+async def _shared(runtime, origin, target, name, text, *, previous=None):
+    metadata = {} if previous is None else {"context_ref": {"source_type": "content", "source_id": previous}}
+    await runtime.sources.for_scope(origin).capture(CaptureSource(source_id=name, content=text, metadata=metadata))
+    response = await runtime.source_sharing.share(
+        origin, "content", name, [{"scope_id": target, "subject_id": "lin", "purpose": "deliveries"}]
+    )
+    result = response["results"][0]
+    assert result["status"] == "delivered"
+    return SourceRef.model_validate(result["source_ref"])
+
+
+class _Profile:
+    def __init__(self):
+        self.inputs = []
+
+    async def generate(self, value):
+        self.inputs.append([json.loads(source) for source in value.sources])
+        return "# Preferences\n\nDeliver packages on Friday."
+
+
+def test_disabled_scope_still_receives_sources_and_reopens_at_the_original_cursor():
+    async def run():
+        generator = _Profile()
+        async with open_builtin_runtime(BuiltinConfig(database=SQLiteConfig()), profile_generator=generator) as runtime:
+            assert runtime.profiles is not None and runtime.atomic_memory is not None
+            origin, user = await _scopes(runtime, enabled=False)
+            await runtime.profiles.put_policy(user, generation_enabled=True, expected_version=0)
+            ref = await _shared(runtime, origin, user, "M1", "Friday works for Lin.")
+            await runtime.sources.for_scope(user).capture(
+                CaptureSource(source_id="note", content="At home.", metadata={})
+            )
+            with pytest.raises(InvalidRuntimeRequestError, match="disabled"):
+                await runtime.profiles.flush(user)
+            with pytest.raises(InvalidRuntimeRequestError, match="disabled"):
+                await runtime.atomic_memory.for_scope(user).flush()
+            assert not generator.inputs
+            assert (await runtime.atomic_memory.for_scope(user).cursor()).sequence == 0
+            await _set_processing(runtime, user, True)
+            result = await runtime.profiles.flush(user)
+            assert (result.previous_cursor, result.current_cursor) == (0, 2)
+            first, second = generator.inputs[0]
+            assert first["name"] == ref.source_id
+            perspective = first["metadata"]["scope_reference"]
+            assert perspective["subject_id"] == "lin"
+            assert perspective["origin_scope_id"] == origin
+            assert perspective["origin_journal_position"] == 1
+            assert perspective["origin_saved_at"]
+            assert second["name"] == "note"
+            assert (await runtime.profiles.flush(user)).status == "noop"
+
+    asyncio.run(run())
+
+
+def test_profile_invalidated_after_restart_keeps_cursor_and_reprocesses_remaining_evidence(tmp_path):
+    async def run():
+        config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'profile.db'}"))
+        generator = _Profile()
+        async with open_builtin_runtime(config, profile_generator=generator) as runtime:
+            assert runtime.profiles is not None and runtime.source_sharing is not None
+            origin, user = await _scopes(runtime)
+            await runtime.profiles.put_policy(
+                user, generation_enabled=True, activation_mode="review_required", expected_version=0
+            )
+            await _shared(runtime, origin, user, "M1", "Friday works for Lin.")
+            await _shared(runtime, origin, user, "M2", "Leave parcels in the lobby.")
+            pending = await runtime.profiles.flush(user)
+            assert pending.current_cursor == 0 and pending.candidate_id
+            await runtime.source_sharing.purge(origin, "content", "M1")
+        async with open_builtin_runtime(config, profile_generator=generator) as runtime:
+            rejected = await runtime.review.for_scope(user).approve(
+                ApproveCandidateRequest(candidate_id=pending.candidate_id, expected_version=1)
+            )
+            assert rejected.status.value == "rejected" and rejected.result_artifact is None
+            assert runtime.profiles is not None
+            replacement = await runtime.profiles.flush(user)
+            assert replacement.previous_cursor == 0
+            assert replacement.candidate_id and replacement.candidate_id != pending.candidate_id
+            assert [item["content"] for item in generator.inputs[-1]] == ["Leave parcels in the lobby."]
+            approved = await runtime.review.for_scope(user).approve(
+                ApproveCandidateRequest(candidate_id=replacement.candidate_id, expected_version=1)
+            )
+            assert approved.status.value == "approved"
+            assert (await runtime.profiles.flush(user)).current_cursor == 2
+
+    asyncio.run(run())
+
+
+class _Experience:
+    def __init__(self):
+        self.inputs = []
+
+    async def incubate(self, sources):
+        self.inputs.append(sources)
+        return (
+            ExperienceCandidateInput(
+                proposal=ExperienceContent(situation="A delivery", action="Wait", outcome="Done", lesson="Ask first"),
+                sources=(SourceRef(source_type="content", source_id=sources[-1].name),),
+            ),
+        )
+
+
+def test_uncited_source_purged_after_experience_commit_invalidates_approval_without_rewinding(tmp_path):
+    async def run():
+        config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'experience.db'}"))
+        pipeline = _Experience()
+        async with open_builtin_runtime(config, experience_pipeline=pipeline) as runtime:
+            origin, user = await _scopes(runtime)
+            await _shared(runtime, origin, user, "Q", "May we deliver on Friday?")
+            reply = await _shared(runtime, origin, user, "R", "Yes.", previous="Q")
+            batch = await runtime.experience.for_scope(user).incubate(limit=2)
+            assert batch.current_cursor == 2
+            assert len(pipeline.inputs[0]) == 2
+            inbox = await runtime.review.for_scope(user).list(ListCandidatesRequest(family="experience"))
+            candidate = inbox.candidates[0]
+            assert candidate.sources == (reply,)
+            assert runtime.source_sharing is not None
+            await runtime.source_sharing.purge(origin, "content", "Q")
+        async with open_builtin_runtime(config, experience_pipeline=pipeline) as runtime:
+            rejected = await runtime.review.for_scope(user).approve(
+                ApproveCandidateRequest(candidate_id=candidate.candidate_id, expected_version=1)
+            )
+            assert rejected.status.value == "rejected"
+            assert rejected.decision_reason == "source_input_unavailable"
+            replay = await runtime.experience.for_scope(user).incubate(limit=2)
+            assert not replay.processed and replay.current_cursor == 2
+
+    asyncio.run(run())
+
+
+def test_disabling_scope_during_generation_discards_the_output_even_if_immediately_reenabled():
+    async def run():
+        class DisableAndReenable(_Profile):
+            async def generate(self, value):
+                if not self.inputs:
+                    await _set_processing(runtime, user, False)
+                    await _set_processing(runtime, user, True)
+                return await super().generate(value)
+
+        generator = DisableAndReenable()
+        async with open_builtin_runtime(BuiltinConfig(database=SQLiteConfig()), profile_generator=generator) as runtime:
+            assert runtime.profiles is not None and runtime.source_sharing is not None
+            origin, user = await _scopes(runtime)
+            await runtime.profiles.put_policy(user, generation_enabled=True, expected_version=0)
+            await _shared(runtime, origin, user, "M1", "Friday works for Lin.")
+            with pytest.raises(InvalidRuntimeRequestError, match="changed"):
+                await runtime.profiles.flush(user)
+            result = await runtime.profiles.flush(user)
+            assert result.previous_cursor == 0 and result.current_cursor == 1
+            assert result.artifact is not None and result.artifact.revision == 1
+
+    asyncio.run(run())
+
+
+def test_purge_between_atomic_turns_discards_conversation_and_consumes_only_the_tombstone():
+    from powercontext.builtin.artifacts.atomic_memory.extraction import AtomicMemoryGenerationPipeline
+    from powercontext.builtin.inference import character_token_estimator
+    from powercontext.builtin.runtime import RuntimeConfig
+    from tests.e2e.dream_support import _IndependentMemoryReconciler
+    from tests.e2e.test_atomic_memory_generation_merge import _RevisionExtractor
+    from tests.e2e.test_atomic_memory_one_pass import _Conversation, _facts
+
+    async def run():
+        class PurgingConversation(_Conversation):
+            async def generate(self, turn, /):
+                answer = await super().generate(turn)
+                assert runtime.source_sharing is not None
+                await runtime.source_sharing.purge(origin, "content", "M1")
+                return answer
+
+        conversation = PurgingConversation(_facts("Friday delivery"))
+        pipeline = AtomicMemoryGenerationPipeline(
+            extractor=_RevisionExtractor(),
+            reconciler=_IndependentMemoryReconciler(),
+            estimator=character_token_estimator(),
+            conversation=conversation,
+        )
+        config = BuiltinConfig(
+            database=SQLiteConfig(),
+            runtime=RuntimeConfig(
+                atomic_memory_related_mode="fts",
+                atomic_memory_processing_mode="one_pass",
+                atomic_memory_input_tokens_limit=24_000,
+            ),
+        )
+        async with open_builtin_runtime(config, candidate_pipeline=pipeline) as runtime:
+            origin, user = await _scopes(runtime)
+            ref = await _shared(runtime, origin, user, "M1", "Friday works for Lin.")
+            assert runtime.atomic_memory is not None
+            memory = runtime.atomic_memory.for_scope(user)
+            result = await memory.flush()
+            assert result.current_cursor == 1 and result.source_count == 0
+            assert not (await memory.list()).items
+            (first_turn,) = conversation.turns
+            evidence = json.loads(first_turn.message.split("\n", 1)[0])["evidence"]
+            assert evidence[0]["source_ref"]["source_id"] == ref.source_id
+            assert evidence[0]["content"]["metadata"]["scope_reference"]["origin_scope_id"] == origin
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("with_receipt", [True, False])
+def test_handoff_commit_checks_even_an_uncited_generation_input(monkeypatch, tmp_path, with_receipt):
+    from pydantic_ai.messages import ModelResponse, TextPart
+    from pydantic_ai.models.function import FunctionModel
+
+    from powercontext.builtin.artifacts.handoff import PrepareHandoff
+    from powercontext.builtin.runtime import HandoffSourceCitation, InferenceConfig, PreparedHandoff
+    from tests.e2e.test_handoff_runtime import _EchoHandoffPipeline
+
+    async def respond(messages, info):
+        state = [{"text": "Delivery confirmed.", "evidence_ids": ["source:0"]}]
+        return ModelResponse(parts=[TextPart(json.dumps({"state": state, "disposition": "complete", "omissions": []}))])
+
+    async def open_model(*args, **kwargs):
+        model = FunctionModel(respond)
+        return model, model
+
+    monkeypatch.setattr("powercontext.builtin.runtime.composition._open_pydantic_ai_model", open_model)
+
+    async def run():
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'handoff.db'}"),
+            inference=InferenceConfig(generation_model="test:handoff" if with_receipt else None),
+        )
+        async with open_builtin_runtime(
+            config, handoff_pipeline=None if with_receipt else _EchoHandoffPipeline()
+        ) as runtime:
+            assert runtime.source_sharing is not None
+            origin, user = await _scopes(runtime)
+            cited = await _shared(runtime, origin, user, "M1", "Friday works for Lin.")
+            other = await _shared(runtime, origin, user, "M2", "Confirm by email.")
+            service = runtime.handoff.for_scope(user)
+            draft = await service.prepare(
+                PrepareHandoff(
+                    objective="Continue delivery.",
+                    evidence=(HandoffSourceCitation(source_ref=cited), HandoffSourceCitation(source_ref=other)),
+                )
+            )
+            assert draft.state[0].citations == (HandoffSourceCitation(source_ref=cited),)
+            prepared = await service.finalize(draft)
+            if with_receipt:
+                assert prepared.generation is not None
+                prepared = PreparedHandoff.model_validate_json(prepared.model_dump_json(by_alias=True))
+            await runtime.source_sharing.purge(origin, "content", "M2")
+            with pytest.raises(InvalidRuntimeRequestError, match="no longer"):
+                await service.commit(prepared)
+            assert await service.latest() is None
+
+    asyncio.run(run())
+
+
+def test_predecessor_is_added_only_for_a_consumer_that_already_received_it():
+    async def run():
+        generator = _Profile()
+        async with open_builtin_runtime(BuiltinConfig(database=SQLiteConfig()), profile_generator=generator) as runtime:
+            assert runtime.scopes is not None and runtime.profiles is not None and runtime.source_sharing is not None
+            origin, user = await _scopes(runtime)
+            other = await runtime.scopes.create(ScopeDraft(title="Other", summary="Consumer", idempotency_key="other"))
+            for scope_id in (user, other.scope_id):
+                await runtime.profiles.put_policy(scope_id, generation_enabled=True, expected_version=0)
+            question = await _shared(runtime, origin, user, "Q", "May we deliver on Friday?")
+            assert (await runtime.profiles.flush(user)).current_cursor == 1
+            reply = await _shared(runtime, origin, user, "R", "Yes.", previous="Q")
+            await runtime.source_sharing.share(origin, "content", "R", [{"scope_id": other.scope_id}])
+            assert (await runtime.profiles.flush(user)).current_cursor == 2
+            assert [source["name"] for source in generator.inputs[-1]] == [reply.source_id, question.source_id]
+            assert (await runtime.profiles.flush(other.scope_id)).current_cursor == 1
+            assert [source["content"] for source in generator.inputs[-1]] == ["Yes."]
+            assert (await runtime.profiles.flush(user)).status == "noop"
+
+    asyncio.run(run())
+
+
+def test_profile_validation_retry_must_not_resend_a_purged_source():
+    from pydantic_ai.messages import ModelResponse, TextPart
+    from pydantic_ai.models.function import FunctionModel
+
+    from powercontext.builtin.artifacts.profile.generation import LLMProfileGenerator
+    from powercontext.builtin.artifacts.profile.service import ProfileGenerationInput, ProfileGenerationOutput
+    from powercontext.builtin.inference.pydantic_ai import InferenceLimits, PydanticAIStructuredGenerator
+    from powercontext.builtin.runtime import InferenceConfig
+
+    async def run():
+        requests = 0
+
+        async def respond(messages, info):
+            nonlocal requests
+            requests += 1
+            assert runtime.source_sharing is not None
+            await runtime.source_sharing.purge(origin, "content", "M1")
+            return ModelResponse(parts=[TextPart('{"content": []}')])
+
+        raw = PydanticAIStructuredGenerator(
+            model=FunctionModel(respond),
+            instructions="Update profile",
+            input_type=ProfileGenerationInput,
+            output_type=ProfileGenerationOutput,
+            budget=InferenceConfig().generation_budget("profile.generate"),
+            operation="profile.generate",
+            limits=InferenceLimits(max_requests=2),
+        )
+        async with open_builtin_runtime(
+            BuiltinConfig(database=SQLiteConfig()), profile_generator=LLMProfileGenerator(raw)
+        ) as runtime:
+            assert runtime.profiles is not None
+            origin, user = await _scopes(runtime)
+            await runtime.profiles.put_policy(user, generation_enabled=True, expected_version=0)
+            await _shared(runtime, origin, user, "M1", "Friday works for Lin.")
+            with pytest.raises(InvalidRuntimeRequestError, match="no longer"):
+                await runtime.profiles.flush(user)
+            result = await runtime.profiles.flush(user)
+            assert result.previous_cursor == 0 and result.current_cursor == 1
+            assert result.artifact is None and requests == 1
+
+    asyncio.run(run())
+
+
+def test_topic_memory_and_plugin_keep_independent_progress_across_a_purged_reference(tmp_path):
+    from dataclasses import replace
+
+    from powercontext.builtin.persistence.cursors import SourceCursorRepository
+    from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
+    from powercontext.builtin.runtime.composition import open_builtin_contexts
+    from powercontext.builtin.runtime.topic_memory_processing import TopicMemoryAtomicPublisher, TopicMemoryProcessor
+    from tests.builtin.plugins.test_plugin_writer import REPORTS
+    from tests.builtin.runtime.test_topic_memory_processing import (
+        TopicMemoryGlobalOutput,
+        TopicMemoryProbe,
+        TopicMemoryProbeOutput,
+        _assignment,
+        _stages,
+    )
+    from tests.plugin_support import current, invoke, write_plugin
+
+    async def run():
+        config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'sources.db'}"))
+        directory = write_plugin(tmp_path / "plugins", "reports", REPORTS)
+        async with open_builtin_contexts(config) as contexts:
+            origin, user = await _scopes(contexts)
+            for text in ("Discard this.", "Keep this."):
+                row = await contexts.records.create_source(origin, "content", text)
+                await contexts.source_sharing.share(
+                    origin, "content", row.source_id, [{"scope_id": user, "subject_id": "lin"}]
+                )
+                if text == "Discard this.":
+                    await contexts.source_sharing.purge(origin, "content", row.source_id)
+            database = contexts.database
+            await invoke(database, directory, user)
+            assert (await current(database, "reports", user, "summary")).content.content == {"count": 1}
+            leases = ArtifactProcessingLeaseRepository()
+            async with database.transaction() as connection:
+                term = await leases.start_single_process_term(connection, "test-owner")
+            sources = contexts.repositories.sources
+            topics = contexts.repositories.topic_memories
+            stages = _stages(
+                probe=TopicMemoryProbeOutput(probes=(TopicMemoryProbe(query="keep", evidence_ids=("evidence-0002",)),)),
+                global_output=TopicMemoryGlobalOutput(proposals=()),
+            )
+            processor = TopicMemoryProcessor(
+                database=database,
+                sources=sources,
+                topics=topics,
+                stages=stages,
+                publisher=TopicMemoryAtomicPublisher(database, sources, topics, leases=leases),
+            )
+            assignment = replace(_assignment(term.fence("single-process"), through=2), scope_id=user)
+            assert (await processor.process(assignment)).outcome.value == "succeeded"
+            (item,) = stages.probe.inputs[0].evidence
+            visible = json.loads(item.content)
+            assert visible["content"] == "Keep this."
+            assert visible["metadata"]["scope_reference"]["subject_id"] == "lin"
+            async with database.transaction() as connection:
+                for binding in ("plugin:reports", assignment.binding_name):
+                    cursor = await SourceCursorRepository().load(connection, user, binding)
+                    assert cursor is not None and cursor.cursor.sequence == 2
+
+    asyncio.run(run())

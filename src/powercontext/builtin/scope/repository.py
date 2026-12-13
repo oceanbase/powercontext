@@ -61,7 +61,7 @@ def _without_reference_kind(kind: str | None):
 
 def _scope_projection(statement):
     """Read Scope metadata and its relationships in one ordered result."""
-    metadata = ("scope_id", "title", "summary", "parent_scope_id", "version")
+    metadata = ("scope_id", "title", "summary", "parent_scope_id", "version", "processing_enabled")
     selected = statement.with_only_columns(*(SCOPES_TABLE.c[name] for name in metadata)).cte("selected_scopes")
     scope_ids = select(selected.c.scope_id)
     context = SCOPE_CONTEXT_REFERENCES_TABLE.c
@@ -250,6 +250,7 @@ class ScopeRepository:
                 context_references=tuple(context_references[scope_id]),
                 external_references=tuple(external_references[scope_id]),
                 version=int(row["version"]),
+                processing_enabled=bool(row["processing_enabled"]),
             )
             for scope_id, row in descriptors.items()
         )
@@ -283,6 +284,7 @@ class ScopeRepository:
                 summary_search=draft.summary,
                 parent_scope_id=draft.parent_scope_id,
                 version=1,
+                processing_enabled=draft.processing_enabled,
             )
         )
         await self._replace_relationships(
@@ -323,6 +325,11 @@ class ScopeRepository:
                 summary_search=mutation.summary,
                 parent_scope_id=mutation.parent_scope_id,
                 version=mutation.expected_version + 1,
+                processing_enabled=(
+                    SCOPES_TABLE.c.processing_enabled
+                    if mutation.processing_enabled is None
+                    else mutation.processing_enabled
+                ),
             )
         )
         if result.rowcount != 1:

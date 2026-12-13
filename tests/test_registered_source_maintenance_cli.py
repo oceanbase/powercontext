@@ -53,6 +53,7 @@ def test_release140_compatibility_commands_preserve_source_and_share_full_upgrad
         connection.execute("INSERT INTO independent_extension VALUES ('keep')")
     original = runner.database.read_bytes()
     candidates = _candidate_rows(runner.database)
+    candidates["pc_candidate_versions"] = [(*row, None) for row in candidates["pc_candidate_versions"]]
 
     for command in ("processing-migrate", "atomic-memory-rebuild-projection", "atomic-memory-migrate"):
         result = CliRunner().invoke(cli, ["server", command, "--action", "apply", "--maintenance-confirmed"])
@@ -66,7 +67,7 @@ def test_release140_compatibility_commands_preserve_source_and_share_full_upgrad
     planned = CliRunner().invoke(cli, [*arguments, "plan", "--backup", "skip"])
     assert planned.exit_code == 0, planned.output
     plan = json.loads(planned.output)
-    assert plan["source_revision"] == "r1400" and plan["target_revision"] == "v1_6_0"
+    assert plan["source_revision"] == "r1400" and plan["target_revision"] == "000"
     assert plan["readiness_scope"] == "server"
     assert plan["compatibility_steps"] == []
     full = CliRunner().invoke(cli, ["server", "db-migrate", "plan", "--backup", "skip"])

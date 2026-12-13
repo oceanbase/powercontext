@@ -33,6 +33,7 @@ from powercontext.builtin.artifacts.atomic_memory.prefixed_extraction import (
 )
 from powercontext.builtin.artifacts.atomic_memory.summary import DESCRIPTION_RULES
 from powercontext.builtin.artifacts.atomic_memory.temporal import preserves_time_literals, source_time_literals
+from powercontext.builtin.artifacts.generation import SHARED_SOURCE_RULES
 from powercontext.builtin.artifacts.memory.prompts import MemoryExtractionProfile
 from powercontext.builtin.inference import InvalidInferenceOutputError, StructuredGenerator, TokenEstimator
 from powercontext.builtin.inference.budget import EffectiveRequestBudget
@@ -65,10 +66,10 @@ if TYPE_CHECKING:
         AtomicMemoryReconciliationOutput,
     )
 
-TIME_RULES = """
+TIME_RULES = f"""
 Resolve conflicting statements automatically, without approval, conflict markers or pending records.
-Compare explicit effective/event time first, then the source's own recording time, then journal_position.
-Do not invent a timestamp when no timestamp is provided. On equal times prefer new input; within one Source use
+{SHARED_SOURCE_RULES}
+Do not invent a timestamp when no timestamp is provided. Within one Source use
 meaningful content order and context, never candidate output order. Preserve future effective conditions and
 different applicability conditions. Late old evidence must not overwrite newer effective facts.
 Artifact publication/revision/migration time does not date its facts. Do not take the largest journal_position

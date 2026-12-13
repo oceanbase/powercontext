@@ -1056,6 +1056,9 @@ async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
                     ).wrap,
                 )
             )
+            from powercontext.server.factory import _start_sharing
+
+            await _start_sharing(resources, runtime, settings, access, principal)
             if metrics is None or stopped.is_set():
                 await stopped.wait()
             else:

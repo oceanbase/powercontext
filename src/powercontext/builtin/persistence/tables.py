@@ -100,6 +100,7 @@ SCOPES_TABLE = Table(
     Column("summary_search", _entry_text_type(), nullable=False),
     Column("parent_scope_id", identity_string(MAX_SCOPE_ID_LENGTH)),
     Column("version", Integer, nullable=False),
+    Column("processing_enabled", Boolean, nullable=False, server_default="1"),
     ForeignKeyConstraint(
         ("parent_scope_id",),
         ("pc_scopes.scope_id",),
@@ -178,7 +179,48 @@ SOURCES_TABLE = Table(
     Column("source_id", identity_string(MAX_SOURCE_ID_LENGTH), primary_key=True),
     Column("payload", _canonical_payload_type(), nullable=False),
     Column("journal_position", BigInteger, nullable=False),
+    Column("origin_scope_id", identity_string(MAX_SCOPE_ID_LENGTH)),
+    Column("origin_source_type", identity_string(MAX_SOURCE_TYPE_LENGTH)),
+    Column("origin_source_id", identity_string(MAX_SOURCE_ID_LENGTH)),
+    Column("origin_key", LargeBinary(32).with_variant(BINARY(32), "mysql")),
+    Column("source_state", String(16), nullable=False, server_default="active"),
+    Column("share_frozen", Boolean, nullable=False, server_default="0"),
     UniqueConstraint("scope_id", "journal_position", name="uq_pc_sources_scope_journal_position"),
+    Index("uq_pc_sources_scope_origin", "scope_id", "origin_key", unique=True),
+    Index("ix_pc_sources_origin", "origin_key"),
+)
+
+SOURCE_SUBSCRIPTIONS_TABLE = Table(
+    "pc_sources_subscriptions",
+    SHARED_METADATA,
+    Column("target_scope_id", identity_string(MAX_SCOPE_ID_LENGTH), primary_key=True),
+    Column("source_scope_id", identity_string(MAX_SCOPE_ID_LENGTH), primary_key=True),
+    Column("revision", BigInteger, primary_key=True),
+    Column("rule", String(16), nullable=False),
+    Column("subject_id", identity_string(256)),
+    Column("purpose", String(512)),
+    Column("authority", _canonical_payload_type()),
+    Column("start_after", BigInteger, nullable=False),
+    Column("stop_after", BigInteger),
+    Column("distribution_watermark", BigInteger, nullable=False),
+    Column("blocked_position", BigInteger),
+    Column("blocked_reason", String(128)),
+    Column("conflict_count", BigInteger, nullable=False, server_default="0"),
+    Column("last_conflict_position", BigInteger),
+    Column("last_conflict_reason", String(128)),
+    Index("ix_pc_sources_subscriptions_source", "source_scope_id", "target_scope_id", "revision"),
+    CheckConstraint("target_scope_id <> source_scope_id", name="ck_pc_sources_subscriptions_not_self"),
+    CheckConstraint("revision > 0 AND conflict_count >= 0", name="ck_pc_sources_subscriptions_counts"),
+    CheckConstraint(
+        "start_after >= 0 AND distribution_watermark >= start_after "
+        "AND (stop_after IS NULL OR distribution_watermark <= stop_after)",
+        name="ck_pc_sources_subscriptions_interval",
+    ),
+    CheckConstraint(
+        "rule IN ('all', 'related', 'stopped') AND (rule <> 'related' OR subject_id IS NOT NULL) "
+        "AND (rule <> 'stopped' OR (stop_after IS NOT NULL AND stop_after = start_after))",
+        name="ck_pc_sources_subscriptions_rule",
+    ),
 )
 
 SOURCE_JOURNAL_HEADS_TABLE = Table(
@@ -406,6 +448,7 @@ CANDIDATE_VERSIONS_TABLE = Table(
     Column("target_artifact_id", identity_string(MAX_ARTIFACT_ID_LENGTH)),
     Column("target_revision", Integer),
     Column("reason", _entry_text_type()),
+    Column("input_sources", _canonical_payload_type()),
     ForeignKeyConstraint(
         ("scope_id", "target_family", "target_artifact_id", "target_revision"),
         (
@@ -1140,6 +1183,7 @@ RECALL_EFFORT_DAILY_TABLE = Table(
 SHARED_TABLES = (
     SOURCE_JOURNAL_HEADS_TABLE,
     SOURCES_TABLE,
+    SOURCE_SUBSCRIPTIONS_TABLE,
     ARTIFACTS_TABLE,
     ARTIFACT_HANDLES_TABLE,
     ARTIFACT_HEADS_TABLE,

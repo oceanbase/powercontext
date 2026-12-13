@@ -17,8 +17,11 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from hashlib import sha256
 from typing import cast
 
+import rfc8785
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.artifacts import ArtifactRef
@@ -33,12 +36,20 @@ from powercontext.builtin.artifacts.handoff import (
     HandoffSourceCitation,
     HandoffSourceEvidence,
 )
+from powercontext.builtin.artifacts.handoff.generation_metadata import HandoffGenerationInputs
+from powercontext.builtin.artifacts.prompt import PromptError
 from powercontext.builtin.persistence.artifacts import ArtifactRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import RepositoryNotFoundError
-from powercontext.builtin.persistence.generation_sources import GenerationSourceAccess
+from powercontext.builtin.persistence.generation_sources import (
+    GenerationSourceAccess,
+    check_processing_inputs,
+    require_processing_enabled,
+)
+from powercontext.builtin.persistence.tables import SOURCES_TABLE
 from powercontext.builtin.source_eligibility import WorkingNoteUnavailableError
 from powercontext.errors import ArtifactNotFoundError
+from powercontext.sources import SourceRef
 
 
 class RelationalHandoffBackend:
@@ -59,8 +70,33 @@ class RelationalHandoffBackend:
         self._bound_connection = connection
         self._on_commit = on_commit
 
+    async def _require_inputs(self, connection: AsyncConnection, draft: HandoffArtifactDraft) -> None:
+        inputs = draft._generation_inputs
+        if inputs is None:
+            return
+        sources = self._artifacts.source_repository
+        if sources is None:
+            raise PromptError("invalid_handoff_generation")
+        columns = SOURCES_TABLE.c
+        rows = await connection.execute(
+            select(columns.source_type, columns.source_id, columns.journal_position).where(
+                columns.scope_id == self._scope_id, columns.journal_position.in_(inputs.positions)
+            )
+        )
+        by_position = {
+            row.journal_position: SourceRef(source_type=row.source_type, source_id=row.source_id) for row in rows
+        }
+        if len(by_position) != len(set(inputs.positions)):
+            raise PromptError("invalid_handoff_generation")
+        refs = tuple(by_position[position] for position in inputs.positions)
+        await check_processing_inputs(connection, self._scope_id, sources, refs, for_update=True)
+        dependencies = await sources.input_dependencies(connection, self._scope_id, refs)
+        if sha256(rfc8785.dumps(dependencies)).hexdigest() != inputs.digest:
+            raise PromptError("invalid_handoff_generation")
+
     async def create(self, artifact_id: str, draft: HandoffArtifactDraft, /) -> Handoff:
         async with self._database.connection(self._bound_connection) as connection:
+            await self._require_inputs(connection, draft)
             artifact = await self._artifacts.create(
                 connection,
                 self._scope_id,
@@ -74,6 +110,7 @@ class RelationalHandoffBackend:
 
     async def revise(self, base: Handoff, draft: HandoffArtifactDraft, /) -> Handoff:
         async with self._database.connection(self._bound_connection) as connection:
+            await self._require_inputs(connection, draft)
             artifact = await self._artifacts.revise(
                 connection,
                 self._scope_id,
@@ -134,6 +171,22 @@ class RelationalHandoffEvidenceResolver:
         self._sources = sources
         self._artifacts = artifacts
         self._bound_connection = connection
+
+    async def generation_inputs(
+        self, refs: tuple[SourceRef, ...], /, *, expected_version: int | None = None
+    ) -> tuple[int, HandoffGenerationInputs]:
+        async with self._database.connection(self._bound_connection) as connection:
+            version = await require_processing_enabled(connection, self._scope_id, expected_version=expected_version)
+            rows = await self._sources.require_for_generation(
+                connection, self._scope_id, refs, allow_working_notes=True
+            )
+            dependencies = await self._sources.repository.input_dependencies(
+                connection, self._scope_id, tuple(row.ref for row in rows)
+            )
+        return version, HandoffGenerationInputs(
+            positions=tuple(row.journal_position for row in rows),
+            digest=sha256(rfc8785.dumps(dependencies)).hexdigest(),
+        )
 
     async def resolve(self, citation: HandoffCitation, /) -> HandoffGenerationEvidence:
         return (await self.resolve_many((citation,)))[0]

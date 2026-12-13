@@ -924,6 +924,12 @@ def _source_record(
         content=content,
         metadata=metadata,
         position=stored.journal_position,
+        storage_kind="scope_reference" if stored.origin_ref else "inline",
+        origin_scope_id=stored.origin_scope_id,
+        origin_ref=stored.origin_ref,
+        reference_state="active" if stored.origin_ref else None,
+        subject_id=stored.subject_id,
+        purpose=stored.purpose,
         content_digest=_content_digest(content),
         handoff_receipt=isinstance(stored.value, ContentSource) and stored.value.handoff_receipt,
     )

@@ -98,7 +98,15 @@ def test_source_and_artifact_api_round_trip(tmp_path: Path) -> None:
                 "position",
                 "content_digest",
                 "receipt_identity",
+                "storage_kind",
+                "origin_scope_id",
+                "origin_ref",
+                "reference_state",
+                "subject_id",
+                "purpose",
             }
+            assert source.storage_kind == "inline"
+            assert source.origin_scope_id is source.origin_ref is source.reference_state is None
             null_source = await client.create_source(scope_id, CreateSourceRequest(content=None))
             assert null_source.content is None
             assert (await client.get_source(scope_id, "content", null_source.source_id)).content is None

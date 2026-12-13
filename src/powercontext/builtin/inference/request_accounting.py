@@ -48,6 +48,7 @@ from powercontext.builtin.inference.budget import (
     raise_if_rejected,
 )
 from powercontext.builtin.inference.errors import InferenceBudgetExceededError, InferenceConfigurationError
+from powercontext.builtin.inference.input_guard import check_retry_inputs
 from powercontext.builtin.inference.model_payload import PrivacyProtocol, contains_opaque_content
 from powercontext.builtin.inference.tokens import TokenEstimator, resolve_token_estimator
 
@@ -323,6 +324,12 @@ async def _admit_http_request(request: httpx2.Request) -> None:
         raise InferenceConfigurationError("budget-output-limit-required")
     _require_output_limit(exchange, max(outputs))
     _require_admission(exchange, estimate_http_request(body, estimator=exchange.estimator))
+    if exchange.sent_requests:
+        try:
+            await check_retry_inputs()
+        except Exception as error:
+            # A failed local check must not be retried as a network error by the SDK.
+            raise _admission_rejected_error("input-no-longer-available") from error
     exchange.sent_requests += 1
 
 
@@ -410,7 +417,7 @@ class BudgetedModel(WrapperModel):
             return InstrumentedModel(cls(model.wrapped), model.instrumentation_settings)
         return cls(model)
 
-    def _admit(
+    async def _admit(
         self,
         messages: list[ModelMessage],
         model_settings: ModelSettings | None,
@@ -428,6 +435,8 @@ class BudgetedModel(WrapperModel):
             else "retry_dispatch"
         )
         exchange.attempts += 1
+        if not self._http_accounting and exchange.sent_requests:
+            await check_retry_inputs()
         if not self._http_accounting and not self._cli_accounting:
             settings, parameters = self.wrapped.prepare_request(model_settings, model_request_parameters)
             estimate = estimate_outbound_request(messages, settings, parameters, estimator=exchange.estimator)
@@ -441,7 +450,7 @@ class BudgetedModel(WrapperModel):
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters,
     ) -> ModelResponse:
-        self._admit(messages, model_settings, model_request_parameters)
+        await self._admit(messages, model_settings, model_request_parameters)
         return await self.wrapped.request(messages, model_settings, model_request_parameters)
 
     @override
@@ -453,7 +462,7 @@ class BudgetedModel(WrapperModel):
         model_request_parameters: ModelRequestParameters,
         run_context: RunContext[Any] | None = None,
     ) -> AsyncGenerator[StreamedResponse]:
-        self._admit(messages, model_settings, model_request_parameters)
+        await self._admit(messages, model_settings, model_request_parameters)
         async with self.wrapped.request_stream(
             messages, model_settings, model_request_parameters, run_context
         ) as response_stream:

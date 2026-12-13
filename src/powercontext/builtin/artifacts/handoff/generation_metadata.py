@@ -41,6 +41,14 @@ class HandoffGenerationEnvelope(BaseModel):
     receipt: Annotated[str, Field(min_length=1, max_length=8192, repr=False)]
 
 
+class HandoffGenerationInputs(BaseModel):
+    """Signed journal positions and a digest of the original, complete evidence bindings."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    positions: tuple[Annotated[int, Field(gt=0)], ...] = Field(min_length=1, max_length=32)
+    digest: _Digest
+
+
 class HandoffGenerationOrigin(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
@@ -85,7 +93,14 @@ class HandoffGenerationReceipts:
             raise ValueError("Generation signing keys must contain at least 32 bytes; retain at most eight old keys")  # noqa: TRY003
         self._keys = tuple(hmac.digest(key, _PURPOSE.encode(), "sha256") for key in keys)
 
-    def issue(self, scope_id: str, selection: ResolvedPrompt, draft: BaseModel) -> HandoffGenerationEnvelope:
+    def issue(
+        self,
+        scope_id: str,
+        selection: ResolvedPrompt,
+        draft: BaseModel,
+        *,
+        inputs: HandoffGenerationInputs | None = None,
+    ) -> HandoffGenerationEnvelope:
         if selection.scope_id != scope_id or selection.key != "handoff.generate":
             raise PromptError("invalid_handoff_generation")
         origin = HandoffGenerationOrigin(
@@ -98,34 +113,47 @@ class HandoffGenerationReceipts:
             compiled_digest=selection.compiled_digest,
             original_draft_digest=handoff_draft_digest(draft),
         )
-        payload = _encode(rfc8785.dumps({"purpose": _PURPOSE, "origin": origin.model_dump(mode="json")}))
+        record = {"purpose": _PURPOSE, "origin": origin.model_dump(mode="json")}
+        if inputs is not None:
+            record["inputs"] = inputs.model_dump(mode="json")
+        payload = _encode(rfc8785.dumps(record))
         signature = _encode(hmac.digest(self._keys[0], payload.encode(), "sha256"))
         return HandoffGenerationEnvelope(receipt=f"{payload}.{signature}")
 
     def verify(
         self, scope_id: str, envelope: HandoffGenerationEnvelope, content: BaseModel
     ) -> HandoffGenerationMetadata:
+        return self.verify_with_inputs(scope_id, envelope, content)[0]
+
+    def verify_with_inputs(
+        self, scope_id: str, envelope: HandoffGenerationEnvelope, content: BaseModel
+    ) -> tuple[HandoffGenerationMetadata, HandoffGenerationInputs | None]:
         try:
-            origin = self._verify_origin(scope_id, envelope.receipt)
+            origin, inputs = self._verify_origin(scope_id, envelope.receipt)
         except (ValueError, TypeError, UnicodeError, binascii.Error):
             raise PromptError("invalid_handoff_generation") from None
         return HandoffGenerationMetadata(
             **origin.model_dump(mode="python"),
             edit_status="unchanged" if handoff_draft_digest(content) == origin.original_draft_digest else "edited",
-        )
+        ), inputs
 
-    def _verify_origin(self, scope_id: str, receipt: str) -> HandoffGenerationOrigin:
+    def _verify_origin(
+        self, scope_id: str, receipt: str
+    ) -> tuple[HandoffGenerationOrigin, HandoffGenerationInputs | None]:
         payload, signature = receipt.split(".")
         supplied = _decode(signature)
         if not any(hmac.compare_digest(hmac.digest(key, payload.encode(), "sha256"), supplied) for key in self._keys):
             raise ValueError("signature")
         decoded = json.loads(_decode(payload))
+        inputs = None
+        if "inputs" in decoded:
+            inputs = HandoffGenerationInputs.model_validate_json(json.dumps(decoded.pop("inputs")))
         if set(decoded) != {"purpose", "origin"} or decoded["purpose"] != _PURPOSE:
             raise ValueError("purpose")
         origin = HandoffGenerationOrigin.model_validate_json(json.dumps(decoded["origin"]))
         if origin.scope_id != scope_id:
             raise ValueError("scope")
-        return origin
+        return origin, inputs
 
 
 def _encode(value: bytes) -> str:

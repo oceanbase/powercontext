@@ -26,6 +26,7 @@ from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryGe
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError, GenerationConflictError
+from powercontext.builtin.persistence.generation_sources import require_processing_enabled
 from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
@@ -184,6 +185,7 @@ class TopicMemoryScopeProcessor:
             # Lock the Source head before the intent, matching capture's order.
             # SQLite's no-op UPDATE also establishes a real write transaction.
             await self._lock_source_head(connection, assignment.scope_id)
+            await require_processing_enabled(connection, assignment.scope_id, for_update=True)
             intent = await self._intents.load(connection, assignment.scope_id, assignment.binding_name, for_update=True)
             if intent is None or assignment.claimed_request_generation > intent.requested_generation:
                 raise TopicMemoryGenerationError("unaccepted_invocation")
@@ -247,6 +249,7 @@ class TopicMemoryScopeProcessor:
                 source_after = 0 if cursor is None else cursor.cursor.sequence
                 if source_after >= target.source_through:
                     await self._lock_source_head(connection, assignment.scope_id)
+                    await require_processing_enabled(connection, assignment.scope_id, for_update=True)
                     if self._commit_authorizer is not None:
                         await self._commit_authorizer(connection, assignment.scope_id, ())
                     await self._finish_target(connection, assignment, target)

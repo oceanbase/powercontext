@@ -29,6 +29,7 @@ from powercontext.builtin.artifacts.profile.models import (
 )
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.errors import RepositoryNotFoundError
+from powercontext.builtin.persistence.generation_sources import require_processing_enabled
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.profile import ProfilePolicyRepository
 from powercontext.builtin.records import BaseValueConflictError
@@ -57,7 +58,17 @@ async def decide_profile(service, connection, candidate_id, expected_version, *,
     cursor = await cursors.load(connection, service._scope_id, PROFILE_SOURCE_WINDOW_BINDING, for_update=True)
     if (0 if cursor is None else cursor.cursor.sequence) != proposal.source_window.after:
         raise BaseValueConflictError("profile_cursor", (service._scope_id,))
+    await require_processing_enabled(connection, service._scope_id, for_update=True)
     await policies.update(connection, policy, pending_candidate_id=None)
+    if not await service._candidates.inputs_available(
+        connection, service._scope_id, candidate, service._sources.repository
+    ):
+        # A rejected decision consumes its window. Loss of an input instead
+        # requires fresh evidence from this same cursor, even after a restart.
+        await intents.mark_dirty(connection, service._scope_id, PROFILE_SOURCE_WINDOW_BINDING)
+        return await service._candidates.reject(
+            connection, service._scope_id, candidate_id, expected_version, "source_input_unavailable"
+        )
     if reason is None:
         await service._validate_evidence(connection, candidate.sources, candidate.artifacts)
         try:

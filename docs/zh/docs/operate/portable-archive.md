@@ -78,15 +78,17 @@ powercontext archive restore ./backups/payments.pcb --yes
 
 | 归档保留 | 不随归档迁移（非可移植状态） |
 | --- | --- |
-| Scope identity、层级、context/external reference 与创建 identity | Scope access binding 与宿主本地默认选择 |
-| Source journal head、Source record 与引用的远程 Source Definition manifest | 搜索投影（projection）与索引 |
+| Scope identity、加工开关、层级、context/external reference 与创建 identity | Scope access binding 与宿主本地默认选择 |
+| Source journal head、Source record、共享引用、墓碑、加工游标、订阅修订及水位与引用的远程 Source Definition manifest | 搜索投影（projection）与索引 |
 | 已接受的 Memory evidence：逐 Source 的 declaration binding、引用 Definition manifest 及精确 revision 的 evidence snapshot | 目标环境当前 registry 声明（不覆盖已保存快照） |
-| Artifact Revision 及其时间戳、actor、回滚元数据；稳定句柄、lineage、跨 Scope 发布来源与 head | Source cursor 与 scheduler 状态 |
+| Artifact Revision 及其时间戳、actor、回滚元数据；稳定句柄、lineage、跨 Scope 发布来源与 head | scheduler 状态 |
 | Atomic Memory 合并关系与带合并输入标记的 lineage | External Skill 注册与宿主本地安装状态 |
-| Candidate version、decision head 及 evidence reference | Audit event、usage fact、evaluation receipt 与 restore receipt |
+| Candidate version、已记录的生成输入、decision head 及 evidence reference | Audit event、usage fact、evaluation receipt 与 restore receipt |
 | 托管 Skill 包的文件内容与 manifest；Artifact 标签 | 下载地址与主机本地 Skill 路径 |
 | Profile policy、Prompt revision 与 Topic Memory 发布元数据 | 目标环境的 embedding 配置 |
 | 作为 Source 保存的 Work contract、task outcome、Handoff boundary 与 receipt | Credential、bearer token、provider secret 与宿主本地 Skill 安装状态 |
+
+导出消费 Scope 时，请一并选择所有共享 Source 和订阅的来源 Scope。归档保留原始身份、journal 位置和待分发区间。依赖不完整时，导出和恢复都会拒绝操作。归档保留原授权标识，读取和分发时会在目标部署中复核这些标识。原授权过期或被撤销后，重新授权无法恢复旧引用的访问权。
 
 - **隐私与路径规范**：Source record 作为证据原样保留 capture metadata（如 Agent 写入的绝对工作目录 `cwd`），分享归档前请知悉其中包含的路径信息。导出与恢复均会拒绝任何 record 中形似凭据的字段，以及 Source 之外 record 中的主机绝对路径。
 - **Manifest 与版本化校验**：归档包含版本化 manifest（`format_version`、producer version、scope、计数、排除项与总 checksum）及 NDJSON record，逐条 digest 用于内容冲突比对，总 digest 用于校验流完整性。CSV 仅可用于有限分析，不可用于恢复。

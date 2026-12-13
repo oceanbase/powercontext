@@ -15,17 +15,21 @@
 
 """Schema-bound Profile generation; Source contents are untrusted evidence."""
 
+from powercontext.builtin.artifacts.generation import SHARED_SOURCE_RULES
 from powercontext.builtin.artifacts.profile.service import ProfileGenerationInput, ProfileGenerationOutput
 from powercontext.builtin.inference import StructuredGenerator
 
 PROFILE_INSTRUCTIONS_VERSION = "powercontext.profile.generate.v2"
 
-PROFILE_INSTRUCTIONS = """You are a user profile extraction specialist. Use the existing profile in previous_content and the new
+PROFILE_INSTRUCTIONS = (
+    """You are a user profile extraction specialist. Use the existing profile in previous_content and the new
 material in sources to extract and update the user profile for the current Scope.
-
+"""
+    f"{SHARED_SOURCE_RULES}\n"
+    """
 [Reference Topics]
-The following topics are for reference only. Select information supported by the actual material;
-do not force every category or field to be filled:
+The following topics are for reference only. Keep only information supported by the actual material.
+Do not force every category or field to be filled:
 
 - Basic information: name, age, gender, date of birth, nationality, ethnicity, and language.
 - Contact information: email, phone number, city, and province or state.
@@ -74,6 +78,7 @@ When no update is justified:
 
 Do not return an empty string or add changed, provenance, or other fields. The server supplies provenance and version metadata.
 """
+)
 
 
 class LLMProfileGenerator:

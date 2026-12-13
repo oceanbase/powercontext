@@ -2485,6 +2485,10 @@ pub enum Timezone {
 #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct ScopeDescriptor {
+    /// Allow Source-driven Artifact processing, subject to the configured family policies.
+    #[ts(optional)]
+    #[serde(rename = "processing_enabled", skip_serializing_if = "Option::is_none")]
+    pub processing_enabled: Option<bool>,
     #[serde(rename = "scope_id")]
     pub scope_id: String,
     #[serde(rename = "title")]
@@ -2519,6 +2523,7 @@ impl ScopeDescriptor {
         version: i64,
     ) -> ScopeDescriptor {
         ScopeDescriptor {
+            processing_enabled: None,
             scope_id,
             title,
             summary,

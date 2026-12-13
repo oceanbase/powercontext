@@ -322,6 +322,7 @@ from powercontext.builtin.runtime.topic_memory_recovery import TopicMemoryRecove
 from powercontext.builtin.runtime.topic_memory_search import TopicMemorySearcher
 from powercontext.builtin.scope import ScopeApplication, ScopeDescriptor, ScopeSelection
 from powercontext.builtin.scope.subject_sources import SubjectSourceService
+from powercontext.builtin.source_sharing import SourceSharingService
 from powercontext.builtin.sources import (
     CONTENT_SOURCE_ADAPTER,
     CONTENT_SOURCE_NAME,
@@ -4450,6 +4451,7 @@ class BuiltinRuntime:
         catalog_change_service: Callable[[str], CatalogChangeService] | None = None,
         profiles: RelationalProfileService | None = None,
         subject_sources: SubjectSourceService | None = None,
+        source_sharing: SourceSharingService | None = None,
         generation_service: GenerationServiceFactory | None = None,
         experience_recall: ExperienceRecall | None = None,
         skill_recall: SkillRecall | None = None,
@@ -4521,6 +4523,7 @@ class BuiltinRuntime:
         self._catalog_change_service = catalog_change_service
         self.profiles = profiles
         self.subject_sources = subject_sources
+        self.source_sharing = source_sharing
         self._generation_service = generation_service
         self._dream_service = dream_service
         self._review_action_authorizer: Callable[[str, str, Candidate[Any]], Awaitable[None]] | None = None

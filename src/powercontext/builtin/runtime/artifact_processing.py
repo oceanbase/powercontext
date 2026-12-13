@@ -92,6 +92,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     WorkerInitializerPreparation,
     processing_error_code,
 )
+from powercontext.builtin.runtime.processing_discovery import SourceProcessingPendingProvider, enabled_processing_scopes
 from powercontext.builtin.runtime.protocols import RuntimeSpan, RuntimeTracing
 from powercontext.builtin.runtime.worker_observability import (
     WorkerModelUsageCollector,
@@ -1222,7 +1223,11 @@ class ArtifactProcessingSupervisor:
                         and (row.scope_id not in state.retries or state.retries[row.scope_id].block is not None)
                         and row.last_auto_scan_generation != persisted.scan_generation
                     )
-                    eligible = frozenset(candidates)
+                    eligible = (
+                        await enabled_processing_scopes(connection, candidates, admit=True)
+                        if isinstance(binding.pending_provider, SourceProcessingPendingProvider)
+                        else frozenset(candidates)
+                    )
                     if candidates and binding.automatic_scope_filter is not None:
                         eligible &= await binding.automatic_scope_filter(connection, candidates)
                     for row in rows:
@@ -1400,6 +1405,11 @@ class ArtifactProcessingSupervisor:
             async with self._database.transaction() as connection:
                 fence = self._require_current_fence()
                 await self._leases.require_fence(connection, fence)
+                if isinstance(state.binding.pending_provider, SourceProcessingPendingProvider) and (
+                    scope not in await enabled_processing_scopes(connection, (scope,))
+                ):
+                    state.retries.pop(scope, None)
+                    continue
                 allowed = state.binding.invocation_scope_filter
                 if allowed is not None and scope not in await allowed(connection, (scope,)):
                     state.retries.pop(scope, None)

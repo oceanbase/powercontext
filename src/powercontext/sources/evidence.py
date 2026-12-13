@@ -96,6 +96,9 @@ class SourceEvidence(BaseModel):
     source_ref: SourceRef
     materialization: SourceMaterialization
     material_digest: str
+    verification: Literal["historical_binding_only"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     definition_name: str
     definition_version: str
     manifest_fingerprint: str | None = None
