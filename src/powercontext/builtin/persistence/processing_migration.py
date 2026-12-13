@@ -94,6 +94,12 @@ _STATE_COLUMNS = {
     "scan_in_progress": "BOOLEAN NOT NULL DEFAULT 0",
     "scan_upper_pending_sequence": "BIGINT NULL",
 }
+# Intent columns of later releases. An intents table created before them gets them here, derived from its counters.
+_INTENT_COLUMNS = {
+    "is_requested": "BOOLEAN NOT NULL DEFAULT 0",
+    "is_dirty": "BOOLEAN NOT NULL DEFAULT 0",
+}
+_INTENT_INDEXES = ("ix_pc_processing_intent_requested", "ix_pc_processing_intent_dirty")
 _NEW_TABLES = (SCHEMA, RECEIPTS, SEQUENCES, INTENTS, TARGETS)
 
 
@@ -110,9 +116,12 @@ class ProcessingMigrationPlan(BaseModel):
     phase: str
     required: bool
     missing_state_columns: tuple[str, ...]
+    missing_intent_columns: tuple[str, ...] = ()
     legacy_pending_count: int
     legacy_wave_count: int
     conservative_automatic_bindings: tuple[str, ...]
+    # Differences in existing tables that this migration does not repair. Apply refuses while any remain.
+    unsupported_schema: tuple[str, ...] = ()
 
 
 class ProcessingMigrationProgress(BaseModel):
@@ -136,18 +145,22 @@ async def plan_processing_migration(
     columns = await _columns(connection, STATES.name)
     marker = await _marker(connection)
     manifest = _manifest(config_manifest)
+    missing_intent_columns = await _missing_intent_columns(connection)
     return ProcessingMigrationPlan(
         phase="uninitialized" if marker is None else str(marker["phase"]),
         required=marker is None
         or marker["phase"] != "complete"
+        or bool(missing_intent_columns)
         or (
             config_manifest is not None
             and _deployment_manifest(str(marker["config_manifest"])) != _deployment_manifest(manifest)
         ),
         missing_state_columns=tuple(name for name in _STATE_COLUMNS if name not in columns),
+        missing_intent_columns=missing_intent_columns,
         legacy_pending_count=await _count_if_present(connection, PENDING),
         legacy_wave_count=await _count_if_present(connection, WAVES),
         conservative_automatic_bindings=_automatic_bindings(manifest),
+        unsupported_schema=tuple(await _schema_issues(connection, repairable=False)),
     )
 
 
@@ -240,12 +253,17 @@ async def apply_processing_migration(  # noqa: C901 - explicit durable maintenan
     config_manifest: Mapping[str, Any] | str | None = None,
     migration_id: str = "rfc1515",
     batch_size: int = 100,
+    add_intent_columns: bool = True,
 ) -> ProcessingMigrationProgress:
     """Apply one resumable step; caller commits this transaction before retry.
 
     A different manifest on an already migrated database is an offline mode
     switch. It requires a new migration ID and invalidates every old Lease, but
     never remaps domain inputs or increments accepted request counters again.
+
+    An existing intents table without the columns of a later release first
+    gets them, before any other step writes. ``add_intent_columns=False`` is
+    for a caller that adds and later removes those columns itself.
     """
 
     if not migration_id or len(migration_id) > 64:
@@ -253,6 +271,19 @@ async def apply_processing_migration(  # noqa: C901 - explicit durable maintenan
     if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size < 1:
         raise ProcessingSchemaNotReadyError(reason="Migration batch size must be a positive integer")
     manifest = _manifest(config_manifest)
+    # This migration creates its missing tables and adds the scan state columns. Any other difference
+    # in a table that already exists would only surface at verification, after Leases were invalidated
+    # and the phase advanced, so it is refused before the first write of every step.
+    unsupported = await _schema_issues(connection, repairable=False)
+    if unsupported:
+        raise ProcessingSchemaNotReadyError(
+            reason="The processing schema of this database is not supported by this release and this migration "
+            "does not upgrade it: " + "; ".join(unsupported) + ". Nothing was changed."
+        )
+    if add_intent_columns and await _intent_upgrade_pending(connection):
+        await _upgrade_intent_columns(connection)
+        marker = await _marker(connection)
+        return ProcessingMigrationProgress(phase="uninitialized" if marker is None else str(marker["phase"]))
     marker = await _marker(connection)
     if marker is None:
         await connection.run_sync(lambda sync: SCHEMA.create(sync, checkfirst=True))
@@ -603,15 +634,27 @@ async def _columns(connection: AsyncConnection, table_name: str) -> dict[str, di
     return {str(column["name"]): dict(column) for column in columns}
 
 
-async def _schema_issues(connection: AsyncConnection) -> list[str]:  # noqa: C901 - DDL postconditions
-    """Validate existing DDL, not merely the presence of an earlier ADD COLUMN."""
+async def _schema_issues(connection: AsyncConnection, *, repairable: bool = True) -> list[str]:  # noqa: C901 - DDL postconditions
+    """Validate existing DDL, not merely the presence of an earlier ADD COLUMN.
+
+    With ``repairable=False``, leave out what the migration brings itself: a
+    table that does not exist yet, a missing scan state column and a missing
+    intent column of a later release.
+    """
 
     problems: list[str] = []
     for table in (*_NEW_TABLES, STATES):
         columns = await _columns(connection, table.name)
+        if not columns and not repairable:
+            continue
         for expected in table.columns:
             actual = columns.get(expected.name)
             if actual is None:
+                if not repairable and (
+                    (table is STATES and expected.name in _STATE_COLUMNS)
+                    or (table is INTENTS and expected.name in _INTENT_COLUMNS)
+                ):
+                    continue
                 problems.append(f"missing {table.name}.{expected.name}")
                 continue
             mysql_boolean = (
@@ -632,11 +675,51 @@ async def _schema_issues(connection: AsyncConnection) -> list[str]:  # noqa: C90
             primary = await connection.run_sync(lambda sync, owned=table: inspect(sync).get_pk_constraint(owned.name))
             if tuple(primary.get("constrained_columns") or ()) != tuple(column.name for column in table.primary_key):
                 problems.append(f"incompatible primary key for {table.name}")
-    if not problems:
+    if not problems and (repairable or await _has_table(connection, INTENTS.name)):
         unique = await connection.run_sync(lambda sync: inspect(sync).get_unique_constraints(INTENTS.name))
         if not any(tuple(item.get("column_names") or ()) == ("pending_sequence",) for item in unique):
             problems.append("intent pending sequence is not unique")
     return problems
+
+
+async def _missing_intent_columns(connection: AsyncConnection) -> tuple[str, ...]:
+    columns = await _columns(connection, INTENTS.name)
+    return tuple(name for name in _INTENT_COLUMNS if columns and name not in columns)
+
+
+async def _intent_upgrade_pending(connection: AsyncConnection) -> bool:
+    if not await _has_table(connection, INTENTS.name):
+        return False
+    if await _missing_intent_columns(connection):
+        return True
+    indexes = await connection.run_sync(lambda sync: inspect(sync).get_indexes(INTENTS.name))
+    return not set(_INTENT_INDEXES) <= {index["name"] for index in indexes}
+
+
+async def _upgrade_intent_columns(connection: AsyncConnection) -> None:
+    """Add the intent columns of later releases, derive their values, then index them.
+
+    MySQL commits each DDL statement. The indexes come last, so an
+    interruption before them leaves the upgrade pending, and the next run
+    derives the values again before it indexes them.
+    """
+
+    for name in await _missing_intent_columns(connection):
+        # Names/definitions are fixed constants, never user SQL.
+        await connection.exec_driver_sql(f"ALTER TABLE {INTENTS.name} ADD COLUMN {name} {_INTENT_COLUMNS[name]}")
+    requested = INTENTS.c.requested_generation > INTENTS.c.handled_generation
+    dirty = INTENTS.c.dirty_generation > INTENTS.c.clean_generation
+    await connection.execute(
+        update(INTENTS)
+        .where(or_(INTENTS.c.is_requested != requested, INTENTS.c.is_dirty != dirty))
+        .values(is_requested=requested, is_dirty=dirty)
+    )
+    existing = {
+        index["name"] for index in await connection.run_sync(lambda sync: inspect(sync).get_indexes(INTENTS.name))
+    }
+    for index in INTENTS.indexes:
+        if index.name in _INTENT_INDEXES and index.name not in existing:
+            await connection.run_sync(lambda sync, owned=index: owned.create(sync))
 
 
 async def _has_table(connection: AsyncConnection, name: str) -> bool:

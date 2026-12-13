@@ -18,6 +18,7 @@ import asyncio
 import json
 import os
 import sqlite3
+from typing import Any
 
 import pytest
 from click import unstyle
@@ -26,6 +27,7 @@ from typer.testing import CliRunner
 from powercontext.builtin.persistence.bootstrap import MissingDatabaseError
 from powercontext.builtin.persistence.seekdb import LegacySeekDBDatabaseError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
+from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
 from powercontext.builtin.persistence.tables import BUILTIN_TABLES
 from powercontext.cli.app import create_cli
 from powercontext.server import cli as server_cli
@@ -208,3 +210,139 @@ def test_processing_maintenance_plan_leaves_the_stored_journal_mode_unchanged(tm
 async def _create_plain_database(config: SQLiteConfig) -> None:
     async with SQLiteProfile.open(config, tables=BUILTIN_TABLES):
         pass
+
+
+def _released_sdk_database(tmp_path, monkeypatch) -> tuple[SQLiteConfig, CliRunner, list[str]]:
+    """An unmanaged database as the 1.6.2 SDK leaves it: migrated, a Lease at generation 2, intents, no markers."""
+
+    path = tmp_path / "released-sdk.db"
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{path}")
+
+    async def setup():
+        async with (
+            SQLiteProfile.open(config, tables=BUILTIN_TABLES) as profile,
+            profile.database.transaction() as connection,
+        ):
+            await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "holder")
+
+    asyncio.run(setup())
+    _isolate_server_environment(monkeypatch, config)
+    runner, command = CliRunner(), ["server", "processing-migrate"]
+    migrated = runner.invoke(create_cli([app]), [*command, "--action", "apply", "--maintenance-confirmed"])
+    assert migrated.exit_code == 0, migrated.output
+    with sqlite3.connect(path) as connection:
+        for marker in ("requested", "dirty"):
+            connection.execute(f"DROP INDEX ix_pc_processing_intent_{marker}")
+            connection.execute(f"ALTER TABLE pc_artifact_processing_intents DROP COLUMN is_{marker}")
+        # Pending work of every kind: requested, dirty, both, and handled.
+        for sequence, (scope, requested, handled, dirty, clean) in enumerate(
+            (("requested", 2, 1, 0, 0), ("dirty", 0, 0, 3, 1), ("both", 1, 0, 1, 0), ("handled", 1, 1, 2, 2)), 1
+        ):
+            connection.execute(
+                "INSERT INTO pc_artifact_processing_intents (binding_name, scope_id, pending_sequence, "
+                "requested_generation, handled_generation, dirty_generation, clean_generation) VALUES (?,?,?,?,?,?,?)",
+                ("memory-source-window", scope, sequence, requested, handled, dirty, clean),
+            )
+        connection.execute(
+            "INSERT OR REPLACE INTO pc_artifact_processing_sequences (singleton, sequence) VALUES (1, 4)"
+        )
+    return config, runner, command
+
+
+def _processing_state(config: SQLiteConfig) -> dict[str, Any]:
+    with sqlite3.connect(config.url.removeprefix("sqlite+aiosqlite:///")) as connection:
+        return {
+            "leases": connection.execute(
+                "SELECT supervisor_group, supervisor_generation FROM pc_artifact_processing_leases"
+            ).fetchall(),
+            "marker": connection.execute("SELECT phase, migration_id FROM pc_artifact_processing_schema").fetchall(),
+            "dump": tuple(connection.iterdump()),
+        }
+
+
+def _markers(config: SQLiteConfig) -> dict[str, tuple[int, int]]:
+    with sqlite3.connect(config.url.removeprefix("sqlite+aiosqlite:///")) as connection:
+        rows = connection.execute("SELECT scope_id, is_requested, is_dirty FROM pc_artifact_processing_intents")
+        indexes = {row[1] for row in connection.execute("PRAGMA index_list(pc_artifact_processing_intents)")}
+    assert {"ix_pc_processing_intent_requested", "ix_pc_processing_intent_dirty"} <= indexes
+    return {scope: (requested, dirty) for scope, requested, dirty in rows}
+
+
+_DERIVED_MARKERS = {"requested": (1, 0), "dirty": (0, 1), "both": (1, 1), "handled": (0, 0)}
+
+
+@pytest.mark.parametrize("mode_switch", [False, True])
+def test_processing_maintenance_adds_the_intent_markers_of_a_released_sdk_database(tmp_path, monkeypatch, mode_switch):
+    config, runner, command = _released_sdk_database(tmp_path, monkeypatch)
+    cli = create_cli([app])
+    identity = ["--migration-id", "mode-switch"] if mode_switch else []
+    if mode_switch:
+        monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SUPERVISOR_MODE", "dedicated")
+    before = _processing_state(config)
+    assert before["leases"] == [("global", 2)] and before["marker"] == [("complete", "rfc1515")]
+
+    plan = runner.invoke(cli, [*command, "--action", "plan", *identity])
+    assert plan.exit_code == 0, plan.output
+    planned = json.loads(plan.output)
+    assert planned["required"] is True and planned["unsupported_schema"] == []
+    assert planned["missing_intent_columns"] == ["is_requested", "is_dirty"]
+    # Planning reads only.
+    assert _processing_state(config) == before
+
+    applied = runner.invoke(cli, [*command, "--action", "apply", "--maintenance-confirmed", *identity])
+    assert applied.exit_code == 0, applied.output
+    assert json.loads(applied.output) == {"ready": True, "issues": []}
+    assert _markers(config) == _DERIVED_MARKERS
+    after = _processing_state(config)
+    # Only a mode switch invalidates the Lease, and only once.
+    assert after["leases"] == [("global", 3 if mode_switch else 2)]
+    assert after["marker"] == [("complete", "mode-switch" if mode_switch else "rfc1515")]
+
+    replanned = json.loads(runner.invoke(cli, [*command, "--action", "plan", *identity]).output)
+    assert replanned["required"] is False and replanned["missing_intent_columns"] == []
+    again = runner.invoke(cli, [*command, "--action", "apply", "--maintenance-confirmed", *identity])
+    assert again.exit_code == 0, again.output
+    assert _processing_state(config)["dump"] == after["dump"]
+
+
+def test_processing_maintenance_derives_markers_left_unset_by_an_interrupted_upgrade(tmp_path, monkeypatch):
+    config, runner, command = _released_sdk_database(tmp_path, monkeypatch)
+    with sqlite3.connect(config.url.removeprefix("sqlite+aiosqlite:///")) as connection:
+        # MySQL commits each ADD COLUMN; an interruption right after them leaves every marker at its default.
+        for marker in ("is_requested", "is_dirty"):
+            connection.execute(
+                f"ALTER TABLE pc_artifact_processing_intents ADD COLUMN {marker} BOOLEAN NOT NULL DEFAULT 0"
+            )
+
+    planned = json.loads(runner.invoke(create_cli([app]), [*command, "--action", "plan"]).output)
+    assert planned["required"] is False and planned["missing_intent_columns"] == []
+    applied = runner.invoke(create_cli([app]), [*command, "--action", "apply", "--maintenance-confirmed"])
+    assert applied.exit_code == 0, applied.output
+    assert _markers(config) == _DERIVED_MARKERS
+    assert _processing_state(config)["leases"] == [("global", 2)]
+
+
+@pytest.mark.parametrize("mode_switch", [False, True])
+def test_processing_maintenance_refuses_a_schema_it_cannot_upgrade_before_changing_anything(
+    tmp_path, monkeypatch, mode_switch
+):
+    config, runner, command = _released_sdk_database(tmp_path, monkeypatch)
+    cli = create_cli([app])
+    with sqlite3.connect(config.url.removeprefix("sqlite+aiosqlite:///")) as connection:
+        # A difference in an existing table that this migration does not repair.
+        connection.execute("ALTER TABLE pc_artifact_processing_migration_receipts DROP COLUMN source_through")
+    identity = ["--migration-id", "mode-switch"] if mode_switch else []
+    if mode_switch:
+        monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SUPERVISOR_MODE", "dedicated")
+    before = _processing_state(config)
+
+    plan = runner.invoke(cli, [*command, "--action", "plan", *identity])
+    assert plan.exit_code == 1, plan.output
+    planned = json.loads(plan.output)
+    assert planned["unsupported_schema"] == ["missing pc_artifact_processing_migration_receipts.source_through"]
+    for _ in range(2):
+        refused = runner.invoke(cli, [*command, "--action", "apply", "--maintenance-confirmed", *identity])
+        assert refused.exit_code == 1, refused.output
+        assert "Nothing was changed" in refused.output
+        # Neither the markers nor the Lease or the phase changed.
+        assert _processing_state(config) == before

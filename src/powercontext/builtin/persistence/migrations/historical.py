@@ -299,7 +299,11 @@ def _processing(  # noqa: C901 -- Recover the temporary column before completing
         while True:
             progress = finish(
                 apply_processing_migration(
-                    pinned(connection), config_manifest=manifest, migration_id="historical-server-adoption"
+                    pinned(connection),
+                    config_manifest=manifest,
+                    migration_id="historical-server-adoption",
+                    # This conversion adds the marker columns and drops them again; it owns them.
+                    add_intent_columns=False,
                 )
             )
             if progress.complete:

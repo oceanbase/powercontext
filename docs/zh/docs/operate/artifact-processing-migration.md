@@ -21,6 +21,10 @@ description: "在启动 Supervisor 前迁移已有的 Artifact 后台处理状�
    powercontext server processing-migrate --action plan --env-file .env
    ```
 
+   早期版本写入的数据库可能缺少本版本新增的 intent 列。计划在 `missing_intent_columns` 中列出这些列，并报告 `required: true`。`apply` 在执行其他任何步骤之前补上这些列，根据已有计数器推导它们的值并建立索引；配置不变时不会使任何 Lease 失效。
+
+   计划在 `unsupported_schema` 中列出已有处理表里的其他差异，本迁移不修复这些差异，此时命令以非零状态退出。`apply` 在改动任何内容之前拒绝这样的数据库：不会使任何 Lease 失效，迁移阶段保持原状。
+
 2. **停机与备份**：在执行写入前，手动完成以下准备工作：
    - 备份数据库；
    - 停止全部旧后台候选进程及 Worker，并停用自动重启；

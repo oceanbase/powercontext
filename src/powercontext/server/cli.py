@@ -43,6 +43,7 @@ from powercontext.builtin.persistence.bootstrap import (
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig, OceanBaseProfile
 from powercontext.builtin.persistence.oceanbase.atomic_memory_index import OceanBaseAtomicMemoryIndex
 from powercontext.builtin.persistence.processing_migration import (
+    ProcessingSchemaNotReadyError,
     apply_processing_migration,
     plan_processing_migration,
     verify_processing_migration,
@@ -309,16 +310,22 @@ async def _processing_maintenance(
             async with profile.database.transaction() as connection:
                 plan = await plan_processing_migration(connection, config_manifest=manifest)
             typer.echo(plan.model_dump_json())
-            return True
+            # A schema this migration cannot upgrade is reported by the plan, not first by a failed apply.
+            return not plan.unsupported_schema
         if action == "apply":
             while True:
-                async with profile.database.transaction() as connection:
-                    progress = await apply_processing_migration(
-                        connection,
-                        config_manifest=manifest,
-                        migration_id=migration_id,
-                        batch_size=batch_size,
-                    )
+                try:
+                    async with profile.database.transaction() as connection:
+                        progress = await apply_processing_migration(
+                            connection,
+                            config_manifest=manifest,
+                            migration_id=migration_id,
+                            batch_size=batch_size,
+                        )
+                except ProcessingSchemaNotReadyError as error:
+                    # The step that raised was rolled back; earlier steps stay committed and resumable.
+                    typer.echo(error.reason, err=True)
+                    return False
                 if progress.complete:
                     break
         async with profile.database.transaction() as connection:
