@@ -315,9 +315,10 @@ const atomicMemoryReference = z.object({
 })
 const artifactReference = z.object({
   family: z.string().min(1).max(128), artifact_id: z.string().min(1).max(128), revision: z.number().int().min(1),
-}).describe('Exact Artifact reference as {family, artifact_id, revision}; no other fields are accepted.')
-const sourceReference = z.object({ name: z.string(), source_id: z.string() })
-  .describe('Copy the exact returned data.source object, including name and source_id.')
+}).strict().describe('Exact Artifact reference as {family, artifact_id, revision}; no other fields are accepted.')
+const sourceReference = z.object({ name: z.string(), source_id: z.string(), locator: jsonObject().nullable().optional() })
+  .describe('Copy the exact returned data.source object, including name and source_id and optional locator.')
+const generationSourceReference = sourceReference.strict()
 const handoffEvidence = z.union([
   z.object({ kind: z.literal('source'), source_ref: sourceReference }),
   z.object({ kind: z.literal('artifact'), artifact_ref: jsonObject() }),
@@ -551,6 +552,7 @@ function createTools(runtime: Runtime) {
         rollover_reasons: handoffRolloverReasons.optional(),
       },
       operationId: 'activate_handoff',
+      client: runtime.generationClient,
       payload: (args) => ({
         boundary_source: args.boundary_source,
         objective: args.objective,
@@ -571,6 +573,7 @@ function createTools(runtime: Runtime) {
         rollover_reasons: handoffRolloverReasons.optional(),
       },
       operationId: 'prepare_handoff',
+      client: runtime.generationClient,
       payload: (args) => ({
         objective: args.objective,
         evidence: args.evidence,
@@ -631,7 +634,7 @@ function createTools(runtime: Runtime) {
         'Experience; set it only to replace an existing one, as {family: "experience", artifact_id, revision}.',
       client: runtime.generationClient,
       args: {
-        source_refs: z.array(jsonObject()),
+        source_refs: z.array(generationSourceReference),
         artifact_refs: z.array(artifactReference),
         target: artifactReference.optional(),
         reason: z.string().optional(),
@@ -658,7 +661,7 @@ function createTools(runtime: Runtime) {
       client: runtime.generationClient,
       args: {
         origin: z.enum(['experience', 'source', 'usage']),
-        source_refs: z.array(jsonObject()),
+        source_refs: z.array(generationSourceReference),
         artifact_refs: z.array(artifactReference),
         target: artifactReference.optional(),
         reason: z.string().optional(),

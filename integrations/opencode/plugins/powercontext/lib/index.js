@@ -36,7 +36,7 @@ var ClientError = class extends Error {
 		this.requestId = requestId;
 	}
 };
-var UnavailableError = class extends ClientError {
+var TransportError = class extends ClientError {
 	path;
 	constructor(path, cause) {
 		super(`request to ${path} failed`);
@@ -44,6 +44,8 @@ var UnavailableError = class extends ClientError {
 		this.cause = cause;
 	}
 };
+var UnavailableError = class extends TransportError {};
+var RequestTimeoutError = class extends UnavailableError {};
 var InvalidResponseError = class extends ClientError {
 	constructor(path, requestId) {
 		super(`response from ${path} violated the API schema`, requestId);
@@ -2086,8 +2088,9 @@ var PowerContextClient = class {
 		if (!(id in OPERATIONS)) throw new UnknownOperationError(id);
 		const spec = OPERATIONS[id];
 		const prepared = prepareRequest(spec, payload);
+		const timeoutSignal = createTimeoutSignal(this.options.requestTimeoutMs);
 		try {
-			const response = await this.fetchImpl(this.url(prepared), this.init(spec, prepared, signal));
+			const response = await this.fetchImpl(this.url(prepared), this.init(spec, prepared, combineSignals(signal ? [timeoutSignal, signal] : [timeoutSignal])));
 			const success = response.status >= 200 && response.status < 300 || hasStatus(spec.successStatuses, response.status);
 			if (isRedirect(response.status) && !success) throw new InvalidResponseError(spec.path);
 			const bytes = await readLimitedBody(response);
@@ -2127,6 +2130,7 @@ var PowerContextClient = class {
 			}
 		} catch (error) {
 			if (error instanceof ServerResponseError || error instanceof InvalidResponseError || error instanceof UnknownOperationError) throw error;
+			if (timeoutSignal.aborted && !signal?.aborted) throw new RequestTimeoutError(prepared.path, error);
 			throw new UnavailableError(prepared.path, error);
 		}
 	}
@@ -2141,13 +2145,11 @@ var PowerContextClient = class {
 			...request.headers
 		};
 		if (this.options.authorization) headers.Authorization = this.options.authorization;
-		const signals = [createTimeoutSignal(this.options.requestTimeoutMs)];
-		if (signal) signals.push(signal);
 		const init = {
 			method: spec.method,
 			headers,
 			redirect: "manual",
-			signal: combineSignals(signals)
+			signal
 		};
 		if (spec.location === "body") {
 			headers["Content-Type"] = "application/json";
@@ -2412,6 +2414,18 @@ function errorResult(error) {
 		message: "PowerContext is unavailable; continue the task."
 	};
 }
+function unknownWriteOutcome(operationId) {
+	if (operationId === "generate_experience" || operationId === "generate_skill") return {
+		ok: false,
+		code: "unknown_write_outcome",
+		message: "Generation timed out. Use pc_review_list with status \"pending\" and again with status \"approved\" to check for the candidate. Empty results leave the write outcome unknown. Retrying may create a duplicate."
+	};
+	if (operationId === "activate_handoff") return {
+		ok: false,
+		code: "unknown_write_outcome",
+		message: "Handoff activation timed out. Its boundary may already be consumed and a Draft may exist. Do not retry activation for this boundary."
+	};
+}
 function scopedPayload(operationId, payload, scopeId) {
 	const mode = OPERATIONS[operationId].scopeMode;
 	return mode === "selection" ? {
@@ -2442,6 +2456,7 @@ async function invokeOperation(client, operationId, payload, scopeId, signal) {
 			data: result.value
 		};
 	} catch (error) {
+		if (error instanceof RequestTimeoutError) return unknownWriteOutcome(operationId) ?? errorResult(error);
 		return errorResult(error);
 	}
 }
@@ -2873,11 +2888,13 @@ const artifactReference = z.object({
 	family: z.string().min(1).max(128),
 	artifact_id: z.string().min(1).max(128),
 	revision: z.number().int().min(1)
-}).describe("Exact Artifact reference as {family, artifact_id, revision}; no other fields are accepted.");
+}).strict().describe("Exact Artifact reference as {family, artifact_id, revision}; no other fields are accepted.");
 const sourceReference = z.object({
 	name: z.string(),
-	source_id: z.string()
-}).describe("Copy the exact returned data.source object, including name and source_id.");
+	source_id: z.string(),
+	locator: jsonObject().nullable().optional()
+}).describe("Copy the exact returned data.source object, including name and source_id and optional locator.");
+const generationSourceReference = sourceReference.strict();
 const handoffEvidence = z.union([z.object({
 	kind: z.literal("source"),
 	source_ref: sourceReference
@@ -3153,6 +3170,7 @@ function createTools(runtime) {
 				rollover_reasons: handoffRolloverReasons.optional()
 			},
 			operationId: "activate_handoff",
+			client: runtime.generationClient,
 			payload: (args) => ({
 				boundary_source: args.boundary_source,
 				objective: args.objective,
@@ -3168,6 +3186,7 @@ function createTools(runtime) {
 				rollover_reasons: handoffRolloverReasons.optional()
 			},
 			operationId: "prepare_handoff",
+			client: runtime.generationClient,
 			payload: (args) => ({
 				objective: args.objective,
 				evidence: args.evidence,
@@ -3220,7 +3239,7 @@ function createTools(runtime) {
 			description: "Generate a proposed PowerContext Experience from exact evidence only when the user requests generation. Report the returned status. The Scope policy can approve a new Experience. Review mutations are not exposed as model tools in this host. Omit target to create a new Experience; set it only to replace an existing one, as {family: \"experience\", artifact_id, revision}.",
 			client: runtime.generationClient,
 			args: {
-				source_refs: z.array(jsonObject()),
+				source_refs: z.array(generationSourceReference),
 				artifact_refs: z.array(artifactReference),
 				target: artifactReference.optional(),
 				reason: z.string().optional()
@@ -3248,7 +3267,7 @@ function createTools(runtime) {
 					"source",
 					"usage"
 				]),
-				source_refs: z.array(jsonObject()),
+				source_refs: z.array(generationSourceReference),
 				artifact_refs: z.array(artifactReference),
 				target: artifactReference.optional(),
 				reason: z.string().optional()

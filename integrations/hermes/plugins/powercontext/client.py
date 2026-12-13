@@ -117,6 +117,13 @@ class PowerContextTransportError(PowerContextError):
     """A transport or timeout failure before a valid response was received."""
 
 
+class PowerContextRequestTimeoutError(PowerContextTransportError):
+    """The client deadline elapsed before the Server returned a complete response."""
+
+    def __init__(self) -> None:
+        super().__init__("PowerContext request failed")
+
+
 class PowerContextInvalidResponseError(PowerContextError):
     """A successful HTTP response that violates the PowerContext response contract."""
 
@@ -234,7 +241,10 @@ class PowerContextClient:
                 code=code,
                 message=message,
             ) from error
-        except (OSError, TimeoutError, URLError) as error:
+        except OSError as error:
+            cause = error.reason if isinstance(error, URLError) else error
+            if isinstance(cause, TimeoutError):
+                raise PowerContextRequestTimeoutError from error
             raise PowerContextTransportError("PowerContext request failed") from error  # noqa: TRY003
 
         if len(raw) > MAX_RESPONSE_BYTES:

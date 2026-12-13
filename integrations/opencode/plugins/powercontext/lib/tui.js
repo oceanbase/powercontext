@@ -36,7 +36,7 @@ var ClientError = class extends Error {
 		this.requestId = requestId;
 	}
 };
-var UnavailableError = class extends ClientError {
+var TransportError = class extends ClientError {
 	path;
 	constructor(path, cause) {
 		super(`request to ${path} failed`);
@@ -44,6 +44,8 @@ var UnavailableError = class extends ClientError {
 		this.cause = cause;
 	}
 };
+var UnavailableError = class extends TransportError {};
+var RequestTimeoutError = class extends UnavailableError {};
 var InvalidResponseError = class extends ClientError {
 	constructor(path, requestId) {
 		super(`response from ${path} violated the API schema`, requestId);
@@ -2086,8 +2088,9 @@ var PowerContextClient = class {
 		if (!(id in OPERATIONS)) throw new UnknownOperationError(id);
 		const spec = OPERATIONS[id];
 		const prepared = prepareRequest(spec, payload);
+		const timeoutSignal = createTimeoutSignal(this.options.requestTimeoutMs);
 		try {
-			const response = await this.fetchImpl(this.url(prepared), this.init(spec, prepared, signal));
+			const response = await this.fetchImpl(this.url(prepared), this.init(spec, prepared, combineSignals(signal ? [timeoutSignal, signal] : [timeoutSignal])));
 			const success = response.status >= 200 && response.status < 300 || hasStatus(spec.successStatuses, response.status);
 			if (isRedirect(response.status) && !success) throw new InvalidResponseError(spec.path);
 			const bytes = await readLimitedBody(response);
@@ -2127,6 +2130,7 @@ var PowerContextClient = class {
 			}
 		} catch (error) {
 			if (error instanceof ServerResponseError || error instanceof InvalidResponseError || error instanceof UnknownOperationError) throw error;
+			if (timeoutSignal.aborted && !signal?.aborted) throw new RequestTimeoutError(prepared.path, error);
 			throw new UnavailableError(prepared.path, error);
 		}
 	}
@@ -2141,13 +2145,11 @@ var PowerContextClient = class {
 			...request.headers
 		};
 		if (this.options.authorization) headers.Authorization = this.options.authorization;
-		const signals = [createTimeoutSignal(this.options.requestTimeoutMs)];
-		if (signal) signals.push(signal);
 		const init = {
 			method: spec.method,
 			headers,
 			redirect: "manual",
-			signal: combineSignals(signals)
+			signal
 		};
 		if (spec.location === "body") {
 			headers["Content-Type"] = "application/json";
@@ -2350,6 +2352,18 @@ function errorResult(error) {
 		message: "PowerContext is unavailable; continue the task."
 	};
 }
+function unknownWriteOutcome(operationId) {
+	if (operationId === "generate_experience" || operationId === "generate_skill") return {
+		ok: false,
+		code: "unknown_write_outcome",
+		message: "Generation timed out. Use pc_review_list with status \"pending\" and again with status \"approved\" to check for the candidate. Empty results leave the write outcome unknown. Retrying may create a duplicate."
+	};
+	if (operationId === "activate_handoff") return {
+		ok: false,
+		code: "unknown_write_outcome",
+		message: "Handoff activation timed out. Its boundary may already be consumed and a Draft may exist. Do not retry activation for this boundary."
+	};
+}
 function scopedPayload(operationId, payload, scopeId) {
 	const mode = OPERATIONS[operationId].scopeMode;
 	return mode === "selection" ? {
@@ -2380,6 +2394,7 @@ async function invokeOperation(client, operationId, payload, scopeId, signal) {
 			data: result.value
 		};
 	} catch (error) {
+		if (error instanceof RequestTimeoutError) return unknownWriteOutcome(operationId) ?? errorResult(error);
 		return errorResult(error);
 	}
 }

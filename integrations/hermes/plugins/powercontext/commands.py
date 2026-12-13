@@ -21,7 +21,7 @@ import logging
 import shlex
 from typing import Any
 
-from .client import MEMORY_PROTOCOL_RECOVERY, PowerContextError, PowerContextHTTPError
+from .client import MEMORY_PROTOCOL_RECOVERY, PowerContextError, PowerContextHTTPError, PowerContextRequestTimeoutError
 from .helpers import (
     DEFAULT_RETRIEVAL_LIMIT,
     as_int,
@@ -38,6 +38,12 @@ except ImportError:  # pragma: no cover - test/standalone fallback.
 
 
 logger = logging.getLogger(__name__)
+
+_GENERATION_OPERATIONS = frozenset({"generate_experience", "generate_skill"})
+_UNKNOWN_GENERATION_WRITE_OUTCOME = (
+    'Generation timed out. Use powercontext_list_candidates with status "pending" and again with status "approved" '
+    "to check for the candidate. Empty results leave the write outcome unknown. Retrying may create a duplicate."
+)
 
 POWERCONTEXT_SUBCOMMANDS = (
     "status",
@@ -1145,4 +1151,9 @@ def handle_tool_call(provider: Any, tool_name: str, args: dict[str, Any], **kwar
         if isinstance(error, PowerContextError) and domain_result is None:
             _emit_failure_diagnostic(provider, "tool_call", error)
         logger.debug("PowerContext tool %s failed: %s", tool_name, error)
+        if (
+            isinstance(error, PowerContextRequestTimeoutError)
+            and OPERATION_TOOL_MAP.get(tool_name) in _GENERATION_OPERATIONS
+        ):
+            return json.dumps({"error": _UNKNOWN_GENERATION_WRITE_OUTCOME, "code": "unknown_write_outcome"})
         return domain_result or tool_error(f"PowerContext operation failed: {error}")
