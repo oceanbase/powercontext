@@ -6,12 +6,12 @@ checked-in assets in `plugins/knowledge-base/ui`; production does not require No
 From the repository root, with Node 22:
 
 ```sh
-npm ci --prefix frontend/knowledge-base
-npm run build --prefix frontend/knowledge-base
+npm ci --prefix plugins/knowledge-base/frontend
+npm run build --prefix plugins/knowledge-base/frontend
 ```
 
 Commit the source, lockfile and rebuilt assets together. The knowledge-base CI job rebuilds and checks for drift.
-Keep `node_modules` outside the plugin directory: the framework hashes the complete plugin directory when loading it.
+Keep `node_modules` under `frontend/` and deploy from a clean checkout: the framework excludes `frontend/` from the plugin version via `.pluginignore`, but a plain copy still puts `node_modules` on disk.
 The build emits a classic script for the opaque-origin iframe, keeps third-party license notices, and checks the
 framework's 5 MiB per-asset limit.
 

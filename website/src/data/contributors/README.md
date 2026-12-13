@@ -1,6 +1,6 @@
 # Contributor records
 
-This directory contains a reviewed snapshot of public oceanbase/powercontext activity through December 2, 2026. It includes issue reporters, PR authors, Git authors and co-authors. A shared commit can appear in more than one profile. An authored PR does not imply that it merged.
+This directory contains a reviewed snapshot of public oceanbase/powercontext activity with issue and PR activity refreshed on December 7, 2026 and Git commits through the v1.6.2 preparation baseline `68b0ededcf5f6d82095ba59f35eef06d88057bc6`. It includes issue reporters, PR authors, Git authors and co-authors. A shared commit can appear in more than one profile. An authored PR does not imply that it merged. Automated dependency-update accounts and AI assistant co-author trailers are not added as personal profiles.
 
 Each row in records.jsonl identifies a GitHub issue, pull request or commit. Each row in people.jsonl references its records and one representative contribution supporting its bilingual nickname. Keep serial numbers stable when adding records or resolving aliases. Preserve unlinked Git signatures until an account association can be verified. These entries use an initial instead of another person's avatar.
 

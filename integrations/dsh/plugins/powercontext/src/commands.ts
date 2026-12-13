@@ -126,6 +126,24 @@ export async function handlePcCommand(
     const report = await diagnoseServer(runtime, cwd, signal, toolCatalog, toolScope)
     return { kind: report.ok ? 'success' : 'error', text: JSON.stringify(report, null, 2) }
   }
+  if (command === 'route') {
+    if (tokens[1] !== 'remove' || tokens.length > 2) return { kind: 'error', text: 'Usage: /pc route remove' }
+    try {
+      if (!await runtime.removeGatewayRoute?.()) {
+        return {
+          kind: 'error',
+          text: 'This host has no settings service. Remove the powercontext-gateway provider from the profile patch by hand.',
+        }
+      }
+    } catch {
+      return { kind: 'error', text: 'The powercontext-gateway model route could not be removed from the profile.' }
+    }
+    return {
+      kind: 'success',
+      text: 'Removed the powercontext-gateway model route from this profile. While the plugin stays installed with a '
+        + 'gateway address configured, it registers the route again at the next start.',
+    }
+  }
   if (command === 'search') {
     const query = tokens.slice(1).join(' ')
     if (!query) return { kind: 'error', text: 'Usage: /pc search <query>' }
@@ -165,7 +183,7 @@ export function registerCommands(
   commands.register({
     name: 'pc',
     description: 'PowerContext status, search, review, and diagnostics',
-    input: { hint: 'doctor | capabilities | search <query> | remember <text> | flush | review | stats | skills scan' },
+    input: { hint: 'doctor | capabilities | search <query> | remember <text> | flush | review | stats | skills scan | route remove' },
     handler: async (invocation) => handlePcCommand(
       invocation.rawInput, runtime, invocation.agent.session.header.cwd, invocation.signal, invocation.agent.session.header.id,
       () => ctx.get('tools'), invocation.agent,

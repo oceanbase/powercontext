@@ -16,9 +16,6 @@
 
 import { InvalidResponseError } from './errors.ts'
 
-// src/recall.ts imports the recall query bound from this module.
-export { boundedRecallQuery } from './recall-query.ts'
-
 export const PREPARED_CONTEXT_SCHEMA = 'powercontext.prepared-context.v1'
 const PREPARED_FIELDS = new Set(['schema', 'status', 'content', 'content_bytes'])
 

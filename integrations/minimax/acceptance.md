@@ -1,6 +1,18 @@
 # MiniMax native qualification
 
-## Environment
+## Desktop marketplace acceptance
+
+The real-call check on 2026-12-04 used macOS, MiniMax Desktop 3.1.23, the official marketplace PowerContext plugin 0.2.1, and PowerContext Server 1.6.1. The marketplace plugin remained installed and enabled. A personal `powercontext` MCP connection supplied the Server's Bearer header; the official package cache was not modified.
+
+The Desktop UI's **Test connection** action succeeded for the personal connection, which exposed 63 tools. A real model conversation invoked `list_scopes` successfully through that connection. A subsequent cross-host handoff used a revision committed by DeepSeek Harness: the MiniMax receiver was given only the exact Scope/revision reference, called the native `continue_handoff` tool with `selection=exact`, and obtained the synthetic task from the tool result. The Server returned `resolved`, the selected revision matched the requested revision, and the evidence checks were available. The receiver completed the continuation and returned the expected synthetic result and check phrase. No real task content, credentials, or account identifiers are included in this record.
+
+The official marketplace connection and personal connection were distinct runtime identities. The official connection had no Authorization header and returned `401` from the protected Server; the personal connection succeeded and the marketplace Skill remained available. The observed tool namespace suffix is an allocation result, not a fixed configuration contract. This check qualifies the tested personal connection alongside the marketplace plugin, not authenticated access through the unmodified official connection.
+
+The Desktop 3.1.23 frontend contains **Form** and **JSON** modes for adding or editing a personal MCP server. The form exposes transport, URL, and **Advanced options → Headers**, saves headers into the personal configuration, and uses a password field for header values. Its serialization was inspected in the installed application. On 2026-12-05, the **Plugins & Skills → Manage → MCP → Add server** form was opened in the real UI, filled with a local URL and a hidden example Bearer value, and then cancelled after screenshots; OAuth fields were left empty. The existing personal connection again passed **Test connection**, reporting 63 tools. The connection used for the successful calls was configured privately. Creating and saving a new connection entirely through the form has not yet been verified end to end. UI refresh behavior, other Desktop versions and platforms, and unattended installation are not qualified by this check.
+
+The [Desktop integration guide](../../docs/en/docs/integrations/minimax.md#use-the-plugin-marketplace) documents this route. The Linux CLI results below describe different host builds and must not be applied to Desktop 3.1.23.
+
+## Linux CLI environment
 
 - Date: 2026-10-31.
 - Platform: Linux x86_64.
@@ -120,4 +132,4 @@ The package and connection checks use actual files, subprocesses, HTTP requests,
 
 ## Limits
 
-The plugin list reports resource counts rather than resource identities or an active MCP connection. CLI Server-info access is a separate HTTP probe; it does not establish a MiniMax MCP session. Desktop discovery, desktop refresh behavior, macOS, Windows, other CLI versions, and external model-provider calls require separate acceptance. Do not infer those capabilities from a successful Linux CLI run.
+The CLI plugin list reports resource counts rather than resource identities or an active MCP connection. CLI Server-info access is a separate HTTP probe; it does not establish a MiniMax MCP session. The Linux CLI results do not qualify Desktop discovery, desktop refresh behavior, macOS, Windows, other CLI versions, or external model-provider calls. The separate Desktop marketplace check above establishes only its stated version, platform, connection, and real-call results.

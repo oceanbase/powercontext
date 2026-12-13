@@ -43,6 +43,8 @@ from powercontext.ops.resources import (
     ResourceError,
     ResourceSpec,
     ResourceStore,
+    owned_directory_identity,
+    runtime_entrypoints_present,
     validate_destination,
     validate_owned_tree,
     verify,
@@ -124,6 +126,22 @@ class ManagedLayout:
 
     def as_dict(self) -> dict[str, str]:
         return {key: str(value) for key, value in asdict(self).items()}
+
+
+def _same_persisted_inode(current: dict[str, int], persisted: object) -> bool:
+    """Identify a cross-mount candidate that still requires content verification.
+
+    An inode is only unique within a filesystem. This helper must not by itself
+    authorize moving or deleting a tree.
+    """
+    if not isinstance(persisted, dict):
+        return False
+    identity = cast(dict[str, object], persisted)
+    if set(identity) != {"device", "inode"}:
+        return False
+    device = identity["device"]
+    inode = identity["inode"]
+    return type(device) is int and device >= 0 and type(inode) is int and inode >= 0 and current["inode"] == inode
 
 
 class ManagedInstaller:
@@ -239,25 +257,47 @@ class ManagedInstaller:
         return preview_new_configuration(self.layout.data, options.get("http_port", 8000))
 
     def _resource_fact(
-        self, evidence: dict[str, Any] | None, *, cancelled: Callable[[], bool] = lambda: False
+        self, evidence: dict[str, Any] | None, *, replace_current: bool = False
     ) -> tuple[str, dict[str, int] | None]:
         if not self.directory.exists() and not self.directory.is_symlink():
             return "missing", None
-        identity = validate_owned_tree(self.directory)
+        identity = owned_directory_identity(self.directory)
         prepared = evidence.get("prepared") if evidence else None
-        owned = evidence is not None and (
-            identity == evidence.get("resource_identity")
-            or (isinstance(prepared, dict) and identity == prepared.get("identity"))
-        )
-        if not owned:
-            raise OpsError("ownership_conflict")
-        try:
-            verify(self.spec, self.directory, cancelled=cancelled)
-        except ResourceError as error:
-            if error.code != "resource_corrupt":
-                raise
+        persisted = [evidence.get("resource_identity")] if evidence is not None else []
+        if isinstance(prepared, dict):
+            persisted.append(prepared.get("identity"))
+        exact = any(identity == candidate for candidate in persisted)
+        if not exact:
+            if not any(_same_persisted_inode(identity, candidate) for candidate in persisted):
+                raise OpsError("ownership_conflict")
+            try:
+                # Archive verification remains once per resource in the normal
+                # path. Re-hash only to migrate an identity after st_dev changes.
+                verify(self.spec, self.directory)
+            except ResourceError as error:
+                raise OpsError("ownership_conflict") from error
+            if owned_directory_identity(self.directory) != identity:
+                raise OpsError("ownership_conflict")
+        already_published = self._prepared_was_published(identity, prepared)
+        if not runtime_entrypoints_present(self.spec, self.directory):
             return "damaged", identity
+        if replace_current and not already_published:
+            return "replace", identity
         return "verified", identity
+
+    def _prepared_was_published(self, identity: dict[str, int], prepared: object) -> bool:
+        if not isinstance(prepared, dict):
+            return False
+        directory = prepared.get("directory")
+        if not isinstance(directory, str):
+            return False
+        source = Path(directory)
+        return (
+            source.parent == self.layout.programs / "staging"
+            and _same_persisted_inode(identity, prepared.get("identity"))
+            and not source.exists()
+            and not source.is_symlink()
+        )
 
     def _repair_owner(self, ops: Ops, snapshot: dict[str, Any], evidence: dict[str, Any] | None) -> str | None:
         guard = snapshot["maintenance"]
@@ -281,14 +321,23 @@ class ManagedInstaller:
         ops._require_native_settled(original)
         return owner
 
-    def admit_start(self, ops: Ops, snapshot: dict[str, Any]):
+    def admit_start(
+        self,
+        ops: Ops,
+        snapshot: dict[str, Any],
+        *,
+        configuration=None,
+        verified_resource: Callable[[dict[str, int]], None] | None = None,
+    ):
         """Verify the owned target before delegating database admission to it."""
         evidence = self._installation(ops) or self._pending(ops, snapshot=snapshot)
         resources, identity = self._resource_fact(evidence)
-        if resources != "verified":
+        if resources != "verified" or identity is None:
             raise OpsError("runtime_damaged")
+        if verified_resource is not None:
+            verified_resource(identity)
         database = admit_database(
-            self._configuration(ops, snapshot, {}),
+            configuration or self._configuration(ops, snapshot, {}),
             self.spec.server_version,
             python_executable=self.directory / self.spec.python_console_relative,
         )
@@ -303,7 +352,14 @@ class ManagedInstaller:
             }),
         )
 
-    def preflight(self, ops: Ops, operation: str, options: dict[str, Any]) -> dict[str, Any]:  # noqa: C901
+    def preflight(  # noqa: C901
+        self,
+        ops: Ops,
+        operation: str,
+        options: dict[str, Any],
+        *,
+        verified_resource: Callable[[dict[str, int]], None] | None = None,
+    ) -> dict[str, Any]:
         validate_destination(self.spec, self.directory)
         validate_destination(self.spec, self.layout.programs / "staging" / ("resource-" + "0" * 32))
         snapshot: dict[str, Any] = ops.controller.operation_snapshot()
@@ -323,7 +379,9 @@ class ManagedInstaller:
         repair_owner = self._repair_owner(ops, snapshot, evidence)
         if repair_owner is not None and operation != "repair":
             raise OpsError("repair_required")
-        resources, identity = self._resource_fact(evidence)
+        resources, identity = self._resource_fact(evidence, replace_current=operation == "repair")
+        if identity is not None and resources in {"replace", "verified"} and verified_resource is not None:
+            verified_resource(identity)
         configuration = self._configuration(ops, snapshot, options)
         if configuration.identity is not None and evidence is None:
             raise OpsError("ownership_conflict")
@@ -334,7 +392,7 @@ class ManagedInstaller:
             ):
                 raise OpsError("ownership_conflict")
         database = classify_database(configuration, self.spec.server_version, for_repair=operation == "repair")
-        current = installation is not None and resources == "verified"
+        current = installation is not None and resources in {"verified", "replace"}
         if operation == "install" and installation is not None and resources != "verified":
             raise OpsError("repair_required")
         registering = pending is not None and pending.get("stage") in {"registering", "registration_dispatching"}
@@ -410,7 +468,7 @@ class ManagedInstaller:
             else "pending_operation"
             if pending
             else "missing",
-            "resources": resources,
+            "resources": "verified" if resources == "replace" else resources,
             "resource_identity": identity,
             "configuration": configuration.as_dict(),
             "database": database.as_dict(),
@@ -441,6 +499,17 @@ class ManagedInstaller:
             "installation": facts,
         }
         return {**plan, "plan_id": protocol.digest(plan)}
+
+    def record_verified_identity(self, ops: Ops, identity: dict[str, int]) -> None:
+        """Persist a fully verified identity after an approved plan is revalidated."""
+        installation = self._installation(ops)
+        if installation is None or installation["resource_identity"] == identity:
+            return
+        if owned_directory_identity(self.directory) != identity:
+            raise OpsError("plan_stale")
+        updated = {key: value for key, value in installation.items() if key != "format_version"}
+        updated["resource_identity"] = identity
+        ops.store.write("_installation.json", updated)
 
     def begin(
         self, ops: Ops, previous: dict[str, Any] | None, plan: dict[str, Any], operation_id: str
@@ -507,57 +576,47 @@ class ManagedInstaller:
         if plan["operation"] == "install" and plan["installation"]["classification"] == "owned_current":
             return {"outcome": "succeeded", "components": self.components(ops, state)}
         ops.store.write("_installation_owner.json", {"operation_id": record["operation_id"]})
-        resource_state, _identity = self._resource_fact(state, cancelled=resource_cancelled)
+        repair = plan["operation"] == "repair"
+        resource_state, _identity = self._resource_fact(state, replace_current=repair)
         if resource_state != "verified":
             prepared = state.get("prepared")
-            if prepared is not None and (
-                Path(prepared["directory"]).exists() or Path(prepared["directory"]).is_symlink()
-            ):
-                try:
-                    self._verify_prepared(prepared, cancelled=resource_cancelled)
-                except ResourceError as error:
-                    if error.code != "resource_corrupt":
-                        raise
-                    path = Path(prepared["directory"])
-                    # Only a private, link-free tree with the recorded identity
-                    # directly inside our staging root is disposable.
-                    if (
-                        not path.is_absolute()
-                        or path.resolve().parent != (self.layout.programs / "staging").resolve()
-                        or validate_owned_tree(path) != prepared["identity"]
-                    ):
-                        raise OpsError("resource_identity_changed") from error
+            if prepared is not None:
+                path = Path(prepared["directory"])
+                if path.exists() or path.is_symlink():
+                    path, identity = self._prepared_directory(prepared)
+                    # Re-extract an interrupted stage from the pinned archive. Only
+                    # the exact link-free tree accepted above may be removed.
+                    if validate_owned_tree(path) != identity:
+                        raise OpsError("resource_identity_changed")
                     shutil.rmtree(path)
-                    prepared = None
-            if prepared is None or not Path(prepared["directory"]).exists():
-                state["prepared"] = None
-                checkpoint("preparing")
-                staging = self.layout.programs / "staging"
-                try:
-                    result = self.resources.prepare(self.spec, staging, cancelled=resource_cancelled)
-                except ResourceError as error:
-                    if error.code == "resource_cancelled":
-                        return {"outcome": "cancelled", "components": self.components(ops, state)}
-                    raise
-                state["prepared"] = {"directory": str(result.directory), "identity": result.identity}
-                checkpoint("prepared")
+            state["prepared"] = None
+            checkpoint("preparing")
+            staging = self.layout.programs / "staging"
+            try:
+                result = self.resources.prepare(self.spec, staging, cancelled=resource_cancelled)
+            except ResourceError as error:
+                if error.code == "resource_cancelled":
+                    return {"outcome": "cancelled", "components": self.components(ops, state)}
+                raise
+            state["prepared"] = {"directory": str(result.directory), "identity": result.identity}
+            checkpoint("prepared")
         if cancelled():
             return {"outcome": "cancelled", "components": self.components(ops, state)}
         with ops.controller.mutation(timeout=0):
             self._revalidate(ops, plan)
             if cancelled():
                 return {"outcome": "cancelled", "components": self.components(ops, state)}
-            if plan["operation"] == "repair":
+            if repair:
                 snapshot: dict[str, Any] = ops.controller.operation_snapshot()
                 definition = ServiceDefinition.from_dict(snapshot["registration"]["definition"])
                 with (
                     observe_native_commands(lambda event: self._native_checkpoint(ops, record, event)),
                     ops.controller.runtime_repair(expected_definition=definition, repair_id=state["repair_owner"]),
                 ):
-                    self._publish(state, record["operation_id"], checkpoint, cancelled=resource_cancelled)
+                    self._publish(state, record["operation_id"], checkpoint, replace_current=repair)
                 self._commit(ops, state)
             else:
-                self._publish(state, record["operation_id"], checkpoint, cancelled=resource_cancelled)
+                self._publish(state, record["operation_id"], checkpoint, replace_current=repair)
                 self._configure(state, plan, record, checkpoint)
                 if cancelled():
                     return {"outcome": "cancelled", "components": self.components(ops, state)}
@@ -626,15 +685,21 @@ class ManagedInstaller:
         ):
             raise OpsError("plan_stale")
 
-    def _verify_prepared(self, prepared: dict[str, Any], *, cancelled: Callable[[], bool] = lambda: False) -> Path:
+    def _prepared_directory(self, prepared: dict[str, Any]) -> tuple[Path, dict[str, int]]:
         path = Path(prepared["directory"])
-        if (
-            not path.is_relative_to(self.layout.programs / "staging")
-            or validate_owned_tree(path) != prepared["identity"]
-        ):
+        if path.parent != self.layout.programs / "staging":
             raise OpsError("resource_identity_changed")
-        verify(self.spec, path, cancelled=cancelled)
-        return path
+        identity = owned_directory_identity(path)
+        if identity != prepared["identity"]:
+            if not _same_persisted_inode(identity, prepared["identity"]):
+                raise OpsError("resource_identity_changed")
+            try:
+                verify(self.spec, path)
+            except ResourceError as error:
+                raise OpsError("resource_identity_changed") from error
+            if owned_directory_identity(path) != identity:
+                raise OpsError("resource_identity_changed")
+        return path, identity
 
     @staticmethod
     def _publish_directory(source: Path, target: Path) -> None:
@@ -653,35 +718,42 @@ class ManagedInstaller:
         operation_id: str,
         checkpoint: Callable[[str], None],
         *,
-        cancelled: Callable[[], bool],
+        replace_current: bool,
     ) -> None:
-        health, identity = self._resource_fact(state, cancelled=cancelled)
+        health, identity = self._resource_fact(state, replace_current=replace_current)
         if health == "verified":
-            state["resource_identity"] = identity
+            verified_identity = cast(dict[str, int], identity)
+            state["resource_identity"] = verified_identity
+            prepared = state.get("prepared")
+            if isinstance(prepared, dict) and self._prepared_was_published(verified_identity, prepared):
+                state["prepared"] = {**prepared, "identity": verified_identity}
             return
         prepared = state["prepared"]
-        source = self._verify_prepared(prepared, cancelled=cancelled)
+        source, source_identity = self._prepared_directory(prepared)
+        if not runtime_entrypoints_present(self.spec, source):
+            raise OpsError("runtime_damaged")
         parent = protect_directory(self.directory.parent, create=True)
         # Stay within the already-approved staging path budget even for a
         # maximum-length operation ID. Recovery derives the same owned path.
         backup = parent / f".repair-{protocol.digest(operation_id)[:32]}"
-        if health == "damaged":
+        if health != "missing":
             if backup.exists() or backup.is_symlink():
                 raise OpsError("resource_identity_changed")
             state["backup_identity"] = identity
             checkpoint("publishing")
             self._publish_directory(self.directory, backup)
         else:
-            if backup.exists() and validate_owned_tree(backup) != state["backup_identity"]:
-                raise OpsError("resource_identity_changed")
+            if backup.exists() or backup.is_symlink():
+                backup_identity = owned_directory_identity(backup)
+                if not _same_persisted_inode(backup_identity, state["backup_identity"]):
+                    raise OpsError("resource_identity_changed")
             checkpoint("publishing")
         if self.directory.exists() or self.directory.is_symlink():
             raise OpsError("resource_identity_changed")
         self._publish_directory(source, self.directory)
-        verify(self.spec, self.directory, cancelled=cancelled)
-        if validate_owned_tree(self.directory) != prepared["identity"]:
+        if owned_directory_identity(self.directory) != source_identity:
             raise OpsError("resource_identity_changed")
-        state["resource_identity"] = prepared["identity"]
+        state["resource_identity"] = source_identity
         checkpoint("resources_published")
 
     def _configure(

@@ -2,6 +2,7 @@
 title: LangChain
 description: Add bounded PowerContext recall and completed-turn Source capture to a LangChain agent.
 status: community
+icon: langchain
 ---
 
 # LangChain
@@ -127,7 +128,7 @@ or the prompt. The token remains in Client configuration and never enters agent 
 When the application sends its model requests through the PowerContext gateway, the gateway prepares and injects context
 for each model call and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway
 forwards and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP
-422 and the gateway returns HTTP 503 `gate_paused`. The middleware adds such a block to each model call, so leave
+422 and the Gateway returns a non-retryable HTTP 400 `gate_rejected` with `reason_codes: ["context-binding-required"]`. The middleware adds such a block to each model call, so leave
 `PowerContextMiddleware` out of an agent whose model goes through the gateway. The gateway captures the turns instead.
 The middleware never stores recalled context in agent state, so an existing thread can continue behind the gateway.
 

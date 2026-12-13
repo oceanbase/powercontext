@@ -133,6 +133,15 @@ pub struct ContextCheckResult {
     /// 仅 allow 有：不透明绑定字符串。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binding: Option<String>,
+    /// 仅保护模式为 disabled 时的 before_send allow 为 true：许可执行器在这次请求的响应到达时就把它转发给
+    /// 调用方。完整响应仍要用这次请求的 binding 过 before_release。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub early_release: bool,
+    /// Present only for an authorized Gateway before_send allow. Never supplied by the caller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_protocol: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -141,7 +150,7 @@ pub struct ContextCheckCoverage {
     pub complete: bool,
 }
 
-/// ContextProtectionCapabilities（能力发现；enforcing 是动态降级的依据）。
+/// ContextProtectionCapabilities（能力发现；目标解析仍须单次 before_send 准入）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextProtectionCapabilities {
     pub check_versions: Vec<String>,

@@ -43,6 +43,37 @@ def test_zcode_executable_finds_official_windows_desktop(tmp_path: Path, monkeyp
     assert zcode.zcode_executable() == str(desktop)
 
 
+def test_zcode_executable_finds_macos_bundle_after_overrides(tmp_path: Path, monkeypatch) -> None:
+    system_applications = tmp_path / "Applications"
+    home = tmp_path / "home"
+    bundle_entry = "Applications/ZCode.app/Contents/Resources/glm/zcode.cjs"
+    system_cli = tmp_path / bundle_entry
+    user_cli = home / bundle_entry
+    system_cli.mkdir(parents=True)
+    monkeypatch.delenv("ZCODE_CLI_BIN", raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr(zcode.sys, "platform", "darwin")
+    monkeypatch.setattr(zcode, "_MACOS_APPLICATIONS", system_applications)
+    monkeypatch.setattr(zcode, "which", lambda _: None)
+
+    assert zcode.zcode_executable() is None
+    user_cli.parent.mkdir(parents=True)
+    user_cli.touch()
+    assert zcode.zcode_executable() == str(user_cli)
+    system_cli.rmdir()
+    system_cli.touch()
+    assert zcode.zcode_executable() == str(system_cli)
+
+    path_cli = str(tmp_path / "bin" / "zcode")
+    monkeypatch.setattr(zcode, "which", lambda _: path_cli)
+    assert zcode.zcode_executable() == path_cli
+    monkeypatch.setenv("ZCODE_CLI_BIN", str(user_cli))
+    assert zcode.zcode_executable() == str(user_cli)
+    monkeypatch.setenv("ZCODE_CLI_BIN", str(tmp_path / "missing"))
+    assert zcode.zcode_executable() is None
+
+
 def _checkout(root: Path) -> Path:
     plugin = root / "integrations" / "zcode" / "plugins" / "powercontext"
     (plugin / ".zcode-plugin").mkdir(parents=True)

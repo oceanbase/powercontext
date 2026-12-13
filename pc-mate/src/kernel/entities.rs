@@ -65,8 +65,8 @@ impl ConversationRef {
 
     /// The thread a channel belongs to.
     ///
-    /// A GitHub issue is its own thread; a Feishu group message belongs to the thread it responses
-    /// in, and a direct message to the chat itself.
+    /// A GitHub issue is its own thread; a Feishu group message belongs to the conversation of the
+    /// person who wrote it, and a direct message to the chat itself.
     pub fn for_channel(channel: &Channel) -> Self {
         match channel.source {
             Source::Github => Self {
@@ -79,6 +79,14 @@ impl ConversationRef {
             },
             Source::Feishu => {
                 let chat = channel.chat_id.as_deref().unwrap_or("unknown");
+                // The source says who the conversation is; a thread root only says where a reply
+                // was written.
+                if let Some(conversation) = channel.conversation_id.as_deref() {
+                    return Self {
+                        source: Source::Feishu.as_str().to_string(),
+                        id: conversation.to_string(),
+                    };
+                }
                 let thread = channel
                     .thread_id
                     .as_deref()
@@ -735,6 +743,43 @@ pub struct SendFailure {
     pub at: DateTime<Utc>,
 }
 
+/// The pull request a work_item opened, and the review loop around it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommunityVerification {
+    pub fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_findings: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PullRequestState {
+    /// The number GitHub gave the pull request.
+    pub number: u64,
+    /// Where the pull request lives.
+    pub url: String,
+    /// The branch the pull request carries.
+    pub branch: String,
+    /// How many implementation rounds the pull request has seen.
+    pub round: u32,
+    /// What the latest review asked for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<String>,
+    /// The state of the latest review that was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_deadline: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub community_verifications: Vec<CommunityVerification>,
+    /// When the review is looked at again.
+    ///
+    /// `None` ends automatic review polling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_check_at: Option<DateTime<Utc>>,
+}
+
 /// The work_item aggregate: an authorized work item with its delegations, channels and inputs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkItem {
@@ -791,6 +836,12 @@ pub struct WorkItem {
     /// When the work_item should look at itself again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub followup_at: Option<DateTime<Utc>>,
+    /// How many self-scheduled re-checks this work_item has asked for.
+    #[serde(default)]
+    pub followups: u32,
+    /// The pull request this work_item opened, when it opened one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<PullRequestState>,
 }
 
 impl WorkItem {
@@ -864,6 +915,15 @@ impl WorkItem {
         })
     }
 
+    /// Whether the work_item asked a question that is still open.
+    ///
+    /// A finished work_item has nothing left to continue, so a person's next message belongs to a
+    /// new assessment. A work_item that asked a question is the exception: the answer continues
+    /// that work_item instead of starting another one.
+    pub fn awaits_answer(&self) -> bool {
+        self.pending_question.is_some()
+    }
+
     /// Whether the work_item may be retried.
     pub fn can_retry(&self) -> bool {
         self.is_live() && (self.waits_for_person() || self.delivery.is_some())
@@ -872,6 +932,28 @@ impl WorkItem {
     pub fn touch(&mut self, state: WorkItemState) {
         self.state = state;
         self.updated_at = Utc::now();
+    }
+
+    /// The state an operator reads, derived from what actually happened rather than from the
+    /// write-through field older records may still carry.
+    pub fn lifecycle_state(&self) -> WorkItemState {
+        if self.ended.is_some() {
+            return WorkItemState::Ended;
+        }
+        match self.latest_report().map(|report| report.state) {
+            Some(RunState::Failed) => WorkItemState::Failed,
+            Some(RunState::Ready)
+                if self
+                    .delegations
+                    .iter()
+                    .any(|delegation| delegation.stage == Some(DelegationStage::Implement)) =>
+            {
+                WorkItemState::Implemented
+            }
+            Some(RunState::Ready) => WorkItemState::Proposed,
+            Some(RunState::Dropped) => WorkItemState::Ended,
+            _ => WorkItemState::Triaged,
+        }
     }
 }
 
@@ -1002,12 +1084,13 @@ mod tests {
     }
 
     #[test]
-    fn a_feishu_reply_belongs_to_the_thread_it_replies_in() {
+    fn a_feishu_message_belongs_to_the_conversation_of_its_author() {
         let channel = Channel {
+            conversation_id: Some("oc_1#alice".into()),
             thread_id: Some("om_7".into()),
             ..Channel::feishu("oc_1", "om_9", false)
         };
-        assert_eq!(ConversationRef::for_channel(&channel).id, "oc_1#om_7");
+        assert_eq!(ConversationRef::for_channel(&channel).id, "oc_1#alice");
         // A direct message has no thread, so the chat is the conversation.
         let direct = Channel::feishu("oc_2", "om_8", true);
         assert_eq!(ConversationRef::for_channel(&direct).id, "oc_2");

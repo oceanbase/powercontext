@@ -93,38 +93,45 @@ def test_official_installer_uses_direct_mirror_and_keeps_version_and_flags(insta
     [
         ("npm", "npm error code ECONNRESET"),
         ("pnpm", "ERR_PNPM_FETCH_503 GET mirror failed"),
-        ("pnpm", "[ERROR] fetch failed\nTypeError: fetch failed\n    at Object.processResponse (pnpm.mjs:82959:22)"),
         ("pnpm", "[ERR_PNPM_BROKEN_METADATA_JSON] The operation was aborted due to timeout"),
+        ("pnpm", "[ERROR] fetch failed\nTypeError: fetch failed\n    at Object.processResponse (pnpm.mjs:82959:22)"),
         ("pnpm", "\x1b[31mERR_PNPM_BROKEN_METADATA_JSON\x1b[0m  The operation was aborted due to timeout"),
     ],
 )
 def test_registry_failure_falls_back_to_official_source(installer, manager, error):
-    result, calls = installer(manager, "install", "example@1.2.3", env={"TEST_ERROR": error})
+    arguments = ["install", "--ignore-scripts", *(["--frozen-lockfile"] if manager == "pnpm" else [])]
+    result, calls = installer(manager, *arguments, env={"TEST_ERROR": error})
     assert result.returncode == 0, result.stderr
     assert len(calls) == 2
     assert "--registry=https://registry.npmmirror.com/" in calls[0]["args"]
     assert "--registry=https://registry.npmjs.org/" in calls[1]["args"]
+    assert calls[0]["args"][:-1] == calls[1]["args"][:-1] == arguments
 
 
 @pytest.mark.parametrize(
-    "manager,error",
+    "manager,mirror_error,official_error",
     [
-        ("npm", "npm error code ECONNRESET"),
-        ("pnpm", "[ERR_PNPM_BROKEN_METADATA_JSON] The operation was aborted due to timeout"),
+        ("npm", "npm error code ECONNRESET", "npm error code E404"),
+        (
+            "pnpm",
+            "[ERR_PNPM_BROKEN_METADATA_JSON] The operation was aborted due to timeout",
+            "[ERR_PNPM_TRUST_DOWNGRADE] Package trust policy rejected the locked version",
+        ),
     ],
 )
-def test_official_fallback_failure_is_returned_without_another_retry(installer, manager, error):
+def test_official_fallback_failure_is_returned_without_another_retry(installer, manager, mirror_error, official_error):
     result, calls = installer(
-        manager, "install", env={"TEST_ERROR": error, "TEST_OFFICIAL_ERROR": "official registry unavailable"}
+        manager, "install", env={"TEST_ERROR": mirror_error, "TEST_OFFICIAL_ERROR": official_error}
     )
     assert result.returncode == 7
     assert len(calls) == 2
-    assert "official registry unavailable" in result.stderr
+    assert official_error in result.stderr
 
 
 @pytest.mark.parametrize(
     "error",
     [
+        "\x1b[31m[ERR_PNPM_BROKEN_METADATA_JSON]\x1b[0m Unexpected end of JSON input",
         "[ERR_PNPM_BROKEN_METADATA_JSON] Unexpected token 't', \"timeout\" is not valid JSON",
         "[WARN] The operation was aborted due to timeout; retrying\n"
         "[ERR_PNPM_BROKEN_METADATA_JSON] Unexpected end of JSON input",
@@ -155,6 +162,27 @@ def test_lifecycle_failure_is_not_retried(installer, manager, error):
     result, calls = installer(manager, "install", env={"TEST_ERROR": error})
     assert result.returncode == 1
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "[ERR_PNPM_TRUST_DOWNGRADE] Package trust policy rejected the locked version",
+        "[ERR_PNPM_MINIMUM_RELEASE_AGE] Package version does not meet the configured release age",
+        "[ERR_PNPM_FROZEN_LOCKFILE_WITH_OUTDATED_LOCKFILE] Lockfile is out of date",
+        "ELIFECYCLE Command failed with exit code 1.",
+    ],
+)
+def test_metadata_warning_does_not_retry_a_later_policy_lock_or_lifecycle_failure(installer, error):
+    result, calls = installer(
+        "pnpm",
+        "install",
+        "--frozen-lockfile",
+        env={"TEST_ERROR": "[ERR_PNPM_BROKEN_METADATA_JSON] metadata fetch timeout\n" + error},
+    )
+    assert result.returncode == 1
+    assert len(calls) == 1
+    assert error in result.stderr
 
 
 @pytest.mark.parametrize(

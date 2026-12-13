@@ -55,7 +55,8 @@ Prompt-time recall is enabled by default. Set `POWERCONTEXT_OPENCODE_PROMPT_RECA
 traffic goes through the PowerContext gateway, which prepares and injects context for each turn; the plugin then sends
 no preparation request, adds no context, and does not offer the `pc_prepare_context` tool. Also set
 `POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER` to the OpenCode provider that points at the gateway; while recall is off, its
-model requests carry the Session's Scope as `X-PowerContext-Scope-ID`, and requests to other providers carry none. A
+model requests carry the Session's Scope as `X-PowerContext-Scope-ID`, and requests to other providers carry none, so
+name only the gateway's provider: a provider named by mistake receives the Session's Scope ID in that header. A
 Scope whose ID the header cannot carry is left out with a warning, so the gateway uses its default Scope.
 
 OpenCode 1.18.21 or newer in the 1.x line is required. Server failures are fail-open and never block normal work.

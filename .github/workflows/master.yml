@@ -1049,7 +1049,7 @@ jobs:
           cache-dependency-path: .artifacts/dify-daemon/go.sum
 
       - name: Set up Node for host compatibility probes
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .mise.toml
           package-manager-cache: false
@@ -1488,7 +1488,7 @@ jobs:
         with:
           shared-cache: 'true'
 
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
       - name: Install the pinned Claude Code host
         # The main package's install script only links this platform binary over a stub; install the binary package
         # directly, without running scripts.
@@ -1689,7 +1689,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up website tools
-        uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
 
       - name: Cache website dependencies
         uses: ./.github/actions/cache-pnpm
@@ -1946,12 +1946,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 1
           persist-credentials: false
       - uses: ./.github/actions/setup-python-env
         id: python-env
         with:
           python-version: '3.12'
-          sync-args: '--extra knowledge-base --group knowledge-base-tests'
+          sync-args: '--extra knowledge-base --extra knowledge-base-formats --group knowledge-base-tests'
           save-cache: 'false'
       - name: Save plugin Python downloads
         if: steps.python-env.outputs.cache-hit != 'true'
@@ -1959,16 +1960,16 @@ jobs:
         with:
           path: ${{ steps.python-env.outputs.cache-path }}
           key: ${{ steps.python-env.outputs.cache-key }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           package-manager-cache: false
       - uses: ./.github/actions/cache-npm
         id: dashboard-npm-cache
         with:
-          cache-dependency-glob: frontend/knowledge-base/package-lock.json
+          cache-dependency-glob: plugins/knowledge-base/frontend/package-lock.json
       - name: Install Dashboard dependencies
-        run: node "$PC_CI_NODE_INSTALLER" npm ci --prefix frontend/knowledge-base --no-audit --no-fund
+        run: node "$PC_CI_NODE_INSTALLER" npm ci --prefix plugins/knowledge-base/frontend --no-audit --no-fund
       - name: Save Dashboard npm downloads
         if: steps.dashboard-npm-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/cache-save
@@ -1977,15 +1978,16 @@ jobs:
           key: ${{ steps.dashboard-npm-cache.outputs.cache-key }}
       - name: Build and verify plugin Dashboard assets
         run: |
-          npm run build --prefix frontend/knowledge-base
+          npm run build --prefix plugins/knowledge-base/frontend
           git diff --exit-code -- plugins/knowledge-base/ui
+          rm -rf plugins/knowledge-base/frontend/node_modules
       - name: Check plugin types with its optional dependencies
         run: uv run --no-sync ty check --no-force-exclude plugins/knowledge-base
       - name: Set up browser for plugin navigation regressions
         uses: ./.github/actions/setup-playwright
       - name: Exercise Server, Worker, revision lifecycle and real OCR
         run: |
-          uv run --no-sync pytest --basetemp "$RUNNER_TEMP/knowledge-base-e2e" \
+          uv run --no-sync pytest -n auto --basetemp "$RUNNER_TEMP/knowledge-base-e2e" \
             tests/knowledge_base tests/e2e/test_knowledge_base*.py tests/e2e/test_plugin_pages.py
       - name: Upload browser failure diagnostics
         if: failure()

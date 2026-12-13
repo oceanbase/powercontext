@@ -75,6 +75,14 @@ _START_GRACE_SECONDS = 120.0
 _MANAGER_RECHECK_SECONDS = 5.0
 
 
+class ServiceRollbackError(ServiceError):
+    """Startup failed after switching configuration cleanly, recording whether restoration succeeded."""
+
+    def __init__(self, message: str, *, restored: bool) -> None:
+        super().__init__(message)
+        self.restored = restored
+
+
 @dataclass(frozen=True)
 class ServiceMaintenanceSummary:
     """The exact local registration and new executable accepted in a migration plan."""
@@ -486,6 +494,7 @@ class ServiceController:
         start_on_login: bool = True,
         restart: bool = False,
         cancelled: Callable[[], bool] | None = None,
+        rollback_on_start_failure: bool = False,
     ) -> ServiceStatus:
         """Switch to a protected immutable configuration revision under the service lock.
 
@@ -538,9 +547,42 @@ class ServiceController:
             })
             self._recover_definition_switch(configuration=True)
             if restart and summary.originally_running and not (cancelled is not None and cancelled()):
-                self._start_registered(target)
+                try:
+                    self._start_registered(target)
+                except ServiceError as start_error:
+                    if not rollback_on_start_failure or definition.env_file is None:
+                        raise
+                    restored = self._rollback_failed_configuration_start(definition=definition, current_target=target)
+                    raise ServiceRollbackError(str(start_error), restored=restored) from start_error
                 self.maintenance_path.unlink(missing_ok=True)
             return self.status()
+
+    def _rollback_failed_configuration_start(
+        self, *, definition: ServiceDefinition, current_target: ServiceDefinition
+    ) -> bool:
+        try:
+            current_registration = self._adapter.inspect()
+            current_checksum = hashlib.sha256(current_registration.content or b"").hexdigest()
+            rollback_summary = ServiceMaintenanceSummary(
+                self._adapter.identifier,
+                str(self._adapter.artifact_path),
+                current_target,
+                definition,
+                True,
+                current_checksum,
+            )
+            self._write_maintenance_record({
+                "phase": "configuration_switching",
+                "summary": rollback_summary.as_dict(),
+                "target_checksum": hashlib.sha256(self._adapter.render(definition)).hexdigest(),
+            })
+            self._recover_definition_switch(configuration=True)
+            self._start_registered(definition)
+            self.maintenance_path.unlink(missing_ok=True)
+        except Exception:
+            return False
+        else:
+            return True
 
     def maintenance_summary(self, *, env_file: Path | None = None) -> ServiceMaintenanceSummary:
         registration, running = self._owned_registration()

@@ -264,9 +264,23 @@ await client.artifacts("PUT", `/${artifactId}`, { scopeId, json: { content }, if
 - The digest is computed from file contents, like the code fingerprint in RFC #2549. File sizes and modification times
   are not enough: a new version unpacked from an archive with normalized timestamps can have exactly the same sizes and
   modification times as the old one.
-- Scan cost is proportional to the total bytes in the plugin directories. On a 2-core development machine, one digest
-  over 14 MB in 676 files takes about 230 ms; plugin directories hold no dependencies and are usually much smaller. Each
-  scan's duration is recorded as a metric, so deployers can tune the scan interval.
+- A `.pluginignore` file in a plugin directory lists the top-level entries that are not part of the plugin's versions,
+  one name per line. These entries are not read: they are left out of the digest and of version snapshots (see 1.3), and
+  symbolic links inside them are not checked. Only names of direct entries of the plugin directory are accepted, not
+  paths or patterns, so what a version contains can be read off the file; an invalid line, a repeated name, and ignoring
+  `plugin.py` or `.pluginignore` itself are check failures. A listed name that does not exist is not an error, so a
+  deployer may leave the development files out. `.pluginignore` itself counts toward the digest, so changing it is a new
+  version; when it is a symbolic link it must also lead inside the plugin directory. Entry points that load a plugin
+  directory directly, without a snapshot (source-agent on a device, the archive commands' declaration check), apply the
+  same rules: a pages entry file that lies under an ignored entry or is itself ignored, or a `plugin.py` that uses a
+  module from an ignored entry while it is imported, is a check failure, so neither case passes there and then fails in
+  a Server snapshot. A plugin
+  can thus keep development files such as frontend sources and tests in the same directory as its run-time code, point
+  the plugin directory at a source checkout during development, and be deployed by copying the whole directory.
+- Scan cost is proportional to the total bytes of the files that belong to versions in the plugin directories. On a
+  2-core development machine, one digest over 14 MB in 676 files takes about 230 ms; plugin directories hold no
+  dependencies and are usually much smaller. Each scan's duration is recorded as a metric, so deployers can tune the
+  scan interval.
 - The check child process computes a declaration digest over the serializable part of the declaration, kept in the active
   plugin record to tell whether the declaration changed.
 - The first scan at startup does not wait for settling, matching RFC #2549's startup loading.
@@ -302,6 +316,8 @@ code. Plugin code is therefore imported only from version snapshots:
   directory, so snapshots are usually small. Symbolic links inside the plugin directory are copied as the content they
   lead to, so a snapshot holds no links and later changes to their targets never reach a call in progress; a link that
   leads outside the plugin directory fails the check, so a snapshot never brings in files from outside the plugin.
+  Top-level entries listed in `.pluginignore` are not copied, so plugin code cannot import from them and pages cannot
+  serve their files.
 - **Use**: check child processes, host processes, and Workers put the snapshot directory on the import path, and
   `ctx.plugin_dir` points to the snapshot; page static files are also served from the current snapshot. The plugin
   directory itself is used only for scanning.
