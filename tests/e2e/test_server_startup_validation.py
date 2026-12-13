@@ -47,8 +47,8 @@ def _damage_artifact_fts(path) -> None:
         )
 
 
-@pytest.mark.parametrize("entry", ["server", "sdk", "worker"])
-def test_subsequent_opens_still_reject_projection_damage(tmp_path, entry):
+@pytest.mark.parametrize("entry", ["server", "sdk"])
+def test_full_validation_still_rejects_projection_damage(tmp_path, entry):
     path = tmp_path / "managed.db"
     settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"), mcp=McpConfig(enabled=False))
     app = create_server_app(settings=settings)
@@ -57,9 +57,7 @@ def test_subsequent_opens_still_reject_projection_damage(tmp_path, entry):
     _damage_artifact_fts(path)
 
     async def reopen():
-        async with open_builtin_contexts(
-            BuiltinConfig(database=settings.database), _topic_memory_worker=entry == "worker"
-        ):
+        async with open_builtin_contexts(BuiltinConfig(database=settings.database)):
             pytest.fail("Damaged storage was admitted")
 
     with pytest.raises(MigrationError, match="projection_verification_failed"):

@@ -36,6 +36,28 @@ describe("constrained Ops client", () => {
     await opsApi.operationStatus({ operationId: "retained-operation" });
     await opsApi.cancel({ operationId: "retained-operation", attempt: 1 });
     await opsApi.resume(approval);
+    await opsApi.localModelStatus();
+    const checkInput = {
+      capability: "generation" as const,
+      protocol: "openai_chat" as const,
+      endpoint: "https://api.example.com/v1",
+      model: "qwen-plus",
+      apiKey: "secret-key",
+      useStoredCredential: false,
+    };
+    await opsApi.checkLocalModel(checkInput);
+    const saveInput = {
+      ...checkInput,
+      model: "qwen-plus",
+      storage: "persistent" as const,
+      restart: true,
+    };
+    await opsApi.saveLocalModelConfig(saveInput);
+    const agentCheckInput = {
+      capability: "embedding" as const,
+      baselineRevision: "rev-1",
+    };
+    await opsApi.checkAgentModelConfig(agentCheckInput);
     expect(mocks.invoke.mock.calls).toEqual([
       ["ops_references"],
       ["ops_inspect"],
@@ -51,6 +73,10 @@ describe("constrained Ops client", () => {
         { input: { operationId: "retained-operation", attempt: 1 } },
       ],
       ["ops_resume", { input: approval }],
+      ["ops_local_model_status"],
+      ["ops_check_local_model", { input: checkInput }],
+      ["ops_save_local_model_config", { input: saveInput }],
+      ["ops_check_agent_model_config", { input: agentCheckInput }],
     ]);
   });
   it("subscribes to the current window and exposes cleanup", async () => {

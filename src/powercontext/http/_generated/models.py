@@ -2227,6 +2227,12 @@ class ContextCheckResult(BaseModel):
             min_length=1,
         ),
     ] = None
+    early_release: Annotated[
+        StrictBool | None,
+        Field(
+            description="Present and true only on a before_send allow issued while protection is disabled. The executor may forward the response of this request to its caller while it arrives. The completed response still requires before_release with this request's binding."
+        ),
+    ] = None
     target_endpoint: Annotated[
         StrictStr | None,
         Field(
@@ -6329,7 +6335,7 @@ class DreamRun(BaseModel):
     input_manifest: DreamInputManifest | None = None
     usage: DreamUsage | None = None
     budget: DreamBudget | None = None
-    prompt_version: StrictStr = "powercontext.dream.v1.4"
+    prompt_version: StrictStr = "powercontext.dream.v1.5"
     model_config_id: Annotated[StrictStr | None, Field(...)]
     historical_data: Annotated[
         dict[str, Any] | None,

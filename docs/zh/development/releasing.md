@@ -334,3 +334,20 @@ Core 对 Python、SQLite 的要求，以及供应商 CLI 的运行要求，独�
 macOS 构建以 macOS 15+ 为基线；macOS 二进制未签名、未公证。
 压缩包不包含 Core 和供应商 CLI，这些检查也不代表真实供应商验收。详见[Gateway 安装](../docs/operate/install-gateway.md)。
 Docker 分发留待后续实现。
+
+## 容器镜像发布
+
+`Release` 工作流在 `release-verify` 和 `gateway-release-verify` 均成功后发布正式版 Server 镜像，
+前提是没有跳过升级验收，且发布标签已包含这些工作流。镜像从验收过的源码 SHA 构建，并在 Linux amd64 和
+arm64 上分别进行原生运行测试；随后将同一份通过测试的镜像归档推送至 Docker Hub、Quay 和 GHCR。
+自动发布不更新 `latest`。
+
+对于已发布的正式版，在 **Actions → Publish Docker images → Run workflow** 中选择默认分支，
+填写 `release_tag`，勾选 `publish` 即可推送。不勾选 `publish` 则只构建和测试；只有明确需要将该版本
+设为 `latest` 时才勾选 `latest`。工作流合并后也可以通过此入口补发旧版本镜像。
+每次发布无需新增 PR，也不需要跨仓库个人访问 token。
+
+已有组织 Secret `DOCKER_USERNAME`、`DOCKER_PASSWORD`、`QUAY_IO_USERNAME`、`QUAY_IO_PASSWORD`
+需对本仓库可用，且对应账号有目标镜像仓库的写权限。GHCR 使用工作流自带的 `GITHUB_TOKEN` 和
+`packages: write` 权限。没有新增必填的仓库 Variable。镜像全称、可选命名空间配置、GHCR 权限与可见性、
+归档保留期及部分发布失败后的重试方法见[容器发布指南](https://github.com/oceanbase/powercontext/blob/master/docker/README.md#build-and-publish-images)。

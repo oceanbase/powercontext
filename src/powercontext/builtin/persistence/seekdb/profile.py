@@ -23,12 +23,11 @@ from importlib import import_module
 from importlib.metadata import version
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Literal, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, cast
 from weakref import WeakKeyDictionary
 
 from packaging.version import Version
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from pyobvector import AsyncOceanBaseDialect
 from sqlalchemy import Table
 from sqlalchemy.dialects import registry as dialect_registry
 from sqlalchemy.engine import URL, Engine
@@ -62,16 +61,34 @@ def engine_storage_path(engine: Engine) -> Path | None:
     return _ENGINE_PATHS.get(engine)
 
 
-class AsyncSeekDBDialect(AsyncOceanBaseDialect):
-    """OceanBase-compatible dialect with seekdb-safe connection shutdown."""
+if TYPE_CHECKING:
+    from pyobvector import AsyncOceanBaseDialect
 
-    supports_statement_cache = AsyncOceanBaseDialect.supports_statement_cache
+    class AsyncSeekDBDialect(AsyncOceanBaseDialect): ...
 
-    @override
-    def do_close(self, dbapi_connection: DBAPIConnection) -> None:
-        # seekdb resets the socket while aiomysql drains COM_QUIT. SQLAlchemy's
-        # terminate path handles that reset and falls back to closing the transport.
-        self.do_terminate(dbapi_connection)
+
+def _build_seekdb_dialect() -> type[Any]:
+    from pyobvector import AsyncOceanBaseDialect
+
+    class AsyncSeekDBDialect(AsyncOceanBaseDialect):
+        """OceanBase-compatible dialect with seekdb-safe connection shutdown."""
+
+        supports_statement_cache = AsyncOceanBaseDialect.supports_statement_cache
+
+        @override
+        def do_close(self, dbapi_connection: DBAPIConnection) -> None:
+            # seekdb resets the socket while aiomysql drains COM_QUIT. SQLAlchemy's
+            # terminate path handles that reset and falls back to closing the transport.
+            self.do_terminate(dbapi_connection)
+
+    AsyncSeekDBDialect.__qualname__ = "AsyncSeekDBDialect"
+    return AsyncSeekDBDialect
+
+
+def __getattr__(name: str) -> Any:
+    if name != "AsyncSeekDBDialect":
+        raise AttributeError(name)
+    return globals().setdefault(name, _build_seekdb_dialect())
 
 
 class _SeekDBInstance(Protocol):
@@ -140,10 +157,13 @@ class SeekDBProfile:
         *,
         tables: tuple[Table, ...],
         _archive_recovery: bool = False,
+        _spawned_worker: bool = False,
     ) -> AsyncIterator[SeekDBProfile]:
         """Start seekdb locally and connect through its async Unix socket."""
 
-        async with cls._connect(config, tables=tables, provision=True, _archive_recovery=_archive_recovery) as profile:
+        async with cls._connect(
+            config, tables=tables, provision=True, _archive_recovery=_archive_recovery, _spawned_worker=_spawned_worker
+        ) as profile:
             yield profile
 
     @classmethod
@@ -168,6 +188,7 @@ class SeekDBProfile:
         tables: tuple[Table, ...],
         provision: bool,
         _archive_recovery: bool = False,
+        _spawned_worker: bool = False,
     ) -> AsyncIterator[SeekDBProfile]:
         from powercontext.builtin.persistence.migrations.locking import assert_no_local_migration
 
@@ -193,7 +214,9 @@ class SeekDBProfile:
                     )
                 else:
                     await require_existing_database(engine, name=config.database)
-                await assert_dream_schema_ready(engine, _archive_recovery=_archive_recovery)
+                await assert_dream_schema_ready(
+                    engine, _archive_recovery=_archive_recovery, _spawned_worker=_spawned_worker
+                )
                 if tables:
                     await prepare_topic_memory_recovery_schema(
                         engine, initialize=any(table.name == BUDGET for table in tables)

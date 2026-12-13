@@ -124,7 +124,9 @@ def startup_data_validated(connection, *, embedding_profile, revision=None) -> b
     )
 
 
-def check_server_schema(connection, *, _archive_recovery=False, _startup=False, _bundle=None):
+def check_server_schema(
+    connection, *, _archive_recovery=False, _startup=False, _spawned_worker: bool = False, _bundle=None
+):
     bundle = check_server_layout(connection) if _bundle is None else _bundle
     if _startup and connection.dialect.name == "sqlite":
         _check_sqlite_startup_history(connection, bundle)
@@ -132,13 +134,15 @@ def check_server_schema(connection, *, _archive_recovery=False, _startup=False, 
         "SELECT 1 FROM pc_portable_restore_receipts WHERE projections_ready = false LIMIT 1"
     ).first()
     if pending_restore is not None:
-        if _archive_recovery:
+        if _archive_recovery and not _spawned_worker:
             # Only the explicit archive restore path may open an incomplete
             # projection set. Its registered schema is still checked above.
             return
         from powercontext.builtin.portability import BundleRecoveryRequiredError
 
         raise BundleRecoveryRequiredError()
+    if _spawned_worker:
+        return
     stored = bundle.vector_profile.profile if bundle.vector_profile is not None else None
     if (
         _startup
@@ -280,7 +284,10 @@ def _prepare_server_storage(settings, *, injected_embedding=False, embedding_pro
     try:
         plan = runner.plan()
     except MigrationError as error:
-        raise _processing_configuration_guidance(error, runner, database) from error
+        guidance = _processing_configuration_guidance(error, runner, database)
+        if guidance is error:
+            raise
+        raise guidance from error
     if plan.state == "uninitialized" and database.kind in {"sqlite", "seekdb"}:
         runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
     elif plan.state != "ready":

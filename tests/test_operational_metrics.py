@@ -144,7 +144,7 @@ def test_collection_cost_and_labels_depend_on_registered_families_not_scope_coun
     processing = SimpleNamespace(
         attempt_durations=durations.snapshot(),
         discovery_durations=(),
-        error_counts=(("internal", 1), ("private-error", 1)),
+        error_counts=(("unavailable", 1), ("private-error", 1)),
         retry_counts=(("blocked", 2),),
         admission_blocks=2,
     )
@@ -173,6 +173,7 @@ def test_collection_cost_and_labels_depend_on_registered_families_not_scope_coun
     samples = _samples(rendered)
     _assert_no_exact_pending_age(samples)
     assert _value(samples, "artifact_processing_attempt_duration_seconds_count", family="memory", outcome="noop") == 1
+    assert _value(samples, "artifact_processing_errors_total", family="memory", category="unavailable") == 1
     assert _value(samples, "artifact_processing_oldest_observed_pending_age_seconds", family="memory") == 50
     assert _value(samples, "artifact_processing_observed_pending_scopes", family="memory") == 1000
     for family in ("memory", "profile"):
