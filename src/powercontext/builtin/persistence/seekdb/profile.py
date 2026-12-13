@@ -23,11 +23,10 @@ from importlib import import_module
 from importlib.metadata import version
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Literal, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, cast
 
 from packaging.version import Version
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from pyobvector import AsyncOceanBaseDialect
 from sqlalchemy import Table
 from sqlalchemy.dialects import registry as dialect_registry
 from sqlalchemy.engine import URL
@@ -55,16 +54,34 @@ _DIALECT_REGISTRY_NAME = "mysql.aseekdb"
 _T = TypeVar("_T")
 
 
-class AsyncSeekDBDialect(AsyncOceanBaseDialect):
-    """OceanBase-compatible dialect with seekdb-safe connection shutdown."""
+if TYPE_CHECKING:
+    from pyobvector import AsyncOceanBaseDialect
 
-    supports_statement_cache = AsyncOceanBaseDialect.supports_statement_cache
+    class AsyncSeekDBDialect(AsyncOceanBaseDialect): ...
 
-    @override
-    def do_close(self, dbapi_connection: DBAPIConnection) -> None:
-        # seekdb resets the socket while aiomysql drains COM_QUIT. SQLAlchemy's
-        # terminate path handles that reset and falls back to closing the transport.
-        self.do_terminate(dbapi_connection)
+
+def _build_seekdb_dialect() -> type[Any]:
+    from pyobvector import AsyncOceanBaseDialect
+
+    class AsyncSeekDBDialect(AsyncOceanBaseDialect):
+        """OceanBase-compatible dialect with seekdb-safe connection shutdown."""
+
+        supports_statement_cache = AsyncOceanBaseDialect.supports_statement_cache
+
+        @override
+        def do_close(self, dbapi_connection: DBAPIConnection) -> None:
+            # seekdb resets the socket while aiomysql drains COM_QUIT. SQLAlchemy's
+            # terminate path handles that reset and falls back to closing the transport.
+            self.do_terminate(dbapi_connection)
+
+    AsyncSeekDBDialect.__qualname__ = "AsyncSeekDBDialect"
+    return AsyncSeekDBDialect
+
+
+def __getattr__(name: str) -> Any:
+    if name != "AsyncSeekDBDialect":
+        raise AttributeError(name)
+    return globals().setdefault(name, _build_seekdb_dialect())
 
 
 class _SeekDBInstance(Protocol):
