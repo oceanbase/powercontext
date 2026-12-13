@@ -32,7 +32,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from powercontext.artifacts import ArtifactRef, ChannelScore
 from powercontext.artifacts.fusion import FusionCandidate, FusionChannel, RrfParameters, fuse_rrf
 from powercontext.builtin.artifacts.memory import EmbeddingProfile
-from powercontext.builtin.artifacts.memory.canonical import canonical_embedding, canonical_json, normalize_query
+from powercontext.builtin.artifacts.memory.canonical import (
+    canonical_embedding,
+    canonical_json,
+    canonical_model_json,
+    normalize_query,
+)
 from powercontext.builtin.artifacts.search import (
     DEFAULT_ADMISSION_FLOOR,
     AdmissionFloor,
@@ -43,7 +48,7 @@ from powercontext.builtin.artifacts.search import (
     fts_required_matches,
     lexical_search_score,
 )
-from powercontext.builtin.inference import EmbeddingModel
+from powercontext.builtin.inference import EmbeddingModel, InvalidInferenceOutputError, embed_unique
 from powercontext.builtin.persistence.atomic_memory_evidence import (
     AtomicMemoryEvidenceAnnotation,
     AtomicMemoryEvidenceRepository,
@@ -343,33 +348,49 @@ class AtomicMemoryProjectionPublisher:
             raise AtomicMemoryIndexError("embedding-input", "Prepared vector does not match the embedding input")
 
     async def prepare(self, content: BaseModel) -> PreparedAtomicMemoryProjection:
+        (prepared,) = await self.prepare_many((content,))
+        return prepared
+
+    async def prepare_many(self, contents: Sequence[BaseModel]) -> tuple[PreparedAtomicMemoryProjection, ...]:
+        projections = tuple(self._prepare_content(content) for content in contents)
+        profile = self.index.capabilities.embedding_profile
+        if profile is None or not projections:
+            return projections
+        model = self._embedding_model
+        if model is None or model.profile != profile:
+            raise AtomicMemoryIndexError("embedding-profile", "Atomic Memory embedding model does not match index")
+        inputs = tuple(atomic_memory_embedding_input(item.kind, item.text) for item in projections)
+        try:
+            result = await embed_unique(model, inputs)
+        except InvalidInferenceOutputError as error:
+            raise AtomicMemoryIndexError(
+                "embedding-result", "Embedding model did not return one vector per input"
+            ) from error
+        fingerprint = atomic_memory_profile_fingerprint(profile)
+        return tuple(
+            replace(
+                item,
+                embedding=canonical_embedding(vector, dimension=profile.dimension, normalization=profile.normalization),
+                embedding_profile=profile.model_copy(deep=True),
+                profile_fingerprint=fingerprint,
+                embedding_input_hash=atomic_memory_embedding_input_hash(item.kind, item.text),
+            )
+            for item, vector in zip(projections, result.vectors, strict=True)
+        )
+
+    @staticmethod
+    def _prepare_content(content: BaseModel) -> PreparedAtomicMemoryProjection:
         payload = content.model_dump(mode="json", by_alias=True)
         kind, body = payload.get("kind"), payload.get("text")
         if not isinstance(kind, str) or not isinstance(body, str) or not kind.strip() or not body.strip():
             raise AtomicMemoryIndexError("content", "Atomic Memory requires nonempty kind and text")
         input_text = atomic_memory_embedding_input(kind, body)
-        profile = self.index.capabilities.embedding_profile
-        vector = None
-        if profile is not None:
-            model = self._embedding_model
-            if model is None or model.profile != profile:
-                raise AtomicMemoryIndexError("embedding-profile", "Atomic Memory embedding model does not match index")
-            result = await model.embed((input_text,))
-            if len(result.vectors) != 1:
-                raise AtomicMemoryIndexError("embedding-result", "Embedding model did not return one vector per input")
-            vector = canonical_embedding(
-                result.vectors[0], dimension=profile.dimension, normalization=profile.normalization
-            )
         return PreparedAtomicMemoryProjection(
             kind=kind,
             text=body,
             description=payload.get("description"),
             searchable_text=analyze_text(input_text),
             content_hash=sha256(canonical_json(payload)).hexdigest(),
-            embedding=vector,
-            embedding_profile=None if profile is None else profile.model_copy(deep=True),
-            profile_fingerprint=None if profile is None else atomic_memory_profile_fingerprint(profile),
-            embedding_input_hash=None if vector is None else atomic_memory_embedding_input_hash(kind, body),
         )
 
     async def capture_evidence_many(self, connection: AsyncConnection, scope_id: str, records: Sequence[Any]) -> None:
@@ -419,7 +440,7 @@ class AtomicMemoryProjectionPublisher:
         artifact = record.artifact
         if record.state.state != "active":
             raise AtomicMemoryIndexError("state", "Bulk projection requires active Atomic Memory")
-        content_hash = sha256(canonical_json(artifact.content.model_dump(mode="json", by_alias=True))).hexdigest()
+        content_hash = sha256(canonical_model_json(artifact.content)).hexdigest()
         if content_hash != prepared.content_hash:
             raise AtomicMemoryIndexError("prepared-content", "Prepared projection does not match the committed content")
         self.validate_prepared(prepared)
