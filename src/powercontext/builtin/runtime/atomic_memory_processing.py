@@ -413,7 +413,7 @@ class AtomicMemorySourceWindowProcessor:
                 return result
         raise AssertionError("unreachable")
 
-    async def _flush_once(self, scope_id, limit, processing, context, span) -> MemoryFlushResult:
+    async def _flush_once(self, scope_id, limit, processing, context, span) -> MemoryFlushResult:  # noqa: C901
         application = self.application
         trigger = SourceWindowTrigger()
         async with application.database.transaction() as connection:
