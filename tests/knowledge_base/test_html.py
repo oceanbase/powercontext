@@ -170,6 +170,58 @@ def test_inline_elements_keep_their_separating_space():
     assert blocks[0].text == "Run make test make lint now."
 
 
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("<p>Check backups</p><code>make test</code>", "Check backups\n\nmake test"),
+        ("<p>Check backups</p>  <hi>make test</hi>", "Check backups\n\nmake test"),
+        ("<p>Check backups</p><!-- annotation --><code>make test</code>", "Check backups\n\nmake test"),
+        ("<p>Check backups</p><!-- annotation -->Then <code>make test</code>", "Check backups\n\nThen make test"),
+        ("<p>Check backups</p><hi/><code>make test</code>", "Check backups\n\nmake test"),
+        ("<p>Check backups</p><hi/><p>make test</p>", "Check backups\n\nmake test"),
+        ("<p>Check backups</p><hi> </hi><p>make test</p>", "Check backups\n\nmake test"),
+        ("<hi><p>Check backups</p></hi><code>make test</code>", "Check backups\n\nmake test"),
+        ("<hi>Run:<p>Check backups</p></hi><code>make test</code>", "Run:\n\nCheck backups\n\nmake test"),
+        ("<list><item>Check backups</item></list><code>make test</code>", "Check backups\nmake test"),
+        ("<quote>Check backups</quote><code>make test</code>", "Check backups\nmake test"),
+        (
+            "<table><row><cell>Check</cell><cell>backups</cell></row></table><code>make test</code>",
+            "Check | backups\nmake test",
+        ),
+        ("<p>Check backups</p><p>Then test</p><code>make test</code>", "Check backups\n\nThen test\n\nmake test"),
+    ],
+)
+def test_nested_block_boundaries_survive_before_inline_siblings(body, expected):
+    blocks = map_tree(f"<doc><main><list><item>{body}</item></list></main></doc>")
+    assert len(blocks) == 1
+    assert blocks[0].text == expected
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            "<ul><li>Run:<p>Check backups</p><code>make test</code></li></ul>",
+            "Run:\n\nCheck backups\n\nmake test",
+        ),
+        (
+            "<ul><li>Run:<ul><li>Check backups</li></ul><code>make test</code></li></ul>",
+            "Run:\nCheck backups\nmake test",
+        ),
+        (
+            "<table><tr><th>Action</th><th>When</th></tr>"
+            "<tr><td><p>Check backups</p><code>make test</code></td><td>Before restart</td></tr></table>",
+            "Action | When\nCheck backups make test | Before restart",
+        ),
+    ],
+)
+def test_nested_block_boundaries_reach_complete_published_chunks(body, expected):
+    source = f"<html><body><article>{body}</article></body></html>".encode()
+    chunks = parse(source, "guide.html", {"max_chars": 12000, "overlap": 0})
+    assert len(chunks) == 1
+    assert chunks[0]["text"] == expected
+
+
 def test_nested_lists_keep_item_boundaries():
     blocks = map_tree("<doc><main><list><item>one<list><item>nested</item></list></item></list></main></doc>")
     assert blocks[0].text == "one\nnested"

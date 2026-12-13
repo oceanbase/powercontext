@@ -16,6 +16,9 @@
 
 import asyncio
 
+import pytest
+from markdown_it import MarkdownIt
+
 from tests.e2e.plugin_server import running_server, wait_for
 from tests.e2e.test_knowledge_base import FIXTURE_EMBEDDING, P, stage_kb_plugin
 
@@ -162,11 +165,47 @@ def test_document_context_keeps_all_matched_chunks_and_current_versions(tmp_path
     asyncio.run(scenario())
 
 
-def test_html_context_keeps_the_block_kind_without_the_node_path(tmp_path):
+@pytest.mark.parametrize(
+    ("body", "expected", "block", "query"),
+    [
+        (
+            "<p>Restart requires BACKUP_APPROVED.</p><p>Restart the service afterwards.</p>",
+            "Restart requires BACKUP\\_APPROVED.\n\nRestart the service afterwards.",
+            "paragraph",
+            "Restart",
+        ),
+        (
+            "<ul><li>Run:<p>Check backups</p><code>make test</code></li></ul>",
+            "Run:\n\nCheck backups\n\nmake test",
+            "list",
+            "backups",
+        ),
+        (
+            "<table><tr><th>Action</th><th>When</th></tr>"
+            "<tr><td><p>Check backups</p><code>make test</code></td><td>Before restart</td></tr></table>",
+            "Action | When\nCheck backups make test | Before restart",
+            "table",
+            "backups",
+        ),
+    ],
+    ids=["paragraphs", "nested-paragraph-in-list", "nested-paragraph-in-table"],
+)
+def test_html_context_keeps_the_block_kind_without_the_node_path(tmp_path, body, expected, block, query):
     plugins = tmp_path / "plugins"
     stage_kb_plugin(plugins / "knowledge-base")
     entry = plugins / "knowledge-base" / "plugin.py"
-    entry.write_text(entry.read_text() + FIXTURE_EMBEDDING)
+    entry.write_text(
+        entry.read_text()
+        + FIXTURE_EMBEDDING
+        + f"""
+class _CheckedEmbedding(_FixtureEmbedding):
+    async def embed(self, values, query=False):
+        if not query:
+            assert values == [{expected!r}]
+        return await super().embed(values, query=query)
+_service.Embedding = _CheckedEmbedding
+"""
+    )
 
     async def scenario():
         async with running_server(
@@ -190,12 +229,7 @@ def test_html_context_keeps_the_block_kind_without_the_node_path(tmp_path):
                 "POST",
                 base + "/uploads",
                 params={"relative_path": "restart.html", "idempotency_key": "restart"},
-                content=(
-                    b"<html><body><article>"
-                    b"<p>Restart requires BACKUP_APPROVED.</p>"
-                    b"<p>Restart the service afterwards.</p>"
-                    b"</article></body></html>"
-                ),
+                content=f"<html><body><article>{body}</article></body></html>".encode(),
             )
             status = await wait_for(
                 lambda: call("GET", base + "/imports/" + receipt["request_id"]),
@@ -204,8 +238,15 @@ def test_html_context_keeps_the_block_kind_without_the_node_path(tmp_path):
             )
             assert status["state"] == "completed", status
 
-            hits = (await call("POST", base + "/retrieve", json={"query": "Restart", "mode": "fts"}))["hits"]
-            assert hits
+            path = base + f"/documents/{receipt['document_id']}/revisions/1/chunks"
+            chunks = (await call("GET", path))["items"]
+            assert len(chunks) == 1
+            stored = await call("GET", path + "/" + chunks[0]["chunk_id"])
+            assert stored["text"] == expected
+            assert stored["source_locator"]["block"] == block
+
+            hits = (await call("POST", base + "/retrieve", json={"query": query, "mode": "fts"}))["hits"]
+            assert [hit["text"] for hit in hits] == [expected]
             assert all(hit["source_locator"]["path"].startswith("/doc/main/") for hit in hits)
 
             prepared = await call(
@@ -213,13 +254,17 @@ def test_html_context_keeps_the_block_kind_without_the_node_path(tmp_path):
                 "/v1/context/prepare",
                 json={
                     "scope_id": scope,
-                    "query": "Restart",
+                    "query": query,
                     "max_bytes": 16000,
                     "assembly": {"sections": [{"family": "document", "limit": 8, "search": {"mode": "fts"}}]},
                 },
             )
+            context_blocks = MarkdownIt("commonmark").parse(prepared["content"])
+            assert any(
+                token.type == "code_block" and token.content.endswith(f"\n{expected}\n") for token in context_blocks
+            )
             assert '"kind":"markup"' in prepared["content"]
-            assert '"block":"paragraph"' in prepared["content"]
+            assert f'"block":"{block}"' in prepared["content"]
             assert "/doc/main/" not in prepared["content"]
 
     asyncio.run(scenario())
