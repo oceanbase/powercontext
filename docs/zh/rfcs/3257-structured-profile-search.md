@@ -1,11 +1,11 @@
 ---
-title: "RFC：按结构化 Profile 属性检索主体"
+title: "RFC 3257：按结构化 Profile 属性检索主体"
 description: "在授权范围内按当前标签筛选主体，返回精确画像版本。部署可独立启用索引，无需重新生成画像。"
 ---
 
 - Proposal Name: `structured_profile_search`
 - Start Date: 2026-12-14
-- RFC PR: 待分配
+- RFC PR: [oceanbase/powercontext#3257](https://github.com/oceanbase/powercontext/pull/3257)
 - Tracking Issue: [oceanbase/powercontext#3101](https://github.com/oceanbase/powercontext/issues/3101)
 
 # 摘要

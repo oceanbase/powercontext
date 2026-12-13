@@ -1,11 +1,11 @@
 ---
-title: "RFC: Search subjects by structured Profile attributes"
+title: "RFC 3257: Search subjects by structured Profile attributes"
 description: "Filter authorized subjects by current labels and return exact Profile revisions. Enable indexes independently without regenerating Profiles."
 ---
 
 - Proposal Name: `structured_profile_search`
 - Start Date: 2026-12-14
-- RFC PR: Pending
+- RFC PR: [oceanbase/powercontext#3257](https://github.com/oceanbase/powercontext/pull/3257)
 - Tracking Issue: [oceanbase/powercontext#3101](https://github.com/oceanbase/powercontext/issues/3101)
 
 # Summary
