@@ -81,6 +81,11 @@ The `PreToolUse` Hook (`hooks/bind_tools.py`) intercepts PowerContext MCP calls 
 agy -p "…" --settings '{"permissions":{"allow":["mcp(powercontext_powercontext/*)"]}}'
 ```
 
+`PreToolUse` denies the call if it cannot resolve the Scope. For a transport failure or HTTP 502, 503 or 504, it
+first retries the read-only Scope lookup once after 300 ms, within the same HTTP budget and with the same binding
+keys. Each lookup attempt is limited to half of that budget, so a timed-out first attempt leaves time for the retry.
+The Hook never retries the MCP tool call or a binding write.
+
 Scope resolution uses this order:
 
 1. `POWERCONTEXT_ANTIGRAVITY_SCOPE_ID`, when explicitly set;

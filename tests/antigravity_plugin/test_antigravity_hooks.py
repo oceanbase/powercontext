@@ -23,11 +23,13 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
+from http.client import HTTPMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
+from urllib.error import HTTPError
 
 import pytest
 from fastmcp import Client
@@ -2119,3 +2121,83 @@ def test_bind_tools_import_failure_allows_other_mcp_servers_and_denies_powercont
     )
     assert _run({"toolCall": {"name": "mcp_powercontext_search_memory", "args": {}}})["decision"] == "deny"
     assert _run({})["decision"] == "deny"
+
+
+_HOOK_START = 100.0
+
+
+def _run_bound_tool_call(
+    monkeypatch: pytest.MonkeyPatch, workspace: Path, send: Callable[..., object]
+) -> dict[str, Any]:
+    """Run PreToolUse for one current-Scope call, with a fake clock and transport under the Scope lookup."""
+
+    client = sys.modules["powercontext_lifecycle.scope_binding"]
+    clock = SimpleNamespace(now=_HOOK_START)
+
+    def advance(seconds: float) -> None:
+        clock.now += seconds
+
+    monkeypatch.setattr(bind_tools, "monotonic", lambda: clock.now)
+    monkeypatch.setattr(client, "monotonic", lambda: clock.now)
+    monkeypatch.setattr(client, "sleep", advance)
+    monkeypatch.setattr(client, "open_bounded", lambda request, *, timeout: send(request, timeout, clock))
+    monkeypatch.setattr(bind_tools, "_require_aligned_mcp_endpoint", lambda _loaded: None)
+    tool_call = {"name": "mcp_powercontext_powercontext_record_task_outcome", "args": {"summary": "done"}}
+    payload = {"conversationId": "session-a", "workspacePaths": [str(workspace)], "toolCall": tool_call}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    output = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", output)
+    assert bind_tools.main(settings=_settings()) == 0
+    return json.loads(output.getvalue())
+
+
+class _ScopeResponse(io.BytesIO):
+    status = 200
+
+
+@pytest.mark.parametrize("failure", ["timeout", "reset", 502, 503, 504])
+def test_pre_tool_hook_retries_a_transient_scope_lookup_failure_within_its_budget(
+    failure: str | int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    requests: list[tuple[str, bytes | None, float, float]] = []
+
+    def send(request: Any, timeout: float, clock: SimpleNamespace) -> object:
+        requests.append((request.full_url, request.data, timeout, clock.now))
+        if len(requests) > 1:
+            return _ScopeResponse(b'{"scope_id":"recovered-scope"}')
+        if failure == "timeout":
+            clock.now += timeout
+            raise TimeoutError
+        if failure == "reset":
+            raise ConnectionResetError
+        raise HTTPError(request.full_url, int(failure), "temporary", HTTPMessage(), io.BytesIO(b"{}"))
+
+    decision = _run_bound_tool_call(monkeypatch, tmp_path, send)
+
+    assert decision == {"decision": "ask", "overwrite": {"summary": "done", "scope_id": "recovered-scope"}}
+    first, second = requests
+    assert first[0].endswith("/v1/scope-bindings/resolve")
+    assert first[:2] == second[:2]
+    # The default request timeout equals the 6 s PreToolUse budget; a timed-out first lookup must not use it all.
+    budget = host_bounded_http_budget(_settings().http_budget_seconds, host_timeout=PRE_TOOL_USE_HOST_TIMEOUT_SECONDS)
+    assert first[2] <= budget / 2
+    assert second[3] + second[2] <= _HOOK_START + budget
+
+
+@pytest.mark.parametrize(
+    ("status", "attempts", "reason"), [(403, 1, "403"), (404, 1, "could not resolve"), (503, 2, "could not resolve")]
+)
+def test_pre_tool_hook_denies_after_a_permanent_or_repeated_scope_lookup_failure(
+    status: int, attempts: int, reason: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    requests: list[str] = []
+
+    def send(request: Any, timeout: float, clock: SimpleNamespace) -> object:
+        requests.append(request.full_url)
+        raise HTTPError(request.full_url, status, "failure", HTTPMessage(), io.BytesIO(b"{}"))
+
+    decision = _run_bound_tool_call(monkeypatch, tmp_path, send)
+
+    assert decision["decision"] == "deny"
+    assert reason in decision["reason"]
+    assert len(requests) == attempts

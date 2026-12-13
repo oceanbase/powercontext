@@ -80,6 +80,11 @@ agy
 agy -p "…" --settings '{"permissions":{"allow":["mcp(powercontext_powercontext/*)"]}}'
 ```
 
+`PreToolUse` 无法解析 Scope 时会拒绝调用。
+遇到传输故障或 HTTP 502、503、504 时，它会先在同一 HTTP 时间预算内、使用相同的绑定键，等待 300 毫秒后重试一次只读 Scope 查询。
+每次查询最多使用该预算的一半，因此第一次查询超时后仍有时间重试。
+Hook 不重试 MCP 工具调用或绑定写入。
+
 Scope 按以下顺序解析：
 
 1. 显式设置的 `POWERCONTEXT_ANTIGRAVITY_SCOPE_ID`；

@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 from time import monotonic
 
@@ -278,11 +279,16 @@ def _bind_operation(
         loaded.http_budget_seconds,
         host_timeout=PRE_TOOL_USE_HOST_TIMEOUT_SECONDS,
     )
+    scope_settings = loaded.scope_binding_settings()
+    # The default request timeout equals the whole budget. Cap one lookup at half of it so that a timed-out first
+    # attempt still leaves time for the retry.
+    attempt_timeout = min(scope_settings.request_timeout_seconds, budget / 2)
     scope_id = resolve_scope_id(
         ANTIGRAVITY,
         cwd,
         session_id=session_id,
-        settings=loaded.scope_binding_settings(),
+        settings=replace(scope_settings, request_timeout_seconds=attempt_timeout),
+        retry_transient=True,
         deadline=monotonic() + budget,
     )
     updated = dict(tool_input)
