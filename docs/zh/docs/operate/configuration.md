@@ -198,8 +198,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_TIMEOUT_SECONDS` | `30` | 单次 embedding 请求超时秒数 |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_BATCH_SIZE` | `10` | 单次 embedding 最多发送文本条数 |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_TEXT_LIMIT` | 未设置 | 单条文本的估算 token 上限（超限在发出任何请求前拒绝） |
-| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_BATCH_LIMIT` | 未设置 | 单次 embedding 请求整批文本的估算 token 上限（与单条上限独立） |
-| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_BATCH_ITEMS_LIMIT` | 未设置 | 单次 embedding 请求条数上限（与 token 上限独立） |
+| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_BATCH_LIMIT` | 未设置 | 单次 embedding 请求整批文本的估算 token 上限（adapter 按该上限切分连续输入，单条超限在发出任何请求前拒绝） |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_ESTIMATOR` | `character:weighted` | embedding 预算使用的估算器身份（未知身份在启动期拒绝） |
 | `POWERCONTEXT_SERVER_INFERENCE_RERANK_MODEL` | generation model | LLM rerank 可选独立模型 |
 | `POWERCONTEXT_SERVER_INFERENCE_RERANK_BASE_URL` | 继承或默认 | 自定义 reranker base URL |

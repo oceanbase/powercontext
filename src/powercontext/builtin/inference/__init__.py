@@ -52,6 +52,7 @@ from powercontext.builtin.inference.protocols import (
     QueryEmbeddingModel,
     StructuredGenerator,
     embed_query,
+    embed_unique,
 )
 from powercontext.builtin.inference.tokens import (
     TokenEstimator,
@@ -89,6 +90,7 @@ __all__ = [
     "admit_request",
     "character_token_estimator",
     "embed_query",
+    "embed_unique",
     "raise_if_rejected",
     "resolve_request_budget",
     "resolve_token_estimator",
