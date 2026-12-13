@@ -17,9 +17,10 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterable
 from hashlib import sha256
 from itertools import groupby
+from operator import itemgetter
 from time import perf_counter
 
 from pydantic import BaseModel, Field
@@ -52,6 +53,7 @@ from powercontext.builtin.persistence.atomic_memory_index import (
     atomic_memory_profile_fingerprint,
     drop_obsolete_atomic_memory_projection,
     load_atomic_memory_tags,
+    load_atomic_memory_tags_many,
 )
 from powercontext.builtin.persistence.atomic_memory_index_schema import (
     ATOMIC_MEMORY_EVIDENCE_PROJECTION_TABLE,
@@ -332,6 +334,8 @@ async def _projection_differences(
     scope_id: str,
     record: AtomicMemoryRecord,
     row: RowMapping,
+    *,
+    tags: tuple[str, ...] | None = None,
 ) -> list[str]:
     artifact_id = record.ref.artifact_id
     content = record.artifact.content
@@ -352,7 +356,9 @@ async def _projection_differences(
         else atomic_memory_embedding_input_hash(content.kind, content.text),
     }
     differing = [name for name, value in expected.items() if row[name] != value]
-    if tuple(json.loads(row["tag_keys"])) != await load_atomic_memory_tags(connection, scope_id, artifact_id):
+    if tags is None:
+        tags = await load_atomic_memory_tags(connection, scope_id, artifact_id, for_update=False)
+    if tuple(json.loads(row["tag_keys"])) != tags:
         differing.append("tag_keys")
     if (row["embedding"] is None) != (profile is None):
         differing.append("embedding")
@@ -393,6 +399,19 @@ def _verification_columns(index: AtomicMemoryIndex, available: set[str], dialect
         else:
             projection_columns.append(column)
     return projection_columns
+
+
+async def _load_verification_tags(
+    connection: AsyncConnection, identities: Iterable[tuple[str, str]]
+) -> dict[tuple[str, str], tuple[str, ...]]:
+    # Filtering the ordered identity page keeps each scope's IDs contiguous.
+    tags = {}
+    for scope_id, group in groupby(identities, key=itemgetter(0)):
+        scoped_tags = await load_atomic_memory_tags_many(
+            connection, scope_id, tuple(artifact_id for _, artifact_id in group), for_update=False
+        )
+        tags.update(((scope_id, artifact_id), keys) for artifact_id, keys in scoped_tags.items())
+    return tags
 
 
 async def verify_atomic_memory_current(
@@ -452,19 +471,24 @@ async def verify_atomic_memory_current(
                 )
             ).mappings()
         }
+        active_records = {}
         for scope_id, artifact_id in batch:
             record = await _record(connection, artifacts, scope_id, artifact_id, for_update=False)
-            after = scope_id, artifact_id
-            if record.state.state is not AtomicMemoryStateValue.ACTIVE:
-                continue
-            active += 1
+            if record.state.state is AtomicMemoryStateValue.ACTIVE:
+                active_records[scope_id, artifact_id] = record
+        tags = await _load_verification_tags(connection, (key for key in active_records if key in projected))
+        active += len(active_records)
+        for (scope_id, artifact_id), record in active_records.items():
             row = projected.get((scope_id, artifact_id))
             if row is None:
                 errors.append(f"{scope_id}/{artifact_id}: active projection is missing")
                 continue
-            differing = await _projection_differences(connection, index, scope_id, record, row)
+            differing = await _projection_differences(
+                connection, index, scope_id, record, row, tags=tags[scope_id, artifact_id]
+            )
             if differing:
                 errors.append(f"{scope_id}/{artifact_id}: projection differs: {', '.join(differing)}")
+        after = batch[-1]
     obsolete = int(
         await connection.scalar(select(func.count()).select_from(index.table).where(_obsolete_current(index))) or 0
     )

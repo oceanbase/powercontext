@@ -86,12 +86,13 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
 from powercontext.builtin.code.configuration import open_code_service
 from powercontext.builtin.dream.bindings import DREAM_OPERATIONS, operation_spec
 from powercontext.builtin.dream.generation import (
-    DREAM_INSTRUCTIONS,
+    LEGACY_DREAM_INSTRUCTIONS,
     DreamGenerationInput,
     DreamGenerator,
     LLMDreamGenerator,
+    dream_instructions,
 )
-from powercontext.builtin.dream.models import DreamBudget, DreamPlan
+from powercontext.builtin.dream.models import DREAM_PLAN_TYPES, DreamBudget, DreamPlan
 from powercontext.builtin.dream.service import CandidateAttester, DreamAuthorizer
 from powercontext.builtin.evidence.models import content_digest
 from powercontext.builtin.evidence.resolver import AuthorizationContext
@@ -1271,6 +1272,7 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             tables=BUILTIN_TABLES + topic_index.tables + atomic_index.tables,
             load_vector_extension=embedding_model is not None,
             _archive_recovery=_archive_recovery,
+            _spawned_worker=_topic_memory_worker,
         ) as profile:
             async with profile.database.transaction() as connection:
                 managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
@@ -1285,14 +1287,17 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                     managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
                 if managed:
                     await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                    await atomic_index.validate_current(connection)
-                    await _initialize_archive_aware_topics(
-                        connection,
-                        topic_index,
-                        worker=_topic_memory_worker,
-                        recovery=_archive_recovery,
-                        validate_only=True,
-                    )
+                    if _topic_memory_worker:
+                        await TopicMemoryRepository(index=topic_index).check_retrieval_shape(connection)
+                    else:
+                        await atomic_index.validate_current(connection)
+                        await _initialize_archive_aware_topics(
+                            connection,
+                            topic_index,
+                            worker=False,
+                            recovery=_archive_recovery,
+                            validate_only=True,
+                        )
                 else:
                     await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
                     await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
@@ -1373,9 +1378,13 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
     atomic_index = OceanBaseAtomicMemoryIndex(None if embedding_model is None else embedding_model.profile)
     tables = BUILTIN_TABLES + topic_index.tables + atomic_index.tables
     if isinstance(database, OceanBaseConfig):
-        profile_context = OceanBaseProfile.open(database, tables=tables, _archive_recovery=_archive_recovery)
+        profile_context = OceanBaseProfile.open(
+            database, tables=tables, _archive_recovery=_archive_recovery, _spawned_worker=_topic_memory_worker
+        )
     elif isinstance(database, SeekDBConfig):
-        profile_context = SeekDBProfile.open(database, tables=tables, _archive_recovery=_archive_recovery)
+        profile_context = SeekDBProfile.open(
+            database, tables=tables, _archive_recovery=_archive_recovery, _spawned_worker=_topic_memory_worker
+        )
     else:
         raise BuiltinConfigurationError("database")
     async with profile_context as profile:
@@ -1384,10 +1393,13 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
             if managed:
                 await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                await atomic_index.validate_current(connection)
-                await _initialize_archive_aware_topics(
-                    connection, topic_index, worker=_topic_memory_worker, recovery=_archive_recovery, validate_only=True
-                )
+                if _topic_memory_worker:
+                    await TopicMemoryRepository(index=topic_index).check_retrieval_shape(connection)
+                else:
+                    await atomic_index.validate_current(connection)
+                    await _initialize_archive_aware_topics(
+                        connection, topic_index, worker=False, recovery=_archive_recovery, validate_only=True
+                    )
             else:
                 await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
                 await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
@@ -1525,7 +1537,8 @@ async def _dream_generator(
 ) -> DreamGenerator | None:
     if settings.generation_model is None:
         return None
-    if settings.generation_model.split(":", 1)[0] not in {
+    provider = settings.generation_model.split(":", 1)[0]
+    if provider not in {
         "openai",
         "openai-chat",
         "openai-responses",
@@ -1568,21 +1581,40 @@ async def _dream_generator(
         sort_keys=True,
         default=str,
     )
-    generator = PydanticAIStructuredGenerator(
-        model=BudgetedModel.wrap(model),
-        instructions=DREAM_INSTRUCTIONS,
-        input_type=DreamGenerationInput,
-        output_type=DreamPlan,
-        limits=InferenceLimits(
-            timeout_seconds=min(settings.generation_timeout_seconds, budget.timeout_seconds), max_requests=1
-        ),
-        model_settings=model_settings,
-        name="artifact_dreaming",
-    )
+    timeout_seconds = min(settings.generation_timeout_seconds, budget.timeout_seconds)
+    model = BudgetedModel.wrap(model)
+    limits = InferenceLimits(timeout_seconds=timeout_seconds, max_requests=1)
+    generators = {
+        spec.operation: UsageReportingStructuredGenerator(
+            PydanticAIStructuredGenerator(
+                model=model,
+                instructions=dream_instructions(spec.operation),
+                input_type=DreamGenerationInput,
+                output_type=DREAM_PLAN_TYPES[spec.operation],
+                limits=limits,
+                model_settings=model_settings,
+                name=f"artifact_dreaming_{spec.operation}",
+                # Anthropic's native schema cannot express the recursive JSON in Prompt demonstrations.
+                prefer_native_output=not (provider == "anthropic" and spec.operation == "revise_prompt"),
+            )
+        )
+        for spec in DREAM_OPERATIONS
+    }
     return LLMDreamGenerator(
-        UsageReportingStructuredGenerator(generator),
+        generators,
         config_id=content_digest(identity.encode()),
         budget=request_budget,
+        legacy_generator=UsageReportingStructuredGenerator(
+            PydanticAIStructuredGenerator(
+                model=model,
+                instructions=LEGACY_DREAM_INSTRUCTIONS,
+                input_type=DreamGenerationInput,
+                output_type=DreamPlan,
+                limits=limits,
+                model_settings=model_settings,
+                name="artifact_dreaming",
+            )
+        ),
     )
 
 
