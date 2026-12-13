@@ -23,11 +23,13 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
+from http.client import HTTPMessage
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
+from urllib.error import HTTPError
 
 import pytest
 from fastmcp import Client
@@ -445,6 +447,92 @@ def test_bind_tools_rewrites_lazy_and_eager_and_ignores_other_servers(
     denied = json.loads(capsys.readouterr().out)
     assert denied["decision"] == "deny"
     assert "401" in denied["reason"]
+
+
+@pytest.mark.parametrize("fixture", ["PreToolUseLazySearch", "CliPreToolUseEagerSearch"])
+@pytest.mark.parametrize("failure", ["timeout", 503])
+def test_pre_tool_use_recovers_within_the_original_scope_budget(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    fixture: str,
+    failure: str | int,
+) -> None:
+    class Response(io.BytesIO):
+        status = 200
+
+    client = importlib.import_module("powercontext_lifecycle.scope_binding")
+    now = 100.0
+    requests = []
+
+    def wait(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    def send(request, *, timeout):
+        requests.append((request.full_url, request.data, timeout))
+        if len(requests) == 1:
+            if failure == "timeout":
+                wait(timeout)
+                raise TimeoutError
+            raise HTTPError(request.full_url, 503, "temporary", HTTPMessage(), io.BytesIO(b"{}"))
+        return Response(b'{"scope_id":"scp_bound_123"}')
+
+    payload = json.loads(_FIXTURES.read_text(encoding="utf-8"))[fixture]
+    stdin = json.dumps(payload).replace("$WORKSPACE_URI", tmp_path.as_uri()).replace("$WORKSPACE_PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+    monkeypatch.setattr(bind_tools, "monotonic", lambda: now)
+    monkeypatch.setattr(client, "monotonic", lambda: now)
+    monkeypatch.setattr(client, "sleep", wait, raising=False)
+    monkeypatch.setattr(client, "open_bounded", send)
+    settings = _settings()
+    assert bind_tools.main(settings=settings) == 0
+
+    updated = {"mode": "hybrid", "query": "retry budget owner", "scope_id": "scp_bound_123"}
+    assert json.loads(capsys.readouterr().out) == {
+        "decision": "ask",
+        "overwrite": {"Arguments": updated} if fixture == "PreToolUseLazySearch" else updated,
+    }
+    first, second = requests
+    assert first[0].endswith("/v1/scope-bindings/resolve")
+    assert first[:2] == second[:2]
+    assert first[2] == 3.0
+    assert second[2] == pytest.approx(2.7 if failure == "timeout" else 3.0)
+    assert settings.scope_binding_settings().request_timeout_seconds == 6.0
+
+
+@pytest.mark.parametrize(("status", "budget", "attempts"), [(401, 6, 1), (403, 6, 1), (503, 6, 2), (503, 0.75, 1)])
+def test_pre_tool_use_denies_without_replaying_permanent_or_exhausted_requests(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    status: int,
+    budget: float,
+    attempts: int,
+) -> None:
+    class TruncatedBody(io.BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            raise ConnectionResetError
+
+    client = importlib.import_module("powercontext_lifecycle.scope_binding")
+    timeouts = []
+
+    def send(request, *, timeout):
+        timeouts.append(timeout)
+        # A truncated denial must not become a retryable transport error.
+        body = TruncatedBody() if status == 403 else io.BytesIO(b"{}")
+        raise HTTPError(request.full_url, status, "failure", HTTPMessage(), body)
+
+    payload = json.loads(_FIXTURES.read_text(encoding="utf-8"))["PreToolUseLazySearch"]
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload).replace("$WORKSPACE_URI", tmp_path.as_uri())))
+    monkeypatch.setattr(client, "open_bounded", send)
+    settings = AntigravityPluginSettings(http_budget_seconds=budget, request_timeout_seconds=0.5)
+    assert bind_tools.main(settings=settings) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["decision"] == "deny"
+    assert "overwrite" not in result
+    assert len(timeouts) == attempts
+    assert all(0 < timeout <= 0.5 for timeout in timeouts)
 
 
 def test_stdlib_recorded_desktop_and_cli_payloads(tmp_path: Path) -> None:
