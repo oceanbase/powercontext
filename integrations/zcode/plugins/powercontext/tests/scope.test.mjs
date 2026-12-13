@@ -44,7 +44,7 @@ function run(script, args, env, input) {
 }
 
 test('installed Scope resolver agrees with Hook and keeps binding writes distinct from effective Scope', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'pc-zcode-scope-'))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pc-zcode-scope-')))
   const bindings = new Map()
   const seen = []
   let failResolve = false
