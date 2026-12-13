@@ -326,6 +326,7 @@ class ManagedInstaller:
         ops: Ops,
         snapshot: dict[str, Any],
         *,
+        configuration=None,
         verified_resource: Callable[[dict[str, int]], None] | None = None,
     ):
         """Verify the owned target before delegating database admission to it."""
@@ -336,7 +337,7 @@ class ManagedInstaller:
         if verified_resource is not None:
             verified_resource(identity)
         database = admit_database(
-            self._configuration(ops, snapshot, {}),
+            configuration or self._configuration(ops, snapshot, {}),
             self.spec.server_version,
             python_executable=self.directory / self.spec.python_console_relative,
         )

@@ -5,8 +5,9 @@ description: 用 Source 插件提供自己的 Source 类型，并由 Server 或�
 
 # Source 插件
 
-Source 插件与 Artifact 插件放在同一个插件目录中（`POWERCONTEXT_SERVER_PLUGINS_DIR`），`plugin.py` 把一个
-`SourcePlugin` 赋给 `plugin`，目录名就是插件名。它可以：
+本指南面向需要扩展自定义数据源的开发者，说明如何编写并部署 Source 插件，以及如何通过 Server 或设备上的 runner 持续采集数据。
+
+Source 插件与 Artifact 插件放在同一个插件目录中（`POWERCONTEXT_SERVER_PLUGINS_DIR`），`plugin.py` 把一个 `SourcePlugin` 赋给 `plugin`，目录名就是插件名。它可以：
 
 - **只提供 Source 类型**：声明 `definitions`，调用方通过现有的 Source 写入接口提交内容，Server 执行 `resolve` 和
   Projection 后保存。
@@ -31,12 +32,12 @@ Source 插件与 Artifact 插件放在同一个插件目录中（`POWERCONTEXT_S
 | 修改 runner 的显示名 | `server.admin` |
 | 删除 runner 记录 | 注册它的主体，或 `server.admin` |
 
-设备 runner 用设备的凭据、网络位置和本机文件采集，所以让它采集什么由注册它的主体决定：只有某个 Scope 写权限的用户
-不能给别人的设备分配目标，但可以停用或删除写入自己 Scope 的目标。团队共用的 runner 由运行它的账号或 `server.admin`
-分配目标。`server` runner 用 Server 环境中的凭据访问外部系统，决定它采集什么等同于运维决定，所以需要 `server.admin`。插件访问
-外部系统的凭据由插件自己读取（例如环境变量），不替代 PowerContext 的权限。目标的参数保存在中心、对 Scope 的读者可见，
-并随 Scope 一起导出，所以不能放凭据：名为 `api_key`、`password` 或以 `_token`、`_secret` 等结尾的参数有值时，目标会被
-`invalid_parameters` 拒绝。runner 上的绝对路径可以作为参数。
+权限划分遵循以下安全边界：
+
+- **设备 runner**：使用本机凭据、网络位置和文件采集，因此由注册它的主体决定采集目标。仅拥有某 Scope 写权限的用户不能向他人设备分配目标，但可以停用或删除写入自己 Scope 的目标；团队共用 runner 由运行账号或 `server.admin` 分配。
+- **`server` runner**：使用 Server 环境中的凭据访问外部系统，分配目标属于运维决策，必须具备 `server.admin`。
+- **外部系统凭据**：插件自行读取访问外部系统的凭据（例如环境变量），独立于 PowerContext 权限。
+- **目标参数校验**：参数保存在中心、对 Scope 读者可见且随 Scope 导出，禁止放入凭据。名为 `api_key`、`password` 或以 `_token`、`_secret` 结尾的参数有值时，目标会被 `invalid_parameters` 拒绝；runner 本机绝对路径可以作为参数。
 
 ## 只提供 Source 类型
 
@@ -145,7 +146,7 @@ pc_source_target_delete({"scope_id": "SCOPE_ID", "target_id": "..."})
   版本，版本不一致的提交会被拒绝。修改、转移和删除只作用于请求读到的那个状态：两个请求同时改一个目标时，后到的返回
   `409 conflict`，重新读取后再操作。
 - **状态**：每个目标记录最近尝试时间、最近成功时间、连续失败次数和最近错误。runner 的 `last_seen_at` 晚于目标的
-  `updated_at`，说明 runner 已经取到最新配置。
+  `updated_at`，说明 runner 已经取到当前配置。
 
 ## 插件的采集契约
 
@@ -171,16 +172,12 @@ async def collect(self, request: CollectRequest) -> CollectResult:
 
 ## 版本与升级
 
-`SourcePlugin` 声明 `version`（PEP 440）和可选的 `min_compatible_version`（默认等于 `version`）。设备上的插件版本满足
-`Server 的 min_compatible_version <= 设备版本 <= Server 的 version` 时，Server 接受它的同步、Source、checkpoint 和
-`call_plugin` 请求；否则返回 `plugin_version_incompatible`，同步时不下发该插件的目标，`pc_source_runners` 中显示为
-不兼容。
+`SourcePlugin` 声明 `version`（PEP 440）和可选的 `min_compatible_version`（默认等于 `version`）：
 
-- **先升级 Server，再升级设备**。比 Server 新的设备版本同样被拒绝。Server 有多个实例时，先让所有实例完成升级。
-- 目标参数按 Server 版本的格式填写，可能带有旧设备不认识的字段，所以参数模型不能设置 `extra="forbid"`。新参数必须在
-  所有设备上生效时，提高 `min_compatible_version`。
-- Server 每次加载插件版本时调用 `upgrade(ctx)`（见[编写插件](../develop/plugins.md)）；设备不调用 `upgrade`，插件自己的
-  本地文件在 `setup` 中检查和迁移。
+- **兼容区间**：设备插件版本满足 `Server 的 min_compatible_version <= 设备版本 <= Server 的 version` 时，Server 接受同步、Source、checkpoint 和 `call_plugin` 请求；否则返回 `plugin_version_incompatible`，停止下发该插件目标，并在 `pc_source_runners` 中标记为不兼容。
+- **先升级 Server，再升级设备**：高于 Server 的设备版本同样会被拒绝；Server 有多实例时，需先完成全部实例升级。
+- **参数前向兼容**：目标参数按 Server 版本填写，可能包含旧设备未识别字段，因此参数模型不能设置 `extra="forbid"`。新参数要求所有设备生效时，请提高 `min_compatible_version`。
+- **升级钩子**：Server 每次加载新插件版本时调用 `upgrade(ctx)`（见[编写插件](../develop/plugins.md)）；设备不调用 `upgrade`，本地文件检查和迁移放在 `setup` 中完成。
 
 ## Agent 客户端的插件分工
 
@@ -232,6 +229,8 @@ PY
 已移除的 `powercontext import-sessions` 命令由这些插件和显式 Source 目标替代。已有本地导入 checkpoint 不会迁移，
 需要重新选择文件和目标 Scope。此前采集的 Source 会继续保留。会话历史现在保存为 `codex-session-prompt` Source，
 因此已经实时采集为 `content` Source 的 Prompt 可能另行保留一份证据。
+
+缺少 session ID 或 turn ID 时，历史记录的身份包含相对于 `CODEX_HOME/sessions/` 的文件路径和文件内 Prompt 序号。不同文件和重复消息保持独立；重试和追加消息保留既有身份。迁移 `CODEX_HOME` 并保留相对路径不会改变身份，重命名文件则会生成新身份。此前保存的 Source 仍可读取；使用旧版缺失 ID 身份导入的记录，可能按新的文件身份再次采集。
 
 如果会话中的用户消息在脱敏后超过 200,000 个字符，该目标将以 `session_prompt_too_large` 明确失败。
 该目标不会提交批次或检查点，完成状态保持未确认。重试前请选择消息长度符合限制的会话；其他目标仍独立执行。

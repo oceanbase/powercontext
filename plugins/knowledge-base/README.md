@@ -15,12 +15,14 @@ npm ci --prefix plugins/knowledge-base/frontend
 npm run build --prefix plugins/knowledge-base/frontend
 ```
 
-Then copy the **whole plugin directory** to the configured Server plugin directory, keeping its name `knowledge-base`:
+Copy the plugin's **contents**, keeping the directory name `knowledge-base`, into the configured Server plugin
+directory. Copying the contents rather than the directory itself lets a repeated run update an existing install in
+place instead of nesting `knowledge-base/knowledge-base/`:
 
 ```bash
 : "${POWERCONTEXT_SERVER_PLUGINS_DIR:?Set this to the Server plugin directory}"
-mkdir -p "$POWERCONTEXT_SERVER_PLUGINS_DIR"
-cp -R plugins/knowledge-base "$POWERCONTEXT_SERVER_PLUGINS_DIR/knowledge-base"
+mkdir -p "$POWERCONTEXT_SERVER_PLUGINS_DIR/knowledge-base"
+cp -R plugins/knowledge-base/. "$POWERCONTEXT_SERVER_PLUGINS_DIR/knowledge-base/"
 ```
 
 `.pluginignore` keeps `frontend/` out of discovery, fingerprinting and the runtime snapshot. `cp -R` still copies those

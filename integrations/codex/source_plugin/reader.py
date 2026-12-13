@@ -60,6 +60,22 @@ class ImportedPrompt:
     timestamp: str | None = None
 
     def source_id_for_scope(self, scope_id: str, *, content: str | None = None) -> str:
+        # Native identities match live hook captures. Without both IDs, use a
+        # file-local occurrence so unrelated history never aliases that capture.
+        if self.session_id is None or self.turn_id is None:
+            identity = json.dumps(
+                [
+                    scope_id,
+                    self.session_id,
+                    self.turn_id,
+                    self.relative_session_file,
+                    self.prompt_index,
+                    self.content if content is None else content,
+                ],
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            return f"codex-history-prompt:{sha256(identity.encode()).hexdigest()}"
         identity = "\0".join((
             scope_id,
             self.session_id or "",

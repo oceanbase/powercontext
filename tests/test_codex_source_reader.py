@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -331,3 +332,31 @@ def test_codex_reader_validates_page_context_metadata_kinds(tmp_path, kinds, syn
     assert [prompt.content for prompt in result.prompts] == (
         ["later prompt"] if synthetic else ["prompt with metadata", "later prompt"]
     )
+
+
+def test_missing_ids_keep_files_and_prompt_occurrences_distinct(tmp_path: Path) -> None:
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir()
+    for name, cwd in [("first.jsonl", "/first"), ("second.jsonl", "/second")]:
+        rows: list[dict[str, object]] = [{"type": "session_meta", "payload": {"cwd": cwd}}]
+        for text in ["continue", "continue", "later prompt"]:
+            rows.append({"type": "response_item", "payload": {"type": "message", "role": "user", "content": text}})
+        _write_jsonl(session_dir / name, rows)
+    prompts = read_codex_prompts(codex_home=tmp_path).prompts
+    ids = [prompt.source_id_for_scope("scope") for prompt in prompts]
+    assert len(set(ids)) == 6
+    # Retrying, relocating CODEX_HOME, and appending a prompt preserve earlier identities.
+    relocated = tmp_path / "relocated"
+    shutil.copytree(session_dir, relocated / "sessions")
+    with (relocated / "sessions" / "second.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write(
+            json.dumps({
+                "type": "response_item",
+                "payload": {"type": "message", "role": "user", "content": "appended prompt"},
+            })
+            + "\n"
+        )
+    assert [prompt.source_id_for_scope("scope") for prompt in read_codex_prompts(codex_home=tmp_path).prompts] == ids
+    assert [prompt.source_id_for_scope("scope") for prompt in read_codex_prompts(codex_home=relocated).prompts][
+        :6
+    ] == ids

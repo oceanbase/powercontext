@@ -272,6 +272,8 @@ unconfirmed. Select a session whose prompts fit the limit before retrying; other
 Previously collected Sources remain stored. Importing session history now creates `codex-session-prompt` Sources,
 so it may retain separate evidence for prompts already captured as live `content` Sources.
 
+When either the session ID or turn ID is missing, history identity includes the path relative to `CODEX_HOME/sessions/` and the prompt index within that file. Different files and repeated prompts stay distinct; retries and appending prompts preserve earlier identities. Moving `CODEX_HOME` while keeping relative paths preserves identity. Renaming a file creates new identities. Previously stored Sources remain readable; records imported with the older missing-ID identity may be captured again under the file-specific identity.
+
 Choose only the files the user intends to import. For a session, the target parameter is a path relative to
 `CODEX_HOME/sessions/`; for existing memory, `path` is relative to `CODEX_HOME/memories/`:
 

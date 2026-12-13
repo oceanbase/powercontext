@@ -109,6 +109,24 @@ async def _collect(tmp_path: Path) -> None:
         + "\n",
         encoding="utf-8",
     )
+    for name, cwd, texts in [
+        ("first.jsonl", "/first", ["continue"]),
+        ("second.jsonl", "/second", ["continue", "later prompt"]),
+    ]:
+        (session.parent / name).write_text(
+            "\n".join(
+                json.dumps(record)
+                for record in [
+                    {"type": "session_meta", "payload": {"cwd": cwd}},
+                    *[
+                        {"type": "response_item", "payload": {"type": "message", "role": "user", "content": text}}
+                        for text in texts
+                    ],
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
     memories = home / "memories"
     memories.mkdir(parents=True)
     (memories / "MEMORY.md").write_text("A derived memory note.\n", encoding="utf-8")
@@ -142,6 +160,10 @@ async def _collect(tmp_path: Path) -> None:
         assert robot_grant.status_code == 201, robot_grant.text
         await run_agent(admin, plugins, home)  # Register the device runner before assigning targets.
         history_id = await add_target(admin, scope, "codex-history", {"session_file": "2026/rollout.jsonl"})
+        missing_ids = [
+            await add_target(admin, scope, "codex-history", {"session_file": f"2026/{name}.jsonl"})
+            for name in ["first", "second"]
+        ]
         oversized_id = await add_target(admin, scope, "codex-history", {"session_file": "2026/oversized.jsonl"})
         bad_id = await add_target(admin, scope, "codex-memory-history", {"path": "/outside.md"})
         memory_id = await add_target(admin, scope, "codex-memory-history", {"path": "."})
@@ -155,6 +177,12 @@ async def _collect(tmp_path: Path) -> None:
         response = await admin.get(f"/v1/scopes/{scope}/source-targets")
         targets = {item["target_id"]: item for item in response.json()["items"]}
         assert targets[history_id]["status"]["last_success_at"] is not None
+        for target_id in missing_ids:
+            assert targets[target_id]["status"]["last_error_code"] is None
+            assert targets[target_id]["status"]["has_more"] is False
+        prompts = await admin.get(f"/v1/scopes/{scope}/sources", params={"limit": 100})
+        captured = [item for item in prompts.json()["items"] if item["source_type"] == "codex-session-prompt"]
+        assert len(captured) == 4
         rejected = targets[oversized_id]["status"]
         assert rejected["last_error_code"] == "session_prompt_too_large", rejected
         assert rejected["last_success_at"] is None
@@ -173,6 +201,9 @@ async def _collect(tmp_path: Path) -> None:
         assert targets[memory_id]["status"]["has_more"] is False
         assert targets[oversized_id]["status"]["last_error_code"] == "session_prompt_too_large"
         assert targets[oversized_id]["status"]["has_more"] is True
+
+        replay = await admin.get(f"/v1/scopes/{scope}/sources", params={"limit": 100})
+        assert sum(item["source_type"] == "codex-session-prompt" for item in replay.json()["items"]) == 4
 
         # Correcting the rejected input allows a later attempt to confirm completion.
         oversized.write_text(session.read_text(encoding="utf-8"), encoding="utf-8")
