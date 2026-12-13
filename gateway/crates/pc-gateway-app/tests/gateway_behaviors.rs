@@ -922,7 +922,7 @@ async fn a_check_rejection_names_core_reason_and_does_not_retry() {
         );
     }
 
-    // A Core access-layer 422 has the envelope but no request-level reason; it stays retryable.
+    // A Core access-layer 422 for the generic resource code has no request-level reason and stays retryable.
     *gateway.peers.reject_check.lock().unwrap() = Some((
         422,
         json!({"error": {"code": "invalid_access_request", "message": "The Access request is invalid."}}),

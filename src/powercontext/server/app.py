@@ -6640,6 +6640,17 @@ async def _authorization_payload(request: Request, operation: Operation[Any, Any
         return value
     try:
         validated = request_type.model_validate(value)
+    except PydanticValidationError as error:
+        # Access dependencies run before FastAPI validates the endpoint argument.
+        # Preserve the public body-validation envelope and safe field locations
+        # that the same request receives when access control is disabled.
+        errors = []
+        for item in error.errors():
+            if isinstance(item, dict):
+                errors.append({**item, "loc": ("body", *item.get("loc", ()))})
+            else:
+                errors.append(item)
+        raise RequestValidationError(errors, body=value) from error
     except ValueError as error:
         raise AccessInvalidRequestError("resource") from error
     return {**path_values, **cast(Mapping[str, Any], validated.model_dump(mode="json"))}
