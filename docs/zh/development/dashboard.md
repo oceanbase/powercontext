@@ -317,7 +317,7 @@ Node 可加载 Playwright 时，可执行 `node scripts/dashboard_processing_bro
 
 首页显示当前范围的记忆、交接、经验、技能和用量摘要。目录显示可读条目及翻页入口，不推算未经报告的总数。记录和材料引用保留完整身份。
 
-`/dashboard/runtime` 与其他页面使用相同的 Dashboard 身份验证，但不要求选择内容范围。页面读取当前服务实例已有的 `/health/live` 和 `/health/ready` 契约。就绪检查返回 HTTP 503 时显示未就绪；检查读取失败时显示暂时不可检查。这些结果不证明所有 Worker 或指标、日志、Trace 链路正常。访问控制覆盖放在次要详情中，与依赖健康分开显示。
+`/dashboard/runtime` 与其他页面使用相同的 Dashboard 身份验证，但不要求选择内容范围。页面读取当前服务实例已有的 `/health/live` 和 `/health/ready` 契约，以及进程内准入和被动 Supervisor 快照。就绪检查返回 HTTP 503 时显示未就绪；检查读取失败时显示暂时不可检查。HTTP 槽位、保留的待处理／受阻 Scope 数、Worker 占用、已完成确认和最近成功都是本实例观察值，不是跨 Scope 库存或请求速率窗口。仅 API 和 standby 实例的后台进展显示为 Unknown；缺少观察值不渲染成零。静态配置、访问详情和健康依赖默认折叠，异常或未确认依赖保持可见。这些结果不证明所有 Worker 或指标、日志、Trace 链路正常。`/dashboard/entry` 和 `/dashboard/processing?scope=...` 保持原有行为。
 
 ### 手动生成经验与 Skill
 

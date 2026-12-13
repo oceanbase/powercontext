@@ -129,8 +129,10 @@ limitations under the License.
 .observation-tabs .nav-link.active { color: var(--tblr-primary); border-bottom-color: var(--tblr-primary); background: transparent; font-weight: 600; }
 .observation-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-block: 1rem; font-size: .8125rem; color: var(--tblr-secondary-color); }
 .observation-toolbar > span { min-width: 0; overflow-wrap: anywhere; }
-.runtime-health-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.runtime-health-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
 .runtime-verdict { font-size: 1.375rem; font-weight: 600; margin-block: 1.25rem; }
+.runtime-collapsed-header { cursor: pointer; }
+.runtime-collapsed-header .card-title { display: inline; }
 .runtime-checks > div { display: flex; justify-content: space-between; gap: 1rem; padding-block: .75rem; }
 .runtime-checks > div + div { border-top: 1px solid var(--tblr-border-color); }
 .runtime-checks dt { font-weight: 500; overflow-wrap: anywhere; }

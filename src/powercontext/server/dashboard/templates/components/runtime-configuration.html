@@ -14,8 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-<section class="card mt-3" aria-labelledby="runtime-configuration-heading">
-  <div class="card-header"><h2 class="card-title" id="runtime-configuration-heading">{{ t.runtime_configuration_title }}</h2></div>
+<details class="card mt-3" aria-labelledby="runtime-configuration-heading">
+  <summary class="card-header runtime-collapsed-header"><h2 class="card-title" id="runtime-configuration-heading">{{ t.runtime_configuration_title }}</h2></summary>
   <div class="card-body">
   {% if runtime_configuration %}{% set c = runtime_configuration %}
     <p class="text-secondary small">{{ t.runtime_configuration_source }}</p>
@@ -34,4 +34,4 @@ limitations under the License.
     </dl>
   {% else %}<p class="text-secondary mb-0">{{ t.runtime_configuration_unavailable }}</p>{% endif %}
   </div>
-</section>
+</details>

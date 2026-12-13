@@ -110,6 +110,7 @@ def test_blocked_outward_response_holds_server_capacity_until_sent() -> None:
             settings=ServerSettings(
                 http=HttpConfig(max_concurrent_requests=1),
                 mcp=McpConfig(enabled=False),
+                metrics=MetricsConfig(enabled=True),
             )
         )
 
@@ -121,18 +122,31 @@ def test_blocked_outward_response_holds_server_capacity_until_sent() -> None:
         first = asyncio.create_task(_invoke(app, response_send=blocked_send, path="/health/live", method="GET"))
         try:
             await asyncio.wait_for(sending.wait(), timeout=2)
-            for path in ("/health/live", "/health/ready"):
+            for path in ("/health/live", *("/health/ready",) * 4):
                 overloaded, reads = await _invoke(app, [b"must not be read"], path=path, method="GET")
                 assert overloaded[0]["status"] == 503
                 assert (b"retry-after", b"1") in overloaded[0]["headers"]
                 assert json.loads(overloaded[1]["body"])["error"]["code"] == "server_overloaded"
                 assert reads == 0
+            admission = app.state.http_admission
+            assert (admission.active, admission.rejected, admission.ready_rejected) == (1, 5, 4)
+            registry = app.state.metrics.registry
+            assert (
+                registry.get_sample_value(
+                    "powercontext_server_http_admission_decisions_total",
+                    {"request_group": "health_ready", "outcome": "rejected"},
+                )
+                == 4
+            )
+            assert registry.get_sample_value("powercontext_server_http_admission_in_progress") == 1
         finally:
             release.set()
             await first
 
         accepted, _ = await _invoke(app, path="/health/live", method="GET")
         assert accepted[0]["status"] == 200
+        assert (admission.active, admission.admitted) == (0, 2)
+        assert registry.get_sample_value("powercontext_server_http_admission_in_progress") == 0
 
     asyncio.run(scenario())
 

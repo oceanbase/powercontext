@@ -137,6 +137,7 @@ from powercontext.builtin.persistence.processing_migration import (
     assert_processing_schema_ready,
     bootstrap_processing_schema,
 )
+from powercontext.builtin.persistence.progress import ProgressObserver
 from powercontext.builtin.persistence.revision_metadata_schema import ensure_artifact_revision_metadata_schema
 from powercontext.builtin.persistence.schema import ensure_portable_timestamp_precision
 from powercontext.builtin.persistence.scope_search_schema import ensure_scope_search_schema
@@ -558,6 +559,7 @@ async def open_builtin_runtime(  # noqa: C901
     instrumentation: InstrumentationSettings | None = None,
     model_usage_observer: Callable[[int, int, int, int], None] | None = None,
     worker_model_usage_observer: Callable[[ArtifactProcessingModelUsageDelta | None], None] | None = None,
+    progress_observer: ProgressObserver | None = None,
     scope_cache_observer: ScopeCacheObserver | None = None,
     provider_observer: ProviderObserver | None = None,
     worker_provider_observer: Callable[[ProviderObservationReport | None], None] | None = None,
@@ -732,6 +734,7 @@ async def open_builtin_runtime(  # noqa: C901
                 config,
                 _archive_recovery=_archive_recovery,
                 model_usage_observer=model_usage_observer,
+                progress_observer=progress_observer,
                 candidate_pipeline=configured_pipeline,
                 experience_pipeline=configured_incubation,
                 experience_generator=configured_experience,
@@ -797,6 +800,7 @@ async def open_builtin_runtime(  # noqa: C901
             worker_initializer=worker_initializer,
             worker_entrypoint_wrapper=worker_entrypoint_wrapper,
             worker_model_usage_observer=worker_model_usage_observer,
+            worker_progress_observer=progress_observer,
             source_registry=configured_source_registry,
             worker_provider_observer=worker_provider_observer,
         )
@@ -1033,6 +1037,7 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
     worker_initializer: Callable[[], None] | WorkerInitializerPreparation | None = None,
     worker_entrypoint_wrapper: Callable[[WorkerEntrypoint], WorkerEntrypoint] | None = None,
     worker_model_usage_observer: Callable[[ArtifactProcessingModelUsageDelta | None], None] | None = None,
+    worker_progress_observer: ProgressObserver | None = None,
     source_registry: SourceDefinitionRegistry = BUILTIN_SOURCE_REGISTRY,
     worker_provider_observer: Callable[[ProviderObservationReport | None], None] | None = None,
 ) -> tuple[ArtifactProcessingBinding, ...]:
@@ -1133,6 +1138,7 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
                 if family == "topic-memory"
                 else None,
                 worker_model_usage_observer=worker_model_usage_observer,
+                worker_progress_observer=worker_progress_observer,
                 work_failure=record_topic_memory_work_failure if family == "topic-memory" else None,
                 worker_provider_observer=worker_provider_observer,
             )
@@ -1249,6 +1255,7 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
     prompt_demonstrators: dict[str, DemonstrationGenerator] | None = None,
     handoff_verification_keys: tuple[bytes, ...] = (),
     model_usage_observer: Callable[[int, int, int, int], None] | None = None,
+    progress_observer: ProgressObserver | None = None,
     _topic_memory_worker: bool = False,
     _archive_recovery: bool = False,
 ) -> AsyncIterator[RelationalContexts]:
@@ -1274,6 +1281,7 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             _archive_recovery=_archive_recovery,
             _spawned_worker=_topic_memory_worker,
         ) as profile:
+            profile.database.progress_observer = progress_observer
             async with profile.database.transaction() as connection:
                 managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
                 if managed:
@@ -1388,6 +1396,7 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
     else:
         raise BuiltinConfigurationError("database")
     async with profile_context as profile:
+        profile.database.progress_observer = progress_observer
         async with profile.database.transaction() as connection:
             await ensure_supported_atomic_memory_schema(connection)
             managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))

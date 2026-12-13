@@ -16,6 +16,7 @@ limitations under the License.
 
 <div class="runtime-view">
 {% from 'components/page-heading.html' import page_heading %}
+{% macro dependency_list(checks) %}<dl class="runtime-checks mb-0">{% for name, state in checks %}<div data-runtime-check="{{ name }}"><dt>{{ t.get('runtime_check_' ~ name, t.get(name, name)) }}</dt><dd><span class="runtime-state-dot {{ 'bg-success' if state in ['ready', 'leader'] else 'bg-danger' if state in ['not_ready', 'degraded', 'unavailable', 'timeout', 'misconfigured'] else 'bg-secondary' }}" aria-hidden="true"></span><span title="{{ state }}">{{ t.get('runtime_check_' ~ state, t.runtime_unknown) }}</span></dd></div>{% endfor %}</dl>{% endmacro %}
 {{ page_heading(t.runtime, t.runtime_subtitle) }}
 <div class="observation-toolbar"><span><strong>{{ t.runtime_all_services }}</strong> · {{ t.runtime_checked }} <time>{{ runtime_checked_at|display_time }}</time></span><a class="btn btn-sm" href="{{ link() }}">{{ t.runtime_refresh }} ↻</a></div>
 <div class="runtime-health-grid">
@@ -30,13 +31,28 @@ limitations under the License.
     {% else %}<p class="runtime-verdict {{ 'text-success' if ready.status == 'ready' else 'text-warning' if ready.status == 'degraded' else 'text-danger' }}">{{ t.runtime_ready if ready.status == 'ready' else t.runtime_degraded if ready.status == 'degraded' else t.runtime_not_ready }}</p>{% endif %}
     <a href="/health/ready" hx-boost="false" target="_blank" rel="noopener">{{ t.runtime_view_probe }} →</a>
   </div></section>
+  <section class="card"><div class="card-body"><h2 class="card-title">{{ t.runtime_http_admission }}</h2>
+    {% if runtime_http %}<p class="runtime-verdict">{{ runtime_http.active }} / {{ runtime_http.limit }}</p><p class="small text-secondary mb-1">{{ t.runtime_http_active }}</p><p class="small text-secondary mb-0">{{ t.runtime_http_rejected.format(rejected=runtime_http.rejected, ready_rejected=runtime_http.ready_rejected) }}</p>
+    {% else %}<p class="runtime-verdict">{{ t.runtime_unknown }}</p><p class="small text-secondary mb-0">{{ t.runtime_http_unavailable }}</p>{% endif %}
+  </div></section>
 </div>
+<section class="card mt-3"><div class="card-header"><h2 class="card-title">{{ t.runtime_processing_title }}</h2></div><div class="card-body">
+  <p class="text-secondary small">{{ t.runtime_processing_source }}</p>
+  {% if runtime_processing.reason == 'api' %}<p class="text-secondary mb-0">{{ t.runtime_processing_api_unknown }}</p>
+  {% elif runtime_processing.reason == 'standby' %}<p class="text-secondary mb-0">{{ t.runtime_processing_standby }}</p>
+  {% elif runtime_processing.reason == 'unavailable' %}<p class="text-secondary mb-0">{{ t.runtime_processing_unavailable }}</p>
+  {% else %}<div class="table-responsive"><table class="table table-vcenter mb-0"><thead><tr><th>{{ t.runtime_processing_family }}</th><th>{{ t.runtime_processing_state }}</th><th>{{ t.runtime_processing_pending }}</th><th>{{ t.runtime_processing_blocked }}</th><th>{{ t.runtime_processing_workers }}</th><th>{{ t.runtime_processing_completed }}</th><th>{{ t.runtime_processing_last_success }}</th></tr></thead><tbody>
+    {% for family in runtime_processing.families %}<tr data-runtime-family="{{ family.family }}"><td>{{ t.get('runtime_family_' ~ family.family, family.family) }}</td><td>{{ t.get('runtime_check_' ~ family.state, t.runtime_unknown) if family.known else t.runtime_unknown }}</td><td>{{ family.pending if family.known else t.runtime_unknown }}</td><td>{{ family.blocked if family.known else t.runtime_unknown }}</td><td>{% if family.known %}{{ family.used_workers }} / {{ family.max_workers }}{% else %}{{ t.runtime_unknown }}{% endif %}</td><td>{{ family.completed if family.known else t.runtime_unknown }}</td><td>{% if family.last_success_at %}<time>{{ family.last_success_at|display_time }}</time>{% else %}{{ t.runtime_unknown }}{% endif %}</td></tr>{% endfor %}
+  </tbody></table></div>{% endif %}
+</div></section>
 {% include 'components/runtime-configuration.html' %}
 <section class="card mt-3"><div class="card-header"><h2 class="card-title">{{ t.runtime_dependencies }}</h2></div><div class="card-body">
   {% if errors.get('runtime_ready') %}<p class="text-secondary mb-0">{{ t.runtime_unavailable }}</p>
-  {% elif ready.checks %}<dl class="runtime-checks mb-0">{% for name, state in ready.checks.items() if name not in ['access_mode', 'access_resource_kinds', 'access_artifact_families'] %}<div data-runtime-check="{{ name }}"><dt>{{ t.get('runtime_check_' ~ name, t.get(name, name)) }}</dt><dd><span class="runtime-state-dot {{ 'bg-success' if state in ['ready', 'leader'] else 'bg-danger' if state in ['not_ready', 'degraded', 'unavailable', 'timeout', 'misconfigured'] else 'bg-secondary' }}" aria-hidden="true"></span><span title="{{ state }}">{{ t.get('runtime_check_' ~ state, t.runtime_unknown) }}</span></dd></div>{% endfor %}</dl>
+  {% elif ready.checks %}
+    {% if runtime_attention_checks %}<h3 class="h6">{{ t.runtime_dependencies_attention }}</h3>{{ dependency_list(runtime_attention_checks) }}{% else %}<p class="text-secondary">{{ t.runtime_dependencies_no_attention }}</p>{% endif %}
+    {% if runtime_expected_checks %}<details class="supporting-details mt-3"><summary>{{ t.runtime_dependencies_expected.format(count=runtime_expected_checks|length) }}</summary>{{ dependency_list(runtime_expected_checks) }}</details>{% endif %}
   {% else %}<p class="text-secondary mb-0">{{ t.runtime_checks_empty }}</p>{% endif %}
 </div></section>
-{% if ready and ready.checks.get('access_mode') %}<section class="card mt-3"><div class="card-header"><h2 class="card-title">{{ t.runtime_access_details }}</h2></div><div class="card-body"><dl class="runtime-checks mb-0">{% for name in ['access_mode', 'access_resource_kinds', 'access_artifact_families'] if name in ready.checks %}<div><dt>{{ t['runtime_check_' ~ name] }}</dt><dd>{{ t.get('runtime_check_' ~ ready.checks[name], ready.checks[name]) }}</dd></div>{% endfor %}</dl></div></section>{% endif %}
+{% if ready and ready.checks.get('access_mode') %}<details class="card mt-3"><summary class="card-header runtime-collapsed-header"><h2 class="card-title">{{ t.runtime_access_details }}</h2></summary><div class="card-body"><dl class="runtime-checks mb-0">{% for name in ['access_mode', 'access_resource_kinds', 'access_artifact_families'] if name in ready.checks %}<div><dt>{{ t['runtime_check_' ~ name] }}</dt><dd>{{ t.get('runtime_check_' ~ ready.checks[name], ready.checks[name]) }}</dd></div>{% endfor %}</dl></div></details>{% endif %}
 <p class="small text-secondary mt-3">{{ t.runtime_boundary }}</p>
 </div>

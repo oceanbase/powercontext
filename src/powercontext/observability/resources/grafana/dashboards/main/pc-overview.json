@@ -1,9 +1,9 @@
 {
   "uid": "pc-overview",
   "title": "PowerContext · 全服务总览",
-  "description": "先确认当前异常与观测新鲜度，再检查 API、后台、模型及采集状态。业务空间 库存与业务进展从业务明细进入。",
+  "description": "L1 业务影响：Source 写入、检索/读取、cursor 推进、修订发布与受阻 Scope；L2 容量和 503 归因；L3 内核诊断按需展开。Top-N Scope 来自日志，不调用全量统计接口。",
   "schemaVersion": 40,
-  "version": 8,
+  "version": 9,
   "tags": [
     "powercontext"
   ],
@@ -49,6 +49,29 @@
         "query": {
           "query": "label_values(up{job=\"powercontext\",role=~\"$role\"}, instance)",
           "refId": "instance"
+        },
+        "refresh": 1,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "全部",
+          "value": "$__all"
+        },
+        "options": []
+      },
+      {
+        "name": "family",
+        "label": "处理类型",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": {
+          "query": "label_values(powercontext_server_artifact_processing_ready{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}, family)",
+          "refId": "family"
         },
         "refresh": 1,
         "sort": 1,
@@ -115,90 +138,27 @@
       }
     },
     {
-      "id": 2,
-      "title": "服务能否接收请求",
-      "type": "stat",
-      "description": "就绪表示服务可以接收请求。模型故障时，服务可能仍可接收部分请求。超过 2 分钟未更新或抓取失败时显示“未知”。",
+      "id": 100,
+      "type": "row",
+      "title": "L1 · 业务影响 · Source 写入、读取、持久进展与 blocked Scope",
+      "collapsed": false,
       "gridPos": {
         "x": 0,
         "y": 4,
-        "w": 6,
-        "h": 4
+        "w": 24,
+        "h": 1
       },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "label_replace(label_replace(label_replace(label_replace(((sum by(instance,role) (powercontext_server_readiness_state{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",state=\"ready\"}) + 2 * sum by(instance,role) (powercontext_server_readiness_state{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",state=\"degraded\"}) + 3 * sum by(instance,role) (powercontext_server_readiness_state{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",state=\"not_ready\"})) and on(instance,role) ((up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"} == 1) and (time() - timestamp(up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}) < 45)) and on(instance,role) (time() - powercontext_server_readiness_evaluated_timestamp_seconds{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"} < 120)), \"role_display\", \"$1\", \"role\", \"(.*)\"), \"role_display\", \"组合\", \"role\", \"all\"), \"role_display\", \"API 服务\", \"role\", \"api\"), \"role_display\", \"后台进程\", \"role\", \"background|worker\")",
-          "legendFormat": "{{instance}} · {{role_display}}",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "noValue": "未知 · 缺少观测",
-          "mappings": [
-            {
-              "type": "value",
-              "options": {
-                "1": {
-                  "text": "就绪",
-                  "color": "green"
-                },
-                "2": {
-                  "text": "能力降级",
-                  "color": "orange"
-                },
-                "3": {
-                  "text": "未就绪",
-                  "color": "red"
-                }
-              }
-            },
-            {
-              "type": "special",
-              "options": {
-                "match": "null",
-                "result": {
-                  "text": "未知 · 缺少观测",
-                  "color": "#8A97A8"
-                }
-              }
-            }
-          ],
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "#B8C7D9"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "graphMode": "none",
-        "colorMode": "value",
-        "textMode": "value_and_name"
-      }
+      "panels": []
     },
     {
-      "id": 3,
-      "title": "监控能否取到指标",
+      "id": 20,
       "type": "stat",
-      "description": "最近 45 秒是否成功抓取服务的指标端点。失败可能来自服务未启动、网络不通或监控凭据错误。",
+      "title": "Source 写入请求 / 秒",
+      "description": "capture_content_source、capture_content_sources 与 create_source 的应用请求速率；包含不同 outcome，不等于发布修订。",
       "gridPos": {
-        "x": 6,
-        "y": 4,
-        "w": 6,
+        "x": 0,
+        "y": 5,
+        "w": 4,
         "h": 4
       },
       "datasource": {
@@ -208,43 +168,19 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "label_replace(label_replace(label_replace(label_replace((up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"} and (time() - timestamp(up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}) < 45)), \"role_display\", \"$1\", \"role\", \"(.*)\"), \"role_display\", \"组合\", \"role\", \"all\"), \"role_display\", \"API 服务\", \"role\", \"api\"), \"role_display\", \"后台进程\", \"role\", \"background|worker\")",
-          "legendFormat": "{{instance}} · {{role_display}}",
-          "instant": true,
-          "range": false
+          "expr": "sum(rate(powercontext_server_application_operations_total{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",operation=~\"capture_content_source|capture_content_sources|create_source\"}[$__rate_interval]))",
+          "legendFormat": "",
+          "instant": false,
+          "range": true
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "reqps",
           "noValue": "未知 · 缺少观测",
-          "mappings": [
-            {
-              "type": "value",
-              "options": {
-                "0": {
-                  "text": "观测端点不可达",
-                  "color": "red"
-                },
-                "1": {
-                  "text": "抓取正常",
-                  "color": "green"
-                }
-              }
-            },
-            {
-              "type": "special",
-              "options": {
-                "match": "null",
-                "result": {
-                  "text": "未知 · 缺少观测",
-                  "color": "#8A97A8"
-                }
-              }
-            }
-          ],
           "color": {
             "mode": "fixed",
-            "fixedColor": "#B8C7D9"
+            "fixedColor": "#5794F2"
           }
         },
         "overrides": []
@@ -257,19 +193,472 @@
           "fields": "",
           "values": false
         },
-        "graphMode": "none",
+        "orientation": "auto",
+        "textMode": "auto",
         "colorMode": "value",
-        "textMode": "value_and_name"
+        "graphMode": "area",
+        "justifyMode": "auto"
       }
     },
     {
-      "id": 5,
-      "title": "最近一次采集时间",
+      "id": 21,
       "type": "stat",
-      "description": "监控最后一次尝试抓取指标的时间。抓取失败也会更新此时间，因此要同时看“监控能否取到指标”。",
+      "title": "检索请求 / 秒",
+      "description": "所有已登记检索 operation/family 的完成速率；空结果不等于语义不相关。",
+      "gridPos": {
+        "x": 4,
+        "y": 5,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(powercontext_server_retrieval_requests_total{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "未知 · 缺少观测",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#5794F2"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 22,
+      "type": "stat",
+      "title": "Artifact 读取 P95",
+      "description": "应用分发的 Artifact 读取延迟；缺少样本时为未知，不是零延迟。",
+      "gridPos": {
+        "x": 8,
+        "y": 5,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by(le) (rate(powercontext_server_artifact_read_duration_seconds_bucket{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "未知 · 缺少观测",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#5794F2"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 23,
+      "type": "stat",
+      "title": "Cursor 持久推进 / 秒",
+      "description": "已提交事务中的 Source cursor 推进次数；推进 cursor 不保证产生新 Artifact 修订。",
       "gridPos": {
         "x": 12,
-        "y": 4,
+        "y": 5,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(powercontext_server_source_cursor_advances_total{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "noValue": "未知 · 缺少观测",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#5794F2"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 24,
+      "type": "stat",
+      "title": "已提交修订 / 秒",
+      "description": "已提交事务中实际写入的不可变 Artifact 修订行数；与 Source 写入请求、显式分发和确认调用分别计数。",
+      "gridPos": {
+        "x": 16,
+        "y": 5,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(powercontext_server_artifact_revisions_committed_total{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "noValue": "未知 · 缺少观测",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#5794F2"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 25,
+      "type": "stat",
+      "title": "当前受阻 Scope（本地保留）",
+      "description": "仅统计 leader 本地 retained blocked_wait，不把 admission_blocks_total 的周期复查次数当成 Scope 数；未知或 Standby 不按零处理。",
+      "gridPos": {
+        "x": 20,
+        "y": 5,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(powercontext_server_artifact_processing_blocked_wait{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",family=~\"$family\"} and on(instance,role,family) (powercontext_server_artifact_processing_supervisor_role{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",state=\"leader\"} == 1))",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "未知 · 缺少观测",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#5794F2"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 26,
+      "type": "timeseries",
+      "title": "检索 QPS · 按 Family / operation",
+      "description": "按 Family 和检索操作拆分；速率为空表示没有足够样本。",
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(family,operation) (rate(powercontext_server_retrieval_requests_total{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{family}} · {{operation}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "未知 · 缺少观测",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#5794F2"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 27,
+      "type": "timeseries",
+      "title": "Artifact 读取 P95 · 按 Family / operation",
+      "description": "读取应用分发耗时，不含宿主机网络时间。",
+      "gridPos": {
+        "x": 8,
+        "y": 9,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by(le,family,operation) (rate(powercontext_server_artifact_read_duration_seconds_bucket{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "{{family}} · {{operation}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "未知 · 缺少观测",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#5794F2"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 28,
+      "type": "timeseries",
+      "title": "持久进展 · Cursor 推进与修订发布",
+      "description": "两条速率回答不同问题：Source 可以推进 cursor 而不发布修订；确认调用也可能只是 hold/noop。",
+      "gridPos": {
+        "x": 16,
+        "y": 9,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(family) (rate(powercontext_server_source_cursor_advances_total{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "cursor · {{family}}",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "expr": "sum by(family) (rate(powercontext_server_artifact_revisions_committed_total{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "revisions · {{family}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "noValue": "未知 · 缺少观测",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#5794F2"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 29,
+      "type": "table",
+      "title": "Top 10 Scope 日志活动 · 所选时间范围",
+      "description": "仅对现有结构化日志做 LogQL count_over_time/topk，不调用全量统计接口，也不把 Scope ID 加入 Prometheus 标签。日志行数不是请求数或业务影响排名。",
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "topk(10, sum by (scope) (count_over_time({service_name=~\"powercontext.*\"} | json | service_target=~`${instance:regex}` | (service_owner_role=~`${role:regex}` or (service_owner_role=\"\" and service_role=~`${role:regex}`)) | family=~`${family:regex}` | scope != \"\" [$__range])))",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "未知 · 缺少观测",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#5794F2"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "scope": "Scope",
+              "Value": "日志行数"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 45,
+      "type": "stat",
+      "title": "本地观察到的待处理 Scope",
+      "description": "Supervisor 保留的首次观察 key，最多 1000；不是全量持久 backlog，也不是受阻 Scope 数。",
+      "gridPos": {
+        "x": 0,
+        "y": 25,
         "w": 6,
         "h": 4
       },
@@ -280,7 +669,107 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "label_replace(label_replace(label_replace(label_replace((timestamp(up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}) * 1000), \"role_display\", \"$1\", \"role\", \"(.*)\"), \"role_display\", \"组合\", \"role\", \"all\"), \"role_display\", \"API 服务\", \"role\", \"api\"), \"role_display\", \"后台进程\", \"role\", \"background|worker\")",
+          "expr": "sum(powercontext_server_artifact_processing_observed_pending_scopes{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",family=~\"$family\"} and on(instance,role,family) (powercontext_server_artifact_processing_supervisor_role{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",state=\"leader\"} == 1))",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "未知 · 缺少观测",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#5794F2"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 46,
+      "type": "stat",
+      "title": "活动 Worker",
+      "description": "当前本地占用的后台 Worker 槽位；0 不代表没有待处理工作。",
+      "gridPos": {
+        "x": 6,
+        "y": 25,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(powercontext_server_artifact_processing_used_workers{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",family=~\"$family\"})",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "未知 · 缺少观测",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#5794F2"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 15,
+      "title": "后台已结束未确认",
+      "type": "stat",
+      "description": "后台任务已经结束，但系统还没确认结果成功保存。它不是输入数量，也不是失败数量；持续大于零时进入“后台处理”页。",
+      "gridPos": {
+        "x": 12,
+        "y": 25,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "label_replace(label_replace(label_replace(label_replace((sum by(instance,role) (powercontext_server_artifact_processing_unacknowledged_requests{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}) and on(instance,role) ((up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"} == 1) and (time() - timestamp(up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}) < 45))), \"role_display\", \"$1\", \"role\", \"(.*)\"), \"role_display\", \"组合\", \"role\", \"all\"), \"role_display\", \"API 服务\", \"role\", \"api\"), \"role_display\", \"后台进程\", \"role\", \"background|worker\")",
           "legendFormat": "{{instance}} · {{role_display}}",
           "instant": true,
           "range": false
@@ -288,7 +777,6 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "dateTimeAsLocal",
           "noValue": "未知 · 缺少观测",
           "color": {
             "mode": "fixed",
@@ -304,6 +792,13 @@
                   "color": "#8A97A8"
                 }
               }
+            }
+          ],
+          "links": [
+            {
+              "title": "打开后台处理",
+              "url": "/d/pc-processing?${__url_time_range}&${role:queryparam}&${instance:queryparam}",
+              "targetBlank": false
             }
           ]
         },
@@ -323,13 +818,13 @@
       }
     },
     {
-      "id": 18,
-      "title": "最近 5 分钟有没有请求",
+      "id": 16,
+      "title": "后台最久等待",
       "type": "stat",
-      "description": "有外部请求、无请求、无法判断分开显示。只有后台进程时，没有 API 请求是正常的。",
+      "description": "任务从进入队列到现在，最久已经等待了多久。没有等待任务时为空；服务重启后不计入重启前的等待。",
       "gridPos": {
         "x": 18,
-        "y": 4,
+        "y": 25,
         "w": 6,
         "h": 4
       },
@@ -340,25 +835,22 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(sum by(instance,role) (rate(powercontext_server_transport_requests_total{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}[5m])) > bool 0) and on(instance,role) ((up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"} == 1) and (time() - timestamp(up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}) < 45))",
-          "legendFormat": "{{instance}} · {{role}}",
+          "expr": "label_replace(label_replace(label_replace(label_replace(((((time() - min by(instance,role) (powercontext_server_artifact_processing_oldest_observed_pending_timestamp_seconds{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"} > 0)) or on(instance,role) (0 * sum by(instance,role) (powercontext_server_artifact_processing_oldest_observed_pending_timestamp_seconds{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}))) and on(instance,role) ((up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"} == 1) and (time() - timestamp(up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}) < 45))) / 3600), \"role_display\", \"$1\", \"role\", \"(.*)\"), \"role_display\", \"组合\", \"role\", \"all\"), \"role_display\", \"API 服务\", \"role\", \"api\"), \"role_display\", \"后台进程\", \"role\", \"background|worker\")",
+          "legendFormat": "{{instance}} · {{role_display}}",
           "instant": true,
           "range": false
         }
       ],
       "fieldConfig": {
         "defaults": {
+          "unit": "suffix: 小时",
           "noValue": "未知 · 缺少观测",
           "mappings": [
             {
               "type": "value",
               "options": {
                 "0": {
-                  "text": "无请求",
-                  "color": "blue"
-                },
-                "1": {
-                  "text": "有请求",
+                  "text": "无本地等待",
                   "color": "green"
                 }
               }
@@ -377,7 +869,15 @@
           "color": {
             "mode": "fixed",
             "fixedColor": "#B8C7D9"
-          }
+          },
+          "links": [
+            {
+              "title": "打开后台处理",
+              "url": "/d/pc-processing?${__url_time_range}&${role:queryparam}&${instance:queryparam}",
+              "targetBlank": false
+            }
+          ],
+          "decimals": 2
         },
         "overrides": []
       },
@@ -390,7 +890,8 @@
           "values": false
         },
         "graphMode": "none",
-        "colorMode": "value"
+        "colorMode": "value",
+        "textMode": "value_and_name"
       }
     },
     {
@@ -400,7 +901,7 @@
       "description": "当前 pending / firing 告警。开始时间是规则开始满足条件的时间，不是原始错误时间。请求失败先看操作与状态码；后台停滞先看阻止原因；指南在本机打开。",
       "gridPos": {
         "x": 0,
-        "y": 8,
+        "y": 29,
         "w": 24,
         "h": 7
       },
@@ -771,13 +1272,708 @@
       ]
     },
     {
+      "id": 101,
+      "type": "row",
+      "title": "L2 · 容量与 503 归因 · 先分应用准入 / 就绪评估，再看平台",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "title": "服务能否接收请求",
+      "type": "stat",
+      "description": "就绪表示服务可以接收请求。模型故障时，服务可能仍可接收部分请求。超过 2 分钟未更新或抓取失败时显示“未知”。",
+      "gridPos": {
+        "x": 0,
+        "y": 37,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "label_replace(label_replace(label_replace(label_replace(((sum by(instance,role) (powercontext_server_readiness_state{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",state=\"ready\"}) + 2 * sum by(instance,role) (powercontext_server_readiness_state{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",state=\"degraded\"}) + 3 * sum by(instance,role) (powercontext_server_readiness_state{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",state=\"not_ready\"})) and on(instance,role) ((up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"} == 1) and (time() - timestamp(up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}) < 45)) and on(instance,role) (time() - powercontext_server_readiness_evaluated_timestamp_seconds{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"} < 120)), \"role_display\", \"$1\", \"role\", \"(.*)\"), \"role_display\", \"组合\", \"role\", \"all\"), \"role_display\", \"API 服务\", \"role\", \"api\"), \"role_display\", \"后台进程\", \"role\", \"background|worker\")",
+          "legendFormat": "{{instance}} · {{role_display}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "未知 · 缺少观测",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "1": {
+                  "text": "就绪",
+                  "color": "green"
+                },
+                "2": {
+                  "text": "能力降级",
+                  "color": "orange"
+                },
+                "3": {
+                  "text": "未就绪",
+                  "color": "red"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "未知 · 缺少观测",
+                  "color": "#8A97A8"
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#B8C7D9"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value",
+        "textMode": "value_and_name"
+      }
+    },
+    {
+      "id": 3,
+      "title": "监控能否取到指标",
+      "type": "stat",
+      "description": "最近 45 秒是否成功抓取服务的指标端点。失败可能来自服务未启动、网络不通或监控凭据错误。",
+      "gridPos": {
+        "x": 6,
+        "y": 37,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "label_replace(label_replace(label_replace(label_replace((up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"} and (time() - timestamp(up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}) < 45)), \"role_display\", \"$1\", \"role\", \"(.*)\"), \"role_display\", \"组合\", \"role\", \"all\"), \"role_display\", \"API 服务\", \"role\", \"api\"), \"role_display\", \"后台进程\", \"role\", \"background|worker\")",
+          "legendFormat": "{{instance}} · {{role_display}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "未知 · 缺少观测",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "观测端点不可达",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "抓取正常",
+                  "color": "green"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "未知 · 缺少观测",
+                  "color": "#8A97A8"
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#B8C7D9"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value",
+        "textMode": "value_and_name"
+      }
+    },
+    {
+      "id": 5,
+      "title": "最近一次采集时间",
+      "type": "stat",
+      "description": "监控最后一次尝试抓取指标的时间。抓取失败也会更新此时间，因此要同时看“监控能否取到指标”。",
+      "gridPos": {
+        "x": 12,
+        "y": 37,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "label_replace(label_replace(label_replace(label_replace((timestamp(up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}) * 1000), \"role_display\", \"$1\", \"role\", \"(.*)\"), \"role_display\", \"组合\", \"role\", \"all\"), \"role_display\", \"API 服务\", \"role\", \"api\"), \"role_display\", \"后台进程\", \"role\", \"background|worker\")",
+          "legendFormat": "{{instance}} · {{role_display}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeAsLocal",
+          "noValue": "未知 · 缺少观测",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#B8C7D9"
+          },
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "未知 · 缺少观测",
+                  "color": "#8A97A8"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value",
+        "textMode": "value_and_name"
+      }
+    },
+    {
+      "id": 18,
+      "title": "最近 5 分钟有没有请求",
+      "type": "stat",
+      "description": "有外部请求、无请求、无法判断分开显示。只有后台进程时，没有 API 请求是正常的。",
+      "gridPos": {
+        "x": 18,
+        "y": 37,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(sum by(instance,role) (rate(powercontext_server_transport_requests_total{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}[5m])) > bool 0) and on(instance,role) ((up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"} == 1) and (time() - timestamp(up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}) < 45))",
+          "legendFormat": "{{instance}} · {{role}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "未知 · 缺少观测",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "无请求",
+                  "color": "blue"
+                },
+                "1": {
+                  "text": "有请求",
+                  "color": "green"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "未知 · 缺少观测",
+                  "color": "#8A97A8"
+                }
+              }
+            }
+          ],
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#B8C7D9"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 30,
+      "type": "timeseries",
+      "title": "HTTP 准入拒绝比例 · 分母对齐",
+      "description": "拒绝数 / 全部准入决策，按 request_group 区分 readiness、liveness、metrics 与其他请求。拒绝发生在 readiness 执行之前。",
+      "gridPos": {
+        "x": 0,
+        "y": 41,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(instance,role,request_group) (rate(powercontext_server_http_admission_decisions_total{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",outcome=\"rejected\"}[$__rate_interval])) / sum by(instance,role,request_group) (rate(powercontext_server_http_admission_decisions_total{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} · {{request_group}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "未知 · 缺少观测",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#5794F2"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 31,
+      "type": "timeseries",
+      "title": "实际就绪评估 · not_ready 速率",
+      "description": "来自最终聚合评估，包含周期后台评估，不是 /health/ready 请求 QPS；准入拒绝不会增加该计数。",
+      "gridPos": {
+        "x": 8,
+        "y": 41,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(instance,role,state) (rate(powercontext_server_readiness_evaluations_total{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",state=\"not_ready\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} · {{state}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "noValue": "未知 · 缺少观测",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#5794F2"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 32,
+      "type": "timeseries",
+      "title": "HTTP 槽位 · 活动 / 上限",
+      "description": "进程本地响应生命周期占用；接近上限时先查准入拒绝和慢响应，再对照平台 probe/ejection。",
+      "gridPos": {
+        "x": 16,
+        "y": 41,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by(instance,role) (powercontext_server_http_admission_in_progress{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"})",
+          "legendFormat": "active · {{instance}}",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "expr": "max by(instance,role) (powercontext_server_http_admission_max_concurrent_requests{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"})",
+          "legendFormat": "limit · {{instance}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "未知 · 缺少观测",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#5794F2"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 33,
+      "type": "timeseries",
+      "title": "模型 Generation 并发 · 活动 / 上限",
+      "description": "本地 generation 信号量占用与配置上限；等待时间或 Provider 变慢可能造成排队。",
+      "gridPos": {
+        "x": 0,
+        "y": 49,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by(instance,role) (powercontext_server_generation_in_progress{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"})",
+          "legendFormat": "active · {{instance}}",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "expr": "max by(instance,role) (powercontext_server_generation_concurrency_limit{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"})",
+          "legendFormat": "limit · {{instance}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "未知 · 缺少观测",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#5794F2"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 34,
+      "type": "timeseries",
+      "title": "后台长任务 · 最长运行 / 超时阈值",
+      "description": "仅当前运行中的本地 Worker；比值接近 1 表示超时风险，不代表每个 attempt 使用同一截止时间。",
+      "gridPos": {
+        "x": 8,
+        "y": 49,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by(instance,role,family) (powercontext_server_artifact_processing_oldest_running_seconds{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",family=~\"$family\"}) / max by(instance,role,family) (powercontext_server_artifact_processing_worker_timeout_seconds{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",family=~\"$family\"})",
+          "legendFormat": "{{instance}} · {{family}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "未知 · 缺少观测",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#5794F2"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 35,
+      "type": "timeseries",
+      "title": "数据库连接池 · 借出 / 容量",
+      "description": "被动读取本地 SQLAlchemy 连接池状态，不执行数据库查询；pool 仅使用有界的引擎角色名。缺少序列表示该后端未提供池观测。",
+      "gridPos": {
+        "x": 16,
+        "y": 49,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(instance,role,pool) (powercontext_server_database_pool_checked_out{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"})",
+          "legendFormat": "checked out · {{instance}} · {{pool}}",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "expr": "sum by(instance,role,pool) (powercontext_server_database_pool_capacity{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"})",
+          "legendFormat": "capacity · {{instance}} · {{pool}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "未知 · 缺少观测",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#5794F2"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 36,
+      "type": "stat",
+      "title": "平台黑盒 Probe 失败样本",
+      "description": "可选平台指标：统计所选范围内 probe_success==0 的样本数，需要 blackbox_exporter。无序列表示未接入，不表示平台健康。",
+      "gridPos": {
+        "x": 0,
+        "y": 57,
+        "w": 12,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time(probe_success{job=~\"blackbox.*\"}[$__range]) - sum_over_time(probe_success{job=~\"blackbox.*\"}[$__range]))",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "未知 · 缺少观测",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#5794F2"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 37,
+      "type": "stat",
+      "title": "平台 Envoy 逐出 / 驱逐",
+      "description": "可选平台指标：Envoy outlier-detection ejection 增量。需要 Envoy 指标；负载均衡或 Kubernetes 自身的 probe/ejection 请打开对应平台看板。无序列不代表没有逐出。",
+      "gridPos": {
+        "x": 12,
+        "y": 57,
+        "w": 12,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase({__name__=~\"envoy_cluster_outlier_detection_ejections(_enforced)?_total\"}[$__rate_interval]))",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "未知 · 缺少观测",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#5794F2"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto"
+      }
+    },
+    {
       "id": 14,
       "title": "依赖与后台角色状态",
       "type": "table",
       "description": "显示数据库、模型和后台处理状态。未启用、备用、缺少数据分别显示，不把缺少数据当作正常。",
       "gridPos": {
         "x": 0,
-        "y": 15,
+        "y": 61,
         "w": 14,
         "h": 7
       },
@@ -997,156 +2193,13 @@
       ]
     },
     {
-      "id": 15,
-      "title": "后台已结束未确认",
-      "type": "stat",
-      "description": "后台任务已经结束，但系统还没确认结果成功保存。它不是输入数量，也不是失败数量；持续大于零时进入“后台处理”页。",
-      "gridPos": {
-        "x": 14,
-        "y": 15,
-        "w": 5,
-        "h": 4
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "label_replace(label_replace(label_replace(label_replace((sum by(instance,role) (powercontext_server_artifact_processing_unacknowledged_requests{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}) and on(instance,role) ((up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"} == 1) and (time() - timestamp(up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}) < 45))), \"role_display\", \"$1\", \"role\", \"(.*)\"), \"role_display\", \"组合\", \"role\", \"all\"), \"role_display\", \"API 服务\", \"role\", \"api\"), \"role_display\", \"后台进程\", \"role\", \"background|worker\")",
-          "legendFormat": "{{instance}} · {{role_display}}",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "noValue": "未知 · 缺少观测",
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "#B8C7D9"
-          },
-          "mappings": [
-            {
-              "type": "special",
-              "options": {
-                "match": "null",
-                "result": {
-                  "text": "未知 · 缺少观测",
-                  "color": "#8A97A8"
-                }
-              }
-            }
-          ],
-          "links": [
-            {
-              "title": "打开后台处理",
-              "url": "/d/pc-processing?${__url_time_range}&${role:queryparam}&${instance:queryparam}",
-              "targetBlank": false
-            }
-          ]
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "graphMode": "none",
-        "colorMode": "value",
-        "textMode": "value_and_name"
-      }
-    },
-    {
-      "id": 16,
-      "title": "后台最久等待",
-      "type": "stat",
-      "description": "任务从进入队列到现在，最久已经等待了多久。没有等待任务时为空；服务重启后不计入重启前的等待。",
-      "gridPos": {
-        "x": 19,
-        "y": 15,
-        "w": 5,
-        "h": 4
-      },
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "label_replace(label_replace(label_replace(label_replace(((((time() - min by(instance,role) (powercontext_server_artifact_processing_oldest_observed_pending_timestamp_seconds{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"} > 0)) or on(instance,role) (0 * sum by(instance,role) (powercontext_server_artifact_processing_oldest_observed_pending_timestamp_seconds{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}))) and on(instance,role) ((up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"} == 1) and (time() - timestamp(up{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}) < 45))) / 3600), \"role_display\", \"$1\", \"role\", \"(.*)\"), \"role_display\", \"组合\", \"role\", \"all\"), \"role_display\", \"API 服务\", \"role\", \"api\"), \"role_display\", \"后台进程\", \"role\", \"background|worker\")",
-          "legendFormat": "{{instance}} · {{role_display}}",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "suffix: 小时",
-          "noValue": "未知 · 缺少观测",
-          "mappings": [
-            {
-              "type": "value",
-              "options": {
-                "0": {
-                  "text": "无本地等待",
-                  "color": "green"
-                }
-              }
-            },
-            {
-              "type": "special",
-              "options": {
-                "match": "null",
-                "result": {
-                  "text": "未知 · 缺少观测",
-                  "color": "#8A97A8"
-                }
-              }
-            }
-          ],
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "#B8C7D9"
-          },
-          "links": [
-            {
-              "title": "打开后台处理",
-              "url": "/d/pc-processing?${__url_time_range}&${role:queryparam}&${instance:queryparam}",
-              "targetBlank": false
-            }
-          ],
-          "decimals": 2
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "graphMode": "none",
-        "colorMode": "value",
-        "textMode": "value_and_name"
-      }
-    },
-    {
       "id": 17,
       "title": "监控组件是否正常",
       "type": "stat",
       "description": "Prometheus、Loki、Tempo 和采集器是否可达。可达只说明组件在运行，不证明新日志或调用链已经保存。",
       "gridPos": {
         "x": 14,
-        "y": 19,
+        "y": 61,
         "w": 10,
         "h": 3
       },
@@ -1267,7 +2320,7 @@
       "description": "所选时间范围内的外部 HTTP 与 MCP 请求量。监控轮询也算请求；内部转发不重复计数。",
       "gridPos": {
         "x": 0,
-        "y": 22,
+        "y": 68,
         "w": 12,
         "h": 7
       },
@@ -1557,7 +2610,7 @@
       "description": "失败请求数 ÷ 全部请求数。鉴权、参数错误和内部错误都可能计入。没有请求时显示未知，不显示 0%。",
       "gridPos": {
         "x": 12,
-        "y": 22,
+        "y": 68,
         "w": 12,
         "h": 7
       },
@@ -1618,7 +2671,7 @@
       "description": "95% 的请求快于这个值。没有样本时为空。点击曲线上的点，可查看该操作前后 5 分钟的日志。",
       "gridPos": {
         "x": 0,
-        "y": 29,
+        "y": 75,
         "w": 12,
         "h": 7
       },
@@ -1860,7 +2913,7 @@
       "description": "显示已确认成功、失败、取消和被规则阻止的后台尝试。确认成功不等于一定新增了 记忆；每次重试单独计数。",
       "gridPos": {
         "x": 12,
-        "y": 29,
+        "y": 75,
         "w": 12,
         "h": 7
       },
@@ -2006,6 +3059,208 @@
           "options": {
             "regex": "(.*)\\bprompt\\b(.*)",
             "renamePattern": "$1提示词$2"
+          }
+        }
+      ]
+    },
+    {
+      "id": 102,
+      "type": "row",
+      "title": "L3 · 内核诊断 · 按需展开（事件循环 / Executor / Worker 失败 / Topic 窗口）",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 82,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "id": 40,
+          "type": "timeseries",
+          "title": "事件循环调度延迟",
+          "description": "周期性轻量心跳的实际调度间隔减去预期间隔；用于识别 CPU 阻塞或事件循环饥饿。",
+          "gridPos": {
+            "x": 0,
+            "y": 1,
+            "w": 12,
+            "h": 7
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "max by(instance,role) (powercontext_server_event_loop_lag_seconds{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"})",
+              "legendFormat": "{{instance}}",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "noValue": "未知 · 缺少观测",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "#5794F2"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 41,
+          "type": "timeseries",
+          "title": "Executor 提交等待 P95",
+          "description": "数据库等异步边界提交到线程执行器后的开始等待时间；不包含在线程内执行时间。",
+          "gridPos": {
+            "x": 12,
+            "y": 1,
+            "w": 12,
+            "h": 7
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "histogram_quantile(0.95, sum by(le,instance,role) (rate(powercontext_server_executor_submit_wait_seconds_bucket{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\"}[$__rate_interval])))",
+              "legendFormat": "{{instance}}",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "noValue": "未知 · 缺少观测",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "#5794F2"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 42,
+          "type": "timeseries",
+          "title": "解耦 Worker 失败原因",
+          "description": "后台 Supervisor 收到并归类的错误，按 Family 与有界 category 拆分；周期性 blocked 复查不计为失败。",
+          "gridPos": {
+            "x": 0,
+            "y": 8,
+            "w": 12,
+            "h": 7
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by(family,category) (rate(powercontext_server_artifact_processing_errors_total{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",family=~\"$family\"}[$__rate_interval]))",
+              "legendFormat": "{{family}} · {{category}}",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "noValue": "未知 · 缺少观测",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "#5794F2"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 43,
+          "type": "timeseries",
+          "title": "Topic 游标推进距离分布",
+          "description": "Topic Source 每次已提交 cursor 更新实际跨过的 journal 位置数，包含被 domain gate 暂缓的窗口；用于区分小批量轮询和异常大窗口。",
+          "gridPos": {
+            "x": 12,
+            "y": 8,
+            "w": 12,
+            "h": 7
+          },
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "histogram_quantile(0.95, sum by(le,family) (rate(powercontext_server_source_cursor_advance_distance_bucket{job=\"powercontext\",role=~\"$role\",instance=~\"$instance\",family=~\"$family\",family=\"topic-memory\"}[$__rate_interval])))",
+              "legendFormat": "P95 · {{family}}",
+              "instant": false,
+              "range": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "noValue": "未知 · 缺少观测",
+              "color": {
+                "mode": "fixed",
+                "fixedColor": "#5794F2"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "table",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
           }
         }
       ]

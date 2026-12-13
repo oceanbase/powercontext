@@ -128,14 +128,41 @@ Server 默认通过 `/metrics` 输出 Prometheus 指标（带 `Accept: applicati
 | `dependency_last_success_timestamp_seconds` | `dependency`：最近一次探测成功时间；首次成功前不存在 |
 | `dependency_probe_duration_seconds` | `dependency`、`outcome`：实际探测耗时（含 Provider 内部重试，不含缓存命中） |
 | `telemetry_collection_timestamp_seconds` | 最近成功复制被动快照的时间；首次采集前为 `0` |
-| `telemetry_collection_failures_total` | 被动采集失败次数；失败保留先前快照 |
-| `telemetry_log_records_dropped_total` | 本进程 handler 或 Worker 接收端确认未能交付的日志数 |
-| `http_responses_total{operation,status_code}` | 成功发给 ASGI Server 的最终 REST 响应头计数 |
-| `http_response_observation_enabled` | 启用 REST 响应观测时为 `1`；仅后台监听器为 `0` |
+| `telemetry_collection_failures_total` | 被动采集失败次数；失败保留先前观察 |
+| `telemetry_log_records_dropped_total` | 进程自有 handler 或 Worker 接收端确认未能交付的记录数；干净的 EOF/reset 不计入丢失，未观测到的丢失不计数 |
+| `http_responses_total{operation,status_code}` | 按实际状态码统计成功发给 ASGI Server 的最终 REST 响应头 |
+| `http_response_observation_enabled` | 此进程启用 REST 响应观测时为 `1`；仅后台监听器为 `0` |
+| `http_admission_decisions_total{request_group,outcome}` | 外部 HTTP 准入决策，包含健康检查和 `/metrics`；`request_group` 为 `health_ready`、`health_live`、`metrics` 或 `other`，`outcome` 为 `admitted` 或 `rejected` |
+| `http_admission_in_progress`、`http_admission_max_concurrent_requests` | 当前占用的外部请求槽位和配置的进程内上限 |
+| `readiness_evaluations_total{state}` | 按最终 `ready`、`degraded`、`not_ready` 状态统计完成的总体就绪评估，包含周期性后台评估；不是就绪请求接收次数 |
 
 - **依赖探测与缓存**：详细探测覆盖 `database`、`inference.generation`、`inference.rerank`、`inference.decision` 与 `inference.embedding`；`dependency_state` 还合并 `runtime`、`artifact_processing_supervisor`、`artifact_processing.<family>`、`access_provider` 与 `authentication_provider`。内置缓存默认保留正常结果 300 秒、`timeout`/`unavailable` 30 秒，仅缓存到期不会触发探测。后台进程在启动及每 30 秒评估就绪状态。
 - **REST 状态码观测**：`http_responses_total` 排除健康检查、`/metrics`、MCP 路径与内部 bridge；未声明路由归入 `unmatched`。仅在 ASGI send 成功后计数，响应头发送前断连不编造 `499`/`500`；流式发送 `200` 后失败仍保留 `200`，执行失败由 transport 指标单独记录。`http_response_observation_enabled` 用于区分“新进程无流量”与“旧进程缺指标”。
 - **就绪判断**：结合 `runtime_readiness_state`、依赖状态、`powercontext ready` 与 `powercontext capabilities` 区分数据库故障与可选模型降级（仅认证或访问控制提供方故障时 `runtime_ready` 仍可为 `1`，需以 `powercontext_server_readiness_state` 为准）。
+
+排查 503 时，先区分 HTTP 准入拒绝与已完成的就绪评估。准入槽位饱和时，`/health/ready` 可能在执行检查前就以
+`server_overloaded` 被拒绝；此时增加的是
+`http_admission_decisions_total{request_group="health_ready",outcome="rejected"}` 和进程内拒绝计数，而不是
+`readiness_evaluations_total`。评估计数器包含显式与周期评估，其速率不是请求 QPS。再将两类应用侧信号与负载均衡、
+黑盒探测和平台摘除指标对照。平台指标取决于部署且为可选项：缺少平台数据表示未知，不表示健康。
+
+### 提交派生进展与本地压力
+
+| 指标后缀 | 标签与含义 |
+| --- | --- |
+| `source_cursor_advances_total{family}` | 已提交的向前 Source cursor 更新次数；每次使 sequence 增加的保存计一次，不是不同 Source 的数量 |
+| `source_cursor_advance_positions_total{family}` | 正向 cursor sequence 距离之和，包含被领域 gate 暂留的位置；不是修订或 Artifact 数量 |
+| `source_cursor_advance_distance{family}` | 每次已提交更新的 sequence 距离直方图，桶边界为 1、5、10、25、50、100、250、500、1000、5000 和 `+Inf` 个位置；`_count` 等于 cursor 推进次数，`_sum` 等于推进位置总数 |
+| `artifact_revisions_committed_total{family}` | 已插入并提交的不可变 Artifact 修订行数；一次操作可插入多行，因此不是不同 Artifact 的数量 |
+| `generation_in_progress`、`generation_waiting`、`generation_concurrency_limit` | 已持有的本地 generation 槽位、尚未持有槽位而正在获取的任务数，以及配置上限；持有槽位不一定表示正在调用模型 |
+| `database_pool_checked_out{pool="primary"}`、`database_pool_capacity{pool="primary"}` | 主 Runtime 数据库已借出连接数，以及 SQLAlchemy 可提供同类 `QueuePool` 时的基础容量加 overflow 上限；其他连接池实现不输出 |
+| `event_loop_lag_seconds` | 最近一次 event loop 唤醒延迟减去一秒监控间隔后的值；不是 event loop 总忙碌时间 |
+| `executor_submit_wait_seconds` | Server event loop 上 `run_in_executor` 从提交到线程开始执行的等待直方图，不包含执行时间，也不包含始终未开始的提交 |
+
+Cursor 与修订计数器只在所属数据库事务提交后发布；回滚和 savepoint 回滚会丢弃对应记录。Child Worker 增量只合并
+一次到所属 Server 进程。这些是进程本地写入观察，不是集群级 Source 清单、唯一 Scope 总数或计费计数。未映射或非法的
+有界 child-report family 归一为 `other`；Source binding 名称和 Scope ID 不会成为标签。Generation 与连接池值在采集时
+被动复制，不会打开数据库连接；缺少压力序列表示 Runtime 或连接池未提供该观察，而不是零压力。
 
 ### 后台处理指标
 
@@ -153,21 +180,22 @@ powercontext_server_dependency_state{dependency="artifact_processing_supervisor"
 | `supervisor_running`、`automatic_processing_enabled` | 逐 Family 的 `0`/`1` 运行与配置状态 |
 | `supervisor_role` | 额外 `state`：`leader`、`standby` |
 | `status` | 额外 `state`：`disabled`、`leader`、`standby`、`degraded` |
-| `max_workers`、`available_workers`、`used_workers` | 配置并发上限与当前 Worker 槽位 |
-| `ready`、`retry_wait`、`blocked_wait` | 本地就绪队列、等待重试数（含阻塞项）与被阻塞 Scope 数 |
-| `unacknowledged_requests` | 最近持久 pending 快照中的待处理 Scope 数（非实时查询） |
-| `requested_snapshot_timestamp_seconds` | 上述 pending 快照的数据库 UTC 时间（UNIX 秒），首次前为 `0` |
-| `pending_observation_failures_total` | 后台 pending 观察失败次数（含超时）；失败保留旧快照 |
-| `observed_pending_scopes` | 本地保留的首次观察 pending key 数，上限 1000 |
-| `oldest_observed_pending_age_seconds` | 保留 pending generation 的近似本地年龄下界（秒），无 key 时为 `0` |
-| `last_acknowledgement_timestamp_seconds` | 最近验证的持久确认时间，尚未确认前为 `0` |
-| `discovery_seconds`、`last_invocation_seconds` | 最近发现与调用耗时 gauge |
-| `completed_total`、`failed_total`、`timeouts_total` | 已确认、失败与超时调用计数器（`completed_total` 包含已确认的 `hold`/`noop`） |
-| `attempt_duration_seconds` | 额外 `outcome`：每次 Worker attempt 耗时（含重试） |
-| `discovery_duration_seconds` | 额外 `outcome`：每次发现流程耗时 |
-| `errors_total` | 额外 `category`：上文有限错误分类 |
-| `retries_total` | 额外 `reason`：`failure`、`conflict`、`blocked`；重试调度决策数 |
-| `admission_blocks_total` | 准入阻塞决策次数 |
+| `max_workers`、`available_workers`、`used_workers` | 配置容量与当前 Worker 槽位 |
+| `oldest_running_seconds`、`worker_timeout_seconds` | 当前运行中本地调用的最长年龄（空闲为 `0`）及配置的超时值；两者比值用于判断接近超时的风险，不代表每次 attempt 的保证截止时间 |
+| `ready`、`retry_wait`、`blocked_wait` | 本地就绪队列、保留的等待重试数（含阻塞项）和被阻塞 Scope 数 |
+| `unacknowledged_requests` | 最近持久 pending 快照中的待处理 Scope 数，不是请求 generation 数，也不是抓取时的实时查询 |
+| `requested_snapshot_timestamp_seconds` | 上述 pending 快照的数据库 UTC 观察时间，单位为 UNIX 秒；首次观察前为 `0` |
+| `pending_observation_failures_total` | 后台 pending 观察失败次数，包含超时；失败保留之前的 pending Scope 计数和快照时间戳 |
+| `observed_pending_scopes` | 保留的首次观察 pending key 数，最多 1000 |
+| `oldest_observed_pending_age_seconds` | 保留的 pending generation 的近似本地年龄下界，单位为秒；没有保留 key 时为 `0` |
+| `last_acknowledgement_timestamp_seconds` | 最近验证的持久确认时间；尚未确认时为 `0` |
+| `discovery_seconds`、`last_invocation_seconds` | 原有最近发现/调用耗时 gauge |
+| `completed_total`、`failed_total`、`timeouts_total` | 原有已确认、失败、超时调用计数器 |
+| `attempt_duration_seconds` | 额外 `outcome`：每次 Worker attempt 的耗时，包含重试 |
+| `discovery_duration_seconds` | 额外 `outcome`：每次发现流程的耗时 |
+| `errors_total` | 额外 `category`：上文日志契约中的有限错误类别 |
+| `retries_total` | 额外 `reason`：`failure`、`conflict`、`blocked`；重试调度决策数，包含阻塞复查与溢出 |
+| `admission_blocks_total` | 观察到的准入阻塞决策数；重复决策可再次计数 |
 
 - **Pending 快照机制**：后台每 30 秒独立于 Worker 槽位查询一次 processing intents（超时 2 秒），内存中仅保留 `O(Families)` 聚合快照；重启或 Leader 切换会重置本地观察历史。
 - **本地年龄下界**：`oldest_observed_pending_age_seconds` 仅基于本地最多 1000 个保留 key 计算，用于辅助分析停滞，需结合快照新鲜度、确认进展与启动宽限期综合判断。

@@ -13,6 +13,7 @@
 
 import re
 from secrets import token_urlsafe
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
@@ -108,3 +109,119 @@ def test_runtime_page_formats_configured_intervals_without_claiming_live_executi
         assert "Enabled" in row and interval in row
     assert "Daily at 02:00" in page.text and "Asia/Shanghai" in page.text
     assert "An enabled setting does not mean a task is running." in page.text
+
+
+def test_runtime_processing_is_unknown_for_api_and_standby() -> None:
+    from powercontext.server.dashboard.runtime import processing_status
+
+    assert processing_status({"role": "api"}, None) == {"reason": "api", "families": []}
+    supervisor = SimpleNamespace(
+        family_status={
+            "memory": {
+                "status": "standby",
+                "supervisor_role": "standby",
+                "leader": 0,
+                "supervisor_alive": 1,
+                "observed_pending_scopes": 12,
+                "blocked_wait": 3,
+            }
+        }
+    )
+
+    status = processing_status({"role": "background"}, SimpleNamespace(artifact_processing_supervisor=supervisor))
+
+    assert status["reason"] == "standby"
+    assert status["families"][0]["pending"] is None
+    assert status["families"][0]["blocked"] is None
+
+
+def test_runtime_processing_uses_retained_counts_without_recheck_semantics() -> None:
+    from powercontext.server.dashboard.runtime import processing_status
+
+    supervisor = SimpleNamespace(
+        family_status={
+            "skill": {
+                "status": "leader",
+                "supervisor_role": "leader",
+                "leader": 1,
+                "supervisor_alive": 1,
+                "observed_pending_scopes": 7,
+                "blocked_wait": 2,
+                "used_workers": 3,
+                "max_workers": 5,
+                "completed": 11,
+                "last_success_at": "2026-12-05T01:02:03+00:00",
+            }
+        }
+    )
+
+    status = processing_status({"role": "all"}, SimpleNamespace(artifact_processing_supervisor=supervisor))
+
+    assert status["reason"] is None
+    assert status["families"] == [
+        {
+            "family": "skill",
+            "state": "leader",
+            "known": True,
+            "pending": 7,
+            "blocked": 2,
+            "used_workers": 3,
+            "max_workers": 5,
+            "completed": 11,
+            "last_success_at": "2026-12-05T01:02:03+00:00",
+        }
+    ]
+
+
+def test_runtime_dependencies_keep_attention_visible_and_fold_expected_states() -> None:
+    from powercontext.server.dashboard.runtime import dependency_groups
+
+    attention, expected = dependency_groups({
+        "database": "ready",
+        "inference.generation": "unavailable",
+        "inference.rerank": "unobserved",
+        "access_mode": "scope_optional",
+    })
+
+    assert attention == [("inference.generation", "unavailable"), ("inference.rerank", "unobserved")]
+    assert expected == [("database", "ready")]
+
+
+def test_runtime_page_renders_passive_processing_and_collapses_configuration(dashboard, monkeypatch):
+    from powercontext.builtin.runtime.config import BuiltinConfig
+    from powercontext.server.dashboard.runtime import runtime_configuration
+
+    monkeypatch.setattr(
+        dashboard.app.state,
+        "dashboard_runtime_configuration",
+        runtime_configuration(BuiltinConfig()),
+    )
+    supervisor = SimpleNamespace(
+        family_status={
+            "memory": {
+                "status": "leader",
+                "supervisor_role": "leader",
+                "leader": 1,
+                "supervisor_alive": 1,
+                "observed_pending_scopes": 7,
+                "blocked_wait": 2,
+                "used_workers": 3,
+                "max_workers": 5,
+                "completed": 11,
+            }
+        }
+    )
+    monkeypatch.setattr(
+        dashboard.app.state,
+        "application",
+        SimpleNamespace(artifact_processing_supervisor=supervisor),
+    )
+
+    page = dashboard.get("/dashboard/runtime", params={"lang": "en"})
+
+    assert page.status_code == 200
+    row = re.search(r'<tr data-runtime-family="memory">(.*?)</tr>', page.text, re.S)
+    assert row is not None
+    assert ">7</td>" in row.group(1) and ">2</td>" in row.group(1) and "3 / 5" in row.group(1)
+    assert ">11</td>" in row.group(1)
+    assert '<details class="card mt-3" aria-labelledby="runtime-configuration-heading">' in page.text

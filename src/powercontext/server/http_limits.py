@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -27,24 +28,78 @@ from powercontext.server.context import is_internal_bridge
 from powercontext.server.dashboard.session import DASHBOARD_SESSION_MAX_BODY_BYTES
 from powercontext.server.middleware import is_bodyless_public_request
 
+if TYPE_CHECKING:
+    from powercontext.server.metrics import ServerMetrics
+
 _PLUGIN_API = re.compile(r"^/(?:v1|dashboard)/plugins/[^/]+/api/")
 _REMOTE_ENROLLMENT_MAX_BODY_BYTES = 8 * 1024
+
+
+class HttpAdmissionState:
+    """Process-local admission counters shared with the Scope-independent dashboard."""
+
+    def __init__(self, max_concurrent_requests: int) -> None:
+        self.max_requests = max_concurrent_requests
+        self.active = 0
+        self.admitted = 0
+        self.rejected = 0
+        self.ready_rejected = 0
+
+
+def request_group(path: str) -> str:
+    """Keep admission labels bounded while preserving probe attribution."""
+    if path == "/health/ready":
+        return "health_ready"
+    if path == "/health/live":
+        return "health_live"
+    if path == "/metrics":
+        return "metrics"
+    return "other"
 
 
 class HttpAdmissionMiddleware:
     """Bound concurrent external response lifetimes."""
 
-    def __init__(self, app: ASGIApp, *, max_concurrent_requests: int) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        max_concurrent_requests: int,
+        state: HttpAdmissionState | None = None,
+        metrics: ServerMetrics | None = None,
+    ) -> None:
         self.app = app
         self._max_requests = max_concurrent_requests
         self._active = 0
+        self._state = state or HttpAdmissionState(max_concurrent_requests)
+        self._metrics = metrics
+        if metrics is not None:
+            metrics.set_http_admission(active=0, limit=max_concurrent_requests)
+
+    def _record_decision(self, request_group: str, outcome: str) -> None:
+        if outcome == "rejected":
+            self._state.rejected += 1
+            if request_group == "health_ready":
+                self._state.ready_rejected += 1
+        else:
+            self._state.admitted += 1
+        self._state.active = self._active
+        if self._metrics is not None:
+            self._metrics.observe_http_admission(
+                request_group=request_group,
+                outcome=outcome,
+                active=self._active,
+                limit=self._max_requests,
+            )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         # MCP's trusted in-process HTTP projection belongs to its admitted request.
         if scope["type"] != "http" or is_internal_bridge():
             await self.app(scope, receive, send)
             return
+        group = request_group(scope["path"])
         if self._active >= self._max_requests:
+            self._record_decision(group, "rejected")
             response = JSONResponse(
                 ErrorResponse(
                     error=ErrorDetail(code="server_overloaded", message="The Server is at HTTP capacity.", details=None)
@@ -56,6 +111,7 @@ class HttpAdmissionMiddleware:
             return
         # Admission has no await between checking capacity and reserving a slot.
         self._active += 1
+        self._record_decision(group, "admitted")
         released = False
 
         def release() -> None:
@@ -63,6 +119,9 @@ class HttpAdmissionMiddleware:
             if not released:
                 released = True
                 self._active -= 1
+                self._state.active = self._active
+                if self._metrics is not None:
+                    self._metrics.set_http_admission(active=self._active, limit=self._max_requests)
 
         trailers = False
 

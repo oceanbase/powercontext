@@ -31,6 +31,7 @@ from powercontext.builtin.persistence.errors import (
     GenerationConflictError,
     InvalidRepositoryArgumentError,
 )
+from powercontext.builtin.persistence.progress import progress_enabled, record_cursor
 from powercontext.builtin.persistence.tables import SOURCE_CURSORS_TABLE
 from powercontext.builtin.sources import SourceCursor
 from powercontext.limits import MAX_BINDING_NAME_LENGTH, MAX_SCOPE_ID_LENGTH
@@ -113,6 +114,7 @@ class SourceCursorRepository:
         if expected_generation is not None and expected_generation < 1:
             raise InvalidRepositoryArgumentError("expected_generation", "must be positive")
         payload = dump_model(cursor, kind="source-cursor", name=binding_name)
+        previous_sequence = 0
         if expected_generation is None:
             generation = 1
             created = await _insert_if_absent(
@@ -122,6 +124,8 @@ class SourceCursorRepository:
                 cursor=payload,
                 generation=generation,
             )
+            if created:
+                record_cursor(connection, binding_name, previous_sequence, cursor.sequence)
             if not created:
                 # The unique constraint is the initial-generation CAS. Read only
                 # on conflict to report the generation that won the race.
@@ -136,6 +140,9 @@ class SourceCursorRepository:
                 raise GenerationConflictError(binding_name, None, existing.generation) from None
         else:
             generation = expected_generation + 1
+            if progress_enabled(connection):
+                previous = await self.load(connection, scope_id, binding_name, for_update=True)
+                previous_sequence = 0 if previous is None else previous.cursor.sequence
             result = await connection.execute(
                 update(SOURCE_CURSORS_TABLE)
                 .where(
@@ -152,6 +159,7 @@ class SourceCursorRepository:
                     expected_generation,
                     None if actual is None else actual.generation,
                 )
+            record_cursor(connection, binding_name, previous_sequence, cursor.sequence)
         return StoredSourceCursor(
             scope_id=scope_id,
             binding_name=binding_name,

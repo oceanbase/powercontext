@@ -96,6 +96,7 @@ def test_dependency_metric_merges_passive_probes_and_access_evaluation_without_d
     assert _value(first, "dependency_state", dependency="authentication_provider", state="ready") == 1
     assert _value(first, "dependency_state", dependency="artifact_processing.memory", state="standby") == 1
     assert _value(first, "readiness_state", state="not_ready") == 1
+    assert _value(first, "readiness_evaluations_total", state="not_ready") == 1
     assert _value(first, "runtime_readiness_state", state="ready") == 1
     assert _value(first, "dependency_observed_timestamp_seconds", dependency="database") == 100
     assert _value(first, "dependency_probe_duration_seconds_count", dependency="database", outcome="ready") == 1
