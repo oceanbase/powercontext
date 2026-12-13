@@ -252,6 +252,7 @@ def test_a_generation_model_the_runtime_cannot_open_is_not_adopted(tmp_path):
     database = _storage(tmp_path)
     model_free = ServerSettings(database=database, mcp=McpConfig(enabled=False))
     with TestClient(create_server_app(settings=model_free)) as first:
+        assert first.get("/health/ready").status_code == 200
         created = first.post("/v1/scopes", json={"title": "Kept", "summary": "Kept", "idempotency_key": "kept"})
         assert created.status_code == 201, created.text
         scope = created.json()["scope_id"]
@@ -271,10 +272,12 @@ def test_a_generation_model_the_runtime_cannot_open_is_not_adopted(tmp_path):
     assert _declaration(database) == ("fresh", [])
     assert list(_file(database).parent.glob("*.pc-migration-state/processing_configuration")) == []
 
+    # The health check of the configuration that worked answers again, without any maintenance in between.
     with TestClient(create_server_app(settings=model_free)) as again:
+        ready = again.get("/health/ready")
         kept = again.get(f"/v1/scopes/{scope}")
 
-    assert kept.status_code == 200 and kept.json()["title"] == "Kept"
+    assert ready.status_code == 200 and kept.status_code == 200 and kept.json()["title"] == "Kept"
 
 
 def test_inspecting_a_widening_names_the_start_that_records_it(tmp_path):
