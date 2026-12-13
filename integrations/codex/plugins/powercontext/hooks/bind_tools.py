@@ -187,6 +187,7 @@ def main(settings: CodexPluginSettings | None = None) -> int:
             cwd,
             session_id=session_id,
             settings=settings.scope_binding_settings(),
+            retry_transient=True,
             deadline=monotonic() + host_bounded_http_budget(settings.http_budget_seconds),
         )
         updated = dict(tool_input)
