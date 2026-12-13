@@ -1,0 +1,42 @@
+plugins/knowledge-base/pc_knowledge_base/service.py
+  s_7f765d4c7223be::t_bbefc31ff250ce 112-114,116-119,121,123,126-128,138-141,1369,1422-1434,1438,1448,1457,1459-1461,1471-1473,1482
+  s_7f765d4c7223be::t_87d3080ff7a5bd 115,120,125,1458
+  s_7f765d4c7223be::t_f46b99e730f280 122,124
+tests/knowledge_base/test_link_expansion.py
+  s_7f765d4c7223be::t_5f3fbc54e33a9c 165-166,181,198-200,204-205
+  s_7f765d4c7223be::t_bbefc31ff250ce 94,103,146-164,167-180,182-186
+  s_7f765d4c7223be::t_87d3080ff7a5bd 188-197,201-203,206-232
+  s_7f765d4c7223be::t_3a96191c48060a 187
+plugins/knowledge-base/pc_knowledge_base/store.py
+  s_7f765d4c7223be::t_409d6924b3b315 808
+  s_7f765d4c7223be::t_8993c8858b97d9 805-807,809
+docs/en/docs/workflows/knowledge-base.md
+  s_7f765d4c7223be::t_f46b99e730f280 211
+docs/zh/docs/workflows/knowledge-base.md
+  s_7f765d4c7223be::t_f46b99e730f280 187
+tests/knowledge_base/test_retrieval_optimization.py
+  s_7f765d4c7223be::t_618c4054237839 868-876
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "987504bdbaa3657cfc301f64714f30434f2a30d5",
+  "prompts": {},
+  "sessions": {
+    "s_7f765d4c7223be": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a215d1-561d-7c01-b28c-0a90a1cb0428",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Frey <110882560+Zxf-xufeng@users.noreply.github.com>"
+    }
+  },
+  "trace_turns": {
+    "t_409d6924b3b315": 7,
+    "t_5f3fbc54e33a9c": 7,
+    "t_87d3080ff7a5bd": 7,
+    "t_bbefc31ff250ce": 7,
+    "t_f46b99e730f280": 7
+  }
+}
