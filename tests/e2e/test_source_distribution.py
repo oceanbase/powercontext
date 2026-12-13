@@ -176,3 +176,43 @@ def test_corrupt_input_blocks_at_its_position_and_identity_conflict_does_not():
             assert state["conflict_count"] == 1 and state["last_conflict_reason"] == "identity_conflict"
 
     asyncio.run(scenario())
+
+
+def test_batch_reuses_deliveries_and_skips_an_origin_claimed_under_a_different_id():
+    async def scenario():
+        async with open_builtin_runtime(BuiltinConfig(database=SQLiteConfig())) as runtime:
+            group, user = [await _scope(runtime, k) for k in ("group", "person")]
+            sharing = runtime.source_sharing
+            assert sharing is not None
+            await sharing.put_subscription(user, group, expected_revision=0, rule="all")
+            for key in ("replay", "collision", "fresh"):
+                await _write(runtime, group, key)
+            for key in ("replay", "collision"):
+                await sharing.share(group, "content", key, [{"scope_id": user}])
+            # An inconsistent historical row still owns its origin key. Never
+            # replace it or abort delivery of the rest of the batch.
+            table = SOURCES_TABLE
+            async with runtime.primary_database.transaction() as connection:
+                await connection.execute(
+                    update(table)
+                    .where(table.c.scope_id == user, table.c.origin_source_id == "collision")
+                    .values(source_id="other-id")
+                )
+            await _drain(sharing)
+            (state,) = (await sharing.list_subscriptions(user, group))["items"]
+            assert state["distribution_watermark"] == 3
+            assert state["conflict_count"] == 1
+            assert state["last_conflict_reason"] == "identity_conflict" and state["last_conflict_position"] == 2
+            async with runtime.primary_database.transaction() as connection:
+                rows = await connection.execute(
+                    select(table.c.origin_source_id, table.c.source_id)
+                    .where(table.c.scope_id == user)
+                    .order_by(table.c.journal_position)
+                )
+                assert rows.all() == [
+                    ("replay", reference_id(origin_key(group, "content", "replay"))),
+                    ("collision", "other-id"),
+                    ("fresh", reference_id(origin_key(group, "content", "fresh"))),
+                ]
+
+    asyncio.run(scenario())

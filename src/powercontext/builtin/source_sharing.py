@@ -228,14 +228,13 @@ class SourceSharingService:
             return []
         keys = [origin_key(source, "content", row["source_id"]) for row, _ in items]
         ids = [reference_id(key) for key in keys]
+        # Both Scope heads are locked. Keep the two identity checks on their
+        # respective indexes so each batch only probes incoming identities.
         existing = (
             (
                 await connection.execute(
                     select(_SRC)
-                    .where(
-                        _SRC.c.scope_id == target,
-                        or_((_SRC.c.source_type == "content") & _SRC.c.source_id.in_(ids), _SRC.c.origin_key.in_(keys)),
-                    )
+                    .where(_SRC.c.scope_id == target, _SRC.c.source_type == "content", _SRC.c.source_id.in_(ids))
                     .with_for_update()
                 )
             )
@@ -243,7 +242,16 @@ class SourceSharingService:
             .all()
         )
         by_id = {row["source_id"]: row for row in existing}
-        by_key = {row["origin_key"]: row for row in existing if row["origin_key"] is not None}
+        missing = [key for local_id, key in zip(ids, keys, strict=True) if local_id not in by_id]
+        occupied = set()
+        if missing:
+            occupied.update(
+                await connection.scalars(
+                    select(_SRC.c.origin_key)
+                    .where(_SRC.c.scope_id == target, _SRC.c.origin_key.in_(missing))
+                    .with_for_update()
+                )
+            )
         accepted = await self._sources.bindings(connection, target, tuple(("content", k) for k in by_id))
         references = []
         evidence = []
@@ -254,7 +262,7 @@ class SourceSharingService:
         for (row, binding), key, local_id in zip(items, keys, ids, strict=True):
             original = row["source_id"]
             prior = by_id.get(local_id)
-            if prior is not None or key in by_key:
+            if prior is not None or key in occupied:
                 reason = await _existing(connection, source, target, prior, original, key, perspective, grants)
                 if reason or prior is None:
                     results.append(_failed(target, reason or "identity_conflict"))
