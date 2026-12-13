@@ -106,6 +106,15 @@ async def _snapshot(database, scope):
     return None if budget is None else dict(budget), 0 if cursor is None else cursor.cursor.sequence, pending, intent
 
 
+async def _wait_for_handled_generation(database, scope, generation):
+    async with asyncio.timeout(60):
+        while True:
+            snapshot = await _snapshot(database, scope)
+            if snapshot[3].handled_generation >= generation:
+                return snapshot
+            await asyncio.sleep(0.01)
+
+
 async def _disable_processing(database: SQLiteConfig):
     manifest = canonical_processing_manifest(
         BuiltinConfig(database=database, runtime=RuntimeConfig(artifact_processing_families=()))
@@ -177,6 +186,7 @@ def test_http_recovery_preserves_blocks_across_restart_and_processing_mode_chang
                     assert scope is not None and accepted is not None and retry_request is not None
                     before = await _snapshot(database, scope)
                     calls_before = provider.calls
+                    launches_before_retry = len(launches)
                     assert await client.retry_topic_memory_processing(retry_request) == accepted
                     assert (
                         await client.get_topic_memory_processing_block(
@@ -184,7 +194,7 @@ def test_http_recovery_preserves_blocks_across_restart_and_processing_mode_chang
                         )
                     ) == accepted.block
                     assert await _snapshot(database, scope) == before
-                    assert len(launches) == 1 and provider.calls == calls_before
+                    assert len(launches) == launches_before_retry and provider.calls == calls_before
                     continue
                 if scope is None:
                     scope = (await client.get_default_scope()).scope_id
@@ -259,13 +269,21 @@ def test_http_recovery_preserves_blocks_across_restart_and_processing_mode_chang
                     assert accepted == repeated
                     assert accepted.block.blocked_at == retained_block.blocked_at
                     assert accepted.block.retried_at is not None
+                    retry_generation = accepted.block.retry_request_generation
+                    assert retry_generation is not None
                     await _wait(
-                        lambda supervisor=supervisor: supervisor.family_status["topic-memory"]["completed"] == 1
+                        lambda supervisor=supervisor: supervisor.family_status["topic-memory"]["completed"] >= 1
                     )
-                    budget, cursor, pending, intent = await _snapshot(database, scope)
+                    # A Worker dispatched for an earlier flush may finish after
+                    # this retry is accepted. Wait for the retry's durable
+                    # acknowledgement rather than treating one Worker exit as
+                    # proof that every accepted generation has been handled.
+                    budget, cursor, pending, intent = await _wait_for_handled_generation(
+                        database, scope, retry_generation
+                    )
                     assert budget is None and cursor == 2 and pending is None
                     assert intent.requested_generation == intent.handled_generation
-                    assert len(launches) == 1 and provider.calls == calls_before_flush + 1
+                    assert provider.calls == calls_before_flush + 1
                     assert supervisor.family_status["topic-memory"]["failed"] == 0
                     assert await client.retry_topic_memory_processing(retry_request) == accepted
                     assert (
