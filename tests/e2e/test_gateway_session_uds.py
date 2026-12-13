@@ -1,0 +1,153 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Development installer acceptance through a real UDS and Server-owned SQLite."""
+
+import base64
+import sqlite3
+import sys
+
+import pytest
+
+from powercontext.server.gateway_sessions import PREFIX
+from tests.e2e import test_server_uds as uds
+
+pytestmark = pytest.mark.skipif(sys.platform not in {"linux", "darwin"}, reason="UDS required")
+
+
+def test_gateway_sessions_persist_over_uds(tmp_path, short_tmp_path, monkeypatch):
+    environment = uds._environment(tmp_path)
+    socket_path = short_tmp_path / "sessions.sock"
+    # Mount explicitly in the spawned process; production startup does not install it.
+    script = """
+import sys
+import uvicorn
+from powercontext.server.factory import create_server_app
+from powercontext.server.gateway_sessions import install_gateway_session_dev_routes
+from powercontext.server.uds import unix_socket_listener
+from pathlib import Path
+from powercontext.server.authentication import AuthenticationResult, AuthenticationRejectedError, ProviderReadiness
+from powercontext.builtin.authz import PrincipalRef
+class DevAuthentication:
+    async def authenticate(self, request):
+        token = request.headers.get('authorization', '')
+        if token == 'Bearer disposable-uds-test-token':
+            return AuthenticationResult(subject=PrincipalRef(type='service', id='server-token'), credential_id='owner')
+        if token == 'Bearer other':
+            return AuthenticationResult(subject=PrincipalRef(type='service', id='other'), credential_id='other')
+        raise AuthenticationRejectedError
+    async def readiness(self):
+        return ProviderReadiness(ready=True)
+app = create_server_app()
+from powercontext.server.middleware import AuthenticationMiddleware
+for middleware in app.user_middleware:
+    if middleware.cls is AuthenticationMiddleware:
+        middleware.kwargs['provider'] = DevAuthentication()
+install_gateway_session_dev_routes(app)
+with unix_socket_listener(Path(sys.argv[-1])) as listener:
+    uvicorn.Server(uvicorn.Config(app, log_level='error', proxy_headers=False)).run(sockets=[listener])
+"""
+    monkeypatch.setattr(uds, "_CLI", [sys.executable, "-c", script])
+    with uds._running_server(tmp_path, socket_path, environment) as (_, client):
+        created = client.post(
+            "/v1/scopes",
+            json={
+                "title": "Replay",
+                "summary": "Private replay",
+                "idempotency_key": "replay-scope",
+            },
+        )
+        assert created.status_code == 201, created.text
+        scope_id = created.json()["scope_id"]
+        identity = {"scope_id": scope_id, "conversation_id": "conversation"}
+        block = {
+            **identity,
+            "message_anchor": "anchor",
+            "ordinal": 0,
+            "message_position": 2,
+            "insertion_position": 3,
+            "content": base64.b64encode(b"\x00\xffexact\r\n").decode(),
+            "core_binding": "",
+            "metadata": None,
+            "format_version": 1,
+        }
+        put = PREFIX + "/blocks/put"
+        read = PREFIX + "/blocks/read"
+        assert client.post(put, json=block, headers={"Authorization": ""}).status_code == 401
+        assert client.post(put, json={**block, "principal": {"id": "forged"}}).status_code == 422
+        response = client.post(put, json=block)
+        assert response.status_code == 200, response.text
+        assert response.json() == {"version": 1, "created": True}
+        assert client.post(put, json=block).json()["created"] is False
+        for change in ({"content": "YQ=="}, {"metadata": ""}, {"message_position": 4}, {"message_anchor": "different"}):
+            assert client.post(put, json={**block, **change}).status_code == 409
+        other_headers = {"Authorization": "Bearer other"}
+        assert client.post(read, json=identity, headers=other_headers).status_code == 403
+        granted = client.post(
+            "/v1/access/bindings/create",
+            json={
+                "subject": {"type": "service", "id": "other"},
+                "resource": {"type": "scope", "scope_id": scope_id},
+                "role": "scope.contributor",
+                "idempotency_key": "other-contributor",
+            },
+        )
+        assert granted.status_code == 201, granted.text
+        isolated = client.post(read, json=identity, headers=other_headers)
+        assert isolated.status_code == 200, isolated.text
+        assert isolated.json()["blocks"] == []
+        assert client.post(put, json={**block, "content": "Yg=="}, headers=other_headers).json()["created"] is True
+        second_scope = client.post(
+            "/v1/scopes",
+            json={
+                "title": "Other",
+                "summary": "Other scope",
+                "idempotency_key": "other-scope",
+            },
+        ).json()["scope_id"]
+        assert client.post(read, json={**identity, "scope_id": second_scope}).json()["blocks"] == []
+        page = client.post(read, json={**identity, "limit": 1})
+        assert page.status_code == 200, page.text
+        expected = {k: v for k, v in block.items() if k not in identity}
+        assert page.json() == {"version": 1, "blocks": [expected], "next_after": [2, 3, 0]}
+        assert client.post(read, json={**identity, "after": [2, 3, 0], "limit": 1}).json()["blocks"] == []
+        assert client.post(read, json={**identity, "conversation_id": "other"}).json()["blocks"] == []
+        assert client.post(read, json={**identity, "limit": 2}).status_code == 422
+        assert client.post(put, json={**block, "insertion_position": 2**31}).status_code == 422
+        assert client.post(read, json={**identity, "after": [0, 2**31, 0]}).status_code == 422
+        assert client.post(read, json={**identity, "scope_id": "s" * 256}).status_code != 422
+        assert client.post(read, json={**identity, "scope_id": "s" * 257}).status_code == 422
+        assert client.post(put, json={**block, "content": "%%%"}).status_code == 422
+        assert (
+            client.post(put, json={**block, "content": base64.b64encode(b"x" * (1048576 + 1)).decode()}).status_code
+            == 413
+        )
+    # A fresh Server process must read the same bytes, not an in-memory projection.
+    with uds._running_server(tmp_path, socket_path, environment) as (_, client):
+        page = client.post(read, json=identity)
+        assert page.status_code == 200, page.text
+        assert page.json()["blocks"] == [expected]
+
+    with sqlite3.connect(tmp_path / "runtime.db") as connection:
+        connection.execute("UPDATE pc_gateway_replay_blocks SET content = ?", (b"x" * (1048576 + 1),))
+    with uds._running_server(tmp_path, socket_path, environment) as (_, client):
+        rejected = client.post(read, json=identity)
+        assert rejected.status_code == 500
+        assert rejected.json() == {"detail": "invalid_stored_block"}
+
+
+def test_normal_factory_does_not_install_session_routes():
+    from powercontext.server.factory import create_server_app
+
+    assert not any(getattr(route, "path", "").startswith(PREFIX) for route in create_server_app().routes)
