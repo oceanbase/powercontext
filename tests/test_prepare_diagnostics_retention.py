@@ -362,9 +362,7 @@ def test_large_dry_run_uses_a_bounded_boundary(tmp_path: Path) -> None:
 
         # The accepted maximum chunk size must still fit backend parameter limits.
         applied = asyncio.run(
-            PrepareDiagnosticsRetention(chunk_size=100_000).sweep(
-                database, DiagnosticsRetentionPolicy(max_records=0)
-            )
+            PrepareDiagnosticsRetention(chunk_size=100_000).sweep(database, DiagnosticsRetentionPolicy(max_records=0))
         )
         assert applied.deleted_rows == 33_000
         assert applied.remaining_rows == 0
