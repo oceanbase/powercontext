@@ -38,7 +38,7 @@ from sqlalchemy.exc import DatabaseError, OperationalError
 from .backup import BackupContext, BackupProvider, BackupRef, SQLiteBackupProvider
 from .bundle import ALEMBIC_CONTEXT_LOCK, MigrationBundle, sqlite_inventory
 from .locking import local_migration_lock
-from .models import MigrationError, MigrationPlan, MigrationResult, digest
+from .models import MigrationError, MigrationPlan, MigrationResult, digest, migration_storage_error
 from .server_baselines import recognize_sqlite_server_baseline
 from .sources import MigrationSources
 
@@ -356,13 +356,13 @@ class SQLiteMigrationRunner:
         def connect() -> sqlite3.Connection:
             driver = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=0)
             if self.bundle.vector_profile is not None:
-                import sqlite_vec
+                from powercontext.builtin.persistence.sqlite.profile import load_sqlite_vec
 
-                driver.enable_load_extension(True)
                 try:
-                    sqlite_vec.load(driver)
-                finally:
-                    driver.enable_load_extension(False)
+                    load_sqlite_vec(driver)
+                except BaseException:
+                    driver.close()
+                    raise
             return driver
 
         engine = create_engine("sqlite://", creator=connect)
@@ -373,6 +373,8 @@ class SQLiteMigrationRunner:
                     connection.exec_driver_sql("BEGIN")
                 yield connection
         except DatabaseError as error:
+            if (storage := migration_storage_error(error)) is not None:
+                raise storage from error
             if isinstance(error.orig, sqlite3.Error):
                 raise MigrationError(
                     "invalid_database", "SQLite could not read or execute the registered schema."

@@ -85,7 +85,7 @@ JSON 与 console 日志共用相同的字段白名单，未登记的 extras 不�
 #### Outcome、Error Category 与 Supervisor 事件
 
 - **通用 Outcome**：常用值为 `success`、`failure`、`cancelled`、`noop` 与 `blocked`（准入阻塞）。Worker 控制结果还包括 `cursor_conflict`、`head_conflict`、`leadership_lost`。
-- **有限 Error Category**：不适用时省略，取值为 `authentication`、`authorization`、`configuration`、`rate_limit`、`dependency`、`timeout`、`not_found`、`conflict`、`invalid_request`、`internal`、`cancelled`、`blocked`。Server Span 在 `powercontext.error.category` 中使用同一词表；`blocked` 与 `cancelled` 不标记为错误 Span 状态。
+- **有限 Error Category**：不适用时省略，取值为 `authentication`、`authorization`、`configuration`、`rate_limit`、`dependency`、`unavailable`、`timeout`、`not_found`、`conflict`、`invalid_request`、`internal`、`cancelled`、`blocked`。数据库连接失败且错误码为 `storage_connection_unavailable` 时，类别为 `unavailable`。Server Span 在 `powercontext.error.category` 中使用同一词表；`blocked` 与 `cancelled` 不标记为错误 Span 状态。
 - **Supervisor 生命周期事件**：入队输出 `artifact_processing.queued`，派发输出 `artifact_processing.dispatched`，结束输出 `artifact_processing.attempt.completed`（控制冲突时 `outcome=conflict`）；子进程返回输出 `artifact_processing.worker.returned`，Supervisor 校验持久化确认后输出 `artifact_processing.worker.acknowledged`（业务完成以此为准）。持久阻塞以 `WARNING` 输出 `artifact_processing.worker.blocked`（含 `source_after` 与已知 `source_through`）；子进程取消时 Supervisor 以 `INFO` 输出 `artifact_processing.failed`（`error_code=worker_cancelled`）。
 
 #### 领域专用事件
@@ -328,8 +328,26 @@ Processing 看板顶部展示正在执行、排队等待、并发上限、结果
 排查与恢复步骤：
 
 1. 在“被规则阻止”面板读取 `scope`、`source_after`、`source_through`、`attempts`、`requests` 与 `tokens`，展开查看 `last_error_code`、`last_error_stage`、`last_error_worker_id` 与 `last_error_trace_id`（该组字段在重试周期内保持至确认完成、重启或缓存淘汰）。
-2. 用同一 Scope 筛选日志中的 `artifact_processing.failed` 或 `artifact_processing.worker.failed`，定位根因（跨子进程安全错误码包括 `access_denied`、`access_identity_required`、`access_unavailable`，未分类记为 `processing_failed`）。
+2. 用同一 Scope 筛选日志中的 `artifact_processing.failed` 或 `artifact_processing.worker.failed`，对照下表中的错误码和类别定位根因。
 3. 修正源数据或配额边界后，等待约 5 分钟 metadata recheck、下轮自动准入或执行显式 flush 即可恢复（重复 flush 与重启不会自动重置额度）。统计接口的逐 Scope 重试诊断属本地观察，参见[Scope 与业务看板](reference-observability-stack.md#scope-与业务看板)。
+
+Worker 将以下访问和数据库错误码传给 Supervisor，不携带 Principal、绑定、异常消息或凭据。
+未分类的失败记为 `processing_failed`。
+
+| `error_code` | `error_category` |
+| --- | --- |
+| `access_denied`、`database_access_denied` | `authorization` |
+| `access_identity_required` | `authentication` |
+| `access_unavailable`、`target_identity_unavailable` | `dependency` |
+| `storage_lock_contention` | `conflict` |
+| `storage_connection_unavailable` | `unavailable` |
+| `domain_validation_failed`、`projection_verification_failed` | `internal` |
+
+数据库连接失败或断开归为 `unavailable`。权限服务不可用或无法验证目标数据库身份归为 `dependency`。
+
+对于 Memory 系列，`GET /v1/capabilities` 的 `extraction.observation.last_failure` 记录最近一次观测到的失败。
+其中 `code` 可以是上表中的六个数据库错误码之一，`stage` 用于区分 Worker 执行、Supervisor 运行、租约续期和 Scope 发现。
+后续成功不会清除此历史记录。
 
 > [!NOTE]
 > 内置 Worker 在用量记账器关闭后随结果回传丢失计数，崩溃或强杀记为 `missing`；多进程部署应分别采集各 API/background 目标并通过目标标签区分，切勿把多进程瞬时快照相加。
