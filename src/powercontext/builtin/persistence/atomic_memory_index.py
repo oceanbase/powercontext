@@ -479,19 +479,32 @@ async def load_verification_tags(
 ) -> dict[tuple[str, str], tuple[str, ...]]:
     """Read one bounded verification page across Scopes, including untagged identities."""
     tags: dict[tuple[str, str], list[str]] = {key: [] for key in identities}
-    if tags:
-        if connection.dialect.name == "sqlite":
-            # Tuple IN can scan every tag in a Scope on each page. Grouping the bounded
-            # page keeps artifact_id in the index lookup, still in one round trip.
-            by_scope: dict[str, list[str]] = defaultdict(list)
-            for scope_id, artifact_id in tags:
-                by_scope[scope_id].append(artifact_id)
-            predicate = or_(*(_tag_ids_in_scope(scope, ids) for scope, ids in by_scope.items()))
-        else:
-            columns = ARTIFACT_TAGS_TABLE.c
-            predicate = tuple_(columns.scope_id, columns.artifact_id).in_(identities)
-        for scope_id, artifact_id, tag_key in await connection.execute(_atomic_tag_query().where(predicate)):
-            tags[scope_id, artifact_id].append(tag_key)
+    if not tags:
+        return {}
+    by_scope: dict[str, list[str]] = defaultdict(list)
+    for scope_id, artifact_id in tags:
+        by_scope[scope_id].append(artifact_id)
+
+    if connection.dialect.name == "sqlite":
+        # Tuple IN can scan every tag in a Scope on each page.
+        predicate = or_(*(_tag_ids_in_scope(scope, ids) for scope, ids in by_scope.items()))
+    else:
+        # Only the first and last Scopes can straddle ordered verification pages.
+        # Bound their scans explicitly. Expanding one OR per Scope can exhaust
+        # seekdb's query memory on a page containing 1,000 distinct Scopes.
+        columns = ARTIFACT_TAGS_TABLE.c
+        first, last = min(by_scope), max(by_scope)
+        ranges = [
+            and_(columns.scope_id == scope, columns.artifact_id.between(min(ids), max(ids)))
+            for scope, ids in by_scope.items()
+            if scope in (first, last)
+        ]
+        if len(by_scope) > 2:
+            ranges.append(and_(columns.scope_id > first, columns.scope_id < last))
+        # Exclude gaps, including inactive heads inside the page.
+        predicate = and_(or_(*ranges), tuple_(columns.scope_id, columns.artifact_id).in_(list(tags)))
+    for scope_id, artifact_id, tag_key in await connection.execute(_atomic_tag_query().where(predicate)):
+        tags[scope_id, artifact_id].append(tag_key)
     return {key: tuple(values) for key, values in tags.items()}
 
 
