@@ -248,6 +248,35 @@ def test_the_server_starts_with_the_generation_model_added_to_a_model_free_deplo
     assert _declaration(database)[0].startswith("startup-")
 
 
+def test_a_generation_model_the_runtime_cannot_open_is_not_adopted(tmp_path):
+    database = _storage(tmp_path)
+    model_free = ServerSettings(database=database, mcp=McpConfig(enabled=False))
+    with TestClient(create_server_app(settings=model_free)) as first:
+        created = first.post("/v1/scopes", json={"title": "Kept", "summary": "Kept", "idempotency_key": "kept"})
+        assert created.status_code == 201, created.text
+        scope = created.json()["scope_id"]
+
+    # Settings accept any provider prefix. The runtime is what rejects an unknown one, and a start that had
+    # adopted the model first would leave the model-free configuration a narrowing.
+    unsupported = ServerSettings(
+        database=database,
+        inference=InferenceConfig(generation_model="nosuchprovider:test-model"),
+        mcp=McpConfig(enabled=False),
+    )
+    with (
+        pytest.raises(ValueError, match="Unknown provider: nosuchprovider"),
+        TestClient(create_server_app(settings=unsupported)),
+    ):
+        pass
+    assert _declaration(database) == ("fresh", [])
+    assert list(_file(database).parent.glob("*.pc-migration-state/processing_configuration")) == []
+
+    with TestClient(create_server_app(settings=model_free)) as again:
+        kept = again.get(f"/v1/scopes/{scope}")
+
+    assert kept.status_code == 200 and kept.json()["title"] == "Kept"
+
+
 def test_enabling_dream_is_adopted_like_a_first_generation_model(tmp_path):
     database = _storage(tmp_path)
     without_dream = ServerSettings(database=database, inference=GENERATION, runtime=RuntimeConfig(dream_enabled=False))
@@ -338,8 +367,10 @@ def test_narrowing_keeps_the_offline_switch(tmp_path):
     assert _declaration(database) == ("narrow-1", [])
 
 
-def test_a_vector_deployment_adopts_at_startup_narrows_offline_and_keeps_its_vectors(tmp_path):
+def test_a_vector_deployment_adopts_at_startup_narrows_offline_and_keeps_its_vectors(tmp_path, monkeypatch):
     database = _storage(tmp_path)
+    # A start composes the configured Embedding model before it adopts, so the deployment has its provider's key.
+    monkeypatch.setenv("OPENAI_API_KEY", "embedding-fixture-credential")
     embedding_only = ServerSettings(database=database, inference=VECTORS, mcp=McpConfig(enabled=False))
     prepare_server_storage(embedding_only)
     remembered = "Vectors stored before the adoption stay searchable."

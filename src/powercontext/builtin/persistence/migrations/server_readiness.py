@@ -180,6 +180,35 @@ def _persisted_processing_manifest(database):
         return None
 
 
+def _preflight_runtime(settings):
+    """Compose the configured runtime, without persistence or requests, before a start adopts its declaration.
+
+    Storage admission accepts a model that the runtime cannot open. Adopting it first would leave the configuration
+    that still starts a narrowing, which only the offline switch can run. The composition is async while this
+    admission is not, and a host may call it under its own loop, so it runs on a private loop in another thread.
+    """
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    from powercontext.builtin.runtime import preflight_builtin_runtime
+    from powercontext.builtin.runtime.config import BuiltinConfig
+
+    with ThreadPoolExecutor(max_workers=1) as helper:
+        helper.submit(
+            asyncio.run,
+            preflight_builtin_runtime(
+                BuiltinConfig(
+                    code=settings.code,
+                    runtime=settings.runtime,
+                    database=settings.database,
+                    handoff_report=settings.handoff_report,
+                    inference=settings.inference,
+                    external_skills=settings.external_skills,
+                )
+            ),
+        ).result()
+
+
 def _adopt_capability_widening(error, runner, settings, database, profile):
     """Let the one process of a database adopt, or finish, its own capability widening; other refusals stand.
 
@@ -215,6 +244,7 @@ def _adopt_capability_widening(error, runner, settings, database, profile):
     if not unfinished and not widens_capabilities(_persisted_processing_manifest(database), configured):
         raise error
     if plan.state != "ready":
+        _preflight_runtime(settings)
         switch.apply(
             plan_id=plan.plan_id,
             accepted=True,
