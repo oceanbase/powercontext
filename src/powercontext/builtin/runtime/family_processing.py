@@ -17,14 +17,13 @@
 from __future__ import annotations
 
 import asyncio
-import logging
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
-from powercontext.artifacts.search import ArtifactSearchExecutionContext
 from powercontext.builtin.artifacts.atomic_memory.errors import AtomicMemoryConflictError
 from powercontext.builtin.artifacts.experience import EXPERIENCE_INCUBATION_CURSOR_NAME
 from powercontext.builtin.artifacts.profile.models import PROFILE_SOURCE_WINDOW_BINDING
@@ -32,11 +31,8 @@ from powercontext.builtin.dream.bindings import (
     HANDOFF_DREAM_BINDING,
     PROMPT_DREAM_BINDING,
     SKILL_DREAM_BINDING,
-    operations_for_binding,
 )
-from powercontext.builtin.dream.generation import DreamGenerator
 from powercontext.builtin.inference.usage import bind_usage_reporter
-from powercontext.builtin.persistence.dream import DreamRepository
 from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError, GenerationConflictError
 from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.processing_contracts import (
@@ -46,14 +42,19 @@ from powercontext.builtin.runtime.processing_contracts import (
 )
 from powercontext.builtin.runtime.processing_execution import InvocationAlreadyHandled, ScopeInvocation
 from powercontext.builtin.runtime.worker_observability import worker_observability
-from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY
 from powercontext.builtin.statistics import ModelUsagePurpose
 from powercontext.builtin.triggers import SOURCE_WINDOW_TRIGGER_NAME
 from powercontext.errors import RevisionConflictError
 
 if TYPE_CHECKING:
+    from powercontext.builtin.artifacts.experience.incubation import (
+        ExperienceCandidateInput,
+        ExperienceCandidatePipeline,
+    )
     from powercontext.builtin.authz.worker import WorkerSecurity
+    from powercontext.builtin.dream.generation import DreamGenerator
     from powercontext.builtin.runtime.relational import RelationalContexts
+    from powercontext.sources import Source
 
 
 FAMILY_BINDINGS = {
@@ -66,7 +67,6 @@ FAMILY_BINDINGS = {
     "handoff": HANDOFF_DREAM_BINDING,
     "prompt": PROMPT_DREAM_BINDING,
 }
-logger = logging.getLogger(__name__)
 
 
 class FamilyWorkerSpec(BaseModel):
@@ -82,68 +82,130 @@ def run_family_worker(
     return asyncio.run(_run_family_worker(spec, assignment))
 
 
-async def _run_family_worker(
+class _LazyExperienceIncubation:
+    def __init__(self, load: Callable[[], Awaitable[ExperienceCandidatePipeline | None]]) -> None:
+        self._load = load
+        self._pipeline: ExperienceCandidatePipeline | None = None
+
+    async def incubate(self, sources: tuple[Source, ...], /) -> tuple[ExperienceCandidateInput, ...]:
+        if self._pipeline is None:
+            self._pipeline = await self._load()
+            if self._pipeline is None:
+                raise RuntimeError("Experience incubation pipeline is not configured")  # noqa: TRY003
+        return await self._pipeline.incubate(sources)
+
+
+async def _run_family_worker(  # noqa: C901 - assign resources to one child lifecycle
     spec: FamilyWorkerSpec, assignment: ArtifactProcessingWorkAssignment
 ) -> ArtifactProcessingWorkerCompletion:
+    from powercontext.builtin.dream.bindings import operations_for_binding
     from powercontext.builtin.runtime.composition import (
+        _configured_embedding_profile,
         _configured_memory_write_gate,
-        _dream_generator,
         _embedding_models,
         _fail_open_decision_model,
         _generation_pipelines,
+        _prompt_dream_registry,
         _prompt_registry,
         _usage_reporting_embedding_model,
+        _validate_generation_endpoint,
         open_builtin_contexts,
     )
+    from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY
 
     observation = worker_observability.get()
     instrumentation = None if observation is None else observation.instrumentation
     tracing = None if observation is None else observation.tracing
     config = spec.config
+    family = assignment.artifact_family
+    inference = config.inference
+    model_name = inference.generation_model if family in {"profile", "experience", "memory"} else None
+    uses_generation = model_name is not None
+    if model_name is not None:
+        _validate_generation_endpoint(
+            model_name,
+            inference.generation_base_url,
+            inference.generation_headers,
+            inference.protection,
+        )
     async with AsyncExitStack() as resources:
-        pipelines = await _generation_pipelines(
-            config.inference, config.runtime, resources, instrumentation, BUILTIN_SOURCE_REGISTRY
+        build_pipelines = partial(
+            _generation_pipelines,
+            inference,
+            config.runtime,
+            resources,
+            instrumentation,
+            BUILTIN_SOURCE_REGISTRY,
+            worker_family=family,
         )
-        decision_model = _fail_open_decision_model(
-            None,
-            pipelines[7],
-            tracing,
-            timeout_seconds=config.inference.decision_timeout_seconds or config.inference.generation_timeout_seconds,
+
+        async def load_profile():
+            profile, *_ = await build_pipelines()
+            return profile
+
+        async def load_memory():
+            _, memory, *_ = await build_pipelines()
+            return memory
+
+        async def load_experience():
+            _, _, experience, *_ = await build_pipelines()
+            return experience
+
+        memory = None
+        experience = _LazyExperienceIncubation(load_experience) if uses_generation and family == "experience" else None
+        decision_model = None
+        memory_write_gate = None
+        embedding = None
+        if family == "memory":
+            if config.runtime.memory_write_gate_enabled:
+                # The gate validates the decision backend's privacy boundary at
+                # setup, even if this assignment never reaches extraction.
+                _, memory, _, _, _, _, _, decision, *_ = await build_pipelines()
+                decision_model = _fail_open_decision_model(
+                    None,
+                    decision,
+                    tracing,
+                    timeout_seconds=config.inference.decision_timeout_seconds
+                    or config.inference.generation_timeout_seconds,
+                )
+                memory_write_gate = _configured_memory_write_gate(None, decision_model, config.runtime)
+            embedding, _ = await _embedding_models(config.inference, resources, instrumentation)
+        components = {
+            "memory": (
+                ("memory.extract", None, None),
+                ("atomic_memory.extract", None, uses_generation or None),
+                ("atomic_memory.reconcile", None, uses_generation or None),
+            ),
+            "experience": (("experience.incubate", None, experience),),
+            "profile": (("profile.generate", None, uses_generation or None),),
+        }
+        prompts = (
+            _prompt_dream_registry(config)
+            if family == "prompt"
+            else _prompt_registry(config.runtime, components.get(family, ()), worker=True)
         )
-        memory_write_gate = _configured_memory_write_gate(None, decision_model, config.runtime)
-        embedding, _ = await _embedding_models(config.inference, resources, instrumentation)
         contexts = await resources.enter_async_context(
             open_builtin_contexts(
                 config,
-                candidate_pipeline=pipelines[1],
-                experience_pipeline=pipelines[2],
+                candidate_pipeline=memory,
+                experience_pipeline=experience,
                 embedding_model=_usage_reporting_embedding_model(embedding),
                 decision_model=decision_model,
                 memory_write_gate=memory_write_gate,
-                prompt_registry=_prompt_registry(
-                    config.runtime,
-                    (
-                        ("profile.generate", None, pipelines[0]),
-                        ("atomic_memory.extract", None, pipelines[1]),
-                        ("atomic_memory.reconcile", None, pipelines[1]),
-                        ("experience.incubate", None, pipelines[2]),
-                        ("experience.generate", None, pipelines[3]),
-                        ("skill.generate", None, pipelines[4]),
-                        ("handoff.generate", None, pipelines[5]),
-                        ("memory.rerank", None, pipelines[6]),
-                        *(
-                            (f"topic_memory.{stage}", None, object())
-                            for stage in ("probe", "global", "planner", "evolve", "temporary", "reduce", "reconcile")
-                            if config.inference.generation_model is not None
-                        ),
-                    ),
-                ),
+                prompt_registry=prompts,
                 tracing=tracing,
                 _topic_memory_worker=True,
+                # Storage must still validate the deployment's vector shape.
+                _storage_embedding_profile=_configured_embedding_profile(config.inference)
+                if embedding is None
+                else None,
             )
         )
-        contexts.profiles.generator = pipelines[0]
-        contexts.profiles.max_sources = config.runtime.profile_max_sources_per_window
+        if family == "profile":
+            contexts.profiles.generator_factory = load_profile if uses_generation else None
+            contexts.profiles.max_sources = config.runtime.profile_max_sources_per_window
+        elif family == "memory" and uses_generation and not config.runtime.memory_write_gate_enabled:
+            contexts.atomic_memory_processor.pipeline_factory = load_memory
         security = None
         if spec.worker_security is not None:
             # The optional Server adapter stays outside Runtime-only SDK composition.
@@ -155,12 +217,16 @@ async def _run_family_worker(
         generator = None
         operations = operations_for_binding(assignment.binding_name)
         if operations and config.runtime.dream_enabled:
+            from powercontext.builtin.persistence.dream import DreamRepository
+            from powercontext.builtin.runtime.composition import _dream_generator
+
             async with contexts.database.transaction() as connection:
                 record = await DreamRepository().next_pending(
                     connection,
                     assignment.scope_id,
                     operations,
                     through_generation=assignment.claimed_request_generation,
+                    binding=assignment.binding_name,
                 )
             if record is not None:
                 generator = await _dream_generator(config.inference, record.run.budget, resources, instrumentation)
@@ -211,6 +277,8 @@ async def _process_family_invocation(  # noqa: C901 - one guarded dispatch per r
     security: WorkerSecurity | None,
     dream_generator: DreamGenerator | None,
 ) -> ArtifactProcessingWorkerCompletion:
+    from powercontext.builtin.dream.bindings import operations_for_binding
+
     if FAMILY_BINDINGS.get(assignment.artifact_family) != assignment.binding_name:
         raise ValueError("processor Family and binding do not match")  # noqa: TRY003
     scope = assignment.scope_id
@@ -232,6 +300,8 @@ async def _process_family_invocation(  # noqa: C901 - one guarded dispatch per r
                     await invocation.complete(connection, remaining_work=False)
                 return ArtifactProcessingWorkerCompletion(noop=True)
         if assignment.artifact_family == "memory":
+            from powercontext.artifacts.search import ArtifactSearchExecutionContext
+
             atomic_context = (
                 None
                 if security is None
