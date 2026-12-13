@@ -27,7 +27,9 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from pymysql.err import OperationalError as MySQLError
 from sqlalchemy import Connection, create_engine
+from sqlalchemy.exc import OperationalError
 
 from powercontext.builtin.persistence.migrations import SQLiteMigrationRunner
 from powercontext.builtin.persistence.migrations.bundle import MigrationBundle, sqlite_inventory
@@ -408,6 +410,31 @@ def _show_tables(*, baseline_prefix: int = 6, citations: int = 0, drop_family_ch
 
 def _inventory(database: _ReflectedDatabase) -> dict[str, Any]:
     return mysql_inventory(cast(Connection, database))
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (2013, "storage_connection_unavailable"),
+        (1205, "storage_lock_contention"),
+        (1142, "database_access_denied"),
+        (1146, "schema_reflection_failed"),
+    ],
+)
+def test_show_create_table_failure_preserves_storage_classification(code, expected):
+    failure = OperationalError(None, None, MySQLError(code, "private driver details"))
+
+    class FailingReflection(_ReflectedDatabase):
+        def exec_driver_sql(self, statement: str) -> _Rows:
+            if statement.startswith("SHOW CREATE TABLE "):
+                raise failure
+            return super().exec_driver_sql(statement)
+
+    with pytest.raises(MigrationError) as raised:
+        _inventory(FailingReflection({"items": ""}))
+    assert raised.value.code == expected
+    assert raised.value.__cause__ is failure
+    assert "private driver details" not in str(raised.value)
 
 
 def _released_fulltext_tables() -> dict[str, str]:

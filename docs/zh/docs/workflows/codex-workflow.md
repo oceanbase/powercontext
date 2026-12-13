@@ -5,21 +5,20 @@ description: 从安装本地 Server 开始，在 Codex 中完整跑通 Memory、
 
 # Codex 工作流
 
-本教程面向第一次使用 PowerContext 的 Codex 用户。你不需要克隆 PowerContext 仓库，也不需要配置推理模型。
-完成后，你会在一个本地示例项目中跑通下面的完整闭环：
+本教程面向第一次使用 PowerContext 的 Codex 用户，无需克隆仓库或配置推理模型。完成后，你会在一个本地示例项目中跑通下面的完整流程：
 
-如果你还没有决定使用哪个 Agent，或正在使用 Claude Code、DSH、OpenClaw、OpenCode、Pi、Hermes、WorkBuddy
-等其他 Host，请先阅读 [Quick Start](../get-started/quickstart.md)。本文只展开 Codex 专属的 Hook、MCP Skill 与一句话
-durable Handoff 流程，不代表所有 Agent 的交互方式。
+> [!TIP]
+> 如果你正在使用 Claude Code、DSH、OpenClaw、OpenCode、Pi、Hermes、WorkBuddy 等其他 Host，请先阅读 [Quick Start](../get-started/quickstart.md)。本文聚焦 Codex 的 Hook、MCP Skill 与一句话 durable Handoff 流程。
 
-```text
-安装并检查 → 保存 Memory → 在新会话中恢复 → 修订与停用 → 提交 Handoff → 接收并核对
+```mermaid
+flowchart LR
+  A["安装并检查"] --> B["保存 Memory"] --> C["在新会话中恢复"] --> D["修订与停用"] --> E["提交 Handoff"] --> F["接收并核对"]
 ```
 
 整个流程使用本地 SQLite。显式 Memory 和 Handoff 都不需要 generation model；只有从 Source 自动抽取 Memory、
 向量搜索等完整能力才需要额外配置 provider。
 
-本教程不包含团队部署、远程访问、Server 鉴权或其他 Agent Host。跑通本地闭环后，可从文末继续进入相应指南。
+本教程不包含团队部署、远程访问、Server 鉴权或其他 Agent Host。跑通本地流程后，可从文末继续进入相应指南。
 
 ## 开始之前
 
@@ -66,8 +65,7 @@ powercontext --version
 powercontext --help
 ```
 
-**成功标准：** 第一条命令输出版本号，第二条命令显示 `server`、`setup`、`doctor` 等命令。如果 shell 找不到
-`powercontext`，请先把 `uv` 的 tool executable 目录加入 `PATH`，重新打开终端，再重复这两条检查命令。
+**成功标准**：第一条命令输出版本号，第二条命令显示 `server`、`setup`、`doctor` 等命令。如果 shell 找不到 `powercontext`，请先把 `uv` 的 tool executable 目录加入 `PATH`，重新打开终端后再重复检查。
 
 ## 2. 安装 Codex 插件
 
@@ -92,8 +90,7 @@ setup 会完成三件事：
 powercontext doctor codex
 ```
 
-**成功标准：** `codex` 和 `plugin` 都显示 `ok`。setup 完成后应开启新的 Codex 会话；已经打开的会话不会自动加载
-刚安装或刚刷新的插件。
+**成功标准**：`codex` 和 `plugin` 都显示 `ok`。setup 完成后请开启新的 Codex 会话，已打开的会话不会自动加载刚安装或刷新的插件。
 
 ## 3. 启动并检查本地 Server
 
@@ -117,9 +114,7 @@ powercontext ready
 powercontext capabilities
 ```
 
-**成功标准：** `doctor` 中 package、Server liveness 和 Server readiness 均为 `ok`；`ready` 能返回服务就绪状态；
-`capabilities` 能返回当前启用能力。没有配置推理 provider 时，模型抽取或向量能力可以未启用，这不会阻止后续的
-显式 Memory 与 Handoff 步骤。
+**成功标准**：`doctor` 中 package、Server liveness 和 Server readiness 均为 `ok`，`ready` 返回就绪状态，`capabilities` 返回当前能力。未配置推理 provider 时，模型抽取或向量能力未启用属正常现象，不影响后续显式操作。
 
 首次启动时，PowerContext 会自动创建持久化的 `Default` Scope。
 
@@ -156,9 +151,10 @@ export POWERCONTEXT_CODEX_SCOPE_ID="$(jq -r '.scope_id' "$quickstart_scope_file"
 test -n "$POWERCONTEXT_CODEX_SCOPE_ID" && test "$POWERCONTEXT_CODEX_SCOPE_ID" != "null"
 ```
 
-保存这个 `scope_id`，并确认 `powercontext doctor` 使用的是同一个 Server。显式 Scope 会优先于 session、workspace
-binding 和 Server 默认 Scope；后续会话即使启动目录相同，也应保留这个环境变量。响应文件位于临时目录，退出当前
-Shell 后会由 `trap` 清理；不要把 Scope ID 写入仓库。
+保存这个 `scope_id`，并确认 `powercontext doctor` 连接的是同一个 Server：
+
+- **显式优先**：`POWERCONTEXT_CODEX_SCOPE_ID` 优先于 session、workspace binding 和 Server 默认 Scope；后续会话请保留该环境变量。
+- **清理方式**：临时响应文件会在退出 Shell 时由 `trap` 自动清理，请勿把 Scope ID 提交到仓库。
 
 ## 5. 在第一个 Codex 会话中保存 Memory
 
@@ -168,17 +164,14 @@ Shell 后会由 `trap` 清理；不要把 Scope ID 写入仓库。
 codex
 ```
 
-如果 Codex 提示是否信任 PowerContext Hook，打开 `/hooks`，检查 PowerContext 的 `UserPromptSubmit` Hook 并授予
-信任。Hook 会在每个请求前尝试恢复相关项目上下文，并把当前提示词采集为 Source 证据；Server 不可用时它会安全降级，
-不会阻断普通 Codex 任务。
+如果 Codex 提示是否信任 PowerContext Hook，请打开 `/hooks`，检查 `UserPromptSubmit` Hook 并授予信任。该 Hook 会在每轮请求前恢复相关项目上下文并采集当前提示词；Server 不可用时自动降级，不会阻断普通任务。
 
 先让 Codex 确认当前目录，不要调用 PowerContext 的 Memory 或 Handoff 写入工具：
 
 > 检查当前项目目录和 Git 状态，只汇报你看到的内容，不要修改文件，也不要调用 PowerContext 的写入工具。
 
-注意：启用的 `UserPromptSubmit` Hook 可能在 Agent 处理这条提示词之前采集 Prompt Source；这不等于 Agent 调用了 Memory
-写入。如果这一步必须完全不产生 Source，请在启动 Codex **之前**设置
-`export POWERCONTEXT_CODEX_CAPTURE_PROMPTS=false`，完成检查后再按[接入指南](../integrations/codex.md)恢复设置。
+> [!NOTE]
+> 启用 `UserPromptSubmit` Hook 后，客户端会在 Agent 处理提示词前把本条输入采集为 Prompt Source，仅保留输入证据，不会直接写入 Memory。若本步需完全跳过采集，请在启动 Codex **前**设置 `export POWERCONTEXT_CODEX_CAPTURE_PROMPTS=false`，检查后再按[接入指南](../integrations/codex.md)恢复。
 
 确认 Codex 看到 `README.md` 后，再明确要求保存三条 Memory：
 
@@ -193,8 +186,7 @@ codex
 这里使用的是显式 `remember_memory`，不需要 generation model。Codex 应先为当前项目解析出一个稳定的 scope，再在
 同一 scope 中写入并列出三个 active 条目。
 
-**成功标准：** Codex 明确确认三次写入成功，并为每条 Memory 返回 citation。citation 标识精确条目和 Revision；
-后续修订或停用时，Codex 会先读取当前条目，再使用该精确 citation 作为并发检查。
+**成功标准**：Codex 确认三次写入成功，并为每条 Memory 返回 citation。citation 标识精确条目和 Revision，后续修订或停用会将其作为并发检查依据。
 
 ## 6. 在第二个 Codex 会话中恢复 Memory
 
@@ -208,8 +200,7 @@ codex
 
 > 使用 PowerContext 列出当前项目的全部 active Memory。告诉我每条内容、kind 和 citation；不要修改任何条目。
 
-**成功标准：** 新会话仍能列出上一步写入的三条内容。这证明数据保存在项目 scope 和 Server 的持久化数据库中，
-而不是只存在于第一个会话的上下文窗口里。
+**成功标准**：新会话能完整列出上一步写入的三条内容，说明数据已持久化到项目 Scope 对应的 Server 数据库，独立于上一个会话的上下文窗口。
 
 如果返回空列表，依次检查：
 
@@ -231,8 +222,7 @@ codex
 
 修订会创建新 Revision，停用会改变条目的活动状态；两者都保留历史，不会静默覆盖或删除旧记录。
 
-**成功标准：** active 列表中包含修订后的 next-step，不再包含已停用 constraint。最初的 next-step Revision 和已停用
-constraint 仍可在显式请求完整历史时审计。
+**成功标准**：active 列表中包含修订后的 next-step，不再包含已停用 constraint；第一版 next-step Revision 和已停用 constraint 仍可在请求完整历史时审计。
 
 ## 8. 产生一项可交接的工作状态
 
@@ -256,8 +246,7 @@ constraint 仍可在显式请求完整历史时审计。
 
 当前插件不会显示 Workstream 选择器；如果要交接到另一个独立边界，应先由宿主创建或绑定另一个 Scope，再执行交接。
 
-**成功标准：** Codex 明确说明 Handoff 已提交，并返回 scope、disposition、next action 和 exact Handoff Revision。
-如果只返回了预览或 Prepared Handoff，而没有 exact committed Revision，则还没有形成持久里程碑。
+**成功标准**：Codex 确认 Handoff 已提交，并返回 scope、disposition、next action 和 exact Handoff Revision。如果只返回预览或 Prepared Handoff，则尚未形成持久里程碑。
 
 保存 Codex 返回的 exact Revision，下一步会用到它。
 
@@ -278,8 +267,7 @@ codex
 接收方应读取 exact Handoff，重新检查当前 `README.md` 和 Git 状态，再记录 acknowledgement。只有证据可读，并且
 live state、capability 和 authorization 三项检查都 confirmed 时，才能标记为 `accepted`。
 
-**成功标准：** Codex 返回与上一步一致的 exact Revision，报告当前 `README.md` 的未提交修改和
-`git diff --check` 结果，并说明 acknowledgement 状态。历史 Handoff 不能代替当前仓库检查，也不会授予新的操作权限。
+**成功标准**：Codex 返回与上一步一致的 exact Revision，报告 `README.md` 的未提交修改、`git diff --check` 结果及 acknowledgement 状态。接收方会基于当前仓库重新核对，并沿用当前会话的操作权限。
 
 ## 10. 验证 Server 重启后的持久化
 
@@ -299,8 +287,7 @@ powercontext doctor
 
 > 列出当前 active PowerContext Memory，并读取刚才交接的 exact Handoff Revision。只读检查，不要写入。
 
-**成功标准：** 重启 Server 后，active Memory、修订后的 Revision 和 committed Handoff 仍然可读。默认 SQLite 数据库
-属于 PowerContext 用户数据目录，不依赖 Codex 会话是否存在。
+**成功标准**：重启 Server 后，active Memory、修订后的 Revision 和 committed Handoff 仍可读取。默认 SQLite 数据库位于 PowerContext 用户数据目录，独立于 Codex 会话。
 
 ## 11. 验证安全降级
 
@@ -309,13 +296,14 @@ powercontext doctor
 
 > 只读取 README.md，并用一句话概括这个示例项目。不要修改文件。
 
-PowerContext Hook 可以报告 `server_unavailable`，显式 Memory 或 Handoff 工具也会不可用，但普通 Codex 任务仍应继续。
-此时 `powercontext doctor` 会报告 liveness 失败并跳过 readiness；`powercontext doctor codex` 仍可独立检查 Codex
-CLI 和插件安装状态。
+Server 停止后，系统会自动降级并保持普通 Codex 任务可用：
+
+- **Hook 与工具**：PowerContext Hook 可能报告 `server_unavailable`，显式 Memory 或 Handoff 工具暂时不可用，但不阻断普通任务。
+- **诊断输出**：`powercontext doctor` 会报告 liveness 失败并跳过 readiness；`powercontext doctor codex` 仍可独立检查 Codex CLI 与插件状态。
 
 继续使用 PowerContext 前，在终端 A 重新运行 `powercontext server run`。
 
-## 你已经完成的闭环
+## 流程回顾
 
 到这里，你已经验证：
 
@@ -328,7 +316,7 @@ CLI 和插件安装状态。
 下一步可根据目标选择：
 
 - 了解 Memory 与 Handoff 的边界：[理解 Memory 和 Handoff](memory-and-handoff.md)；
-- 查看完整工作闭环：[在 Codex 中交接工作](handoff-with-codex.md)；
+- 查看完整交接流程：[在 Codex 中交接工作](handoff-with-codex.md)；
 - 启用模型抽取和向量搜索：[启用提取与向量搜索](../get-started/configure-models.md)；
 - 配置长期运行、鉴权或远程访问：[部署 Server](../operate/deploy-server.md)；
 - 处理连接、插件或 readiness 问题：[排查问题](../operate/troubleshoot.md)。

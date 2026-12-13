@@ -5,20 +5,17 @@ description: 导入 Markdown 和图片，维护文档版本，并跨知识库 Sc
 
 # 知识库插件
 
-`knowledge-base` 插件实现 [RFC #2570](https://github.com/oceanbase/powercontext/pull/2570)，拥有 `document` Artifact family，
-支持 SQLite、嵌入式 SeekDB 和 OceanBase MySQL 租户，提供导入、解析、不可变 chunk 结果、混合检索和 Dashboard 页面。
+本指南面向搭建团队文档知识库的开发者与运维人员，说明如何安装配置 `knowledge-base` 插件，管理空间与知识库、导入并编辑分块，以及执行跨库混合检索。
 
-要求 Server 版本包含框架 RFC [#2659](https://github.com/oceanbase/powercontext/pull/2659) 和实现
-[#2660](https://github.com/oceanbase/powercontext/pull/2660) 所定义的契约。本插件不携带 core／框架补丁。
-Dashboard 文档操作使用框架 `client.artifacts` 桥接。
+`knowledge-base` 插件提供独立的 `document` Artifact family，支持 SQLite、SeekDB 与 OceanBase MySQL 租户，覆盖文档导入、解析、不可变 chunk 管理与混合检索（Dashboard 经 `client.artifacts` 桥接）。
 
 ## 安装与启动
 
-从仓库检出目录执行。以下命令创建独立本地实例、安装可选模型／OCR 依赖，并仅监听本机。
-首次向量调用下载固定版本的公开模型；离线部署前应准备模型缓存。Server 与 Worker 必须使用相同的 Python 环境、插件代码和本地数据目录。
-插件通过 `.pluginignore` 把 `frontend/` 排除在发现、指纹和运行时快照之外。可以按下面的命令 staging 整个
-`plugins/knowledge-base/`，开发时也可以把 `POWERCONTEXT_SERVER_PLUGINS_DIR` 直接指向 checkout 的 `plugins/`；
-部署时应从干净检出复制，或复制时排除 `node_modules`。
+仅安装插件不会升级 Server：目标 Server 须已包含框架契约 [RFC #2659](https://github.com/oceanbase/powercontext/pull/2659) 与实现 [#2660](https://github.com/oceanbase/powercontext/pull/2660)，本插件不携带 core／框架补丁。
+
+以下命令在仓库检出目录中创建独立本地实例、安装可选模型/OCR 依赖并仅监听本机（首次向量调用会下载固定版本的公开模型，离线部署前请先准备模型缓存）。Server 与 Worker 必须共享相同的 Python 环境、插件代码和本地数据目录。
+
+插件通过 `.pluginignore` 将 `frontend/` 排除在发现、指纹与运行时快照之外：开发时可将 `POWERCONTEXT_SERVER_PLUGINS_DIR` 指向检出目录的 `plugins/`，部署时请从干净检出复制（或排除 `node_modules`）。
 
 ```bash
 uv sync --locked --extra knowledge-base --extra server --extra cli
@@ -34,184 +31,180 @@ export POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true
 uv run --no-sync powercontext server run --host 127.0.0.1 --port 8765
 ```
 
-沿用部署的认证与权限配置，登录后打开 `/dashboard/plugins/knowledge-base`，在插件顶部导航中选择空间和知识库。
-宿主 Scope 选择器默认不列出插件创建的 Scope。通过显式 `?scope=<知识库-scope-id>` URL 可定位所属空间并打开知识库，
-不改变用户默认空间。
-普通或不可访问的知识库 Scope 会显示提示，用户可在默认空间中选择知识库或切换空间。
-空间创建／重命名、知识库创建和处理配置要求 `server.admin`；导入要求 Scope contribute，检索要求 Scope read；
-编辑与遗忘还检查 Artifact 权限。插件页面拿不到会话凭据；Dashboard 桥接仅转发已声明的插件路由，以及显式启用的本插件 family 操作，
-保留调用者身份和版本前置条件。
-针对已有文档的新替换请求，包括文件变化后重新上传、重试和显式重解析，还要求该文档的 Artifact write 权限。
-重放已经接受的请求时，保留原先固定的版本基准和回执。
+> [!TIP]
+> 首次向量调用会下载固定版本的公开模型；离线部署前请提前准备本地模型缓存。
 
-使用 SeekDB 时另安装 `--extra seekdb` 并配置核心 SeekDB 数据库。OceanBase 按 Server 部署指南准备 MySQL 用户租户与核心数据库。
-插件使用相同后端／账号的独立数据库，名称为 `powercontext_plugin_knowledge_base`。
-账号不能创建数据库时，管理员可预建，启动错误会给出准确名称。核心表不增加字段。
-SQLite 使用框架管理的插件存储目录中的独立数据库文件。
+### 访问入口与权限边界
 
-`POWERCONTEXT_KB_IMPORT_ROOTS` 使用操作系统路径分隔符列出允许的本地目录；空值禁用 Server 目录导入，仍允许浏览器上传。
-单文件上限 16 MiB，图片上限 2,500 万像素，每批最多 100 个明确路径，单文档最多 2,000 个 chunk。
-Server／Worker 必须共享本地文件系统。本期不包含远端对象存储、PDF／Office、恢复、永久清理和生成式问答。
+登录后访问 `/dashboard/plugins/knowledge-base`，通过插件顶部导航选择空间和知识库。宿主 Scope 选择器默认不列出插件 Scope；可通过 `?scope=<知识库-scope-id>` 直达指定知识库（不改变默认空间），遇到无权访问的 Scope 时可切回默认空间选择。
+
+| 操作 | 所需权限 | 说明 |
+| --- | --- | --- |
+| 创建／重命名空间、创建知识库、修改处理配置 | `server.admin` | 管理级配置操作 |
+| 导入文档 | Scope `contribute` | 浏览器上传或本地目录导入 |
+| 检索与读取配置 | Scope `read` | 单库或跨库检索 |
+| 编辑、遗忘已有文档 | 对应文档的 Artifact `write` | 同时校验版本前置条件 |
+| 替换已有文档（新上传、重试或重解析） | Scope `contribute`，以及该文档的 Artifact `write` | 路由先要求 `scope.contribute`，接受请求时再要求该文档的 `artifact.write` |
+
+插件页面无法访问会话凭据；Dashboard 桥接仅转发已声明的插件路由及本插件 family 操作，并保留调用者身份与版本前置条件。重放已接受的请求时，沿用原先固定的版本基准和回执。
+
+### 数据库后端与导入限制
+
+- **SeekDB / OceanBase**：SeekDB 需额外安装 `--extra seekdb`；OceanBase 按 Server 部署指南准备 MySQL 用户租户。插件在相同后端／账号下使用独立数据库 `powercontext_plugin_knowledge_base`（核心表不增字段）；账号无建库权限时管理员可预建，启动报错会提示准确库名。
+- **SQLite**：自动使用框架管理的插件存储目录中的独立数据库文件。
+- **本地目录白名单**：`POWERCONTEXT_KB_IMPORT_ROOTS` 按系统路径分隔符指定允许导入的本地目录；留空时禁用 Server 目录导入，仍允许浏览器上传。Server 与 Worker 必须共享本地文件系统。
+- **规模上限与边界**：单文件上限 16 MiB，图片上限 2,500 万像素，每批上限 100 个明确路径，单文档上限 2,000 个 chunk。当前支持本地目录导入与浏览器上传，暂不支持远端对象存储、PDF／Office 解析、文档恢复、永久清理及生成式问答。
 
 ## 空间、创建与重试
 
-空间是插件内部的组织层 Scope，不是核心父 Scope 或权限租户。每个知识库 Scope 属于一个空间。
-首次解析默认空间时创建个人空间；默认关系以认证主体为键，切换时检查当前版本。可见空间不意味着具有其中知识库的权限。
+空间是插件内部的组织层 Scope，用于归类知识库，不构成核心父 Scope 或权限租户。每个知识库 Scope 隶属于一个空间；首次查询默认空间时会自动创建个人空间，切换默认空间时校验当前版本。可见空间不代表拥有其中全部知识库的权限。
 
-记 `P=/v1/plugins/knowledge-base/api`。通过 `GET P/me/default-space` 获取默认空间。
-创建知识库时必须明确指定空间和稳定的请求键：
+记 `P=/v1/plugins/knowledge-base/api`。常用空间与知识库接口如下：
+
+| 操作 | 接口 | 说明 |
+| --- | --- | --- |
+| 获取默认空间 | `GET P/me/default-space` | 返回当前主体的默认空间与版本 |
+| 切换默认空间 | `PUT P/me/default-space` | 提交 `{space_scope_id, version}` |
+| 列出／创建空间 | `GET/POST P/spaces` | 查看可见空间或新建空间 |
+| 重命名空间 | `PATCH P/spaces/{space_id}` | 提交 `{title, version}` |
+| 列出可读知识库 | `GET P/knowledge-bases?space_scope_id=...` | 仅返回当前主体可读的知识库 |
+| 创建知识库 | `POST P/knowledge-bases` | 须指定空间与稳定 `idempotency_key` |
+
+创建知识库时提交以下请求体，返回 `scope_id`、插件配置和配置 `version`：
 
 ```json
 {"space_scope_id":"<space ID>","title":"Operations","idempotency_key":"operations-create-1"}
 ```
 
-将其提交到 `POST P/knowledge-bases`，返回 `scope_id`、插件配置和配置 `version`。
-创建身份包含调用者、明确的空间和请求键。即使默认空间已改变，也用**相同正文和请求键**重试；
-核心 Scope 已创建而插件归属未提交时，重试修复同一个知识库。缺少空间返回 422，同一身份变更创建参数则冲突。
-没有完成注册的 Scope 不允许导入，也不进入空间检索。
-
-`GET/POST P/spaces` 列表／创建空间，`PATCH P/spaces/{space_id}` 用 `{title,version}` 重命名。
-`PUT P/me/default-space` 接收 `{space_scope_id,version}`；`GET P/knowledge-bases?space_scope_id=...` 只返回可读知识库。
+- **幂等重试**：创建身份由调用者、明确空间和 `idempotency_key` 共同组成。即使默认空间已变更，也请使用**相同正文和请求键**重试；核心 Scope 已创建而插件归属未提交时，重试会修复同一知识库。
+- **校验规则**：缺少空间返回 `422`，同一身份变更参数返回冲突。未完成注册的 Scope 不可导入，也不参与空间检索。
 
 ## 导入与处理
 
-通过插件顶部导航选择空间和知识库，在选择器旁新建知识库；文档、检索测试和设置共用完整内容区。宿主 Dashboard 导航保持不变。
+### 解析与分块流程
 
-首次上传前若浏览器无法读取文件，页面会提示重新选择。已发送的上传未收到明确回执时显示“结果待确认”，即使重试时读取原文件失败，也会保留该状态。在当前导入窗口重试会沿用原文件字节和幂等键，只重试待确认项。
+Dashboard 支持选择／拖拽上传，以及明确指定 Server 目录文件。文档、检索测试和设置共用内容区，宿主导航保持不变。
 
-Dashboard 支持选择／拖拽上传，以及明确指定 Server 目录文件。Markdown 内图片保留引用；
-独立导入的 PNG／JPEG／WebP 图片使用 RapidOCR 和 ONNX Runtime，生成带原始文字框、阅读顺序、置信度的 Markdown 文本块。
-两条路径都按标题组织和合并块，再按句子／行及长度切分。默认最大 360 字符、重叠 40 字符；向量化前检查完整输入的 tokenizer 长度。
-Markdown 中的 HTML 块（包括 HTML 表格）在 chunk 中保留原始内容和出处行号。
+- **Markdown 与图片解析**：Markdown 保留内嵌图片引用，HTML 块（含表格）在 chunk 中保留原始内容与出处行号。独立导入的 PNG／JPEG／WebP 图片使用 RapidOCR 与 ONNX Runtime，生成带原始文字框、阅读顺序与置信度的 Markdown 文本块。
+- **切块规则**：两条路径均按标题组织和合并块，再按句子／行与长度切分（默认上限 360 字符、重叠 40 字符）；向量化前校验完整输入的 tokenizer 长度。
+- **上传容错**：上传前浏览器无法读取文件时会提示重选；已发送但未获明确回执的上传标记为“结果待确认”。在当前窗口重试会沿用原字节与幂等键，仅重试待确认项。
 
-浏览器上传把文件字节提交到：
+### 提交导入请求
+
+浏览器上传直接将文件字节提交到上传路由：
 
 ```text
 POST P/scopes/{scope_id}/uploads?relative_path=runbooks/restart.md&idempotency_key=upload-1
 Content-Type: application/octet-stream
 ```
 
-本地导入向 `POST P/scopes/{scope_id}/imports` 提交：
+本地目录导入向 `POST P/scopes/{scope_id}/imports` 提交路径清单：
 
 ```json
 {"root":"/allowed/runbooks","paths":["restart.md","checklist.png"],"idempotency_key":"batch-1"}
 ```
 
-目录导入按路径逐项返回结果。确定性的文件错误、请求冲突或缺少文档写权限时，该项 `accepted` 为 false；冲突和权限错误还包含
-`status` 和 `error`。其余文件继续处理，成功项保留请求与 Source 回执；基础设施故障仍会使请求失败。
+目录导入按路径逐项返回结果：遇到确定性文件错误、请求冲突或缺少文档写权限时，该项 `accepted` 为 `false`（冲突与权限错误附带 `status` 和 `error`），其余文件继续处理；基础设施故障则使整次请求失败。
 
-本地导入拒绝路径穿越和文件符号链接。OpenDAL 管理按内容寻址的不可变本地快照，Worker 读取时校验摘要。
-浏览器上传和目录导入拥有独立、稳定的 collection 身份。同 collection／路径对应同一文档；字节变化产生新原文 Source，重命名视为新文档。
-字节与配置未变化时可复用已发布文档，不重复解析；同一请求键提交不同字节／显式参数会冲突，重试沿用首次接受时固定的配置。
+- **安全与去重**：本地导入拒绝路径穿越和文件符号链接。OpenDAL 管理按内容寻址的不可变本地快照，Worker 读取时校验摘要。浏览器上传与目录导入拥有独立稳定的 collection 身份：同 collection／路径对应同一文档，字节变化产生新原文 Source，重命名视为新文档。
+- **复用与冲突**：字节与配置均未变化时直接复用已发布文档；同一请求键提交不同字节或参数会冲突，重试沿用首次接受时固定的配置。
+- **后台调度**：接受导入时固定快照、原文 Source、处理配置、向量配置和预期 document revision。仅 `knowledge-base-process` Source 进入框架 cursor／Supervisor，`knowledge-base-file` 仅作不可变证据。确定性输入错误被记录而不阻塞后续文件；基础设施错误沿用框架窗口退避重试，可能阻塞该 Scope 直至修复。
 
-接受导入时固定快照、原文 Source、处理配置、向量模型配置和预期 document revision。
-只有 `knowledge-base-process` Source 进入框架 cursor／Supervisor，`knowledge-base-file` 仅作为不可变证据。
-不新增插件任务队列或调度器。确定性的输入错误被记录，后续文件仍可处理；基础设施错误沿用框架窗口重试／退避，可能阻塞该 Scope，直到故障修复。
+### 状态查询、重试与重解析
 
-`GET P/scopes/{s}/imports/{request_id}` 显示 pending／processing／failed，或经核心历史验证的完成状态，同时单独展示可用版本。
-`POST .../imports/{request_id}/retry` 接收**新的** `idempotency_key`，创建新处理请求。
-状态响应及文档列表的 `requests` 包含 `relative_path`，未发布文档也能按文件名识别。
-Dashboard 的“重新提交解析”使用该请求保存的快照；默认保护人工修改，只有勾选确认才发送
-`manual_edits_policy:"replace"`。这也支持人工编辑后上传新版原文产生的处理冲突。
-`GET P/scopes/{s}/documents` 返回的近期请求采用相同的发布校验；即使处理观察记录仍为 processing，已提交的任务也返回 completed。
-状态接口和近期请求中的 `published_revision` 表示该请求实际发布的版本，未发布时为 null。原文和配置未变化时，导入成功并沿用当前版本。所选知识库发布变更或读取其文档时收到 HTTP 403，Dashboard 会清除已显示的检索结果并保留检索条件。重新检索即可获取当前结果。
-`POST P/scopes/{s}/documents/{d}/reprocess` 按当前配置重新解析；可选 `manual_edits_policy:"replace"` 明确允许替换人工修改，
-否则冲突的重解析失败。可选 `expected_revision` 在文档已偏离选中版本时以 HTTP 409 拒绝新请求；Dashboard 总是传入此条件。
-重解析同时固定原文快照及其对应的 document revision。并发上传、编辑或遗忘会阻止过期处理结果发布，
-包括读取快照期间发生的变化；如需使用最新原文，应提交新的重解析请求。
-以相同重解析键和显式文档／策略／版本条件重试时，返回已接受请求的回执，即使原文件或处理配置已经变化。
-Source 登记中断时也从原先固定的输入和版本基准继续，不以当前 revision 重新确定基准；同键改用其他文档、策略、版本条件或操作会返回冲突。
-同步 chunk 编辑在发布时也检查治理版本；向量准备期间发生遗忘时，编辑会被拒绝。
+| 接口 | 用途 | 关键语义 |
+| --- | --- | --- |
+| `GET P/scopes/{s}/imports/{request_id}` | 查询导入状态 | 返回 `pending`/`processing`/`failed` 或经核心历史验证的 `completed`，并给出 `relative_path` 与 `published_revision` |
+| `POST P/scopes/{s}/imports/{request_id}/retry` | 重试失败导入 | 须传入**新的** `idempotency_key`，基于原请求保存的快照创建新处理请求 |
+| `GET P/scopes/{s}/documents` | 查看文档与近期请求 | 采用与状态接口一致的发布校验；已提交任务即使观察记录仍为 `processing` 也显示 `completed` |
+| `POST P/scopes/{s}/documents/{d}/reprocess` | 按当前配置重新解析 | 可选 `manual_edits_policy: "replace"` 覆盖人工修改；可选 `expected_revision` 防并发偏离（冲突返回 `409`） |
 
-`GET P/scopes/{s}/settings` 返回知识库归属、配置及配置版本，要求 Scope read 权限。
-`PATCH P/scopes/{s}/settings` 接收 `{version,chunking:{max_chars,overlap}}`；已有文档只在重解析后改变。
-如果引用链接无法容纳在分块大小内，解析会失败，已发布文档保持不变。请增大 `max_chars` 后重试失败的处理请求。
-部署使用插件独立、固定版本的 `BAAI/bge-small-zh-v1.5` 512 维模型，不继承核心模型。
-本期不支持在线切换模型，配置指纹不一致时拒绝处理。后续解析器可实现内部解析协议并在
-`pc_knowledge_base/content.py` 注册扩展名，不需要新增 Artifact 插件。
+重解析与人工修改保护规则：
+
+- **保护人工修改**：默认阻止覆盖人工编辑，须在接口传入 `manual_edits_policy: "replace"`（或在 Dashboard 勾选确认）才会覆盖。
+- **并发与幂等**：重解析同时固定原文快照与 document revision，并发上传、编辑或遗忘会阻止过期结果发布；同步 chunk 编辑在发布时也会校验治理版本。以相同重解析键及显式参数重试时，返回已接受请求的回执；中断后从原固定基准继续，同键改参返回冲突。
+- **权限失效联动**：所选知识库发布变更或读取文档收到 HTTP `403` 时，Dashboard 清除已显示结果并保留筛选条件，重新检索即可刷新。
+
+### 知识库分块设置与向量模型
+
+- **查看与更新设置**：`GET P/scopes/{s}/settings`（要求 Scope `read`）返回归属、配置和版本号；`PATCH P/scopes/{s}/settings` 提交 `{version, chunking: {max_chars, overlap}}`，已有文档在重解析后生效。
+- **分块过小报错**：若引用链接无法容纳在 `max_chars` 内，解析会失败且已发布文档不受影响；调大 `max_chars` 后重试失败请求即可。
+- **固定向量模型与格式扩展**：插件独立使用固定版本的 `BAAI/bge-small-zh-v1.5`（512 维），不继承核心模型，暂不支持在线切换模型（指纹不一致会拒绝处理）。如需支持新文件格式，可实现内部解析协议并在 `pc_knowledge_base/content.py` 注册扩展名。
 
 ## 读取、编辑与遗忘
 
-通用 Artifact GET／历史版本接口返回精简 manifest，包括标题、结果身份、chunk 数量、原文引用和处理配置。
-chunk 正文保存在独立不可变记录中，通过以下插件接口读取：
+通用 Artifact GET／历史版本接口返回精简 manifest（标题、结果身份、chunk 数量、原文引用与处理配置）。chunk 正文保存在独立不可变记录中，通过以下接口读取（指定版本不存在时直接报错，不自动读取当前版本）：
 
 | 操作 | `P/scopes/{s}/documents/{d}/revisions/{rev}` 下的接口 |
 | --- | --- |
-| chunk 目录 | `GET /chunks?offset=0&limit=50`，仅元数据，最多 100 条 |
+| chunk 目录 | `GET /chunks?offset=0&limit=50`，仅元数据，上限 100 条 |
 | 单个 chunk | `GET /chunks/{chunk_id}` |
-| 批量正文 | `POST /chunks/batch-get`，正文 `{"chunk_ids":["..."]}`，最多 100 个 |
+| 批量正文 | `POST /chunks/batch-get`，正文 `{"chunk_ids":["..."]}`，上限 100 个 |
 
-明确版本不存在时不会回退到当前版本。编辑使用通用 `PUT /v1/scopes/{s}/artifacts/document/{d}`，
-带 `If-Match: "revision:3"`：
+### 编辑与移除 chunk
+
+编辑使用通用 `PUT /v1/scopes/{s}/artifacts/document/{d}` 并携带 `If-Match: "revision:3"`：
 
 ```json
 {"content":{"operation":"edit_chunk","chunk_id":"<ID>","text":"Verify the latest backup before restarting."}}
 ```
 
-移除 chunk 使用 `operation:"remove_chunk"`，不传 `text`。编辑和移除操作都同步完成，新增一个 document revision，
-并由核心生成包含原始编辑命令的 lineage-only Source。手动替换正文保留逻辑 chunk ID，重新切块生成新 ID。
-移除最后一块形成合法空版本，历史 chunk 和索引继续保留。
-批量移除使用 `{"content":{"operation":"remove_chunks","chunk_ids":["<ID1>","<ID2>"]}}`，
-沿用相同的版本前置条件。一次接受 1–100 个当前版本内、不重复的 chunk ID；任一 ID 无效或版本冲突时整批拒绝。
-一次成功的批量操作只生成一个 document revision 和一条编辑证据 Source。
-文档总览支持多选后批量遗忘或重新解析。全选仅包含当前筛选后已加载的可检索文档；切换空间、知识库或筛选条件会清空选择，
-版本变化的文档会退出选择。确认时固定每篇文档的 Scope 和版本，逐篇调用现有单文档接口并展示结果；单篇失败不回滚其他成功项。
-重新解析默认保护人工修改，只有在确认框明确勾选后才允许覆盖。“已提交解析”不代表解析完成，最终状态在处理记录中查看。
-失败后应先刷新状态再重新选择，不自动重试整批操作。
+| 操作类型 | 请求 `content` 格式 | 行为说明 |
+| --- | --- | --- |
+| 编辑单个 chunk | `{"operation":"edit_chunk","chunk_id":"<ID>","text":"..."}` | 同步新增 document revision，保留原逻辑 chunk ID |
+| 移除单个 chunk | `{"operation":"remove_chunk","chunk_id":"<ID>"}` | 同步新增 revision；移除最后一块形成合法空版本 |
+| 批量移除 chunk | `{"operation":"remove_chunks","chunk_ids":["<ID1>","<ID2>"]}` | 单次 1–100 个当前版本内不重复 ID；任一无效或冲突则整批拒绝 |
 
-界面支持跨已加载分块页多选，切换版本时清空选择，历史版本不允许修改。
-重新分块可先在“设置”调整参数，再执行“文档 → 更多 → 重新解析”，从保存的原文快照重新生成分块及检索索引；
-存在人工修改时需要确认替换。后台完成后会刷新版本、目录，并使旧的检索结果失效。
+编辑与移除均由核心生成一条包含原始命令的 lineage-only Source；新结果与索引先持久化，再提交 manifest，发布失败不会暴露未引用结果。手动替换正文保留逻辑 chunk ID，重新切块则生成新 ID。
 
-新结果及索引先持久化，再提交 manifest；发布失败只留下不可见的未引用结果。
+### Dashboard 批量操作与遗忘
 
-`POST /v1/scopes/{s}/artifacts/document/{d}/forget` 接收 `{revision,state_version}`。
-遗忘把生命周期改为 deprecated，不新增文档版本和编辑 Source。普通检索立即排除，已授权的明确历史版本仍可读取。
-原文 Source 和快照保留。本期不实现 Source 删除、级联删除或恢复。
+- **文档批量操作**：文档总览支持多选后批量遗忘或重解析。全选仅覆盖当前筛选后已加载的可检索文档；切换空间、知识库、筛选条件或文档版本变化时自动退出选择。确认后逐篇调用单文档接口，单篇失败不回滚成功项；失败后请刷新状态再重选。
+- **分块重新切块**：界面支持跨已加载分块页多选，历史版本不可修改。先在“设置”调整分块参数，再点击“文档 → 更多 → 重新解析”从原文快照重建分块与索引；存在人工修改时需勾选确认。
+- **遗忘文档**：调用 `POST /v1/scopes/{s}/artifacts/document/{d}/forget` 提交 `{revision, state_version}`，将生命周期置为 `deprecated`（不新增版本或编辑 Source）。普通检索立即排除，已授权的历史版本仍可读，原文 Source 与快照继续保留。
 
 ## 检索与存储
+
+### 跨库与单库检索
+
+向 `POST P/retrieve` 提交跨库检索请求：
 
 ```json
 {"space_scope_id":"<space ID>","scope_ids":["<operations Scope>","<development Scope>"],"query":"restart prerequisites","mode":"hybrid","limit":10}
 ```
 
-提交到 `POST P/retrieve`。省略空间时解析当前默认空间；省略 `scope_ids` 选择其中可读知识库，明确传空数组则不选择任何库。
-明确选择不可读或其他空间的知识库会使整个请求失败。最多选择 20 个库、返回 50 个命中。
-`POST P/scopes/{s}/retrieve` 直接查询单库，不受默认空间影响；若传 `scope_ids`，必须只包含路径中的知识库，
-空数组或其他知识库返回 422，不会静默忽略。通用 document 搜索与 Prepared Context 复用当前版本过滤。
-插件检索接口逐块返回结果。通用 Artifact 搜索适配层最多召回 50 个排序后的 chunk，按 document revision 汇总，limit 按文档计数；
-文档得分取其最佳命中 chunk 的得分。Prepared Context 接收汇总片段，文本中保留 chunk ID、标题路径、原始 Source 引用、位置和人工修改标记，
-避免 Artifact 级去重丢掉同一文档的其他命中片段；输出仍受上下文字节预算限制。
+- **默认范围**：省略 `space_scope_id` 时使用默认空间；省略 `scope_ids` 选择其中全部可读知识库，传空数组不选任何库。指定不可读或其他空间的库会使整次请求失败。单次上限 20 个库、返回 50 条命中。
+- **单库检索**：`POST P/scopes/{s}/retrieve` 直接查询单个知识库，不受默认空间影响；若传 `scope_ids`，须仅包含路径中的知识库，否则返回 `422`。
+- **与通用搜索和 Prepared Context 的差异**：插件检索逐块返回命中；通用 Artifact 搜索适配层召回上限 50 个排序 chunk 并按 document revision 汇总（文档得分取命中 chunk 的最高分，按文档计 `limit`）。Prepared Context 保留汇总片段的 chunk ID、标题路径、原始 Source 引用、位置和人工修改标记，避免同文档的其他命中被 Artifact 级去重丢弃，输出受字节预算约束。
 
-SQLite 使用 FTS5 和 sqlite-vec 余弦距离；SeekDB／OceanBase 使用原生 FULLTEXT 和 VECTOR 存储／距离计算。
-先融合全文与向量排序，再校验当前 active document／result／模型配置，并补充候选，不直接比较各库原始 BM25 分数。
-命中包含 Scope、明确文档版本、chunk ID、原始 Source 和位置。每路候选最多 5,000；大量历史结果可能影响召回率，本期不承诺大规模性能。
+### 索引引擎与数据表
 
-原生全文索引使用 space 分词器并设置 `min_token_size=1`，保留插件分词产生的中文短词。
-启动时先从已有投影的 tokens 构建 `kb_tokens_v2`，再移除旧的 `kb_tokens` 索引；升级中断后可重试。
-该过程保留 chunk 身份、正文、向量及 document 版本，无需重新解析原文。升级时应预留索引构建时间；
-初始化完成后，进程才开始处理知识库请求。
+- **检索引擎**：SQLite 使用 FTS5 与 sqlite-vec 余弦距离；SeekDB／OceanBase 使用原生 FULLTEXT 与 VECTOR 存储。检索先融合全文与向量排序，再校验当前 active document／result／模型配置并补充候选，不直接跨库比较原始 BM25 分数。
+- **候选规模建议**：每路候选上限 5,000 条；若历史结果规模较大，建议按主题拆分多个知识库以兼顾召回率与查询速度。
+- **领域表与备份**：插件领域表为 `pc_knowledge_base_spaces`、`pc_knowledge_base_space_defaults`、`pc_knowledge_base_resources` 和 `pc_knowledge_base_chunks`（全文／向量索引为派生结构）。核心仍负责 Artifact 版本、生命周期、编辑证据、Source、cursor、租约与重试。备份实例时请同时备份核心数据库、插件数据库和快照目录。
 
-插件身份字段保留完整的规范调用方标识，包括 `user:` 或 `service:` 前缀及最长 255 字符的身份 ID。
-初始化会将 SeekDB／OceanBase 中已有的身份字段扩展到 263 字符，不改变已存身份、默认空间或归属关系。
-扩展中断后可继续执行；SQLite 无需扩展列宽。
+<details>
+<summary>展开查看原生全文索引升级、身份字段扩展与部署边界</summary>
 
-四张插件领域表为 `pc_knowledge_base_spaces`、`pc_knowledge_base_space_defaults`、`pc_knowledge_base_resources`、
-`pc_knowledge_base_chunks`；全文／向量投影属于派生结构。核心仍管理 Artifact 版本、生命周期、编辑证据、Source、cursor、租约与重试。
-备份实例时应一起保留核心数据库、插件数据库和快照目录。
+- **中文分词与 `kb_tokens_v2` 升级**：原生全文索引使用 `space` 分词器并设 `min_token_size=1` 以保留中文短词。启动时先从已有 tokens 构建 `kb_tokens_v2`，再移除旧的 `kb_tokens`（中断后可重试），全程保留 chunk 身份、正文、向量与 document 版本。升级时请预留索引构建时间，初始化完成后进程才开始服务请求。
+- **规范身份字段扩展**：插件身份字段保存带 `user:` 或 `service:` 前缀的完整调用方标识（最长 255 字符身份 ID）。初始化自动将 SeekDB／OceanBase 已有身份列扩展至 263 字符，不改变存量归属（中断可续，SQLite 无需扩展）。
+- **默认空间失权处理**：默认空间失去访问权限后，`GET P/me/default-space` 仍返回已保存的 ID／version 及 `available=false`，`GET P/spaces` 仍列出其他可见空间；需显式选择新空间并更新默认值，隐式列表与检索不会自动换库。
+- **目录安全与租户隔离**：本地目录导入通过目录描述符逐级打开路径，防止校验后目录或文件被替换为符号链接。SQL 插件库按插件名命名而不按核心库名隔离，同一 SQL 租户内的独立部署须隔离插件库与账号。
+
+</details>
 
 ## 验证
+
+运行默认测试集（仅在临时插件副本中使用确定性向量，正式插件不含模拟向量降级）：
 
 ```bash
 uv run --locked --extra knowledge-base pytest tests/knowledge_base tests/e2e/test_knowledge_base.py
 ```
 
-默认端到端测试只在临时插件副本中使用确定性向量，正式插件没有模拟向量回退。
-设置 `POWERCONTEXT_TEST_KB_MODELS` 为已准备模型的本地数据目录，可额外运行真实向量模型验收。
-设置 `POWERCONTEXT_TEST_KB_SQL` 为隔离的 OceanBase／SeekDB 配置以验证原生投影；
-设置 `POWERCONTEXT_TEST_KB_SERVER_DATABASE` 为隔离核心数据库配置以验证完整 Server／Worker 流程。
+如需验证真实模型或外部数据库，可按需设置以下环境变量：
 
-默认空间失去访问权限后，`GET P/me/default-space` 仍返回自己的已保存 ID／version 和 `available=false`，
-`GET P/spaces` 仍能列出其他可见空间。显式选择空间并用保存的 version 更新默认值；隐式列表／检索不会自动换库。
-本地目录导入通过目录描述符逐级打开路径，拒绝校验后根目录、祖先或文件被替换为符号链接。
-SQL 插件库按插件名命名，不按 core 库名隔离；同一 SQL tenant 内独立部署需隔离插件库／账号。
+| 环境变量 | 用途 |
+| --- | --- |
+| `POWERCONTEXT_TEST_KB_MODELS` | 指向已准备模型的本地数据目录，启用真实向量模型验收 |
+| `POWERCONTEXT_TEST_KB_SQL` | 指定隔离的 OceanBase／SeekDB 配置，验证原生索引 |
+| `POWERCONTEXT_TEST_KB_SERVER_DATABASE` | 指定隔离的核心数据库配置，验证完整 Server／Worker 流程 |

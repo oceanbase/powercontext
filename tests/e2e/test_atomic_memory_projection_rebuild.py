@@ -26,7 +26,7 @@ from sqlalchemy import select, text
 
 from powercontext.builtin.artifacts.atomic_memory import AtomicMemoryContent
 from powercontext.builtin.artifacts.atomic_memory.errors import AtomicMemoryRelationError
-from powercontext.builtin.persistence.atomic_memory_index import AtomicMemoryIndexError
+from powercontext.builtin.persistence.atomic_memory_index import AtomicMemoryIndexError, load_verification_tags
 from powercontext.builtin.persistence.errors import PersistenceError
 from powercontext.builtin.persistence.migrations.atomic_memory_v1 import AtomicMemoryMigrationError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
@@ -38,10 +38,61 @@ from powercontext.builtin.runtime.atomic_memory_rebuild import (
     verify_atomic_memory_current,
 )
 from powercontext.builtin.sources import CONTENT_SOURCE_DEFINITION
+from powercontext.builtin.tags import ArtifactTagTarget
 from powercontext.sources import SourceDefinitionRegistry
 from powercontext.sources.evidence import MemoryEvidenceDeclaration
+from tests.e2e.atomic_memory_migration_backend import MigrationBackend
 from tests.e2e.atomic_memory_migration_fixture import SCOPE, _atomic, _seed_and_migrate
 from tests.legacy_memory import add_legacy_citation_columns
+
+
+def test_verification_tag_page_preserves_sparse_scoped_identities(migration_backend: MigrationBackend) -> None:
+    async def scenario() -> None:
+        async with open_builtin_contexts(BuiltinConfig(database=migration_backend.config)) as contexts:
+            service = contexts.atomic_memory.service
+            for scope, artifact_id, labels in (
+                ("left", "a", ("zulu", "alpha")),
+                ("left", "b", ("excluded",)),
+                ("left", "c", ()),
+                ("middle", "a", ("shared",)),
+                ("right", "a", ("other",)),
+                ("right", "b", ("beta",)),
+            ):
+                async with contexts.database.transaction() as connection:
+                    plan = await service.inspect_change(
+                        connection,
+                        scope,
+                        artifact_id,
+                        AtomicMemoryContent(kind="fact", text=f"{scope} {artifact_id}"),
+                        None,
+                    )
+                prepared = await service.prepare_change(plan)
+                async with contexts.database.transaction() as connection:
+                    await service.commit(connection, prepared, None)
+                if labels:
+                    target = ArtifactTagTarget(family="atomic-memory", artifact_id=artifact_id)
+                    empty = await contexts.records.get_tags(scope, target)
+                    await contexts.records.replace_tags(scope, target, labels, expected_etag=empty.etag)
+
+            # Only the right Scope requests b, which lies inside the left Scope's range.
+            page = [("left", "c"), ("right", "b"), ("left", "a"), ("right", "a"), ("middle", "a")]
+            async with contexts.database.transaction() as connection:
+                assert await load_verification_tags(connection, page) == {
+                    ("left", "a"): ("alpha", "zulu"),
+                    ("left", "c"): (),
+                    ("middle", "a"): ("shared",),
+                    ("right", "a"): ("other",),
+                    ("right", "b"): ("beta",),
+                }
+                if not isinstance(migration_backend.config, SQLiteConfig):
+                    # A maximum-size page with one identity per Scope must fit native query memory.
+                    wide = [("left", "a"), *((f"mid-{n}", "a") for n in range(998)), ("right", "b")]
+                    expected: dict[tuple[str, str], tuple[str, ...]] = dict.fromkeys(wide, ())
+                    expected["left", "a"] = ("alpha", "zulu")
+                    expected["right", "b"] = ("beta",)
+                    assert await load_verification_tags(connection, wide) == expected
+
+    asyncio.run(scenario())
 
 
 def test_projection_verification_checks_every_page_with_sqlite_variable_limit(tmp_path: Path) -> None:

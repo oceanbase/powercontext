@@ -985,7 +985,7 @@ def test_a_spent_budget_keeps_the_cached_vector_for_topic_memory(tmp_path) -> No
                 TopicMemoryContent(title=vector_only, summary="Seasonal accounts", detail="unrelated detail"),
                 embedding,
             )
-            request = PrepareContextRequest(query=_QUERY, max_bytes=8000, include_receipt=True)
+            request = PrepareContextRequest(query=f"  {_QUERY}\t ", max_bytes=8000, include_receipt=True)
             return await runtime.context.for_scope(scope_id).prepare(request)
 
     prepared = asyncio.run(scenario())

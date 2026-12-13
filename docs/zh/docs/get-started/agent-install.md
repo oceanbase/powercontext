@@ -9,11 +9,11 @@ description: 供 Coding Agent 执行的环境检测、安装路径选择、Power
 
 ## 执行规则
 
-1. **先检测，再提问**。能从系统中检测到的事实不要问用户；只询问无法安全确定的信息和需要用户决定的事项，[第 2 步](#2-询问用户)列出的问题可以一次问完。
-2. **不接触密钥**。不读取、不打印、不复制密钥文件的内容，例如 `~/.codex/auth.json` 和 `.env` 中的 API key；只检查文件是否存在。需要密钥时，告诉用户写入哪个文件的哪一行，由用户自己填写。
-3. **改动前先确认**。修改用户已有的配置文件前先备份，并说明要改什么；注册后台服务前征得同意。
-4. **逐步检查，失败就停**。每一步都按"检查"核对结果。失败时停下，向用户报告执行的命令和输出，不要换一种方式绕过。
-5. **以验收为准**。服务启动或 `doctor` 通过只说明安装和连接正常，不代表记忆已经生效。完成[第 4 步](#4-验收)前，不要告诉用户安装完成。
+1. **先检测，再提问**：能从系统中检测到的事实不要问用户；只询问无法安全确定的信息和需要用户决定的事项，[第 2 步](#2-询问用户)列出的问题可以一次问完。
+2. **不接触密钥**：不读取、不打印、不复制密钥文件的内容，例如 `~/.codex/auth.json` 和 `.env` 中的 API key；只检查文件是否存在。需要密钥时，告诉用户写入哪个文件的哪一行，由用户自己填写。
+3. **改动前先确认**：修改用户已有的配置文件前先备份，并说明要改什么；注册后台服务前征得同意。
+4. **逐步检查，失败就停**：每一步都按“检查”核对结果。失败时停下，向用户报告执行的命令和输出，不要换一种方式绕过。
+5. **以验收为准**：服务启动与 `doctor` 检查仅验证安装和连通性；完成[第 4 步](#4-验收)的端到端记忆测试前，不要告知用户安装完成。
 
 ## 1. 检测环境
 
@@ -22,7 +22,7 @@ description: 供 Coding Agent 执行的环境检测、安装路径选择、Power
 ```bash
 uname -s; uname -m
 getconf GNU_LIBC_VERSION 2>/dev/null || sw_vers -productVersion 2>/dev/null
-for agent in codex opencode claude zcode kimi mcode pi openclaw hermes dsh; do command -v "$agent" >/dev/null && echo "agent: $agent"; done
+for agent in codex agy opencode claude zcode kimi mcode pi openclaw hermes dsh; do command -v "$agent" >/dev/null && echo "agent: $agent"; done
 pc_codex_home="${CODEX_HOME:-$HOME/.codex}"
 test -f "$pc_codex_home/auth.json" && echo "codex credentials file: present"
 command -v powercontext >/dev/null && powercontext --version
@@ -31,7 +31,7 @@ command -v powercontext >/dev/null && powercontext --version
 ```powershell
 [System.Environment]::OSVersion.VersionString
 $env:PROCESSOR_ARCHITECTURE
-foreach ($agentCommand in @("codex", "opencode", "claude", "zcode", "kimi", "mcode", "pi", "openclaw", "hermes", "dsh")) {
+foreach ($agentCommand in @("codex", "agy", "opencode", "claude", "zcode", "kimi", "mcode", "pi", "openclaw", "hermes", "dsh")) {
     if (Get-Command $agentCommand -ErrorAction SilentlyContinue) { "agent: $agentCommand" }
 }
 $pcCodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME ".codex" }
@@ -52,6 +52,7 @@ if (Get-Command powercontext -ErrorAction SilentlyContinue) { powercontext --ver
 | 宿主与安装指南 | CLI 命令 | PowerContext setup 目标 |
 | --- | --- | --- |
 | [Codex](../integrations/codex.md) | `codex` | `codex` |
+| [Antigravity](../integrations/antigravity.md) | `agy` 或受支持的桌面应用 | `antigravity` |
 | [Claude Code](../integrations/claude-code.md) | `claude` | `claude-code` |
 | [DeepSeek Harness](../integrations/dsh.md) | `dsh` | `dsh` |
 | [Hermes](../integrations/hermes.md) | `hermes` | `hermes` |
@@ -71,7 +72,7 @@ Kimi Code 和 MiniMax Code 为实验性接入，版本与连接限制见各自�
 
 一次问完以下问题，每个问题说明默认选项：
 
-1. **只在这台电脑上用，还是部署给团队用**？默认"只在这台电脑上用"。选择部署给团队时，转到[第 3c 步](#3c-团队部署)，不再询问后面的问题。
+1. **只在这台电脑上用，还是部署给团队用**？默认“只在这台电脑上用”。选择部署给团队时，转到[第 3c 步](#3c-团队部署)，不再询问后面的问题。
 2. **接入哪个 Agent**？优先采用用户已指定的宿主；尚未指定时，提供检测到的 Agent，以及第 1 步中的桌面和其他宿主路径。按下表确定路径：
 
    | 条件 | 路径 |
@@ -84,7 +85,7 @@ Kimi Code 和 MiniMax Code 为实验性接入，版本与连接限制见各自�
    推荐网关路径时，向用户说明取舍，由用户决定：
    - **好处**：网关在模型请求中加入节省成本的指令，采集已完成的用户回合，并可复用 Agent 已缓存的前缀生成记忆。本快捷示例使用 Codex 订阅生成记忆，不需要另外的生成模型 API。
    - **代价**：网关是一个常驻进程。本示例把所有项目的对话写入同一个默认 Scope，其他部署可以按请求选择 Scope。已安装插件的工具仍然可用，其 Scope 绑定见下文。用订阅生成时不支持 Topic Memory 和 Dream，生成请求计入订阅额度。
-3. **记忆用什么模型生成**？网关路径使用 Codex 订阅，不需要问。插件路径下，用户可以配置模型 API（需要协议、地址、模型名和 API key），或者选择"基础记忆"：不自动生成记忆，只能显式保存和检索。
+3. **记忆用什么模型生成**？网关路径使用 Codex 订阅，不需要问。插件路径下，用户可以配置模型 API（需要协议、地址、模型名和 API key），或者选择“基础记忆”：不自动生成记忆，只能显式保存和检索。
 4. **用哪个嵌入模型**？订阅不提供嵌入模型，需要单独的 API。
    - 有 OpenAI 兼容的嵌入 API 时，询问模型名和输出维度，例如 OpenAI 的 `text-embedding-3-small`，维度 1536。
    - 用户不想配置时，明确告诉后果：只剩全文检索，较长的提问常常召回不到记忆。用户确认后再继续。
@@ -325,7 +326,7 @@ exec opencode "$@"
 
 - 使用其中对应 macOS/Linux 或 Windows 的安装器，匹配目标操作系统和 Shell。
 - 新建 seekdb 部署时，在基础安装器完成后、运行 `powercontext config init` **之前**[安装 seekdb 依赖](#安装-seekdb-依赖)。PowerContext 1.6.1 必须使用带 `--with "pylibseekdb==1.4.0.post2"` 的命令，不依赖该版本的向导来选择 binding。
-- **配置向导是交互界面，Agent 无法代为操作**。请用户在自己的终端运行 `powercontext config init --language zh --output .env`。在 Claude Code 和 Codex 中，用户可以输入 `! powercontext config init --language zh --output .env` 直接运行。新建部署时，明确告诉用户将存储选为 **seekdb**，复用上一步安装的依赖；不要直接接受向导的 SQLite 默认选项。如果仍提示安装缺失依赖，先停止并核对向导是否运行在同一份 PowerContext 安装中。只有第 1 步或向导确认平台没有兼容的 seekdb wheel 时才选 SQLite；安装或下载失败时停止并排查。已有部署保留原存储配置。使用场景选"只在当前机器"，记忆能力按第 3 题选择"完整记忆能力"或"基础记忆"。
+- **配置向导是交互界面，Agent 无法代为操作**。请用户在自己的终端运行 `powercontext config init --language zh --output .env`。在 Claude Code 和 Codex 中，用户可以输入 `! powercontext config init --language zh --output .env` 直接运行。新建部署时，明确告诉用户将存储选为 **seekdb**，复用上一步安装的依赖；不要直接接受向导的 SQLite 默认选项。如果仍提示安装缺失依赖，先停止并核对向导是否运行在同一份 PowerContext 安装中。只有第 1 步或向导确认平台没有兼容的 seekdb wheel 时才选 SQLite；安装或下载失败时停止并排查。已有部署保留原存储配置。使用场景选“只在当前机器”，记忆能力按第 3 题选择“完整记忆能力”或“基础记忆”。
 - 在 Agent 连接步骤中，只有向导提供了该宿主选项时才选择它。MiniMax、Kimi Code、ZCode 或其他没有连接文件选项的宿主，选择**结束 Agent 配置**，确认不生成 Agent 配置并继续，保存 Server 配置。向导缺少选项不等于没有集成。
 - 快速开始用 `powercontext service install` 注册个人服务，Server 会在登录后自动启动。
 - Server 就绪后，按第 1 步所选宿主的指南安装、配置并诊断连接。使用表中的 setup 目标，并与 Server 使用相同的发布 tag 或源码检出。保留宿主特有的 URL、认证、Scope 绑定和重启步骤，不要把快速开始中所有命令的 `codex` 机械替换成宿主名。
@@ -336,13 +337,16 @@ exec opencode "$@"
 
 ## 3c. 团队部署
 
-适用于管理员为团队部署 PowerContext，包括先搭一个测试环境。本节在当前 Linux 主机上完成部署。在 Kubernetes 或 Docker 中部署需要自行构建镜像，请管理员阅读[部署 Server](../operate/deploy-server.md) 和[在 Kubernetes 上部署](../operate/kubernetes.md)，然后停止。
+适用于管理员在当前 Linux 主机上为团队部署 PowerContext（包括先搭建测试环境）。
+
+> [!NOTE]
+> 在 Kubernetes 或 Docker 中部署需要自行构建镜像，请管理员阅读[部署 Server](../operate/deploy-server.md) 和[在 Kubernetes 上部署](../operate/kubernetes.md)后停止。
 
 ### 和管理员确认
 
 一次问完以下问题，说明默认选项：
 
-1. **成员怎么访问？**
+1. **成员怎么访问**？
    - **反向代理或 SSH 转发**（默认）：Server 只监听本机，由管理员已有的 Nginx、Caddy 等提供 HTTPS，或者成员用 SSH 端口转发。Server 可以注册为个人服务，自动启动。
    - **直接监听网络地址**：适合内网测试环境，成员通过 `http://<主机地址>:17429` 访问，没有 HTTPS。
 2. **开启认证吗**？默认开启。
@@ -634,7 +638,7 @@ curl -s http://127.0.0.1:17429/v1/memory/search -H 'Content-Type: application/js
    ```
 
    结果的 `hits` 中应有这条约定。生成的记忆可能改写措辞，按意思核对，不要按原句匹配。插件路径下，使用配置的 Server 地址和按宿主指南绑定的 Scope；启用认证时，为这次 Server HTTP 请求加上 `Authorization: Bearer` 请求头。不要假定所有宿主都从共享 `.env` 读取 Scope 或凭据。
-2. 请用户使用相同的 Server 和 Scope 开启**新的会话**。显式保存路径下，按需选择 PowerContext，并提问："请用 PowerContext 查找这个项目的金额存储约定，并给出保存的引用。"核对搜索工具结果及引用。自动召回路径下，提问："这个项目里金额怎么存储？"核对已配置的召回路径是否提供了保存的约定。
+2. 请用户使用相同的 Server 和 Scope 开启**新的会话**。显式保存路径下，按需选择 PowerContext，并提问：“请用 PowerContext 查找这个项目的金额存储约定，并给出保存的引用。”核对搜索工具结果及引用。自动召回路径下，提问：“这个项目里金额怎么存储？”核对已配置的召回路径是否提供了保存的约定。
 3. 网关路径下，单独检查前缀抽取：在 `powercontext service status` 给出的日志中查找 `atomic_memory.prefixed_extraction`。找到只表示发起过尝试，不证明命中缓存。轮次较短时，Server 可能因复用成本不划算而回退到普通生成。
 
 所选保存方式及新会话检索均通过后，告诉用户已验证哪种记忆行为，并说明：
