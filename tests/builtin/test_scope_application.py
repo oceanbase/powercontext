@@ -340,7 +340,7 @@ def test_exact_selection_is_a_canonical_set() -> None:
     asyncio.run(scenario())
 
 
-def test_subtree_selection_loads_only_matching_descendants_in_breadth_first_order() -> None:
+def test_subtree_selection_loads_only_matching_descendants_in_breadth_first_order(scope_storage) -> None:
     # Adapted from the reference change in oceanbase/powercontext#3122.
     class CountingRepository(ScopeRepository):
         def __init__(self) -> None:
@@ -352,7 +352,7 @@ def test_subtree_selection_loads_only_matching_descendants_in_breadth_first_orde
             return descriptors
 
     async def scenario() -> None:
-        async with SQLiteProfile.open(SQLiteConfig(), tables=BUILTIN_TABLES) as profile:
+        async with scope_storage as profile:
             repository = CountingRepository()
             identifiers = iter(
                 f"scp_{index:026d}"
