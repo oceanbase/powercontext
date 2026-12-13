@@ -40,28 +40,29 @@ PowerContext 的目标不是把所有聊天记录重新灌回提示词，而是�
 - **工作连续性线（Work Contract → Handoff → Task Outcome）**：`Work Contract` 明确委托任务的目标、范围和完成标准，`Handoff` 记录进行中任务的状态、阻塞与下一步，`Task Outcome` 记录任务结束或中断时的实际结果与验证。
 
 <figure class="fig" id="fig-context-layers">
-<div class="fig-canvas" style="--fw:960;--fh:376" role="img" aria-label="在同一 Scope 边界内，Source 与 Memory 保存长期知识，Work Contract、Handoff 与 Task Outcome 承载工作连续性，两者共同汇入有界上下文召回。">
-<svg viewBox="0 0 960 376">
-<path class="fig-wire accent" d="M300 130 L350 130" marker-end="url(#fig-arrow-accent)"/>
-<path class="fig-wire accent" d="M650 130 L710 130" marker-end="url(#fig-arrow-accent)"/>
-<path class="fig-wire" d="M210 295 L236 295" marker-end="url(#fig-arrow)"/>
-<path class="fig-wire" d="M448 295 L474 295" marker-end="url(#fig-arrow)"/>
-<path class="fig-wire accent" d="M398.6 236 L398.2 214 Q398 204 408 204 L710 204" marker-end="url(#fig-arrow-accent)"/>
+<div class="fig-canvas" style="--fw:960;--fh:390" role="img" aria-label="同一 Scope 内，context/prepare 按配置召回上下文，默认包括 Memory 和 Experience；已提交的 Handoff 需显式调用 powercontext_handoff_continue 续接，再记录 Task Outcome。">
+<svg viewBox="0 0 960 390">
+<path class="fig-wire" d="M288 136 L334 136" marker-end="url(#fig-arrow)"/>
+<path class="fig-wire" d="M632 136 L678 136" marker-end="url(#fig-arrow)"/>
+<path class="fig-wire" d="M186 308 L204 308" marker-end="url(#fig-arrow)"/>
+<path class="fig-wire accent" d="M388 308 L406 308" marker-end="url(#fig-arrow-accent)"/>
+<path class="fig-wire" d="M708 308 L726 308" marker-end="url(#fig-arrow)"/>
 </svg>
-<div class="fig-panel" style="--x:0;--y:0;--w:960;--h:376"><header><b>同一 Scope 边界</b><span>按项目与工作范围隔离数据与来源</span></header></div>
-<span class="fig-label muted small" style="--x:20;--y:52">长期知识线 · 以后还能找回来</span>
-<div class="fig-card" style="--x:20;--y:76;--w:280;--h:108"><b>Source 原始证据</b><span>私密会话用户输入</span><span>确定性 ID，幂等写入</span></div>
-<div class="fig-box start accent" style="--x:356;--y:76;--w:294;--h:108"><b>Memory 长期记忆</b><span>决定、事实与长期约束</span><span>跨会话长期复用</span></div>
-<span class="fig-label muted small" style="--x:20;--y:212">工作连续性线 · 下一次接着做</span>
-<div class="fig-box start" style="--x:20;--y:236;--w:190;--h:118"><b>Work Contract</b><span>任务目标与范围</span><span>完成标准与授权</span></div>
-<div class="fig-box start accent" style="--x:242;--y:236;--w:206;--h:118"><b>Handoff 交接</b><span>当前进展与阻塞</span><span>精确版本与下一步</span></div>
-<div class="fig-card" style="--x:480;--y:236;--w:170;--h:118"><b>Task Outcome</b><span>验证与最终结果</span><span>产出与遗留项</span></div>
-<div class="fig-box start" style="--x:716;--y:76;--w:224;--h:278"><b>有界上下文召回</b><span><code>context/prepare</code></span><span>默认 8000 字节预算</span><span>标为不可信参考</span><span>实时状态优先</span></div>
+<div class="fig-panel" style="--x:0;--y:0;--w:960;--h:390"><header><b>同一 Scope 边界</b><span>按项目与工作范围隔离数据与来源</span></header></div>
+<span class="fig-label muted small" style="--x:20;--y:52">长期知识线 · 自动召回</span>
+<div class="fig-card" style="--x:20;--y:76;--w:268;--h:120"><b>Source</b><span>符合条件的用户输入</span><span>确定性 ID</span></div>
+<div class="fig-box start" style="--x:340;--y:76;--w:292;--h:120"><b>Memory</b><span>决定与约束</span><span>可跨会话复用</span></div>
+<div class="fig-card" style="--x:684;--y:76;--w:256;--h:120"><b>有界召回</b><span><code>context/prepare</code></span><span>Memory + Experience</span><span>默认 · 8,000 字节</span></div>
+<span class="fig-label muted small" style="--x:20;--y:220">工作连续性 · 显式跨会话续接</span>
+<div class="fig-box start" style="--x:20;--y:246;--w:166;--h:124"><b>Work Contract</b><span>目标与范围</span><span>完成标准</span></div>
+<div class="fig-box start" style="--x:210;--y:246;--w:178;--h:124"><b>Handoff 交接</b><span>已提交的 Revision</span><span>当前状态与下一步</span></div>
+<div class="fig-box start accent" style="--x:412;--y:246;--w:296;--h:124"><b>显式续接 Handoff</b><span><code>powercontext_handoff_continue</code></span><span><code>selection: latest</code> / <code>exact</code></span><span><code>untrusted_history</code></span></div>
+<div class="fig-box start" style="--x:732;--y:246;--w:208;--h:124"><b>Task Outcome</b><span>实际结果与验证</span><span>产物与未决项</span></div>
 </div>
-<figcaption>图 1：Memory 解决“以后还能找回来”，Handoff 解决“下一次接着做”，两者在同一 Scope 下共同汇入有界召回，但不覆盖实时指令。</figcaption>
+<figcaption>图 1：<code>context/prepare</code> 按配置召回上下文（默认包括 Memory 和 Experience）；已提交的 Handoff 需显式调用 <code>powercontext_handoff_continue</code> 续接，再记录 Task Outcome。</figcaption>
 </figure>
 
-其中，**Memory 解决“以后还能不能找回来”**，**Handoff 解决“下一次能不能接着做”**，两者并不等价。
+其中，**Memory 解决“以后还能不能找回来”**，**Handoff 解决“下一次能不能接着做”**，两者并不等价。提示词时自动召回会通过 `context/prepare` 返回已配置的上下文类型；默认情况下它不会读取已提交的 Handoff。要续接 Handoff，Agent 需要显式调用 `powercontext_handoff_continue`，传入 `selection: "latest"`，或传入 `selection: "exact"` 和精确的 Handoff 引用。
 
 比如，一条 Memory 可能是：
 
@@ -71,11 +72,11 @@ PowerContext 的目标不是把所有聊天记录重新灌回提示词，而是�
 
 > 已经完成服务配置修改，测试尚未执行，当前阻塞点是本地数据库未启动，下一步需要启动数据库并运行集成测试。
 
-前者适合长期复用，后者服务于一项具体工作的连续推进。PowerContext 同时为这些数据保留 Scope 和 Source 边界：不同项目与工作范围彼此隔离，被召回的历史内容也会被明确标记为参考材料（`untrusted_history`），而不是新的系统指令。
+前者适合长期复用，后者服务于一项具体工作的连续推进。PowerContext 将两者的读取路径分开：`context/prepare` 返回已配置的上下文类型，已提交的 Handoff 则通过 `powercontext_handoff_continue` 读取。两者都属于不可信历史证据（`untrusted_history`），不能成为新的系统指令。
 
-![新会话通过 PowerContext 自动召回历史上下文并回答关键问题](../../../assets/blog/openclaw-powercontext-memory-handoff/recall-new-session.png)
+![新会话通过自动召回演示上下文回答关键问题](../../../assets/blog/openclaw-powercontext-memory-handoff/recall-new-session.png)
 
-*新会话自动召回历史上下文；截图保留产品原始界面与示例会话。*
+*提示词时自动召回上下文的示例。它不会读取已提交的 Handoff；读取 Handoff 需调用 `powercontext_handoff_continue`。截图保留产品原始界面与示例会话。*
 
 ## 插件如何接入 OpenClaw 生命周期
 
@@ -116,7 +117,7 @@ OpenClaw 和 PowerContext 的分工非常清晰：**OpenClaw 负责交互、调�
 
 ### 每轮回复前：有界召回与凭据边界
 
-开启 `autoRecall`（默认开启）后，OpenClaw 每次构建提示词前都会触发 `before_prompt_build` 钩子。插件会向 Server 解析当前 Scope，并以默认 8000 字节的预算调用一次 `POST /v1/context/prepare`，取回与当前问题相关的历史决定、约束、任务进展和证据。
+开启 `autoRecall`（默认开启）后，OpenClaw 每次构建提示词前都会触发 `before_prompt_build` 钩子。插件会向 Server 解析当前 Scope，并以默认 8000 字节的预算调用一次 `POST /v1/context/prepare`，从已配置的上下文类型中取回与当前问题相关的历史决定、约束、经验与来源证据（默认包含 Memory 和 Experience，不包含已提交的 Handoff）。
 
 召回文本会被包裹在 `<powercontext_memory>` 标签内作为不可信历史参考注入本轮请求，正文里若出现同名开闭标签会先转义，避免提前闭合上下文块。系统指令、当前用户请求和实时工作区状态始终优先。同时，发往 Server 的查询会先经过凭据扫描：常见形态的 `api_key=`、`Authorization` / `Cookie` 头、Bearer token、私钥以及插件 `tokenEnv` 对应的环境变量值都会被替换为 `[REDACTED]`。
 
@@ -129,7 +130,7 @@ OpenClaw 和 PowerContext 的分工非常清晰：**OpenClaw 负责交互、调�
 整个自动链路采用 **fail-open** 策略：如果 PowerContext Server 暂时不可用、超时或返回异常，召回、捕获和边界 flush 都会降级跳过，不阻塞 OpenClaw 正常对话。另外有两个边界值得留意：
 
 - **Source 接收不等于 Memory 已生成**：显式调用写入工具可直接保存 Memory，而从自动捕获的 Source 后台提取 Memory 还需要 Server 启用 generation 模型。
-- **与 PowerContext Gateway 协同使用时**：如果 OpenClaw 的模型流量已经改道经过 PowerContext 官方 Rust Gateway（`pc-gateway`），提示词时上下文注入与采集会由 Gateway 接管，此时需要关闭插件侧的 `autoRecall` 和 `autoCapture`，避免重复注入被 Core 拒绝。
+- **与 PowerContext Gateway 协同使用时**：`pc-gateway` 负责提示词时的上下文注入。要采集已完成轮次，需先在 Gateway 自身的服务环境中设置 `PC_GATEWAY_SEDIMENT=on`；采集默认关闭，且要求 Core 支持批量 Source 捕获。然后关闭插件侧 `autoRecall` 和 `autoCapture`，避免重复注入上下文和重复采集轮次。
 
 ### 显式工具与 `/pc` 控制入口
 
@@ -202,7 +203,7 @@ OpenClaw 和 PowerContext 的分工非常清晰：**OpenClaw 负责交互、调�
 
 ### Continue 与 Acknowledge：核对实时状态后再接手
 
-下一个会话或另一个 Agent 续接最近的 Handoff 时，读回的不是一段模糊摘要，而是精确的 Revision、对应 Scope、各项状态声明以及每条声明对应的证据。因为历史 Handoff 始终被标记为 `untrusted_history`，接手方不会盲目照搬其中的“下一步”，而是先对照当前实时环境核对，再通过 `powercontext_handoff_acknowledge` 记录是否接受交接、环境是否匹配、能力与授权是否满足以及是否需要澄清——让“我接着做了”变成一条可追踪的工作事件。
+下一个会话或另一个 Agent 续接已提交的 Handoff 时，需要调用 `powercontext_handoff_continue`，传入 `selection: "latest"`，或传入 `selection: "exact"` 和精确的 revision 引用。工具会返回 Revision、Scope、状态声明及其证据，并标记为 `untrusted_history`。接手方不会盲目照搬其中的“下一步”，而是先对照当前实时环境核对，再通过 `powercontext_handoff_acknowledge` 记录是否接受交接、环境是否匹配、能力与授权是否满足以及是否需要澄清——让“我接着做了”变成一条可追踪的工作事件。
 
 ### Task Outcome：给任务留下明确收口
 
@@ -218,11 +219,11 @@ OpenClaw 和 PowerContext 的分工非常清晰：**OpenClaw 负责交互、调�
 
 *`/pc handoff` 触发准备与提交两个工具调用，返回持久化 `handoff` revision 1；截图保留产品原始界面与示例会话。*
 
-新开第二个会话后，不需要翻聊天记录，直接让 OpenClaw 查看当前 workspace 的最新 Handoff，或者说“接着推进昨天的任务”。插件先通过 `before_prompt_build` 召回相关上下文，Agent 读取到精确的 `handoff revision 1`、对应 Scope、已完成清单和待办项，同时在回复中明确标出这是一份 `untrusted_history` 历史交接记录，且最终 `Task Outcome` 尚未记录：
+新开第二个会话后，不需要翻聊天记录。询问 OpenClaw 当前 workspace 最新的 Handoff，或让它接着推进昨天的任务时，Agent 会显式调用 `powercontext_handoff_continue` 并传入 `selection: "latest"`；如果已知精确引用，也可使用 `selection: "exact"`。该调用会返回已提交的 `handoff` revision 1、对应 Scope、已完成事项、待办项、`untrusted_history` 标记，且此时尚无最终 `Task Outcome`。如果启用了 `autoRecall`，`before_prompt_build` 还会另行通过 `context/prepare` 召回已配置的上下文类型；它不会读取 Handoff：
 
-![在全新的第二个 Session 中读回 handoff revision 1 及 Scope、已完成项、待办项与 untrusted_history 提示](../../../assets/blog/openclaw-powercontext-memory-handoff/second-session-recall.png)
+![新会话查看 Handoff 后显示的结果](../../../assets/blog/openclaw-powercontext-memory-handoff/second-session-recall.png)
 
-*全新会话中直接读回 `handoff revision 1` 与 `untrusted_history` 提醒；截图保留产品原始界面与示例会话。*
+*新会话读取 Handoff 后的结果。精确 revision 由 `powercontext_handoff_continue` 显式读取，与 `context/prepare` 自动召回分开；截图保留产品原始界面与示例会话。*
 
 核对当前环境并完成剩余步骤后，运行 `/pc outcome` 记下实际验证结果，整项任务就有了清晰收口。
 

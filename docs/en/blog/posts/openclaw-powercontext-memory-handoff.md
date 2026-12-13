@@ -40,28 +40,29 @@ PowerContext is not designed to stuff full chat transcripts back into the model 
 - **Work continuity (`Work Contract` → `Handoff` → `Task Outcome`)**: `Work Contract` defines a delegated task's objective, scope, and completion criteria; `Handoff` captures in-flight state, blockers, and next steps; `Task Outcome` records what actually finished and what was verified.
 
 <figure class="fig" id="fig-context-layers">
-<div class="fig-canvas" style="--fw:960;--fh:376" role="img" aria-label="Inside one Scope, Source and Memory store durable knowledge while Work Contract, Handoff, and Task Outcome track work continuity; both feed bounded recall via context/prepare.">
-<svg viewBox="0 0 960 376">
-<path class="fig-wire accent" d="M300 130 L350 130" marker-end="url(#fig-arrow-accent)"/>
-<path class="fig-wire accent" d="M650 130 L710 130" marker-end="url(#fig-arrow-accent)"/>
-<path class="fig-wire" d="M210 295 L236 295" marker-end="url(#fig-arrow)"/>
-<path class="fig-wire" d="M448 295 L474 295" marker-end="url(#fig-arrow)"/>
-<path class="fig-wire accent" d="M398.6 236 L398.2 214 Q398 204 408 204 L710 204" marker-end="url(#fig-arrow-accent)"/>
+<div class="fig-canvas" style="--fw:960;--fh:390" role="img" aria-label="Inside one Scope, context/prepare recalls configured families with Memory and Experience by default; a committed Handoff is resumed through an explicit powercontext_handoff_continue call before Task Outcome.">
+<svg viewBox="0 0 960 390">
+<path class="fig-wire" d="M288 136 L334 136" marker-end="url(#fig-arrow)"/>
+<path class="fig-wire" d="M632 136 L678 136" marker-end="url(#fig-arrow)"/>
+<path class="fig-wire" d="M186 308 L204 308" marker-end="url(#fig-arrow)"/>
+<path class="fig-wire accent" d="M388 308 L406 308" marker-end="url(#fig-arrow-accent)"/>
+<path class="fig-wire" d="M708 308 L726 308" marker-end="url(#fig-arrow)"/>
 </svg>
-<div class="fig-panel" style="--x:0;--y:0;--w:960;--h:376"><header><b>Single Scope</b><span>Isolates project data and provenance</span></header></div>
-<span class="fig-label muted small" style="--x:20;--y:52">Durable knowledge — find it later</span>
-<div class="fig-card" style="--x:20;--y:76;--w:280;--h:108"><b>Source</b><span>Eligible user prompts</span><span>Deterministic IDs</span></div>
-<div class="fig-box start accent" style="--x:356;--y:76;--w:294;--h:108"><b>Memory</b><span>Decisions &amp; constraints</span><span>Reusable across sessions</span></div>
-<span class="fig-label muted small" style="--x:20;--y:212">Work continuity — pick up next time</span>
-<div class="fig-box start" style="--x:20;--y:236;--w:190;--h:118"><b>Work Contract</b><span>Objective &amp; scope</span><span>Completion rules</span></div>
-<div class="fig-box start accent" style="--x:242;--y:236;--w:206;--h:118"><b>Handoff</b><span>State &amp; blockers</span><span>Exact next step</span></div>
-<div class="fig-card" style="--x:480;--y:236;--w:170;--h:118"><b>Task Outcome</b><span>Checks &amp; result</span><span>Artifacts left</span></div>
-<div class="fig-box start" style="--x:716;--y:76;--w:224;--h:278"><b>Bounded Recall</b><span><code>context/prepare</code></span><span>8,000-byte budget</span><span><code>untrusted_history</code></span><span>Live state wins</span></div>
+<div class="fig-panel" style="--x:0;--y:0;--w:960;--h:390"><header><b>Single Scope</b><span>Isolates project data and provenance</span></header></div>
+<span class="fig-label muted small" style="--x:20;--y:52">Durable knowledge — automatic recall</span>
+<div class="fig-card" style="--x:20;--y:76;--w:268;--h:120"><b>Source</b><span>Eligible user prompts</span><span>Deterministic IDs</span></div>
+<div class="fig-box start" style="--x:340;--y:76;--w:292;--h:120"><b>Memory</b><span>Decisions &amp; constraints</span><span>Reusable across sessions</span></div>
+<div class="fig-card" style="--x:684;--y:76;--w:256;--h:120"><b>Bounded recall</b><span><code>context/prepare</code></span><span>Memory + Experience</span><span>Default · 8,000 bytes</span></div>
+<span class="fig-label muted small" style="--x:20;--y:220">Work continuity — explicit cross-session continuation</span>
+<div class="fig-box start" style="--x:20;--y:246;--w:166;--h:124"><b>Work Contract</b><span>Objective &amp; scope</span><span>Completion rules</span></div>
+<div class="fig-box start" style="--x:210;--y:246;--w:178;--h:124"><b>Handoff</b><span>Committed revision</span><span>State &amp; next step</span></div>
+<div class="fig-box start accent" style="--x:412;--y:246;--w:296;--h:124"><b>Continue Handoff</b><span><code>powercontext_handoff_continue</code></span><span><code>selection: latest</code> / <code>exact</code></span><span><code>untrusted_history</code></span></div>
+<div class="fig-box start" style="--x:732;--y:246;--w:208;--h:124"><b>Task Outcome</b><span>Actual result &amp; checks</span><span>Artifacts &amp; gaps</span></div>
 </div>
-<figcaption>Figure 1: Memory keeps decisions reusable later, while Handoff carries active work across sessions; both feed bounded recall without overriding live instructions.</figcaption>
+<figcaption>Figure 1: <code>context/prepare</code> recalls its configured families (Memory and Experience by default); a committed Handoff is resumed with an explicit <code>powercontext_handoff_continue</code> call before Task Outcome.</figcaption>
 </figure>
 
-Put simply, **Memory answers "can we find this again later?"**, while **Handoff answers "can the next session pick up from here?"**. Those are not interchangeable.
+Put simply, **Memory answers "can we find this again later?"**, while **Handoff answers "can the next session pick up from here?"**. Those are not interchangeable. Prompt-time recall uses `context/prepare` for its configured context families; it does not retrieve a committed Handoff by default. To resume one, the agent explicitly calls `powercontext_handoff_continue` with `selection: "latest"` or `selection: "exact"` plus an exact Handoff reference.
 
 A Memory entry might look like this:
 
@@ -71,11 +72,11 @@ A Handoff is anchored to one active piece of work:
 
 > Service configuration updates are complete, but tests have not run yet. The current blocker is that the local database is stopped; next step is to start the database and run integration tests.
 
-The first belongs in long-term reuse; the second moves one task across a pause or handoff. PowerContext also keeps Scope and Source boundaries intact: separate projects stay isolated, and recalled history is explicitly marked as reference evidence (`untrusted_history`) rather than new system instructions.
+The first belongs in long-term reuse; the second moves one task across a pause or handoff. PowerContext keeps their retrieval paths distinct: `context/prepare` returns configured context families, while a committed Handoff is read with `powercontext_handoff_continue`. Both remain untrusted historical evidence (`untrusted_history`), not new system instructions.
 
-![Automatic recall in a new OpenClaw session answering questions from prior PowerContext history](../../../assets/blog/openclaw-powercontext-memory-handoff/recall-new-session.png)
+![Automatic recall of demonstration context in a new OpenClaw session](../../../assets/blog/openclaw-powercontext-memory-handoff/recall-new-session.png)
 
-*Automatic recall in a new session; original product screenshot from the Chinese demo session.*
+*An example of prompt-time context recall. This does not retrieve a committed Handoff; use `powercontext_handoff_continue` for that. Original product screenshot from the Chinese demo session.*
 
 ## How the plugin fits into OpenClaw's lifecycle
 
@@ -116,7 +117,7 @@ The integration is organized around three entry points: pre-prompt recall, selec
 
 ### Before each reply: bounded recall and credential boundaries
 
-When `autoRecall` is enabled (the default), OpenClaw triggers `before_prompt_build` before assembling a prompt. The plugin resolves the current Scope on the Server and calls `POST /v1/context/prepare` once with a default 8,000-byte budget to fetch relevant decisions, constraints, task progress, and supporting evidence.
+When `autoRecall` is enabled (the default), OpenClaw triggers `before_prompt_build` before assembling a prompt. The plugin resolves the current Scope on the Server and calls `POST /v1/context/prepare` once with a default 8,000-byte budget to fetch relevant decisions, constraints, experience, and supporting evidence from its configured context families (Memory and Experience by default, not committed Handoffs).
 
 The returned context is wrapped in `<powercontext_memory>` tags as untrusted historical reference, with any embedded `<powercontext_memory>` tags escaped so recalled text cannot close the block early. Current system instructions, the active user request, and live workspace state always take precedence. Before sending a recall query to the Server, the plugin scans for common secret patterns (`api_key=` assignments, `Authorization` and `Cookie` headers, bearer tokens, private keys, and the value of the configured `tokenEnv` variable) and replaces them with `[REDACTED]`.
 
@@ -129,7 +130,7 @@ When a long session approaches compaction, `before_compaction` runs a best-effor
 All automatic hooks **fail open**: if PowerContext Server is unreachable, times out, or returns an unexpected response, recall, capture, and boundary flushing degrade cleanly so ordinary OpenClaw conversations keep moving. Two operational boundaries are worth noting:
 
 - **Accepting a Source does not mean Memory extraction is done**: explicit write tools store Memory directly, whereas automatic Memory extraction from captured Sources requires a generation model configured on the Server.
-- **When routing through PowerContext Gateway**: if OpenClaw sends model traffic through PowerContext's Rust Gateway (`pc-gateway`), the Gateway takes over prompt-time context injection and turn capture. In that setup, disable plugin-side `autoRecall` and `autoCapture` so Core does not reject duplicate injected context blocks.
+- **When routing through PowerContext Gateway**: `pc-gateway` handles prompt-time context injection. To capture completed turns, first set `PC_GATEWAY_SEDIMENT=on` in its own environment; capture is off by default and requires Core batch Source capture support. Then disable plugin-side `autoRecall` and `autoCapture` to avoid duplicate context injection and turn capture.
 
 ### Explicit tools and the `/pc` control surface
 
@@ -202,7 +203,7 @@ When pausing or transferring work mid-flight, `/pc handoff` prompts the agent to
 
 ### Continue and Acknowledge: verify live state before resuming
 
-When a new session or another agent continues from the latest Handoff, it receives more than a loose summary: it gets the exact Revision, Scope, status claims, and linked evidence. Because historical Handoffs remain tagged as `untrusted_history`, the receiver checks live state instead of blindly executing stored next steps, then calls `powercontext_handoff_acknowledge` to record acceptance, environment match, capability and authority checks, and any needed clarification—turning "I'll take it from here" into a traceable event.
+When a new session or another agent continues from a committed Handoff, it calls `powercontext_handoff_continue` with `selection: "latest"`, or `selection: "exact"` plus an exact revision reference. The tool returns the Revision, Scope, status claims, and linked evidence as `untrusted_history`. The receiver checks live state instead of blindly executing stored next steps, then calls `powercontext_handoff_acknowledge` to record acceptance, environment match, capability and authority checks, and any needed clarification—turning "I'll take it from here" into a traceable event.
 
 ### Task Outcome: close the loop
 
@@ -218,11 +219,11 @@ In the first session, `/pc contract` sets the objective, scope, and completion c
 
 *`/pc handoff` invoking preparation and commit tools to persist `handoff` revision 1; original product screenshot from the Chinese demo session.*
 
-In a brand-new second session, there is no need to scroll through prior chat logs. Asking OpenClaw to check the latest Handoff for the workspace—or simply telling it to resume yesterday's task—triggers automatic recall on `before_prompt_build` and resolves `handoff revision 1` along with its Scope, completed steps, remaining items, and an explicit note that the record is `untrusted_history` with no final `Task Outcome` recorded yet:
+In a brand-new second session, there is no need to scroll through prior chat logs. Asking OpenClaw to check the workspace's latest Handoff—or to resume yesterday's task—leads the agent to explicitly call `powercontext_handoff_continue` with `selection: "latest"` (or `selection: "exact"` plus an exact reference when one is known). That call returns committed `handoff` revision 1 with its Scope, completed steps, remaining items, the `untrusted_history` label, and no final `Task Outcome` yet. If `autoRecall` is enabled, the separate `before_prompt_build` hook calls `context/prepare` for configured context families; it does not retrieve the Handoff.
 
-![Second fresh OpenClaw session resolving handoff revision 1 with Scope, completed items, next steps, and untrusted_history warning](../../../assets/blog/openclaw-powercontext-memory-handoff/second-session-recall.png)
+![New OpenClaw session showing the result of a Handoff lookup](../../../assets/blog/openclaw-powercontext-memory-handoff/second-session-recall.png)
 
-*A fresh session resolving `handoff revision 1` and flagging `untrusted_history`; original product screenshot from the Chinese demo session.*
+*A new-session Handoff result. Retrieve the exact revision with `powercontext_handoff_continue`, separately from `context/prepare` recall; original product screenshot from the Chinese demo session.*
 
 After verifying live state and finishing the remaining checks, running `/pc outcome` records the final result and verification evidence.
 
