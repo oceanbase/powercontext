@@ -19,7 +19,10 @@ import sqlite3
 import sys
 
 import pytest
+from sqlalchemy.dialects.sqlite import dialect
+from sqlalchemy.schema import CreateIndex, CreateTable
 
+from powercontext.builtin.persistence.tables import GATEWAY_PERSISTENCE_TABLES
 from powercontext.server.gateway_sessions import PREFIX
 from tests.e2e import test_server_uds as uds
 
@@ -29,6 +32,24 @@ pytestmark = pytest.mark.skipif(sys.platform not in {"linux", "darwin"}, reason=
 def test_gateway_sessions_persist_over_uds(tmp_path, short_tmp_path, monkeypatch):
     environment = uds._environment(tmp_path)
     socket_path = short_tmp_path / "sessions.sock"
+    with (
+        uds._running_server(tmp_path, socket_path, environment),
+        sqlite3.connect(tmp_path / "runtime.db") as connection,
+    ):
+        assert (
+            connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB 'pc_gateway_*'"
+            ).fetchall()
+            == []
+        )
+
+    # Prepare the optional schema explicitly for this development-only test.
+    with sqlite3.connect(tmp_path / "runtime.db") as connection:
+        for table in GATEWAY_PERSISTENCE_TABLES:
+            connection.execute(str(CreateTable(table).compile(dialect=dialect())))
+            for index in table.indexes:
+                connection.execute(str(CreateIndex(index).compile(dialect=dialect())))
+
     # Mount explicitly in the spawned process; production startup does not install it.
     script = """
 import sys

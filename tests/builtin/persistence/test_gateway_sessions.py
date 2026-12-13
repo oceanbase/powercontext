@@ -30,7 +30,12 @@ from powercontext.builtin.persistence.gateway_sessions import (
     GatewaySessionRepository,
 )
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
-from powercontext.builtin.persistence.tables import BUILTIN_TABLES, GATEWAY_CONVERSATIONS_TABLE, SCOPES_TABLE
+from powercontext.builtin.persistence.tables import (
+    BUILTIN_TABLES,
+    GATEWAY_CONVERSATIONS_TABLE,
+    GATEWAY_PERSISTENCE_TABLES,
+    SCOPES_TABLE,
+)
 
 
 def _scope_values(scope_id: str) -> dict[str, object]:
@@ -48,7 +53,9 @@ def _scope_values(scope_id: str) -> dict[str, object]:
 
 @asynccontextmanager
 async def _open_with_scope(path: Path, scope_id: str):
-    async with SQLiteProfile.open(SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"), tables=BUILTIN_TABLES) as profile:
+    async with SQLiteProfile.open(
+        SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"), tables=BUILTIN_TABLES + GATEWAY_PERSISTENCE_TABLES
+    ) as profile:
         async with profile.database.engine.begin() as connection:
             existing = await connection.scalar(
                 select(SCOPES_TABLE.c.scope_id).where(SCOPES_TABLE.c.scope_id == scope_id)
@@ -138,7 +145,7 @@ def test_gateway_replay_blocks_survive_sqlite_close_and_reopen(tmp_path: Path) -
         async with (
             SQLiteProfile.open(
                 SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"),
-                tables=BUILTIN_TABLES,
+                tables=BUILTIN_TABLES + GATEWAY_PERSISTENCE_TABLES,
             ) as reopened,
             reopened.database.engine.connect() as connection,
         ):
