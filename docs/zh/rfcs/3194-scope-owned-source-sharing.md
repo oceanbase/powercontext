@@ -1,6 +1,6 @@
 ---
 title: "以 Scope 为边界的 Source 共享"
-description: "Source 归属正文所属 Scope；其他 Scope 通过引用和订阅消费，复用 Scope journal 与已有加工机制。"
+description: "正文保存在所属 Scope，消费 Scope 通过一次性共享或持续订阅取得引用，独立加工和追踪证据。"
 ---
 
 - Proposal Name: `scope_owned_source_sharing`
@@ -10,309 +10,273 @@ description: "Source 归属正文所属 Scope；其他 Scope 通过引用和订�
 
 # Summary
 
-Source 始终隶属于 Scope。应用通过已有写入能力，将正文保存为正文所属 Scope 的普通 Source；共享时，在消费 Scope 登记一条指向该 Source 的引用。正文、原始身份及清除责任仍属于正文所属 Scope。消费 Scope 拥有自己的引用、消费视角、证据绑定、journal 位置、加工游标和生成结果。
+一条群消息只在群 Scope 保存一份正文。需要这条消息的个人或项目 Scope 各自登记一条引用，与自己的材料一起加工。原文归属、原始身份和清除责任留在正文所属 Scope。消费 Scope 拥有自己的 SourceRef、证据绑定、journal 位置、加工游标和制品。
 
-一次性共享指定来源 Source 与消费 Scope。持续共享由消费 Scope 订阅正文所属 Scope 的后续 Source，按正文所属 Scope journal 分发。两种方式共用一个交付函数，进入目标 journal 后，普通 Source 和引用继续共用已有加工机制。
+首期支持两种用法。一次性共享指定一条原文和若干消费 Scope。持续订阅从正文所属 Scope 的当前 journal 末尾开始，按顺序检查后续材料。两者共用同一套交付规则，只分发原文，引用不能再次共享。
 
-本期一起实现直接共享、Scope 间订阅、引用读取和生命周期适配。新增一张订阅表，扩展 pc_sources；不新增全局正文资源、独立流身份或流顺序头。本文是待实现设计，不能视为已发布契约或已通过的运行验收。
+本提案新增一张表 `pc_sources_subscriptions` 和五个 HTTP 操作，扩展现有 Source、Scope 和待审候选的存储及读写契约。本文描述拟议行为，运行验收留待实现时完成。
 
 # Motivation
 
-电话转写、群聊讨论、日志批次、Agent 执行片段，都可能需要多个 Scope 使用。需求是复用同一份材料，而不是改变 Source 的归属。Scope 既是材料归属边界，也是消费者的加工边界。
+一次通话可能同时产生收货安排和送达承诺。一条群消息可能只与两位成员相关。应用需要保存同一份证据，让各个消费者根据自己的视角独立生成 Memory、Profile 或 Topic Memory，并分别统计模型用量。
 
-| 对象 | 身份和职责 |
-| --- | --- |
-| 正文所属 Scope | 普通 Scope，拥有原始 Source；也可按自己的配置生成结果 |
-| 原始 Source | `(source_scope_id, source_type, source_id)`；正文只在正文所属 Scope 保存 |
-| 消费 Scope 的引用 Source | 属于消费 Scope，拥有自己的 SourceRef 与 journal 位置；引用一个原始 Source，不复制正文 |
-| Scope 订阅 | 消费 Scope 接收正文所属 Scope 后续合格 Source 的规则及分发水位 |
-
-SourceRef 本身仍是现有的 `(source_type, source_id, locator?)`。跨 Scope 寻址显式携带 scope_id，不把 SourceRef 或 Source 改成全局对象。父子 Scope 关系不自动共享材料。
+“正文所属”和“消费”描述一次共享中的角色。同一个 Scope 可以写原文，也可以接收多个 Scope 的引用。一个群可以被多人订阅，个人也可以订阅多个群。群成员身份、父子 Scope 关系和消息中出现的人名都不会自动建立订阅或授予权限。
 
 # Guide-level explanation
 
-## Scope 的角色与加工开关
+## 一次性共享电话转写
 
-“正文所属”和“消费”是一次共享中的角色，不是两种 Scope 类型。同一个 Scope 可以拥有自己的原始 Source，也可以接收其他 Scope 的引用。关系是多对多：群 G 可被多个个人 Scope 订阅，个人 A 也可同时订阅多个群及项目 Scope。群、会话、个人是业务语义，不自动决定共享或加工行为。
+应用将一段完整转写保存为业务 Scope `call-review` 中的 `content/call-17`。接入方已确认本次通话中两个说话人的身份。
 
-当前制品能力主要由全局配置装配。已有 Profile 的 Scope 策略不能代表所有 family 已有统一开关。本期新增 Scope 级 processing_enabled，默认 true；只保存和分发材料的群或会话可设为 false。它是额外限制，不能启用全局未装配或 family 本身禁用的能力。
+- A 说“周五下午我在仓库，可以收样品。”
+- B 说“好，我安排周五下午送到。”
 
-false 时允许写入、读取、直接共享和订阅接收/分发，但阻止 Source 驱动的制品加工。自动调度、启动积压发现、显式生成/flush 及对应提交边界必须统一检查，不把关闭当作成功加工或推进游标。手工写制品和读取已有制品不受此开关限制。
+调用 `POST /v1/scopes/call-review/sources/content/call-17/share`，请求如下。
 
-关闭与加工接纳、提交按 Scope 版本串行：已经提交的结果保留；关闭先于提交时，不得提交在途生成结果或推进进度，保留可恢复状态。模型调用不持锁，不能保证撤销已发送的模型请求。重新开启时，按原游标和 dirty intent 重新发现积压，不补造引用、不重置游标。
+```json
+{
+  "targets": [
+    {"scope_id": "A", "subject_id": "A", "purpose": "收货安排"},
+    {"scope_id": "B", "subject_id": "B", "purpose": "送达安排"}
+  ]
+}
+```
 
-processing_enabled 持久化在已有 pc_scopes，扩展 Scope 创建、更新和读取契约；更新沿用 expected_version。旧请求省略字段时，创建默认 true，更新保留已有值，不因旧客户端更新标题而重开加工。恢复包保留该字段。共享 worker 不受此加工开关控制。仍只新增一张订阅表，不新增独立加工策略表。
+A 和 B 各得到一个本地 SourceRef。模型看到相同的原文，以及各自引用上的 `subject_id` 和 `purpose`。A 的记忆可以记录收货安排，B 的记忆可以记录送达承诺。只有明确的说话人对应关系才能支持归属判断。缺少对应关系时保留归属不明，不能根据用途、相关人或主被叫角色猜测谁作了承诺。
 
-## 一次性共享：先写入所属 Scope，再共享
+写入原文和共享分两步完成。A 已成功、B 暂时失败时，应用用原 SourceRef 重试 B 即可。两人都不能通过这条引用浏览其他通话。
 
-1. 用已有 Source 创建或 Content capture 能力写入正文所属 Scope，获得并保存 SourceRef。
-2. 调用该 Source 的 share 操作，提供消费 Scope 及可选 subject_id、purpose。
-3. 校验原始 Source 可共享并冻结其证据材料。每个目标单独提交引用、证据、journal 和 dirty intent。
-4. 返回逐目标 `delivered`、`existing` 或 `failed`；成功项包含目标 SourceRef。
-5. 各目标按已有配置加工。新增消费者只需重试 share，不再上传正文。
+## 持续订阅四人群聊
 
-无需建立订阅。来源写入与共享是两个操作；成功写入不等于交付成功。未完成的直接共享由调用方重试，不引入后台逐目标任务表。已有 HTTP Source 创建会由服务端生成 source_id，不能把重复 POST 创建当作事件去重；调用方应持久保存返回的 SourceRef，或使用现有支持调用方稳定身份的 capture 路径及其契约。
+小周、小林、小陈、小叶在群 `group-G` 中讨论工作。群的 journal 已写到 100。应用为小林和小陈分别建立订阅。以小林为例，调用 `PUT /v1/scopes/personal-lin/source-subscriptions/group-G`。
 
-## 电话：正文归属于业务 Scope
+```json
+{"expected_revision": 0, "rule": "related", "subject_id": "lin", "purpose": "个人任务"}
+```
 
-在业务已使用的 `call-review` Scope 中保存电话转写 `content/call-17`：
+接入方通过已有 `POST /v1/sources/content` 写入新消息。需要自动分发的消息显式标记 `metadata.publish_to_subscribers=true`。下例中的字段由接入方提供。
 
-- 主叫 A：“周五下午送样品，我那天下午方便收货。”
-- 被叫 B：“可以，我来安排周五下午送达。”
+```json
+{
+  "scope_id": "group-G",
+  "source_id": "M1",
+  "content": "小林负责修复登录，小陈负责测试。",
+  "metadata": {"publish_to_subscribers": true, "related_subject_ids": ["lin", "chen"]}
+}
+```
 
-向 A、B 两个个人 Scope 共享。正文留在 call-review，A 的引用用于理解收货安排，B 的引用用于理解送达承诺；call-review 本身也可生成通话复盘。无需为每条电话单独创建 Scope，也不从主叫/被叫推断永久身份。
-
-A 交付成功、B 暂时失败时，保留 A，调用方重试 B。正文不会变成无所属的资源，目标也不会收到正文所属 Scope 的其他材料。
-
-## 四人群聊：订阅群 Scope 的新 Source
-
-群 Scope `group-G` 对应小周、小林、小陈、小叶的讨论。应用持续向 group-G 写普通 Content Source；小林和小陈的个人 Scope 分别订阅 group-G，选择 `related` 并提供各自可信主体 ID。group-G 自己加工自己的原始 Source，不需要订阅自己。小周、小叶没有个人订阅，不会自动得到引用。
-
-| group-G 的 journal 位置 | Source | related_subject_ids | 小林 | 小陈 |
+| 群位置 | 标记为可分发的消息 | `related_subject_ids` | 小林 | 小陈 |
 | --- | --- | --- | --- | --- |
-| 101 | M1：小林修复登录，小陈测试 | 林、陈 | 交付 | 交付 |
-| 102 | M2：小陈补充测试结果 | 陈 | 跳过 | 交付 |
+| 101 | M1，小林修复登录，小陈测试 | `["lin", "chen"]` | 交付 | 交付 |
+| 102 | M2，小陈补充测试结果 | `["chen"]` | 跳过 | 交付 |
 
-两条订阅检查完 102 后，分发水位都是 102；小林目标 journal 只增加 M1 的一条引用。目标位置不必等于 101，模型也不必已完成。group-G 的处理是否开启，和个人 Scope 的处理是否开启，分别由已有配置决定。
+`all` 接收全部符合条件且标记为可分发的后续原文。`related` 还要求 `subject_id` 精确匹配非空字符串数组 `related_subject_ids` 中的一项。数组缺失或格式不合法时不匹配。接入方负责提供可信的主体 ID。相关人名单只用于筛选。
 
-`all` 接收正文所属 Scope 后续所有合格的原始 Content Source；`related` 只按固定 metadata 中的 related_subject_ids 精确匹配，不让模型猜测成员关系。日志、Agent 轨迹可直接用 all。订阅应选取业务边界合适的正文所属 Scope；本期不提供任意查询或 Scope 内多流筛选。
+检查完 102 后，两条订阅的分发水位都是 102。小林收到一条引用，小陈收到两条。小周和小叶没有订阅。群可直接加工原文，无需订阅自己。
 
 ## 同一 Scope 混合消费
 
-假设 A 的一个 binding 游标为 40，本次窗口为 `(40, 43]`：
+假设 A 的一个加工 binding 游标为 40，本次窗口为 `(40, 43]`。
 
-| A 的 journal 位置 | Source | 读取正文的位置 |
+| A 的位置 | 材料 | 正文读取位置 |
 | --- | --- | --- |
-| 41 | 普通工作笔记：“周五下午我在仓库” | A 的 pc_sources.payload |
-| 42 | call-review/content/call-17 的引用 | call-review 的原始 pc_sources.payload |
-| 43 | 普通补充说明：“这次收货请同事代收” | A 的 pc_sources.payload |
+| 41 | 普通笔记“周五下午我在仓库” | A |
+| 42 | `call-review/content/call-17` 的引用 | call-review |
+| 43 | 普通补充说明“这次收货请同事代收” | A |
 
-读取适配输出统一的材料、目标 SourceRef、来源信息及消费视角。已有 family 可以结合这次收货的明确证据形成结果；不能因窗口相邻就把无关材料拼成对话。B 也有电话引用，并不因此取得 A 的笔记或补充说明。
+读取时保留每条材料的来源和消费视角。只有明确相关的证据才能合并，窗口内相邻的记录不一定属于同一段对话。B 持有同一通电话的引用，也无法看到 A 的笔记。
 
-满足对应 family 的进度提交条件后，A 的这个 binding 从 40 推进到 43。临时失败且尚未提交时仍为 40，沿原机制恢复；提交响应不确定时先确认持久状态。读到正文、交付成功、订阅水位推进，都不直接推进加工游标。不同 binding 和不同 Scope 的游标彼此独立；分批、待审及无结论处理遵守已有 family 契约。
-
-## 流程对比
+只有满足该 family 的提交条件，A 的这个游标才从 40 推进到 43。提交前暂时失败仍从 40 恢复。提交结果不确定时先核对持久状态。其他 binding 和 Scope 独立推进。
 
 ```mermaid
 flowchart LR
-  subgraph BEFORE["已有：Scope 内加工"]
-    direction TB
-    A["向 Scope 写入普通 Source"] --> B["正文、证据、Scope journal、dirty intent"]
-    B --> C["按配置读取窗口"] --> D["family 生成、审核、游标提交"]
-  end
-  subgraph AFTER["共享：仍以 Scope 为边界"]
-    direction TB
-    E["已有：向正文所属 Scope 写普通 Source"] --> F["正文留在正文所属 Scope"]
-    F --> G["新增：显式 share 或 Scope 订阅"]
-    G --> H["适配：消费 Scope 登记引用及证据、journal、dirty intent"]
-    H --> I["适配：目标窗口混合读自身正文与原始正文"]
-    I --> J["已有：各 Scope 独立生成、审核、游标提交"]
-    F --> K["已有：正文所属 Scope 按自身配置加工"]
-  end
-  BEFORE ~~~ AFTER
+  O["正文所属 Scope 写原文"] --> H["来源 head，已写到哪里"]
+  H --> W["订阅水位，已检查到哪里"]
+  W --> R["消费 Scope 登记引用"]
+  O -->|直接共享| R
+  R --> J["消费 Scope 的 journal"]
+  P["消费 Scope 的普通材料"] --> J
+  J --> C["各 binding 游标，已加工到哪里"]
+  O --> F["正文所属 Scope 可独立加工"]
 ```
+
+## 只存储和分发的 Scope
+
+拟在 `pc_scopes` 增加 `processing_enabled`。创建时默认 `true`，更新沿用 `expected_version`，省略字段保留原值。读取和恢复均保留此设置。开启时仍受全局配置和各 family 自身策略限制。
+
+设为 `false` 后，存取、主动共享、订阅收发、手工写制品和读取已有制品照常。自动调度、启动积压发现、显式生成和 flush 都跳过或拒绝 Source 驱动的加工，不能按成功处理或推进游标。
+
+加工接纳、提交和开关变更按 Scope 版本串行。若先关闭，丢弃在途输出并保留待处理进度。已提交结果保留，已发送的模型请求可能仍会执行。重新开启后，按原游标和 dirty intent 继续处理，不重复交付。
 
 # Reference-level explanation
 
-## 已有能力与必要适配
+## 首期可共享的材料
 
-| 分类 | 能力及核查依据 | 本期边界 |
-| --- | --- | --- |
-| 复用 | [SourceRepository](../../../src/powercontext/builtin/persistence/sources.py) 按 scope_id 写入，分配 journal 位置，绑定证据并标记 dirty intent | 增加事务内引用登记，不拆开这几个提交 |
-| 复用 | [表定义](../../../src/powercontext/builtin/persistence/tables.py) 的 pc_sources 复合主键及 pc_source_journal_heads | 来源 journal 已属真实 Scope，可直接作为分发顺序；不造虚拟 Scope 或另一套 head |
-| 复用 | [SourceCursorRepository](../../../src/powercontext/builtin/persistence/cursors.py) 的 `(scope_id, binding_name)` CAS 游标 | 目标普通材料与引用共用加工进度；分发另有水位 |
-| 复用 | [加工积压发现](../../../src/powercontext/builtin/runtime/processing_discovery.py) 及现有 family 调度 | 交付不自动开启生成；Profile 禁用不等于 no-op 推进 |
-| 适配 | [GenerationSourceAccess](../../../src/powercontext/builtin/persistence/generation_sources.py) 的 SourceRef 读取及资格检查 | 当前只读同 Scope 的存储记录；新增引用 resolver、原始材料资格和清除复核 |
-| 新增 | Scope 订阅 worker 和 pc_sources_subscriptions | 扫描来源 journal，复用交付函数；不承担普通 Source 的模型加工 |
-| 适配 | [恢复包](../../../src/powercontext/builtin/portability/bundle.py) | 保留 Scope 归属、引用依赖、证据、journal 及两类进度 |
+直接共享和订阅都只接受已持久化、状态为 `active`、具备生成资格的普通 Content 原文。按[公开读取的正文类型](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/persistence/records.py#L932)判断，正文须是非空文本，例如一条消息、一段完整转写或一段已截取的日志。
 
-当前编码只支持 native/observation，不已支持跨 Scope 引用。Source 是描述还是固定材料取决于类型：本期只共享已捕获、正文持久化且具备生成资格的普通 Content Source。Working Note、内部 lineage、handoff receipt、动态外部读取型 Source 不进入共享集合；可先按原有能力捕获为普通 Content Source。这样日志和轨迹也能使用，而不承诺任意插件 Source 的快照能力。
+- 排除 JSON 对象、数组及其完整序列化文本，排除 Working Note、内部 lineage、Work 系统记录、已确认或待核验的交接回执、动态外部读取材料和引用。正文内的局部 SourceRef 或 ArtifactRef 不在消费 Scope 按同名解析。
+- `POST /v1/scopes/{scope_id}/sources` 可以创建普通文本供直接共享。服务端分配 `source_id`，应用需保存返回的 SourceRef。重复创建不能去重。
+- 需要稳定 ID、订阅分发或回复关系时使用 Content capture。重试沿用相同 ID、正文和 metadata。只读取 Source 自身的 metadata，正文中的同名字段无效。只有 `publish_to_subscribers` 为布尔值 `true` 才允许自动分发，显式 share 无需此标记。
+- 现有 [subject-sources](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/scope/subject_sources.py#L129) 在两个 Scope 各写一份普通 Source。接入方按业务事件选择双写或引用共享，不叠加两种路径。已有副本独立保留，不自动转换，也不随另一份原文清除。
 
-## 身份与引用规则
+## 身份、存储与交付
 
-- 原始身份始终为 `(source_scope_id, source_type, source_id)`；不同 Scope 的同名 Source 不是同一材料。
-- 目标引用是消费 Scope 的一条 Source，保留自己的 source_type/source_id、证据绑定和 journal 位置。它不是正文所属 Scope 中的第二份正文。
-- 一个目标对一个原始 Source 至多有一条引用。直接共享和订阅使用同一去重键；同上下文返回已有记录，不同 subject_id/purpose 返回 `context_conflict`，不覆盖首次消费上下文。
-- 不允许向正文所属 Scope 自己交付，不允许分享引用或订阅分发引用。需要增加消费者时，从原始 Source 发起 share。Scope 可以双向订阅，但只转送自己原生写入的材料，不产生递归传播。
-- 已被交付的原始 Source 保持冻结。首次交付前在同一交付事务中设置 share_frozen；此后所有写入路径均不得改变其证据材料、metadata 或生成资格，内容变化使用新 Source 身份。现有 handoff_receipt 原位升级路径也须遵守此约束。纯幂等重放允许，purge 除外。
-- 消费视角属于引用，不改变原始正文。正文所属 Scope 不为目标维护另一份模型加工进度。
+[SourceRef](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/sources/models.py#L73) 仍是 `(source_type, source_id, locator?)`。原始身份为 `(source_scope_id, source_type, source_id)`。消费 Scope 内的引用是本地 `content` Source，有自己的身份、journal 位置和证据绑定。禁止向自己交付。双向订阅时双方都跳过引用。
 
-目标 source_id 使用 `ref:` 加上 origin_key 的十六进制编码，source_type 沿用原始 content；该命名规则只用于本期创建的引用，不改写旧身份。命中已有普通 Source 或不同来源时明确冲突，不覆盖。查重和哈希碰撞检查必须比较完整来源三元组。resolver 返回目标身份的消费视图，并另带原始身份和证据，不能把原始 source_id 冒充目标 source_id。
+### 扩展 `pc_sources`
 
-## 存储：一张新增表，正文仍在 pc_sources
-
-### pc_sources：扩展已有表
-
-| 字段 | 性质 | 含义 |
-| --- | --- | --- |
-| scope_id、source_type、source_id | 已有主键 | 当前记录所属 Scope 和 Source 身份 |
-| payload | 已有 | 原始记录保存原编码正文；引用记录保存带版本的引用编码、subject_id、purpose、首次交付来源，不保存正文 |
-| journal_position | 已有 | 当前记录在所属 Scope 的位置 |
-| origin_scope_id、origin_source_type、origin_source_id | 新增，可空 | 引用指向的原始 Source；必须全空或全非空，全空表示原始记录 |
-| origin_key | 新增，可空 BINARY(32) | 来源三元组的规范编码 SHA-256，仅作查重/索引；完整身份仍以上述三列为准 |
-| source_state | 新增，默认 active | 原始记录为 active 或 purged；引用行不复制原始状态，其有效状态由 resolver 派生 |
-| share_frozen | 新增，默认 false | 原始材料首次交付后冻结；引用记录为 false |
-
-新增字段共六列，其中来源三元组占三列，origin_key、source_state、share_frozen 各一列。来源信息不在 payload 再存一份；payload 的“首次交付来源”仅指 direct 或订阅修订身份。引用 source_state 固定 active，原始清除状态从原始记录读取。
-
-增加非空 origin_key 的 `(scope_id, origin_key)` 唯一约束及 origin_key 反向索引。保留原主键及 `(scope_id, journal_position)` 唯一约束。普通记录 origin_key 为 NULL，不参与共享去重。不得直接拼接多组最长 UTF-8 身份构造超长 MySQL 索引；规范编码使用带长度的字段序列，比较命中时验证完整三元组，碰撞明确拒绝。
-
-已有 pc_source_evidence_bindings 保存目标 SourceRef 的摘要、Definition、declaration；引用的证据材料来自原始 Source，另绑定其来源身份，不对引用信封求正文摘要，不改写已有历史证据。读取、capture、verify/rebuild 和提交都必须使用同一 resolver 语义。
-
-### pc_sources_subscriptions：新增
-
-一对 `(target_scope_id, source_scope_id)` 同时只有一份当前配置；修订保留区间。无需额外 subscription_id。
+保留[现有表](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/persistence/tables.py)的主键和 `(scope_id, journal_position)` 唯一约束，增加六列。
 
 | 字段 | 含义 |
 | --- | --- |
-| target_scope_id、source_scope_id、revision | 联合主键；修订单调递增 |
-| rule | all 或 related |
-| subject_id、purpose | 固定消费上下文；related 要求 subject_id |
-| start_after、stop_after | 正文所属 Scope journal 区间 `(start_after, stop_after]`；stop_after 可空 |
-| distribution_watermark | 当前修订已检查到的来源位置，初始化为 start_after |
-| blocked_position、blocked_reason | 暂时阻塞的位置和稳定原因码 |
-| conflict_count、last_conflict_position、last_conflict_reason | 已终止上下文冲突的累计数及最近摘要 |
+| `origin_scope_id`, `origin_source_type`, `origin_source_id` | 引用指向的完整原始身份。普通记录三列均为空，引用三列均非空 |
+| `origin_key` | 普通记录为空。引用使用 `BINARY(32)`，保存上述三元组的 SHA-256 |
+| `source_state` | 默认 `active`。原文清除后为 `purged`。引用行保持 `active`，读取时复核原文状态和授权 |
+| `share_frozen` | 默认 `false`。首次交付时冻结原文，引用行保持 `false` |
 
-按正文所属 Scope 建分发查找索引，按目标与来源查询当前及未排完修订。创建、修订、停止及 worker 提交使用统一 Scope/head 与订阅锁规则；同一对 Scope 的配置变更串行，禁止产生两份开放区间。字段长度、复合键字节预算和锁顺序需通过真实数据库验收。
+按表中顺序把三个字段分别编码为四字节大端字节长度和 UTF-8 字节，再连接求摘要。引用的 `source_id` 为 `ref:` 加 `origin_key` 的小写十六进制。为非空键增加 `(scope_id, origin_key)` 唯一约束和 `origin_key` 反向索引，避免用三组最长文本建联合索引。命中时核对完整三元组。哈希碰撞或普通 Source 占用引用 ID 均为 `identity_conflict`，不得覆盖。
 
-```mermaid
-flowchart LR
-  O["正文所属 Scope：pc_sources 原始正文"] -->|"已有 journal"| S["新增 pc_sources_subscriptions"]
-  S -->|"选目标，登记引用"| R["消费 Scope：pc_sources 引用"]
-  R -->|"origin 三元组读取"| O
-  R --> T["目标已有 journal / evidence / binding cursor"]
-  P["消费 Scope：普通 Source"] --> T
-```
+原文保留原编码。引用的 `payload` 只保存带版本的引用编码、可选的 `subject_id` 和 `purpose`、首次交付方式（直接或订阅修订）和授权依据。引用在 `pc_source_evidence_bindings` 中绑定原材料的摘要、Definition 和 declaration，通过来源三元组定位原文。不能对引用信封求正文摘要，也不能用当前定义改写历史证据。
 
-## 持续共享：正文所属 Scope journal 就是分发顺序
+每个目标独立提交。首次交付在同一事务中冻结原文、登记引用和证据、分配本地 journal 位置、标记 dirty intent。订阅交付同时更新分发水位。所有写入路径都必须保留冻结后的正文、metadata 和生成资格，包括回执原位升级。允许相同请求重放，内容修改须使用新身份。只有 purge 可清空原文。
 
-建立订阅时，读取并锁定来源 head H，创建 `start_after=distribution_watermark=H` 的修订；只接收 H 之后的新材料，不自动回填历史。需要历史材料时，对已存在的原始 Source 显式调用 share。
+同一消费 Scope 对同一原文至多有一条引用。直接共享和订阅并发时，首次成功交付确定消费视角和授权。授权仍有效且 `subject_id`、`purpose` 相同则返回原引用及位置。上下文不同返回 `context_conflict`。重试不得追加授权、替换已撤销的授权或重复推进消费 Scope 的 journal。
 
-worker 固定扫描上界，按位置读取当前修订水位之后的来源 journal。原始、active、可共享且满足规则的材料调用统一交付；引用、其他类型、不具资格、purged 或不匹配材料作为已检查项推进水位。损坏/缺失原始记录、摘要异常或暂时存储错误不能伪装成不匹配，应保留水位并阻塞重试。扫描必须读取内部原始行/头部，不能调用会跳过 purged 或解析全部引用的普通公开 list。
+### 新增 `pc_sources_subscriptions`
 
-命中时，目标引用、证据、目标 journal/dirty intent 及订阅水位在同一数据库事务提交；已有同上下文引用也推进水位。上下文冲突保留首次引用，记录终止冲突并推进水位；GET 必须展示冲突，不能报成另一次成功。未命中只提交水位。worker 不调用模型，目标加工失败不回拨分发水位。
+每对 Scope 只有一个当前修订，保留旧修订用于排空和重试。按正文所属 Scope 建分发查找索引。
 
-每个目标事务按统一次序锁定参与的 Scope head，再锁订阅/原始记录；双向订阅也遵循同一排序，避免相反锁序。原始冻结与目标登记同事务，模型调用不持有这些锁。来源通知只是加速手段，启动和周期扫描可从持久订阅水位恢复；不新增独立事件队列。
+| 字段 | 含义 |
+| --- | --- |
+| `target_scope_id`, `source_scope_id`, `revision` | 联合主键。每对 Scope 的修订号单调递增 |
+| `rule` | 接收规则 `all` 或 `related`。`stopped` 仅用于服务端记录停止操作 |
+| `subject_id`, `purpose`, `authority` | 固定消费视角和授权依据，`related` 要求提供 `subject_id` |
+| `start_after`, `stop_after` | 来源 journal 区间 `(start_after, stop_after]`，开放区间的结束位置为空 |
+| `distribution_watermark` | 已检查到的来源位置，初始值为 `start_after` |
+| `blocked_position`, `blocked_reason` | 阻塞位置及原因，撤权时标明修订已终止 |
+| `conflict_count`, `last_conflict_position`, `last_conflict_reason` | 永久冲突总数、最近位置和原因 |
 
-修订在当前来源 head H 切边界：旧修订 stop_after=H，新修订 start_after=H；旧区间优先排完。停止时记录 stop_after=H，处理完旧区间，H 之后不再自动交付。停止不撤回引用，也不阻止显式 share 或普通材料加工。重新订阅创建新修订，从当时 head 开始，不重放停止期间材料。PUT 和 stop 均携带 expected_revision（首次 PUT 为 0）。同一配置变更以来源/消费 Scope、预期修订和规范请求内容识别重放：仅当当前修订仍是该变更的结果时，返回既有边界，不重新读取 head，不重复创建修订；其他过时请求返回 409。stop 重试只返回该修订已保存的停止边界，不能停止之后重新建立的订阅。
+## 订阅如何推进
 
-这里有三种位置，不能互换：来源 head（写到哪里）、分发水位（检查交付到哪里）、目标 binding 游标（加工到哪里）。目标 journal 可混合多个来源及普通写入，位置只在各自 Scope 内有意义。
+每次修改都锁定来源 head，记当前位置为 H。PUT 和 stop 校验 `expected_revision`，首次 PUT 传 0。每次有效变更都创建下一个修订。
 
-## 接口：复用写入与读取，新增五个操作
+| 操作 | 边界和行为 |
+| --- | --- |
+| 首次订阅或重新订阅 | 从 H 之后开始。跳过停订期间的消息。历史材料需显式 share |
+| 修改规则 | 旧修订截止 H，新修订从 H 之后开始。先排完旧区间 |
+| 主动停止 | 旧修订截止 H，新增 `stopped` 修订记录空区间 `(H, H]`。旧区间继续排空，停止修订不扫描 |
 
-以下都是拟议操作，本 RFC 不直接修改 OpenAPI 或生成客户端。路径中的 scope_id 为该操作的所属 Scope。
+停止修订 7 后，当前修订为 8。迟到的 `PUT(expected_revision=7)` 返回 409，重新订阅须提交 8。同一主体重试相同请求（包括两个 Scope 和预期修订）时，若当前修订仍是该次变更的结果，则返回原边界，保留原授权。其他过期请求返回 409，重试旧 stop 不能停止新订阅。
 
-| 分类 | 操作 | 行为 |
+worker 在修订区间和本次扫描上界内，按来源位置从水位之后读取内部 journal，逐条处理。公开列表会隐藏不可用材料，不能用于分发。
+
+| 检查结果 | 处理方式 |
+| --- | --- |
+| 新交付或命中有效的相同引用 | 提交交付结果并推进水位 |
+| 引用、未标记、不合格、已清除或不匹配 | 只推进水位 |
+| 身份冲突、上下文冲突或已有引用授权失效 | 保留原记录，记为永久冲突并推进水位。GET 返回冲突摘要 |
+| 记录缺失或损坏、摘要异常、暂时无法检查授权或读取存储 | 记录阻塞位置，保留水位，恢复后重试 |
+| 本修订授权已撤销或过期 | 终止该修订，保留实际水位，不再排空。其他有效修订可以继续 |
+
+交付、修订及清除按相同顺序锁定参与的 Scope head，再锁订阅和原文，提交前复核区间、水位、授权和原文状态。双向订阅也遵守同一锁序。通知只用于加速，启动和周期扫描从持久水位恢复。分发不调用模型，消费方加工失败不回拨水位。
+
+## 授权、退群与清除
+
+启用访问控制时，应用发起 share 或 PUT 需有正文所属 Scope 的 `scope.admin`、`scope.read` 和消费 Scope 的 `scope.contribute`。管理权限本身不授予内容读取权。订阅查询要求消费 Scope 的 `scope.read`。任一方的 Scope 管理员均可停止订阅。只有正文所属 Scope 的管理员可以清除原文。
+
+首次直接交付和每次创建订阅修订时，服务端把发起主体和本次授权使用的[角色绑定 ID](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/authz/models.py#L258)记为 `authority`。订阅交付的引用沿用该修订的授权。每条引用只认首次交付的一份授权。后台交付既要校验服务身份的来源读取权和目标写入权，也要复核原授权。读取引用要求消费 Scope 的读取权限和仍然有效的原授权，加工、提交、审核同样复核原授权。授权检查与撤销按提交顺序生效。无法稳定复核的授权方式在首次接纳前拒绝。
+
+应用负责把退群映射为撤销相应绑定。需要单独撤权的消费者不能共用同一份授权。`subject_id` 和分发标记都不授予权限。关闭访问控制的部署沿用本地信任边界，不提供成员级撤权。切换部署或授权模式不得自动接管旧授权。
+
+假设群写到 110，小林的订阅只检查到 101，且已收到 M1。
+
+| 事件 | 102 到 110 | 已交付的 M1 |
 | --- | --- | --- |
-| 已有 | POST `/v1/scopes/{scope_id}/sources` 及 Content capture | 在正文所属 Scope 保存普通 Source，保持现有创建和身份契约 |
-| 已有、适配 | Scope 创建、更新和读取 | 增加 processing_enabled；默认保持已有行为，关闭时只存储和共享 |
-| 已有、适配 | GET `/v1/scopes/{scope_id}/sources` 与 GET `/v1/scopes/{scope_id}/sources/{source_type}/{source_id}` | 在当前 Scope 列出和读取材料；自动解析引用 |
-| 新增 | POST `/v1/scopes/{scope_id}/sources/{source_type}/{source_id}/share` | 正文所属 Scope 的原始 Source 向 targets 交付，返回逐目标状态及目标 SourceRef |
-| 新增 | POST `/v1/scopes/{scope_id}/sources/{source_type}/{source_id}/purge` | 清空原始正文，保留身份和证据墓碑；重复调用幂等 |
-| 新增 | PUT `/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}` | 消费 Scope 创建、修订或重新建立来源订阅 |
-| 新增 | GET `/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}` | 分页查看修订、区间、水位、阻塞和终止冲突 |
-| 新增 | POST `/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}/stop` | 消费 Scope 停止后续自动接收 |
+| 小林主动 stop | 原授权有效时排完，之后停止 | 仍可读、可加工 |
+| 退群并撤销原授权，或授权过期 | 即使正在排空也停止 | 依赖该授权的引用立即不可读，不得继续加工或批准旧候选 |
+| 群只 purge M1 | 其他消息照常分发 | 所有消费者的 M1 引用都不可读 |
 
-share 请求不上传正文，例如路径为 call-review/content/call-17 的 share，正文为：
+重新授权后须显式建立新订阅，从当时的 head 开始。旧引用不会因重授或重试 share 自动恢复。已经提交的正式制品有独立生命周期，需要另行处理个人数据清除。
 
-```json
-{"targets": [{"scope_id": "A", "subject_id": "A", "purpose": "收货安排"}, {"scope_id": "B", "subject_id": "B", "purpose": "送达安排"}]}
-```
+## HTTP 操作
 
-订阅请求示例，路径属于小林的 Scope，source_scope_id 为 group-G：
+沿用已有 Source 写入、Scope 管理、Source 列表和单条读取接口。下列五个操作均为提案。
 
-```json
-{"expected_revision": 0, "rule": "related", "subject_id": "林", "purpose": "个人任务"}
-```
-
-share 返回 200 和逐目标结果，不能以 HTTP 成功代替交付成功；targets 必须非空且受上限约束。原始 Source 不存在为 404；不支持的类型、向自己共享或分享引用明确拒绝；已 purged 的目标结果为 failed/source_purged。身份及上下文冲突为逐目标 409 错误。PUT 新建关系 201，修订/重放 200，版本冲突 409；stop 与 purge 成功 200。读取引用或原始墓碑返回 410，列表跳过不可用正文，内部 journal 保留终止项。
-
-读取响应区分 `storage_kind=inline|scope_reference`，引用带来源 scope_id 与 SourceRef；有效 reference_state 由来源状态派生。加工状态、生成、flush、审核均复用现有接口。共享需来源读取权限与目标 contribute 权限，订阅按明确服务身份执行；不引入新的权限体系，也不因引用开放正文所属 Scope 的列表。
-
-## 幂等、重试与模型提交
-
-| 情况 | 处理 |
+| 操作 | 行为 |
 | --- | --- |
-| 同原始身份、同目标、同消费上下文 | 返回已有引用和目标 journal 位置 |
-| 原始材料已冻结后被修改 | 写入拒绝；使用新 Source 身份 |
-| 同引用但上下文不同 | 直接 share 逐目标失败；订阅记录终止冲突并推进水位 |
-| 多目标中某一个失败 | 已成功目标保留；调用方重试失败或全部目标 |
-| 模型失败 | 从目标已有游标恢复，不重新分享，不改变来源或分发水位 |
-| 旧输出依赖已清除材料 | 提交/审核复核整个输入集合，使旧输出或待审候选失效，按原 family 契约重做 |
+| POST `/v1/scopes/{scope_id}/sources/{source_type}/{source_id}/share` | 正文所属 Scope 向指定 `targets` 交付原文引用 |
+| POST `/v1/scopes/{scope_id}/sources/{source_type}/{source_id}/purge` | 幂等清除本 Scope 的合格原文，保留墓碑 |
+| PUT `/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}` | 消费 Scope 创建、修改或重新建立订阅 |
+| GET `/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}` | 分页查看修订、区间、水位、阻塞、终止原因和冲突摘要 |
+| POST `/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}/stop` | 停止后续自动接收，返回停止边界和新修订号 |
 
-直接 share 没有跨目标原子提交承诺。响应丢失后按原始身份和目标重试；不能靠再次创建正文恢复交付。已提交结果与游标依靠既有 CAS/恢复契约，不承诺模型重试逐字一致。
+share 要求目标列表非空且有上限。原文不存在返回 404。先识别墓碑，重复 purge 仍返回 200，share 对每个目标返回 `failed/source_purged`。其余记录再检查共享资格，拒绝不合格的原文或引用。有效批次返回 200 和逐目标 `delivered`、`existing` 或 `failed`。成功项带目标 SourceRef 和位置，失败项标明原因，包括向自己交付、身份或上下文冲突和授权失效。响应丢失后按原始身份和相同目标重试。
 
-## 切分与有预算的上下文补齐
+PUT 首建返回 201，修改或重放返回 200，版本冲突返回 409。stop 和 purge 成功返回 200。读取响应区分 `storage_kind=inline|scope_reference`，引用另带来源 Scope、原始 SourceRef 和解析出的 `reference_state`。授权不足返回 403，授权通过后读取已清除的原文或其引用返回 410。列表和加工窗口跳过已确认不可用的项，内部 journal 保留位置。开启加工时，若整个窗口都已失效，按空窗口提交进度，不调用模型。暂时无法核验时返回可重试错误。
 
-应用负责采集原文、稳定身份和明确回复关系，可写单条消息或现成片段。材料关联字段为 metadata 中的 `context_ref`，值是同一正文所属 Scope 内的 SourceRef，不是全局共享 ID；例如 `{"source_type":"content","source_id":"Q"}`。接入方使用之前捕获/创建返回的身份建立映射，不能凭业务消息 ID 猜测服务端生成的 source_id；没有可靠映射时保留原始回复元信息，不伪造关联。不同 Scope 的前文不通过该字段隐式引入。
+## 读取上下文与判断事实新旧
 
-目标消费引用 A 时，resolver 在原始 Scope 解析 A 的明确前文 Q 的身份，但只有消费 Scope 已持有 Q 的引用、该引用位置不晚于目标窗口 through，且正文可读、具备资格时，才补读 Q。消费自己原始材料时，用同 Scope 原始记录做同样检查。只知道来源 Q 存在不等于可以读；缺少目标引用时由应用显式 share Q 或采用合适的 all 订阅，不自动扩大交付。
+[GenerationSourceAccess](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/persistence/generation_sources.py) 统一解析普通材料和引用，交给各 family 的材料保留目标 SourceRef、来源身份、原始位置、原始时间和消费视角。证据定位与加工进度使用消费 Scope 的位置。
 
-每链有限 H 步；窗口与全部辅助材料共同受条数、文本和模型预算限制。按完整来源身份缓存去重，按当前链访问集合检测循环；预算耗尽、环、前文未取得/已清除时停止并标记不足，链尾也不保证语义完整。暂时读取故障或损坏仍应重试，不能当作正常不足。只形成证据充分的结论，不把孤立“可以”推断成具体承诺。
+**交付顺序不决定事实新旧。** 优先比较明确的生效或事件时间，再比较原始记录时间。缺少可比时间时，仅在同一正文所属 Scope 内用原始位置判断先后。跨来源不能仅凭到达顺序覆盖事实。[Atomic Memory 的时间判断](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/artifacts/atomic_memory/extraction.py#L68)也遵循此规则。例如配送群的第 52 条消息已改为“同事代收”，随后补发的第 51 条“本人签收”不能覆盖它。
 
-辅助前文保留目标 SourceRef 和来源证据，不新增目标 journal，不回拨或额外推进游标。提交及审核复核实际提供给模型的完整输入集合。前文清除不级联删除当前回复，重新取证后不能拼接旧模型输出；无结论如何推进仍服从 family 契约，不无限等待前文，也不自动重放已消费窗口。
+首期为每条输入最多补读一条明确前文。应用把同一正文所属 Scope 内已确认的 SourceRef 写入 `metadata.context_ref`，例如 `{"source_type":"content","source_id":"Q"}`。消费引用时，必须已持有 Q 对应的本地引用，其位置不晚于本次窗口上界，且授权、正文和加工资格仍有效。消费自己的原文时对本地 Q 做同样检查。
 
-## 清除、Scope 生命周期与保留依赖
+前文计入同一窗口的条数、文本和模型预算，按原始身份去重，不递归、不自动分享、不增加 journal 记录。没有合格前文或预算不足时不推断孤立“可以”所指的承诺。临时故障或损坏须重试。无结论时按已有 family 规则提交进度，迟到的前文不触发历史窗口重放。
 
-原始正文的生命周期由正文所属 Scope 控制。purge 仅作用于其拥有的原始 Source：清空正文，保留原始身份、摘要、Definition/declaration 所需的无正文证据和 purged 墓碑，所有目标引用随即不可读。重试写入不得复活墓碑。purge 引用本身被拒绝，不能通过目标接口清除来源正文。
+## 提交、审核与清除竞态
 
-purge 与交付、生成提交使用相容锁规则。清除先提交则拒绝交付并丢弃在途旧输出；交付先提交则引用随后变得不可读。反向索引定位持有引用的目标并标记已有 dirty intent，来源自身也标记；调度通知不代替提交时复核。正式制品不会因正文清除自动删除，应使用既有制品生命周期操作。
+模型调用期间不持锁。提交和审核时复核模型实际看过的全部 Source，包括补读的前文和未被模型引用的材料。每个待审候选版本在[现有候选记录](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/persistence/candidates.py#L366)中另存这组输入的本地 SourceRef、原始身份和证据摘要，不复制正文。正式引用仍只列支持该结论的证据。升级前没有完整输入记录的待审候选沿用原审核契约，不补造历史输入。
 
-本期不新增 Scope 删除接口。对管理工具或未来删除入口必须施加保留约束：正文所属 Scope/原始 Source 只要仍被其他 Scope 引用，就不能物理删除，返回 source_in_use；正文可随时 purge，引用存在期间保留所属 Scope 及原始墓碑。不得级联删除其他消费者、留下悬空引用，或删除重建同名来源后让旧引用读到新材料。
+例如模型读了前文 Q 和回复 R，候选只引用 R。即使服务重启，审批仍须检查 Q。复核结果决定如何处理。
 
-删除消费者的管理路径只清理自己的引用、证据、加工进度和订阅，不删除来源正文；若它也拥有被别人引用的原始材料，同样受上述保留约束。订阅关联未清理前也不允许物理删除参与 Scope。未来需要独立释放引用或大规模 Scope 回收时另行定义；本期不增加单条撤销、所有权转移或自动垃圾回收。这是共享引用的保留成本，不承诺“最后一个引用消失就删正文”。
+- **Q 被清除或撤权，游标尚未推进**，丢弃旧输出，从原游标重新读取仍有效的材料。若已有待审候选，例如 `review_required` 的 Profile，在同一事务内使候选失效、清除待审指针并保留原游标和待处理标记。不能按普通审核拒绝消费整个窗口。
+- **Q 在候选入库且游标推进后被清除或撤权**，审批时按已有拒绝流程结束该候选并记录原因。不回拨游标，也不自动重做已消费窗口。
+- **只是临时核验失败**，保留待审状态或原游标，恢复后重试。已经正式提交的制品保留。
 
-## 兼容性、恢复与上线
+purge 只清空原文，保留身份、摘要及不含正文的 Definition 和 declaration 证据。拒绝通过引用清除原文。清除先提交则后续交付失败，交付先提交则引用随即失效。重试写入不得复活墓碑。反向索引用于通知受影响的 Scope，通知不能代替提交时复核。
 
-旧 pc_sources 三个 origin 字段及 origin_key 均为 NULL，source_state=active，share_frozen=false；旧 payload、SourceRef、journal 和历史证据保持不变。新引用编码和 purged 编码必须由升级后的 reader 解析，不能混用旧 reader，也不能开启共享写入后直接降级。
+读取、证据捕获和 [verify/rebuild](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/persistence/atomic_memory_evidence.py#L275) 共用上述解析规则。清除后只能核对历史绑定，须明确标示正文已清除，不能报告正文重验通过，也不能将存储损坏解释为正常清除。
 
-数据库改动实现时进入尚未发布的累计 000，按[迁移指南](../docs/operate/database-migrations.md)同步 SQL、快照、原生恢复布局和注册；本 RFC 不创建迁移。先部署支持引用的读写、证据与恢复路径并验证，再开放 share/订阅。
+## 保留、迁移与恢复
 
-恢复保持正文所属 Scope 的归属：先恢复正文所属 Scope 和原始 Source/墓碑，再恢复目标引用、证据、原 journal 位置、head、binding 游标和订阅修订水位。不得走 share 或普通新增接口重分配位置。备份同时保留订阅所需来源 journal 的完整区间，不恢复不存在的直接请求目标。
+只要其他 Scope 仍有引用，就必须保留正文所属 Scope 和原始记录或墓碑。物理删除返回 `source_in_use`。管理路径回收消费 Scope 时先清理其订阅、本地引用、证据和加工进度，不删除来源正文。若该 Scope 也拥有被引用的原文，或仍有关联订阅，仍禁止物理删除。首期不新增 Scope 删除或单条引用回收接口。
 
-含引用的单 Scope 导出不能假装自包含。本期只接受包含所需来源依赖的完整一致性备份，或拒绝不支持的导出/恢复格式；不把正文复制到消费 Scope 冒充原始 Source。Scope 重命名映射必须统一应用到来源定位、origin_key、订阅和证据解析，同时保留历史 SourceRef/摘要的可核验身份；不支持该映射的路径提前拒绝，不重算目标 source_id 冒充原身份。
+旧 `pc_sources` 的来源三列及 `origin_key` 均为空，旧正文、SourceRef、journal 位置和历史证据保持不变。实现时按[迁移指南](../docs/operate/database-migrations.md)将变更合入未发布的累计修订 `000`，同步 SQL、快照、原生恢复布局和注册。先升级所有读写、证据和恢复路径，再开放共享。写入引用或墓碑后不能混用旧 reader 或直接降级。
 
-## 验收范围
+[恢复包](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/portability/bundle.py)必须包含完整依赖。先恢复 Scope、加工开关、原文和墓碑，再恢复引用、证据、候选输入、原 journal 位置、head、加工游标及订阅修订和水位。保留未排完的来源区间，恢复后先复核授权。不能调用 share 重分配位置。首期在写入前拒绝缺少依赖的单 Scope 导入导出以及涉及共享身份的 Scope 重命名。
 
-以下为实现时需通过的验收项，不是本 RFC 已运行的结果。
+## 实现验收
 
-| 场景 | 必须验证的行为 |
+| 场景 | 验收要求 |
 | --- | --- |
-| Scope 加工策略 | 全局开关与 Scope 开关共同约束；关闭/重新开启、在途提交、显式入口及备份恢复一致 |
-| 领域归属 | 正文和完整原始身份始终属于正文所属 Scope；目标只持引用，来源能独立加工 |
-| 电话/四人群聊/日志/轨迹 | 直接 share 和 Scope 订阅复用同一交付；来源不订阅自己 |
-| 混合消费 | 普通/多个来源引用共用目标 binding 游标；读取不等于推进 |
-| 防重复与循环 | 并发直接/订阅交付只有一条引用；引用不再分发，双向订阅不放大 |
-| 区间与恢复 | H 后起订、修订边界、停止排空、重新订阅、丢通知和进程重启 |
-| 身份与冻结 | 哈希碰撞拒绝；普通 Source ID 冲突不覆盖；所有修改路径尊重冻结 |
-| 上下文 | 多级明确前文、有界预算、无目标引用、purge 竞态、辅助证据不改变游标 |
-| 生命周期 | purge 不复活，正式结果独立保留；在用来源拒绝物理删除 |
-| 真实数据库 | 索引字节预算、统一锁序、并发交付/清除/修订、长 Scope/Source 身份 |
-| 恢复及兼容 | 旧普通 Source 不变；恢复来源归属、证据和两类进度，缺依赖提前拒绝 |
+| 电话与群聊 | 正文一份，A、B 归属正确。群内按人分发，未标记消息和已有双写副本不自动分发 |
+| 混合加工 | 普通材料和多来源引用共用本地窗口。Memory、Profile、Topic Memory 各自提交进度，关闭加工后仍可分发 |
+| 并发与重试 | 直接共享和订阅并发只产生一条引用。双向订阅不循环。永久冲突不阻塞后续位置 |
+| 订阅变更 | 验证旧 PUT 晚于 stop、停止重试晚于重新订阅、丢通知和重启。撤权中断排空，重授不恢复旧引用 |
+| 前文与时间 | 缺失前文不扩大读取范围。历史补发不覆盖较新事实。结构化 Work 记录不参与共享 |
+| 清除与审核 | 覆盖生成中清除、清除未引用的输入后重启审批、待审时游标已推进和未推进两种情况、墓碑核验和原身份重放 |
+| 恢复与兼容 | 旧数据可读，在用来源无法删除。恢复保留证据、授权依赖及两类进度，缺依赖提前拒绝 |
+| 真实链路 | 在受支持数据库验证长身份、索引和并发锁序。用真实 worker 和模型验证独立生成、重启恢复及分消费者用量 |
 
 # Drawbacks
 
-目标依赖正文所属 Scope 保留原始记录；正文清除会影响所有消费者。独立拥有副本和独立保留周期的业务应显式复制为自己的普通 Source，接受存储成本，不能用引用冒充副本。
+消费 Scope 依赖原始记录长期保留。一次清除影响所有引用。每个消费者仍独立调用模型。短消息的引用和索引开销可能超过节省的正文空间。
 
-按正文所属 Scope 的 journal 扫描会检查不符合共享条件的记录。N 条新记录、S 个订阅，最坏检查量为 O(N×S)，不能只凭少一张表就宣称更快。直接交付 K 个目标是 O(K)，清除通知随引用数增长。需要用真实数据验证扫描、锁竞争、分页和追赶吞吐。
-
-主要正文存储从多份正文变为一份正文加多个引用；Scope、索引、证据、生成制品和备份另计。每个消费者仍独立加工，不减少模型调用的必然次数。正文所属 Scope 无需为每条材料新建，优先复用已有业务边界。
+N 条新记录和 S 个订阅最坏需检查 O(N×S) 次，直接向 K 个目标交付为 O(K)，清除通知随引用数增长。验收时用相同消息和消费者对照逐 Scope 存正文的做法，覆盖短消息、长片段和不同消费者数量，分别报告正文、引用、证据、索引字节数及追赶吞吐。
 
 # Rationale and alternatives
 
-- 复制到每个 Scope：归属清楚，但重复正文，内容清除和原始证据追踪需要额外约定；适用于确实需要独立副本的场景。
-- 消费时直接扫描别的 Scope：缺少目标接收记录、确定窗口和独立游标，容易随来源变化改变已有输入，不采用。
-- 全局正文对象：将 Source 的主身份和生命周期移出 Scope，不符合本方案的领域边界。
-- 正文所属 Scope 内另建流：只有确有同 Scope 多个独立发布序列时才值得引入；本期以完整 Scope 为订阅边界，复用其真实 journal。
+独立保留或独立删除需要各自持有副本。直接跨 Scope 扫描缺少本地接收记录和稳定窗口。全局正文池会改变 Source 归属。首期复用 Scope journal，避免为每个群另建流和顺序头。
 
 # Prior art
 
-本方案依据现有 SourceRepository、ContentSource、SourceRef、Scope journal、GenerationSourceAccess 和游标恢复契约。它们提供 Scope 内身份和加工基础，并不已经提供跨 Scope 引用、订阅分发或清除联动。
+[SourceRepository](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/persistence/sources.py) 已按 Scope 分配位置并绑定证据。[SourceCursorRepository](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/persistence/cursors.py) 按 `(scope_id, binding_name)` 保存进度。[积压发现](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/runtime/processing_discovery.py) 为已有调度提供基础。跨 Scope 解析和订阅分发需要新增实现。
 
 # Unresolved questions
 
-行为边界如上固定；实现验收需确定 targets 上限、worker 单次扫描批量、追溯 H 和整体证据预算默认值，并在公开契约中记录。上线前必须给出真实数据库锁序及吞吐证据，不把未测参数写成性能保证。
+根据真实数据库和模型验收结果确定单次 share 目标上限、分发批量和上下文预算，写入公开契约。
 
 # Future possibilities
 
-在验证业务需要后，可评估独立副本、显式释放引用、原始材料所有权迁移、Scope 内细分订阅及历史回填。它们不改变“原始 Source 必须属于 Scope”的前提，也不是本期运行前提。
+按实际需求评估独立释放引用、自动回填历史、多级前文和结构化材料的跨 Scope 证据解析。

@@ -1,6 +1,6 @@
 ---
 title: "Scope-owned Source sharing"
-description: "Sources belong to their originating Scope; other Scopes consume references through explicit sharing or subscriptions, reusing Scope journals and processing."
+description: "An original stays in its Scope. Consumers receive references through direct sharing or subscriptions and manage their own processing and evidence."
 ---
 
 - Proposal Name: `scope_owned_source_sharing`
@@ -10,309 +10,273 @@ description: "Sources belong to their originating Scope; other Scopes consume re
 
 # Summary
 
-A Source always belongs to a Scope. An application uses existing writes to store the body as an ordinary Source in its originating Scope. Sharing registers a reference to that Source in a target Scope. The body, original identity, and responsibility for purging remain with the originating Scope. The target owns its reference, consumption perspective, evidence binding, journal position, processing cursor, and generated Artifacts.
+A group Scope stores a message body once. Each personal or project Scope that needs the message registers a reference and processes it alongside its own material. The originating Scope owns the original, its identity, and the responsibility for purging it. Each consuming Scope owns its SourceRef, evidence binding, journal position, processing cursors, and Artifacts.
 
-One-time sharing specifies an original Source and target Scopes. For continuous sharing, a target subscribes to subsequent Sources from an originating Scope, distributed in that Scope's journal order. Both modes use one delivery function. Once registered in the target journal, ordinary Sources and references use existing processing together.
+The first release supports two workflows. Direct sharing selects one original and one or more consuming Scopes. A subscription starts at the current end of the originating Scope's journal and examines subsequent entries in order. Both follow the same delivery rules. Only originals can be shared, so references never propagate further.
 
-This phase implements explicit sharing, Scope subscriptions, reference reads, and lifecycle adaptations together. It adds one subscription table and extends pc_sources, without adding a global body resource, a separate stream identity, or a stream sequence head. This is a proposed design, not a released contract or evidence of runtime acceptance.
+This proposal adds one table, `pc_sources_subscriptions`, and five HTTP operations. It extends the storage and access contracts for Sources, Scopes, and pending candidates. Runtime acceptance remains part of implementation.
 
 # Motivation
 
-Call transcripts, group discussions, log batches, and Agent execution segments may need several consumers. The requirement is to reuse material without changing Source ownership. A Scope is both a material ownership boundary and a consumer processing boundary.
+One call can establish both a receipt arrangement and a delivery commitment. A group message may concern only two members. Applications need to preserve the same evidence while each consumer generates its own Memory, Profile, or Topic Memory from its perspective and accounts for model usage separately.
 
-| Object | Identity and responsibility |
-| --- | --- |
-| Originating Scope | An ordinary Scope that owns original Sources and may generate its own results |
-| Original Source | `(source_scope_id, source_type, source_id)`; its body is stored only in the originating Scope |
-| Reference Source in a target Scope | Belongs to the target, with its own SourceRef and journal position; references one original Source without copying its body |
-| Scope subscription | Rules and a distribution watermark for receiving subsequent eligible Sources from an originating Scope |
-
-SourceRef remains the existing `(source_type, source_id, locator?)`. Cross-Scope addressing explicitly includes scope_id; neither SourceRef nor Source becomes a global object. Parent/child Scope relationships do not automatically share material.
+Origin and consumer describe roles in a sharing relationship. A Scope can write originals and receive references from multiple Scopes. Many people can subscribe to a group, and one person can subscribe to many groups. Group membership, Scope hierarchy, and names in messages never create subscriptions or confer access automatically.
 
 # Guide-level explanation
 
-## Scope roles and processing control
+## Share a call transcript once
 
-Origin and consumer are roles in a particular sharing relationship, not different Scope types. A Scope can own original Sources while receiving references from others. Relationships are many-to-many: a group G can have many personal subscribers, and a personal A can subscribe to multiple groups and projects. Group, session, and person are business meanings, not automatic sharing or processing rules.
+The application stores a complete transcript as `content/call-17` in the business Scope `call-review`. The integration has verified the identities of the speakers for this call.
 
-Artifact capabilities are primarily assembled through global configuration. The existing per-Scope Profile policy does not establish a common switch for every family. This phase adds Scope-level processing_enabled, default true. A group or session used only to store and distribute material can set it false. This is an additional restriction, not a way to enable globally unavailable or family-disabled capabilities.
+- A says, “I will be at the warehouse on Friday afternoon and can receive the samples.”
+- B says, “Great, I will arrange delivery for Friday afternoon.”
 
-When false, writes, reads, direct sharing, and subscription reception/distribution remain available, but Source-driven Artifact processing is blocked. Automatic scheduling, startup backlog discovery, explicit generation/flush, and corresponding commit boundaries must all check it. Disabled processing is not successful consumption or cursor advancement. Manual Artifact writes and reads of existing Artifacts remain available.
+Call `POST /v1/scopes/call-review/sources/content/call-17/share` with this request.
 
-Serialize disabling with processing admission and commits through the Scope version. Already committed results remain. If disabling precedes commit, in-flight generation must not publish results or advance progress; retain recoverable state. Model calls hold no locks, and requests already sent cannot be assumed canceled. Reenabling rediscovers backlog from existing cursors and dirty intents without fabricating references or resetting progress.
+```json
+{
+  "targets": [
+    {"scope_id": "A", "subject_id": "A", "purpose": "Receiving samples"},
+    {"scope_id": "B", "subject_id": "B", "purpose": "Arranging delivery"}
+  ]
+}
+```
 
-Persist processing_enabled in existing pc_scopes and extend Scope creation, update, and read contracts. Updates retain expected_version. When older requests omit the field, creation defaults to true and updates preserve its current value, so an old client's title edit cannot reenable processing. Recovery preserves the field. Sharing workers do not obey this processing switch. There is still only one new subscription table, without a separate processing-policy table.
+A and B each get a local SourceRef. The model sees the same transcript with the `subject_id` and `purpose` of the respective reference. A's memory can record the receipt arrangement and B's the delivery commitment. Attribution requires an explicit mapping of speakers to subjects. When it is missing, leave attribution unknown. Purpose, related subjects, and caller or callee roles cannot establish who made a commitment.
 
-## One-time sharing: write to the owning Scope, then share
+Writing the original and sharing it are separate steps. If delivery to A succeeds and delivery to B temporarily fails, retry B with the original SourceRef. Neither consumer can browse other calls through this reference.
 
-1. Use existing Source creation or Content capture to write to the originating Scope; obtain and retain the SourceRef.
-2. Call that Source's share operation with target Scopes and optional subject_id and purpose.
-3. Validate the original's eligibility and freeze its evidence material. Commit each target's reference, evidence, journal entry, and dirty intent separately.
-4. Return per-target `delivered`, `existing`, or `failed`; successful entries include the target SourceRef.
-5. Each target processes according to its existing configuration. Adding a consumer only requires another share call, without uploading the body again.
+## Subscribe to a four-person group
 
-No subscription is required. Writing the original and sharing are two operations; a successful write is not successful delivery. The caller retries incomplete direct sharing; no durable per-target task table is introduced. Existing HTTP Source creation assigns source_id on the server, so repeated creation POSTs are not event deduplication. Callers must retain the returned SourceRef or use an existing capture path that supports caller-stable identity under that path's contract.
+Zhou, Lin, Chen, and Ye discuss work in `group-G`. The group journal is at 100. The application creates separate subscriptions for Lin and Chen. For Lin it calls `PUT /v1/scopes/personal-lin/source-subscriptions/group-G`.
 
-## Phone call: the body belongs to a business Scope
+```json
+{"expected_revision": 0, "rule": "related", "subject_id": "lin", "purpose": "Personal tasks"}
+```
 
-Store transcript `content/call-17` in the existing business Scope `call-review`:
+The integration writes new messages through the existing `POST /v1/sources/content` operation. It explicitly marks messages for automatic distribution with `metadata.publish_to_subscribers=true`. The integration supplies the fields below.
 
-- Caller A: “Deliver the samples on Friday afternoon; that is when I can receive them.”
-- Callee B: “Yes, I will arrange delivery for Friday afternoon.”
+```json
+{
+  "scope_id": "group-G",
+  "source_id": "M1",
+  "content": "Lin will fix login and Chen will test it.",
+  "metadata": {"publish_to_subscribers": true, "related_subject_ids": ["lin", "chen"]}
+}
+```
 
-Share it with personal Scopes A and B. The body remains in call-review. A's reference supports understanding receipt arrangements, while B's supports the delivery commitment. call-review can also generate a call review. A separate Scope per call is unnecessary; caller/callee roles do not imply permanent identities.
-
-If A succeeds and B temporarily fails, retain A and retry B. The body never becomes an unowned resource, and the targets do not obtain other material from the originating Scope.
-
-## Four-person group: subscribe to new Sources in the group Scope
-
-Group Scope `group-G` represents discussions among Zhou, Lin, Chen, and Ye. The application keeps writing ordinary Content Sources to group-G. Lin's and Chen's personal Scopes subscribe using `related` and their trusted subject IDs. group-G processes its own originals without subscribing to itself. Zhou and Ye have no personal subscription and receive no automatic reference.
-
-| group-G journal position | Source | related_subject_ids | Lin | Chen |
+| Group position | Message marked for distribution | `related_subject_ids` | Lin | Chen |
 | --- | --- | --- | --- | --- |
-| 101 | M1: Lin fixes login; Chen tests | Lin, Chen | Deliver | Deliver |
-| 102 | M2: Chen adds test results | Chen | Skip | Deliver |
+| 101 | M1, Lin fixes login and Chen tests | `["lin", "chen"]` | Deliver | Deliver |
+| 102 | M2, Chen adds test results | `["chen"]` | Skip | Deliver |
 
-After examining 102, both subscriptions have watermark 102. Lin's target journal receives only one reference, for M1. Its position need not be 101, and model processing need not have completed. Whether group-G and each personal Scope process material is independently determined by existing configuration.
+`all` receives every subsequent eligible original marked for distribution. `related` also requires `subject_id` to match an element of `related_subject_ids` exactly. The field must be an array of nonempty strings. Missing or malformed arrays never match. The integration supplies trusted subject IDs. The related-subject list only filters delivery.
 
-`all` receives every subsequent eligible original Content Source in the originating Scope. `related` matches subject IDs exactly against fixed related_subject_ids metadata, without model inference. Logs and Agent traces can use all. Select an originating Scope with an appropriate business boundary; arbitrary queries and multiple substreams inside one Scope are outside this phase.
+After examining 102, both subscriptions have watermark 102. Lin receives one reference and Chen two. Zhou and Ye have no subscription. The group can process its originals directly without subscribing to itself.
 
-## Mixed consumption within one Scope
+## Mix material within a Scope
 
-Suppose one of A's bindings has cursor 40 and selects window `(40, 43]`:
+Suppose one of A's processing bindings has cursor 40 and selects the window `(40, 43]`.
 
-| A's journal position | Source | Body read location |
+| Position in A | Material | Scope supplying the body |
 | --- | --- | --- |
-| 41 | Ordinary work note: “I will be at the warehouse Friday afternoon” | A's pc_sources.payload |
-| 42 | Reference to call-review/content/call-17 | Original pc_sources.payload in call-review |
-| 43 | Ordinary supplement: “Ask a colleague to receive this delivery” | A's pc_sources.payload |
+| 41 | Ordinary note “I will be at the warehouse on Friday afternoon” | A |
+| 42 | Reference to `call-review/content/call-17` | call-review |
+| 43 | Ordinary update “Ask a colleague to receive this delivery” | A |
 
-The read adapter returns uniform material, the target SourceRef, origin information, and consumption perspective. The existing family can combine explicit evidence about this delivery; proximity in a window must not turn unrelated material into a conversation. B's reference to the call does not grant access to A's notes or supplement.
+Reads preserve each item's origin and consumption perspective. Combine evidence only when there is an explicit connection. Adjacent entries need not belong to the same conversation. B's reference to the call gives B no access to A's notes.
 
-When the family's progress-commit conditions are met, this binding advances from 40 to 43. A temporary failure before commit leaves it at 40 for existing recovery; an uncertain commit response requires checking durable state. Reading a body, successful delivery, and distribution-watermark advancement do not themselves advance processing cursors. Bindings and Scopes advance independently; batching, review, and no-conclusion handling follow existing family contracts.
-
-## Flow comparison
+This cursor advances from 40 to 43 only when its family meets the commit conditions. A temporary failure before commit resumes at 40. Check durable state when the commit outcome is uncertain. Other bindings and Scopes advance independently.
 
 ```mermaid
 flowchart LR
-  subgraph BEFORE["Existing: processing within a Scope"]
-    direction TB
-    A["Write an ordinary Source to a Scope"] --> B["Body, evidence, Scope journal, dirty intent"]
-    B --> C["Read a window according to configuration"] --> D["Family generation, review, cursor commit"]
-  end
-  subgraph AFTER["Sharing: Scope remains the boundary"]
-    direction TB
-    E["Existing: write an ordinary Source to its Scope"] --> F["Body remains in the originating Scope"]
-    F --> G["New: explicit share or Scope subscription"]
-    G --> H["Adapt: register target reference, evidence, journal, dirty intent"]
-    H --> I["Adapt: read target-owned bodies and referenced originals together"]
-    I --> J["Existing: independent generation, review, cursor commit"]
-    F --> K["Existing: originating Scope processes under its own configuration"]
-  end
-  BEFORE ~~~ AFTER
+  O["Originating Scope writes original"] --> H["Origin head, written through"]
+  H --> W["Subscription watermark, examined through"]
+  W --> R["Register reference in consuming Scope"]
+  O -->|Direct share| R
+  R --> J["Consuming Scope journal"]
+  P["Consumer's ordinary material"] --> J
+  J --> C["Per-binding cursors, processed through"]
+  O --> F["Originating Scope can process independently"]
 ```
+
+## Scopes used only for storage and distribution
+
+Add `processing_enabled` to `pc_scopes`. Creation defaults to `true`. Updates use `expected_version` and preserve the current value when omitted. Reads and recovery preserve this setting. Global configuration and family policies still apply when enabled.
+
+With `false`, storage, reads, direct sharing, incoming and outgoing subscriptions, manual Artifact writes, and reads of existing Artifacts remain available. Automatic scheduling, startup backlog discovery, explicit generation, and flush skip or reject Source-driven processing without marking it successful or advancing cursors.
+
+Serialize processing admission, commits, and switch changes against the Scope version. If disabling wins, discard in-flight output and retain pending work. Committed results remain, and already dispatched model requests may still run. Reenabling resumes from existing cursors and dirty intents without redelivery.
 
 # Reference-level explanation
 
-## Existing capabilities and required adaptations
+## Eligible material in the first release
 
-| Category | Capability and inspected basis | Boundary for this phase |
-| --- | --- | --- |
-| Reuse | [SourceRepository](../../../src/powercontext/builtin/persistence/sources.py) writes by scope_id, allocates journal positions, binds evidence, and marks dirty intent | Add reference registration within the same transaction, without splitting these commits |
-| Reuse | [Table definitions](../../../src/powercontext/builtin/persistence/tables.py): pc_sources composite identity and pc_source_journal_heads | The source journal already belongs to a real Scope and supplies distribution order; no synthetic Scope or extra head |
-| Reuse | [SourceCursorRepository](../../../src/powercontext/builtin/persistence/cursors.py): `(scope_id, binding_name)` CAS cursor | Ordinary material and references share target processing progress; distribution has a separate watermark |
-| Reuse | [Processing backlog discovery](../../../src/powercontext/builtin/runtime/processing_discovery.py) and existing family scheduling | Delivery does not enable generation; disabling Profile is not no-op advancement |
-| Adapt | [GenerationSourceAccess](../../../src/powercontext/builtin/persistence/generation_sources.py): SourceRef reads and eligibility | Current reads resolve same-Scope records; add a reference resolver, original-material eligibility, and purge validation |
-| New | Scope subscription worker and pc_sources_subscriptions | Scan originating journals and reuse delivery, without owning ordinary Source model processing |
-| Adapt | [Recovery bundles](../../../src/powercontext/builtin/portability/bundle.py) | Preserve Scope ownership, dependencies, evidence, journals, and both kinds of progress |
+Direct sharing and subscriptions both require a persisted, `active`, generation-eligible ordinary Content original. Use the [public read representation](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/persistence/records.py#L932) to check that the body is nonblank text, such as a message, a complete transcript, or a bounded log excerpt.
 
-Current encoding supports native/observation, not cross-Scope references. Whether a Source describes external material or contains fixed material depends on its type. This phase shares only ordinary captured Content Sources with durable bodies and generation eligibility. Working Notes, internal lineage, handoff receipts, and dynamically read external Sources are excluded. They can first be captured as ordinary Content Sources through existing capabilities. This supports logs and traces without promising snapshots for arbitrary plugin Sources.
+- Exclude JSON objects, arrays, and their fully serialized text forms, Working Notes, internal lineage, system Work records, confirmed or unverified handoff receipts, dynamically read external material, and references. Never resolve embedded local SourceRefs or ArtifactRefs against namesakes in the consuming Scope.
+- `POST /v1/scopes/{scope_id}/sources` can create ordinary text for direct sharing. The server assigns `source_id`. Retain the returned SourceRef because repeated creation does not deduplicate events.
+- Use Content capture for stable IDs, subscriptions, or reply links. Retry with the same ID, body, and metadata. Only Source metadata counts. Fields inside the body have no effect. Only a boolean `true` in `publish_to_subscribers` enables automatic distribution. Explicit share requires no such marker.
+- Existing [subject-sources](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/scope/subject_sources.py#L129) writes an ordinary Source in each of two Scopes. Choose dual writes or reference sharing for a given business event. Existing copies remain independent, with no automatic conversion or purge when another copy is cleared.
 
-## Identity and reference rules
+## Identity, storage, and delivery
 
-- Original identity is always `(source_scope_id, source_type, source_id)`. Identical names in different Scopes are different material.
-- A target reference is a Source owned by that target, with its own source_type/source_id, evidence binding, and journal position. It is not another copy of the original body.
-- A target has at most one reference to an original Source. Direct sharing and subscriptions use the same deduplication key. Identical context returns the existing record; differing subject_id/purpose yields `context_conflict` without overwriting the first context.
-- Reject delivery to the originating Scope itself, sharing a reference, and distributing reference rows through subscriptions. Add consumers by sharing the original. Scopes may subscribe to each other, but only their own original material is forwarded, preventing recursive propagation.
-- Once delivered, an original remains frozen. The first delivery transaction sets share_frozen; all subsequent write paths must preserve evidence material, metadata, and generation eligibility. Changes require a new Source identity. The existing in-place handoff_receipt upgrade must honor this rule too. Identical replays are allowed; purge is the explicit exception.
-- Consumption perspective belongs to the reference and does not change the original body. The originating Scope does not maintain a second model-processing cursor for its consumers.
+[SourceRef](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/sources/models.py#L73) remains `(source_type, source_id, locator?)`. The original identity is `(source_scope_id, source_type, source_id)`. A reference is a local `content` Source with its own identity, journal position, and evidence binding in the consuming Scope. Reject self-delivery. Reciprocal subscriptions skip references in both directions.
 
-Target source_id is `ref:` followed by the hexadecimal origin_key, with source_type retaining the original content type. This naming rule applies only to new references, never to existing identities. A collision with an ordinary Source or another origin is an explicit conflict, not an overwrite. Deduplication and hash-collision checks compare the complete origin tuple. The resolver returns a consumption view with target identity and separate origin identity/evidence; it must not substitute the original source_id for the target source_id.
+### Extend `pc_sources`
 
-## Storage: one new table, bodies remain in pc_sources
-
-### pc_sources: extend the existing table
-
-| Field | Status | Meaning |
-| --- | --- | --- |
-| scope_id, source_type, source_id | Existing primary key | This record's owning Scope and Source identity |
-| payload | Existing | Original records retain their encoded body; reference records contain versioned reference encoding, subject_id, purpose, and first-delivery provenance, without the body |
-| journal_position | Existing | Position in the record's own Scope |
-| origin_scope_id, origin_source_type, origin_source_id | New, nullable | Original Source addressed by a reference; all null or all present; all null identifies an original |
-| origin_key | New, nullable BINARY(32) | SHA-256 of canonical origin-tuple encoding, only for indexing/deduplication; the three columns remain the authoritative identity |
-| source_state | New, default active | active or purged for originals; reference rows do not duplicate original state, and effective state is resolved from the original |
-| share_frozen | New, default false | Original evidence is frozen after its first delivery; false for reference records |
-
-There are six new columns: three origin columns plus origin_key, source_state, and share_frozen. Origin identity is not duplicated in payload; “first-delivery provenance” means direct or the subscription revision identity. A reference row keeps source_state=active; the resolver obtains purge state from the original.
-
-Add uniqueness on `(scope_id, origin_key)` for non-null origin_key and a reverse origin_key index. Retain the original primary key and `(scope_id, journal_position)` uniqueness. Ordinary records have NULL origin_key and do not participate in sharing deduplication. Do not concatenate multiple maximum-length UTF-8 identities into an oversized MySQL index. Canonical encoding uses length-delimited fields; verify the complete tuple on a hit and reject hash collisions explicitly.
-
-Existing pc_source_evidence_bindings stores the target SourceRef's digest, Definition, and declaration. Reference evidence comes from original material with its origin identity bound separately; never hash the reference envelope as the body or rewrite historical evidence. Reads, capture, verify/rebuild, and commits must use consistent resolver semantics.
-
-### pc_sources_subscriptions: new
-
-Each `(target_scope_id, source_scope_id)` pair has one current configuration, with revisions retaining their intervals. No separate subscription_id is needed.
+Retain the [existing table](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/persistence/tables.py) primary key and `(scope_id, journal_position)` uniqueness. Add six columns.
 
 | Field | Meaning |
 | --- | --- |
-| target_scope_id, source_scope_id, revision | Composite primary key; monotonically increasing revision |
-| rule | all or related |
-| subject_id, purpose | Fixed consumption context; related requires subject_id |
-| start_after, stop_after | Originating Scope journal interval `(start_after, stop_after]`; stop_after may be null |
-| distribution_watermark | Originating position examined by this revision, initially start_after |
-| blocked_position, blocked_reason | Temporary blockage position and stable reason code |
-| conflict_count, last_conflict_position, last_conflict_reason | Terminal context-conflict count and latest summary |
+| `origin_scope_id`, `origin_source_type`, `origin_source_id` | Complete original identity. All three are null on ordinary records and present on references |
+| `origin_key` | Null on ordinary records. References store the SHA-256 of the tuple above as `BINARY(32)` |
+| `source_state` | Defaults to `active`. A purged original becomes `purged`. Reference rows stay `active` and reads recheck the original state and authorization |
+| `share_frozen` | Defaults to `false`. The first delivery freezes the original. References retain `false` |
 
-Index by originating Scope for distribution, and query current and undrained revisions by target/origin pair. Creation, revision, stop, and worker commits share one Scope/head and subscription locking discipline. Serialize configuration changes for a pair and prevent two open intervals. Field lengths, composite-key byte budgets, and lock order require real-database acceptance.
+In table order, encode each field as a four-byte big-endian byte length followed by its UTF-8 bytes. Hash the concatenation. A reference's `source_id` is `ref:` plus lowercase hexadecimal `origin_key`. Add uniqueness on `(scope_id, origin_key)` for non-null keys and a reverse index on `origin_key` to avoid indexing three maximum-length strings together. Compare the full tuple on a hit. A hash collision or an ordinary Source occupying the reference ID produces `identity_conflict` without overwriting the row.
 
-```mermaid
-flowchart LR
-  O["Originating Scope: original pc_sources body"] -->|"Existing journal"| S["New pc_sources_subscriptions"]
-  S -->|"Select target and register reference"| R["Target Scope: pc_sources reference"]
-  R -->|"Read through origin tuple"| O
-  R --> T["Existing target journal / evidence / binding cursor"]
-  P["Target Scope: ordinary Source"] --> T
-```
+Originals retain their encoding. A reference `payload` contains only the versioned reference encoding, optional `subject_id` and `purpose`, first delivery method (direct or subscription revision), and authorization basis. Its `pc_source_evidence_bindings` record binds the original material digest, Definition, and declaration. The origin tuple locates the original. Never hash the envelope as the body or rewrite historical evidence using today's definitions.
 
-## Continuous sharing: the originating Scope journal provides order
+Commit each target independently. The first delivery freezes the original, registers the reference and evidence, allocates a local journal position, and sets dirty intent in one transaction. Subscription delivery also updates its watermark atomically. All writes must preserve the frozen body, metadata, and generation eligibility, including in-place receipt upgrades. Identical replays are allowed. Content changes require a new identity. Only purge may clear the original.
 
-At subscription creation, read and lock originating head H and create a revision with `start_after=distribution_watermark=H`. Receive only material after H, without automatic backfill. Share existing originals explicitly when historical material is needed.
+Each consuming Scope has at most one reference to an original. When direct sharing races a subscription, the first successful delivery fixes the perspective and authorization. If that authorization is still valid and `subject_id` and `purpose` match, return the existing local reference and position. Different context produces `context_conflict`. Retries cannot add grants, replace revoked ones, or advance the consumer journal again.
 
-The worker fixes an upper bound and scans the originating journal after its revision watermark. Original, active, shareable material matching the rule uses unified delivery. References, other types, ineligible records, purged records, and nonmatches advance the watermark as examined entries. Corrupt/missing originals, digest violations, and temporary storage errors must block and retry without masquerading as nonmatches. Scan internal raw rows/headers, not a public list that omits purged records or resolves every reference.
+### Add `pc_sources_subscriptions`
 
-For a match, commit the target reference, evidence, target journal/dirty intent, and subscription watermark in one database transaction. An existing reference with identical context also advances the watermark. A context conflict retains the first reference, records a terminal conflict, and advances; GET must expose the conflict rather than report another success. Nonmatches commit only the watermark. The worker does not call a model, and target processing failure does not rewind distribution.
+Each Scope pair has one current revision. Retain older revisions for draining and retries. Index by originating Scope for distribution.
 
-Each target transaction locks participating Scope heads in a consistent order before subscription/original rows. Reciprocal subscriptions use that same ordering. Original freezing and target registration are atomic; no model call holds these locks. Origin notifications accelerate work only. Startup and periodic scans recover from durable subscription watermarks without another event queue.
-
-A revision change cuts at current originating head H: the previous revision gets stop_after=H, the new one starts after H, and the older interval drains first. Stop records stop_after=H, drains the old interval, and prevents automatic delivery after H. It neither retracts references nor blocks explicit share or ordinary processing. Resubscription creates a new revision starting at the current head, without replaying the stopped interval. PUT and stop both carry expected_revision (0 for the first PUT). Identify a configuration-change replay by the origin/target pair, expected revision, and canonical request content. Return the existing boundary only while the current revision is still the result of that change, without reading another head or creating another revision; other stale requests return 409. Replaying stop returns only that revision’s stored stop boundary and cannot stop a later resubscription.
-
-Three positions must remain distinct: originating head (written), distribution watermark (examined/delivered), and target binding cursor (processed). Target journals mix multiple origins and ordinary writes; positions are meaningful only within their own Scope.
-
-## Interfaces: reuse writes and reads, add five operations
-
-These are proposed operations; this RFC does not modify OpenAPI or generated clients. Path scope_id is the Scope owning the operation.
-
-| Category | Operation | Behavior |
-| --- | --- | --- |
-| Existing | POST `/v1/scopes/{scope_id}/sources` and Content capture | Save an ordinary Source in its Scope, preserving current creation and identity contracts |
-| Existing, adapted | Scope creation, update, and reads | Add processing_enabled; default preserves existing behavior, false permits storage and sharing only |
-| Existing, adapted | GET `/v1/scopes/{scope_id}/sources` and GET `/v1/scopes/{scope_id}/sources/{source_type}/{source_id}` | List/read material in the current Scope, resolving references automatically |
-| New | POST `/v1/scopes/{scope_id}/sources/{source_type}/{source_id}/share` | Deliver an original owned by this Scope to targets, returning per-target status and target SourceRefs |
-| New | POST `/v1/scopes/{scope_id}/sources/{source_type}/{source_id}/purge` | Clear an original body while retaining identity and evidence tombstones; idempotent |
-| New | PUT `/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}` | Target Scope creates, revises, or reestablishes a subscription to an originating Scope |
-| New | GET `/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}` | Paginated revisions, intervals, watermarks, blockage, and terminal conflicts |
-| New | POST `/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}/stop` | Target Scope stops future automatic reception |
-
-share does not upload a body. For the share path addressing call-review/content/call-17:
-
-```json
-{"targets": [{"scope_id": "A", "subject_id": "A", "purpose": "Receipt arrangements"}, {"scope_id": "B", "subject_id": "B", "purpose": "Delivery arrangements"}]}
-```
-
-For a subscription owned by Lin's Scope with source_scope_id group-G:
-
-```json
-{"expected_revision": 0, "rule": "related", "subject_id": "Lin", "purpose": "Personal tasks"}
-```
-
-share returns 200 with per-target results; HTTP success is not delivery success. targets must be nonempty and bounded. A nonexistent original returns 404. Unsupported types, self-sharing, and sharing a reference are rejected explicitly. A purged original produces failed/source_purged target results. Identity/context conflicts are per-target 409 errors. PUT returns 201 for a new relationship, 200 for revision/replay, and 409 for version conflicts. stop and purge return 200 on success. Reading a reference to a tombstone or an original tombstone returns 410; lists omit unavailable bodies, while internal journals retain terminal entries.
-
-Read responses distinguish `storage_kind=inline|scope_reference`; references include origin scope_id and SourceRef, with effective reference_state derived from the original. Processing status, generation, flush, and review reuse existing interfaces. Sharing requires origin read and target contribute access, and subscriptions execute under an explicit service identity. No new authorization system is introduced, and a reference does not expose the originating Scope's listing.
-
-## Idempotency, retry, and model commits
-
-| Situation | Handling |
+| Field | Meaning |
 | --- | --- |
-| Same original identity, target, and consumption context | Return the existing reference and target journal position |
-| Modification of frozen original material | Reject the write; use a new Source identity |
-| Same reference but different context | Direct share fails that target; subscription records a terminal conflict and advances |
-| One of several targets fails | Preserve completed targets; caller retries failed targets or the full list |
-| Model failure | Recover from existing target cursors, without resharing or changing originating/distribution positions |
-| Old output depends on purged material | Revalidate the full input set at commit/review, invalidate old output or candidates, and redo under the family contract |
+| `target_scope_id`, `source_scope_id`, `revision` | Composite primary key. Revisions increase monotonically per Scope pair |
+| `rule` | Delivery rule `all` or `related`. The server alone writes `stopped` to record a stop |
+| `subject_id`, `purpose`, `authority` | Fixed perspective and authorization basis. `related` requires `subject_id` |
+| `start_after`, `stop_after` | Origin journal interval `(start_after, stop_after]` with a null end for an open interval |
+| `distribution_watermark` | Origin position examined through, initially `start_after` |
+| `blocked_position`, `blocked_reason` | Blocked position and reason, indicating terminal revocation when applicable |
+| `conflict_count`, `last_conflict_position`, `last_conflict_reason` | Permanent conflict count, last position, and reason |
 
-Direct share does not promise atomicity across targets. Retry by original identity and targets after a lost response; creating another original is not delivery recovery. Committed results and cursors follow existing CAS/recovery contracts, without promising identical model output on retries.
+## Subscription progress
 
-## Segmentation and bounded explicit context traversal
+Each change locks the originating journal head at position H. PUT and stop check `expected_revision`. The first PUT specifies 0. Each accepted change creates the next revision.
 
-The application captures original material, stable identity, and explicit reply relationships, as individual messages or existing segments. metadata `context_ref` contains a SourceRef within the same originating Scope, not a global shared ID; for example `{"source_type":"content","source_id":"Q"}`. Integrations map identities returned by prior capture/creation and must not guess server-generated source_id from business message IDs. Without a reliable mapping, preserve original reply metadata without inventing a relation. The field does not implicitly import context from another Scope.
+| Operation | Boundary and behavior |
+| --- | --- |
+| Subscribe or resubscribe | Start after H. Skip messages from the stopped period. Use explicit share for history |
+| Change the rule | End the old revision at H and start the new one after H. Drain the old interval first |
+| Stop voluntarily | End the old revision at H and add a `stopped` revision recording the empty interval `(H, H]`. Drain the old interval. The worker never scans the stop revision |
 
-When a target consumes reference A, the resolver interprets original A's link to Q in the originating Scope. It may read Q only if the target already holds a reference to Q, that target position is no later than target through, and the original remains readable and eligible. A Scope consuming its own originals applies the same checks to its own original records. Knowing Q exists in the origin is not permission to include it. Missing delivery requires explicit share or an appropriate all subscription, never automatic scope expansion.
+Stopping revision 7 makes 8 current. A delayed `PUT(expected_revision=7)` returns 409. Resubscription requires 8. Return the saved boundary only when the same principal repeats the same request and expected revision for the same Scope pair and the current revision still represents that change. A replay never renews authorization. Other stale requests return 409. A retried stop cannot stop a new subscription.
 
-Each chain has a finite H-step limit. The window and all auxiliary material share count, text, and model budgets. Cache by complete origin identity and detect cycles using the current chain's visited set. Budget exhaustion, cycles, missing target references, or purged context stop traversal and mark insufficiency; even a chain end does not guarantee semantic completeness. Temporary read failures or corruption still require retry, rather than being treated as normal insufficiency. Produce only supported conclusions, without turning an isolated “yes” into a specific commitment.
+The worker scans the internal journal in origin order after the watermark, bounded by the revision interval and the current scan ceiling. Public lists hide unavailable material and cannot drive distribution.
 
-Auxiliary context retains target SourceRefs and origin evidence, creates no target journal entries, and neither rewinds nor independently advances cursors. Commit/review revalidates the complete actual model input set. Purging context does not cascade-delete the current reply. Never combine old model output with freshly changed evidence. No-conclusion progress follows the family contract, without indefinite waits or automatic replay of consumed windows.
+| Result | Handling |
+| --- | --- |
+| New delivery or an identical valid reference | Commit the delivery result and advance the watermark |
+| Reference, unmarked, ineligible, purged, or unmatched item | Advance only the watermark |
+| Identity conflict, context conflict, or invalid grant on an existing reference | Preserve the original row, record a permanent conflict, and advance. GET exposes the conflict summary |
+| Missing or corrupt row, digest error, temporary authorization or storage failure | Record the blocked position, keep the watermark, and retry after recovery |
+| This revision's grant was revoked or expired | Terminate this revision at the actual watermark without draining. Other valid revisions can proceed |
 
-## Purge, Scope lifecycle, and retention dependencies
+Delivery, revision changes, and purge lock participating Scope heads in a consistent order, then subscriptions and originals. Recheck interval, watermark, authorization, and original state before commit. Reciprocal subscriptions follow the same lock order. Notifications only accelerate work. Startup and periodic scans resume from durable watermarks. Distribution calls no model, and consumer processing failures never rewind distribution.
 
-The originating Scope controls its originals' lifecycle. purge applies only to an original owned by that Scope. It clears the body but retains original identity, digest, body-free evidence needed for Definition/declaration, and a purged tombstone, making every target reference unreadable. Retried writes cannot resurrect the tombstone. Reject purge on a reference; target operations cannot clear another Scope's original.
+## Authorization, departure, and purge
 
-Purge, delivery, and generation commits use compatible locking. If purge commits first, reject delivery and discard in-flight old output. If delivery commits first, the reference subsequently becomes unreadable. Reverse lookup identifies referencing targets and marks their existing dirty intents, as well as the originating Scope's. Notification never substitutes for commit-time revalidation. Existing final Artifacts are not automatically deleted; use their existing lifecycle operations.
+With access control enforced, an application initiating share or PUT needs `scope.admin` and `scope.read` on the originating Scope plus `scope.contribute` on the consuming Scope. Administrative rights alone do not grant content reads. Inspecting a subscription requires `scope.read` on the consuming Scope. An administrator of either Scope may stop it. Only an administrator of the originating Scope may purge an original.
 
-This phase adds no Scope deletion API. Administrative tools and future deletion entrypoints must enforce retention: an originating Scope/original Source with references in other Scopes cannot be physically deleted and returns source_in_use. Bodies can always be purged, while their owning Scope and original tombstones remain until references are released. Never cascade-delete other consumers, leave dangling references, or allow a recreated same-name original to supply new material to old references.
+On the first direct delivery and each new subscription revision, the server records the initiating principal and the [role binding IDs](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/authz/models.py#L258) used for authorization as `authority`. A reference delivered by subscription inherits that revision's grant. Each reference retains just the grant from its first delivery. At delivery, the worker checks its service identity's origin read and target contribute permissions as well as the original grant. Reading a reference requires read access to the consuming Scope and a valid original grant. Processing, commit, and review also recheck the original grant. Authorization checks and revocation take effect in commit order. Before accepting a request, reject any authorization method that cannot be reliably revalidated later.
 
-Consumer deletion through an administrative path removes only its references, evidence, processing progress, and subscriptions, not originating bodies. If it also owns originals referenced elsewhere, the same retention restriction applies. Participating Scopes cannot be physically deleted while subscription relationships remain. Independent reference release and large-scale Scope reclamation require a separate contract. This phase adds neither per-reference revocation, ownership transfer, nor automatic garbage collection. Retention is a cost of sharing references; the last reference disappearing does not automatically delete a body.
+The application maps departure to revocation of the corresponding binding. Consumers requiring independent revocation must use distinct grants. Neither `subject_id` nor the distribution marker confers access. Deployments with access control disabled retain the local trust boundary and do not provide per-member revocation. Deployment or authorization mode changes must never silently adopt old grants.
 
-## Compatibility, recovery, and rollout
+Suppose the group journal reaches 110. Lin's subscription has examined through 101 and delivered M1.
 
-Old pc_sources records receive NULL for the three origin columns and origin_key, source_state=active, and share_frozen=false. Existing payloads, SourceRefs, journal positions, and historical evidence remain unchanged. Upgraded readers must understand reference and purged encodings. Do not mix old readers or directly downgrade after enabling shared writes.
+| Event | Positions 102 through 110 | M1 already delivered |
+| --- | --- | --- |
+| Lin voluntarily calls stop | Drain while authorized, then stop | Still readable and eligible for processing |
+| Departure revokes the original grant, or the grant expires | Stop even while draining | References relying on this grant become immediately unreadable. No further processing or approval of old candidates |
+| The group purges only M1 | Distribute other messages as usual | M1 references become unreadable for everyone |
 
-Implementation storage changes belong in unpublished cumulative 000, updating SQL, snapshots, native recovery layouts, and registrations under the [migration guide](../docs/operate/database-migrations.md). This RFC creates no migration. Deploy and validate reference-aware writes, reads, evidence, and recovery before enabling share/subscriptions.
+After a new grant, explicitly resubscribe from the head at that time. Reauthorization or a share retry cannot revive old references. Committed Artifacts have independent lifecycles. Removal of derived personal data requires separate action.
 
-Recovery preserves originating ownership. Restore originating Scopes and originals/tombstones before target references, evidence, original journal positions, heads, binding cursors, and subscription revisions/watermarks. Never call share or ordinary insertion to allocate new positions. Backups also preserve the complete originating journal intervals required by subscriptions and do not invent targets from uncommitted direct requests.
+## HTTP operations
 
-A single-Scope export containing references cannot pretend to be self-contained. This phase accepts complete consistent backups with required originating dependencies, or rejects unsupported export/recovery formats. It never copies a body into the target while pretending it is the original. Scope renaming must consistently map origin addressing, origin_key, subscriptions, and evidence resolution while retaining verifiable historical SourceRef/digest identities. Paths lacking that mapping must reject early; recomputing target source_id is not identity-preserving recovery.
+Reuse existing Source writes, Scope management, Source lists, and individual reads. The five operations below are proposed.
 
-## Acceptance scope
+| Operation | Behavior |
+| --- | --- |
+| POST `/v1/scopes/{scope_id}/sources/{source_type}/{source_id}/share` | Deliver references from the originating Scope to the specified `targets` |
+| POST `/v1/scopes/{scope_id}/sources/{source_type}/{source_id}/purge` | Idempotently clear an eligible original in this Scope and retain a tombstone |
+| PUT `/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}` | Create, change, or reestablish a subscription in the consuming Scope |
+| GET `/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}` | Page through revisions, intervals, watermarks, blockages, termination reasons, and conflict summaries |
+| POST `/v1/scopes/{scope_id}/source-subscriptions/{source_scope_id}/stop` | Stop future automatic reception and return the stop boundary and new revision |
 
-These are requirements for implementation acceptance, not tests already run by this RFC.
+Share requires a nonempty, bounded target list. A missing original returns 404. Check for tombstones first. Repeated purge returns 200 and share reports `failed/source_purged` for every target. Then check eligibility for remaining records, rejecting ineligible originals and references. A valid batch returns 200 with per-target `delivered`, `existing`, or `failed` results. Success includes the target SourceRef and position. Failures identify self-delivery, identity or context conflicts, or invalid authorization. Retry the original identity and same targets after a lost response.
+
+PUT returns 201 on creation, 200 on changes or replays, and 409 on version conflicts. Successful stop and purge return 200. Read responses distinguish `storage_kind=inline|scope_reference`. References also include the originating Scope, original SourceRef, and resolved `reference_state`. Insufficient access returns 403. After authorization, reading a purged original or its reference returns 410. Lists and processing windows skip confirmed unavailable items while internal journals retain their positions. With processing enabled, an entirely invalidated window commits progress as an empty window without calling the model. Temporary verification failures return retryable errors.
+
+## Reading context and ordering facts
+
+[GenerationSourceAccess](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/persistence/generation_sources.py) resolves ordinary material and references consistently. Each family receives the local SourceRef, origin identity, original position and times, and consumption perspective. Evidence locators and processing progress use positions in the consuming Scope.
+
+**Delivery order does not determine which fact is newer.** Compare explicit effective or event time first, then original recording time. Without comparable times, use original positions only within the same originating Scope. Across origins, arrival order alone cannot justify replacing a fact. Apply this rule to [Atomic Memory time comparisons](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/artifacts/atomic_memory/extraction.py#L68) as well. If entry 52 in a delivery group says “a colleague will receive it”, backfilling entry 51 “I will sign for it myself” must not override it.
+
+The first release reads at most one explicit predecessor per item. The application writes a confirmed SourceRef from the same originating Scope into `metadata.context_ref`, for example `{"source_type":"content","source_id":"Q"}`. For a reference, the consumer must already hold a local reference to Q at or before the current window ceiling. The grant, body, and processing eligibility must still be valid. Apply the same checks to local Q when processing originals in their own Scope.
+
+Count the predecessor against the same window's item, text, and model budgets. Deduplicate by original identity without recursion, automatic sharing, or new journal entries. With no eligible predecessor or insufficient budget, infer no commitment from an isolated “yes”. Retry temporary failures or corruption. Follow existing family rules for progress without a conclusion. A late predecessor never triggers replay of a consumed window.
+
+## Commit, review, and concurrent purge
+
+Hold no locks during model calls. At commit and review, revalidate every Source actually shown to the model, including predecessors and uncited material. For each pending candidate version, store these inputs' local SourceRefs, original identities, and evidence digests separately in the [existing candidate record](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/persistence/candidates.py#L366) without copying bodies. Formal citations list only the supporting evidence. Pre-upgrade pending candidates lacking complete input records retain their original review contract. Never fabricate historical inputs.
+
+Suppose the model saw predecessor Q and reply R but the candidate cites only R. Approval must check Q even after a restart. The verification result determines what happens next.
+
+- **Q is purged or loses authorization before the cursor advances.** Discard the old output and reread valid material from the original cursor. If a candidate is pending, as with a `review_required` Profile, invalidate it and clear the pending pointer in one transaction while preserving the cursor and pending work. Do not consume the entire window through ordinary review rejection.
+- **Q is purged or loses authorization after the candidate is stored and the cursor advances.** Reject the candidate at approval using the existing rejection flow and record the reason. Neither rewind the cursor nor automatically redo the consumed window.
+- **Temporary verification failure.** Preserve pending status or the original cursor and retry after recovery. Already committed Artifacts remain.
+
+Purge clears only the original body, retaining identity, digest, and body-free Definition and declaration evidence. Reject purge through a reference. If purge commits first, subsequent delivery fails. If delivery commits first, the reference then becomes unavailable. Retried writes cannot resurrect tombstones. Use the reverse index to notify affected Scopes. Notifications cannot replace commit-time checks.
+
+Reads, evidence capture, and [verify/rebuild](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/persistence/atomic_memory_evidence.py#L275) use the same resolution rules. After purge, only historical bindings can be checked. Mark the body as purged without reporting successful body reverification or treating storage corruption as a normal purge.
+
+## Retention, migration, and recovery
+
+As long as another Scope holds a reference, retain the originating Scope and original record or tombstone. Physical deletion returns `source_in_use`. Administrative cleanup of a consumer first removes its subscriptions, local references, evidence, and processing progress without deleting originating bodies. Physical deletion remains blocked if the Scope also owns referenced originals or still has associated subscriptions. The first release adds no Scope deletion or individual reference removal operation.
+
+Existing `pc_sources` rows have null origin columns and `origin_key`. Existing bodies, SourceRefs, journal positions, and historical evidence remain unchanged. At implementation, follow the [migration guide](../docs/operate/database-migrations.md) and fold changes into unpublished cumulative revision `000`. Update SQL, snapshots, native recovery layouts, and registrations together. Upgrade all read, write, evidence, and recovery paths before enabling sharing. Once references or tombstones exist, neither mix old readers nor downgrade directly.
+
+[Recovery bundles](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/portability/bundle.py) must include all dependencies. Restore Scopes, processing settings, originals, and tombstones first. Then restore references, evidence, candidate inputs, original journal positions, heads, processing cursors, and subscription revisions and watermarks. Preserve undrained origin intervals and revalidate authorization before use. Never call share to reallocate positions. In the first release, reject single-Scope imports or exports with missing dependencies and Scope renames affecting shared identities before writing.
+
+## Implementation acceptance
 
 | Scenario | Required behavior |
 | --- | --- |
-| Scope processing policy | Combined global/Scope controls; disable/reenable, in-flight commits, explicit entrypoints, and recovery agree |
-| Domain ownership | Body and complete original identity always belong to the originating Scope; targets hold references, and the origin processes independently |
-| Phone/four-person group/logs/traces | Direct share and Scope subscriptions use identical delivery; origins do not subscribe to themselves |
-| Mixed consumption | Ordinary and multiple-origin references share target binding cursors; reading is not advancement |
-| Duplication and cycles | Concurrent direct/subscription delivery creates one reference; references are not redistributed, and reciprocal subscriptions do not amplify |
-| Intervals and recovery | Start after H, revision boundaries, stop/drain, resubscribe, lost notification, and process restart |
-| Identity and freezing | Reject hash collisions; do not overwrite ordinary Source ID collisions; every mutation path respects freezing |
-| Context | Multilevel explicit links, bounded budgets, missing target references, purge races, and no auxiliary cursor movement |
-| Lifecycle | No resurrection after purge; final Artifacts have independent retention; reject physical deletion of in-use origins |
-| Real databases | Index byte budgets, consistent lock order, concurrent delivery/purge/revision, and long Scope/Source identities |
-| Recovery/compatibility | Old ordinary Sources remain unchanged; restore ownership, evidence, and both kinds of progress; reject missing dependencies early |
+| Call and group | One body with correct attribution to A and B. Filter the group by subject. Never automatically distribute unmarked messages or existing dual-write copies |
+| Mixed processing | Ordinary material and multiple origins share a local window. Memory, Profile, and Topic Memory commit progress independently. Distribution continues when processing is disabled |
+| Concurrency and retry | Concurrent direct and subscription delivery creates one reference. Reciprocal subscriptions never loop. Permanent conflicts do not block later positions |
+| Subscription changes | Test delayed PUT after stop, stop retry after resubscription, lost notification, and restart. Revocation interrupts draining. A new grant never revives old references |
+| Context and time | Missing context never expands access. Backfilled history never overrides newer facts. Exclude structured Work records |
+| Purge and review | Cover purge during generation, approval attempts after purge of an uncited input and restart, pending candidates with and without cursor advancement, tombstone verification, and original identity replay |
+| Recovery and compatibility | Existing data remains readable. Origins in use cannot be deleted. Restore evidence, authorization dependencies, and both kinds of progress. Reject missing dependencies early |
+| Real execution | Validate long identities, indexes, and concurrent lock order on supported databases. Use real workers and models for independent generation, restart recovery, and per-consumer usage |
 
 # Drawbacks
 
-Targets depend on the originating Scope retaining original records; purging a body affects all consumers. Workloads requiring independent copies and retention must explicitly copy material into their own ordinary Sources and accept the storage cost. A reference is not an independently owned copy.
+Consumers depend on retention of original records. A single purge affects all references. Each consumer still calls the model independently. For short messages, reference and index costs may exceed body storage savings.
 
-Scanning the originating Scope journal also examines ineligible entries. With N new entries and S subscriptions, worst-case checking is O(N×S); fewer tables alone does not establish better performance. Direct delivery to K targets is O(K), and purge notification scales with references. Measure scanning, lock contention, pagination, and catch-up throughput with real data.
-
-Primary body storage becomes one body plus references rather than multiple bodies. Scopes, indexes, evidence, generated Artifacts, and backups are additional costs. Each consumer still processes independently, so reduced model calls are not guaranteed. Reuse suitable existing business Scopes rather than creating one Scope for every piece of material.
+With N new entries and S subscriptions, scanning requires up to O(N×S) checks. Direct delivery to K targets costs O(K). Purge notifications scale with the number of references. Compare against storing bodies in each Scope using identical messages and consumers. Cover short messages, long segments, and different consumer counts. Report bytes for bodies, references, evidence, and indexes separately, along with catch-up throughput.
 
 # Rationale and alternatives
 
-- Copy into every Scope: clear ownership, but duplicated bodies and additional purge/provenance rules; appropriate when independent copies are required.
-- Scan another Scope at processing time: lacks target reception records, fixed windows, and independent cursors; changes at the origin could change already accepted input. Not adopted.
-- Global body object: moves Source identity and lifecycle outside Scope, violating this design's domain boundary.
-- Separate streams within the originating Scope: justified only by a concrete need for independently published sequences within one Scope. This phase subscribes at Scope granularity and reuses its real journal.
+Independent retention or deletion requires independent copies. Scanning another Scope directly lacks local reception records and stable windows. A global body pool would change Source ownership. Reusing Scope journals avoids creating a separate stream and sequence head per group.
 
 # Prior art
 
-The design builds on SourceRepository, ContentSource, SourceRef, Scope journals, GenerationSourceAccess, and cursor recovery contracts. They provide same-Scope identity and processing foundations, not already implemented cross-Scope references, subscription distribution, or linked purge behavior.
+[SourceRepository](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/persistence/sources.py) already allocates positions and binds evidence per Scope. [SourceCursorRepository](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/persistence/cursors.py) saves progress by `(scope_id, binding_name)`. [Backlog discovery](https://github.com/oceanbase/powercontext/blob/31eb7ea20c092efea0e25bbaed3f7d314c76e75d/src/powercontext/builtin/runtime/processing_discovery.py) supports existing scheduling. Cross-Scope resolution and subscription distribution require new implementation.
 
 # Unresolved questions
 
-Behavioral boundaries are fixed above. Implementation acceptance must determine the targets limit, worker scan batch size, traversal H, and shared evidence-budget defaults and publish them in the contract. Real-database lock-order and throughput evidence are required before rollout; untested parameters are not performance guarantees.
+Determine the share target limit, distribution batch size, and context budget from real database and model acceptance, then publish them in the contract.
 
 # Future possibilities
 
-Validated needs may justify independent copies, explicit reference release, original ownership transfer, finer subscriptions inside a Scope, or historical backfill. All retain the requirement that an original Source belongs to a Scope; none is a prerequisite for this phase.
+Evaluate individual reference release, automatic historical backfill, multilevel context, and cross-Scope evidence resolution for structured material as needs arise.
