@@ -363,11 +363,13 @@ or maintenance journal, even when embedding settings are omitted from the comman
 configuration maintenance accepts vector storage only with the Embedding settings that created the vectors; a missing
 or different profile stops it with `embedding_profile_mismatch` before anything is written.
 
-The offline operation is not needed for a change that only adds capabilities, such as a first Generation model. On
-SQLite and embedded seekDB one process owns the whole database, so the Server records the change at its next start
-under a generated `startup-` migration ID, and database admission accepts the same change. That start takes the usual
-backup on SQLite; embedded seekDB has no recovery point for this step. Withdrawing a capability, changing the mode or
-the bindings, and any change on OceanBase still need the operation above.
+On SQLite and embedded seekDB, the offline operation is not needed for a change that only adds capabilities, such as
+a first Generation model: one process owns the whole database, so the Server records the change at its next start under
+a generated `startup-` migration ID, and database admission accepts the same change. Until that start, `db-migrate
+status`, `plan` and `verify` report the change as blocked with `incompatible_processing_configuration`, and the message
+says that the next server start records it. That start takes the usual backup on SQLite; embedded seekDB has no recovery
+point for this step. Withdrawing a capability, changing the mode or the bindings, and any change on OceanBase still need
+the operation above.
 
 ## Atomic Memory projection maintenance
 

@@ -277,6 +277,28 @@ def test_a_generation_model_the_runtime_cannot_open_is_not_adopted(tmp_path):
     assert kept.status_code == 200 and kept.json()["title"] == "Kept"
 
 
+def test_inspecting_a_widening_names_the_start_that_records_it(tmp_path):
+    database = _storage(tmp_path)
+    prepare_server_storage(ServerSettings(database=database))
+    widened = _environment(tmp_path / "widened.env", database, **_generation(GENERATION))
+
+    # The database does not store the declaration yet, so inspecting refuses it and says what records it.
+    for action in ("status", "plan", "verify"):
+        result = CliRunner().invoke(create_cli([app]), ["server", "db-migrate", action, "--env-file", str(widened)])
+        assert result.exit_code == 1, result.output
+        refused = json.loads(result.output)
+        assert (refused["state"], refused["error"]) == ("blocked", "incompatible_processing_configuration")
+        assert refused["message"].endswith("The next server start records a change that only adds capabilities.")
+    assert _declaration(database) == ("fresh", [])
+
+    # A change that withdraws a capability is an operator's, and its refusal names no start.
+    prepare_server_storage(ServerSettings(database=database, inference=GENERATION))
+    narrowed = _environment(tmp_path / "narrowed.env", database)
+    result = CliRunner().invoke(create_cli([app]), ["server", "db-migrate", "status", "--env-file", str(narrowed)])
+    assert result.exit_code == 1, result.output
+    assert "next server start" not in json.loads(result.output)["message"]
+
+
 def test_enabling_dream_is_adopted_like_a_first_generation_model(tmp_path):
     database = _storage(tmp_path)
     without_dream = ServerSettings(database=database, inference=GENERATION, runtime=RuntimeConfig(dream_enabled=False))

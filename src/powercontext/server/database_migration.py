@@ -21,7 +21,7 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, NoReturn
 
 import typer
 from sqlalchemy.exc import SQLAlchemyError
@@ -30,6 +30,7 @@ from powercontext.builtin.persistence.migrations import MigrationError, Migratio
 from powercontext.builtin.persistence.migrations.deployment import MigrationRunner, deployment_runner
 from powercontext.builtin.persistence.migrations.mysql import MySQLMigrationRunner
 from powercontext.builtin.persistence.migrations.revision_names import describe_revision
+from powercontext.builtin.persistence.migrations.server_readiness import next_start_adopts
 from powercontext.server.configuration import (
     ServerConfigurationError,
     resolve_server_environment_file,
@@ -139,7 +140,10 @@ def plan(
         service = (
             _service_scope(_environment_file(env_file), bundle=bundle, settings=settings) if manage_service else None
         )
-        reviewed = runner.plan(backup_policy=backup, service=service, shared_database=shared_database)
+        try:
+            reviewed = runner.plan(backup_policy=backup, service=service, shared_database=shared_database)
+        except MigrationError as error:
+            _refused(error, settings)
         _write_payload(reviewed)
 
 
@@ -260,13 +264,28 @@ def _inspect(
             migration_id=migration_id,
             batch_size=batch_size,
         )
-        if verify:
-            result = runner.verify()
-        elif isinstance(runner, MySQLMigrationRunner):
-            result = runner.plan(require_existing_database=True)
-        else:
-            result = runner.plan()
+        try:
+            if verify:
+                result = runner.verify()
+            elif isinstance(runner, MySQLMigrationRunner):
+                result = runner.plan(require_existing_database=True)
+            else:
+                result = runner.plan()
+        except MigrationError as error:
+            _refused(error, settings)
         _write_payload(result)
+
+
+def _refused(error: MigrationError, settings: ServerSettings) -> NoReturn:
+    """Report a declaration the database does not store, naming the start that records it where the next start does.
+
+    Until then the read-only commands report the change as blocked, and nothing else an operator sees before
+    restarting says that starting the Server is all the change needs.
+    """
+    message = str(error)
+    if error.code == "incompatible_processing_configuration" and next_start_adopts(settings):
+        message += " The next server start records a change that only adds capabilities."
+    _fail(error.code, message)
 
 
 def _environment_file(env_file: Path | None) -> Path | None:
@@ -439,7 +458,7 @@ def _operator_errors() -> Iterator[None]:
         )
 
 
-def _fail(code: str, message: str, **details: object) -> None:
+def _fail(code: str, message: str, **details: object) -> NoReturn:
     typer.echo(json.dumps({"state": "blocked", "error": code, "message": message, **details}))
     raise typer.Exit(code=1)
 

@@ -256,6 +256,21 @@ def _adopt_capability_widening(error, runner, settings, database, profile):
     return runner.plan()
 
 
+def next_start_adopts(settings) -> bool:
+    """Whether the next start records the configured declaration: a capability widening on SQLite or embedded seekDB.
+
+    This is the rule ``_adopt_capability_widening`` applies when a start meets the refusal of such a declaration.
+    """
+    from powercontext.builtin.persistence.processing_migration import widens_capabilities
+
+    from .deployment import _migration_configuration
+
+    return settings.database.kind in {"sqlite", "seekdb"} and widens_capabilities(
+        _persisted_processing_manifest(settings.database),
+        _migration_configuration(settings)["processing_manifest"],
+    )
+
+
 def _check_unmanaged_optional_profile(database):
     """Preserve existing optional-profile bootstrap without adopting managed storage.
 
