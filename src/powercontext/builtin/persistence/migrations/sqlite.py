@@ -356,13 +356,13 @@ class SQLiteMigrationRunner:
         def connect() -> sqlite3.Connection:
             driver = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=0)
             if self.bundle.vector_profile is not None:
-                import sqlite_vec
+                from powercontext.builtin.persistence.sqlite.profile import load_sqlite_vec
 
-                driver.enable_load_extension(True)
                 try:
-                    sqlite_vec.load(driver)
-                finally:
-                    driver.enable_load_extension(False)
+                    load_sqlite_vec(driver)
+                except BaseException:
+                    driver.close()
+                    raise
             return driver
 
         engine = create_engine("sqlite://", creator=connect)
