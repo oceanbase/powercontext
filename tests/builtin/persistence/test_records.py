@@ -20,7 +20,9 @@ from collections import defaultdict
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import cast
 
+import aiosqlite
 import pytest
 from pydantic import JsonValue, ValidationError
 from sqlalchemy import event, func, insert, select, update
@@ -33,6 +35,7 @@ from powercontext.builtin.artifacts.experience import Experience
 from powercontext.builtin.artifacts.handoff import Handoff
 from powercontext.builtin.artifacts.skill import Skill
 from powercontext.builtin.persistence.artifacts import ArtifactRepository
+from powercontext.builtin.persistence.atomic_memory_index import load_verification_tags
 from powercontext.builtin.persistence.cursor_codec import SignedCursorCodec
 from powercontext.builtin.persistence.errors import InvalidStoredPayloadError
 from powercontext.builtin.persistence.experience_index import (
@@ -244,6 +247,47 @@ def test_projection_verification_batches_nonlocking_reads_across_scopes() -> Non
                 )
                 report = await verify_atomic_memory_current(connection, index, batch_size=3)
                 assert report.errors == ("left/mem-1: projection differs: tag_keys",)
+
+    asyncio.run(scenario())
+
+
+def test_sqlite_verification_tag_page_work_is_bounded_by_requested_memories() -> None:
+    async def scenario() -> None:
+        async with _atomic_record_services() as (contexts, records, _, _):
+            labels = tuple(f"tag-{i:02d}" for i in range(16))
+
+            async def add_tagged_memory(scope: str) -> tuple[str, str]:
+                memory = await records.create_artifact(scope, "atomic-memory", ArtifactWrite(content=_memory_content()))
+                target = ArtifactTagTarget(family="atomic-memory", artifact_id=memory.artifact_id)
+                empty = await records.get_tags(scope, target)
+                await records.replace_tags(scope, target, labels, expected_etag=empty.etag)
+                return scope, memory.artifact_id
+
+            async def read_steps(page: list[tuple[str, str]]) -> int:
+                # Count SQLite VM instructions, independent of machine speed and SQL round trips.
+                steps = 0
+
+                def count_step() -> int:
+                    nonlocal steps
+                    steps += 1
+                    return 0
+
+                async with contexts.database.transaction() as connection:
+                    driver = cast(aiosqlite.Connection, (await connection.get_raw_connection()).driver_connection)
+                    await driver.set_progress_handler(count_step, 1)
+                    try:
+                        assert await load_verification_tags(connection, page) == dict.fromkeys(page, labels)
+                    finally:
+                        await driver.set_progress_handler(count_step, 0)
+                return steps
+
+            single = [await add_tagged_memory("left") for _ in range(3)]
+            mixed = [*single, await add_tagged_memory("right")]
+            before = [await read_steps(page) for page in (single, mixed)]
+            for _ in range(24):
+                await add_tagged_memory("left")
+            for page, baseline in zip((single, mixed), before, strict=True):
+                assert 0 < await read_steps(page) <= 2 * baseline
 
     asyncio.run(scenario())
 

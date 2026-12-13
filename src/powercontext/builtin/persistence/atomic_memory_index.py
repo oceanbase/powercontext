@@ -18,13 +18,14 @@ from __future__ import annotations
 
 import json
 import math
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel
-from sqlalchemy import Table, bindparam, delete, func, inspect, or_, select, text, tuple_, update
+from sqlalchemy import Table, and_, bindparam, delete, func, inspect, or_, select, text, tuple_, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -468,15 +469,28 @@ def _atomic_tag_query():
     )
 
 
+def _tag_ids_in_scope(scope_id: str, artifact_ids: Sequence[str]):
+    columns = ARTIFACT_TAGS_TABLE.c
+    return and_(columns.scope_id == scope_id, columns.artifact_id.in_(artifact_ids))
+
+
 async def load_verification_tags(
     connection: AsyncConnection, identities: Sequence[tuple[str, str]]
 ) -> dict[tuple[str, str], tuple[str, ...]]:
     """Read one bounded verification page across Scopes, including untagged identities."""
     tags: dict[tuple[str, str], list[str]] = {key: [] for key in identities}
     if tags:
-        columns = ARTIFACT_TAGS_TABLE.c
-        statement = _atomic_tag_query().where(tuple_(columns.scope_id, columns.artifact_id).in_(identities))
-        for scope_id, artifact_id, tag_key in await connection.execute(statement):
+        if connection.dialect.name == "sqlite":
+            # Tuple IN can scan every tag in a Scope on each page. Grouping the bounded
+            # page keeps artifact_id in the index lookup, still in one round trip.
+            by_scope: dict[str, list[str]] = defaultdict(list)
+            for scope_id, artifact_id in tags:
+                by_scope[scope_id].append(artifact_id)
+            predicate = or_(*(_tag_ids_in_scope(scope, ids) for scope, ids in by_scope.items()))
+        else:
+            columns = ARTIFACT_TAGS_TABLE.c
+            predicate = tuple_(columns.scope_id, columns.artifact_id).in_(identities)
+        for scope_id, artifact_id, tag_key in await connection.execute(_atomic_tag_query().where(predicate)):
             tags[scope_id, artifact_id].append(tag_key)
     return {key: tuple(values) for key, values in tags.items()}
 
@@ -495,8 +509,7 @@ async def load_atomic_memory_tags_many(
     identities = tuple(tags)
     for offset in range(0, len(identities), SELECTION_BATCH_SIZE):
         statement = _atomic_tag_query().where(
-            ARTIFACT_TAGS_TABLE.c.scope_id == scope_id,
-            ARTIFACT_TAGS_TABLE.c.artifact_id.in_(identities[offset : offset + SELECTION_BATCH_SIZE]),
+            _tag_ids_in_scope(scope_id, identities[offset : offset + SELECTION_BATCH_SIZE])
         )
         if for_update:
             statement = statement.with_for_update()
