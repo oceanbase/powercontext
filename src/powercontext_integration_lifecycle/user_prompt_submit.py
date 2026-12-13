@@ -443,7 +443,7 @@ def _post_json(
             result = json.loads(_read_response(response, deadline=request_deadline))
     except HTTPError as error:
         try:
-            error_body = _read_response(error, deadline=request_deadline, chunk_bytes=1)
+            error_body = _read_response(error, deadline=request_deadline)
         except (OSError, HTTPException) as failure:
             # A stalled, reset, or truncated body is a transport failure, as it is for a successful response.
             raise _ServerUnavailableError from failure

@@ -38,6 +38,7 @@ from powercontext.plugins import ArtifactPlugin, ArtifactPluginSpec, PluginSpec,
 
 CHECK_TIMEOUT_SECONDS = 60
 ENTRY_FILE = "plugin.py"
+IGNORE_FILE = ".pluginignore"
 _NAME = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
 # MCP clients commonly reject longer tool names.
 MCP_TOOL_NAME_LIMIT = 64
@@ -80,20 +81,70 @@ def mcp_tool_name(plugin: str, handler: str) -> str:
     return f"{plugin}__{handler}"
 
 
+def _ignore_file_lines(root: Path) -> list[str]:
+    path = root / IGNORE_FILE
+    if not path.is_symlink() and not path.exists():
+        return []
+    if path.is_symlink():
+        # The same limits as any link in a version, checked before the link's content is read.
+        try:
+            target = path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            raise PluginConfigError(f"{IGNORE_FILE} is a link that cannot be resolved") from None  # noqa: TRY003
+        if not target.is_relative_to(root):
+            raise PluginConfigError(f"{IGNORE_FILE} links outside the plugin directory")  # noqa: TRY003
+    if not path.is_file():
+        raise PluginConfigError(f"{IGNORE_FILE} is not a file")  # noqa: TRY003
+    try:
+        return path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        raise PluginConfigError(f"{IGNORE_FILE} cannot be read as UTF-8 text") from None  # noqa: TRY003
+
+
+def ignored_entries(root: Path) -> frozenset[str]:
+    """The top-level names a plugin's ``.pluginignore`` keeps out of its versions.
+
+    One name per line; blank lines and lines starting with ``#`` are skipped, and a trailing slash
+    is allowed. A name is a single entry of the plugin directory, not a path or a pattern, so what
+    a version leaves out can be read off the file. A name that matches nothing is allowed: a
+    deployer may install the plugin without its development files.
+    """
+
+    names: set[str] = set()
+    for number, line in enumerate(_ignore_file_lines(root), start=1):
+        name = line.strip()
+        if not name or name.startswith("#"):
+            continue
+        name = name.removesuffix("/")
+        if not name or name in {".", ".."} or any(character in name for character in "/\\*?["):
+            raise PluginConfigError(f"{IGNORE_FILE} line {number} is not the name of a top-level entry")  # noqa: TRY003
+        if name in {ENTRY_FILE, IGNORE_FILE}:
+            raise PluginConfigError(f"{IGNORE_FILE} line {number} cannot ignore {name}")  # noqa: TRY003
+        if name in names:
+            raise PluginConfigError(f"{IGNORE_FILE} line {number} repeats an entry")  # noqa: TRY003
+        names.add(name)
+    return frozenset(names)
+
+
 def version_files(directory: Path) -> list[tuple[PurePosixPath, Path]]:
     """Every file of a plugin version, by relative path, with the file that holds its content.
 
     Symbolic links count as the files and directories they lead to, so a version copied from this
     list holds no links. Links must stay inside the plugin directory: a version never includes
     files from elsewhere, which plugin pages could otherwise serve.
+
+    Top-level entries named in ``.pluginignore`` are left out without being read, so development
+    files next to the plugin neither change its fingerprint nor reach its snapshot. The file itself
+    is part of the version: changing what is ignored is a new version.
     """
 
     root = directory.resolve()
+    ignored = ignored_entries(root)
     files: list[tuple[PurePosixPath, Path]] = []
 
     def walk(real: Path, relative: PurePosixPath, ancestors: frozenset[Path]) -> None:
         for entry in sorted(real.iterdir(), key=lambda item: item.name):
-            if entry.name == "__pycache__":
+            if entry.name == "__pycache__" or (real == root and entry.name in ignored):
                 continue
             try:
                 target = entry.resolve(strict=entry.is_symlink())
@@ -130,6 +181,8 @@ def load_module(directory: Path, name: str) -> ModuleType:
     path = root / ENTRY_FILE
     if not path.is_file():
         raise PluginConfigError(f"the plugin directory has no {ENTRY_FILE}")  # noqa: TRY003
+    # Read before any plugin code runs, as a Server scan does: an invalid ignore file fails the load by itself.
+    ignored = ignored_entries(root)
     module_name = f"powercontext_plugin_{name.replace('-', '_')}"
     spec = importlib.util.spec_from_file_location(module_name, path)
     if spec is None or spec.loader is None:
@@ -139,8 +192,22 @@ def load_module(directory: Path, name: str) -> ModuleType:
     # Plugins may import sibling modules from their own directory.
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
+    before = set(sys.modules)
     spec.loader.exec_module(module)
+    # A version snapshot holds no ignored entries, so importing from one fails there. A directory loaded as it is,
+    # as on a device, still has them on disk; refusing the import here keeps the two from disagreeing. Only what
+    # this import brought in counts: tests kept in an ignored directory are already imported when they load the plugin.
+    imported = [loaded for key, loaded in list(sys.modules.items()) if key not in before]
+    for entry in sorted(ignored):
+        if any(_is_inside(loaded, root / entry) for loaded in imported):
+            raise PluginConfigError(f"{ENTRY_FILE} imports from {entry}, which {IGNORE_FILE} ignores")  # noqa: TRY003
     return module
+
+
+def _is_inside(module: ModuleType, location: Path) -> bool:
+    # A package without ``__init__.py`` has no file, only the directories it spans.
+    origins = [getattr(module, "__file__", None), *getattr(module, "__path__", ())]
+    return any(isinstance(origin, str) and Path(origin).is_relative_to(location) for origin in origins)
 
 
 def load_plugin(directory: Path, name: str | None = None) -> tuple[PluginManifest, ArtifactPlugin | SourcePlugin]:
@@ -237,6 +304,10 @@ def _check_routes_and_pages(directory: Path, name: str, spec: PluginSpec) -> Non
             # A tool's arguments are its path parameters next to `query` and `body`.
             raise PluginConfigError("MCP routes cannot name a path parameter query or body")  # noqa: TRY003
     if spec.pages is not None:
+        # Pages are served from the version snapshot, which holds no ignored entries. The entry file is part of
+        # the path because pages.directory may be the plugin directory itself.
+        if (PurePosixPath(spec.pages.directory) / spec.pages.entry).parts[0] in ignored_entries(directory.resolve()):
+            raise PluginConfigError(f"pages are under an entry that {IGNORE_FILE} ignores")  # noqa: TRY003
         pages = (directory.resolve() / spec.pages.directory).resolve()
         if not pages.is_relative_to(directory.resolve()) or not (pages / spec.pages.entry).is_file():
             raise PluginConfigError("pages.entry must be a file inside pages.directory")  # noqa: TRY003

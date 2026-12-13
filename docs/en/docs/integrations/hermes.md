@@ -2,6 +2,7 @@
 title: Hermes
 description: Install the Hermes MemoryProvider and slash-command companion, then connect them to PowerContext Server.
 status: community
+icon: hermes
 ---
 
 # Hermes
@@ -143,7 +144,7 @@ Disabling generation does not disable Source capture; accepting a Source does no
 When Hermes sends its model requests through the PowerContext gateway, the gateway prepares and injects context for
 each model request and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards
 and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP 422 and
-the gateway returns HTTP 503 `gate_paused`. The provider's recall appends such a block to each prompt, so turn recall
+the Gateway returns a non-retryable HTTP 400 `gate_rejected` with `reason_codes: ["context-binding-required"]`. The provider's recall appends such a block to each prompt, so turn recall
 off. Turn off turn capture as well, because the gateway captures the turns instead. Keep the defaults where Hermes
 calls its model directly, because the gateway does not carry that traffic.
 

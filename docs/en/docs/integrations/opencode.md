@@ -2,6 +2,7 @@
 title: OpenCode
 description: Install the PowerContext OpenCode plugin and configure automatic recall, prompt capture, and authenticated Server access.
 status: community
+icon: opencode
 ---
 
 # OpenCode
@@ -125,7 +126,9 @@ With recall off, prompt-time context comes only from the gateway. `POWERCONTEXT_
 OpenCode provider that points at the gateway, by its key under `provider` in the OpenCode configuration. While recall
 is off, the plugin sends the Session's Scope, the one its `pc_*` tools use, as `X-PowerContext-Scope-ID` on every model
 request to that provider. The gateway then prepares, checks, and captures each turn in that Scope instead of
-`PC_GATEWAY_DEFAULT_SCOPE`. Requests to any other provider carry no Scope header. A Session keeps the Scope it resolved
+`PC_GATEWAY_DEFAULT_SCOPE`. Requests to any other provider carry no Scope header, so name only the gateway's provider:
+while recall is off, a provider named here by mistake receives the Session's Scope ID in that header.
+A Session keeps the Scope it resolved
 first, so all of its requests select the same Scope, also after a resume. Even with recall and capture both off, the
 plugin resolves the Scope each time OpenCode reports that the Session was created or updated, which can happen several
 times in one turn, and whenever it needs the Scope and has none cached, for example after a restart or a failed

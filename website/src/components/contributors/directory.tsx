@@ -350,6 +350,9 @@ export function Directory({ people, lang }: { people: Contributor[]; lang: Langu
   };
 
   const label = (r: Role) => (r === 'All' ? (zh ? '全部' : 'All') : r);
+  const flipFront = zh ? '翻面' : 'Flip card';
+  const flipBack = zh ? '查看正面' : 'Show front';
+  const flipLabel = back ? flipBack : flipFront;
   const window_ = found
     .map((person, i) => ({ person, i }))
     .filter(({ i }) => Math.abs(i - center) <= REACH);
@@ -502,22 +505,36 @@ export function Directory({ people, lang }: { people: Contributor[]; lang: Langu
               <button type="button" disabled={count < 2} onClick={() => step(-1)} aria-label={zh ? '上一张' : 'Previous card'}>
                 <ChevronLeft aria-hidden size={16} strokeWidth={1.75} />
               </button>
-              <button type="button" onClick={() => setBack(!back)}>
-                <FlipHorizontal2 aria-hidden size={15} strokeWidth={1.75} />
-                {back ? (zh ? '查看正面' : 'Show front') : zh ? '翻面' : 'Flip card'}
+              <button
+                type="button"
+                className={styles.flipButton}
+                onClick={() => setBack(!back)}
+                aria-pressed={back}
+                aria-label={flipLabel}
+              >
+                <span className={styles.flipFace} aria-hidden={back} data-hidden={back || undefined}>
+                  <FlipHorizontal2 aria-hidden size={15} strokeWidth={1.75} />
+                  {flipFront}
+                </span>
+                <span className={styles.flipFace} aria-hidden={!back} data-hidden={!back || undefined}>
+                  <FlipHorizontal2 aria-hidden size={15} strokeWidth={1.75} />
+                  {flipBack}
+                </span>
               </button>
               <button type="button" disabled={count < 2} onClick={() => step(1)} aria-label={zh ? '下一张' : 'Next card'}>
                 <ChevronRight aria-hidden size={16} strokeWidth={1.75} />
               </button>
             </div>
-            <button type="button" className={styles.accent} disabled={count < 2} onClick={draw}>
-              <Shuffle aria-hidden size={15} strokeWidth={1.75} />
-              {zh ? '抽一张卡' : 'Draw a card'}
-            </button>
-            <Link href={profilePath(lang, found[index].login)}>
-              {zh ? '查看个人页' : 'Open profile'}
-              <ArrowUpRight aria-hidden size={15} strokeWidth={1.75} />
-            </Link>
+            <div className={styles.controlPair}>
+              <button type="button" className={styles.accent} disabled={count < 2} onClick={draw}>
+                <Shuffle aria-hidden size={15} strokeWidth={1.75} />
+                {zh ? '抽一张卡' : 'Draw a card'}
+              </button>
+              <Link href={profilePath(lang, found[index].login)}>
+                {zh ? '查看个人页' : 'Open profile'}
+                <ArrowUpRight aria-hidden size={15} strokeWidth={1.75} />
+              </Link>
+            </div>
           </div>
         </section>
       ) : (

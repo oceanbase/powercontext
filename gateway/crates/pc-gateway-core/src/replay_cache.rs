@@ -37,6 +37,7 @@ pub(crate) const MAX_REPLAY_MS: u64 = 5 * 60 * 1000;
 pub(crate) struct PreparedBlock {
     pub block: String,
     pub binding: String,
+    pub rewritten_query: Option<String>,
 }
 
 struct Entry {
@@ -137,6 +138,7 @@ mod tests {
         Some(PreparedBlock {
             block: text.into(),
             binding: "b".into(),
+            rewritten_query: None,
         })
     }
 

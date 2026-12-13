@@ -13,10 +13,12 @@
 # limitations under the License.
 
 import asyncio
+import gc
 import logging
 import os
 import re
 import shlex
+import weakref
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -1433,3 +1435,35 @@ def test_server_settings_default_oceanbase_database(monkeypatch) -> None:
     settings = ServerSettings()
     assert isinstance(settings.database, OceanBaseConfig)
     assert "/powercontext?charset=utf8mb4" in settings.database.url.get_secret_value()
+
+
+def test_rejected_domain_requests_do_not_retain_closed_applications(tmp_path, caplog):
+    def reject_request(index):
+        app = create_server_app(
+            settings=ServerSettings(
+                database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / f'rejected-{index}.db'}"),
+                mcp=McpConfig(enabled=False),
+            )
+        )
+        with TestClient(app) as client:
+            runtime = app.state.application
+            references = (weakref.ref(app), weakref.ref(runtime), weakref.ref(runtime.primary_database))
+            response = client.post(
+                "/v1/scopes",
+                json={
+                    "title": "Rejected scope",
+                    "summary": "Duplicate context references",
+                    "idempotency_key": "rejected-scope",
+                    "context_references": ["scope-one", "scope-one"],
+                },
+            )
+            assert response.status_code == 422, response.text
+            assert response.json()["error"]["code"] == "invalid_request"
+        return references
+
+    # Pytest's captured exception records deliberately retain their tracebacks.
+    # Exercise request ownership independently of that diagnostic retention.
+    with caplog.at_level(logging.CRITICAL, logger="powercontext.server.app"):
+        references = [reference for index in range(3) for reference in reject_request(index)]
+    gc.collect()
+    assert all(reference() is None for reference in references)

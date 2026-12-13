@@ -1,0 +1,67 @@
+# Copyright (c) 2026 OceanBase.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import asyncio
+import json
+import threading
+from pathlib import Path
+
+import pytest
+
+from powercontext.server.authentication import MultiBearerAuthenticationProvider
+
+
+def test_timed_out_identity_probes_share_the_inflight_read_and_observe_rotation(tmp_path, monkeypatch):
+    path = tmp_path / "identities.json"
+    identity = {"credential_id": "client", "token_digest": "0" * 64, "subject": {"type": "service", "id": "client"}}
+    valid = json.dumps({"identities": [identity]})
+    path.write_text(valid)
+    path.chmod(0o600)
+    provider = MultiBearerAuthenticationProvider(path)
+
+    async def scenario():
+        started = asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+        read_text = Path.read_text
+        reads = []
+
+        def read(file, *args, **kwargs):
+            if file == path:
+                reads.append(file)
+                loop.call_soon_threadsafe(started.set)
+                assert release.wait(10)
+            return read_text(file, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read)
+        first = asyncio.create_task(provider.readiness())
+        try:
+            await asyncio.wait_for(started.wait(), timeout=10)
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(first, timeout=0.02)
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(provider.readiness(), timeout=0.02)
+            remaining = [asyncio.create_task(provider.readiness()) for _ in range(2)]
+            await asyncio.sleep(0)
+        finally:
+            release.set()
+
+        assert all(result.ready for result in await asyncio.gather(*remaining))
+        assert reads == [path]
+        path.write_text("{}")
+        assert not (await provider.readiness()).ready
+        path.write_text(valid)
+        assert (await provider.readiness()).ready
+
+    asyncio.run(scenario())
