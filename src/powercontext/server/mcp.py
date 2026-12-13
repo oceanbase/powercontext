@@ -238,6 +238,7 @@ _MCP_REVIEW_WRITE_OPERATION_IDS = frozenset({
     REVISE_CANDIDATE.operation_id,
 })
 _MCP_CONTENT_ETAG_OPERATION_IDS = frozenset({GET_ARTIFACT.operation_id, REPLACE_ARTIFACT.operation_id})
+_PUBLICATION_REPORT_NOTE = " Inspect the returned status and exact artifact reference when reporting publication."
 # Operation-specific guidance that MCP_GUIDANCE cannot hold within host instruction limits.
 _MCP_GUIDANCE_NOTES = {
     PROPOSE_EXPERIENCE.operation_id: " Use for caller-authored content; generate_experience synthesizes from evidence.",
@@ -250,6 +251,8 @@ _MCP_GUIDANCE_NOTES = {
         " Prepared content is not proof of injection, a committed milestone, acceptance, or work execution."
     ),
     QUERY_CODE.operation_id: " Code evidence is separate from durable history and grants no execution authority.",
+    GENERATE_EXPERIENCE.operation_id: _PUBLICATION_REPORT_NOTE,
+    GENERATE_SKILL.operation_id: _PUBLICATION_REPORT_NOTE,
 }
 
 
