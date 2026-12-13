@@ -34,6 +34,7 @@ from powercontext.builtin.artifacts.handoff import Handoff
 from powercontext.builtin.artifacts.skill import Skill
 from powercontext.builtin.persistence.artifacts import ArtifactRepository
 from powercontext.builtin.persistence.cursor_codec import SignedCursorCodec
+from powercontext.builtin.persistence.errors import InvalidStoredPayloadError
 from powercontext.builtin.persistence.experience_index import (
     ExperienceIndex,
     NoExperienceIndex,
@@ -192,7 +193,7 @@ def test_empty_tag_set_has_one_concurrent_winner_across_connections(tmp_path: Pa
     asyncio.run(scenario())
 
 
-def test_projection_verification_batches_nonlocking_tag_reads_by_scope_and_page() -> None:
+def test_projection_verification_batches_nonlocking_reads_across_scopes() -> None:
     async def scenario() -> None:
         async with _atomic_record_services() as (contexts, left, _, _):
             # Independent ID factories assign the same IDs in both scopes.
@@ -213,19 +214,27 @@ def test_projection_verification_batches_nonlocking_tag_reads_by_scope_and_page(
             index = contexts.atomic_memory.index
             async with contexts.database.transaction() as connection:
                 tag_reads = 0
+                reads = 0
 
                 @event.listens_for(connection.sync_connection, "before_execute")
                 def inspect_read(_connection, statement, _multiparams, _params, _options):
-                    nonlocal tag_reads
+                    nonlocal tag_reads, reads
+                    reads += 1
                     sql = str(statement.compile(dialect=mysql.dialect())).upper()
                     assert "FOR UPDATE" not in sql and "LOCK IN SHARE MODE" not in sql
                     if "FROM PC_ARTIFACT_TAGS" in sql:
                         tag_reads += 1
 
+                # Measure fixed admission costs and a single page, then allow one
+                # additional read each for authority, projections and tags on page two.
+                assert (await verify_atomic_memory_current(connection, index, batch_size=5)).ready
+                single_page_reads = reads
+                reads = tag_reads = 0
                 report = await verify_atomic_memory_current(connection, index, batch_size=3)
                 assert report.ready and report.counts["active_rows"] == 5, report.errors
                 # Page one spans both scopes. Page two contains two right-scope IDs.
-                assert tag_reads == 3
+                assert tag_reads == 2
+                assert reads <= single_page_reads + 3
                 event.remove(connection.sync_connection, "before_execute", inspect_read)
 
                 await connection.execute(
@@ -235,6 +244,58 @@ def test_projection_verification_batches_nonlocking_tag_reads_by_scope_and_page(
                 )
                 report = await verify_atomic_memory_current(connection, index, batch_size=3)
                 assert report.errors == ("left/mem-1: projection differs: tag_keys",)
+
+    asyncio.run(scenario())
+
+
+def test_verification_read_budget_is_independent_of_identities_in_one_page() -> None:
+    async def scenario() -> None:
+        async with _atomic_record_services() as (contexts, records, _, _):
+
+            async def verify(count: int) -> int:
+                async with contexts.database.transaction() as connection:
+                    reads = 0
+
+                    @event.listens_for(connection.sync_connection, "before_cursor_execute")
+                    def count_read(*_args):
+                        nonlocal reads
+                        reads += 1
+
+                    report = await verify_atomic_memory_current(connection, contexts.atomic_memory.index)
+                    assert report.ready and report.counts["active_rows"] == count
+                    return reads
+
+            await records.create_artifact("first", "atomic-memory", ArtifactWrite(content=_memory_content()))
+            budget = await verify(1)
+            for number in range(12):
+                await records.create_artifact(
+                    f"scope-{number}", "atomic-memory", ArtifactWrite(content=_memory_content())
+                )
+            assert await verify(13) <= budget
+
+    asyncio.run(scenario())
+
+
+def test_projection_verification_checks_inactive_bodies_and_continues_after_inactive_pages() -> None:
+    async def scenario() -> None:
+        async with _atomic_record_services() as (contexts, records, _, _):
+            for scope in ("first", "second"):
+                await records.create_artifact(scope, "atomic-memory", ArtifactWrite(content=_memory_content()))
+            index = contexts.atomic_memory.index
+            async with contexts.database.transaction() as connection:
+                await connection.execute(
+                    update(ARTIFACT_HEADS_TABLE)
+                    .where(ARTIFACT_HEADS_TABLE.c.scope_id == "first")
+                    .values(lifecycle_state="retired", governance_generation=1)
+                )
+                await connection.execute(index.table.delete().where(index.table.c.scope_id == "first"))
+                report = await verify_atomic_memory_current(connection, index, batch_size=1)
+                assert report.ready and report.counts["active_rows"] == 1
+                await connection.execute(
+                    update(ARTIFACTS_TABLE).where(ARTIFACTS_TABLE.c.scope_id == "first").values(content=b"{}")
+                )
+                with pytest.raises(InvalidStoredPayloadError):
+                    await verify_atomic_memory_current(connection, index, batch_size=1)
 
     asyncio.run(scenario())
 

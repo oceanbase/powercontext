@@ -24,7 +24,7 @@ from hashlib import sha256
 from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel
-from sqlalchemy import Table, bindparam, delete, func, inspect, or_, select, text, update
+from sqlalchemy import Table, bindparam, delete, func, inspect, or_, select, text, tuple_, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -270,6 +270,10 @@ class AtomicMemoryIndex(Protocol):
         self, connection: AsyncConnection, annotation: AtomicMemoryEvidenceAnnotation, /
     ) -> None: ...
 
+    async def read_evidence_projections(
+        self, connection: AsyncConnection, scope_id: str, references: Sequence[ArtifactRef], /
+    ) -> tuple[AtomicMemoryEvidenceAnnotation | None, ...]: ...
+
     async def read_evidence_projection(
         self, connection: AsyncConnection, scope_id: str, artifact_ref: ArtifactRef, /
     ) -> AtomicMemoryEvidenceAnnotation | None: ...
@@ -455,6 +459,28 @@ class AtomicMemoryProjectionPublisher:
         await self.index.delete(connection, scope_id, artifact_id)
 
 
+def _atomic_tag_query():
+    tags = ARTIFACT_TAGS_TABLE.c
+    return (
+        select(tags.scope_id, tags.artifact_id, tags.tag_key)
+        .where(tags.family == "atomic-memory", tags.target_type == "artifact", tags.target_id == tags.artifact_id)
+        .order_by(tags.scope_id, tags.artifact_id, tags.tag_key)
+    )
+
+
+async def load_verification_tags(
+    connection: AsyncConnection, identities: Sequence[tuple[str, str]]
+) -> dict[tuple[str, str], tuple[str, ...]]:
+    """Read one bounded verification page across Scopes, including untagged identities."""
+    tags: dict[tuple[str, str], list[str]] = {key: [] for key in identities}
+    if tags:
+        columns = ARTIFACT_TAGS_TABLE.c
+        statement = _atomic_tag_query().where(tuple_(columns.scope_id, columns.artifact_id).in_(identities))
+        for scope_id, artifact_id, tag_key in await connection.execute(statement):
+            tags[scope_id, artifact_id].append(tag_key)
+    return {key: tuple(values) for key, values in tags.items()}
+
+
 async def load_atomic_memory_tags(
     connection: AsyncConnection, scope_id: str, artifact_id: str, *, for_update: bool = False
 ) -> tuple[str, ...]:
@@ -468,16 +494,9 @@ async def load_atomic_memory_tags_many(
     tags: dict[str, list[str]] = {identity: [] for identity in artifact_ids}
     identities = tuple(tags)
     for offset in range(0, len(identities), SELECTION_BATCH_SIZE):
-        statement = (
-            select(ARTIFACT_TAGS_TABLE.c.artifact_id, ARTIFACT_TAGS_TABLE.c.tag_key)
-            .where(
-                ARTIFACT_TAGS_TABLE.c.scope_id == scope_id,
-                ARTIFACT_TAGS_TABLE.c.family == "atomic-memory",
-                ARTIFACT_TAGS_TABLE.c.artifact_id.in_(identities[offset : offset + SELECTION_BATCH_SIZE]),
-                ARTIFACT_TAGS_TABLE.c.target_type == "artifact",
-                ARTIFACT_TAGS_TABLE.c.target_id == ARTIFACT_TAGS_TABLE.c.artifact_id,
-            )
-            .order_by(ARTIFACT_TAGS_TABLE.c.artifact_id, ARTIFACT_TAGS_TABLE.c.tag_key)
+        statement = _atomic_tag_query().where(
+            ARTIFACT_TAGS_TABLE.c.scope_id == scope_id,
+            ARTIFACT_TAGS_TABLE.c.artifact_id.in_(identities[offset : offset + SELECTION_BATCH_SIZE]),
         )
         if for_update:
             statement = statement.with_for_update()
@@ -999,6 +1018,11 @@ class RelationalAtomicMemoryIndex:
         self, connection: AsyncConnection, annotation: AtomicMemoryEvidenceAnnotation, /
     ) -> None:
         await self._evidence.replace_projection(connection, annotation)
+
+    async def read_evidence_projections(
+        self, connection: AsyncConnection, scope_id: str, references: Sequence[ArtifactRef], /
+    ) -> tuple[AtomicMemoryEvidenceAnnotation | None, ...]:
+        return await self._evidence.read_projections(connection, scope_id, references)
 
     async def read_evidence_projection(
         self, connection: AsyncConnection, scope_id: str, artifact_ref: ArtifactRef, /
