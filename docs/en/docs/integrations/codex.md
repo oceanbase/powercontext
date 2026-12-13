@@ -598,6 +598,11 @@ and native MCP. Changing only a Hook URL variable does not change that native en
 replaces `.mcp.json`. Codex's own MCP policy still applies. See
 [Connect to a remote Server](../operate/connect-remote-server.md).
 
+If `PreToolUse` denies a tool call, a timeout or unavailable Server does not establish that a binding is missing.
+Check connectivity first. For `scope_not_found` (404), check the configured Scope and bindings. For
+`scope_binding_target_missing` (409), ask the operator to repair the saved binding. An invalid response is reported
+separately. Denials never include raw response bodies or transport exception messages.
+
 The outer Codex hook timeout is ten seconds. Recall, capture, and flush fail independently and never block Codex when
 the Server is unavailable or rejects authentication. Without an explicit Scope, the plugin resolves the Session
 binding, workspace binding, then Server default. Process-level settings must be present in the environment that starts

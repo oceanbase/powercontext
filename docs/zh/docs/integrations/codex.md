@@ -366,6 +366,7 @@ powercontext setup codex --remove
 | `POWERCONTEXT_CODEX_FLUSH_MAX_CALLS` | `4` | 每个提示词最多执行的 flush 次数 |
 
 - **传输**：Hook 默认允许环回 HTTP。远程 HTTP 需要显式同意，HTTPS 证书校验保持启用。setup 保存同意并更新已安装插件的 `.mcp.json`，Hook 和原生 MCP 都从该文件读取地址。只修改 Hook 的 URL 环境变量不会改变原生地址；升级覆盖 `.mcp.json` 后需重新运行 setup。Codex 自身的 MCP 策略仍然生效。见[连接远程 Server](../operate/connect-remote-server.md)。
+- **排查绑定错误**：`PreToolUse` 拒绝调用时，超时或 Server 不可用并不能证明缺少绑定，请先检查连接。遇到 `scope_not_found`（404）时检查配置的 Scope 和绑定。遇到 `scope_binding_target_missing`（409）时请运维人员修复已保存的绑定。Hook 单独提示响应格式错误，拒绝原因中不包含原始响应正文或传输异常消息。
 - **外层时限**：Codex Hook 的外层超时是十秒。Server 不可用或拒绝鉴权时，召回、采集和 flush 各自失败，不会阻塞 Codex。
 - **Scope 与进程环境**：未显式指定 Scope 时，插件依次解析 Session binding、workspace binding 和 Server 默认 Scope。进程级配置必须存在于启动 Codex 的环境中。Windows 上 setup 把鉴权写入用户环境，Desktop 仍需重启才能继承。
 
