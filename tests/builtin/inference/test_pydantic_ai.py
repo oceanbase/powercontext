@@ -29,7 +29,7 @@ from openai import AsyncOpenAI
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 from pydantic_ai import Embedder
 from pydantic_ai.embeddings import (
     EmbeddingModel as PydanticAIEmbeddingModelBase,
@@ -87,7 +87,9 @@ from powercontext.builtin.processing_diagnostics import (
     ProcessingFailureReason,
     ProcessingStage,
     classify_processing_error,
+    safe_log_fields,
 )
+from powercontext.server.logging import JsonFormatter
 
 
 @dataclass(frozen=True, slots=True)
@@ -947,6 +949,32 @@ def test_invalid_structured_output_maps_to_stable_error() -> None:
     asyncio.run(scenario())
 
 
+def test_invalid_output_logging_uses_only_declared_field_names() -> None:
+    class Output(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        answer: dict[str, int]
+
+    async def scenario() -> None:
+        generator = PydanticAIStructuredGenerator(
+            model=TestModel(custom_output_text='{"answer":{"PRIVATE_NESTED_KEY":"PRIVATE_VALUE"},"PRIVATE_EXTRA":0}'),
+            instructions="Return a value.",
+            input_type=Question,
+            output_type=Output,
+            limits=InferenceLimits(max_requests=1),
+        )
+        with pytest.raises(InvalidInferenceOutputError) as failure:
+            await generator.generate(Question("bounded evidence"))
+        diagnostics = classify_processing_error(failure.value)
+        record = logging.makeLogRecord({"msg": "Invalid model output", **safe_log_fields(diagnostics)})
+        formatted = JsonFormatter().format(record)
+        assert "PRIVATE_" not in formatted
+        payload = json.loads(formatted)
+        assert payload["validation_rule"] in {"int_parsing", "extra_forbidden"}
+        assert set(payload["invalid_fields"].split(",")) == {"answer", "<unknown>"}
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("budget_binding", ["none", "generator", "exchange"])
 @pytest.mark.parametrize("allow_continuations", [False, True])
 def test_instrumented_generation_spans_exclude_schema_retry_content(
@@ -1332,7 +1360,7 @@ def test_generation_does_not_reuse_truncation_evidence_across_retries(final_resp
                 assert diagnostics.reason is ProcessingFailureReason.TIMEOUT
                 assert diagnostics.provider_request_id is None
             else:
-                assert diagnostics.reason is ProcessingFailureReason.SCHEMA_INVALID
+                assert diagnostics.reason is ProcessingFailureReason.JSON_INVALID
                 assert diagnostics.provider_request_id == "second-stop"
                 assert diagnostics.finish_reason == "stop"
                 assert "private-invalid-json" not in repr(diagnostics)
@@ -1376,9 +1404,7 @@ def test_concurrent_generation_keeps_response_evidence_separate() -> None:
             assert diagnostics.provider_request_id == f"req-{finish}"
             assert diagnostics.finish_reason == finish
             assert diagnostics.reason is (
-                ProcessingFailureReason.OUTPUT_TRUNCATED
-                if finish == "length"
-                else ProcessingFailureReason.SCHEMA_INVALID
+                ProcessingFailureReason.OUTPUT_TRUNCATED if finish == "length" else ProcessingFailureReason.JSON_INVALID
             )
 
         await asyncio.wait_for(asyncio.gather(generate("length"), generate("stop")), timeout=5)
@@ -1428,7 +1454,7 @@ def test_generation_continuation_uses_terminal_response_evidence(final_response:
             assert diagnostics.reason is (
                 ProcessingFailureReason.OUTPUT_TRUNCATED
                 if final_response == "length"
-                else ProcessingFailureReason.SCHEMA_INVALID
+                else ProcessingFailureReason.JSON_INVALID
             )
         assert calls == 2
 
@@ -1821,5 +1847,62 @@ def test_embedding_rejects_even_empty_input_overrides_without_a_budget(input_ove
         with pytest.raises(PydanticAIConfigurationError) as rejected:
             await adapter.embed(("ok",))
         assert rejected.value.code == "embedding-input-override"
+
+    asyncio.run(scenario())
+
+
+def test_embedding_adapter_slices_batches_within_batch_token_limit() -> None:
+    from powercontext.builtin.inference.budget import EmbeddingBudget
+
+    async def scenario():
+        recording = RecordingEmbeddingModel()
+        adapter = PydanticAIEmbeddingModel(
+            embedder=Embedder(recording),
+            profile=TEST_PROFILE,
+            batch_size=10,
+            budget=EmbeddingBudget(max_input_tokens_per_text=4, max_input_tokens_per_batch=6),
+        )
+        result = await adapter.embed(("abcdefgh", "abcdefgh", "abcdefgh", "abcdefgh"))
+        assert len(result.vectors) == 4
+        assert [len(call) for call in recording.calls] == [3, 1]
+
+    asyncio.run(scenario())
+
+
+def test_embedding_adapter_applies_timeout_per_provider_batch() -> None:
+    class SlowRecordingModel(RecordingEmbeddingModel):
+        def __init__(self, delays: list[float]) -> None:
+            super().__init__()
+            self._delays = list(delays)
+
+        async def embed(self, inputs, *, input_type, settings=None):
+            await asyncio.sleep(self._delays.pop(0))
+            return await super().embed(inputs, input_type=input_type, settings=settings)
+
+    async def scenario() -> None:
+        # Two 80 ms batches exceed one 120 ms deadline cumulatively, yet each fits independently.
+        timely = SlowRecordingModel([0.08, 0.08])
+        adapter = PydanticAIEmbeddingModel(
+            embedder=Embedder(timely),
+            profile=TEST_PROFILE,
+            batch_size=1,
+            limits=InferenceLimits(timeout_seconds=0.12),
+        )
+        result = await adapter.embed(("first", "second"))
+        assert len(result.vectors) == 2
+        assert result.usage.requests == 2
+
+        # A single batch exceeding the deadline still raises InferenceTimeoutError and retains prior usage.
+        slow_second = SlowRecordingModel([0.02, 0.25])
+        failing = PydanticAIEmbeddingModel(
+            embedder=Embedder(slow_second),
+            profile=TEST_PROFILE,
+            batch_size=1,
+            limits=InferenceLimits(timeout_seconds=0.1),
+        )
+        with pytest.raises(InferenceTimeoutError) as timed_out:
+            await failing.embed(("first", "second"))
+        assert timed_out.value.usage is not None
+        assert timed_out.value.usage.requests == 1
 
     asyncio.run(scenario())
