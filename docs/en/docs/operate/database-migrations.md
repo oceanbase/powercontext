@@ -705,6 +705,40 @@ then upgrades the restored copy and verifies target reads, retrieval and new wri
 their separate immutable caches as well. This exercise is specific to SQLite; it does not verify seekDB or
 OceanBase backup restoration. Keep the original recovery point until your own restored deployment is verified.
 
+### Operator-managed recovery when Fork is unavailable
+
+Use `--backup manual` only after the database operator has completed and checked a recovery point with the procedure
+supported for the actual engine and version. Stop every PowerContext writer first. Retain the backup outside the target
+database, record its identifier with `--backup-ref`, and keep it until recovery has been rehearsed. The manual policy
+records your declaration; it does not validate the backup, its consistency, or its ability to restore the configured
+database. Migration success and recovery verification are separate results.
+
+For OceanSeek 4.6.3, the #3180 trial on build `482026112114` populated the `v1_5_0_006` schema with two Artifact
+revisions and embeddings disabled. Table Fork created seven copies, then failed on `pc_artifacts` (error 1235); other
+tables reference it with foreign keys. A separate parent/child database Fork also failed. Do not use either Fork method
+for that schema. OceanSeek documents [tenant-level physical backup](https://docs.oceanbase.com/oceanseek/V4.6.3-physical-backup-restore-overview) as data backup plus log archiving, and tenant-level
+restore to a rebuilt tenant. Have the DBA configure and verify both backup and archive, restore the tenant into an
+isolated destination using the matching release procedure, and confirm the restored database and application data
+before routing service traffic. Tenant restore affects the tenant rather than just PowerContext's database; coordinate
+all tenant users and preserve encryption keys/configuration required by the deployment. The reported trial did not
+complete migration or restoration, so it is incompatibility evidence, not a recovery rehearsal.
+
+For OceanBase MySQL tenants, use the supported [tenant-level physical backup and restore procedure](https://docs.oceanbase.com/oceanbase-database/V4.6.0-physical-backup-restore-overview) with data backup and
+log archiving. A tenant restore covers other databases and users in that tenant, so coordinate the blast radius and
+restore destination with the DBA. Do not substitute table-level restore for a complete PowerContext recovery: supported
+versions differ, and the documented OceanBase V4.6.0 table restore does not support vector indexes. For seekdb, use
+only the backup/restore method documented for the deployed server or embedded engine version, and rehearse restoration
+with the same engine format and configured database name. This repository has no populated managed-database restore
+acceptance for seekdb or OceanBase; the installed-release tests use disposable databases and explicitly skip backup.
+
+Before applying a manual plan, the operator should: stop all writers; create and inspect an engine-supported consistent
+backup; record the backup ID; plan and apply with `--backup manual`, `--backup-confirmed`, and the maintenance
+confirmation; then run `verify`. To validate recovery, restore a copy into an isolated compatible target and check
+constraints, FULLTEXT/vector definitions and index usability, pre-upgrade rows, and an exact historical Artifact
+revision through the source release. Keep this restore verification result separate from `db-migrate apply` success.
+If the engine cannot provide a rehearsed method that meets the deployment's recovery objective, do not upgrade that
+database under the manual policy.
+
 A separate `BackupProvider` reuses backend settings and maintenance connections. SQLite uses Online Backup API to create
 an independent file, including committed WAL, and checks integrity. seekdb and OceanBase executors reuse
 `ForkBackupProvider`, preferring native `FORK DATABASE`. The current executor rejects automatic `FORK TABLE`: enabling
@@ -725,6 +759,14 @@ subsequent DDL limits, and restoration. Several table Forks do not automatically
 shares underlying storage and does not protect against disk failure. A simple-table Fork probe does not establish
 recovery of this four-table bundle. Full Fork restoration acceptance remains outstanding for OceanBase; an implemented
 provider is not a production-upgrade guarantee.
+
+Fork remains available only for an exact engine, version, and schema with release-owned evidence. PowerContext's current
+schema includes Artifact foreign-key dependencies and may include FULLTEXT and vector indexes. OceanSeek 4.6.3 evidence
+shows table Fork failing on the referenced `pc_artifacts` table and a parent/child database Fork failing; there is no
+accepted Fork workflow for that schema. The adapter rejects unaccepted combinations before creating Fork objects.
+[OceanBase AI Database V4.6.3 table Fork](https://docs.oceanbase.com/oceanbase-ai-database/V4.6.3-data-branching-fork-table) explicitly excludes tables with foreign keys and HNSW/IVF vector indexes;
+table-level restore limitations are separate from Fork limitations and must not be conflated. Fork after-creation DDL,
+restart behavior, and restoration to the configured target remain acceptance requirements on every backend.
 
 Retain old business tables, Fork recovery points, and SQLite backups during this upgrade. Migration success, normal
 startup, and retry do not delete them. A later independent revision removes old tables; explicit maintenance removes
