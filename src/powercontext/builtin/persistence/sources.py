@@ -143,6 +143,14 @@ class StoredSource(BaseModel):
 
 
 @dataclass(frozen=True, slots=True)
+class _PreparedSource:
+    source: Source
+    ref: SourceRef
+    material: dict[str, JsonValue]
+    payload: bytes
+
+
+@dataclass(frozen=True, slots=True)
 class _SourceReadSet:
     connection: AsyncConnection
     transaction: AsyncTransaction | None
@@ -212,15 +220,16 @@ class SourceRepository:
             return ()
         _require_identity("scope_id", scope_id, MAX_SCOPE_ID_LENGTH)
         saved_at = datetime.now(UTC)
-        prepared = tuple((source, *self._encode(source, saved_at=saved_at)) for source in sources)
+        prepared = tuple(self._encode(source, saved_at=saved_at) for source in sources)
 
         position = await _lock_journal_head(connection, scope_id)
-        existing = await self._existing_many(connection, scope_id, tuple(ref for _, ref, _ in prepared))
+        existing = await self._existing_many(connection, scope_id, tuple(item.ref for item in prepared))
         results: list[tuple[StoredSource, bool]] = []
         new_rows = []
-        new_sources: dict[tuple[str, str], tuple[SourceRef, Source]] = {}
+        new_sources: list[_PreparedSource] = []
         upgrades: dict[tuple[str, str], bytes] = {}
-        for source, ref, payload in prepared:
+        for item in prepared:
+            source, ref = item.source, item.ref
             key = (ref.source_type, ref.source_id)
             stored = existing.get(key)
             if stored is not None:
@@ -235,7 +244,9 @@ class SourceRepository:
                         ref=ref, value=source, journal_position=stored.journal_position, saved_at=stored.saved_at
                     )
                     existing[key] = stored
-                    upgrades[key] = self._encode(source, saved_at=stored.saved_at)[1]
+                    upgrades[key] = _dump_source(
+                        source, item.material, representation="native", name=ref.source_type, saved_at=stored.saved_at
+                    )
                 elif stored.value != source:
                     # Earlier Servers retained remote Content as an observation. An exact
                     # replay keeps that representation and its original evidence binding.
@@ -255,12 +266,12 @@ class SourceRepository:
             position += 1
             stored = StoredSource(ref=ref, value=source, journal_position=position, saved_at=saved_at)
             existing[key] = stored
-            new_sources[key] = (ref, source)
+            new_sources.append(item)
             new_rows.append({
                 "scope_id": scope_id,
                 "source_type": ref.source_type,
                 "source_id": ref.source_id,
-                "payload": payload,
+                "payload": item.payload,
                 "journal_position": position,
             })
             results.append((stored, True))
@@ -275,8 +286,8 @@ class SourceRepository:
             # registration must never inherit an earlier transaction's result.
             native_manifests: dict[tuple[str, str], SourceDefinitionManifest | None] = {}
             bindings = [
-                await self._memory_evidence_binding(connection, scope_id, ref, source, native_manifests)
-                for ref, source in new_sources.values()
+                await self._memory_evidence_binding(connection, scope_id, item, native_manifests)
+                for item in new_sources
             ]
             await connection.execute(insert(SOURCE_EVIDENCE_BINDINGS_TABLE), bindings)
         for (source_type, source_id), payload in upgrades.items():
@@ -295,7 +306,7 @@ class SourceRepository:
             await _mark_plugin_bindings_dirty(connection, scope_id, intents, increment=len(new_rows))
         return tuple(results)
 
-    def _encode(self, source: Source, *, saved_at: datetime | None = None) -> tuple[SourceRef, bytes]:
+    def _encode(self, source: Source, *, saved_at: datetime) -> _PreparedSource:
         if isinstance(source, SourceObservation):
             ref = SourceRef(source_type=source.source_type, source_id=source.name)
             representation: Literal["native", "observation"] = "observation"
@@ -303,7 +314,12 @@ class SourceRepository:
             definition = self._registry.definition_for_source(source)
             ref = SourceRef(source_type=definition.name, source_id=source.name)
             representation = "native"
-        return ref, _dump_source(source, representation=representation, name=ref.source_type, saved_at=saved_at)
+        try:
+            material = source.model_dump(mode="json", by_alias=True)
+        except (TypeError, ValueError) as error:
+            raise InvalidStoredPayloadError("source", ref.source_type, "value is not JSON serializable") from error
+        payload = _dump_source(source, material, representation=representation, name=ref.source_type, saved_at=saved_at)
+        return _PreparedSource(source, ref, material, payload)
 
     async def get(
         self,
@@ -770,12 +786,12 @@ class SourceRepository:
         self,
         connection: AsyncConnection,
         scope_id: str,
-        ref: SourceRef,
-        source: Source,
+        item: _PreparedSource,
         native_manifests: dict[tuple[str, str], SourceDefinitionManifest | None],
     ) -> dict[str, Any]:
         """Prepare the immutable evidence binding within the accepting transaction."""
 
+        source, ref, material = item.source, item.ref, item.material
         if isinstance(source, SourceObservation):
             identity = (ref.source_type, source.definition_version)
             manifest = (await SourceDefinitionManifestRepository().evidence_many(connection, (identity,))).get(identity)
@@ -794,7 +810,7 @@ class SourceRepository:
                 # A native decoder can accept representations its generated schema
                 # cannot describe. Such captures are valid, but cannot attest evidence.
                 try:
-                    _source_validator(manifest).validate(source.model_dump(mode="json", by_alias=True))
+                    _source_validator(manifest).validate(material)
                 except (JsonSchemaValidationError, SchemaError, Unresolvable):
                     log_evidence_neutralized("schema_mismatch", unit="source", level=logging.DEBUG)
                     manifest = None
@@ -805,7 +821,7 @@ class SourceRepository:
             "scope_id": scope_id,
             "source_type": ref.source_type,
             "source_id": ref.source_id,
-            "material_digest": _source_material_digest(source),
+            "material_digest": _source_material_digest(source, material),
             "definition_name": ref.source_type,
             "definition_version": source.definition_version,
             "manifest_fingerprint": None if manifest is None else manifest.fingerprint,
@@ -1038,9 +1054,12 @@ class SourceRepository:
             return source, SourceRef(source_type=source.source_type, source_id=source.name)
 
         definition = self._definition_by_name(source_type)
+        material = _normalize_native_material(definition.source_class, envelope.value)
+        if material is not envelope.value:
+            payload = rfc8785.dumps(material)
         source = load_model(
             definition.source_class,
-            rfc8785.dumps(_normalize_native_material(definition.source_class, envelope.value)),
+            payload,
             kind="source",
             name=source_type,
         )
@@ -1104,12 +1123,12 @@ def _apply_bound_declaration(
     )
 
 
-def _source_material_digest(source: Source) -> str:
+def _source_material_digest(source: Source, material: dict[str, JsonValue]) -> str:
     # Preserve every material field except the narrow server witness upgrade.
-    material = source.model_dump(mode="json", by_alias=True)
     if isinstance(source, ContentSource):
+        material = material.copy()
         material.pop("handoff_receipt", None)
-    return f"sha256:{sha256(rfc8785.dumps(material)).hexdigest()}"
+    return _source_material_digest_material(material)
 
 
 def _management_write_source(source: Source) -> bool:
@@ -1184,26 +1203,30 @@ def _normalize_native_material(source_class: type[Source], material: dict[str, J
         generator = generator.serialization_alias or generator.alias
     if generator is None:
         return material
-    normalized = dict(material)
+    normalized = material
     for key in Source.model_fields:
         field = source_class.model_fields[key]
         if field.validation_alias != key and field.alias_priority != 1:
             continue
         alias = generator(key)
+        if alias == key or alias not in normalized:
+            continue
         if any(
             field_name != key and alias in (field.alias, field.validation_alias, field.serialization_alias)
             for field_name, field in source_class.model_fields.items()
         ):
             continue
-        if alias != key and alias in normalized:
-            if key in normalized and normalized[key] != normalized[alias]:
-                raise IdentityMismatchError("source", normalized[key], normalized[alias])
-            normalized[key] = normalized.pop(alias)
+        if key in normalized and normalized[key] != normalized[alias]:
+            raise IdentityMismatchError("source", normalized[key], normalized[alias])
+        if normalized is material:
+            normalized = material.copy()
+        normalized[key] = normalized.pop(alias)
     return normalized
 
 
 def _dump_source(
     source: Source,
+    material: dict[str, JsonValue],
     *,
     representation: Literal["native", "observation"],
     name: str,
@@ -1214,7 +1237,7 @@ def _dump_source(
             encoding="powercontext-source-v1",
             saved_at=saved_at,
             representation=representation,
-            value=_JSON_OBJECT.validate_python(source.model_dump(mode="json", by_alias=True)),
+            value=material,
             source=None if representation == "observation" else _source_header(source),
             source_keys=None if representation == "observation" else _source_keys(source),
         )

@@ -73,6 +73,13 @@ def _nonlocking_reads(verify):
     return checked
 
 
+async def _check_session_isolation(connection):
+    # A one-transaction snapshot must leave the session default unchanged.
+    if connection.dialect.name == "mysql":
+        isolation = (await connection.exec_driver_sql("SELECT @@session.tx_isolation")).scalar_one()
+        assert str(isolation).replace("-", " ").upper() == "READ COMMITTED"
+
+
 @pytest.mark.parametrize("entry,vector", [("server", False), ("sdk", True), ("background", False)])
 def test_concurrent_publication_does_not_reject_managed_startup(migration_backend, monkeypatch, entry, vector):
     for module in (connections, oceanbase_profile, seekdb_profile):
@@ -104,36 +111,31 @@ def test_concurrent_publication_does_not_reject_managed_startup(migration_backen
         artifact = remembered.json()["records"][0]["artifact"]
         path = f"/v1/scopes/{scope}/artifacts/atomic-memory/{artifact['artifact_id']}"
         etag = client.get(path).headers["ETag"]
-        original = atomic_memory_rebuild._record
+        original = atomic_memory_rebuild._verification_pages
         updated = False
 
-        async def interleaved_record(*args, **kwargs):
+        async def interleaved_pages(*args, **kwargs):
             nonlocal updated
-            record = await original(*args, **kwargs)
-            if not updated:
-                updated = True
-                connection = args[0]
-                if connection.dialect.name == "mysql":
-                    # A one-transaction snapshot must leave ordinary business
-                    # transactions at the configured session default.
-                    isolation = (await connection.exec_driver_sql("SELECT @@session.tx_isolation")).scalar_one()
-                    assert str(isolation).replace("-", " ").upper() == "READ COMMITTED"
-                replacement = client.put(
-                    path,
-                    headers={"If-Match": etag},
-                    json={"content": {"kind": "fact", "text": "After concurrent revision."}},
-                )
-                assert replacement.status_code == 200, replacement.text
-            return record
+            async for page in original(*args, **kwargs):
+                if not updated:
+                    updated = True
+                    await _check_session_isolation(args[0])
+                    replacement = client.put(
+                        path,
+                        headers={"If-Match": etag},
+                        json={"content": {"kind": "fact", "text": "After concurrent revision."}},
+                    )
+                    assert replacement.status_code == 200, replacement.text
+                yield page
 
         async def start_sdk():
-            async with open_builtin_contexts(
-                BuiltinConfig(database=settings.database, runtime=settings.runtime), embedding_model=embedding
-            ) as contexts:
-                if settings.database.kind != "sqlite":
-                    async with contexts.database.transaction() as connection:
-                        isolation = (await connection.exec_driver_sql("SELECT @@session.tx_isolation")).scalar_one()
-                        assert str(isolation).replace("-", " ").upper() == "READ COMMITTED"
+            async with (
+                open_builtin_contexts(
+                    BuiltinConfig(database=settings.database, runtime=settings.runtime), embedding_model=embedding
+                ) as contexts,
+                contexts.database.transaction() as connection,
+            ):
+                await _check_session_isolation(connection)
 
         async def serve_metrics(application, _settings, stopped):
             async with httpx.AsyncClient(
@@ -144,7 +146,7 @@ def test_concurrent_publication_does_not_reject_managed_startup(migration_backen
                 assert 'powercontext_server_readiness_state{state="ready"} 1.0' in response.text
             stopped.set()
 
-        monkeypatch.setattr(atomic_memory_rebuild, "_record", interleaved_record)
+        monkeypatch.setattr(atomic_memory_rebuild, "_verification_pages", interleaved_pages)
         monkeypatch.setattr(
             atomic_memory_rebuild,
             "verify_atomic_memory_current",
@@ -167,7 +169,7 @@ def test_concurrent_publication_does_not_reject_managed_startup(migration_backen
                 ) as second:
                     assert second.get("/health/ready").status_code == 200
         finally:
-            monkeypatch.setattr(atomic_memory_rebuild, "_record", original)
+            monkeypatch.setattr(atomic_memory_rebuild, "_verification_pages", original)
         assert updated
         assert client.get(path).json()["content"]["text"] == "After concurrent revision."
         runner = deployment_runner(
