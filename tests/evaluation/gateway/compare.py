@@ -87,6 +87,8 @@ def compare(  # noqa: C901 - compares registered workload and output coverage.
             environment.get(field) for field in ("runner_sha256", "fixture_contract_sha256", "process_fixture_sha256")
         ):
             raise ValueError("missing shared fixture provenance")  # noqa: TRY003
+        if environment.get("target_binding") != "required":
+            raise ValueError("benchmark must use required Core target binding")  # noqa: TRY003
     for field in (
         "platform",
         "logical_cpus",
@@ -103,6 +105,7 @@ def compare(  # noqa: C901 - compares registered workload and output coverage.
         "fixture_contract_sha256",
         "process_fixture_sha256",
         "fixture",
+        "target_binding",
     ):
         if before["environment"].get(field) != after["environment"].get(field):
             raise ValueError(f"different measurement environment: {field}")  # noqa: TRY003

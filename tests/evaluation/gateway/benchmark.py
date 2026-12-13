@@ -290,7 +290,8 @@ async def verify_strict_rejections(  # noqa: C901 - one two-phase invariant.
     result = await gateway.post(
         "/gateway/v1/chat/completions", content=blocked_request, headers={"content-type": "application/json"}
     )
-    if result.status_code != 403 or provider_probe.received_count != before or forbidden in result.content:
+    require_body_free_block(result)
+    if provider_probe.received_count != before:
         raise BenchmarkError("Gateway input rejection did not guarantee zero upstream bytes")
 
     original = response_body(len(request))
@@ -311,11 +312,27 @@ async def verify_strict_rejections(  # noqa: C901 - one two-phase invariant.
         result = await gateway.post(
             "/gateway/v1/chat/completions", content=request, headers={"content-type": "application/json"}
         )
-        if result.status_code != 403 or provider_probe.received_count != before + 2 or forbidden in result.content:
+        require_body_free_block(result)
+        if provider_probe.received_count != before + 2:
             raise BenchmarkError("Gateway output rejection released forbidden content")
     finally:
         provider_probe.configure_response(original)
     return {"before_send_zero_send": True, "before_release_zero_content": True}
+
+
+def require_body_free_block(response: httpx.Response) -> None:
+    """Require the stable, content-free denial envelope used by strict probes."""
+    try:
+        body = response.json()
+    except ValueError as error:
+        raise BenchmarkError("Gateway rejection returned a non-JSON body") from error
+    if response.status_code != 403 or body != {"decision": "block", "reason_codes": ["forbidden_content"]}:
+        raise BenchmarkError("Gateway rejection did not return the body-free forbidden-content envelope")
+
+
+def recorded_interpreter_path(interpreter: Path) -> str:
+    """Record the selected executable path without dereferencing virtualenv symlinks."""
+    return str(interpreter.absolute())
 
 
 def process_usage(processes: tuple[psutil.Process, ...]) -> tuple[float, int]:
@@ -531,7 +548,7 @@ async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
                 file_digest, Path(__file__).with_name("fixture_contract.py")
             ),
             "process_fixture_sha256": await asyncio.to_thread(file_digest, Path(inspect.getfile(fixture_class))),
-            "core_python": str(args.core_python.resolve()),
+            "core_python": recorded_interpreter_path(args.core_python),
             "platform": platform.platform(),
             "python": sys.version,
             "cpu": platform.processor(),
@@ -542,6 +559,7 @@ async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
             "protocol": "openai-chat",
             "deployment": "loopback TCP",
             "fixture": "shared_2466_gateway_process_fixture",
+            "target_binding": "required",
             "protection": "enforcing",
             "enhancement": "off",
             "usage": "unknown",
@@ -583,6 +601,7 @@ async def evaluate(args: argparse.Namespace, output: Path) -> dict[str, Any]:
                 response_bytes=len(response),
                 provider_delay_ms=20,
                 timeout_seconds=args.timeout,
+                target_binding_required=True,
             )
         )
         async with fixture:

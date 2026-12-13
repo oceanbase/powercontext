@@ -120,6 +120,39 @@ def test_direct_arm_never_sends_to_a_target_core_did_not_approve() -> None:
     assert sent == []
 
 
+def test_denial_probe_requires_the_body_free_forbidden_content_envelope() -> None:
+    valid = httpx.Response(403, json={"decision": "block", "reason_codes": ["forbidden_content"]})
+    benchmark.require_body_free_block(valid)
+
+    escaped_content = httpx.Response(
+        403, content=b'{"decision":"block","reason_codes":["forbidden_content","synthetic\\u002dforbidden-value"]}'
+    )
+    with pytest.raises(BenchmarkError, match="body-free forbidden-content envelope"):
+        benchmark.require_body_free_block(escaped_content)
+
+    extra_provider_body = httpx.Response(
+        403,
+        json={
+            "decision": "block",
+            "reason_codes": ["forbidden_content"],
+            "choices": [{"message": {"content": "synthetic-forbidden-value"}}],
+        },
+    )
+    with pytest.raises(BenchmarkError, match="body-free forbidden-content envelope"):
+        benchmark.require_body_free_block(extra_provider_body)
+
+
+def test_manifest_preserves_virtual_environment_interpreter_symlink(tmp_path: Path) -> None:
+    interpreter = tmp_path / "python"
+    try:
+        interpreter.symlink_to(Path(sys.executable))
+    except (NotImplementedError, OSError) as error:
+        pytest.skip(f"symbolic links unavailable: {error}")
+
+    assert benchmark.recorded_interpreter_path(interpreter) == str(interpreter.absolute())
+    assert benchmark.recorded_interpreter_path(interpreter) != str(interpreter.resolve())
+
+
 def test_process_limits_record_inherited_os_limits() -> None:
     recorded = benchmark.process_limits()
     assert recorded["status"] in ("recorded", "unavailable")
@@ -230,6 +263,7 @@ def test_local_gateway_benchmark_exercises_both_strict_arms(tmp_path: Path) -> N
         and result["environment"]["gateway_build_profile"] == "release"
     )
     assert result["environment"]["fixture"] == "shared_2466_gateway_process_fixture"
+    assert result["environment"]["target_binding"] == "required"
     for group in result["groups"]:
         assert group["negative_checks"] == {"before_send_zero_send": True, "before_release_zero_content": True}
         round_ = group["rounds"][0]
@@ -412,6 +446,7 @@ def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_
             "deployment": "loopback TCP",
             "provider_delay_ms": 20,
             "fixture": "shared_2466_gateway_process_fixture",
+            "target_binding": "required",
             "runner_sha256": "runner-hash",
             "fixture_contract_sha256": "fixture-contract-hash",
             "process_fixture_sha256": "process-fixture-hash",
@@ -521,6 +556,13 @@ def test_comparison_refuses_different_workloads_and_reports_separate_deltas(tmp_
     assert result["g8a_acceptance"] == "pending"
     assert result["basic_coverage"] == "incomplete"
     assert result["groups"][0]["change_in_delta_p99_ms"] == 3.0
+    mismatched_target_binding = copy.deepcopy(candidate)
+    mismatched_target_binding["environment"]["target_binding"] = "compatible"
+    after.write_text(json.dumps(mismatched_target_binding), encoding="utf-8")
+    failure = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    assert failure.returncode != 0
+    assert "must use required Core target binding" in failure.stderr
+    after.write_text(json.dumps(candidate), encoding="utf-8")
     template["g8a_acceptance"] = "complete"
     candidate["g8a_acceptance"] = "failed"
     before.write_text(json.dumps(template), encoding="utf-8")
