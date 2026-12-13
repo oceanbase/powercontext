@@ -1271,6 +1271,7 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             tables=BUILTIN_TABLES + topic_index.tables + atomic_index.tables,
             load_vector_extension=embedding_model is not None,
             _archive_recovery=_archive_recovery,
+            _spawned_worker=_topic_memory_worker,
         ) as profile:
             async with profile.database.transaction() as connection:
                 managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
@@ -1285,14 +1286,17 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                     managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
                 if managed:
                     await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                    await atomic_index.validate_current(connection)
-                    await _initialize_archive_aware_topics(
-                        connection,
-                        topic_index,
-                        worker=_topic_memory_worker,
-                        recovery=_archive_recovery,
-                        validate_only=True,
-                    )
+                    if _topic_memory_worker:
+                        await TopicMemoryRepository(index=topic_index).check_retrieval_shape(connection)
+                    else:
+                        await atomic_index.validate_current(connection)
+                        await _initialize_archive_aware_topics(
+                            connection,
+                            topic_index,
+                            worker=False,
+                            recovery=_archive_recovery,
+                            validate_only=True,
+                        )
                 else:
                     await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
                     await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
@@ -1373,9 +1377,13 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
     atomic_index = OceanBaseAtomicMemoryIndex(None if embedding_model is None else embedding_model.profile)
     tables = BUILTIN_TABLES + topic_index.tables + atomic_index.tables
     if isinstance(database, OceanBaseConfig):
-        profile_context = OceanBaseProfile.open(database, tables=tables, _archive_recovery=_archive_recovery)
+        profile_context = OceanBaseProfile.open(
+            database, tables=tables, _archive_recovery=_archive_recovery, _spawned_worker=_topic_memory_worker
+        )
     elif isinstance(database, SeekDBConfig):
-        profile_context = SeekDBProfile.open(database, tables=tables, _archive_recovery=_archive_recovery)
+        profile_context = SeekDBProfile.open(
+            database, tables=tables, _archive_recovery=_archive_recovery, _spawned_worker=_topic_memory_worker
+        )
     else:
         raise BuiltinConfigurationError("database")
     async with profile_context as profile:
@@ -1384,10 +1392,13 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
             if managed:
                 await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                await atomic_index.validate_current(connection)
-                await _initialize_archive_aware_topics(
-                    connection, topic_index, worker=_topic_memory_worker, recovery=_archive_recovery, validate_only=True
-                )
+                if _topic_memory_worker:
+                    await TopicMemoryRepository(index=topic_index).check_retrieval_shape(connection)
+                else:
+                    await atomic_index.validate_current(connection)
+                    await _initialize_archive_aware_topics(
+                        connection, topic_index, worker=False, recovery=_archive_recovery, validate_only=True
+                    )
             else:
                 await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
                 await assert_processing_schema_ready(connection, canonical_processing_manifest(config))

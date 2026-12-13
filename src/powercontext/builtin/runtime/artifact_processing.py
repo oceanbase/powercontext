@@ -67,10 +67,13 @@ from powercontext.builtin.persistence.supervision import (
 )
 from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_LEASES_TABLE
 from powercontext.builtin.processing_diagnostics import (
+    MIGRATION_FAILURE_CODES,
     ProcessingDiagnostics,
     allow_processing_failure_log,
     classify_block_code,
+    processing_exception_code,
     safe_classify_processing_error,
+    safe_error_attribute,
     safe_log_fields,
 )
 from powercontext.builtin.runtime.observations import DurationObservations, DurationObservationSnapshot
@@ -1454,7 +1457,7 @@ class ArtifactProcessingSupervisor:
         retry = state.retries.get(assignment.scope_id)
         now = asyncio.get_running_loop().time()
         if retry is not None and retry.block is not None:
-            probe_error = (type(error).__name__, _safe_error_attribute(error, "error_code", type(error).__name__))
+            probe_error = (type(error).__name__, _local_log_error_code(error))
             if retry.probe_error != probe_error:
                 log_safely(
                     logger,
@@ -1623,9 +1626,14 @@ class ArtifactProcessingSupervisor:
                         # Check the durable acknowledgement before finishing the trace;
                         # the reaper still checks the current fence before dispatching a successor.
                         with (
-                            nullcontext()
-                            if self._tracing is None
-                            else self._tracing.stage("artifact_processing.worker.acknowledge", attributes=attributes)
+                            (
+                                nullcontext()
+                                if self._tracing is None
+                                else self._tracing.stage(
+                                    "artifact_processing.worker.acknowledge", attributes=attributes
+                                )
+                            ) as acknowledgement_span,
+                            _observe_worker_error(acknowledgement_span),
                         ):
                             await self._verify_acknowledgement(assignment)
                         log_safely(
@@ -2036,7 +2044,7 @@ class ArtifactProcessingSupervisor:
                 **safe_log_fields(diagnostics),
                 "stage": error.failure.stage
                 if isinstance(error, _WorkerExecutionError)
-                else _safe_error_attribute(error, "stage", stage),
+                else safe_error_attribute(error, "stage", stage),
                 "binding": None if state is None else state.binding.binding_name,
                 "family": None if state is None else state.binding.artifact_family,
                 "scope": None if assignment is None else assignment.scope_id,
@@ -2055,7 +2063,7 @@ class ArtifactProcessingSupervisor:
                 if cancelled
                 else error.failure.error_code
                 if isinstance(error, _WorkerExecutionError)
-                else _safe_error_attribute(error, "error_code", type(error).__name__),
+                else _local_log_error_code(error),
                 "operation": "process_artifact_scope",
                 "unit": "background",
                 "outcome": "cancelled" if cancelled else "failure",
@@ -2233,14 +2241,14 @@ def _run_spawned_worker(
             )
             sender.send(
                 ArtifactProcessingWorkerFailure(
-                    stage=_safe_error_attribute(error, "stage", "worker"),
+                    stage=safe_error_attribute(error, "stage", "worker"),
                     error_code=(
-                        _safe_error_attribute(error, "error_code", "worker_failed")
+                        safe_error_attribute(error, "error_code", "worker_failed")
                         if error_code == "processing_failed"
                         else error_code
                     ),
                     exception_type=type(error).__name__,
-                    traceback=_safe_traceback(error),
+                    traceback="" if error_code in MIGRATION_FAILURE_CODES else _safe_traceback(error),
                     block=error.block if isinstance(error, ArtifactProcessingBlockedError) else None,
                     cancelled=isinstance(error, asyncio.CancelledError),
                     model_usage=None if collector is None else collector.snapshot(),
@@ -2269,30 +2277,18 @@ def _worker_log_fields(assignment: ArtifactProcessingWorkAssignment) -> dict[str
     }
 
 
-def _safe_error_attribute(error: BaseException, name: str, fallback: str) -> str:
-    value = getattr(error, name, None)
-    return value if isinstance(value, str) and value else fallback
-
-
 @contextmanager
 def _observe_worker_error(span: RuntimeSpan | None) -> Iterator[None]:
-    """Keep child failure semantics across the worker transport wrapper."""
+    """Record the same failure classification on attempt spans and metrics."""
 
     try:
         yield
     except BaseException as error:
-        if span is not None and isinstance(error, (_WorkerExecutionError, ArtifactProcessingBlockedError)):
+        if span is not None:
             with suppress(Exception):
-                outcome = "failure"
-                if isinstance(error, ArtifactProcessingBlockedError) or error.failure.block is not None:
-                    outcome = category = "blocked"
-                elif error.failure.cancelled:
-                    outcome = category = "cancelled"
-                else:
-                    code = processing_error_code(error.failure.exception_type, error.failure.error_code)
-                    category = error_category(code, outcome=outcome)
-                span.set_outcome(outcome)
-                if category is not None:
+                outcome, category = _attempt_failure_observation(error)
+                if category:
+                    span.set_outcome(outcome)
                     span.set_attributes({"powercontext.error.category": category})
         raise
 
@@ -2309,11 +2305,7 @@ def _attempt_failure_observation(error: BaseException) -> tuple[str, str]:
         return "blocked", "blocked"
     if isinstance(error, _WorkerExecutionError) and error.failure.cancelled:
         return "cancelled", "cancelled"
-    code = (
-        processing_error_code(error.failure.exception_type, error.failure.error_code)
-        if isinstance(error, _WorkerExecutionError)
-        else processing_error_code(type(error))
-    )
+    code = _worker_error_code(error)
     return "failure", "timeout" if isinstance(error, TimeoutError) else error_category(code) or "internal"
 
 
@@ -2323,17 +2315,24 @@ def _worker_error_code(error: BaseException) -> str:
         if error.failure.exception_type == "TimeoutError":
             return "worker_timeout"
         return processing_error_code(error.failure.exception_type, error.failure.error_code)
-    code = processing_error_code(type(error), _safe_error_attribute(error, "error_code", ""))
+    code = processing_exception_code(error)
     if code == "processing_failed" and isinstance(error, TimeoutError):
         return "worker_timeout"
     return code
+
+
+def _local_log_error_code(error: BaseException) -> str:
+    code = _worker_error_code(error)
+    if code in MIGRATION_FAILURE_CODES:
+        return code
+    return safe_error_attribute(error, "error_code", type(error).__name__)
 
 
 def _processing_failure(error: BaseException, stage: str) -> tuple[str, str]:
     """Classify local/serialized failures without exposing child messages or stages."""
     code = _worker_error_code(error)
     if stage in {"supervisor", "lease_renewal", "scope_discovery"}:
-        return f"{stage}_failed", stage
+        return (code if code in MIGRATION_FAILURE_CODES else f"{stage}_failed"), stage
     if code in {"access_denied", "access_identity_required", "access_unavailable"}:
         return code, "authorization"
     if is_inference_failure_code(code):

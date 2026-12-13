@@ -24,7 +24,7 @@ from .bundle import sqlite_inventory
 from .models import MigrationError, digest
 
 
-def check_server_schema(connection, *, _archive_recovery=False, _startup=False):
+def check_server_schema(connection, *, _archive_recovery=False, _startup=False, _spawned_worker: bool = False):
     bundle = check_server_layout(connection)
     if _startup and connection.dialect.name == "sqlite":
         _check_sqlite_startup_history(connection, bundle)
@@ -32,7 +32,7 @@ def check_server_schema(connection, *, _archive_recovery=False, _startup=False):
         "SELECT 1 FROM pc_portable_restore_receipts WHERE projections_ready = false LIMIT 1"
     ).first()
     if pending_restore is not None:
-        if _archive_recovery:
+        if _archive_recovery and not _spawned_worker:
             # Only the explicit archive restore path may open an incomplete
             # projection set. Its registered schema is still checked above.
             return
@@ -45,6 +45,8 @@ def check_server_schema(connection, *, _archive_recovery=False, _startup=False):
         if bundle.vector_profile is not None
         else {}
     )
+    if _spawned_worker:
+        return
     bundle.domains.validate(connection, bundle.head, backend=backend, configuration=configuration)
 
 
