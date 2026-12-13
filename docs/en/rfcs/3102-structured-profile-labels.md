@@ -26,8 +26,8 @@ an occupation that never entered analysis leaves the intent usable. Withdrawing 
 requires reassessing the conclusions that depended on it.
 
 This proposal uses `c5c4707169de1e911f73c02439352013e5195242` as its implementation baseline. A subject can start
-with structured analysis and add external attributes when needed. Both use one Profile history. Cross-subject
-search has a separate review and can ship independently without changing the business Schema.
+with structured analysis and add external attributes later. Both share one Profile history.
+[Cross-subject search](https://github.com/oceanbase/powercontext/pull/3257) is optional and reviewed separately.
 
 # Motivation
 
@@ -62,6 +62,7 @@ An administrator creates a Schema in a configuration Scope. For example:
 | `purchase_intent` | Purchase intent | enum: `high`, `medium`, `low` | Assess an explicit purchase plan, conditions, and timing using the configured business rule |
 | `vehicle_preference` | Vehicle preference | enum: `off_road`, `sedan`, `other` | Record explicitly expressed preference, not merely a vehicle mentioned in conversation |
 | `energy_preference` | Energy preference | enum: `gasoline`, `hybrid`, `electric` | Distinguish a stated preference from a salesperson's recommendation |
+| `budget_yuan` | Budget in yuan | `integer` | The customer record supplies the amount in whole yuan. The administrator enables `use_as_context=true` for analysis |
 
 These are examples of application-owned definitions, not built-in industry classifications.
 “High intent” is a rule-based inference, not a measured probability of purchase. A conditional statement such as
@@ -78,10 +79,9 @@ where necessary. Parent-child Scope relationships grant neither configuration in
 
 ## 2. Supply known attributes directly
 
-For example, an administrator declares `gender` and `occupation` as externally written fields and maps them to a
-specific customer-record binding. The application submits an ordered external event through the proposed external
-input API. The service validates the declared fields, records the event, and saves the supplied values in the same
-Profile as the analysis labels. No model interprets or rewrites these values.
+An administrator maps `budget_yuan`, `gender` and `occupation` to the same customer record.
+The application submits ordered changes. The service validates and saves the supplied values alongside the analysis
+labels without model inference. The application does not need to read the Profile or policy before each update.
 
 The Profile can immediately show “Gender: male — externally supplied”. Clicking it shows the authorized source
 system, record, field, event version, and recorded time. It does not show a fabricated call excerpt or a model
@@ -99,7 +99,7 @@ historical evidence. Both forms of analysis incur model cost.
 
 ```mermaid
 flowchart LR
-    X["Authorized external event"] --> V["Check binding, sequence and revision"]
+    X["Authorized external event"] --> V["Check binding, Schema and event order"]
     V --> T["Commit receipt and complete Profile together"]
     T --> E["External fields with exact origin"]
     T --> D{"Did a dependency change?"}
@@ -164,7 +164,7 @@ external event watermark. Restoring obsolete external values requires a new auth
 
 ## 1. Scope and invariants
 
-The initial implementation MUST provide:
+The two delivery stages in section 11 together provide the following guarantees.
 
 1. One Profile identity per Scope, unchanged from the existing contract.
 2. An opt-in v2 body; unconfigured Scopes retain the existing text-only behavior.
@@ -196,7 +196,8 @@ retiring an index leaves the Schema, subject bindings, and Profile revisions unc
 | `key` | Stable ASCII identifier matching `[a-z][a-z0-9_]{0,63}`; unique within a Schema |
 | `name` | Human-readable display name; renaming it does not change the key |
 | `description` | Meaning of the property and its subject |
-| `value_type` | `string`, `integer`, `number`, `boolean`, or `enum`; no arbitrary nested schemas or executable code |
+| `value_type` | `string`, `integer` (signed 64-bit), `number`, `boolean` or `enum` |
+| `max_bytes` | Optional positive UTF-8 byte limit for strings. Reject longer values without truncation |
 | `enum_values` | For enums only: unique stable string keys and display names |
 | `write_mode` | `analysis` by default, or `external`; one writer class per field |
 | `extraction_rule` | For analysis fields: declarative business guidance, including conditions and conflicting-evidence handling |
@@ -215,11 +216,10 @@ external-input command after the same type/enum validation. First delivery suppo
 `/record/`; no computed mappings, array traversal, or transformations. Each external field maps to exactly one
 binding and one path. A path cannot ambiguously populate multiple fields within a binding.
 
-Once external state has been adopted, ordinary Schema or policy updates cannot remove or change its ownership,
-value type, enum keys, source mapping, or bound system or record identity. They also cannot disable structured
-mode. Display-name changes and compatible additions remain possible. Explicit withdrawal preserves provenance and
-the ordering watermark; it does not unlock a silent ownership migration. Changing ownership or retiring such a
-binding requires a separately designed migration, not clearing the state in a routine update.
+After an external field has received a value or withdrawal, ordinary updates must preserve the field, its
+ownership, type, bounds, enum keys, validity rule, source mapping and record identity. An explicit withdrawal
+keeps the origin and ordering watermark. Display names may change and compatible fields may be added.
+Retiring the binding, disabling structured mode or transferring ownership requires a separate migration.
 
 Types are strict: a boolean is not an integer; numbers must be finite; enum values must match declared keys.
 Unknown, conflicted, or withdrawn assessments have a null value rather than an invented enum member.
@@ -375,7 +375,6 @@ and actual digest values:
       "analysis_state": {
         "status": "current",
         "external_context_keys": [],
-        "external_context_digest": "sha256:<empty-external-context-digest>",
         "external_context_valid_until": null
       },
       "evidence": [
@@ -396,7 +395,6 @@ and actual digest values:
   "analysis_state": {
     "status": "current",
     "external_context_keys": [],
-    "external_context_digest": "sha256:<empty-external-context-digest>",
     "external_context_valid_until": null
   }
 }
@@ -435,11 +433,28 @@ immutable snapshot. Clients evaluate this rule at read/use time and must not inc
 filters. The analysis-freshness exclusion described below also applies to analysis fields. Historical inspection may
 still display the saved value with its expiry. SDK/UI helpers share these rules.
 
-A v1 Profile is “not structured”, not a fully assessed set of empty labels. Omission in v2 output is a validation
-error. Changing the bound Schema requires explicit reassessment of added or changed fields; removed fields remain in
-history. Adopted external fields have the stricter binding protections above. Incompatible old values are not coerced
-into the new type. A schema switch cannot reuse old conclusions as
-if they were newly verified under different rules.
+### Switching Schema revisions
+
+A v1 Profile has no structured assessment. A v2 snapshot always covers the full bound Schema.
+Rebinding alone leaves the saved revision intact. While its Schema differs from the active binding, readers
+can inspect it as history. Exclude it from current context and from search under both bindings.
+
+The next authorized external update, including a withdrawal, can publish directly under the new Schema.
+Check the pinned subject and protected external mappings, then apply the rules below and the patch in one
+transaction. If generation or Dream runs first, apply the same rules before building `previous_analysis_view`.
+Only eligible results enter that view. No intermediate Profile revision is needed.
+
+- Keep unchanged fields with their original evidence, dates and freshness. Refresh display names from the new
+  Schema. Preserve every accepted external value omitted by the patch. New external fields start unknown.
+- Initialize new analysis fields and fields with changed rules or types as `unknown` with `not_generated`,
+  no evidence and no origin. Removed fields remain in history. Never coerce incompatible values.
+- Mark existing prose `needs_refresh` when an analysis field is removed or its rules change, or when a
+  dependency changes or expires. A display rename or an added unassessed field alone leaves independent results
+  intact. Revoking permission to use a key in analysis invalidates results that depended on it.
+
+For example, add a financing preference and then withdraw `budget_yuan` before the next call. The withdrawal
+takes effect immediately, financing preference awaits assessment, and an independent energy preference keeps
+its original evidence. The update makes no model call. Later generation or Dream can assess the new field.
 
 ### External label provenance and analysis freshness
 
@@ -458,27 +473,12 @@ fragment for a Schema-declared external field is:
   "explanation": "Supplied by the configured customer-record system.",
   "as_of": "2026-12-07T08:00:00Z",
   "valid_until": null,
-  "origin": {
-    "kind": "external_input",
-    "binding_key": "crm_customer",
-    "source_system": "crm",
-    "record_id": "C123",
-    "event_id": "crm-C123-3",
-    "sequence": 3,
-    "record_version": "v8",
-    "field_path": "/record/gender",
-    "adopted_in": {"family": "profile", "artifact_id": "profile", "revision": 8}
-  },
+  "origin": {"kind": "external_input"},
   "evidence": [
     {
       "relation": "supports",
       "source_ref": {"source_type": "content", "source_id": "<server-derived-external-event-id>"},
-      "external_origin": {
-        "binding_key": "crm_customer",
-        "label_key": "gender",
-        "field_path": "/record/gender",
-        "adopted_in": {"family": "profile", "artifact_id": "profile", "revision": 8}
-      },
+      "external_origin": {"label_key": "gender", "field_path": "/record/gender"},
       "source_digest": "sha256:<captured-event-content-digest>",
       "recorded_at": "2026-12-07T08:00:00Z"
     }
@@ -493,21 +493,21 @@ an authorized client can resolve the pointer. The UI displays “externally supp
 upstream version/time, and server recording time. It never describes this as a model assessment or adds confidence
 1.0. External metadata is provenance, not a proof of truth.
 
-Evidence for an external field also carries server-owned `external_origin` containing `binding_key`, `label_key`,
-`field_path`, and `adopted_in`. This same evidence structure lets a model-derived analysis label cite an external fact
-without changing its own `origin.kind=model`. The server resolves upstream system/event details from that exact
-adopting snapshot and receipt. For a directly assigned label, its label origin and evidence origin must agree.
-The external field path participates in evidence identity; a receipt containing several fields does not make their
-field locations interchangeable. Ordinary transcript evidence has no `external_origin`.
+The receipt Source stores the event, binding identity, authenticated submitter, effective configuration and
+request digest once. Its internal target identifies the exact adopting Profile revision. An authorized reader
+follows `source_ref` to that receipt to resolve the record, event and adopting revision in one lookup.
 
-`external_inputs` retains each configured binding's last accepted `sequence`, `event_id`, request digest, captured
-Source reference, and exact adopting Profile reference. This is bounded server-owned ordering and replay state in
-the current Profile, not a separate mutable label table. Unmodified fields retain their own original event and
-`adopted_in` even when another field changes. Every Profile writer must preserve this state.
+The label's `origin.kind` identifies the writer. Only external evidence adds `external_origin` with the mapped
+`label_key` and `field_path`. Check both against the receipt and its adopting snapshot. Two fields in one event
+are distinct evidence. An analysis label can cite this same evidence while keeping `origin.kind=model`.
+
+The top-level `external_inputs` maps each binding key to just its last accepted sequence, for example
+`{"crm_customer": 3}`. A configured binding with no accepted event starts at zero. Only acceptance of the next event advances the watermark.
+All writers preserve untouched fields and their evidence. Replay uses the indexed receipt even for older events.
 
 ### Which results need a refresh
 
-`external_inputs` tracks accepted events per binding. The paragraph and each analysis label have their own
+The paragraph and each analysis label have their own
 `analysis_state` recording the external inputs to that result. The top-level state describes the paragraph.
 Read each label using its own state. External labels follow their own assessment and expiry. The server stores
 all dependencies and states in one snapshot without separate label revisions or approvals.
@@ -515,26 +515,22 @@ all dependencies and states in one snapshot without separate label revisions or 
 | Result | Server-recorded `external_context_keys` |
 | --- | --- |
 | Paragraph and labels newly assessed by joint generation or Dream | Every external key supplied in that request, including explicit absence hints and dependencies of prior analysis used as input |
-| Unchanged label carried forward | Preserve the original dependencies, digest, evidence, and times. Rules must be unchanged and all section 5 checks must pass |
+| Unchanged label carried forward | Preserve the original dependencies, evidence and times. Rules must be unchanged and all section 5 checks must pass |
 | Manually authored or edited result | Conservatively include all external fields in the Schema, even those never assigned. A person can see information withheld from the model |
 
-The server sorts and deduplicates keys. It computes `external_context_digest` over each key's type, effective state,
-value, exact field origin, observation time, and expiry. Missing and unavailable inputs use explicit state markers.
-Unrelated fields and the binding's latest sequence stay outside this digest. `external_context_valid_until` is the
-earliest finite expiry among admitted active facts, or null if none expires. An empty set has a stable digest.
-Citations alone cannot prove independence from other inputs. All newly assessed outputs of a joint request share
-the same conservative dependency set.
+Record distinct keys and set `external_context_valid_until` to the earliest finite expiry of the active
+inputs, or null if none expires. Every new assessment in one joint request shares the same inputs. A model
+can rely on a field without citing it.
 
-The server applies the following rules to each result's `status`.
+The server applies these rules to each result's `status`.
 
-1. An initial import without analysis sets the paragraph and analysis labels to `not_generated`, with empty keys,
-   null digest and null expiry. Analysis labels start as `unknown` with no origin or evidence. When import upgrades
-   a v1 Profile, retain the old prose only as history marked `needs_refresh`.
-2. Every new event updates the relevant receipt, watermark, and external fields. For each `current` result,
-   compare the updated fields using the original dependency keys. Only a changed digest or an expired dependency
-   sets that result to `needs_refresh`. Preserve other states and times. Changing another field on the same binding
-   leaves this field intact. Replacing a dependency's adopting receipt requires refresh even for an equal value
-   so that the assessment retains its exact historical basis.
+1. When external input creates the first Profile, the paragraph and analysis labels are `not_generated` with empty keys and null
+   expiry. Analysis labels start as `unknown` without evidence or origin. Importing over v1 retains the old
+   prose for history with `needs_refresh`.
+2. For an accepted patch, intersect the assigned and withdrawn Schema keys with each `current` result's
+   `external_context_keys`. Mark the result `needs_refresh` if they intersect or its dependency has expired.
+   A new event confirming the same value changes its receipt and counts as an assignment. An exact replay
+   makes no change. Preserve the state and dates of all other results.
 3. At dependency expiry the effective state becomes `needs_refresh` even without a new event or revision.
    Imports, replay, restoring an old value, skipping internal Sources, and partial manual edits cannot revive a
    stale result. Only validated complete generation, Dream repair, or an authorized complete manual replacement
@@ -578,12 +574,15 @@ the direct citation originated. Carry-forward keeps that origin stable rather th
 at every generation. Models cannot create or change origin pointers.
 
 Carry forward only a complete unchanged assessment for the same subject under unchanged field rules. The server
-compares value, state, explanation, evidence, and relations and verifies the original dependency set, digest, and
-expiry. An independently valid entry may survive stale prose. Each `external_origin` must match a currently
-accepted, permitted, unwithdrawn, unexpired field. A readable old receipt cannot clear `needs_refresh`.
-Historical citations without the original text can support only such carry-forward.
-Changed dependencies require new assessment with the current fact projection and any original call text needed;
-insufficient support yields an explicit unknown assessment or evidence gap, not an unchanged asserted conclusion.
+compares value, state, explanation, evidence and relations, and verifies the original dependency keys and
+expiry. An independently valid entry may survive stale prose. For an assessment to stay current, each
+`external_origin` it cites must still match a permitted, active field and its exact receipt. A withdrawal or
+correction takes effect immediately. Preserve the old evidence on the stale assessment for inspection only.
+A readable old receipt cannot clear `needs_refresh`. Without the original text a historical citation can
+only support carrying forward an unchanged assessment.
+
+To reassess after a dependency changes, use the current fact projection and any required original call text.
+If support is insufficient, report an evidence gap or explicitly assess the field as unknown.
 Changing a value, assessment state, or extraction rule requires
 the historical text used for that reassessment to re-enter the current evidence catalog and direct-input budget.
 An old summary or citation alone is not new proof. If the normal window cannot supply evidence required for a
@@ -626,10 +625,9 @@ validated blocks dependent new analysis rather than being silently replaced or s
 The model may cite these server-issued projected fact IDs when an allowed analysis depends on an external attribute.
 The server preserves their external origin and exact event reference in the resulting label evidence; it does not
 turn them into independent call observations. A dependency cannot justify unsupported demographic inference.
-Such facts consume the evidence-catalog and model-input budgets. In later revisions their lineage runs through the
-previous Profile and original adopting Profile; do not append internal Sources bound to older revisions as new direct
-Sources or create self-edges. The initial adopting revision has the event as direct evidence; `adopted_in` is origin
-metadata, not a self-referencing lineage edge. Validation uses exact origin reads, not a complete history scan.
+These facts count against evidence and model-input budgets. Only the adopting revision lists the receipt as
+a direct Source. Later revisions preserve the field reference through the previous Profile. Follow the receipt's
+target to validate the adopting revision without a self-edge or a history scan.
 
 ## 6. Generation, no-op detection, and bounded cost
 
@@ -741,8 +739,8 @@ or their server-owned state. When configured external fields have never been sup
 For existing external values, generic editors either omit protected server fields from their writable request or echo
 them unchanged for concurrency validation; the server restores the current accepted fields. Manually edited labels
 receive `origin.kind=manual`. A complete manual replacement must confirm the observed revision with `If-Match`.
-The server rechecks all external fields, computes the new dependency digest from valid inputs at commit, and
-validates evidence before clearing `needs_refresh`. Echoing a stale result or partially editing it leaves it stale.
+Before clearing `needs_refresh`, the server verifies the evidence and computes dependency keys and expiry
+from all external fields at commit. Echoing a stale result or partially editing it leaves it stale.
 Even Profile editors must use the dedicated command below for external corrections.
 
 Restoration copies the historical format, prose, labels, Schema identity, subject, evidence, and original dependency
@@ -778,7 +776,8 @@ subject-Scope administrator authority. It does not create an import Candidate, i
 uses `activation_mode=review_required`; that policy continues to govern model-generated proposals. Deployments that
 require human approval of external events must approve them upstream until a separate reviewed-import design exists.
 
-Assume policy version 12 and Profile revision 7. This binding has accepted sequence 2. Revision 8 records the origin of the third event below.
+Suppose revision 7 includes `budget_yuan=220000` from event 2. With no concurrent publication, event 3
+creates revision 8. The budget still points to event 2. The sender tracks only its own events.
 
 ```json
 {
@@ -787,8 +786,6 @@ Assume policy version 12 and Profile revision 7. This binding has accepted seque
   "sequence": 3,
   "record_version": "v8",
   "source_updated_at": "2026-12-07T08:00:00Z",
-  "expected_revision": 7,
-  "expected_policy_version": 12,
   "record": {
     "gender": "male",
     "occupation": "engineer"
@@ -805,44 +802,41 @@ with no assignments or withdrawals fails validation. Multiple fields in one even
 `record_version` and `source_updated_at` are optional upstream assertions retained for display; the server assigns
 its own recording time. Neither upstream time, an opaque version string, nor a random event ID establishes ordering.
 
-The policy resolves the immutable binding identity: Scope, subject, binding key, source system, and record ID.
-Requests cannot override these values. Once an event is accepted, the binding key and identity cannot be reused for
-another stream, including after every field is withdrawn. The first event has `sequence=1`; subsequent events must
-use exactly the last accepted sequence plus one. A gap or older sequence is a conflict. This deliberately requires
-the integration adapter to serialize a record's patch events; accepting sequence 42 before a missing patch 41 would
-lose the fields changed only by 41. The adapter supplies a durable per-binding sequence when upstream versions are
-opaque or non-contiguous. The server does not invent a reorder queue or infer event ordering from timestamps.
+The server resolves `binding_key` against the subject Scope's policy. The binding identifies a single subject,
+source system and record. The request cannot override them. Never reassign a binding key to a different stream,
+even after all values are withdrawn. The adapter supplies a durable `sequence` per binding, starting at 1 and
+advancing by one. Reject gaps because a later patch can omit a field changed only in the missing event.
 
-The command executes this guarded flow:
+For a correction that depends on a particular Profile, the caller may supply `expected_revision`
+(`0` means no Profile). Routine sync omits it. The caller never has to mirror the policy counter.
+Processing a call can advance that counter even when the Profile, binding and Schema stay unchanged.
 
-1. Check current administration and required read permissions; validate the request shape and stable binding identity.
-2. Derive an event Source identity from the Scope, binding identity, and `event_id`, using a reserved server-owned
-   identity namespace. An ordinary Source capture cannot impersonate such an event. Perform an indexed exact lookup
-   for a prior receipt before enforcing the request's current-head precondition.
-3. If a receipt exists, compare its canonical request digest. Identical replay returns that receipt's original Source
-   reference and exact Profile revision with `outcome=replayed`; it does not apply the patch again or return today's
-   head as the old result. Different content under the same event ID is a conflict. The digest includes the immutable
-   binding and all event data but excludes retry preconditions `expected_revision` and `expected_policy_version`.
-   The receipt retains its original effective Schema and policy versions. Authorized replay remains possible after
-   compatible configuration changes; changing retry preconditions cannot rewrite an accepted event.
-4. For a new event, require `expected_revision` to equal the current Profile revision (`0` for no Profile) and
-   `expected_policy_version` to equal current policy. Validate the pinned Schema, exact next sequence, fields, values,
-   limits, and external ownership. Resolve the current complete Profile or initialize the complete v2 body.
-5. In the same transaction, recheck event uniqueness, policy/head/sequence, and the normal pending-Candidate guard;
-   capture the external event and authenticated submitter identity, build the complete next Profile, and append its
-   revision and direct lineage. The captured immutable event retains the original submitted fields, upstream
-   assertions, resolved binding, and request digest; never credentials. The internal Source target binds this event
-   to the exact adopting revision. The receipt must not become visible before that revision commits.
-6. Preserve omitted external fields and all ordering state. Assign supplied fields deterministically; for an explicit
-   withdrawal set `state=withdrawn`, clear the value and support-derived validity, and retain the withdrawal receipt
-   as contextual evidence. Do not substitute a prior value or ask the model to fill the field. Update the stream
-   watermark and analysis freshness, and return `outcome=applied` with the exact Profile and Source references.
+1. Check current administrative and read permissions, request shape and binding identity. Look up the receipt
+   by Scope, binding identity and `event_id` in a reserved, indexed Source namespace. Ordinary Sources cannot
+   claim these identities.
+2. Resolve replay before checking sequence or revision. Compare the saved digest of the immutable binding
+   and canonical event data, excluding `expected_revision`. An exact retry returns `outcome=replayed`
+   with the original Source and Profile references, even after a compatible rebind. A changed event conflicts.
+3. For a new event, serialize writes to the subject in a transaction. Read the latest head, active binding,
+   exact Schema and pending Candidate. Check the optional revision, next sequence, ownership, types and limits.
+   Apply the patch to that head or initialize a complete v2 body. For a compatible Schema change, follow section 4.
+4. Assign supplied values and preserve omitted fields. On withdrawal set `state=withdrawn`, clear the value and
+   support-derived expiry, and retain the withdrawal as context evidence. Advance only that binding's watermark.
+   For the paragraph and each analysis label, check dependency expiry and overlap with the patched keys.
+5. Before commit, guard event uniqueness, head, binding, Schema, sequence and pending review together. Commit the
+   receipt, its exact target, the complete Profile and any review invalidation atomically. The receipt stores
+   the submitted fields and upstream claims, effective binding and configuration, authenticated submitter and
+   request digest. Exclude credentials. Return `outcome=applied` with the exact Profile and Source references.
 
-Any failure rolls back both the receipt and Profile write. Concurrent duplicate requests return the one accepted
-result or a retryable conflict; they cannot produce two revisions. Same-sequence different-event requests conflict.
-A new event creates a revision even if supplied values repeat, because its external provenance and ordering changed.
-Exact replay creates no revision. Expected revision/policy mismatches on this command are HTTP 409; the existing
-`If-Match` Profile write path retains its own HTTP 412 semantics.
+If another writer wins, roll back the whole attempt. Recheck for replay first. Without a revision precondition,
+the service may retry on the latest head after revalidating the same binding and Schema. Never overwrite a
+concurrent assessment with a previously prepared snapshot. A change of subject, binding or Schema during the write,
+a failed explicit revision check, a sequence conflict or a conflicting replay returns HTTP 409.
+Concurrent duplicates return the one accepted result or a retryable conflict. An unrelated policy counter advance
+alone cannot reject a valid event. Existing `If-Match` writes retain HTTP 412.
+
+A new event confirming an equal value creates a revision because the evidence changes. Send changes and
+deliberate confirmations only. A periodic poll with no new observation needs no event.
 
 The resulting revision adds `generation.mode=external_input`, with no model-generator identity, Source processing
 window, or Dream run. This identifies the snapshot's writer; each label's `origin` still identifies how its own value
@@ -898,7 +892,7 @@ Proposed error distinctions are:
 | Condition | Result |
 | --- | --- |
 | Stale Artifact ETag | Existing HTTP 412 conditional-write failure |
-| Target, Schema, generation config or external sequence change, subject mismatch, missing attribution confirmation, expired proposal dependency or conflicting replay | HTTP 409 conflict, no partial publication/cursor change |
+| Target, binding, Schema or generation config change, explicit revision mismatch, external sequence conflict, subject mismatch, missing attribution confirmation, expired proposal dependency or conflicting replay | HTTP 409 conflict, no partial publication/cursor change |
 | Invalid type/enum, missing field, unknown evidence ID, invalid locator, incompatible write format | HTTP 422 with a field-level reason |
 | Required authority revoked | HTTP 403; inaccessible evidence is not echoed in the error |
 | Schema/field/evidence size budget exceeded | HTTP 422 identifying the violated limit |
@@ -1033,7 +1027,6 @@ Minimum scenarios include:
     Readiness includes measured lookup/storage cost and verification that stale analysis is absent from current
     text projections and downstream prepared context. A field excluded from external model context cannot re-enter
     through the previous complete Profile, raw receipt, Dream target rendering, or Prompt demonstrations.
-
 34. Bind a fresh Scope directly. Existing material requires explicit attribution confirmation and keeps its cursor.
     A conflicting subject route writes neither Source. Direct Source ingestion needs no routing binding.
 35. After the first v2 publication, reject a changed subject key or role even without external inputs.
@@ -1048,9 +1041,19 @@ Minimum scenarios include:
 38. Exercise natural dependency expiry during review through flush, review edits, and decisions. Invalidate the
     original proposal without cursor advance. Retry the same window without a new call. Concurrent decisions record
     one invalidation. An unrelated sync cannot permit approval across revisions.
-39. Manually edited prose conservatively depends on all external fields. A relevant correction makes it stale.
-    Excluded content cannot enter the model through the previous view. A permitted restore cannot replace dependency
-    digests, renew expiry, or reset event ordering.
+39. Manually edited prose depends on all external fields. A relevant correction makes it stale. Excluded content
+    cannot enter the model through the previous view. A permitted restore preserves dependency keys, expiry and order.
+40. Process a call with unchanged output so that only the policy counter advances. Submit the next event without
+    `expected_revision`. It succeeds. Race it with a new assessment and verify neither accepted update is lost.
+    A stale explicit revision rejects a new event, but cannot prevent replay of an accepted one.
+41. Add a financing field and change an assessment rule. Exclude the old Profile from current context.
+    Before any new call, withdraw `budget_yuan`. The new
+    snapshot records the withdrawal and marks both pending assessments `unknown` and `not_generated`.
+    Affected prose needs refresh. Independent fields keep their evidence and times. No model runs.
+42. Confirm the same budget in a new event. Only results that depended on it need refresh. A retry changes nothing.
+    The receipt alone resolves both fields of a multi-field event to the same adopting revision and distinct paths.
+43. Reject out-of-range integers and strings exceeding `max_bytes`, including multibyte boundary cases.
+    A rejected patch leaves the Profile, sequence and receipts unchanged.
 
 Run focused behavior tests and HTTP/Dashboard acceptance, then real SQLite and OceanBase persistence/upgrade paths;
 include seekDB for its supported deployment contract. Mock model outputs establish validation behavior, not extraction
