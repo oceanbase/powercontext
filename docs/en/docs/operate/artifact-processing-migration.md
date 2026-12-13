@@ -29,6 +29,12 @@ powercontext server processing-migrate --action plan --env-file .env
 A database written by an earlier release can lack intent columns of this release. The plan lists them in
 `missing_intent_columns` and reports `required: true`. `apply` adds them, derives their values from the existing
 counters and indexes them before any other step, so with an unchanged configuration no Lease is invalidated.
+While it does so the migration phase is `intent_columns:` followed by the phase it returns to. If `apply` is
+interrupted in that phase, the plan reports `required: true`, `verify` reports `intent marker backfill is not complete`
+and the Server refuses to start until `apply` is run again and completes the step.
+
+A column of one of those names that `apply` did not add, such as an extension column, is listed in
+`unsupported_schema` as `was not added by this migration`; the migration does not reuse or overwrite it.
 
 The plan lists in `unsupported_schema` every other difference in an existing processing table, which this migration
 does not repair, and then exits with a non-zero status. `apply` refuses such a database before it changes anything:

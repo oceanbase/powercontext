@@ -100,6 +100,9 @@ _INTENT_COLUMNS = {
     "is_dirty": "BOOLEAN NOT NULL DEFAULT 0",
 }
 _INTENT_INDEXES = ("ix_pc_processing_intent_requested", "ix_pc_processing_intent_dirty")
+# Phase prefix while those columns are added, followed by the phase to return to. It is written before the first
+# ADD COLUMN, so the columns a later run finds under it are the ones this migration added.
+_INTENT_COLUMNS_PHASE = "intent_columns:"
 _NEW_TABLES = (SCHEMA, RECEIPTS, SEQUENCES, INTENTS, TARGETS)
 
 
@@ -145,22 +148,24 @@ async def plan_processing_migration(
     columns = await _columns(connection, STATES.name)
     marker = await _marker(connection)
     manifest = _manifest(config_manifest)
-    missing_intent_columns = await _missing_intent_columns(connection)
     return ProcessingMigrationPlan(
         phase="uninitialized" if marker is None else str(marker["phase"]),
         required=marker is None
         or marker["phase"] != "complete"
-        or bool(missing_intent_columns)
+        or await _intent_upgrade_pending(connection)
         or (
             config_manifest is not None
             and _deployment_manifest(str(marker["config_manifest"])) != _deployment_manifest(manifest)
         ),
         missing_state_columns=tuple(name for name in _STATE_COLUMNS if name not in columns),
-        missing_intent_columns=missing_intent_columns,
+        missing_intent_columns=await _missing_intent_columns(connection),
         legacy_pending_count=await _count_if_present(connection, PENDING),
         legacy_wave_count=await _count_if_present(connection, WAVES),
         conservative_automatic_bindings=_automatic_bindings(manifest),
-        unsupported_schema=tuple(await _schema_issues(connection, repairable=False)),
+        unsupported_schema=(
+            *await _schema_issues(connection, repairable=False),
+            *await _foreign_intent_columns(connection),
+        ),
     )
 
 
@@ -245,6 +250,10 @@ async def assert_processing_schema_ready(
     problems = await _schema_issues(connection)
     if problems:
         raise ProcessingSchemaNotReadyError(reason="; ".join(problems))
+    if await _intent_upgrade_pending(connection):
+        raise ProcessingSchemaNotReadyError(
+            reason="Processing intent markers are not indexed; complete offline plan/apply/verify first"
+        )
 
 
 async def apply_processing_migration(  # noqa: C901 - explicit durable maintenance phases
@@ -262,8 +271,10 @@ async def apply_processing_migration(  # noqa: C901 - explicit durable maintenan
     never remaps domain inputs or increments accepted request counters again.
 
     An existing intents table without the columns of a later release first
-    gets them, before any other step writes. ``add_intent_columns=False`` is
-    for a caller that adds and later removes those columns itself.
+    gets them, before any other step writes. A column of that name which this
+    migration did not add is refused before anything changes.
+    ``add_intent_columns=False`` is for a caller that adds and later removes
+    those columns itself.
     """
 
     if not migration_id or len(migration_id) > 64:
@@ -275,15 +286,26 @@ async def apply_processing_migration(  # noqa: C901 - explicit durable maintenan
     # in a table that already exists would only surface at verification, after Leases were invalidated
     # and the phase advanced, so it is refused before the first write of every step.
     unsupported = await _schema_issues(connection, repairable=False)
+    if add_intent_columns:
+        unsupported.extend(await _foreign_intent_columns(connection))
     if unsupported:
         raise ProcessingSchemaNotReadyError(
             reason="The processing schema of this database is not supported by this release and this migration "
             "does not upgrade it: " + "; ".join(unsupported) + ". Nothing was changed."
         )
     if add_intent_columns and await _intent_upgrade_pending(connection):
+        marker = await _marker(connection, for_update=True)
+        if marker is None:
+            raise ProcessingSchemaNotReadyError(reason="An intents table without a migration marker is not supported")
+        phase = str(marker["phase"])
+        if not phase.startswith(_INTENT_COLUMNS_PHASE):
+            # Committed as its own step: MySQL commits each ADD COLUMN, and an interrupted run must
+            # leave a phase that plan, verify and startup report as unfinished.
+            await _phase(connection, _INTENT_COLUMNS_PHASE + phase)
+            return ProcessingMigrationProgress(phase=_INTENT_COLUMNS_PHASE + phase)
         await _upgrade_intent_columns(connection)
-        marker = await _marker(connection)
-        return ProcessingMigrationProgress(phase="uninitialized" if marker is None else str(marker["phase"]))
+        await _phase(connection, phase.removeprefix(_INTENT_COLUMNS_PHASE))
+        return ProcessingMigrationProgress(phase=phase.removeprefix(_INTENT_COLUMNS_PHASE))
     marker = await _marker(connection)
     if marker is None:
         await connection.run_sync(lambda sync: SCHEMA.create(sync, checkfirst=True))
@@ -361,7 +383,9 @@ async def apply_processing_migration(  # noqa: C901 - explicit durable maintenan
         await _phase(connection, "verify")
         return ProcessingMigrationProgress(phase="verify")
     if phase == "verify":
-        report = await verify_processing_migration(connection, config_manifest=config_manifest)
+        report = await verify_processing_migration(
+            connection, config_manifest=config_manifest, intent_markers=add_intent_columns
+        )
         if report.issues:
             raise ProcessingSchemaNotReadyError(
                 reason="Processing migration verification failed: " + "; ".join(report.issues)
@@ -382,12 +406,20 @@ async def verify_processing_migration(  # noqa: C901 - independent persisted inv
     connection: AsyncConnection,
     *,
     config_manifest: Mapping[str, Any] | str | None = None,
+    intent_markers: bool = True,
 ) -> ProcessingMigrationVerification:
-    """Check durable postconditions using bounded pages, including on resume."""
+    """Check durable postconditions using bounded pages, including on resume.
+
+    ``intent_markers=False`` leaves out the marker indexes, for a caller that
+    adds the marker columns without them and removes them again.
+    """
 
     marker = await _marker(connection)
     if marker is None:
         return ProcessingMigrationVerification(ready=False, issues=("missing migration marker",))
+    if str(marker["phase"]).startswith(_INTENT_COLUMNS_PHASE):
+        # The schema checks below would report the columns this step has yet to add or index.
+        return ProcessingMigrationVerification(ready=False, issues=("intent marker backfill is not complete",))
     issues: list[str] = []
     if marker["schema_version"] != PROCESSING_SCHEMA_VERSION:
         issues.append("unsupported schema version")
@@ -402,6 +434,8 @@ async def verify_processing_migration(  # noqa: C901 - independent persisted inv
             issues.append("missing " + table.name)
     if not issues:
         issues.extend(await _schema_issues(connection))
+    if not issues and intent_markers and await _intent_upgrade_pending(connection):
+        issues.append("intent markers are not indexed")
     if issues:
         return ProcessingMigrationVerification(ready=False, issues=tuple(issues))
     if marker["phase"] not in {"verify", "cleanup", "complete"}:
@@ -696,12 +730,25 @@ async def _intent_upgrade_pending(connection: AsyncConnection) -> bool:
     return not set(_INTENT_INDEXES) <= {index["name"] for index in indexes}
 
 
+async def _foreign_intent_columns(connection: AsyncConnection) -> list[str]:
+    """Marker columns found while their upgrade is pending that this migration did not add."""
+
+    if not await _intent_upgrade_pending(connection):
+        return []
+    marker = await _marker(connection)
+    if marker is not None and str(marker["phase"]).startswith(_INTENT_COLUMNS_PHASE):
+        return []
+    # SQLite and the native backends both match column names without regard to case.
+    present = {name.lower() for name in await _columns(connection, INTENTS.name)}
+    return [f"{INTENTS.name}.{name} was not added by this migration" for name in _INTENT_COLUMNS if name in present]
+
+
 async def _upgrade_intent_columns(connection: AsyncConnection) -> None:
     """Add the intent columns of later releases, derive their values, then index them.
 
-    MySQL commits each DDL statement. The indexes come last, so an
-    interruption before them leaves the upgrade pending, and the next run
-    derives the values again before it indexes them.
+    Runs under the intent columns phase, so every column of that name that it
+    finds is one it added. MySQL commits each DDL statement; a run interrupted
+    anywhere here derives the values again on the next run.
     """
 
     for name in await _missing_intent_columns(connection):

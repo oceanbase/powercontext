@@ -25,6 +25,10 @@ from click import unstyle
 from typer.testing import CliRunner
 
 from powercontext.builtin.persistence.bootstrap import MissingDatabaseError
+from powercontext.builtin.persistence.processing_migration import (
+    ProcessingSchemaNotReadyError,
+    assert_processing_schema_ready,
+)
 from powercontext.builtin.persistence.seekdb import LegacySeekDBDatabaseError
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
@@ -305,21 +309,69 @@ def test_processing_maintenance_adds_the_intent_markers_of_a_released_sdk_databa
     assert _processing_state(config)["dump"] == after["dump"]
 
 
-def test_processing_maintenance_derives_markers_left_unset_by_an_interrupted_upgrade(tmp_path, monkeypatch):
+def _assert_startup_refused(config: SQLiteConfig) -> None:
+    async def check():
+        async with SQLiteProfile.open(config, tables=()) as profile, profile.database.transaction() as connection:
+            await assert_processing_schema_ready(connection)
+
+    with pytest.raises(ProcessingSchemaNotReadyError):
+        asyncio.run(check())
+
+
+@pytest.mark.parametrize("added", [(), ("is_requested",), ("is_requested", "is_dirty")])
+def test_processing_maintenance_reports_an_interrupted_marker_upgrade_until_it_completes(tmp_path, monkeypatch, added):
     config, runner, command = _released_sdk_database(tmp_path, monkeypatch)
+    cli = create_cli([app])
     with sqlite3.connect(config.url.removeprefix("sqlite+aiosqlite:///")) as connection:
-        # MySQL commits each ADD COLUMN; an interruption right after them leaves every marker at its default.
-        for marker in ("is_requested", "is_dirty"):
+        # MySQL commits each ADD COLUMN: an interrupted upgrade leaves its phase and some of the
+        # columns it added, with every marker at its default and no index.
+        connection.execute("UPDATE pc_artifact_processing_schema SET phase = 'intent_columns:complete'")
+        for marker in added:
             connection.execute(
                 f"ALTER TABLE pc_artifact_processing_intents ADD COLUMN {marker} BOOLEAN NOT NULL DEFAULT 0"
             )
 
-    planned = json.loads(runner.invoke(create_cli([app]), [*command, "--action", "plan"]).output)
-    assert planned["required"] is False and planned["missing_intent_columns"] == []
-    applied = runner.invoke(create_cli([app]), [*command, "--action", "apply", "--maintenance-confirmed"])
+    plan = runner.invoke(cli, [*command, "--action", "plan"])
+    assert plan.exit_code == 0, plan.output
+    planned = json.loads(plan.output)
+    assert planned["required"] is True and planned["unsupported_schema"] == []
+    verified = runner.invoke(cli, [*command, "--action", "verify"])
+    assert verified.exit_code == 1
+    assert json.loads(verified.output) == {"ready": False, "issues": ["intent marker backfill is not complete"]}
+    _assert_startup_refused(config)
+
+    applied = runner.invoke(cli, [*command, "--action", "apply", "--maintenance-confirmed"])
     assert applied.exit_code == 0, applied.output
+    assert json.loads(applied.output) == {"ready": True, "issues": []}
     assert _markers(config) == _DERIVED_MARKERS
     assert _processing_state(config)["leases"] == [("global", 2)]
+    assert _processing_state(config)["marker"] == [("complete", "rfc1515")]
+
+
+@pytest.mark.parametrize("foreign", [("is_dirty",), ("is_requested", "is_dirty")])
+def test_processing_maintenance_refuses_a_marker_column_it_did_not_add(tmp_path, monkeypatch, foreign):
+    config, runner, command = _released_sdk_database(tmp_path, monkeypatch)
+    cli = create_cli([app])
+    with sqlite3.connect(config.url.removeprefix("sqlite+aiosqlite:///")) as connection:
+        # An extension column of the same name, holding its owner's values.
+        for marker in foreign:
+            connection.execute(
+                f"ALTER TABLE pc_artifact_processing_intents ADD COLUMN {marker} BOOLEAN NOT NULL DEFAULT 0"
+            )
+            connection.execute(f"UPDATE pc_artifact_processing_intents SET {marker} = 1 WHERE scope_id = 'handled'")  # noqa: S608
+    before = _processing_state(config)
+
+    plan = runner.invoke(cli, [*command, "--action", "plan"])
+    assert plan.exit_code == 1, plan.output
+    assert json.loads(plan.output)["unsupported_schema"] == [
+        f"pc_artifact_processing_intents.{marker} was not added by this migration" for marker in foreign
+    ]
+    for _ in range(2):
+        refused = runner.invoke(cli, [*command, "--action", "apply", "--maintenance-confirmed"])
+        assert refused.exit_code == 1, refused.output
+        assert "Nothing was changed" in refused.output
+        assert _processing_state(config) == before
+    _assert_startup_refused(config)
 
 
 @pytest.mark.parametrize("mode_switch", [False, True])
