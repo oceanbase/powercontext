@@ -5,7 +5,7 @@ description: Module ownership, response targets, review decisions, handoffs and 
 
 # Issue and PR collaboration
 
-PowerContext organizes maintenance around Knowledge base, Gateway, Core, Desktop and pc-mate. The
+PowerContext organizes maintenance around Knowledge base, Gateway, Core, Desktop, CLI and pc-mate. The
 [module register](https://github.com/oceanbase/powercontext/blob/master/MAINTAINERS.md) records owners, backups and
 boundaries. Roles and authority follow [governance](https://github.com/oceanbase/powercontext/blob/master/GOVERNANCE.md).
 Merging [PR #2942](https://github.com/oceanbase/powercontext/pull/2942) into `master` approves this policy and the
@@ -93,11 +93,13 @@ register remains authoritative for personnel; do not maintain a separate owner l
 | `module:gateway` | Gateway |
 | `module:core` | Core |
 | `module:desktop` | Desktop |
+| `module:cli` | CLI |
 | `module:pc-mate` | pc-mate |
 | `module:other` | Other changes without an applicable module |
 
-For PRs, use `module:core` only when files under `src/` change. Use `module:other` when no specific module label
-applies; it does not create another owner team. Standalone shared infrastructure, website, governance and integration
+For PRs, use `module:core` only when files under `src/` outside `src/powercontext/cli/` change.
+Use `module:other` when no specific module label applies; it does not create another owner team.
+Standalone shared infrastructure, website, governance and integration
 changes outside `src/` use this fallback unless they belong to another module. Do not add `module:other` merely
 because an otherwise classified PR also changes shared files. Existing path owners and Maintainers coordinate it.
 

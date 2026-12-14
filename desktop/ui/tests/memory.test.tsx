@@ -15,7 +15,7 @@
  */
 
 import { StrictMode, useState } from "react";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -49,7 +49,19 @@ import { desktopApi } from "../src/shared/ipc";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
+beforeEach(() => {
+  // Radix measures the summary checkbox inside the edit form.
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+});
 afterEach(() => {
+  vi.unstubAllGlobals();
   cleanup();
   vi.resetAllMocks();
   vi.restoreAllMocks();
@@ -2188,5 +2200,142 @@ test.each([
     expect(await screen.findByText(message)).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByText("first memory")).toBeNull();
+  },
+);
+
+test("hides private results when the pre-forget state read is denied", async () => {
+  const { user, stateRead } = inventoryMutationSetup();
+  const forget = vi.spyOn(desktopApi, "forgetAtomicMemory");
+  await user.click(await screen.findByRole("button", { name: "first memory" }));
+  stateRead.mockRejectedValueOnce({ code: "forbidden", dispatched: true });
+  await user.click(await screen.findByRole("button", { name: "Forget" }));
+  await user.click(
+    within(screen.getByRole("alertdialog")).getByRole("button", {
+      name: "Forget memory",
+    }),
+  );
+  expect(
+    await screen.findByText("This identity cannot perform this operation."),
+  ).toBeTruthy();
+  expect(screen.queryAllByText("first memory")).toHaveLength(0);
+  expect(
+    screen.queryByRole("complementary", { name: "Memory details" }),
+  ).toBeNull();
+  expect(forget).not.toHaveBeenCalled();
+});
+
+test("a search pending during forget cannot restore the forgotten result", async () => {
+  const { user, rows, context } = inventoryMutationSetup();
+  let finish!: (outcome: WriteOutcome) => void;
+  let finishSearch!: (response: MemorySearchResponse) => void;
+  const search = vi
+    .spyOn(desktopApi, "search")
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishSearch = resolve;
+        }),
+    )
+    .mockResolvedValue({ hits: [] });
+  const forget = vi.spyOn(desktopApi, "forgetAtomicMemory").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await user.click(await screen.findByRole("button", { name: "first memory" }));
+  await user.click(await screen.findByRole("button", { name: "Forget" }));
+  await user.click(
+    within(screen.getByRole("alertdialog")).getByRole("button", {
+      name: "Forget memory",
+    }),
+  );
+  await waitFor(() => expect(forget).toHaveBeenCalled());
+  await user.type(
+    screen.getByRole("textbox", { name: "Search memories" }),
+    "first",
+  );
+  await waitFor(() => expect(search).toHaveBeenCalled());
+  const stale: MemorySearchResponse = {
+    hits: [
+      {
+        artifact: rows[0].artifact,
+        text: rows[0].text,
+        score: 1,
+        matched_by: ["fts"],
+      },
+    ],
+  };
+  rows[0] = { ...rows[0], state: "forgotten", state_version: 2 };
+  await act(async () =>
+    finish({
+      record: {
+        operationId: "forget",
+        context,
+        status: "succeeded",
+        references: [],
+        error: null,
+      },
+      result: { changed: true, records: [rows[0]] },
+    }),
+  );
+  await act(async () => finishSearch(stale));
+  expect(screen.queryByRole("button", { name: "first memory" })).toBeNull();
+  await waitFor(() =>
+    expect(screen.queryByText("Searching memories…")).toBeNull(),
+  );
+  expect(screen.queryByRole("button", { name: "first memory" })).toBeNull();
+});
+
+test.each([false, true])(
+  "a matching summary can follow the edit or be kept explicitly (keep=%s)",
+  async (keep) => {
+    const { user, rows, context } = inventoryMutationSetup();
+    const text = "Meeting   on\nMonday " + "日".repeat(200);
+    const description = "Meeting on Monday " + "日".repeat(181) + "…";
+    vi.mocked(desktopApi.atomicEntry).mockResolvedValueOnce({
+      artifact: rows[0].artifact,
+      kind: "note",
+      text,
+      description,
+      source_refs: [],
+    });
+    const replace = vi
+      .spyOn(desktopApi, "replaceAtomicMemory")
+      .mockResolvedValue({
+        record: {
+          operationId: "edit",
+          context,
+          status: "succeeded",
+          references: [],
+          error: null,
+        },
+        result: {
+          artifact: { ...rows[0].artifact, revision: 2 },
+          kind: "note",
+          text: "Tuesday",
+          source_refs: [],
+        },
+      });
+    await user.click(
+      await screen.findByRole("button", { name: "first memory" }),
+    );
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    const checkbox = screen.getByRole("checkbox", {
+      name: "Keep the existing summary",
+    });
+    expect(checkbox.getAttribute("aria-checked")).toBe("false");
+    if (keep) await user.click(checkbox);
+    const editor = screen.getByLabelText("Memory content");
+    await user.clear(editor);
+    await user.type(editor, "Tuesday");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(replace).toHaveBeenCalledWith(
+      context.generation,
+      rows[0].artifact,
+      "note",
+      "Tuesday",
+      keep ? description : undefined,
+    );
   },
 );

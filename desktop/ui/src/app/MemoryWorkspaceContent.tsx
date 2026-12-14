@@ -14,7 +14,13 @@
  * limitations under the License.
  */
 
-import { Field, FieldError, FieldLabel } from "@/components/ui/field";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldLabel,
+} from "@/components/ui/field";
 import {
   useCallback,
   useEffect,
@@ -125,6 +131,7 @@ type EditingTarget =
   | {
       kind: "native";
       entry: AtomicMemoryDetail;
+      keepSummary: boolean;
       originalText: string;
     }
   | {
@@ -132,6 +139,20 @@ type EditingTarget =
       item: MemoryItem;
       originalText: string;
     };
+
+// The API returns the stored summary without its origin. Only default to
+// refreshing an exact match for the Server's single-line, 200-code-point prefix.
+function looksLikeDefaultSummary(entry: AtomicMemoryDetail) {
+  const line = entry.text
+    .split(/\p{White_Space}+/u)
+    .filter(Boolean)
+    .join(" ");
+  const chars = Array.from(line);
+  return (
+    entry.description ===
+    (chars.length <= 200 ? line : chars.slice(0, 199).join("").trimEnd() + "…")
+  );
+}
 
 function nativeMemoryItem(
   reference: ArtifactReference,
@@ -203,6 +224,8 @@ const copy = {
     editTitle: "编辑记忆",
     closeEdit: "关闭记忆编辑",
     saveEdit: "保存修改",
+    keepSummary: "保留现有摘要",
+    summaryHint: "取消勾选后，服务端会根据新正文重新生成摘要。",
     updated: "已更新记忆内容",
     editUnknown: "修改结果未知。请关闭对话框，并在恢复区域核对原提交。",
     conflictTitle: "这条记忆已在服务端发生变化",
@@ -315,6 +338,9 @@ const copy = {
     editTitle: "Edit memory",
     closeEdit: "Close memory editor",
     saveEdit: "Save changes",
+    keepSummary: "Keep the existing summary",
+    summaryHint:
+      "Clear this option to generate a summary from the updated text.",
     updated: "Memory updated",
     editUnknown:
       "The update outcome is unknown. Close this dialog and review the original submission in the recovery section.",
@@ -1048,6 +1074,14 @@ export function MemoryWorkspaceContent({
   const [searchRetry, setSearchRetry] = useState(0);
   // Responses started before access was denied cannot restore private results.
   const readAccessVersion = useRef(0);
+  const searchVersion = useRef(0);
+
+  function refreshSearchAfterMutation() {
+    // Invalidate immediately, including a response racing React effect cleanup.
+    searchVersion.current++;
+    if (searchTermRef.current) setSearchRetry((attempt) => attempt + 1);
+  }
+
   const preloadedDetailRef = useRef<{
     itemId: string;
     entry: AtomicMemoryDetail;
@@ -1231,11 +1265,16 @@ export function MemoryWorkspaceContent({
     )
       return;
     let current = true;
+    const version = searchVersion.current;
     const timer = window.setTimeout(() => {
       const access = readAccessVersion.current;
       void desktopApi.search(generation, searchTerm).then(
         ({ hits }) => {
-          if (current && access === readAccessVersion.current) {
+          if (
+            current &&
+            access === readAccessVersion.current &&
+            version === searchVersion.current
+          ) {
             setReadAccessDenied(false);
             setReadAccessError(null);
             setSearch({
@@ -1248,8 +1287,11 @@ export function MemoryWorkspaceContent({
         },
         (error: unknown) => {
           if (access !== readAccessVersion.current) return;
-          refreshAfterReadFailure(error, current);
-          if (current) setSearch({ term: searchTerm, items: [], error });
+          // A superseded denial still revokes cached access, but must not
+          // replace a fresh query with an obsolete error.
+          const latest = current && version === searchVersion.current;
+          refreshAfterReadFailure(error, latest);
+          if (latest) setSearch({ term: searchTerm, items: [], error });
         },
       );
     }, 250);
@@ -1613,6 +1655,7 @@ export function MemoryWorkspaceContent({
     setEditing({
       kind: "native",
       entry,
+      keepSummary: !looksLikeDefaultSummary(entry),
       originalText: entry.text,
     });
     setEditDraft(entry.text);
@@ -1663,6 +1706,7 @@ export function MemoryWorkspaceContent({
   }
 
   function removeNativeItem(artifactId: string) {
+    refreshSearchAfterMutation();
     const currentSelection = selectedNativeRef.current;
     if (canList) {
       if (currentSelection?.reference.artifact_id !== artifactId)
@@ -1747,15 +1791,7 @@ export function MemoryWorkspaceContent({
         return;
       applyUpdatedNativeItem(latestEntry);
       if (openInEditor) {
-        setEditing({
-          kind: "native",
-          entry: latestEntry,
-          originalText: latestEntry.text,
-        });
-        setEditDraft(latestEntry.text);
-        setEditSubmitted(false);
-        setEditError(null);
-        setEditUnknownOutcome(false);
+        startNativeEdit(latestEntry);
       }
     } catch (error) {
       if (!mountedRef.current || access !== readAccessVersion.current) return;
@@ -1810,7 +1846,7 @@ export function MemoryWorkspaceContent({
         editing.entry.artifact,
         editing.entry.kind,
         editDraft,
-        editing.entry.description,
+        editing.keepSummary ? editing.entry.description : undefined,
       );
       finish?.(outcome.record);
       if (!mountedRef.current) return;
@@ -1834,6 +1870,7 @@ export function MemoryWorkspaceContent({
         return;
       }
       if (access === readAccessVersion.current && !readAccessDenied) {
+        refreshSearchAfterMutation();
         applyUpdatedNativeItem(outcome.result);
       }
       setMemoryNotice({ tone: "success", title: t.updated });
@@ -1873,6 +1910,7 @@ export function MemoryWorkspaceContent({
     updateForgetFeedback(artifactId);
     setMemoryNotice(null);
     const access = readAccessVersion.current;
+    let readingState = true;
     try {
       const state = await desktopApi.atomicMemoryState(
         activeTarget.generation,
@@ -1896,6 +1934,7 @@ export function MemoryWorkspaceContent({
         updateForgetFeedback(artifactId, { error: { code: "conflict" } });
         return;
       }
+      readingState = false;
       const outcome = await desktopApi.forgetAtomicMemory(
         activeTarget.generation,
         entry.artifact,
@@ -1926,9 +1965,13 @@ export function MemoryWorkspaceContent({
       if (selectedNativeRef.current?.reference.artifact_id === artifactId)
         setMemoryNotice({ tone: "success", title: t.forgetSuccess });
     } catch (error) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || access !== readAccessVersion.current) return;
+      if (readingState && refreshAfterReadFailure(error, true)) {
+        setReadAccessError(error);
+        return;
+      }
       updateForgetFeedback(artifactId, { error });
-      refreshAfterFailure(error);
+      if (!readingState) refreshAfterFailure(error);
     } finally {
       if (mountedRef.current) setForgettingId(null);
     }
@@ -2827,6 +2870,32 @@ export function MemoryWorkspaceContent({
                     </span>
                   )}
                 </Field>
+                {editing.kind === "native" && editing.entry.description && (
+                  <Field>
+                    <FieldLabel className="flex items-center gap-2">
+                      <Checkbox
+                        checked={editing.keepSummary}
+                        disabled={editSaving || reloadingLatest}
+                        aria-describedby="memory-summary-hint"
+                        onCheckedChange={(checked) =>
+                          setEditing({
+                            ...editing,
+                            keepSummary: checked === true,
+                          })
+                        }
+                      />
+                      {t.keepSummary}
+                    </FieldLabel>
+                    <FieldDescription
+                      id="memory-summary-hint"
+                      className="break-all"
+                    >
+                      {editing.entry.description}
+                      <br />
+                      {t.summaryHint}
+                    </FieldDescription>
+                  </Field>
+                )}
               </DialogBody>
               <DialogFooter>
                 <Button

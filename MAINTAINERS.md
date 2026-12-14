@@ -15,13 +15,13 @@ Each module has owners serving as Active Committers, with equal responsibilities
 technical decisions and review. OceanBase community coordination and fallback are recorded separately and confer
 no additional technical decision authority. Merging
 [PR #2942](https://github.com/oceanbase/powercontext/pull/2942) into `master` constitutes approval of the governance
-rules and the appointments in this roster; no separate appointment decision is required for this roster.
-OceanBase community fallback contacts for all five modules are @frf12 and @hidb4ai.
+rules and the initial appointments in this roster; later appointments follow [GOVERNANCE.md](GOVERNANCE.md).
+OceanBase community fallback contacts for all modules are @frf12 and @hidb4ai.
 
 每个模块的 owner 均为 Active Committer，在需求讨论、技术判断和 review 上权责平等。
 OceanBase 社区协调和兜底责任单独列明，不赋予额外的技术决策权。
-[PR #2942](https://github.com/oceanbase/powercontext/pull/2942) 合并到 `master` 即通过治理规则及本名单的任命决议，
-本名单无须再另行批准。五个模块的 OceanBase 社区兜底负责人统一为 @frf12 和 @hidb4ai。
+[PR #2942](https://github.com/oceanbase/powercontext/pull/2942) 合并到 `master` 即通过治理规则及本名单的首批任命决议，
+后续任命遵循 [GOVERNANCE.md](GOVERNANCE.md)。各模块的 OceanBase 社区兜底负责人统一为 @frf12 和 @hidb4ai。
 
 | Module / 模块 | Label / 标签 | Module owners / 模块 Owner | OceanBase community fallback / OceanBase 社区兜底负责人 |
 | --- | --- | --- | --- |
@@ -29,6 +29,7 @@ OceanBase 社区协调和兜底责任单独列明，不赋予额外的技术决�
 | Gateway / 网关 | `module:gateway` | [@frf12](https://github.com/frf12), [@happy-v587](https://github.com/happy-v587), [@NeverENG](https://github.com/NeverENG) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
 | Core / 核心服务 | `module:core` | [@hidb4ai](https://github.com/hidb4ai), [@frf12](https://github.com/frf12), [@Fengzdadi](https://github.com/Fengzdadi), [@beatenevo](https://github.com/beatenevo) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
 | Desktop / 桌面端 | `module:desktop` | [@PsiACE](https://github.com/PsiACE), [@knqiufan](https://github.com/knqiufan) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
+| CLI / 命令行 | `module:cli` | [@AsperforMias](https://github.com/AsperforMias) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
 | pc-mate / 社区机器人 | `module:pc-mate` | [@hidb4ai](https://github.com/hidb4ai), [@AlexStocks](https://github.com/AlexStocks) | [@frf12](https://github.com/frf12), [@hidb4ai](https://github.com/hidb4ai) |
 
 Name one owner to lead follow-up on each issue or PR; other owners support discussion, review and coverage.
@@ -57,17 +58,19 @@ Issue 使用一个主责模块标签；PR 根据实际改动使用 1 至 3 个�
 | Gateway / 网关 | Model protocols, forwarding, context injection, capture and execution of Core verdicts. 模型协议、转发、上下文注入、采集及 Core 裁决执行。`gateway/` |
 | Core / 核心服务 | Memory, context preparation, authorization, public persistence/migrations, APIs, SDK, plugin/Source frameworks and shared service operations. 记忆、上下文准备、授权、公共存储与迁移、API、SDK、插件与 Source 框架及公共服务运行。`src/` |
 | Desktop / 桌面端 | Desktop interaction, local service integration, installation, upgrades and platform adaptation. 桌面交互、本机服务集成、安装升级和平台适配。`desktop/` |
+| CLI / 命令行 | Command-line interaction, configuration and service control; packaging, distribution, installation and upgrades of the CLI. 命令行交互、配置与服务启停管理，以及 CLI 的打包分发、安装与升级。`src/powercontext/cli/`, `website/public/install*` |
 | pc-mate / 社区机器人 | A community bot using PC services for Feishu group answers, GitHub follow-up, and verified Experience/Skill reuse. 使用 PC 服务答复飞书群咨询、跟进 GitHub 问题并沉淀和复用经验证的 Experience/Skill。`pc-mate/` |
 
-Core labels apply only to PRs that change files under `src/`. Other module labels follow their actual scope.
+Core labels apply only to PRs that change files under `src/` outside `src/powercontext/cli/`. Other module labels
+follow their actual scope.
 Use `module:other` when no specific module label applies, including standalone website, CI, governance or integration
-work outside `src/` that does not belong to another module. This is a fallback category, not a sixth owner team;
+work outside `src/` that does not belong to another module. This is a fallback category, not another owner team;
 existing Maintainers and path owners coordinate it. Do not add it merely because a module PR also touches shared files.
 Each feature module owns its tests, documentation and release validation. Module labels do not grant exclusive review authority.
 
-只有修改 `src/` 下文件的 PR 才使用 `module:core`，其他模块按实际职责标注。
+只有修改 `src/` 下文件（`src/powercontext/cli/` 除外）的 PR 才使用 `module:core`，其他模块按实际职责标注。
 无法归入具体模块的改动使用 `module:other`，例如独立的网站、CI、治理事务，或未涉及 `src/` 且不属于其他模块的集成改动。
-这是兜底分类，不新增第六个 owner 团队，由现有 Maintainer 和原路径负责人协调。
+这是兜底分类，不新增 owner 团队，由现有 Maintainer 和原路径负责人协调。
 已有明确模块的 PR 不因同时修改公共文件而额外添加 `module:other`。
 各功能模块负责自身测试、文档和发布验证，模块标签不赋予排他评审权。
 

@@ -150,6 +150,36 @@ async fn memory_inventory_rejects_a_record_outside_the_requested_lifecycle() {
 }
 
 #[tokio::test]
+async fn scope_paging_restarts_only_for_an_invalid_continuation_cursor() {
+    let invalid_cursor =
+        r#"{"error":{"code":"invalid_cursor","message":"private Server details"}}"#;
+    let other_error = r#"{"error":{"code":"invalid_request","message":"private Server details"}}"#;
+    let oversized = format!("{invalid_cursor}{}", " ".repeat(8192));
+    for (cursor, body, expected) in [
+        (Some("old"), invalid_cursor, SafeError::CursorExpired),
+        (Some("old"), other_error, SafeError::InvalidInput),
+        (Some("old"), oversized.as_str(), SafeError::InvalidInput),
+        (None, invalid_cursor, SafeError::InvalidInput),
+    ] {
+        let (api, request) = fixture(400, body).await;
+        let failure = api.scopes("", cursor).await.err().unwrap();
+        assert_eq!(failure.code, expected);
+        assert_eq!(
+            serde_json::to_value(failure).unwrap(),
+            serde_json::json!({
+                "code": expected,
+                "requestId": "safe-request-1",
+                "dispatched": true,
+            })
+        );
+        assert_eq!(
+            request.await.unwrap().contains("&cursor=old"),
+            cursor.is_some()
+        );
+    }
+}
+
+#[tokio::test]
 async fn exact_scope_uses_one_encoded_path_segment() {
     let (api, request) = fixture(404, "private body").await;
     assert_eq!(

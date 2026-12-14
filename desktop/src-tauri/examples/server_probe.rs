@@ -366,6 +366,33 @@ async fn run() {
             .iter()
             .any(|s| s == op)
     }) {
+        let generated = manager
+            .remember(generation, "Meeting on Monday")
+            .await
+            .unwrap();
+        let original_ref = &generated.record.references[0];
+        let original = manager
+            .atomic_memory_entry(generation, original_ref)
+            .await
+            .unwrap();
+        assert_eq!(original.description.as_deref(), Some("Meeting on Monday"));
+        let refreshed = manager
+            .replace_atomic_memory(
+                generation,
+                original_ref,
+                &original.kind,
+                "Meeting on Tuesday",
+                None,
+            )
+            .await
+            .unwrap()
+            .result
+            .unwrap();
+        let updated = manager
+            .atomic_memory_entry(generation, &refreshed.artifact)
+            .await
+            .unwrap();
+        assert_eq!(updated.description.as_deref(), Some("Meeting on Tuesday"));
         let mutation_keyword = format!("mutate{}", uuid::Uuid::new_v4().simple());
         let custom_description = "A custom catalog label";
         let mut builder = reqwest::Client::builder().no_proxy();
