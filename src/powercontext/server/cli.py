@@ -32,6 +32,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
 from typing_extensions import override
 
+from powercontext._blas import set_default_openblas_threads
 from powercontext.builtin.authz import PrincipalRef
 from powercontext.builtin.authz.composition import open_builtin_access_control
 from powercontext.builtin.authz.owner_recovery import OwnerRecovery
@@ -895,6 +896,8 @@ def run(
 
 def _run_configured_server(settings: ServerSettings) -> None:
     """Run one already-validated configuration in the current process."""
+
+    set_default_openblas_threads()
 
     from powercontext.server.factory import create_server_app
     from powercontext.server.logging import configure_server_logging, shutdown_server_logging
