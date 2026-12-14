@@ -85,7 +85,9 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 
 支持带键 Memory 创建的开发版本中，两条路径均从 `v1_6_0` 继续迁移到草稿 `000`。
 
-累计迁移草稿 `000` 登记 `pc_atomic_memory_idempotency`，即带键 `remember_memory` 创建的重试回执，并为过期时间建立索引。已有受管数据库必须在 Server 启动前显式迁移；迁移只创建空表，不重写任何既有数据。回执保存键命名空间与所创建内容的 SHA-256 摘要、所绑定的 Artifact revision 及创建时的 state version，不保存原始键、principal ID 或记忆正文。回执在创建 24 小时后过期，并按有界批次清理。重试行为参见 [Atomic Memory](../workflows/atomic-memory.md)。
+累计迁移草稿 `000` 登记 `pc_atomic_memory_idempotency`，即带键 `remember_memory` 创建的重试回执，并为过期时间建立索引。已有受管数据库必须在 Server 启动前显式迁移。回执表初始为空，已有记忆记录保持不变。回执保存键命名空间与所创建内容的 SHA-256 摘要、所绑定的 Artifact revision 及创建时的 state version，不保存原始键、principal ID 或记忆正文。回执在创建 24 小时后过期，并按有界批次清理。重试行为参见 [Atomic Memory](../workflows/atomic-memory.md)。
+
+同一草稿还为 `pc_artifact_processing_intents` 新增带索引的 `is_requested` 和 `is_dirty` 标记，并根据已有记录的代次计数器回填标记值。
 
 使用早期草稿 `000` 或未发布修订 `v1_5_2_001` 的开发数据库和迁移计划需要重建。
 
@@ -122,7 +124,7 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 | `v1_5_0_005` | 1.5.0 | 第五步 | `v1_5_0_005` | 移除旧插件框架存储并新增可空的 Artifact 元数据 |
 | `v1_5_0_006` | 1.5.0 | 第六步 | `v1_5_0_006` | Source 采集的 runner 与目标表，移除 write 插件登记表 |
 | `v1_6_0` | 1.6.0 | — | `v1_6_0` | 独立上下文准备诊断 |
-| `000` | — | — | `000` | 带键 Memory 创建回执 |
+| `000` | — | — | `000` | 带键 Memory 创建回执和处理意图标记 |
 
 两条已登记来源路径均经过冻结修订 `v1_6_0`，再到达累计迁移草稿 `000`。CI 升级验收选择 1.3.0 基线。
 
