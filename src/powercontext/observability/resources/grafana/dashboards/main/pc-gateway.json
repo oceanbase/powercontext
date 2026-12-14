@@ -1,0 +1,5225 @@
+{
+  "uid": "pc-gateway",
+  "title": "PowerContext · Model Gateway",
+  "schemaVersion": 40,
+  "version": 4,
+  "tags": [
+    "powercontext"
+  ],
+  "timezone": "browser",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 13,
+      "title": "Upstream activity · Global",
+      "type": "stat",
+      "description": "Counts are based on completed records. Retries are attempts numbered two or higher. Headers include HTTP error responses. HTTP entity bytes handed to the client library, including attempts later proved unsent. Excludes headers and framing. Totals are estimated from Prometheus scrapes.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "Unknown",
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            }
+          ],
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#B877D9"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "D"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#73BF69"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "E"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#F2495C"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "F"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "textMode": "value_and_name",
+        "graphMode": "none",
+        "colorMode": "value",
+        "orientation": "horizontal",
+        "justifyMode": "auto",
+        "text": {
+          "titleSize": 15,
+          "valueSize": 27
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(increase(powercontext_gateway_call_duration_ms_count{job=\"powercontext-gateway\"}[$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Completed calls",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(increase(powercontext_gateway_attempt_duration_ms_count{job=\"powercontext-gateway\"}[$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Attempts",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(increase(powercontext_gateway_upstream_events_total{job=\"powercontext-gateway\",event=\"retry\"}[$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Retries",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(increase(powercontext_gateway_upstream_events_total{job=\"powercontext-gateway\",event=\"http_response\"}[$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Headers observed",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "E",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(increase(powercontext_gateway_upstream_events_total{job=\"powercontext-gateway\",event=\"pre_send_block\"}[$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Pre-send blocks",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "F",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(increase(powercontext_gateway_request_body_bytes_sum{job=\"powercontext-gateway\"}[$__range]))) and (sum(increase(powercontext_gateway_request_body_bytes_count{job=\"powercontext-gateway\"}[$__range])) > 0)",
+          "legendFormat": "Request body total",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "title": "Upstream attempts · Global",
+      "type": "timeseries",
+      "description": "Recorded transport attempts per second. Each point uses Grafana’s Prometheus rate interval, which can include scrapes before the selected start.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(powercontext_gateway_attempt_duration_ms_count{job=\"powercontext-gateway\"}[$__rate_interval]))",
+          "legendFormat": "Attempts/s",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "title": "Request body size · Global",
+      "type": "timeseries",
+      "description": "HTTP entity bytes handed to the client library, including attempts later proved unsent. Excludes headers and framing. Each point uses Grafana’s Prometheus rate interval, which can include scrapes before the selected start.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le)(rate(powercontext_gateway_request_body_bytes_bucket{job=\"powercontext-gateway\"}[$__rate_interval])))",
+          "legendFormat": "P50",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le)(rate(powercontext_gateway_request_body_bytes_bucket{job=\"powercontext-gateway\"}[$__rate_interval])))",
+          "legendFormat": "P95",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Upstream HTTP latency · Global",
+      "type": "timeseries",
+      "description": "Time from HTTP send to first nonempty body chunk or to full body. A first chunk can contain protocol metadata. Each point uses Grafana’s Prometheus rate interval, which can include scrapes before the selected start.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#B877D9"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#73BF69"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "D"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le)(rate(powercontext_gateway_response_first_byte_ms_bucket{job=\"powercontext-gateway\"}[$__rate_interval])))",
+          "legendFormat": "First chunk P50",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le)(rate(powercontext_gateway_response_first_byte_ms_bucket{job=\"powercontext-gateway\"}[$__rate_interval])))",
+          "legendFormat": "First chunk P95",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le)(rate(powercontext_gateway_response_complete_ms_bucket{job=\"powercontext-gateway\"}[$__rate_interval])))",
+          "legendFormat": "Full response P50",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le)(rate(powercontext_gateway_response_complete_ms_bucket{job=\"powercontext-gateway\"}[$__rate_interval])))",
+          "legendFormat": "Full response P95",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "title": "Prefix cache in range · Global",
+      "type": "stat",
+      "description": "Request hit rate is positive Cache Read ÷ known Cache Read. Input token reuse is the ratio of paired Cache Read and Input tokens. Cache observations and Input reuse sample show the contributing counts. Totals are estimated from Prometheus scrapes.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "Unknown",
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            }
+          ],
+          "min": 0,
+          "max": 1,
+          "decimals": 1
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#73BF69"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "textMode": "value_and_name",
+        "graphMode": "none",
+        "colorMode": "value",
+        "orientation": "horizontal",
+        "justifyMode": "auto",
+        "text": {
+          "titleSize": 15,
+          "valueSize": 27
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "((sum(increase(powercontext_gateway_cache_responses_total{job=\"powercontext-gateway\",population=\"hit\"}[$__range]))) / (sum(increase(powercontext_gateway_cache_responses_total{job=\"powercontext-gateway\",population=\"read_known\"}[$__range])) > 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Request hit rate",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "((sum(increase(powercontext_gateway_cache_reuse_tokens_total{job=\"powercontext-gateway\",direction=\"cache_read\"}[$__range]))) / (sum(increase(powercontext_gateway_cache_reuse_tokens_total{job=\"powercontext-gateway\",direction=\"input\"}[$__range])) > 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Input token reuse",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "title": "Reported tokens in range · Global",
+      "type": "stat",
+      "description": "Provider-reported totals from complete adapter responses. Missing usage is unknown. Input includes cached input. Totals are estimated from Prometheus scrapes.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "Unknown",
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            }
+          ],
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#B877D9"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#73BF69"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "D"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "textMode": "value_and_name",
+        "graphMode": "none",
+        "colorMode": "value",
+        "orientation": "horizontal",
+        "justifyMode": "auto",
+        "text": {
+          "titleSize": 15,
+          "valueSize": 27
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "((sum(increase(powercontext_gateway_attempt_tokens_total{job=\"powercontext-gateway\",direction=\"input\"}[$__range]))) and (sum(increase(powercontext_gateway_attempt_token_observations_total{job=\"powercontext-gateway\",direction=\"input\",observation=\"known\"}[$__range])) > 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Input",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "((sum(increase(powercontext_gateway_attempt_tokens_total{job=\"powercontext-gateway\",direction=\"output\"}[$__range]))) and (sum(increase(powercontext_gateway_attempt_token_observations_total{job=\"powercontext-gateway\",direction=\"output\",observation=\"known\"}[$__range])) > 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Output",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "((sum(increase(powercontext_gateway_attempt_tokens_total{job=\"powercontext-gateway\",direction=\"cache_read\"}[$__range]))) and (sum(increase(powercontext_gateway_attempt_token_observations_total{job=\"powercontext-gateway\",direction=\"cache_read\",observation=\"known\"}[$__range])) > 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Cache read",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "((sum(increase(powercontext_gateway_attempt_tokens_total{job=\"powercontext-gateway\",direction=\"cache_write\"}[$__range]))) and (sum(increase(powercontext_gateway_attempt_token_observations_total{job=\"powercontext-gateway\",direction=\"cache_write\",observation=\"known\"}[$__range])) > 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Cache write",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "title": "Prefix cache trends · Global",
+      "type": "timeseries",
+      "description": "Request hit rate is positive Cache Read ÷ known Cache Read. Input token reuse is the ratio of paired Cache Read and Input tokens. Cache observations and Input reuse sample show the contributing counts. Each point uses Grafana’s Prometheus rate interval, which can include scrapes before the selected start.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMin": 0
+          },
+          "min": 0,
+          "max": 1,
+          "decimals": 1
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#73BF69"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "((sum(rate(powercontext_gateway_cache_responses_total{job=\"powercontext-gateway\",population=\"hit\"}[$__rate_interval]))) / (sum(rate(powercontext_gateway_cache_responses_total{job=\"powercontext-gateway\",population=\"read_known\"}[$__rate_interval])) > 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Request hit rate",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "((sum(rate(powercontext_gateway_cache_reuse_tokens_total{job=\"powercontext-gateway\",direction=\"cache_read\"}[$__rate_interval]))) / (sum(rate(powercontext_gateway_cache_reuse_tokens_total{job=\"powercontext-gateway\",direction=\"input\"}[$__rate_interval])) > 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Input token reuse",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Reported tokens per second · Global",
+      "type": "timeseries",
+      "description": "Known provider-reported counts from complete adapter responses. Gaps indicate no reported value. Each point uses Grafana’s Prometheus rate interval, which can include scrapes before the selected start.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: tokens/s",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#B877D9"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#73BF69"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "D"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(rate(powercontext_gateway_attempt_tokens_total{job=\"powercontext-gateway\",direction=\"input\"}[$__rate_interval]))) and (sum(rate(powercontext_gateway_attempt_token_observations_total{job=\"powercontext-gateway\",direction=\"input\",observation=\"known\"}[$__rate_interval])) > 0)",
+          "legendFormat": "Input",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(rate(powercontext_gateway_attempt_tokens_total{job=\"powercontext-gateway\",direction=\"output\"}[$__rate_interval]))) and (sum(rate(powercontext_gateway_attempt_token_observations_total{job=\"powercontext-gateway\",direction=\"output\",observation=\"known\"}[$__rate_interval])) > 0)",
+          "legendFormat": "Output",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(rate(powercontext_gateway_attempt_tokens_total{job=\"powercontext-gateway\",direction=\"cache_read\"}[$__rate_interval]))) and (sum(rate(powercontext_gateway_attempt_token_observations_total{job=\"powercontext-gateway\",direction=\"cache_read\",observation=\"known\"}[$__rate_interval])) > 0)",
+          "legendFormat": "Cache read",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(rate(powercontext_gateway_attempt_tokens_total{job=\"powercontext-gateway\",direction=\"cache_write\"}[$__rate_interval]))) and (sum(rate(powercontext_gateway_attempt_token_observations_total{job=\"powercontext-gateway\",direction=\"cache_write\",observation=\"known\"}[$__rate_interval])) > 0)",
+          "legendFormat": "Cache write",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "title": "Upstream results · Global",
+      "type": "timeseries",
+      "description": "Transport outcome when an attempt finishes. Delivered describes transport. Check HTTP status separately. Each point uses Grafana’s Prometheus rate interval, which can include scrapes before the selected start.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 32
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 1,
+            "fillOpacity": 28,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/delivered$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#73BF69"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(upstream_error|connect_refused|rejected_locally)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#F2495C"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(possibly_sent|lost_after_handoff|timeout_awaiting_response|buffer_limit_exceeded)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (route, attempt_outcome)(rate(powercontext_gateway_attempts_total{job=\"powercontext-gateway\"}[$__rate_interval]))",
+          "legendFormat": "{{route}} · {{attempt_outcome}}",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 25,
+      "title": "Upstream HTTP status · Global",
+      "type": "timeseries",
+      "description": "Observed response headers by class, with 429 separate from other 4xx. Each point uses Grafana’s Prometheus rate interval, which can include scrapes before the selected start.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 32
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 1,
+            "fillOpacity": 28,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (route, status_class)(rate(powercontext_gateway_upstream_http_responses_total{job=\"powercontext-gateway\",status_class!=\"4xx\"}[$__rate_interval]))",
+          "legendFormat": "{{route}} · {{status_class}}",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "clamp_min(sum by (route)(rate(powercontext_gateway_upstream_http_responses_total{job=\"powercontext-gateway\",status_class=\"4xx\"}[$__rate_interval])) - sum by (route)(rate(powercontext_gateway_upstream_http_rate_limited_total{job=\"powercontext-gateway\"}[$__rate_interval])), 0)",
+          "legendFormat": "{{route}} · 4xx except 429",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (route)(rate(powercontext_gateway_upstream_http_rate_limited_total{job=\"powercontext-gateway\"}[$__rate_interval]))",
+          "legendFormat": "{{route}} · 429",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 28,
+      "title": "Request and latency samples in range · Global",
+      "type": "stat",
+      "description": "Number of observations used for the request size and latency charts. Totals are estimated from Prometheus scrapes.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "Unknown",
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            }
+          ],
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#73BF69"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "textMode": "value_and_name",
+        "graphMode": "none",
+        "colorMode": "value",
+        "orientation": "horizontal",
+        "justifyMode": "auto",
+        "text": {
+          "titleSize": 15,
+          "valueSize": 27
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(increase(powercontext_gateway_request_body_bytes_count{job=\"powercontext-gateway\"}[$__range]))",
+          "legendFormat": "Request body",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(increase(powercontext_gateway_response_first_byte_ms_count{job=\"powercontext-gateway\"}[$__range]))",
+          "legendFormat": "First chunk",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(increase(powercontext_gateway_response_complete_ms_count{job=\"powercontext-gateway\"}[$__range]))",
+          "legendFormat": "Full response",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "title": "Cache observations in range · Global",
+      "type": "stat",
+      "description": "Cache hits and known reads are the hit-rate numerator and denominator. Paired responses report Input and Cache Read. Totals are estimated from Prometheus scrapes.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "Unknown",
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            }
+          ],
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#73BF69"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#B877D9"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "D"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#8A97A8"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "textMode": "value_and_name",
+        "graphMode": "none",
+        "colorMode": "value",
+        "orientation": "horizontal",
+        "justifyMode": "auto",
+        "text": {
+          "titleSize": 15,
+          "valueSize": 27
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(increase(powercontext_gateway_cache_responses_total{job=\"powercontext-gateway\",population=\"hit\"}[$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Cache hits",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(increase(powercontext_gateway_cache_responses_total{job=\"powercontext-gateway\",population=\"read_known\"}[$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Known reads",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(increase(powercontext_gateway_cache_responses_total{job=\"powercontext-gateway\",population=\"paired\"}[$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Paired",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(increase(powercontext_gateway_cache_responses_total{job=\"powercontext-gateway\",population=\"complete\"}[$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Complete responses",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 30,
+      "title": "Input reuse sample in range · Global",
+      "type": "stat",
+      "description": "Paired counts supply the numerator and denominator of input reuse. Totals are estimated from Prometheus scrapes.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 48
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "Unknown",
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            }
+          ],
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#73BF69"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "textMode": "value_and_name",
+        "graphMode": "none",
+        "colorMode": "value",
+        "orientation": "horizontal",
+        "justifyMode": "auto",
+        "text": {
+          "titleSize": 15,
+          "valueSize": 27
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(increase(powercontext_gateway_cache_reuse_tokens_total{job=\"powercontext-gateway\",direction=\"cache_read\"}[$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Paired cache read",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(increase(powercontext_gateway_cache_reuse_tokens_total{job=\"powercontext-gateway\",direction=\"input\"}[$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Paired input",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 31,
+      "title": "Missing usage in range · Global",
+      "type": "stat",
+      "description": "Number of complete adapter responses without a reported value for each token field. Totals are estimated from Prometheus scrapes.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 48
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "Unknown",
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            }
+          ],
+          "decimals": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#8A97A8"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "textMode": "value_and_name",
+        "graphMode": "none",
+        "colorMode": "value",
+        "orientation": "horizontal",
+        "justifyMode": "auto",
+        "text": {
+          "titleSize": 15,
+          "valueSize": 27
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(increase(powercontext_gateway_attempt_token_observations_total{job=\"powercontext-gateway\",direction=\"input\",observation=\"missing\"}[$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Input",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(increase(powercontext_gateway_attempt_token_observations_total{job=\"powercontext-gateway\",direction=\"output\",observation=\"missing\"}[$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Output",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(increase(powercontext_gateway_attempt_token_observations_total{job=\"powercontext-gateway\",direction=\"cache_read\",observation=\"missing\"}[$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Cache read",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum(increase(powercontext_gateway_attempt_token_observations_total{job=\"powercontext-gateway\",direction=\"cache_write\",observation=\"missing\"}[$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Cache write",
+          "editorMode": "code",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 101,
+      "title": "Upstream activity · Session",
+      "type": "stat",
+      "description": "Counts are based on completed records. Retries are attempts numbered two or higher. Headers include HTTP error responses. HTTP entity bytes handed to the client library, including attempts later proved unsent. Excludes headers and framing. Counts use matching Loki records at their observation timestamps.",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 56
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "Unknown",
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            }
+          ],
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#B877D9"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "D"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#73BF69"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "E"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#F2495C"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "F"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              },
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "textMode": "value_and_name",
+        "graphMode": "none",
+        "colorMode": "value",
+        "orientation": "horizontal",
+        "justifyMode": "auto",
+        "text": {
+          "titleSize": 15,
+          "valueSize": 27
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "(sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"call\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote}  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Completed calls",
+          "editorMode": "code",
+          "queryType": "instant"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "(sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote}  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Attempts",
+          "editorMode": "code",
+          "queryType": "instant"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json number=\"evidence.attempt\" | number > 1 | __error__=\"\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote}  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Retries",
+          "editorMode": "code",
+          "queryType": "instant"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json status=\"evidence.http_status\" | status=~\"[0-9]+\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote}  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Headers observed",
+          "editorMode": "code",
+          "queryType": "instant"
+        },
+        {
+          "refId": "E",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"call\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json terminal=\"evidence.terminal\", attempts=\"evidence.attempts\" | terminal=~\"blocked|withheld|admission_expired\" | attempts=\"0\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"call\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote}  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Pre-send blocks",
+          "editorMode": "code",
+          "queryType": "instant"
+        },
+        {
+          "refId": "F",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json bytes=\"evidence.request_body_bytes\" | bytes=~\"[0-9]+\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, bytes | unwrap bytes | __error__=\"\" [$__range]))",
+          "legendFormat": "Request body total",
+          "editorMode": "code",
+          "queryType": "instant"
+        }
+      ]
+    },
+    {
+      "id": 116,
+      "title": "Upstream attempts · Session",
+      "type": "timeseries",
+      "description": "Recorded transport attempts per second. Each point uses the trailing chart interval, clipped to the selected time range.",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 56
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1s",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "(sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote}  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__interval]))) / (${__interval_ms} / 1000)",
+          "legendFormat": "Attempts/s",
+          "editorMode": "code",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
+      "id": 102,
+      "title": "Request body size per attempt · Session",
+      "type": "timeseries",
+      "description": "HTTP entity bytes handed to the client library, including attempts later proved unsent. Excludes headers and framing. Latest 1,000 matching attempts.",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 64
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "points",
+            "lineWidth": 0,
+            "fillOpacity": 10,
+            "showPoints": "always",
+            "spanNulls": false,
+            "axisSoftMin": 0,
+            "pointSize": 5
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Body bytes"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "{service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json bytes=\"evidence.request_body_bytes\" | line_format `{\"Body bytes\":{{if .bytes}}{{.bytes}}{{else}}null{{end}}}`",
+          "legendFormat": "",
+          "editorMode": "code",
+          "queryType": "range",
+          "maxLines": 1000
+        }
+      ],
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "Line",
+            "format": "json",
+            "replace": true,
+            "keepTime": true
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "Time",
+                "Body bytes"
+              ]
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Time",
+                "desc": false
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": 103,
+      "title": "Upstream HTTP latency per attempt · Session",
+      "type": "timeseries",
+      "description": "Time from HTTP send to first nonempty body chunk or to full body. A first chunk can contain protocol metadata. Latest 1,000 matching HTTP attempts.",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 64
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "points",
+            "lineWidth": 0,
+            "fillOpacity": 10,
+            "showPoints": "always",
+            "spanNulls": false,
+            "axisSoftMin": 0,
+            "pointSize": 5
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "First chunk"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Full response"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "{service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json status=\"evidence.http_status\" | status=~\"[0-9]+\" | json first_ms=\"evidence.response_first_byte_ms\", full_ms=\"evidence.response_complete_ms\" | line_format `{\"First chunk\":{{if .first_ms}}{{.first_ms}}{{else}}null{{end}},\"Full response\":{{if .full_ms}}{{.full_ms}}{{else}}null{{end}}}`",
+          "legendFormat": "",
+          "editorMode": "code",
+          "queryType": "range",
+          "maxLines": 1000
+        }
+      ],
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "Line",
+            "format": "json",
+            "replace": true,
+            "keepTime": true
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "Time",
+                "First chunk",
+                "Full response"
+              ]
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Time",
+                "desc": false
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": 106,
+      "title": "Prefix cache in range · Session",
+      "type": "stat",
+      "description": "Request hit rate is positive Cache Read ÷ known Cache Read. Input token reuse is the ratio of paired Cache Read and Input tokens. Cache observations and Input reuse sample show the contributing counts. Counts use matching Loki records at their observation timestamps.",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 72
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "Unknown",
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            }
+          ],
+          "min": 0,
+          "max": 1,
+          "decimals": 1
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#73BF69"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "textMode": "value_and_name",
+        "graphMode": "none",
+        "colorMode": "value",
+        "orientation": "horizontal",
+        "justifyMode": "auto",
+        "text": {
+          "titleSize": 15,
+          "valueSize": 27
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "(((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | cache_read > 0 | __error__=\"\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) / (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) > 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Request hit rate",
+          "editorMode": "code",
+          "queryType": "instant"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "((sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, cache_read | unwrap cache_read | __error__=\"\" [$__range]))) / (sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, input | unwrap input | __error__=\"\" [$__range])) > 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Input token reuse",
+          "editorMode": "code",
+          "queryType": "instant"
+        }
+      ]
+    },
+    {
+      "id": 105,
+      "title": "Reported tokens in range · Session",
+      "type": "stat",
+      "description": "Provider-reported totals from complete adapter responses. Missing usage is unknown. Input includes cached input. Counts use matching Loki records at their observation timestamps.",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 72
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "Unknown",
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            }
+          ],
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#B877D9"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#73BF69"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "D"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "textMode": "value_and_name",
+        "graphMode": "none",
+        "colorMode": "value",
+        "orientation": "horizontal",
+        "justifyMode": "auto",
+        "text": {
+          "titleSize": 15,
+          "valueSize": 27
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "(sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, input | unwrap input | __error__=\"\" [$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Input",
+          "editorMode": "code",
+          "queryType": "instant"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "(sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json output=\"evidence.usage.output.tokens\", output_quality=\"evidence.usage.output.completeness\" | output=~\"[0-9]+\" | output_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, output | unwrap output | __error__=\"\" [$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Output",
+          "editorMode": "code",
+          "queryType": "instant"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "(sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, cache_read | unwrap cache_read | __error__=\"\" [$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Cache read",
+          "editorMode": "code",
+          "queryType": "instant"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "(sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_write=\"evidence.usage.cache_write.tokens\", cache_write_quality=\"evidence.usage.cache_write.completeness\" | cache_write=~\"[0-9]+\" | cache_write_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, cache_write | unwrap cache_write | __error__=\"\" [$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Cache write",
+          "editorMode": "code",
+          "queryType": "instant"
+        }
+      ]
+    },
+    {
+      "id": 109,
+      "title": "Prefix cache trends · Session",
+      "type": "timeseries",
+      "description": "Request hit rate is positive Cache Read ÷ known Cache Read. Input token reuse is the ratio of paired Cache Read and Input tokens. Cache observations and Input reuse sample show the contributing counts. Each point uses the trailing chart interval, clipped to the selected time range.",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 80
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMin": 0
+          },
+          "min": 0,
+          "max": 1,
+          "decimals": 1
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#73BF69"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1s",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "(((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | cache_read > 0 | __error__=\"\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__interval]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__interval])) * 0)) / (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__interval])) > 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Request hit rate",
+          "editorMode": "code",
+          "queryType": "range"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "((sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, cache_read | unwrap cache_read | __error__=\"\" [$__interval]))) / (sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, input | unwrap input | __error__=\"\" [$__interval])) > 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Input token reuse",
+          "editorMode": "code",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
+      "id": 115,
+      "title": "Reported tokens per second · Session",
+      "type": "timeseries",
+      "description": "Known provider-reported counts from complete adapter responses. Gaps indicate no reported value. Each point uses the trailing chart interval, clipped to the selected time range.",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 80
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: tokens/s",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#B877D9"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#73BF69"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "D"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1s",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "((sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, input | unwrap input | __error__=\"\" [$__interval]))) / (${__interval_ms} / 1000)) or (vector(0) / vector(0))",
+          "legendFormat": "Input",
+          "editorMode": "code",
+          "queryType": "range"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "((sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json output=\"evidence.usage.output.tokens\", output_quality=\"evidence.usage.output.completeness\" | output=~\"[0-9]+\" | output_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, output | unwrap output | __error__=\"\" [$__interval]))) / (${__interval_ms} / 1000)) or (vector(0) / vector(0))",
+          "legendFormat": "Output",
+          "editorMode": "code",
+          "queryType": "range"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "((sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, cache_read | unwrap cache_read | __error__=\"\" [$__interval]))) / (${__interval_ms} / 1000)) or (vector(0) / vector(0))",
+          "legendFormat": "Cache read",
+          "editorMode": "code",
+          "queryType": "range"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "((sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_write=\"evidence.usage.cache_write.tokens\", cache_write_quality=\"evidence.usage.cache_write.completeness\" | cache_write=~\"[0-9]+\" | cache_write_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, cache_write | unwrap cache_write | __error__=\"\" [$__interval]))) / (${__interval_ms} / 1000)) or (vector(0) / vector(0))",
+          "legendFormat": "Cache write",
+          "editorMode": "code",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
+      "id": 117,
+      "title": "Upstream results · Session",
+      "type": "timeseries",
+      "description": "Transport outcome when an attempt finishes. Delivered describes transport. Check HTTP status separately. Each point uses the trailing chart interval, clipped to the selected time range.",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 88
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 1,
+            "fillOpacity": 28,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/delivered$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#73BF69"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(upstream_error|connect_refused|rejected_locally)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#F2495C"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/(possibly_sent|lost_after_handoff|timeout_awaiting_response|buffer_limit_exceeded)$/"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1s",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "(sum by (outcome)(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json outcome=\"evidence.outcome\" | outcome!=\"\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, outcome [$__interval]))) / (${__interval_ms} / 1000)",
+          "legendFormat": "{{outcome}}",
+          "editorMode": "code",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
+      "id": 118,
+      "title": "Upstream HTTP status · Session",
+      "type": "timeseries",
+      "description": "Observed response headers by class, with 429 separate from other 4xx. Each point uses the trailing chart interval, clipped to the selected time range.",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 88
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 1,
+            "fillOpacity": 28,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1s",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "(sum by (status_class)(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json status=\"evidence.http_status\" | status=~\"[0-9]+\" | label_format status_class=`{{ $class := substr 0 1 .status }}{{ if eq .status \"429\" }}429{{ else if or (eq $class \"1\") (eq $class \"2\") (eq $class \"3\") (eq $class \"4\") (eq $class \"5\") }}{{ $class }}xx{{ else }}other{{ end }}`  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, status_class [$__interval]))) / (${__interval_ms} / 1000)",
+          "legendFormat": "{{status_class}}",
+          "editorMode": "code",
+          "queryType": "range"
+        }
+      ]
+    },
+    {
+      "id": 108,
+      "title": "Attempt details · Session",
+      "type": "table",
+      "description": "Latest 1,000 matching attempt records. Select a Trace ID to open a sampled trace in Tempo.",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 96
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "—"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Body bytes"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "First chunk"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Full response"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ms"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Trace"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "View trace",
+                    "url": "/explore?schemaVersion=1&panes=%7B%22trace%22%3A%7B%22datasource%22%3A%22${tempo_source:percentencode}%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22tempo%22%2C%22uid%22%3A%22${tempo_source:percentencode}%22%7D%2C%22queryType%22%3A%22traceql%22%2C%22query%22%3A%22${__value.raw}%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22${__from}%22%2C%22to%22%3A%22${__to}%22%7D%7D%7D",
+                    "targetBlank": true
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Time"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 175
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Route"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 105
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Outcome"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 125
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "HTTP"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 65
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Attempt"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 75
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Body bytes"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 95
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "First chunk"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 95
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Full response"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Input"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 70
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Output"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 70
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Cache read"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 100
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Cache write"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 100
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Call"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 165
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Trace"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 240
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Time",
+            "desc": true
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "{service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json attempt=\"evidence.attempt\", http=\"evidence.http_status\", bytes=\"evidence.request_body_bytes\", first_ms=\"evidence.response_first_byte_ms\", full_ms=\"evidence.response_complete_ms\", call=\"evidence.call_id\", outcome=\"evidence.outcome\", route=\"evidence.route\", trace=\"trace_id\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | json output=\"evidence.usage.output.tokens\", output_quality=\"evidence.usage.output.completeness\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | json cache_write=\"evidence.usage.cache_write.tokens\", cache_write_quality=\"evidence.usage.cache_write.completeness\" | line_format `{\"Call\":\"{{.call}}\",\"Outcome\":\"{{.outcome}}\",\"Route\":{{if .route}}\"{{.route}}\"{{else}}null{{end}},\"Trace\":{{if .trace}}\"{{.trace}}\"{{else}}null{{end}},\"Attempt\":{{if .attempt}}{{.attempt}}{{else}}null{{end}},\"HTTP\":{{if .http}}{{.http}}{{else}}null{{end}},\"Body bytes\":{{if .bytes}}{{.bytes}}{{else}}null{{end}},\"First chunk\":{{if .first_ms}}{{.first_ms}}{{else}}null{{end}},\"Full response\":{{if .full_ms}}{{.full_ms}}{{else}}null{{end}},\"Input\":{{if and .input (eq .input_quality \"known\")}}{{.input}}{{else}}null{{end}},\"Output\":{{if and .output (eq .output_quality \"known\")}}{{.output}}{{else}}null{{end}},\"Cache read\":{{if and .cache_read (eq .cache_read_quality \"known\")}}{{.cache_read}}{{else}}null{{end}},\"Cache write\":{{if and .cache_write (eq .cache_write_quality \"known\")}}{{.cache_write}}{{else}}null{{end}}}`",
+          "legendFormat": "",
+          "editorMode": "code",
+          "queryType": "range",
+          "maxLines": 1000
+        }
+      ],
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "Line",
+            "format": "json",
+            "replace": true,
+            "keepTime": true
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "Time",
+                "Call",
+                "Attempt",
+                "Route",
+                "Outcome",
+                "HTTP",
+                "Body bytes",
+                "First chunk",
+                "Full response",
+                "Input",
+                "Output",
+                "Cache read",
+                "Cache write",
+                "Trace"
+              ]
+            }
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "Time": 0,
+              "Route": 1,
+              "Outcome": 2,
+              "HTTP": 3,
+              "Attempt": 4,
+              "Body bytes": 5,
+              "First chunk": 6,
+              "Full response": 7,
+              "Input": 8,
+              "Output": 9,
+              "Cache read": 10,
+              "Cache write": 11,
+              "Call": 12,
+              "Trace": 13
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 119,
+      "title": "Cache observations in range · Session",
+      "type": "stat",
+      "description": "Cache hits and known reads are the hit-rate numerator and denominator. Paired responses report Input and Cache Read. Counts use matching Loki records at their observation timestamps.",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 96
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "Unknown",
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            }
+          ],
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#73BF69"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#B877D9"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "D"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#8A97A8"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "textMode": "value_and_name",
+        "graphMode": "none",
+        "colorMode": "value",
+        "orientation": "horizontal",
+        "justifyMode": "auto",
+        "text": {
+          "titleSize": 15,
+          "valueSize": 27
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "(((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | cache_read > 0 | __error__=\"\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Cache hits",
+          "editorMode": "code",
+          "queryType": "instant"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Known reads",
+          "editorMode": "code",
+          "queryType": "instant"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Paired",
+          "editorMode": "code",
+          "queryType": "instant"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "(sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Complete responses",
+          "editorMode": "code",
+          "queryType": "instant"
+        }
+      ]
+    },
+    {
+      "id": 123,
+      "title": "Input reuse sample in range · Session",
+      "type": "stat",
+      "description": "Paired counts supply the numerator and denominator of input reuse. Counts use matching Loki records at their observation timestamps.",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 104
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "Unknown",
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            }
+          ],
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#73BF69"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "textMode": "value_and_name",
+        "graphMode": "none",
+        "colorMode": "value",
+        "orientation": "horizontal",
+        "justifyMode": "auto",
+        "text": {
+          "titleSize": 15,
+          "valueSize": 27
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "(sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, cache_read | unwrap cache_read | __error__=\"\" [$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Paired cache read",
+          "editorMode": "code",
+          "queryType": "instant"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "(sum(sum_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | cache_read=~\"[0-9]+\" | cache_read_quality=\"known\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | input=~\"[0-9]+\" | input_quality=\"known\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name, input | unwrap input | __error__=\"\" [$__range]))) or (vector(0) / vector(0))",
+          "legendFormat": "Paired input",
+          "editorMode": "code",
+          "queryType": "instant"
+        }
+      ]
+    },
+    {
+      "id": 124,
+      "title": "Missing usage in range · Session",
+      "type": "stat",
+      "description": "Number of complete adapter responses without a reported value for each token field. Counts use matching Loki records at their observation timestamps.",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 104
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "Unknown",
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            }
+          ],
+          "decimals": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#8A97A8"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "textMode": "value_and_name",
+        "graphMode": "none",
+        "colorMode": "value",
+        "orientation": "horizontal",
+        "justifyMode": "auto",
+        "text": {
+          "titleSize": 15,
+          "valueSize": 27
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json input=\"evidence.usage.input.tokens\", input_quality=\"evidence.usage.input.completeness\" | (input_quality!=\"known\" or input!~\"[0-9]+\")  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Input",
+          "editorMode": "code",
+          "queryType": "instant"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json output=\"evidence.usage.output.tokens\", output_quality=\"evidence.usage.output.completeness\" | (output_quality!=\"known\" or output!~\"[0-9]+\")  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Output",
+          "editorMode": "code",
+          "queryType": "instant"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_read=\"evidence.usage.cache_read.tokens\", cache_read_quality=\"evidence.usage.cache_read.completeness\" | (cache_read_quality!=\"known\" or cache_read!~\"[0-9]+\")  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Cache read",
+          "editorMode": "code",
+          "queryType": "instant"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\" | json cache_write=\"evidence.usage.cache_write.tokens\", cache_write_quality=\"evidence.usage.cache_write.completeness\" | (cache_write_quality!=\"known\" or cache_write!~\"[0-9]+\")  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"attempt\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json result=\"evidence.outcome\" | result=~\"delivered|upstream_error\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Cache write",
+          "editorMode": "code",
+          "queryType": "instant"
+        }
+      ]
+    },
+    {
+      "id": 107,
+      "title": "Release and local delivery · Session",
+      "type": "stat",
+      "description": "Counts of observed Loki records for Core authorization and local body delivery boundaries. Body completion measures local consumption.",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 112
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "Unknown",
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "nan",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            },
+            {
+              "type": "special",
+              "options": {
+                "match": "null",
+                "result": {
+                  "text": "Unknown",
+                  "color": "#8A97A8"
+                }
+              }
+            }
+          ],
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "textMode": "value_and_name",
+        "graphMode": "none",
+        "colorMode": "value",
+        "orientation": "horizontal",
+        "justifyMode": "auto",
+        "text": {
+          "titleSize": 15,
+          "valueSize": 27
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"call\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json terminal=\"evidence.terminal\" | terminal=\"release_authorized\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"call\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote}  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Release authorized",
+          "editorMode": "code",
+          "queryType": "instant"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"delivery\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json boundary=\"evidence.boundary\" | boundary=\"framework_handoff\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"delivery\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json boundary=\"evidence.boundary\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Framework handoff",
+          "editorMode": "code",
+          "queryType": "instant"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"delivery\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json boundary=\"evidence.boundary\" | boundary=\"first_body_frame\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"delivery\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json boundary=\"evidence.boundary\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "legendFormat": "First body frame",
+          "editorMode": "code",
+          "queryType": "instant"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"delivery\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json boundary=\"evidence.boundary\" | boundary=\"first_model_content\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"delivery\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json boundary=\"evidence.boundary\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "legendFormat": "First model content",
+          "editorMode": "code",
+          "queryType": "instant"
+        },
+        {
+          "refId": "E",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"delivery\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json boundary=\"evidence.boundary\" | boundary=\"body_completed\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"delivery\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json boundary=\"evidence.boundary\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Body completed",
+          "editorMode": "code",
+          "queryType": "instant"
+        },
+        {
+          "refId": "F",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "((sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"delivery\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json boundary=\"evidence.boundary\" | boundary=\"body_dropped\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range]))) or (sum(count_over_time({service_name=\"powercontext-gateway\"} |= `\"unit\":\"delivery\"` | json session=\"evidence.session_fingerprint\" | session=~\"[0-9a-f]{16}\" | session=${session:doublequote} | json boundary=\"evidence.boundary\"  | label_format event_ms=`{{ __timestamp__ | unixEpochMillis }}` | event_ms >= ${__from} | event_ms <= ${__to} | __error__=\"\" | keep service_name [$__range])) * 0)) or (vector(0) / vector(0))",
+          "legendFormat": "Body dropped",
+          "editorMode": "code",
+          "queryType": "instant"
+        }
+      ]
+    },
+    {
+      "id": 125,
+      "title": "Recent observed fingerprints · Find a fingerprint",
+      "type": "table",
+      "description": "Latest 50 completed calls with a fingerprint. Select a fingerprint to open its Session within this time range.",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 112
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "noValue": "No observations"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Fingerprint"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open Session",
+                    "url": "/d/pc-gateway?${__url_time_range}&var-systemPanelFilterVar=Session&var-session=${__value.raw}"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Time",
+            "desc": true
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "{service_name=\"powercontext-gateway\"} |= `\"unit\":\"call\"` | json fingerprint=\"evidence.session_fingerprint\", terminal=\"evidence.terminal\", route=\"evidence.route\" | fingerprint=~\"[0-9a-f]{16}\" | line_format `{\"Fingerprint\":\"{{.fingerprint}}\",\"Route\":\"{{.route}}\",\"Call result\":\"{{.terminal}}\"}`",
+          "legendFormat": "",
+          "editorMode": "code",
+          "queryType": "range",
+          "maxLines": 50
+        }
+      ],
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "source": "Line",
+            "format": "json",
+            "replace": true,
+            "keepTime": true
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "Time",
+                "Fingerprint",
+                "Route",
+                "Call result"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "title": "Model calls · Gateway lifecycle",
+      "type": "timeseries",
+      "datasource": {
+        "uid": "prometheus",
+        "type": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 120
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "cps"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "uid": "prometheus",
+            "type": "prometheus"
+          },
+          "expr": "(sum by (terminal)(rate(powercontext_gateway_calls_total{job=\"powercontext-gateway\"}[$__rate_interval]))) > 0",
+          "legendFormat": "{{terminal}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "title": "Gateway call duration · Gateway lifecycle",
+      "type": "timeseries",
+      "description": "Elapsed from Gateway call start to its terminal outcome. Select an exemplar to open the sampled call in Tempo.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 120
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#FF9830"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le)(rate(powercontext_gateway_call_duration_ms_bucket{job=\"powercontext-gateway\"}[$__rate_interval])))",
+          "legendFormat": "P50",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le)(rate(powercontext_gateway_call_duration_ms_bucket{job=\"powercontext-gateway\"}[$__rate_interval])))",
+          "legendFormat": "P95",
+          "editorMode": "code",
+          "instant": false,
+          "range": true,
+          "exemplar": true
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Calls in flight · Gateway lifecycle",
+      "type": "timeseries",
+      "datasource": {
+        "uid": "prometheus",
+        "type": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 128
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "uid": "prometheus",
+            "type": "prometheus"
+          },
+          "expr": "sum(powercontext_gateway_in_flight{job=\"powercontext-gateway\"})",
+          "legendFormat": "In flight"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "uid": "prometheus",
+            "type": "prometheus"
+          },
+          "expr": "sum(powercontext_gateway_admitted_in_flight{job=\"powercontext-gateway\"})",
+          "legendFormat": "Admitted"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "title": "Admission and sending · Gateway lifecycle",
+      "type": "timeseries",
+      "datasource": {
+        "uid": "prometheus",
+        "type": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 128
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "cps"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "uid": "prometheus",
+            "type": "prometheus"
+          },
+          "expr": "sum by (reason_class) (rate(powercontext_gateway_blocked_total{job=\"powercontext-gateway\"}[$__rate_interval]))",
+          "legendFormat": "Blocked · {{reason_class}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "uid": "prometheus",
+            "type": "prometheus"
+          },
+          "expr": "sum by (retryable) (rate(powercontext_gateway_withheld_total{job=\"powercontext-gateway\"}[$__rate_interval]))",
+          "legendFormat": "Withheld · retryable={{retryable}}"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "uid": "prometheus",
+            "type": "prometheus"
+          },
+          "expr": "sum (rate(powercontext_gateway_degraded_total{job=\"powercontext-gateway\"}[$__rate_interval]))",
+          "legendFormat": "Degraded"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "uid": "prometheus",
+            "type": "prometheus"
+          },
+          "expr": "sum (rate(powercontext_gateway_send_indeterminate_total{job=\"powercontext-gateway\"}[$__rate_interval]))",
+          "legendFormat": "Indeterminate send"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "title": "Context preparation · Gateway lifecycle",
+      "type": "timeseries",
+      "datasource": {
+        "uid": "prometheus",
+        "type": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 136
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "cps"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "uid": "prometheus",
+            "type": "prometheus"
+          },
+          "expr": "sum by (result) (rate(powercontext_gateway_prepare_total{job=\"powercontext-gateway\"}[$__rate_interval]))",
+          "legendFormat": "{{result}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "id": 10,
+      "title": "Context refresh and injection · Gateway lifecycle",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "cps",
+          "noValue": "Unknown"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(powercontext_gateway_context_refresh_total{job=\"powercontext-gateway\"}[$__rate_interval]))",
+          "legendFormat": "Refreshes"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(powercontext_gateway_injected_contexts_total{job=\"powercontext-gateway\"}[$__rate_interval]))",
+          "legendFormat": "Injected blocks"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 136
+      }
+    },
+    {
+      "id": 11,
+      "title": "Injected context bytes · Gateway lifecycle",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "noValue": "Unknown"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(powercontext_gateway_injected_bytes_total{job=\"powercontext-gateway\"}[$__rate_interval]))",
+          "legendFormat": "Bytes"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 144
+      }
+    },
+    {
+      "id": 12,
+      "title": "Prepare and send check p95 · Gateway lifecycle",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "noValue": "Unknown"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le)(rate(powercontext_gateway_prepare_duration_ms_bucket{job=\"powercontext-gateway\"}[$__rate_interval])))",
+          "legendFormat": "Prepare"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le)(rate(powercontext_gateway_check_before_send_duration_ms_bucket{job=\"powercontext-gateway\"}[$__rate_interval])))",
+          "legendFormat": "Before send"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 144
+      }
+    },
+    {
+      "id": 19,
+      "title": "Before-release check P95 · Gateway lifecycle",
+      "type": "timeseries",
+      "description": "Elapsed time inside the before-release Core check.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 152
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le)(rate(powercontext_gateway_check_before_release_duration_ms_bucket{job=\"powercontext-gateway\"}[$__rate_interval])))",
+          "legendFormat": "Core check",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "title": "Release milestones P95 · Gateway lifecycle",
+      "type": "timeseries",
+      "description": "Elapsed from Gateway call start to each observed release milestone.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 152
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#5794F2"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#73BF69"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le)(rate(powercontext_gateway_release_decision_ms_bucket{job=\"powercontext-gateway\"}[$__rate_interval])))",
+          "legendFormat": "Release decision",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le)(rate(powercontext_gateway_release_authorized_ms_bucket{job=\"powercontext-gateway\"}[$__rate_interval])))",
+          "legendFormat": "Release authorized",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "title": "Local delivery boundaries · Gateway lifecycle",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Local framework observations. Delivery completion does not establish receipt by the client.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "cps",
+          "noValue": "Unknown"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (boundary)(rate(powercontext_gateway_delivery_events_total{job=\"powercontext-gateway\"}[$__rate_interval]))",
+          "legendFormat": "{{boundary}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 160
+      }
+    },
+    {
+      "id": 21,
+      "title": "Gateway scrape health · Telemetry",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "Unknown"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "up{job=\"powercontext-gateway\"}",
+          "legendFormat": "{{instance}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 160
+      },
+      "description": "Prometheus scrape status per Gateway instance."
+    },
+    {
+      "id": 9,
+      "title": "Stdout evidence losses · Telemetry",
+      "type": "timeseries",
+      "datasource": {
+        "uid": "prometheus",
+        "type": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 168
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "cps"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "uid": "prometheus",
+            "type": "prometheus"
+          },
+          "expr": "sum (rate(powercontext_gateway_evidence_dropped_total{job=\"powercontext-gateway\"}[$__rate_interval]))",
+          "legendFormat": "Queue drops"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "uid": "prometheus",
+            "type": "prometheus"
+          },
+          "expr": "sum (rate(powercontext_gateway_evidence_write_failed_total{job=\"powercontext-gateway\"}[$__rate_interval]))",
+          "legendFormat": "Write failures"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "description": "Gateway stdout queue drops and write failures per second."
+    },
+    {
+      "id": 32,
+      "title": "Gateway OTLP queue · Telemetry",
+      "type": "timeseries",
+      "description": "Queued Gateway log records and spans awaiting export.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 168
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "powercontext_gateway_otlp_queued_events{job=\"powercontext-gateway\"}",
+          "legendFormat": "{{instance}} · {{signal}}",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 33,
+      "title": "Gateway OTLP queue drops · Telemetry",
+      "type": "timeseries",
+      "description": "Dropped records or spans per second at Gateway queue admission.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 176
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: events/s",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "rate(powercontext_gateway_otlp_queue_dropped_total{job=\"powercontext-gateway\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} · {{signal}}",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 34,
+      "title": "Gateway OTLP exports · Telemetry",
+      "type": "timeseries",
+      "description": "Gateway log or span records per second by export result. Success indicates Collector acceptance.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 176
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: events/s",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "rate(powercontext_gateway_otlp_exported_events_total{job=\"powercontext-gateway\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} · {{signal}} · {{result}}",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 35,
+      "title": "Gateway OTLP enabled · Telemetry",
+      "type": "timeseries",
+      "description": "Configured Gateway export signal per instance (1 enabled, 0 disabled).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 184
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "powercontext_gateway_otlp_enabled{job=\"powercontext-gateway\"}",
+          "legendFormat": "{{instance}} · {{signal}}",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 36,
+      "title": "Collector and Loki scrape health · Telemetry",
+      "type": "timeseries",
+      "description": "Prometheus scrape status for the reference telemetry components.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 184
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "up{job=~\"collector|loki\"}",
+          "legendFormat": "{{job}} · {{instance}}",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 37,
+      "title": "Collector to Loki failures · Telemetry",
+      "type": "timeseries",
+      "description": "Log send and enqueue failures per second in the shared Collector Loki pipeline.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 192
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: records/s",
+          "noValue": "No observations",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(otelcol_exporter_send_failed_log_records_total{job=\"collector\",exporter=\"otlphttp/loki\"}[$__rate_interval]))",
+          "legendFormat": "Send failed",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(otelcol_exporter_enqueue_failed_log_records_total{job=\"collector\",exporter=\"otlphttp/loki\"}[$__rate_interval]))",
+          "legendFormat": "Enqueue failed",
+          "editorMode": "code",
+          "instant": false,
+          "range": true
+        }
+      ]
+    }
+  ],
+  "description": "Gateway traffic, upstream attempts, Prefix Cache, and lifecycle evidence in the selected view and time range.",
+  "templating": {
+    "list": [
+      {
+        "name": "systemPanelFilterVar",
+        "label": "View",
+        "type": "custom",
+        "query": "Global,Session,Find a fingerprint,Gateway lifecycle,Telemetry",
+        "current": {
+          "text": "Global",
+          "value": "Global"
+        },
+        "options": [
+          {
+            "text": "Global",
+            "value": "Global",
+            "selected": true
+          },
+          {
+            "text": "Session",
+            "value": "Session",
+            "selected": false
+          },
+          {
+            "text": "Find a fingerprint",
+            "value": "Find a fingerprint",
+            "selected": false
+          },
+          {
+            "text": "Gateway lifecycle",
+            "value": "Gateway lifecycle",
+            "selected": false
+          },
+          {
+            "text": "Telemetry",
+            "value": "Telemetry",
+            "selected": false
+          }
+        ]
+      },
+      {
+        "name": "session",
+        "label": "Session fingerprint",
+        "type": "textbox",
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "description": "Used in the Session view. Paste a fingerprint or use Find a fingerprint. Fingerprints change across Gateway processes and restarts."
+      },
+      {
+        "name": "tempo_source",
+        "label": "Trace datasource",
+        "type": "datasource",
+        "query": "tempo",
+        "hide": 2,
+        "current": {
+          "text": "Tempo",
+          "value": "tempo"
+        },
+        "options": [],
+        "refresh": 1
+      }
+    ]
+  }
+}

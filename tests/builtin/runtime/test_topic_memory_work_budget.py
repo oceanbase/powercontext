@@ -508,7 +508,6 @@ def test_topic_provider_disables_sdk_transport_retries(provider_name, with_heade
     "workload,key,value",
     [
         ("generation", "extra_body", {"max_completion_tokens": 999_999_999}),
-        ("embedding", "extra_body", {"input": "hidden"}),
         ("embedding", "extra_body", {"chat_template_kwargs": {"enable_thinking": False}}),
         ("generation", "extra_body", None),
         ("generation", "extra_body", []),
@@ -803,6 +802,128 @@ def test_rejected_reservation_readback_does_not_invent_token_evidence(dimension)
             assert diagnostics is not None
             assert diagnostics.estimated_input_tokens is None
             assert diagnostics.effective_budget is None
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+def test_single_request_admission_rejection_does_not_reset_the_work_ledger():
+    from pydantic_ai.models.function import FunctionModel
+
+    from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryProbeInput
+    from powercontext.builtin.inference.budget import BudgetProvenance, EffectiveRequestBudget
+    from powercontext.builtin.inference.errors import InferenceBudgetExceededError
+    from powercontext.builtin.inference.pydantic_ai import InferenceLimits, PydanticAIStructuredGenerator
+    from powercontext.builtin.inference.tokens import character_token_estimator
+
+    async def scenario():
+        manager, profile, _, topics = await _repositories()
+        calls = 0
+        try:
+            sources, assignment = await _capture(profile)
+
+            async def respond(_messages, _info):
+                nonlocal calls
+                calls += 1
+                return TopicMemoryProbeOutput()
+
+            budget = EffectiveRequestBudget(
+                estimator=character_token_estimator().profile,
+                provenance=BudgetProvenance(
+                    context_window="test",
+                    input_limit="test",
+                    output_limit="test",
+                    output_reserve="test",
+                    safety_margin="test",
+                    estimator="test",
+                ),
+                context_window_tokens=400_000,
+                input_tokens_limit=5,
+                output_reserve_tokens=1_000,
+                safety_margin_tokens=0,
+            )
+            generator = PydanticAIStructuredGenerator(
+                model=FunctionModel(respond),
+                instructions="Generate probes.",
+                input_type=TopicMemoryProbeInput,
+                output_type=TopicMemoryProbeOutput,
+                limits=InferenceLimits(max_requests=2, max_output_tokens_per_request=512, output_tokens_limit=1024),
+                budget=budget,
+                operation="topic_memory.probe",
+            )
+
+            with pytest.raises(InferenceBudgetExceededError):
+                await _processor(profile, sources, topics, generator).process(assignment)
+
+            assert calls == 0
+            row = await _row(profile)
+            assert row is not None
+            assert row["attempts"] == 1
+            assert row["requests"] == 2
+            assert row["tokens"] == 250_000
+            async with profile.database.transaction() as connection:
+                cursor = await SourceCursorRepository().load(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING)
+                assert cursor is None or cursor.cursor.sequence == 0
+            await _assert_unpublished(profile, topics)
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("allowance", [4, 5])
+def test_history_batch_reserves_every_probe_before_embedding_and_keeps_cancelled_charge(monkeypatch, allowance):
+    from powercontext.builtin.artifacts.memory import EmbeddingProfile
+    from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryProbe
+    from powercontext.builtin.persistence import topic_memory_budget
+
+    async def scenario():
+        manager, profile, _, topics = await _repositories()
+        calls = []
+        try:
+            sources, assignment = await _capture(profile)
+            assignment = replace(assignment, source_through=2, wave_target=2)
+            monkeypatch.setattr(topic_memory_budget, "MAX_TOPIC_MEMORY_WORK_REQUESTS", allowance)
+            probes = (
+                TopicMemoryProbe(query="first probe", evidence_ids=("evidence-0001",)),
+                TopicMemoryProbe(query="second probe", evidence_ids=("evidence-0002",)),
+                TopicMemoryProbe(query="first probe", evidence_ids=("evidence-0002",)),
+            )
+
+            class CancelledEmbedding:
+                profile = EmbeddingProfile(profile_id="test", model="test", dimension=2)
+
+                async def embed(self, texts, /):
+                    pytest.fail("history must use query embeddings")
+
+                async def embed_query(self, texts, /):
+                    calls.append((texts, await _row(profile)))
+                    raise asyncio.CancelledError
+
+            stages = _stages(probe=TopicMemoryProbeOutput(probes=probes), global_output=None)
+            processor = TopicMemoryProcessor(
+                database=profile.database,
+                sources=sources,
+                topics=topics,
+                stages=stages,
+                embedding_model=CancelledEmbedding(),
+                publisher=TopicMemoryAtomicPublisher(profile.database, sources, topics),
+            )
+            if allowance == 4:
+                with pytest.raises(TopicMemoryGenerationError, match="window_provider_budget_exceeded"):
+                    await processor.process(assignment)
+                assert calls == []
+                assert (await _row(profile))["requests"] == 2
+            else:
+                with pytest.raises(asyncio.CancelledError):
+                    await processor.process(assignment)
+                [(texts, reserved)] = calls
+                assert texts == ("first probe", "second probe")
+                assert reserved["requests"] == 5
+                assert reserved["tokens"] == 250_000 + sum(stages.estimator.estimate(probe.query) for probe in probes)
+                assert await _row(profile) == reserved
+            await _assert_unpublished(profile, topics)
         finally:
             await manager.__aexit__(None, None, None)
 

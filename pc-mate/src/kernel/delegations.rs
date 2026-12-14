@@ -34,6 +34,10 @@ const RECOVERY_NOTE: &str = "The host restarted during this work_item. Inspect t
 pub struct DelegationReport {
     pub state: RunState,
     pub summary: String,
+    /// The answer as the person receives it: the whole text, bounded. The summary is what the
+    /// record keeps, and a summary alone drops the evidence that follows the opening sentence.
+    /// `None` falls back to the summary.
+    pub reply_text: Option<String>,
     /// An open question for a person. `None` keeps the current one, and an
     /// empty question clears it.
     pub question: Option<String>,
@@ -48,6 +52,7 @@ impl Default for DelegationReport {
         Self {
             state: RunState::Ready,
             summary: String::new(),
+            reply_text: None,
             question: None,
             asked_by: None,
             answers: None,
@@ -330,6 +335,15 @@ pub fn report(ctx: &Ctx, work_item_id: &str, report: &DelegationReport) -> CoreR
                 .unwrap_or(WorkItemOutcome::Dropped),
         ),
         RunState::Ready => ready,
+        // A failed run with no pull request to re-round and no question to answer would otherwise
+        // stay live and swallow every later message. End it so the conversation can be assessed
+        // again; the supervisor sends the failure notice after this.
+        RunState::Failed if work_item.pull_request.is_none() => Some(WorkItemOutcome::Dropped),
+        RunState::Blocked
+            if work_item.pull_request.is_none() && work_item.pending_question.is_none() =>
+        {
+            Some(WorkItemOutcome::Dropped)
+        }
         _ => None,
     };
     if let Some(outcome) = outcome {

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+import { resolveGatewayRoute, type GatewayRouteConfig } from './gateway-route.ts'
 import { resolveTransport, storedAuthorization } from './transport.ts'
 
 export interface PluginConfig {
@@ -27,6 +28,8 @@ export interface PluginConfig {
   maxBytes?: number
   /** Prepare and inject context before each model step; turn off when a gateway does this. */
   promptRecall?: boolean
+  /** The `llm-pi-ai` provider behind the gateway; while recall is off, its requests carry the Scope header. */
+  gatewayProvider?: string
   capturePrompts?: boolean
   flushOnCapture?: boolean
   flushMaxCalls?: number
@@ -34,6 +37,8 @@ export interface PluginConfig {
   ownerLocal?: boolean
   updateChannel?: 'stable' | 'preview'
   updateHold?: boolean
+  /** Offer the PowerContext gateway as a model route; its sessions leave recall, capture and tools to the gateway. */
+  gateway?: GatewayRouteConfig
 }
 
 export interface ResolvedConfig {
@@ -47,6 +52,8 @@ export interface ResolvedConfig {
   requestTimeoutMs: number
   maxBytes: number
   promptRecall: boolean
+  /** The `llm-pi-ai` provider behind the gateway; while recall is off, its requests carry the Scope header. */
+  gatewayProvider?: string
   capturePrompts: boolean
   flushOnCapture: boolean
   flushMaxCalls: number
@@ -54,6 +61,7 @@ export interface ResolvedConfig {
   ownerLocal?: boolean
   updateChannel?: 'stable' | 'preview'
   updateHold?: boolean
+  gateway?: GatewayRouteConfig
 }
 
 export type ConfigSource = 'environment' | 'plugin' | 'saved' | 'default'
@@ -125,6 +133,9 @@ export function resolveConfig(
   if (config.updateHold !== undefined && typeof config.updateHold !== 'boolean') {
     throw new Error('updateHold must be a boolean')
   }
+  if (config.gatewayProvider !== undefined && typeof config.gatewayProvider !== 'string') {
+    throw new Error('gatewayProvider must be a string')
+  }
   const maxBytes = config.maxBytes ?? DEFAULTS.maxBytes
   if (maxBytes < 512 || maxBytes > 32768) {
     throw new Error('maxBytes must be between 512 and 32768')
@@ -147,11 +158,13 @@ export function resolveConfig(
     requestTimeoutMs: config.requestTimeoutMs ?? DEFAULTS.requestTimeoutMs,
     maxBytes,
     promptRecall: envBoolean(env, 'POWERCONTEXT_DSH_PROMPT_RECALL') ?? config.promptRecall ?? DEFAULTS.promptRecall,
+    gatewayProvider: envString(env, 'POWERCONTEXT_DSH_GATEWAY_PROVIDER') ?? optionalText(config.gatewayProvider),
     capturePrompts: envBoolean(env, 'POWERCONTEXT_DSH_CAPTURE_PROMPTS') ?? config.capturePrompts ?? DEFAULTS.capturePrompts,
     flushOnCapture: envBoolean(env, 'POWERCONTEXT_DSH_FLUSH_ON_CAPTURE') ?? config.flushOnCapture ?? DEFAULTS.flushOnCapture,
     flushMaxCalls: config.flushMaxCalls ?? DEFAULTS.flushMaxCalls,
     ownerLocal: ownerLocal(env, config.ownerLocal),
     updateChannel: config.updateChannel,
     updateHold: config.updateHold,
+    gateway: resolveGatewayRoute(config.gateway, env),
   }
 }

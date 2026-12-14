@@ -38,6 +38,9 @@ def test_xdist_failure_is_retained_with_its_existing_error_classification(pytest
             logging.getLogger("fixture").warning(
                 "controlled write failure",
                 extra={"error_code": "fixture_timeout", "exception_type": "TimeoutError",
+                       "reason": "deadline_expired", "status_code": 503,
+                       "operation": "inspect_artifact_processing", "unit": "dashboard",
+                       "read_started_monotonic": 100.25, "read_finished_monotonic": 103.5,
                        "unlisted_detail": "do-not-copy-this-field"},
             )
             assert False, "controlled test failure"
@@ -57,8 +60,93 @@ def test_xdist_failure_is_retained_with_its_existing_error_classification(pytest
     records = json.loads(section)
     assert records[0]["error_code"] == "fixture_timeout"
     assert records[0]["exception_type"] == "TimeoutError"
+    assert records[0]["reason"] == "deadline_expired"
+    assert records[0]["status_code"] == 503
+    assert records[0]["operation"] == "inspect_artifact_processing"
+    assert records[0]["unit"] == "dashboard"
+    assert records[0]["read_started_monotonic"] == 100.25
+    assert records[0]["read_finished_monotonic"] == 103.5
     assert "unlisted_detail" not in records[0]
     assert "do-not-copy-this-field" not in section
+
+
+@pytest.mark.parametrize("phase", ["setup", "call", "teardown"])
+def test_failure_retains_gc_timing_for_its_phase(pytester, monkeypatch, phase):
+    """Explicit collection verifies evidence transport, not a natural timeout reproduction."""
+    scripts = Path(__file__).resolve().parents[1] / ".github" / "scripts"
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, (str(scripts), os.environ.get("PYTHONPATH")))))
+    monkeypatch.setenv("RUNNER_TEMP", str(pytester.path / "runner-temp"))
+    pytester.makepyfile(
+        f"""
+        import gc
+        import pytest
+
+        def fail_in_phase(phase):
+            if phase == {phase!r}:
+                cycle = []
+                cycle.append(cycle)
+                del cycle
+                gc.collect(2)
+                assert False, "controlled phase failure"
+
+        @pytest.fixture(autouse=True)
+        def phases():
+            fail_in_phase("setup")
+            yield
+            fail_in_phase("teardown")
+
+        def test_failure():
+            fail_in_phase("call")
+        """
+    )
+    result = pytester.runpytest_subprocess("-n", "2", "-p", "pytest_ci_diagnostics", "-q")
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    evidence = pytester.path / "runner-temp" / "pytest-diagnostics" / "failures.jsonl"
+    reports = [json.loads(line) for line in evidence.read_text().splitlines()]
+    assert len(reports) == 1
+    report = reports[0]
+    assert report["when"] == phase
+    assert "controlled phase failure" in report["longrepr"]
+    timing = json.loads(next(text for title, text in report["sections"] if title == "CI phase and GC timing"))
+    assert timing["phase"] == phase
+    assert timing["monotonic_start"] < timing["monotonic_end"]
+    assert timing["wall_seconds"] > 0 and timing["process_cpu_seconds"] >= 0
+    assert any(collection["collected"] > 0 for collection in timing["collections"])
+    for collection in timing["collections"]:
+        assert collection["generation"] == 2
+        assert timing["monotonic_start"] <= collection["monotonic_start"]
+        assert collection["monotonic_start"] <= collection["monotonic_end"] <= timing["monotonic_end"]
+        assert collection["wall_seconds"] >= 0 and collection["thread_cpu_seconds"] >= 0
+        assert collection["uncollectable"] >= 0
+
+
+def test_gc_timing_does_not_consume_the_test_clock(pytester, monkeypatch):
+    scripts = Path(__file__).resolve().parents[1] / ".github" / "scripts"
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, (str(scripts), os.environ.get("PYTHONPATH")))))
+    monkeypatch.setenv("RUNNER_TEMP", str(pytester.path / "runner-temp"))
+    pytester.makepyfile(
+        """
+        import gc
+        import time
+
+        def test_failure(monkeypatch):
+            clock = iter([1.0])
+            monkeypatch.setattr(time, "monotonic", lambda: next(clock))
+            assert time.monotonic() == 1.0
+            gc.collect(2)
+            assert False, "original failure after clock exhausted"
+        """
+    )
+    result = pytester.runpytest_subprocess("-p", "pytest_ci_diagnostics", "-q")
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    evidence = pytester.path / "runner-temp" / "pytest-diagnostics" / "failures.jsonl"
+    report = json.loads(evidence.read_text())
+    assert "original failure after clock exhausted" in report["longrepr"]
+    timing = json.loads(next(text for title, text in report["sections"] if title == "CI phase and GC timing"))
+    assert timing["phase"] == "call" and timing["collections"]
+    assert "capture_error" not in timing
+    assert "INTERNALERROR" not in result.stdout.str()
+    assert "StopIteration" not in result.stderr.str()
 
 
 def test_worker_timeout_retains_live_wait_before_cleanup(pytester, monkeypatch):

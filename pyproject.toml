@@ -93,7 +93,8 @@ server = [
     "httpx>=0.28,<1",
     "jinja2>=3.1.6,<4",
     "markdown-it-py>=4,<5",
-    "opentelemetry-api>=1.30,<2",
+    # FastAPI 0.165.1 passes logger arguments positionally; 1.46 makes them keyword-only.
+    "opentelemetry-api>=1.30,<1.46",
     "opentelemetry-sdk>=1.30,<2",
     "platformdirs>=4,<5",
     "powercontext[builtin]",
@@ -255,6 +256,8 @@ extra-paths = [
     "./deploy/observability",
     "./integrations/claude-code/plugins/powercontext",
     "./integrations/codex/plugins/powercontext",
+    "./integrations/antigravity/plugins/powercontext",
+    "./integrations/antigravity/plugins/powercontext/hooks",
     "./integrations/workbuddy/plugins/powercontext",
     "./integrations/workbuddy/plugins/powercontext/hooks",
     "./integrations/workbuddy/plugins/powercontext/scripts",
@@ -288,6 +291,7 @@ exclude = [
     "evaluation/zcode_guidance",
     # Both plugin directories are search paths, and ty resolves powercontext_lifecycle to the Claude Code copy, so it
     # cannot resolve the relative imports of this identical generated copy.
+    "integrations/antigravity/plugins/powercontext/powercontext_lifecycle",
     "integrations/codex/plugins/powercontext/powercontext_lifecycle",
 ]
 
@@ -323,7 +327,8 @@ line-length = 120
 fix = true
 
 [tool.ruff.per-file-target-version]
-# Claude Code runs these hooks with the host's python3, often the macOS system Python 3.9.
+# Claude Code and Antigravity run these hooks with the host's python3, often the macOS system Python 3.9.
+"integrations/antigravity/plugins/powercontext/**/*.py" = "py39"
 "integrations/claude-code/plugins/powercontext/**/*.py" = "py39"
 # The plugins and SDK adapters ship generated copies of these modules. Ruff must check each copy like its source, or a
 # fix that it applies to a copy makes the copy drift.

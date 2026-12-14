@@ -24,6 +24,7 @@ import subprocess
 import sys
 import time
 from dataclasses import replace
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import yaml
@@ -52,6 +53,126 @@ def deployment(tmp_path, monkeypatch):
         gateway_port=14318,
     )
     return directory
+
+
+@pytest.mark.parametrize(
+    ("scraped", "observed_calls", "missing", "exercise", "expected"),
+    [
+        (False, 0, None, False, "metrics target is unavailable or stale"),
+        (False, 0, None, True, "metrics target is unavailable or stale"),
+        (True, 0, None, True, "send a model call and wait for a scrape"),
+        (True, 1, "powercontext_gateway_calls_total", True, "send a model call and wait for a scrape"),
+        (True, 1, "powercontext_gateway_response_first_byte_ms_bucket", True, "dashboard metrics are missing"),
+        (True, 1, "powercontext_gateway_withheld_total", True, "dashboard metrics are missing"),
+        (True, 1, None, True, "matching trace stored in Phoenix"),
+    ],
+)
+def test_model_gateway_check_requires_scrape_and_traffic(
+    deployment, monkeypatch, scraped, observed_calls, missing, exercise, expected
+):
+    from contextlib import nullcontext
+
+    import httpx
+
+    target = "host.docker.internal:8787"
+    initialize(
+        deployment,
+        server_url="http://127.0.0.1:8000",
+        token="",
+        grafana_port=13000,
+        gateway_port=14318,
+        model_gateway_target=target,
+    )
+    jobs = {
+        job["job_name"]: job
+        for job in yaml.safe_load((deployment / "prometheus/prometheus.yaml").read_text())["scrape_configs"]
+    }
+    assert jobs["powercontext-gateway"]["metrics_path"] == "/gateway/metrics"
+    assert jobs["powercontext-gateway"]["static_configs"] == [{"targets": [target]}]
+    assert "authorization" not in jobs["powercontext-gateway"]
+    profile = (deployment / "model-gateway.env").read_text()
+    assert "PC_GATEWAY_OTLP=on\n" in profile
+    assert "PC_GATEWAY_OTLP_LOGS=on\n" in profile
+    monkeypatch.setattr("powercontext.observability.cli.compose", lambda *args, **kwargs: "")
+    status = CliRunner().invoke(app, ["status"])
+    assert status.exit_code == 0, status.output
+    output = re.sub(r"\x1b\[[0-9;]*m", "", status.output)
+    logs_url = next(line.split()[-1] for line in output.splitlines() if line.lstrip().startswith("Gateway logs"))
+    panes = json.loads(parse_qs(urlsplit(logs_url).query)["panes"][0])
+    assert panes["l0g"]["queries"][0]["expr"] == '{service_name="powercontext-gateway"}'
+
+    dashboard = json.loads((deployment / "grafana/dashboards/main/pc-gateway.json").read_text())
+    assert dashboard["uid"] == "pc-gateway"
+    view, session, tempo = dashboard["templating"]["list"]
+    assert view["name"] == "systemPanelFilterVar"
+    assert view["current"]["value"] == "Global"
+    assert session["name"] == "session"
+    assert tempo["type"] == "datasource"
+    assert tempo["query"] == "tempo"
+    panels_by_title = {panel["title"]: panel for panel in dashboard["panels"]}
+    for scope, datasource in (("Global", "prometheus"), ("Session", "loki")):
+        trend = panels_by_title[f"Prefix cache trends · {scope}"]
+        assert trend["datasource"]["uid"] == datasource
+        assert trend["type"] == "timeseries"
+        assert trend["fieldConfig"]["defaults"]["unit"] == "percentunit"
+        assert [target["legendFormat"] for target in trend["targets"]] == [
+            "Request hit rate",
+            "Input token reuse",
+        ]
+    detail = panels_by_title["Attempt details · Session"]
+    assert detail["datasource"]["uid"] == "loki"
+    assert detail["type"] == "table"
+    trace_url = next(
+        prop["value"][0]["url"]
+        for override in detail["fieldConfig"]["overrides"]
+        if override["matcher"]["options"] == "Trace"
+        for prop in override["properties"]
+        if prop["id"] == "links"
+    )
+    panes = json.loads(parse_qs(urlsplit(trace_url).query)["panes"][0])
+    assert panes["trace"]["datasource"] == "${tempo_source:percentencode}"
+    assert panes["trace"]["queries"][0]["datasource"]["uid"] == "${tempo_source:percentencode}"
+    expressions = [
+        target["expr"]
+        for panel in dashboard["panels"]
+        for target in panel.get("targets", ())
+        if target["datasource"]["uid"] == "prometheus"
+    ]
+    assert all("${session" not in expression for expression in expressions)
+    names = {name for expr in expressions for name in re.findall(r"\bpowercontext_gateway_\w+", expr)}
+    assert names
+
+    def prometheus(request):
+        query = request.url.params["query"]
+        assert request.url.path == "/prometheus/api/v1/query"
+        assert 'job="powercontext-gateway"' in query
+        assert f'instance="{target}"' in query
+        if query.startswith("up"):
+            data = [{"value": [time.time(), "1"]}] if scraped else []
+        else:
+            selected = re.search(r'__name__=~"([^"]+)"', query)
+            assert selected is not None
+            assert set(selected[1].split("|")) == names
+            # One series per family is enough. Rare events can all remain at zero.
+            data = [
+                {
+                    "metric": {"__name__": name},
+                    "value": [time.time(), str(observed_calls if name == "powercontext_gateway_calls_total" else 0)],
+                }
+                for name in sorted(names)
+                if name != missing
+            ]
+        return httpx.Response(200, json={"data": {"result": data}})
+
+    with httpx.Client(transport=httpx.MockTransport(prometheus), base_url="http://backend") as client:
+        monkeypatch.setattr("powercontext.observability.cli.backend_client", lambda *_: nullcontext(client))
+        for name in ("_sampled_request", "_verify_delivery", "wait_for_phoenix"):
+            monkeypatch.setattr(f"powercontext.observability.cli.{name}", lambda *_: None)
+        result = CliRunner().invoke(app, ["check", *(["--exercise"] if exercise else [])])
+    assert result.exit_code == (0 if scraped and observed_calls and missing is None else 1), result.output
+    assert expected in result.output
+    if missing:
+        assert missing in result.output
 
 
 def test_unsupported_backend_has_no_side_effects(tmp_path, monkeypatch):

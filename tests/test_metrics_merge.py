@@ -185,7 +185,7 @@ def test_background_composition_retains_worker_reports_and_both_attempt_observat
             stopped.set()
 
         monkeypatch.setattr("powercontext.server.cli.open_builtin_runtime", open_runtime)
-        monkeypatch.setattr("powercontext.server.cli.serve_background_metrics", serve)
+        monkeypatch.setattr("powercontext.server.background_metrics.serve_background_metrics", serve)
         await _run_background_async(
             ServerSettings(database=SQLiteConfig()), ServerTracing.context_only(role="background")
         )

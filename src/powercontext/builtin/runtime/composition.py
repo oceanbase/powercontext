@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sys
 import warnings
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext, suppress
@@ -37,67 +38,21 @@ from typing_extensions import override
 
 from powercontext._logging import log_safely
 from powercontext.artifacts.search import ArtifactSearchExecutionContext
-from powercontext.builtin.artifacts.atomic_memory.extraction import (
-    AtomicMemoryExtractionInput,
-    AtomicMemoryExtractionOutput,
-    AtomicMemoryGenerationPipeline,
-    atomic_memory_extraction_instructions,
-    require_atomic_memory_pipeline,
-    validate_extraction_output,
-)
-from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
-    ATOMIC_MEMORY_RECONCILIATION_INSTRUCTIONS,
-    AtomicMemoryReconciliationInput,
-    AtomicMemoryReconciliationOutput,
-    validate_reconciliation_decision,
-)
-from powercontext.builtin.artifacts.experience import ExperienceCandidatePipeline, ExperienceGenerator
-from powercontext.builtin.artifacts.experience.merge import ExperienceMergeAdapter
-from powercontext.builtin.artifacts.handoff import (
-    DefaultHandoffEvidenceProjector,
-    HandoffGenerationPipeline,
-)
 from powercontext.builtin.artifacts.memory import (
     CandidatePipeline,
     DefaultMemoryEvidenceProjector,
+    EmbeddingProfile,
     MemoryRerankDecision,
     MemoryReranker,
     MemoryWriteGate,
 )
 from powercontext.builtin.artifacts.memory.reranking import MemoryRerankText
-from powercontext.builtin.artifacts.merge import ArtifactMergeService
-from powercontext.builtin.artifacts.merge_restoration import ArtifactMergePreviewSigner
-from powercontext.builtin.artifacts.profile.generation import PROFILE_INSTRUCTIONS, LLMProfileGenerator
-from powercontext.builtin.artifacts.profile.service import (
-    ProfileGenerationInput,
-    ProfileGenerationOutput,
-    ProfileGenerator,
-)
 from powercontext.builtin.artifacts.prompt import PromptRegistry
-from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
-from powercontext.builtin.artifacts.prompt.service import DemonstrationGenerator
 from powercontext.builtin.artifacts.skill import AgentSkillProvider, ExternalSkillProvider, SkillGenerator
-from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
-from powercontext.builtin.artifacts.topic_memory.generation import (
-    TopicMemoryGenerationError,
-    topic_memory_stage_budget,
-    validate_topic_memory_stage_capacity,
-)
-from powercontext.builtin.code.configuration import open_code_service
-from powercontext.builtin.dream.bindings import DREAM_OPERATIONS, operation_spec
-from powercontext.builtin.dream.generation import (
-    DREAM_INSTRUCTIONS,
-    DreamGenerationInput,
-    DreamGenerator,
-    LLMDreamGenerator,
-)
-from powercontext.builtin.dream.models import DreamBudget, DreamPlan
-from powercontext.builtin.dream.service import CandidateAttester, DreamAuthorizer
 from powercontext.builtin.evidence.models import content_digest
 from powercontext.builtin.evidence.resolver import AuthorizationContext
-from powercontext.builtin.handoff_report.adapters import RuntimeHandoffReadAdapter
-from powercontext.builtin.handoff_report.application import HandoffReportApplication
 from powercontext.builtin.inference import EmbeddingModel, TokenEstimator, character_token_estimator
+from powercontext.builtin.inference.budget import EffectiveRequestBudget
 from powercontext.builtin.inference.input_encoding import INPUT_ENCODING_SCHEMA_V2
 from powercontext.builtin.inference.observability import (
     ProviderObservationReport,
@@ -124,13 +79,6 @@ from powercontext.builtin.persistence.atomic_memory_readiness import (
 from powercontext.builtin.persistence.bootstrap_receipts import BootstrapReceiptRepository
 from powercontext.builtin.persistence.experience_index import ensure_artifact_head_searchable_text
 from powercontext.builtin.persistence.lexical_projection import refresh_lexical_projections
-from powercontext.builtin.persistence.oceanbase.atomic_memory_index import OceanBaseAtomicMemoryIndex
-from powercontext.builtin.persistence.oceanbase.experience_index import OceanBaseExperienceFTSIndex
-from powercontext.builtin.persistence.oceanbase.profile import OceanBaseConfig, OceanBaseProfile
-from powercontext.builtin.persistence.oceanbase.topic_memory_index import (
-    OceanBaseTopicMemoryFTSIndex,
-    OceanBaseTopicMemoryVectorIndex,
-)
 from powercontext.builtin.persistence.processing_migration import (
     assert_processing_schema_ready,
     bootstrap_processing_schema,
@@ -138,7 +86,6 @@ from powercontext.builtin.persistence.processing_migration import (
 from powercontext.builtin.persistence.revision_metadata_schema import ensure_artifact_revision_metadata_schema
 from powercontext.builtin.persistence.schema import ensure_portable_timestamp_precision
 from powercontext.builtin.persistence.scope_search_schema import ensure_scope_search_schema
-from powercontext.builtin.persistence.seekdb.profile import SeekDBConfig, SeekDBProfile
 from powercontext.builtin.persistence.skill_distribution_schema import ensure_skill_distribution_schema
 from powercontext.builtin.persistence.sqlite.atomic_memory_index import SQLiteAtomicMemoryIndex
 from powercontext.builtin.persistence.sqlite.experience_index import SQLiteExperienceFTSIndex
@@ -155,17 +102,7 @@ from powercontext.builtin.persistence.topic_memory_index import (
     CompositeTopicMemoryIndex,
     TopicMemoryIndex,
 )
-from powercontext.builtin.portability import BundleRecoveryRequiredError
 from powercontext.builtin.runtime._scope_cache import ScopeCacheObserver
-from powercontext.builtin.runtime.application import (
-    BuiltinRuntime,
-    RecallEffortSink,
-)
-from powercontext.builtin.runtime.artifact_merge import (
-    ArtifactMergeAccess,
-    ArtifactMergeApplication,
-    merge_artifact_tags,
-)
 from powercontext.builtin.runtime.artifact_processing import (
     ArtifactProcessingBinding,
     ArtifactProcessingSupervisor,
@@ -192,7 +129,6 @@ from powercontext.builtin.runtime.decision_projection import (
     DecisionRequestProjectionSanitizer,
     KnownSecretDecisionRequestSanitizer,
 )
-from powercontext.builtin.runtime.experience_search import ExperienceArtifactSearcher
 from powercontext.builtin.runtime.extraction_diagnostics import ExtractionDiagnostics
 from powercontext.builtin.runtime.family_processing import FAMILY_BINDINGS, FamilyWorkerSpec, run_family_worker
 from powercontext.builtin.runtime.input_preparation import render_input
@@ -219,15 +155,7 @@ from powercontext.builtin.runtime.readiness import (
 )
 from powercontext.builtin.runtime.recall_sufficiency import RecallSufficiencyPolicy
 from powercontext.builtin.runtime.receipt_capture import current_receipt_evidence
-from powercontext.builtin.runtime.relational import RelationalContexts
-from powercontext.builtin.runtime.topic_memory_processing import (
-    TopicMemoryWorkerSpec,
-    run_topic_memory_worker,
-    validate_topic_memory_provider_settings,
-)
-from powercontext.builtin.runtime.topic_memory_recovery import TopicMemoryRecoveryService
 from powercontext.builtin.runtime.topic_memory_scope import topic_memory_processing_block
-from powercontext.builtin.runtime.topic_memory_search import TopicMemorySearcher
 from powercontext.builtin.runtime.worker_observability import worker_model_usage_collector
 from powercontext.builtin.sources import (
     BUILTIN_SOURCE_REGISTRY,
@@ -245,9 +173,33 @@ if TYPE_CHECKING:
     from pydantic_ai.providers import Provider
     from pydantic_ai.settings import ModelSettings
 
+    from powercontext.builtin.artifacts.atomic_memory.extraction import (
+        AtomicMemoryExtractionInput,
+        AtomicMemoryExtractionOutput,
+        AtomicMemoryGenerationPipeline,
+    )
+    from powercontext.builtin.artifacts.experience import (
+        ExperienceCandidatePipeline,
+        ExperienceGenerator,
+    )
+    from powercontext.builtin.artifacts.handoff import HandoffGenerationPipeline
+    from powercontext.builtin.artifacts.profile.service import ProfileGenerator
+    from powercontext.builtin.artifacts.prompt.service import DemonstrationGenerator
     from powercontext.builtin.authz.worker import WorkerSecurity
+    from powercontext.builtin.dream.generation import DreamGenerator
+    from powercontext.builtin.dream.models import DreamBudget
+    from powercontext.builtin.dream.service import (
+        CandidateAttester,
+        DreamAuthorizer,
+    )
     from powercontext.builtin.inference.models import ConversationReply, ConversationTurn
     from powercontext.builtin.inference.pydantic_ai import InferenceLimits
+    from powercontext.builtin.runtime.application import (
+        BuiltinRuntime,
+        RecallEffortSink,
+    )
+    from powercontext.builtin.runtime.artifact_merge import ArtifactMergeApplication
+    from powercontext.builtin.runtime.relational import RelationalContexts
 
 ValueT = TypeVar("ValueT")
 logger = logging.getLogger(__name__)
@@ -311,17 +263,22 @@ class _DefinitionEvidenceProjector(DefaultMemoryEvidenceProjector):
             return super().project_source(source)
 
 
-class _DefinitionHandoffEvidenceProjector(DefaultHandoffEvidenceProjector):
-    def __init__(self, definitions: SourceDefinitionRegistry, projection: SourceProjectionKey) -> None:
-        self._definitions = definitions
-        self._projection = projection
+def _handoff_evidence_projector(source_registry: SourceDefinitionRegistry):
+    from powercontext.builtin.artifacts.handoff import DefaultHandoffEvidenceProjector
 
-    @override
-    def project_source(self, source: Source, /) -> JsonValue:
-        try:
-            return self._definitions.project(source, self._projection)
-        except (InvalidSourceProjectionError, SourceProjectionNotFoundError):
-            return super().project_source(source)
+    class _DefinitionHandoffEvidenceProjector(DefaultHandoffEvidenceProjector):
+        def __init__(self, definitions: SourceDefinitionRegistry, projection: SourceProjectionKey) -> None:
+            self._definitions = definitions
+            self._projection = projection
+
+        @override
+        def project_source(self, source: Source, /) -> JsonValue:
+            try:
+                return self._definitions.project(source, self._projection)
+            except (InvalidSourceProjectionError, SourceProjectionNotFoundError):
+                return super().project_source(source)
+
+    return _DefinitionHandoffEvidenceProjector(source_registry, TEXT_EVIDENCE_PROJECTION_KEY)
 
 
 class _TracingMemoryReranker:
@@ -496,6 +453,15 @@ def _configured_memory_write_gate(
 
 
 def _artifact_merge_application(contexts: RelationalContexts, config: RuntimeConfig) -> ArtifactMergeApplication:
+    from powercontext.builtin.artifacts.experience.merge import ExperienceMergeAdapter
+    from powercontext.builtin.artifacts.merge import ArtifactMergeService
+    from powercontext.builtin.artifacts.merge_restoration import ArtifactMergePreviewSigner
+    from powercontext.builtin.runtime.artifact_merge import (
+        ArtifactMergeAccess,
+        ArtifactMergeApplication,
+        merge_artifact_tags,
+    )
+
     signer = (
         None
         if config.atomic_memory_preview_signing_secret is None
@@ -593,6 +559,15 @@ async def open_builtin_runtime(  # noqa: C901
 
     ``scheduler_path`` is deprecated and ignored.
     """
+
+    from powercontext.builtin.artifacts.atomic_memory.extraction import require_atomic_memory_pipeline
+    from powercontext.builtin.code.configuration import open_code_service
+    from powercontext.builtin.dream.bindings import (
+        DREAM_OPERATIONS,
+        operation_spec,
+    )
+    from powercontext.builtin.runtime.application import BuiltinRuntime
+    from powercontext.builtin.runtime.topic_memory_recovery import TopicMemoryRecoveryService
 
     if scheduler_path is not None:
         warnings.warn(
@@ -939,11 +914,12 @@ async def open_builtin_runtime(  # noqa: C901
                 atomic_memory_application=contexts.atomic_memory,
                 artifact_merge_application=_artifact_merge_application(contexts, config.runtime),
                 prompt_service=contexts.prompts,
-                recall_token_estimator=contexts.estimate_recall_tokens,
+                offer_recall_tokens=contexts.recall_accounting.offer,
                 recall_effort_sink=recall_effort_sink,
                 decision_model=configured_decision,
                 publication_application=contexts.publications,
                 scope_application=contexts.scopes,
+                supervisor_required=config.runtime.artifact_processing_role == "background",
                 readiness=RuntimeReadinessChecks(
                     readiness_probes,
                     disabled_dependencies=(name for name, probe in inference_readiness if probe is None),
@@ -966,6 +942,9 @@ async def open_builtin_runtime(  # noqa: C901
         )
         contexts.profiles.operation_context = runtime._operation
         if config.handoff_report.enabled:
+            from powercontext.builtin.handoff_report.adapters import RuntimeHandoffReadAdapter
+            from powercontext.builtin.handoff_report.application import HandoffReportApplication
+
             runtime.handoff_report = HandoffReportApplication(
                 contexts.scopes,
                 RuntimeHandoffReadAdapter(
@@ -1033,6 +1012,18 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
     source_registry: SourceDefinitionRegistry = BUILTIN_SOURCE_REGISTRY,
     worker_provider_observer: Callable[[ProviderObservationReport | None], None] | None = None,
 ) -> tuple[ArtifactProcessingBinding, ...]:
+    from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+    from powercontext.builtin.artifacts.topic_memory.generation import (
+        TopicMemoryGenerationError,
+        topic_memory_stage_budget,
+        validate_topic_memory_stage_capacity,
+    )
+    from powercontext.builtin.runtime.topic_memory_processing import (
+        TopicMemoryWorkerSpec,
+        run_topic_memory_worker,
+        validate_topic_memory_provider_settings,
+    )
+
     configured = list(bindings)
     _validate_processing_registrations(configured)
     capabilities = processing_capabilities(config)
@@ -1151,12 +1142,16 @@ def _topic_memory_processing_available(
 ) -> bool:
     """Report declared cross-role processing ability without probing worker liveness."""
 
+    from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
+
     return any(binding.binding_name == TOPIC_MEMORY_SOURCE_WINDOW_BINDING for binding in bindings) or (
         config.runtime.artifact_processing_role == "api" and "topic-memory" in processing_capabilities(config)
     )
 
 
 def _topic_memory_provider_available(config: BuiltinConfig) -> bool:
+    from powercontext.builtin.runtime.topic_memory_processing import validate_topic_memory_provider_settings
+
     try:
         validate_topic_memory_provider_settings(config.inference)
     except BuiltinConfigurationError:
@@ -1178,6 +1173,8 @@ async def _open_artifact_processing_supervisor(
     if not dispatch_processing or recovery or config.runtime.artifact_processing_role == "api" or not bindings:
         yield None
         return
+    from powercontext.builtin.persistence.oceanbase.profile import OceanBaseConfig
+
     groups = (
         [("global", tuple(bindings))]
         if config.runtime.artifact_processing_supervisor_mode == "global"
@@ -1204,6 +1201,10 @@ async def _open_artifact_processing_supervisor(
 
 def compose_artifact_search(contexts, embedding_model=None, *, observer=None):
     """Use the same Family-owned Searchers in Server, SDK and generation Workers."""
+
+    from powercontext.builtin.runtime.experience_search import ExperienceArtifactSearcher
+    from powercontext.builtin.runtime.topic_memory_search import TopicMemorySearcher
+
     # Plugin families are searched by their plugins through the Server, not here.
     artifact_search = ArtifactSearchService(known_families=contexts.repositories.artifacts.families)
     artifact_search.register(
@@ -1247,9 +1248,14 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
     handoff_verification_keys: tuple[bytes, ...] = (),
     model_usage_observer: Callable[[int, int, int, int], None] | None = None,
     _topic_memory_worker: bool = False,
+    _storage_embedding_profile: EmbeddingProfile | None = None,
     _archive_recovery: bool = False,
 ) -> AsyncIterator[RelationalContexts]:
     """Open the selected database and expose scope-bound PowerContext providers."""
+
+    from powercontext.builtin.persistence.oceanbase.profile import OceanBaseConfig
+    from powercontext.builtin.persistence.seekdb.profile import SeekDBConfig
+    from powercontext.builtin.runtime.relational import RelationalContexts
 
     if model_usage_observer is None:
         collector = worker_model_usage_collector.get()
@@ -1257,18 +1263,20 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             model_usage_observer = collector.observer()
     database = config.database
     configured_token_estimator = character_token_estimator() if token_estimator is None else token_estimator
+    embedding_profile = _storage_embedding_profile if embedding_model is None else embedding_model.profile
     if isinstance(database, SQLiteConfig):
         experience_index = SQLiteExperienceFTSIndex()
         topic_indexes: list[TopicMemoryIndex] = [SQLiteTopicMemoryFTSIndex()]
-        if embedding_model is not None:
-            topic_indexes.append(SQLiteTopicMemoryVectorIndex(embedding_model.profile))
+        if embedding_profile is not None:
+            topic_indexes.append(SQLiteTopicMemoryVectorIndex(embedding_profile))
         topic_index = CompositeTopicMemoryIndex(*topic_indexes)
-        atomic_index = SQLiteAtomicMemoryIndex(None if embedding_model is None else embedding_model.profile)
+        atomic_index = SQLiteAtomicMemoryIndex(embedding_profile)
         async with SQLiteProfile.open(
             database,
             tables=BUILTIN_TABLES + topic_index.tables + atomic_index.tables,
-            load_vector_extension=embedding_model is not None,
+            load_vector_extension=embedding_profile is not None,
             _archive_recovery=_archive_recovery,
+            _spawned_worker=_topic_memory_worker,
         ) as profile:
             async with profile.database.transaction() as connection:
                 managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
@@ -1283,14 +1291,17 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                     managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
                 if managed:
                     await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                    await atomic_index.validate_current(connection)
-                    await _initialize_archive_aware_topics(
-                        connection,
-                        topic_index,
-                        worker=_topic_memory_worker,
-                        recovery=_archive_recovery,
-                        validate_only=True,
-                    )
+                    if _topic_memory_worker:
+                        await TopicMemoryRepository(index=topic_index).check_retrieval_shape(connection)
+                    else:
+                        await atomic_index.validate_current(connection)
+                        await _initialize_archive_aware_topics(
+                            connection,
+                            topic_index,
+                            worker=False,
+                            recovery=_archive_recovery,
+                            validate_only=True,
+                        )
                 else:
                     await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
                     await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
@@ -1353,6 +1364,9 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
                 model_usage_queue_capacity=config.runtime.model_usage_queue_capacity,
                 model_usage_write_timeout_seconds=config.runtime.model_usage_write_timeout_seconds,
                 model_usage_flush_timeout_seconds=config.runtime.model_usage_flush_timeout_seconds,
+                recall_token_queue_capacity=config.runtime.recall_token_queue_capacity,
+                recall_token_write_timeout_seconds=config.runtime.recall_token_write_timeout_seconds,
+                recall_token_flush_timeout_seconds=config.runtime.recall_token_flush_timeout_seconds,
                 source_registry=source_registry,
                 cursor_secret=cursor_secret,
                 tracing=tracing,
@@ -1360,17 +1374,32 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             async with _contexts_lifecycle(contexts, recovery=_archive_recovery):
                 yield contexts
         return
+    from powercontext.builtin.persistence.oceanbase.atomic_memory_index import OceanBaseAtomicMemoryIndex
+    from powercontext.builtin.persistence.oceanbase.experience_index import OceanBaseExperienceFTSIndex
+    from powercontext.builtin.persistence.oceanbase.topic_memory_index import (
+        OceanBaseTopicMemoryFTSIndex,
+        OceanBaseTopicMemoryVectorIndex,
+    )
+
     experience_index = OceanBaseExperienceFTSIndex()
     topic_indexes: list[TopicMemoryIndex] = [OceanBaseTopicMemoryFTSIndex()]
-    if embedding_model is not None:
-        topic_indexes.append(OceanBaseTopicMemoryVectorIndex(embedding_model.profile))
+    if embedding_profile is not None:
+        topic_indexes.append(OceanBaseTopicMemoryVectorIndex(embedding_profile))
     topic_index = CompositeTopicMemoryIndex(*topic_indexes)
-    atomic_index = OceanBaseAtomicMemoryIndex(None if embedding_model is None else embedding_model.profile)
+    atomic_index = OceanBaseAtomicMemoryIndex(embedding_profile)
     tables = BUILTIN_TABLES + topic_index.tables + atomic_index.tables
     if isinstance(database, OceanBaseConfig):
-        profile_context = OceanBaseProfile.open(database, tables=tables, _archive_recovery=_archive_recovery)
+        from powercontext.builtin.persistence.oceanbase.profile import OceanBaseProfile
+
+        profile_context = OceanBaseProfile.open(
+            database, tables=tables, _archive_recovery=_archive_recovery, _spawned_worker=_topic_memory_worker
+        )
     elif isinstance(database, SeekDBConfig):
-        profile_context = SeekDBProfile.open(database, tables=tables, _archive_recovery=_archive_recovery)
+        from powercontext.builtin.persistence.seekdb.profile import SeekDBProfile
+
+        profile_context = SeekDBProfile.open(
+            database, tables=tables, _archive_recovery=_archive_recovery, _spawned_worker=_topic_memory_worker
+        )
     else:
         raise BuiltinConfigurationError("database")
     async with profile_context as profile:
@@ -1379,10 +1408,13 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             managed = await connection.run_sync(lambda sync: inspect(sync).has_table("pc_schema_revision"))
             if managed:
                 await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
-                await atomic_index.validate_current(connection)
-                await _initialize_archive_aware_topics(
-                    connection, topic_index, worker=_topic_memory_worker, recovery=_archive_recovery, validate_only=True
-                )
+                if _topic_memory_worker:
+                    await TopicMemoryRepository(index=topic_index).check_retrieval_shape(connection)
+                else:
+                    await atomic_index.validate_current(connection)
+                    await _initialize_archive_aware_topics(
+                        connection, topic_index, worker=False, recovery=_archive_recovery, validate_only=True
+                    )
             else:
                 await bootstrap_processing_schema(connection, canonical_processing_manifest(config))
                 await assert_processing_schema_ready(connection, canonical_processing_manifest(config))
@@ -1439,6 +1471,9 @@ async def open_builtin_contexts(  # noqa: C901 -- Backend admission and resource
             model_usage_queue_capacity=config.runtime.model_usage_queue_capacity,
             model_usage_write_timeout_seconds=config.runtime.model_usage_write_timeout_seconds,
             model_usage_flush_timeout_seconds=config.runtime.model_usage_flush_timeout_seconds,
+            recall_token_queue_capacity=config.runtime.recall_token_queue_capacity,
+            recall_token_write_timeout_seconds=config.runtime.recall_token_write_timeout_seconds,
+            recall_token_flush_timeout_seconds=config.runtime.recall_token_flush_timeout_seconds,
             source_registry=source_registry,
             cursor_secret=cursor_secret,
             tracing=tracing,
@@ -1468,6 +1503,8 @@ async def _initialize_archive_aware_topics(
         .limit(1)
     )
     if pending and (not recovery or worker):
+        from powercontext.builtin.portability import BundleRecoveryRequiredError
+
         raise BundleRecoveryRequiredError()
     if pending:
         if validate_only:
@@ -1487,18 +1524,40 @@ async def _initialize_archive_aware_topics(
         )
 
 
+_GENERATION_PROMPT_KEYS = (
+    "profile.generate",
+    "atomic_memory.extract",
+    "atomic_memory.reconcile",
+    "experience.incubate",
+    "experience.generate",
+    "skill.generate",
+    "handoff.generate",
+    *(
+        f"topic_memory.{stage}"
+        for stage in ("probe", "global", "planner", "evolve", "temporary", "reduce", "reconcile")
+    ),
+)
+
+
 def _register_prompt_demonstrators(
     target: dict[str, DemonstrationGenerator] | None,
     keys: tuple[str, ...],
     model: Model,
     limits: InferenceLimits,
     settings: ModelSettings | None,
+    budget: EffectiveRequestBudget | None,
 ) -> None:
     if target is None:
         return
     from powercontext.builtin.inference.prompt_demonstrations import PromptDemonstrationGenerator
 
-    generator = PromptDemonstrationGenerator(model, limits=limits, model_settings=settings)
+    generator = PromptDemonstrationGenerator(
+        model,
+        limits=limits,
+        model_settings=settings,
+        budget=budget,
+        operation="prompt_demonstrations",
+    )
     target.update(dict.fromkeys(keys, generator))
 
 
@@ -1508,9 +1567,19 @@ async def _dream_generator(
     resources: AsyncExitStack,
     instrumentation: InstrumentationSettings | None,
 ) -> DreamGenerator | None:
+    from powercontext.builtin.dream.bindings import DREAM_OPERATIONS
+    from powercontext.builtin.dream.generation import (
+        LEGACY_DREAM_INSTRUCTIONS,
+        DreamGenerationInput,
+        LLMDreamGenerator,
+        dream_instructions,
+    )
+    from powercontext.builtin.dream.models import DREAM_PLAN_TYPES, DreamPlan
+
     if settings.generation_model is None:
         return None
-    if settings.generation_model.split(":", 1)[0] not in {
+    provider = settings.generation_model.split(":", 1)[0]
+    if provider not in {
         "openai",
         "openai-chat",
         "openai-responses",
@@ -1522,6 +1591,7 @@ async def _dream_generator(
     from pydantic_ai.settings import ModelSettings
 
     from powercontext.builtin.inference.pydantic_ai import InferenceLimits, PydanticAIStructuredGenerator
+    from powercontext.builtin.inference.request_accounting import BudgetedModel
 
     provider_model, model = await _open_pydantic_ai_model(
         settings.generation_model,
@@ -1535,7 +1605,10 @@ async def _dream_generator(
         protection=settings.protection,
     )
     model_settings = cast(ModelSettings, dict(settings.generation_model_settings))
-    model_settings["max_tokens"] = min(int(model_settings.get("max_tokens") or 4096), budget.max_output_tokens)
+    request_budget = settings.generation_deployment_budget.with_output_limit(
+        min(int(model_settings.get("max_tokens") or 4096), budget.max_output_tokens)
+    )
+    model_settings["max_tokens"] = request_budget.output_reserve_tokens
     identity = settings.model_dump_json(
         include={
             "generation_model",
@@ -1545,24 +1618,44 @@ async def _dream_generator(
         }
     )
     identity = json.dumps(
-        [identity, getattr(provider_model, "base_url", None), model_settings],
+        [identity, getattr(provider_model, "base_url", None), model_settings, request_budget.model_dump()],
         sort_keys=True,
         default=str,
     )
-    generator = PydanticAIStructuredGenerator(
-        model=model,
-        instructions=DREAM_INSTRUCTIONS,
-        input_type=DreamGenerationInput,
-        output_type=DreamPlan,
-        limits=InferenceLimits(
-            timeout_seconds=min(settings.generation_timeout_seconds, budget.timeout_seconds), max_requests=1
-        ),
-        model_settings=model_settings,
-        name="artifact_dreaming",
-    )
+    timeout_seconds = min(settings.generation_timeout_seconds, budget.timeout_seconds)
+    model = BudgetedModel.wrap(model)
+    limits = InferenceLimits(timeout_seconds=timeout_seconds, max_requests=1)
+    generators = {
+        spec.operation: UsageReportingStructuredGenerator(
+            PydanticAIStructuredGenerator(
+                model=model,
+                instructions=dream_instructions(spec.operation),
+                input_type=DreamGenerationInput,
+                output_type=DREAM_PLAN_TYPES[spec.operation],
+                limits=limits,
+                model_settings=model_settings,
+                name=f"artifact_dreaming_{spec.operation}",
+                # Anthropic's native schema cannot express the recursive JSON in Prompt demonstrations.
+                prefer_native_output=not (provider == "anthropic" and spec.operation == "revise_prompt"),
+            )
+        )
+        for spec in DREAM_OPERATIONS
+    }
     return LLMDreamGenerator(
-        UsageReportingStructuredGenerator(generator),
+        generators,
         config_id=content_digest(identity.encode()),
+        budget=request_budget,
+        legacy_generator=UsageReportingStructuredGenerator(
+            PydanticAIStructuredGenerator(
+                model=model,
+                instructions=LEGACY_DREAM_INSTRUCTIONS,
+                input_type=DreamGenerationInput,
+                output_type=DreamPlan,
+                limits=limits,
+                model_settings=model_settings,
+                name="artifact_dreaming",
+            )
+        ),
     )
 
 
@@ -1577,6 +1670,8 @@ def _prefixed_generators(
     UsageReportingStructuredGenerator[ConversationTurn[Any], ConversationReply[Any]] | None,
 ]:
     """The extraction and one-pass conversation generators that read the agent's prefix through one gateway client."""
+
+    from powercontext.builtin.artifacts.atomic_memory.extraction import atomic_memory_extraction_instructions
 
     if settings.prefix_extraction_gateway_url is None:
         return None, None
@@ -1611,7 +1706,7 @@ def _prefixed_generators(
     )
 
 
-async def _generation_pipelines(
+async def _generation_pipelines(  # noqa: C901 -- Assemble shared inference resources for Runtime and Family workers.
     settings: InferenceConfig,
     runtime: RuntimeConfig,
     resources: AsyncExitStack,
@@ -1619,6 +1714,7 @@ async def _generation_pipelines(
     source_registry: SourceDefinitionRegistry,
     *,
     prompt_demonstrators: dict[str, DemonstrationGenerator] | None = None,
+    worker_family: str | None = None,
 ) -> tuple[
     ProfileGenerator | None,
     AtomicMemoryGenerationPipeline | None,
@@ -1632,48 +1728,24 @@ async def _generation_pipelines(
     ReadinessProbe | None,
     ReadinessProbe | None,
 ]:
-    if (
-        settings.generation_model is None
-        and (not runtime.memory_rerank_enabled or settings.rerank_model is None)
-        and not (
-            (runtime.decision_assistance_enabled or runtime.memory_write_gate_enabled)
-            and settings.decision_model is not None
-        )
+
+    full_runtime = worker_family is None
+    build_generation = worker_family in {None, "memory", "experience", "profile"}
+    build_rerank = full_runtime and runtime.memory_rerank_enabled
+    build_decision = (full_runtime and runtime.decision_assistance_enabled) or (
+        worker_family in {None, "memory"} and runtime.memory_write_gate_enabled
+    )
+    if not (
+        (build_generation and settings.generation_model is not None)
+        or (build_rerank and settings.rerank_model is not None)
+        or (build_decision and settings.decision_model is not None)
     ):
         return (None, None, None, None, None, None, None, None, None, None, None)
 
     from pydantic_ai.settings import ModelSettings
 
-    from powercontext.builtin.artifacts.experience import (
-        EXPERIENCE_GENERATION_INSTRUCTIONS,
-        EXPERIENCE_INCUBATION_INSTRUCTIONS,
-        ExperienceGenerationOutput,
-        ExperienceIncubationInput,
-        ExperienceIncubationOutput,
-        LLMExperienceCandidatePipeline,
-        LLMExperienceGenerator,
-    )
-    from powercontext.builtin.artifacts.generation import ArtifactGenerationInput
-    from powercontext.builtin.artifacts.handoff import (
-        HANDOFF_GENERATION_INSTRUCTIONS,
-        HandoffGenerationInput,
-        HandoffGenerationOutput,
-        LLMHandoffGenerationPipeline,
-    )
-    from powercontext.builtin.artifacts.memory import (
-        MEMORY_RERANK_INSTRUCTIONS,
-        LLMMemoryReranker,
-        MemoryRerankInput,
-        MemoryRerankOutput,
-    )
-    from powercontext.builtin.artifacts.skill import (
-        SKILL_GENERATION_INSTRUCTIONS,
-        LLMSkillGenerator,
-        SkillGenerationOutput,
-    )
     from powercontext.builtin.inference.pydantic_ai import (
         InferenceLimits,
-        PydanticAIConversationGenerator,
         PydanticAIStructuredGenerator,
         probe_pydantic_ai_model,
     )
@@ -1691,7 +1763,9 @@ async def _generation_pipelines(
     generation_provider_model: Model | None = None
     generation_model: Model | None = None
     generation_request_settings: ModelSettings | None = None
-    if settings.generation_model is not None:
+    memory_estimator = character_token_estimator()
+    input_policy = PrivacyPolicy(settings.protection)
+    if build_generation and settings.generation_model is not None:
         generation_provider_model, generation_model = await _open_pydantic_ai_model(
             settings.generation_model,
             base_url=settings.generation_base_url,
@@ -1705,115 +1779,211 @@ async def _generation_pipelines(
         generation_request_settings = _composed_model_settings(
             generation_provider_model, cast(ModelSettings, dict(settings.generation_model_settings))
         )
-        generation_limits = InferenceLimits(
-            timeout_seconds=settings.generation_timeout_seconds,
-            max_requests=settings.generation_max_requests,
-        )
         _register_prompt_demonstrators(
             prompt_demonstrators,
-            (
-                "profile.generate",
-                "atomic_memory.extract",
-                "atomic_memory.reconcile",
-                "experience.incubate",
-                "experience.generate",
-                "skill.generate",
-                "handoff.generate",
-                *(
-                    f"topic_memory.{stage}"
-                    for stage in ("probe", "global", "planner", "evolve", "temporary", "reduce", "reconcile")
-                ),
-            ),
+            _GENERATION_PROMPT_KEYS,
             generation_model,
-            generation_limits,
+            settings.generation_limits("prompt_demonstrations"),
             generation_request_settings,
+            settings.generation_budget("prompt_demonstrations"),
         )
-        generated_profile = LLMProfileGenerator(
-            UsageReportingStructuredGenerator(
-                PydanticAIStructuredGenerator(
-                    model=generation_model,
-                    instructions=PROFILE_INSTRUCTIONS,
-                    input_type=ProfileGenerationInput,
-                    output_type=ProfileGenerationOutput,
-                    limits=generation_limits,
-                    model_settings=generation_request_settings,
-                    name="profile_generation",
-                    prompt_key="profile.generate",
-                )
+        if worker_family in {None, "profile"}:
+            from powercontext.builtin.artifacts.profile.generation import (
+                PROFILE_INSTRUCTIONS,
+                LLMProfileGenerator,
             )
-        )
-        memory_estimator = character_token_estimator()
-        input_policy = PrivacyPolicy(settings.protection)
-        memory_modes = {
-            stage: settings.input_encoding_mode(stage) for stage in ("atomic_memory.extract", "atomic_memory.reconcile")
-        }
-        memory_input_renderer = (
-            None
-            if all(mode == "off" for mode in memory_modes.values())
-            else partial(
-                render_atomic_memory_input,
-                modes=memory_modes,
-                estimator=memory_estimator,
-                policy=input_policy,
+            from powercontext.builtin.artifacts.profile.service import (
+                ProfileGenerationInput,
+                ProfileGenerationOutput,
             )
-        )
-        memory_send_renderer = None if memory_input_renderer is None else partial(memory_input_renderer, observe=True)
-        memory_generator = PydanticAIStructuredGenerator(
-            model=generation_model,
-            instructions=atomic_memory_extraction_instructions(runtime.memory_extraction_profile),
-            input_type=AtomicMemoryExtractionInput,
-            output_type=AtomicMemoryExtractionOutput,
-            limits=generation_limits,
-            model_settings=generation_request_settings,
-            name="atomic_memory_extraction",
-            prompt_key="atomic_memory.extract",
-            output_check=validate_extraction_output,
-            input_renderer=memory_send_renderer,
-        )
-        memory_reconciler = PydanticAIStructuredGenerator(
-            model=generation_model,
-            instructions=ATOMIC_MEMORY_RECONCILIATION_INSTRUCTIONS,
-            input_type=AtomicMemoryReconciliationInput,
-            output_type=AtomicMemoryReconciliationOutput,
-            limits=generation_limits,
-            model_settings=generation_request_settings,
-            name="atomic_memory_reconciliation",
-            prompt_key="atomic_memory.reconcile",
-            output_check=validate_reconciliation_decision,
-            input_renderer=memory_send_renderer,
-        )
-        experience_generator = PydanticAIStructuredGenerator(
-            model=generation_model,
-            instructions=EXPERIENCE_INCUBATION_INSTRUCTIONS,
-            input_type=ExperienceIncubationInput,
-            output_type=ExperienceIncubationOutput,
-            limits=generation_limits,
-            model_settings=generation_request_settings,
-            name="experience_incubation",
-            prompt_key="experience.incubate",
-            input_renderer=(
-                partial(
-                    render_input,
-                    stage="experience.incubate",
-                    schema=INPUT_ENCODING_SCHEMA_V2,
-                    mode=settings.input_encoding_mode("experience.incubate"),
+
+            generated_profile = LLMProfileGenerator(
+                UsageReportingStructuredGenerator(
+                    PydanticAIStructuredGenerator(
+                        model=generation_model,
+                        instructions=PROFILE_INSTRUCTIONS,
+                        input_type=ProfileGenerationInput,
+                        output_type=ProfileGenerationOutput,
+                        limits=settings.generation_limits("profile.generate"),
+                        model_settings=generation_request_settings,
+                        name="profile_generation",
+                        prompt_key="profile.generate",
+                        budget=settings.generation_budget("profile.generate"),
+                        operation="profile.generate",
+                    )
+                ),
+                timeout_seconds=settings.generation_limits("profile.generate").timeout_seconds,
+            )
+        if worker_family in {None, "memory"}:
+            from powercontext.builtin.artifacts.atomic_memory.extraction import (
+                AtomicMemoryExtractionInput,
+                AtomicMemoryExtractionOutput,
+                AtomicMemoryGenerationPipeline,
+                atomic_memory_extraction_instructions,
+                validate_extraction_output,
+            )
+            from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
+                ATOMIC_MEMORY_RECONCILIATION_INSTRUCTIONS,
+                AtomicMemoryReconciliationInput,
+                AtomicMemoryReconciliationOutput,
+                validate_reconciliation_decision,
+            )
+            from powercontext.builtin.inference.pydantic_ai import PydanticAIConversationGenerator
+
+            memory_modes = {
+                stage: settings.input_encoding_mode(stage)
+                for stage in ("atomic_memory.extract", "atomic_memory.reconcile")
+            }
+            memory_input_renderer = (
+                None
+                if all(mode == "off" for mode in memory_modes.values())
+                else partial(
+                    render_atomic_memory_input,
+                    modes=memory_modes,
                     estimator=memory_estimator,
                     policy=input_policy,
-                    observe=True,
                 )
-                if settings.input_encoding_mode("experience.incubate") != "off"
-                else None
-            ),
+            )
+            memory_send_renderer = (
+                None if memory_input_renderer is None else partial(memory_input_renderer, observe=True)
+            )
+            memory_generator = PydanticAIStructuredGenerator(
+                model=generation_model,
+                instructions=atomic_memory_extraction_instructions(runtime.memory_extraction_profile),
+                input_type=AtomicMemoryExtractionInput,
+                output_type=AtomicMemoryExtractionOutput,
+                limits=settings.generation_limits("atomic_memory.extract"),
+                model_settings=generation_request_settings,
+                name="atomic_memory_extraction",
+                prompt_key="atomic_memory.extract",
+                budget=settings.generation_budget("atomic_memory.extract"),
+                operation="atomic_memory.extract",
+                output_check=validate_extraction_output,
+                input_renderer=memory_send_renderer,
+            )
+            memory_reconciler = PydanticAIStructuredGenerator(
+                model=generation_model,
+                instructions=ATOMIC_MEMORY_RECONCILIATION_INSTRUCTIONS,
+                input_type=AtomicMemoryReconciliationInput,
+                output_type=AtomicMemoryReconciliationOutput,
+                limits=settings.generation_limits("atomic_memory.reconcile"),
+                model_settings=generation_request_settings,
+                name="atomic_memory_reconciliation",
+                prompt_key="atomic_memory.reconcile",
+                budget=settings.generation_budget("atomic_memory.reconcile"),
+                operation="atomic_memory.reconcile",
+                output_check=validate_reconciliation_decision,
+                input_renderer=memory_send_renderer,
+            )
+            prefixed, prefixed_conversation = _prefixed_generators(
+                settings,
+                runtime,
+                resources,
+                memory_estimator,
+                InferenceLimits(
+                    timeout_seconds=settings.generation_timeout_seconds,
+                    max_requests=settings.generation_max_requests,
+                ),
+            )
+            generated_memory = AtomicMemoryGenerationPipeline(
+                extractor=UsageReportingStructuredGenerator(memory_generator),
+                reconciler=UsageReportingStructuredGenerator(memory_reconciler),
+                estimator=memory_estimator,
+                extraction_instructions=atomic_memory_extraction_instructions(runtime.memory_extraction_profile),
+                input_renderer=memory_input_renderer,
+                request_budgets={
+                    key: settings.generation_budget(key) for key in ("atomic_memory.extract", "atomic_memory.reconcile")
+                },
+                prefixed=prefixed,
+                prefixed_conversation=prefixed_conversation,
+                conversation=UsageReportingStructuredGenerator(
+                    PydanticAIConversationGenerator(
+                        model=generation_model,
+                        limits=settings.generation_limits("atomic_memory.extract"),
+                        model_settings=generation_request_settings,
+                        name="atomic_memory_one_pass",
+                        budget=settings.generation_budget("atomic_memory.extract"),
+                        operation="atomic_memory.extract",
+                    )
+                ),
+                reconciliation_conversation=UsageReportingStructuredGenerator(
+                    PydanticAIConversationGenerator(
+                        model=generation_model,
+                        limits=settings.generation_limits("atomic_memory.reconcile"),
+                        model_settings=generation_request_settings,
+                        name="atomic_memory_one_pass",
+                        budget=settings.generation_budget("atomic_memory.reconcile"),
+                        operation="atomic_memory.reconcile",
+                    )
+                ),
+            )
+        if worker_family in {None, "experience"}:
+            from powercontext.builtin.artifacts.experience import (
+                EXPERIENCE_INCUBATION_INSTRUCTIONS,
+                ExperienceIncubationInput,
+                ExperienceIncubationOutput,
+                LLMExperienceCandidatePipeline,
+            )
+
+            experience_generator = PydanticAIStructuredGenerator(
+                model=generation_model,
+                instructions=EXPERIENCE_INCUBATION_INSTRUCTIONS,
+                input_type=ExperienceIncubationInput,
+                output_type=ExperienceIncubationOutput,
+                limits=settings.generation_limits("experience.incubate"),
+                model_settings=generation_request_settings,
+                name="experience_incubation",
+                prompt_key="experience.incubate",
+                budget=settings.generation_budget("experience.incubate"),
+                operation="experience.incubate",
+                input_renderer=(
+                    partial(
+                        render_input,
+                        stage="experience.incubate",
+                        schema=INPUT_ENCODING_SCHEMA_V2,
+                        mode=settings.input_encoding_mode("experience.incubate"),
+                        estimator=memory_estimator,
+                        policy=input_policy,
+                        observe=True,
+                    )
+                    if settings.input_encoding_mode("experience.incubate") != "off"
+                    else None
+                ),
+            )
+            generated_incubation = LLMExperienceCandidatePipeline(
+                UsageReportingStructuredGenerator(experience_generator)
+            )
+
+    if full_runtime and generation_model is not None and generation_provider_model is not None:
+        from powercontext.builtin.artifacts.experience import (
+            EXPERIENCE_GENERATION_INSTRUCTIONS,
+            ExperienceGenerationOutput,
+            LLMExperienceGenerator,
         )
+        from powercontext.builtin.artifacts.generation import ArtifactGenerationInput
+        from powercontext.builtin.artifacts.handoff import (
+            HANDOFF_GENERATION_INSTRUCTIONS,
+            HandoffGenerationInput,
+            HandoffGenerationOutput,
+            LLMHandoffGenerationPipeline,
+        )
+        from powercontext.builtin.artifacts.skill import (
+            SKILL_GENERATION_INSTRUCTIONS,
+            LLMSkillGenerator,
+            SkillGenerationOutput,
+        )
+
         explicit_experience_generator = PydanticAIStructuredGenerator(
             model=generation_model,
             instructions=EXPERIENCE_GENERATION_INSTRUCTIONS,
             input_type=ArtifactGenerationInput,
             output_type=ExperienceGenerationOutput,
-            limits=generation_limits,
+            limits=settings.generation_limits("experience.generate"),
             model_settings=generation_request_settings,
             name="experience_generation",
             prompt_key="experience.generate",
+            budget=settings.generation_budget("experience.generate"),
+            operation="experience.generate",
             input_renderer=(
                 partial(
                     render_input,
@@ -1833,47 +2003,30 @@ async def _generation_pipelines(
             instructions=SKILL_GENERATION_INSTRUCTIONS,
             input_type=ArtifactGenerationInput,
             output_type=SkillGenerationOutput,
-            limits=generation_limits,
+            limits=settings.generation_limits("skill.generate"),
             model_settings=generation_request_settings,
             name="skill_generation",
             prompt_key="skill.generate",
+            budget=settings.generation_budget("skill.generate"),
+            operation="skill.generate",
         )
         handoff_generator = PydanticAIStructuredGenerator(
             model=generation_model,
             instructions=HANDOFF_GENERATION_INSTRUCTIONS,
             input_type=HandoffGenerationInput,
             output_type=HandoffGenerationOutput,
-            limits=generation_limits,
+            limits=settings.generation_limits("handoff.generate"),
             model_settings=generation_request_settings,
             name="handoff_generation",
             prompt_key="handoff.generate",
+            budget=settings.generation_budget("handoff.generate"),
+            operation="handoff.generate",
         )
-        prefixed, prefixed_conversation = _prefixed_generators(
-            settings, runtime, resources, memory_estimator, generation_limits
-        )
-        generated_memory = AtomicMemoryGenerationPipeline(
-            extractor=UsageReportingStructuredGenerator(memory_generator),
-            reconciler=UsageReportingStructuredGenerator(memory_reconciler),
-            estimator=memory_estimator,
-            extraction_instructions=atomic_memory_extraction_instructions(runtime.memory_extraction_profile),
-            input_renderer=memory_input_renderer,
-            prefixed=prefixed,
-            prefixed_conversation=prefixed_conversation,
-            conversation=UsageReportingStructuredGenerator(
-                PydanticAIConversationGenerator(
-                    model=generation_model,
-                    limits=generation_limits,
-                    model_settings=generation_request_settings,
-                    name="atomic_memory_one_pass",
-                )
-            ),
-        )
-        generated_incubation = LLMExperienceCandidatePipeline(UsageReportingStructuredGenerator(experience_generator))
         generated_experience = LLMExperienceGenerator(UsageReportingStructuredGenerator(explicit_experience_generator))
         generated_skill = LLMSkillGenerator(UsageReportingStructuredGenerator(skill_generator))
         generated_handoff = LLMHandoffGenerationPipeline(
             UsageReportingStructuredGenerator(handoff_generator),
-            evidence_projector=_DefinitionHandoffEvidenceProjector(source_registry, TEXT_EVIDENCE_PROJECTION_KEY),
+            evidence_projector=_handoff_evidence_projector(source_registry),
         )
 
         async def probe_generation() -> None:
@@ -1888,7 +2041,14 @@ async def _generation_pipelines(
             dependency_readiness_probe(probe_generation, timeout_seconds=settings.generation_timeout_seconds)
         )
 
-    if runtime.memory_rerank_enabled:
+    if build_rerank:
+        from powercontext.builtin.artifacts.memory import (
+            MEMORY_RERANK_INSTRUCTIONS,
+            LLMMemoryReranker,
+            MemoryRerankInput,
+            MemoryRerankOutput,
+        )
+
         rerank_provider_model = generation_provider_model
         rerank_model = generation_model
         inherits_generation = settings.rerank_model is None
@@ -1923,29 +2083,36 @@ async def _generation_pipelines(
             rerank_request_settings = _composed_model_settings(
                 rerank_provider_model, cast(ModelSettings, dict(rerank_values)), deterministic=True
             )
+            # A rerank model on its own endpoint has its own context window. Without a
+            # declared capacity the workload keeps no budget instead of borrowing the
+            # generation window, and demonstrations follow the same rule as the call.
+            rerank_budget = (
+                settings.generation_budget("memory.rerank") if settings.rerank_model is None else settings.rerank_budget
+            )
             rerank_generator = PydanticAIStructuredGenerator(
                 model=rerank_model,
                 instructions=MEMORY_RERANK_INSTRUCTIONS,
                 input_type=MemoryRerankInput,
                 output_type=MemoryRerankOutput,
-                limits=InferenceLimits(
-                    timeout_seconds=settings.rerank_timeout_seconds or settings.generation_timeout_seconds,
-                    max_requests=settings.rerank_max_requests or settings.generation_max_requests,
-                ),
+                limits=settings.generation_limits("memory.rerank"),
                 model_settings=rerank_request_settings,
                 name="memory_rerank",
                 prompt_key="memory.rerank",
+                budget=rerank_budget,
+                operation="memory.rerank" if rerank_budget is not None else None,
             )
             generated_reranker = LLMMemoryReranker(UsageReportingStructuredGenerator(rerank_generator))
             _register_prompt_demonstrators(
                 prompt_demonstrators,
                 ("memory.rerank",),
                 rerank_model,
-                InferenceLimits(
-                    timeout_seconds=settings.rerank_timeout_seconds or settings.generation_timeout_seconds,
-                    max_requests=settings.rerank_max_requests or settings.generation_max_requests,
-                ),
+                settings.generation_limits("prompt_demonstrations")
+                if inherits_generation
+                else settings.rerank_demonstration_limits(),
                 rerank_request_settings,
+                settings.generation_budget("prompt_demonstrations")
+                if inherits_generation
+                else settings.rerank_demonstration_budget,
             )
 
             if separate_rerank_model or settings.rerank_model_settings:
@@ -1965,14 +2132,17 @@ async def _generation_pipelines(
                     )
                 )
 
-    generated_decision, decision_readiness = await _generation_decision(
-        settings,
-        runtime,
-        resources,
-        instrumentation,
-        generation_provider_model=generation_provider_model,
-        generation_model=generation_model,
-    )
+    generated_decision: DecisionModel | None = None
+    decision_readiness: ReadinessProbe | None = None
+    if build_decision:
+        generated_decision, decision_readiness = await _generation_decision(
+            settings,
+            runtime,
+            resources,
+            instrumentation,
+            generation_provider_model=generation_provider_model,
+            generation_model=generation_model,
+        )
 
     return (
         generated_profile,
@@ -2006,7 +2176,6 @@ async def _generation_decision(
     from pydantic_ai.settings import ModelSettings
 
     from powercontext.builtin.inference.pydantic_ai import (
-        InferenceLimits,
         PydanticAIStructuredGenerator,
         probe_pydantic_ai_model,
     )
@@ -2046,17 +2215,22 @@ async def _generation_decision(
     decision_request_settings = _composed_model_settings(
         decision_provider_model, cast(ModelSettings, dict(decision_values)), deterministic=True
     )
+    # A separate decision model may have a different context window; the deployment
+    # declares that endpoint's capacity with decision_request_budget, and without it the
+    # gate keeps no budget instead of borrowing the generation window.
+    decision_budget = (
+        settings.generation_budget("memory.write-gate") if settings.decision_model is None else settings.decision_budget
+    )
     decision_generator = PydanticAIStructuredGenerator(
         model=decision_model,
         instructions=DECISION_INSTRUCTIONS,
         input_type=DecisionInput,
         output_type=DecisionOutput,
-        limits=InferenceLimits(
-            timeout_seconds=settings.decision_timeout_seconds or settings.generation_timeout_seconds,
-            max_requests=settings.decision_max_requests or settings.generation_max_requests,
-        ),
+        limits=settings.generation_limits("memory.write-gate"),
         model_settings=decision_request_settings,
         name="decision_evaluate",
+        budget=decision_budget,
+        operation="memory.write-gate" if decision_budget is not None else None,
     )
     generated_decision = LLMDecisionModel(
         UsageReportingStructuredGenerator(decision_generator),
@@ -2144,6 +2318,22 @@ async def preflight_builtin_runtime(
             raise BuiltinConfigurationError("decision-model")
 
 
+def _validate_generation_endpoint(
+    model_name: str,
+    base_url: AnyHttpUrl | None,
+    headers: Mapping[str, SecretStr],
+    protection: InferenceProtectionConfig | None,
+    *,
+    disable_provider_retries: bool = False,
+) -> None:
+    custom_endpoint = base_url is not None or bool(headers)
+    protected = protection is not None and protection.mode != "disabled"
+    if (custom_endpoint and ":" not in model_name) or (
+        model_name.startswith("claude-cli:") and (custom_endpoint or protected or disable_provider_retries)
+    ):
+        raise BuiltinConfigurationError("inference-endpoint-provider")
+
+
 async def _open_pydantic_ai_model(
     model_name: str,
     *,
@@ -2159,8 +2349,9 @@ async def _open_pydantic_ai_model(
     from pydantic_ai.models import infer_model
     from pydantic_ai.models.instrumented import InstrumentedModel
 
-    if (base_url is not None or headers) and ":" not in model_name:
-        raise BuiltinConfigurationError("inference-endpoint-provider")
+    _validate_generation_endpoint(
+        model_name, base_url, headers, protection, disable_provider_retries=disable_provider_retries
+    )
     create_provider = _provider_factory(
         base_url,
         headers,
@@ -2172,13 +2363,6 @@ async def _open_pydantic_ai_model(
     if model_name.startswith("claude-cli:"):
         from powercontext.builtin.inference.claude_cli import ClaudeCliModel
 
-        if (
-            disable_provider_retries
-            or base_url is not None
-            or headers
-            or (protection is not None and protection.mode != "disabled")
-        ):
-            raise BuiltinConfigurationError("inference-endpoint-provider")
         inferred_model = ClaudeCliModel(model_name.split(":", 1)[1])
     elif model_name.split(":", 1)[0] in {"qwen", "kimi"}:
         from pydantic_ai.models.openai import OpenAIChatModel
@@ -2275,12 +2459,14 @@ def _provider_factory(
         return create
 
     def bounded(provider_name: str) -> Provider[Any]:
-        from anthropic import AsyncAnthropic
-        from openai import AsyncOpenAI
-
         provider = create(provider_name)
         client = provider.client
-        if not isinstance(client, (AsyncOpenAI, AsyncAnthropic)):
+        sdk_types = tuple(
+            sdk_type
+            for module, name in (("openai", "AsyncOpenAI"), ("anthropic", "AsyncAnthropic"))
+            if isinstance(sdk_type := getattr(sys.modules.get(module), name, None), type)
+        )
+        if not isinstance(client, sdk_types):
             # No unmetered provider-specific retry policy in a Topic Worker.
             raise BuiltinConfigurationError("topic-memory-provider-budget")
         client.max_retries = 0
@@ -2349,7 +2535,6 @@ def _unbounded_provider_factory(  # noqa: C901 - provider-specific SDK and authe
 ) -> Callable[[str], Provider[Any]]:
     import httpx2
     from pydantic_ai.providers import infer_provider
-    from pydantic_ai.providers.openai import OpenAIProvider
 
     def create_provider(provider_name: str) -> Provider[Any]:  # noqa: C901 - provider-specific construction
         if base_url is None and not headers:
@@ -2376,6 +2561,8 @@ def _unbounded_provider_factory(  # noqa: C901 - provider-specific SDK and authe
             if provider_name != "anthropic" or not os.getenv("ANTHROPIC_BASE_URL"):
                 return infer_provider(provider_name)
         if provider_name in {"openai", "openai-chat", "openai-responses"}:
+            from pydantic_ai.providers.openai import OpenAIProvider
+
             if headers:
                 from openai import AsyncOpenAI
 
@@ -2491,19 +2678,44 @@ def _merge_headers(*values: Mapping[str, SecretStr]) -> dict[str, SecretStr]:
 def _prompt_registry(
     runtime: RuntimeConfig,
     components: tuple[tuple[str, object | None, object | None], ...],
+    *,
+    worker: bool = False,
 ) -> PromptRegistry:
     """Infer Prompt support from executable generated components in either process."""
 
+    from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
+
+    definitions = builtin_prompt_definitions(runtime.memory_extraction_profile)
+    if worker:
+        keys = {key for key, _, _ in components}
+        definitions = tuple(definition for definition in definitions if definition.key in keys)
     injected = frozenset(key for key, supplied, _ in components if supplied is not None)
     return PromptRegistry(
-        builtin_prompt_definitions(runtime.memory_extraction_profile),
+        definitions,
         supported=frozenset(
             key for key, supplied, generated in components if supplied is None and generated is not None
         ),
         injected=injected,
         disabled=frozenset({"memory.rerank"})
-        if not runtime.memory_rerank_enabled and "memory.rerank" not in injected
+        if not worker and not runtime.memory_rerank_enabled and "memory.rerank" not in injected
         else frozenset(),
+    )
+
+
+def _prompt_dream_registry(config: BuiltinConfig) -> PromptRegistry:
+    """Expose configurable Prompt schemas to Dream without opening their model providers."""
+
+    from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
+
+    inference = config.inference
+    runtime = config.runtime
+    supported = frozenset(_GENERATION_PROMPT_KEYS) if inference.generation_model is not None else frozenset()
+    if runtime.memory_rerank_enabled and (inference.rerank_model is not None or inference.generation_model is not None):
+        supported |= {"memory.rerank"}
+    return PromptRegistry(
+        builtin_prompt_definitions(runtime.memory_extraction_profile),
+        supported=supported,
+        disabled=frozenset() if runtime.memory_rerank_enabled else frozenset({"memory.rerank"}),
     )
 
 
@@ -2524,6 +2736,18 @@ def _embedding_provider_settings(settings: InferenceConfig, dimension: int) -> d
     else:
         request_settings.pop("dimensions", None)
     return request_settings
+
+
+def _configured_embedding_profile(settings: InferenceConfig) -> EmbeddingProfile | None:
+    if settings.embedding_model is None:
+        return None
+    return EmbeddingProfile(
+        profile_id=_required(settings.embedding_profile_id),
+        model=settings.embedding_model,
+        dimension=_required(settings.embedding_dimension),
+        distance="l2",
+        normalization=settings.embedding_normalization,
+    )
 
 
 async def _embedding_models(
@@ -2547,7 +2771,6 @@ async def _embedding_models(
     from pydantic_ai import Embedder
     from pydantic_ai.embeddings import EmbeddingSettings, infer_embedding_model
 
-    from powercontext.builtin.artifacts.memory import EmbeddingProfile
     from powercontext.builtin.inference.pydantic_ai import InferenceLimits, PydanticAIEmbeddingModel
 
     providers: list[Provider[Any]] = []
@@ -2568,13 +2791,7 @@ async def _embedding_models(
     model = infer_embedding_model(settings.embedding_model, provider_factory=provider_factory)
     for provider in providers:
         await resources.enter_async_context(provider)
-    profile = EmbeddingProfile(
-        profile_id=_required(settings.embedding_profile_id),
-        model=settings.embedding_model,
-        dimension=_required(settings.embedding_dimension),
-        distance="l2",
-        normalization=settings.embedding_normalization,
-    )
+    profile = _required(_configured_embedding_profile(settings))
     limits = InferenceLimits(timeout_seconds=settings.embedding_timeout_seconds)
     embedding_settings = cast(
         EmbeddingSettings,
@@ -2587,6 +2804,7 @@ async def _embedding_models(
             batch_size=settings.embedding_batch_size,
             profile=profile,
             limits=limits,
+            budget=settings.embedding_budget,
         )
 
     # Readiness runs outside an application operation, so use the same provider model
@@ -2605,18 +2823,11 @@ def _minimax_embedding_models(
     plus a header secret, both already supplied by the inference configuration.
     """
 
-    from powercontext.builtin.artifacts.memory import EmbeddingProfile
     from powercontext.builtin.inference.minimax import MiniMaxEmbeddingModel, _embedding_model_name
 
     if settings.embedding_model is None or settings.embedding_base_url is None:
         raise BuiltinConfigurationError("inference-endpoint-provider")
-    profile = EmbeddingProfile(
-        profile_id=_required(settings.embedding_profile_id),
-        model=settings.embedding_model,
-        dimension=_required(settings.embedding_dimension),
-        distance="l2",
-        normalization=settings.embedding_normalization,
-    )
+    profile = _required(_configured_embedding_profile(settings))
     headers = _resolve_headers(settings.embedding_headers) if settings.embedding_headers else None
     model_name = _embedding_model_name(settings.embedding_model)
 
@@ -2629,6 +2840,7 @@ def _minimax_embedding_models(
             batch_size=settings.embedding_batch_size,
             timeout_seconds=settings.embedding_timeout_seconds,
             protection=settings.protection,
+            budget=settings.embedding_budget,
         )
         resources.push_async_callback(model.aclose)
         return model

@@ -61,7 +61,12 @@ interface CompanionHost {
 }
 
 /** Keep the running client's credentials and transport policy inside the host plugin. */
-export function registerCompanionMemory(ctx: CompanionHost, runtime: PluginRuntime): void {
+export function registerCompanionMemory(
+  ctx: CompanionHost,
+  runtime: PluginRuntime,
+  /** Sessions whose model route prepares context itself and rejects a prepared-context block from elsewhere. */
+  preparedElsewhere?: (sessionId: string) => boolean,
+): void {
   if (typeof ctx.provide !== 'function' || typeof ctx.effect !== 'function') return
   const lifetime = new AbortController()
   const cwdFor = (sessionId: string): string | undefined => {
@@ -83,6 +88,7 @@ export function registerCompanionMemory(ctx: CompanionHost, runtime: PluginRunti
       const unavailable = { status: 'unavailable', reason: 'connection-unavailable' } as const
       const run = async (): Promise<CompanionMemoryResult> => {
         signal.throwIfAborted()
+        if (preparedElsewhere?.(request.sessionId)) return unavailable
         const cwd = cwdFor(request.sessionId)
         if (!cwd) return { status: 'unavailable', reason: 'workspace-unavailable' }
         const scopeId = await runtime.resolveScope(cwd, signal, false).catch((error: unknown) => {

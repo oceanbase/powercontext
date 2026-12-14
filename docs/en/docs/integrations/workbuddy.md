@@ -2,6 +2,7 @@
 title: WorkBuddy
 description: Connect WorkBuddy to PowerContext through hooks, MCP, and Skills, then verify prompt capture, recall, and Handoff tools.
 status: community
+icon: workbuddy
 ---
 
 # WorkBuddy

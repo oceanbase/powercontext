@@ -63,5 +63,9 @@
 # Desktop.
 /desktop/ @PsiACE @knqiufan
 
+# CLI.
+/src/powercontext/cli/ @AsperforMias @PsiACE
+/website/public/install* @AsperforMias @PsiACE
+
 # pc-mate.
 /pc-mate/ @hidb4ai @AlexStocks

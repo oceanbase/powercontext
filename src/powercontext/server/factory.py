@@ -20,7 +20,7 @@ import asyncio
 import hmac
 import logging
 import warnings
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext, suppress
 from functools import partial
 from pathlib import Path
@@ -28,6 +28,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request, Response
 from prometheus_client.exposition import choose_encoder
+from starlette.datastructures import State
 from starlette.middleware import Middleware
 
 from powercontext._logging import log_safely
@@ -90,8 +91,8 @@ from powercontext.server.access import HttpAccessLogMiddleware
 from powercontext.server.app import (
     _authenticate_remote_skill_request,
     _bind_evidence_access,
-    access_readiness_checks,
     create_app,
+    server_readiness,
 )
 from powercontext.server.authentication import (
     AuthenticationProvider,
@@ -217,7 +218,6 @@ def create_server_app(  # noqa: C901
     )
     if metrics is not None:
         metrics.set_ready(False)
-    readiness_probe = _ServerReadinessProbe(metrics, tracing=resolved_tracing)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -419,8 +419,14 @@ def create_server_app(  # noqa: C901
             app.state.dashboard_runtime = runtime
             app.state.access_control = active_access_control
             app.state.authentication_provider = configured_authentication
-            readiness_probe.set_access_checks(_state_access_checks(app))
-            capabilities = await _server_capabilities(runtime)
+            capabilities = await _server_capabilities(
+                runtime,
+                # Advertise target resolution only when a bound deployment can
+                # actually exist: access control is enforced and Core-side
+                # target profiles are configured. Gateways key their startup
+                # posture off this token (pure additive, no OpenAPI change).
+                target_binding=(resolved.access.mode == "enforced" and bool(runtime.inference_protection.targets)),
+            )
 
             def current_capabilities() -> Capabilities:
                 extraction = runtime.extraction_status()
@@ -486,7 +492,6 @@ def create_server_app(  # noqa: C901
 
     app = create_app(
         lifespan=lifespan,
-        readiness_probe=readiness_probe,
         middleware=configured_middleware,
         metrics=metrics,
         tracing=resolved_tracing,
@@ -497,6 +502,9 @@ def create_server_app(  # noqa: C901
         allow_insecure_remote_http=resolved.allow_insecure_http,
         tag_limits=resolved.runtime.tag_limits,
     )
+    readiness_probe = _ServerReadinessProbe(app.state, metrics, tracing=resolved_tracing)
+    app.state.builtin_readiness_probe = readiness_probe
+    app.state.readiness_probe = readiness_probe
     app.state.source_content_max_chars = resolved.source_content_max_chars
     # Admission must see the outward send; only non-buffering instrumentation
     # wraps it so early rejections retain the same correlation and observations.
@@ -565,13 +573,6 @@ async def _initialize_server_identity(runtime: BuiltinRuntime, cursor_secret: by
             deployment_id=server_id,
         )
     return server_id
-
-
-def _state_access_checks(app: FastAPI) -> Callable[[], Awaitable[Mapping[str, str]]]:
-    async def checks() -> dict[str, str]:
-        return await access_readiness_checks(app.state)
-
-    return checks
 
 
 def _resolve_security_providers(
@@ -693,22 +694,19 @@ def _scheduled_principal(
 class _ServerReadinessProbe:
     def __init__(
         self,
+        state: State,
         metrics: ServerMetrics | None,
         *,
         tracing: ServerTracing,
-        access_checks: Callable[[], Awaitable[Mapping[str, str]]] | None = None,
     ) -> None:
+        self._state = state
         self._metrics = metrics
         self._tracing = tracing
-        self._access_checks = access_checks
         self._runtime: BuiltinRuntime | None = None
         self._last_status: ReadinessStatus | None = None
 
     def bind(self, runtime: BuiltinRuntime) -> None:
         self._runtime = runtime
-
-    def set_access_checks(self, access_checks: Callable[[], Awaitable[Mapping[str, str]]] | None) -> None:
-        self._access_checks = access_checks
 
     def unbind(self) -> None:
         self._runtime = None
@@ -720,35 +718,18 @@ class _ServerReadinessProbe:
         with self._tracing._suppress_readiness_spans():
             runtime = self._runtime
             if runtime is None:
-                response = ReadinessResponse(
+                runtime_result = ReadinessResponse(
                     status=ReadinessStatus.NOT_READY,
                     checks={"runtime": "not_ready"},
                 )
             else:
-                response = await self._check(runtime)
+                runtime_result = await self._check(runtime)
+            response = await server_readiness(runtime_result, self._state)
         if self._metrics is not None:
-            await self._publish(response)
+            self._metrics.set_ready(runtime_result.status is not ReadinessStatus.NOT_READY)
+            self._metrics.observe_readiness(response.status.value, response.checks)
         self._observe(response.status)
         return response
-
-    async def _publish(self, response: ReadinessResponse) -> None:
-        """Publish the readiness aggregate that `/health/ready` would return."""
-
-        metrics = self._metrics
-        if metrics is None:
-            return
-        status = response.status
-        checks: dict[str, str] = dict(response.checks)
-        provider = self._access_checks
-        if provider is not None:
-            try:
-                checks = {**checks, **await provider()}
-            except Exception:
-                # An unreadable access layer only means the Server is not ready.
-                checks = {**checks, "access_provider": "not_ready"}
-            if any(checks.get(name) == "not_ready" for name in ("authentication_provider", "access_provider")):
-                status = ReadinessStatus.NOT_READY
-        metrics.observe_readiness(status.value, checks)
 
     @asynccontextmanager
     async def monitor(self) -> AsyncIterator[None]:
@@ -781,8 +762,6 @@ class _ServerReadinessProbe:
         )
 
     def _observe(self, status: ReadinessStatus) -> None:
-        if self._metrics is not None:
-            self._metrics.set_ready(status is not ReadinessStatus.NOT_READY)
         if status is self._last_status:
             return
         self._last_status = status
@@ -823,7 +802,11 @@ def _log_insecure_remote_http_warning() -> None:
     )
 
 
-async def _server_capabilities(runtime: BuiltinRuntime) -> Capabilities:
+async def _server_capabilities(
+    runtime: BuiltinRuntime,
+    *,
+    target_binding: bool,
+) -> Capabilities:
     capabilities = await runtime.capabilities()
     return Capabilities(
         source_types=[CONTENT_SOURCE_NAME],
@@ -854,7 +837,10 @@ async def _server_capabilities(runtime: BuiltinRuntime) -> Capabilities:
         search_modes=[MemorySearchMode(mode) for mode in capabilities.memory_search_modes],
         context_versions=[PreparedContextSchema(version) for version in capabilities.context_versions],
         context_protection=ContextProtectionCapabilities.model_validate({
-            "check_versions": ["powercontext.context-check.v1"],
+            "check_versions": [
+                "powercontext.context-check.v1",
+                *(["powercontext.context-target.v1"] if target_binding else []),
+            ],
             "payload_versions": ["powercontext.model-json-payload.v1"],
             "reuse_versions": list(capabilities.context_reuse_versions),
             "reuse_families": list(capabilities.context_reuse_families),
