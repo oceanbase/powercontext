@@ -2,65 +2,71 @@
 title: Kimi Code
 description: 通过 Kimi Code 原生 MCP 接入项目记忆、任务交接和经过审核的 Experience/Skill 工作流。
 status: community
+icon: kimi
 ---
 
 # Kimi Code
 
-本接入为 experimental，支持 minimal、recommended 和 full profile。默认 minimal 提供记忆读写、自动 Source 采集和上下文注入。可以显式共用一个 Scope，也可以通过工作区绑定为不同工作目录选择各自的 Scope。
+`community` · `experimental`
+
+PowerContext 为 Kimi Code 提供实验性原生集成，支持 `minimal`、`recommended` 和 `full` 三档工作流 profile。
+
+默认 `minimal` 档包含 Memory 读写、自动 Source 采集与上下文注入，支持显式单一 Scope 或按工作目录自动隔离 Scope。
 
 ## 安装
 
-安装 Kimi Code 和 Node 24+，从与插件相同的 PowerContext checkout 安装 CLI/Server 并启动 Server：
+先安装 Kimi Code 和 Node 24+，在与插件同一份 PowerContext 源码目录中安装 CLI/Server 并启动 Server：
 
-```text
+```bash
 uv pip install -e ".[cli,server]"
 powercontext server run --env-file .env
 ```
 
-Server 开启鉴权时，先设置 POWERCONTEXT_KIMI_TOKEN 再运行 setup，才能为原生 MCP 配置鉴权；无鉴权 Server 保持变量未设置。已有 endpoint 保留既定鉴权模式，缺失运行时 token 会报错。
+若 Server 开启鉴权，请先设置 `POWERCONTEXT_KIMI_TOKEN` 再运行 `setup`，以便为原生 MCP 写入鉴权配置（无鉴权 Server 无需设置）。已有端点会沿用既定鉴权模式，缺失运行时 token 时会报错。
 
-在另一终端，通过 Server、CLI 或 Dashboard 创建或选择已有 Scope，然后执行：
+在另一终端通过 Server、CLI 或 Dashboard 创建或选择一个 Scope ID 后，运行安装与检查命令：
 
-```text
+```bash
 powercontext setup kimi-code --source /path/to/powercontext --server-url http://127.0.0.1:8000 --scope-id <已有 Scope ID>
 powercontext doctor kimi-code
 kimi
 ```
 
-source 仅支持本地 checkout 或其中未配置的插件目录，不能将已配置的受管理副本当作更新源。Kimi 和 Node 需在 PATH；KIMI_CLI_BIN 可指向真实二进制或构建后的 main.mjs，用于诊断和验收。KIMI_CODE_HOME 指定宿主目录，默认 ~/.kimi-code。
-
-安装器将副本放到 <Kimi home>/plugins/managed/powercontext，注册到 plugins/installed.json；保留模型配置、其他插件和已有插件/MCP 禁用状态，发布失败时恢复原插件与注册记录。回滚本身被拒绝时，会报告原内容的保留路径，需按报错恢复对应目标后再重试。重复 setup 更新插件，省略的 endpoint、Scope 和采集参数保留已安装设置。修改源文件后需要重新安装，宿主运行的是受管理副本。
-
-安装或改配置后开启**新会话**；现有会话可能保留旧 Skill/MCP 配置。插件对用户全局生效，不限当前仓库。setup 不创建 Scope、不修改绑定。支持 HTTPS 和环回 HTTP，拒绝非环回明文 HTTP。
+- `--source` 仅支持本地源码根目录或未配置的插件目录，不可将受管理安装目录作为更新源。
+- `KIMI_CODE_HOME` 用于指定宿主目录（默认 `~/.kimi-code`）；`kimi` 与 `node` 须位于 `PATH` 中，也可通过 `KIMI_CLI_BIN` 指定 Kimi 二进制或构建后的 `main.mjs`。
+- 安装器会将受管理副本写入 `<Kimi home>/plugins/managed/powercontext` 并注册到 `plugins/installed.json`，同时保留模型配置、其他插件与既有禁用状态。若发布失败会自动回滚原插件与注册记录（回滚受阻时会输出备份路径以便手动恢复）。
+- 重复执行 `setup` 可升级插件并保留未指定的参数；修改本地源码后须重新运行 `setup` 更新受管理副本。安装或变更配置后请开启**新会话**使新 Skill 与 MCP 配置生效（插件对当前用户全局生效，支持 HTTPS 与环回 HTTP）。
 
 ## 鉴权与使用
 
-Server 开启鉴权时，在启动 Kimi 的终端设置原始 token：
+Server 开启鉴权时，在启动 Kimi 的终端环境中导出裸 Server token（Hook 与 MCP 共用该变量，token 不会写入插件目录）：
 
 ```powershell
 $env:POWERCONTEXT_KIMI_TOKEN = '<原始 Server token>'
 ```
 
-Bash 使用 export POWERCONTEXT_KIMI_TOKEN='<原始 Server token>'。Hook 与 MCP 共用此变量，不将 token 写入插件；无鉴权 Server 可以不设置。setup 不替 Kimi 加载环境文件。
+Bash 使用 `export POWERCONTEXT_KIMI_TOKEN='<原始 Server token>'`。
 
-让 Kimi 保存一条项目决策，然后在新会话中搜索。插件开放 search_memory、remember_memory 和 get_artifact_revision。当前记忆返回 Atomic Memory Artifact 引用，读回时使用实际返回的 family、artifact_id、revision。自动采集 Source 不等于完成显式保存。
+在对话中让 Kimi 保存一条项目决策并在新会话中检索即可验证流程。
 
-普通文本请求自动尝试准备上下文、采集 Source；混合输入仅提取文本，纯媒体或不支持的输入跳过。过长或敏感内容不采集，也可关闭采集：
+插件默认提供 `search_memory`、`remember_memory` 和 `get_artifact_revision`（返回 Atomic Memory Artifact 引用，读回时传入实际返回的 `family`、`artifact_id` 和 `revision`）。
 
-```text
-powercontext setup kimi-code --source /path/to/powercontext --no-capture-prompts
-```
+### 自动召回与采集行为
 
-Hook 总预算 4 秒，处于 Kimi 的 5 秒 hook 超时之内。各请求共用前 3.7 秒，单个请求最长 3 秒；按时准备好的上下文通过 Kimi 的 message 字段注入，即使采集用完剩余预算也不受影响。message 包含本轮请求的 binding metadata；有可用上下文时，其后原样附上 Server 准备的上下文，该上下文以 Server 的信任声明开头，插件不再另加声明。失败时普通对话继续，stderr 输出脱敏诊断。已发送采集请求但丢失响应时，结果为 unknown，不自动重试；独立提交即使文字相同，也分配独立 Source ID。
+- 普通文本请求会自动执行上下文准备和 Source 采集；混合输入仅提取文本，纯媒体或不支持的输入直接跳过。超过长度限制或命中[自动 prompt 隐私策略](index.md#自动-prompt-隐私策略)的敏感输入会跳过采集；若需关闭采集，可在安装时传入 `--no-capture-prompts`：
 
-显式记忆读写不需要 Generation API。自动生成记忆需要 Server 配置 Generation 和定时处理；Source 接受不证明记忆已生成，插件不调用 flush。Kimi 登录凭据不等于 Server 的模型凭据。
+  ```bash
+  powercontext setup kimi-code --source /path/to/powercontext --no-capture-prompts
+  ```
 
+- Hook 总预算为 4 秒（处于 Kimi 的 5 秒 Hook 超时以内）：各请求共用前 3.7 秒，单次请求上限 3 秒。按时准备好的上下文会通过 Kimi 的 `message` 字段注入（附带本轮 binding 元数据及 Server 信任声明），即使后续采集耗尽剩余预算也不影响注入；请求失败时正常放行对话并向 `stderr` 输出脱敏诊断。已发送采集请求但丢失响应时记录 `unknown` 且不自动重试；每次独立提交均分配独立的 Source ID。
+- 显式 Memory 读写不依赖 Generation 模型；自动从 Source 提取 Memory 须在 Server 侧单独配置 Generation 模型与后台处理（Kimi 登录凭据仅用于 Kimi 自身，不作为 Server 模型凭据）。
 
 ## 工作区 Scope 绑定
 
-需要在同一 Kimi home 中按项目选择 Scope 时，以工作区模式安装或更新：
+如需在同一个 Kimi home 下按项目目录自动切换 Scope，请以工作区模式安装或更新：
 
-```text
+```bash
 powercontext setup kimi-code --source /path/to/powercontext --workspace-scope
 node "<Kimi home>/plugins/managed/powercontext/scripts/scope.mjs" bind --cwd /绝对路径/项目 --scope-id <已有 Scope ID>
 node "<Kimi home>/plugins/managed/powercontext/scripts/scope.mjs" resolve --cwd /绝对路径/项目
@@ -68,29 +74,28 @@ powercontext doctor kimi-code --cwd /绝对路径/项目 --json
 node "<Kimi home>/plugins/managed/powercontext/scripts/scope.mjs" unbind --cwd /绝对路径/项目
 ```
 
-修改安装模式后开启新 Kimi 会话。显式 `--scope-id` 优先于工作区绑定；`--workspace-scope` 清除显式选择，两者互斥。更新时均省略则保留当前模式；首次安装必须选择其中一种。
+变更模式后请开启新 Kimi 会话。显式 `--scope-id` 与 `--workspace-scope` 互斥（首次安装须指定其一，更新时均省略则保留当前模式）。
 
-Hook、Scope 脚本和 doctor 共用 Server 的解析顺序：显式 Scope、工作区绑定、Server 默认 Scope。绑定目标缺失或不可用时解析失败，客户端不自行回退或创建 Scope。显式 Scope 解析不要求工作区键，该模式下 `scope.mjs resolve` 可以省略 `--cwd`。工作区模式的解析和所有 bind/unbind 操作均要求绝对工作目录。
+Hook、Scope 脚本与 `doctor` 共用 Server 解析顺序：`显式 Scope -> 工作区绑定 -> Server 默认 Scope`。目标缺失或不可用时直接报错，客户端不会自动新建或改用其他 Scope。
 
-绑定键使用 integration `kimi-code`、kind `workspace`，external_id 为绝对工作目录经原生真实路径解析后的 SHA-256，不含原始路径。对于已有目录，symlink/junction 别名和文件系统认可的大小写变体共用绑定。POSIX 先跟随符号链接，再解释后续 `..` 分量；Windows 遵循原生路径语义。请使用 Kimi 会话实际提交的工作目录；子目录保留独立身份，不查找 Git 根目录。在 linked Git worktree 中，解析先尝试 worktree 自己的键，再尝试主 checkout 中同一目录的键，所以在 worktree 自己绑定之前，checkout 的绑定也覆盖它；bind 和 unbind 仍只写 worktree 自己的键。真实路径解析失败时，使用词法规范化后的绝对路径。请绑定已存在且可访问的目录；解析身份变化后需要重新绑定。本接入不提供 session binding。
+### 工作区标识与 Git Worktree 规则
 
-bind/unbind 只修改该工作区在 Server 上的绑定。JSON 将 `binding` 写入结果与后续解析分开：绑定保存成功后仍可能被显式 Scope 遮盖（`bound_scope_is_current: false`），或在后续解析失败时继续保留。无法确认的写入为 `unknown`，不自动重试；重新 resolve 成功后才能宣称当前 Scope 已切换。
-
-原生 MCP 操作使用本轮 Hook 的 binding metadata，或实际工作区的 Scope 脚本只读解析结果，不从历史内容推断 Scope。doctor 显示当前 Scope ID 与解析策略（`explicit` 或 `workspace_or_default`），后者不表示已确认具体命中了工作区绑定还是默认值。
+- 绑定键使用 `integration: "kimi-code"`、`kind: "workspace"`，`external_id` 为绝对工作目录经原生真实路径解析后的 SHA-256（不含明文路径）。显式 Scope 模式下 `scope.mjs resolve` 可省略 `--cwd`；工作区模式的 `resolve` 与所有 `bind`/`unbind` 操作均须传入存在的绝对目录。
+- 请使用 Kimi 会话实际提交的工作目录（子目录保留各自独立绑定，不自动上溯 Git 根目录）。在 linked Git worktree 中，解析优先查找 worktree 自身绑定，未绑定时共享主仓库同一目录的绑定；`bind` 与 `unbind` 仅修改该 worktree 自身的绑定。
+- `bind`/`unbind` 的 JSON 输出会将写入状态与当前解析结果分开呈现（若同时配置了显式 Scope，`bound_scope_is_current` 会显示 `false`）；写入状态为 `unknown` 时请先重新执行 `resolve` 确认当前生效 Scope。
+- `doctor` 会输出当前 `scope_id` 与解析策略（`explicit` 或 `workspace_or_default`）；使用 `workspace_or_default` 时，具体命中的 Scope 以返回的 `scope_id` 为准。
 
 ## 选择工作流 profile
 
-高级工具需要显式启用。首次安装默认 `minimal`；更新时省略 profile 保留已有选择，旧安装未保存该字段时按 minimal 处理。切换 profile 保留 endpoint、鉴权模式、Scope、采集偏好、其他 Kimi 插件和已有禁用状态。
+高级工作流工具须显式启用。首次安装默认 `minimal`；更新时省略 `--profile` 会保留已有选择，切换 profile 也会保留端点、鉴权、Scope、采集偏好和其他 Kimi 插件设置：
 
-```text
+```bash
 powercontext setup kimi-code --source /path/to/powercontext --profile recommended
 powercontext setup kimi-code --source /path/to/powercontext --profile full
 powercontext doctor kimi-code --mcp --json
 ```
 
-只修改已安装的 profile、不替换插件文件时，运行 `powercontext config agent kimi-code --profile full`。仅更新连接或 Scope 时省略 `--profile`，保留当前原生工具选择。
-
-更新后开启新会话。profile 控制原生 MCP 工具注册：
+仅切换已安装插件的 profile 而不重装文件时，运行 `powercontext config agent kimi-code --profile full`；切换后请开启新会话生效。
 
 | Profile | 工具数 | 工作流 |
 | --- | --- | --- |
@@ -98,44 +103,27 @@ powercontext doctor kimi-code --mcp --json
 | `recommended` | 27 | 记忆盘点/修改、Source 操作、Work Contract、交接、接续、确认接收和任务结果。 |
 | `full` | 44 | recommended 工作流，以及 Experience、托管/外部 Skill、候选检查和决策。 |
 
-工具清单从 Server MCP 目录和能力契约生成并检入仓库。较大的 profile 会增加每次模型调用的工具 schema 开销，请按实际工作流启用。这些 profile 不启用可选 Handoff 报告、自动 flush、Scope 管理或 Artifact 发布。需要 Server Generation 或外部 Skill registry 的操作仍依赖相应 Server 能力；选择 profile 不会配置模型或授予执行权限。
+较大的 profile 会增加每轮模型调用的工具 schema 上下文开销，请按需启用。注意以下工作流规范：
 
-路由 Skill 按当前 profile 按需加载工作流参考。用户要求 Work Contract 时，先核对目标、事实、范围和完成条件再写入。普通交接只准备临时 carrier；明确要求持久里程碑才 commit。接续时使用精确 prepared carrier 或已提交 Revision，检查实际状态、能力和授权后确认同一目标，并在 Task Outcome 中保留返回的 Receipt SourceRef。准备/提交的部分失败不算完成交接，也不授权另写一次边界。
-
-full 模式下，按请求提出或生成 Experience/Skill，检查候选，并对已授权的批准/拒绝/修订传入当前 `expected_version`。冲突后先重读变化后的提案，再重新判断授权。pending 候选不等于已批准 Artifact；批准后通过精确 ArtifactRef 读回。外部 Skill 解析/导入使用已检查的 `external_skill_id`、`fingerprint`；导入不授权批准、安装或执行。外部注册由 Server 管理，不表示发现了 Kimi 本地 Skill。
-
-所有操作使用当前 Scope，并以 Kimi 实际原生工具目录中的名称为准；Kimi 可能缩短较长的限定名称。工具缺失、被拒绝或失败时保持未完成，不使用 HTTP/shell 领域写入代替。setup 和 profile 选择不绕过宿主审批。
+- **Work Contract 与交接**：写入 Work Contract 前须先核对目标、事实、范围与完成条件。普通交接仅生成临时载体，明确要求持久里程碑时再执行 commit；接续交接须核验实际状态与授权并保留返回的 Receipt `SourceRef`。
+- **Experience、Skill 与 Candidate（`full`）**：审核批准或拒绝候选时须传入当前 `expected_version`（发生版本冲突时先重读提案再重新确认）。待审核候选批准后才会成为正式 Artifact，批准后使用返回的精确 `ArtifactRef` 读回。外部 Skill 通过已检查的 `external_skill_id` 和 `fingerprint` 解析导入（Server 的外部注册表与 Kimi 本地 Skill 目录相互独立）。
+- **工具调用边界**：所有操作均在当前 Scope 下执行，工具名称以 Kimi 实际原生工具目录为准；工具缺失、被拒绝或报错时应如实保留未完成状态，不通过 shell 或直接 HTTP 写入绕过宿主审批。
 
 ## 把提示词时上下文交给 gateway
 
-Kimi 的模型请求经过 PowerContext gateway 时，gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on`
-后，gateway 也会采集这一轮。Core 检查 gateway 转发的每个请求，在任何模式下都拒绝不是 gateway 注入的
-prepared-context 块。插件的 Hook 结果带有这样的块，因此 Core 以 HTTP 422 拒绝请求，gateway 返回 HTTP 503
-`gate_paused`，模型收不到这一轮。Kimi 直接调用模型时，请保留插件的默认设置。
+Kimi 的模型请求经过 PowerContext gateway 时，gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 也会采集这一轮。Core 检查 gateway 转发的每个请求，在任何模式下都拒绝不是 gateway 注入的 prepared-context 块。插件的 Hook 结果带有这样的块，因此 Core 以 HTTP 422 拒绝请求，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`，这一轮在模型收到请求前失败。Kimi 直接调用模型时，请保留插件的默认设置。
 
-Kimi 会把一些提醒作为单独的用户消息放在提示词之后：会话第一轮的日期和本插件的会话开始 Skill，
-以及每一轮 `kimi -p` 的权限模式提醒。gateway 选择这一轮的提示词时会跳过这些提醒：
-它为提示词准备上下文并注入到提示词中，把提示词采集为这一轮的文本，并把提醒原样转发给模型。
+Kimi 会把一些提醒作为单独的用户消息放在提示词之后：会话第一轮的日期和本插件的会话开始 Skill，以及每一轮 `kimi -p` 的权限模式提醒。gateway 选择这一轮的提示词时会跳过这些提醒：它为提示词准备上下文并注入到提示词中，把提示词采集为这一轮的文本，并把提醒原样转发给模型。
 
 ### 选择 Core target
 
-任何隐私模式下，Core 都需要为 `PC_GATEWAY_UPSTREAM_PROFILE` 指定的 profile（未设置时为 `default`）配置 target。
-没有 target 时，Core 以 `target_unsupported` 暂缓每个请求，gateway 返回 HTTP 400。
-见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)。
+任何隐私模式下，Core 都需要为 `PC_GATEWAY_UPSTREAM_PROFILE` 指定的 profile（未设置时为 `default`）配置 target。没有 target 时，Core 以 `target_unsupported` 暂缓每个请求，gateway 返回 HTTP 400。见[配置受支持的目标](../operate/inference-protection.md#配置受支持的目标)。
 
-Kimi 发送 `max_output_tokens`、`store: false`，并把会话 ID 作为 `prompt_cache_key` 发送，因此当 target 声明
-`context_window_tokens`、`max_output_tokens` 和 `validated_utf8_token_bound`，并在 `allowed_cache_retention` 中列出
-`provider-default` 时，enforcing 模式的 Core 会接纳它的请求。Kimi 把模型的 `max_output_size` 作为
-`max_output_tokens` 发送，所以请把它设为不超过 target 的 `max_output_tokens`。
-未设置 `max_output_size` 时，Kimi 2.1.1 的源码改用模型的 `max_context_size`。
-窗口检查把请求的每个 UTF-8 字节算作一个 token，因此请在 `context_window_tokens` 中为 Kimi 的工具定义、
-系统提示词和会话留出空间。gateway 在启动时发现 Core 的模式，因此修改模式后请重启 gateway。
-选择模式前请阅读[上下文复用与最终准入](../operate/context-protection.md)和[推理隐私保护](../operate/inference-protection.md)。
+Kimi 发送 `max_output_tokens`、`store: false`，并把会话 ID 作为 `prompt_cache_key` 发送，因此当 target 声明 `context_window_tokens`、`max_output_tokens` 和 `validated_utf8_token_bound`，并在 `allowed_cache_retention` 中列出 `provider-default` 时，enforcing 模式的 Core 会接纳它的请求。Kimi 把模型的 `max_output_size` 作为 `max_output_tokens` 发送，所以请把它设为不超过 target 的 `max_output_tokens`（未设置 `max_output_size` 时，Kimi 2.1.1 的源码改用模型的 `max_context_size`）。窗口检查把请求的每个 UTF-8 字节算作一个 token，因此请在 `context_window_tokens` 中为 Kimi 的工具定义、系统提示词和会话留出空间。gateway 在启动时发现 Core 的模式，修改模式后请重启 gateway。选择模式前请阅读[上下文复用与最终准入](../operate/context-protection.md)和[推理隐私保护](../operate/inference-protection.md)。
 
 ### 让 Kimi 指向 gateway
 
-在 Kimi 的 `config.toml` 中为 gateway 的 `/gateway/v1` 添加一个 `openai_responses` provider，
-并把 gateway key 用作它的 API key：
+在 Kimi 的 `config.toml` 中为 gateway 的 `/gateway/v1` 添加一个 `openai_responses` provider，并把 gateway key 用作它的 API key：
 
 ```toml
 default_model = "gateway"
@@ -156,35 +144,9 @@ max_output_size = 32000
 capabilities = ["tool_use"]
 ```
 
-请使用 Responses API。Kimi 总是发送流式请求。在 Responses 路由上，gateway 以非流式方式调用模型，
-再把检查过的响应以流的形式回放给 Kimi，因此这一轮能完成并被采集。
-在 Chat Completions 路由（`type = "openai"`）上，enforcing 模式的 Core 会扣留流式响应，这一轮会失败。
-
-gateway 接受的模型请求最多为 1 MiB，按注入上下文并加入成本指引之后的大小计算，配置无法提高这个上限；
-见 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)。到达时就超过上限的请求以 HTTP 413 失败，
-因注入或成本指引而超过上限的请求在调用模型之前以 HTTP 403 `request_payload_too_large` 失败。
-enforcing 模式的 Core 的窗口检查更严格，它把每个字节计为一个 token（见[选择 Core target](#选择-core-target)）：
-按示例中 32000 的 `max_output_size`，`context_window_tokens = 400000` 的目标会以 `context_window_exceeded`
-暂缓超过约 368,000 字节的请求。Kimi 在每个请求中发送完整历史，因此长会话会达到这些上限，除非 Kimi 先压缩会话。
-请把 `max_context_size` 设得足够低，让 Kimi 在请求接近这些上限之前就压缩。
-
-Kimi 2.1.1 的压缩触发点没有记录，因此示例假设 Kimi 只在上下文达到 `max_context_size` 时才压缩。
-这样示例中的 `64000` 按每个 token 约四个 UTF-8 字节计，约在 256 KB 时压缩，
-该目标上限的其余部分留给注入的上下文、成本指引、JSON 开销和一个提示词内的工具结果。
-Core 不处于 enforcing 模式时只有 1 MiB 上限，`128000`（约 512 KB）也在上限之内。
-这些值是根据这些上限推算的，没有针对 Kimi 的压缩实际测量。
-
-`X-PowerContext-Scope-ID` 选择 gateway 准备、检查和采集所用的 Scope。
-gateway 使用该请求头指定的 Scope；未发送该请求头时使用 `PC_GATEWAY_DEFAULT_SCOPE`（未设置时为 `gateway:default`），
-而不是插件为每个 workspace 解析的 Scope。Kimi 在每个会话的每个请求中都发送 provider 的 `custom_headers`，
-因此一个 provider 条目只选择一个 Scope。请让两者保持一致：运行 setup 时把 `--scope-id` 设为该请求头的 Scope，
-或为每个项目添加一个 provider 条目。
-`node "<Kimi home>/plugins/managed/powercontext/scripts/scope.mjs" resolve --cwd /absolute/project`
-会输出插件当前的 `scope_id`。任何能调用 gateway 的客户端，都能选择 gateway 的 Core 凭据可访问的任何 Scope。
-见[Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。
-
-在组合部署（`PC_GATEWAY_CORE_UDS`）中，gateway 用客户端自己的凭据把 Core API 请求转发给 Core，因此插件的 Server
-URL（Hook 和 MCP 工具共用）可以是 gateway 的地址。
+- **使用 Responses API**：Kimi 总是发送流式请求。在 Responses 路由上，gateway 以非流式方式调用模型，再把检查过的响应以流的形式回放给 Kimi，因此这一轮能完成并被采集。在 Chat Completions 路由（`type = "openai"`）上，enforcing 模式的 Core 会扣留流式响应，这一轮会失败。
+- **字节与上下文窗口上限**：gateway 接受的模型请求最多为 1 MiB（按注入上下文并加入成本指引之后的大小计算，配置无法提高该上限，见 [Gateway 字节容量](../operate/deploy-server.md#gateway-字节容量)）；到达时超限返回 HTTP 413，注入或加入指引后超限返回 HTTP 403 `request_payload_too_large`。enforcing 模式的 Core 把每个字节计为一个 token（按示例中 `32000` 的 `max_output_size`，`context_window_tokens = 400000` 的目标会以 `context_window_exceeded` 暂缓超过约 368,000 字节的请求）。Kimi 每次发送完整历史，请把 `max_context_size` 设得足够低以提前触发压缩（示例 `64000` 按每 token 约 4 字节计约在 256 KB 压缩；非 enforcing 模式只有 1 MiB 上限，`128000` 约 512 KB 亦在上限内，以上为基于上限的推算值）。
+- **Scope 请求头与组合部署**：`X-PowerContext-Scope-ID` 选择 gateway 准备、检查和采集所用的 Scope（未发送时使用 `PC_GATEWAY_DEFAULT_SCOPE`，默认 `gateway:default`）。Kimi 在每个请求中发送 provider 的 `custom_headers`，因此一个 provider 条目对应一个 Scope；请通过 setup `--scope-id` 与请求头保持一致或按项目配置独立 provider（可用 `node "<Kimi home>/plugins/managed/powercontext/scripts/scope.mjs" resolve --cwd /absolute/project` 查看当前 `scope_id`）。任何能调用 gateway 的客户端都可选择 gateway Core 凭据可访问的任意 Scope，见 [Gateway 请求 Scope](../operate/deploy-server.md#gateway-请求-scope)。组合部署（`PC_GATEWAY_CORE_UDS`）中，插件的 Server URL 可以指向 gateway 地址。
 
 ### 关闭插件的提示词时召回和采集
 
@@ -194,101 +156,73 @@ powercontext setup kimi-code --source /path/to/powercontext --no-capture-prompts
 kimi
 ```
 
-Hook 从启动 Kimi 时的环境中读取 `POWERCONTEXT_KIMI_PROMPT_RECALL`，因此请在 shell 中，
-或在启动 Kimi 的 IDE 或 ACP 启动器中设置它；setup 不保存它。它默认为 `true`。
-`false`、`0`、`no` 和 `off` 关闭召回，`true`、`1`、`yes` 和 `on` 保持开启。
-取其他值时，Hook 跳过这条提示词，doctor 的 settings 检查和插件的脚本也会失败，均报告 `invalid_settings`。
+- **生效范围与取值**：Hook 从启动 Kimi 时的环境读取 `POWERCONTEXT_KIMI_PROMPT_RECALL`（setup 不保存，默认 `true`）；`false`/`0`/`no`/`off` 关闭召回，`true`/`1`/`yes`/`on` 保持开启，其余值导致 Hook 跳过提示词并使 doctor 与状态脚本报 `invalid_settings`。
+- **关闭后的行为**：Hook 不再发送准备请求或注入内容，Skill 改用 `scope.mjs resolve` 解析 Scope（Kimi 可能请求批准该 shell 命令）；除非同时关闭采集，Hook 仍会采集提示词。MCP 工具与 Skill 照常工作。运行 `powercontext doctor kimi-code --runtime --json` 时 `prepare` 会报告 `skipped: disabled`（运行 doctor 与状态脚本请保持相同 `POWERCONTEXT_KIMI_PROMPT_RECALL`，否则报 `configuration_mismatch`）。
 
-关闭召回后，Hook 不发送准备请求，也不注入任何内容，因此它的消息不再带有本次请求的绑定元数据。
-这时 Skill 用它的 `scope.mjs resolve` 脚本解析 Scope，这是一条 Kimi 可能请你批准的 shell 命令。
-除非 setup 关闭了采集，Hook 仍会采集提示词；两项都关闭时，它不再为提示词发送任何请求。
-MCP 工具和 Skill 照常工作，它们不返回 prepared-context 块。发送提示词后，
-在 workspace 中运行 `powercontext doctor kimi-code --runtime --json`，runtime 检查会把 `prepare` 报告为
-`skipped: disabled`。Hook 的运行观测会记录召回是否开启，因此运行 doctor 和状态脚本时，
-请使用相同的 `POWERCONTEXT_KIMI_PROMPT_RECALL`；否则运行时状态报告 `configuration_mismatch`。
-
-修改后请开启新会话。Kimi 把每个 Hook 结果保存在会话中，并在之后的每一轮再次发送，
-因此在召回开启时运行过的会话会保留插件的块，Core 会拒绝该会话之后的每个请求。
+> [!IMPORTANT]
+> 修改后请开启新会话。Kimi 会将历史 Hook 结果留在会话中并随后续每轮重发，旧会话保留的插件块会被 Core 拒绝。
 
 ### 配置 gateway
 
-- 把 `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 和 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为 target 的 `endpoint` 和
-  provider key。未设置 URL 时，Responses 路由返回 HTTP 501 `responses_route_disabled`。
-  把 `PC_GATEWAY_API_KEY` 设为 Kimi provider 中的 key（监听非回环地址时必须设置），并设置 `PC_GATEWAY_SEDIMENT=on`。
-- Core 启用鉴权时，把 `PC_GATEWAY_CORE_TOKEN` 设为经过认证的服务身份。请在
-  `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应的 Server 资源上授予它 `server.observer`，
-  并在 `PC_GATEWAY_DEFAULT_SCOPE` 以及每个通过 `X-PowerContext-Scope-ID` 选择的 Scope 上授予
-  `scope.contributor`（包含 `scope.read`）。本指南会启用采集，因此请使用 `scope.contributor` 而不是 `scope.viewer`。
-  见[网关认证边界](../operate/deploy-server.md#网关认证边界)。
-- 未发送 `X-PowerContext-Scope-ID` 时，gateway 在 `PC_GATEWAY_DEFAULT_SCOPE` 指定的同一个 Scope 中准备和采集所有会话。
-  这种情况下，请把它设为插件的 Scope。
-- 请以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway，它默认会向 Kimi 的请求注入上下文。
-  Kimi 2.1.1 不发送按会话区分的请求头，而 provider 的 `custom_headers` 对每个会话都相同，
-  因此 gateway 改为从请求本身推导会话。
-  Kimi 在每个请求中发送完整历史，不使用 `previous_response_id` 或 `conversation`。
-  它在一个会话的每个请求中发送相同的 `instructions`，历史从第一条用户消息开始。
-  因此，gateway 每条用户消息只准备一次，并把该上下文重放给工具循环步骤。
-- 推导出的 ID 仅在当前 gateway 进程内用于重放准备结果。
-  `instructions` 和第一条用户消息相同的会话共用同一个 ID。
-  gateway 仍会采集每个完成的回合。没有会话头时，采集没有在 gateway 重启后保持不变的会话标识，也无法使用前缀提取。
-- 根据其源码，Kimi 2.1.1 把压缩请求发往同一个 provider。该请求带有会话历史，并把 Kimi 的摘要指令作为最后一条用户消息，
-  而 Kimi 无法把它标记为内部请求。因此，gateway 把它当作一轮：为该指令准备上下文；
-  设置 `PC_GATEWAY_SEDIMENT=on` 后，还会把摘要作为一轮采集。压缩会用摘要替换之前的会话，
-  因此压缩之后，gateway 可能推导出一个新会话，并重新准备。
-  Kimi 2.1.1 只向自己的 Kimi Code 服务请求会话标题，不经过这个 provider。
-- 独立部署的 gateway（`PC_GATEWAY_CORE_BASE`）只有在 `PC_GATEWAY_INJECTION=on` 时才注入。
-  不要在 `custom_headers` 中放固定的 `X-PowerContext-Conversation-ID`，否则 gateway 会把所有会话当作同一个会话。
+- 把 `PC_GATEWAY_UPSTREAM_URL_RESPONSES` 和 `PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES` 设为 target 的 `endpoint` 和 provider key（未设置 URL 时 Responses 路由返回 HTTP 501 `responses_route_disabled`）；把 `PC_GATEWAY_API_KEY` 设为 Kimi provider 中的 key（监听非回环地址时必填），并设置 `PC_GATEWAY_SEDIMENT=on`。
+- Core 启用鉴权时，把 `PC_GATEWAY_CORE_TOKEN` 设为经过认证的服务身份：在 `POWERCONTEXT_SERVER_ACCESS_DEPLOYMENT_ID`（默认 `powercontext`）对应 Server 资源上授予 `server.observer`，并在 `PC_GATEWAY_DEFAULT_SCOPE` 以及每个通过 `X-PowerContext-Scope-ID` 选择的 Scope 上授予 `scope.contributor`（包含 `scope.read`；启用采集时不要仅授 `scope.viewer`）。见[网关认证边界](../operate/deploy-server.md#网关认证边界)。
+- 未发送 `X-PowerContext-Scope-ID` 时，gateway 在 `PC_GATEWAY_DEFAULT_SCOPE` 指定的同一个 Scope 中准备和采集所有会话，请将其设为插件的 Scope。
+- 请以组合部署（`PC_GATEWAY_CORE_UDS`）运行 gateway，它默认向 Kimi 的请求注入上下文。Kimi 2.1.1 不发送按会话区分的请求头，gateway 会基于每轮一致的 `instructions` 与首条用户消息推导会话 ID（仅在当前 gateway 进程内用于重放准备结果；`instructions` 与首条用户消息相同的会话共用同一 ID；无会话头时采集无跨重启会话标识，也无法使用前缀提取）。
+- 根据其源码，Kimi 2.1.1 把压缩请求发往同一 provider（无法标为内部请求），gateway 会将其当作一轮准备并在 `PC_GATEWAY_SEDIMENT=on` 时采集摘要；压缩后 gateway 可能推导出新会话并重新准备（会话标题请求直连 Kimi Code 服务，不经过该 provider）。
+- 独立部署的 gateway（`PC_GATEWAY_CORE_BASE`）只有在 `PC_GATEWAY_INJECTION=on` 时才注入。切勿在 `custom_headers` 中设置固定 `X-PowerContext-Conversation-ID`，否则所有会话会被视为同一会话。
 
 参见[网关上下文注入](../operate/deploy-server.md#网关上下文注入)和[网关认证边界](../operate/deploy-server.md#网关认证边界)。
 
-## 诊断
+## 诊断与 Hook 运行观测
 
-doctor 只读检查注册/启用状态、Node、MCP/Hook 声明、Server readiness 和 Scope 可访问性，不证明真实 MCP 调用或模型注入已成功。缺失/错误 token 显示 authentication_failed，已禁用的插件/MCP 不会被 setup 自动开启。错误 endpoint 或不可访问的 Scope 需显式修正后开启新会话。
+### 检查安装与 MCP 发现
 
-`--mcp` 额外建立有界 MCP transport session，发现 Server 工具（包含分页），核对所选 profile 后关闭 session。`mcp` 表示已安装声明，`mcp_discovery` 表示当前 Server 发现结果；两者均不证明当前 Kimi 窗口已加载工具，也不证明领域操作成功。发现检查不执行领域工具、不采集、不 flush。
+```bash
+powercontext doctor kimi-code
+powercontext doctor kimi-code --mcp --json
+```
 
-## 查看 Hook 运行观测
+`doctor` 执行只读检查，验证插件注册与启用状态、Node 环境、MCP/Hook 声明、Server 就绪状态与 Scope 可访问性（缺失或错误的 token 会报告 `authentication_failed`）。
 
-在出现问题的工作区执行：
+加入 `--mcp` 会建立有界 MCP 会话拉取工具列表并核对当前 profile：`mcp` 反映本地安装声明，`mcp_discovery` 反映从 Server 发现的结果（变更配置后需开启新 Kimi 会话加载新工具）。
 
-```text
+### 查看 Hook 运行观测
+
+在工作区执行以下命令查看本地 Hook 历史（`--runtime` 仅读取本地历史，不执行写入或刷新）：
+
+```bash
 powercontext doctor kimi-code --runtime --json
-# 精确查询某个会话；省略 session-id 时显示该工作区的最近历史：
+# 精确查询指定会话（省略 --session-id 时显示该工作区最近记录）：
 powercontext doctor kimi-code --runtime --cwd /path/to/workspace --session-id <Kimi session ID> --json
 ```
 
-`runtime` 显示配置匹配的 Scope、开始时间和 `scope`、`prepare`、`capture`、`injection` 阶段。`prepare: ready` 表示取得有效上下文，`empty` 是正常空结果；`capture: accepted` 只证明 Source 请求被接受，不证明 Memory 已生成。`injection: emitted` 只证明 Hook 输出了历史上下文，不证明宿主或模型接收、采纳了它。失败保留安全的错误码；采集请求已发出但无法确认响应时为 `unknown`，不自动重试。
+也可以运行免 Server、免 token 的只读查询脚本：
 
-未找到对应历史显示 `not_observed`，配置改变后显示 `configuration_mismatch`；超过五分钟标 `stale`，未写入完成标记的尝试标 `incomplete`。这些结果不会使其他正常的安装/连接诊断失败。存在记录也不证明当前窗口加载了插件；不带 session-id 的查询只选择工作区历史。损坏、容量超限或不可读的观测存储单独报失败。
-
-观测保存在 `<Kimi home>/powercontext/runtime`，按工作区、会话和配置指纹隔离；配置指纹覆盖 endpoint、Scope、采集偏好、提示词召回与鉴权模式，不包含 token。每次提交使用独立文件，旧请求晚完成不会覆盖较新的尝试；记录不包含提示词、上下文正文、回答、原始工作区路径、session ID、endpoint 或凭据。插件更新保留这些记录。每次写入只枚举有界目录；到达 64 条记录时保留最近 32 条已完成记录及未完成尝试。并发写入可能暂时超过该保留阈值；扫描预算内历史仍可查询，下次写入会清理已完成记录。最多检查 128 个目录项、单条最多读取 4 KiB。未知文件不清理；存储故障使观测降级，现有 prepare/capture 继续。
-
-只读查询脚本无需 Server 或运行时 token，也不会整理、删除记录：
-
-```text
+```bash
 node "<Kimi home>/plugins/managed/powercontext/scripts/status.mjs" --cwd /path/to/workspace --session-id <Kimi session ID>
 ```
 
-工作区模式下历史保留当时实际解析的 Scope；绑定后来改变时，只读历史不会联网重新核对。当前解析结果查看 doctor 的 `scope`。默认 `doctor` 仍执行当前 Server/Scope 的只读探测；`--runtime` 附加本地历史，不执行 capture 或 flush，也不将当前连接成功解释为历史阶段成功。
+- **阶段状态含义**：`runtime` 会展示匹配的 Scope、时间戳及 `scope`、`prepare`、`capture`、`injection` 各阶段结果。`prepare: ready` 表示获取到有效上下文（`empty` 为正常空结果）；`capture: accepted` 表示 Source 写入已被 Server 接收（Memory 在后台异步提取）；`injection: emitted` 表示 Hook 已向宿主输出历史上下文；采集请求超时未收到回执时记为 `unknown`（不自动重试）。
+- **异常标记与隔离存储**：未找到历史记录显示 `not_observed`，配置变更后显示 `configuration_mismatch`，超过 5 分钟记为 `stale`，未写入完成标记记为 `incomplete`。观测记录保存在 `<Kimi home>/powercontext/runtime`，按工作区、会话与配置指纹（覆盖 endpoint、Scope、采集偏好、提示词召回与鉴权模式，不含 token）隔离，且不包含正文、原始路径、Session ID、端点或凭据。每个目录下达到 64 条记录时自动保留最近 32 条已完成记录与未完成尝试（单次检查上限 128 个目录项、单文件上限 4 KiB），存储异常时自动降级不影响正常 Hook 流程。
 
-## 验证
+## 本地测试与验收
 
-固定 Kimi 2.1.1、Node 24.21.0 已在 Windows 和 Linux 验证 minimal/recommended/full 原生 MCP 注册、临时和持久跨会话交接、精确接续/Receipt/Task Outcome 读回、Experience 和托管 Skill 提案/批准/读回、候选版本冲突、外部 Skill 指纹解析/导入、工具缺失、宿主 Hook 拒绝，以及 full profile 工作区隔离和显式覆盖。测试使用真实 CLI、Server 和 SQLite，agent 推理由本地模型服务控制，不证明线上模型的工作流路由能力。
+在仓库源码目录可执行插件单测与 CLI 测试：
 
-Windows 上 Kimi 2.1.1（npm CLI）、Node 24.15.0 已通过真实 CLI + 真实 Server + SQLite 验收，覆盖原生 MCP 保存/读回/搜索、实际模型请求注入、后台 Worker 生成记忆及精确 Source 证据、关闭采集、错误 token 和 Server 停机。该可重复验收的两处推理服务均为受控模型边界。
-
-同一 Windows、Kimi 2.1.1 和 Node 24.15.0 环境还通过了 DeepSeek 官方 OpenAI Chat Completions 接口的人工在线验收（model = deepseek-v4-flash）：真实模型调用原生 MCP 保存、精确读回及新会话搜索；真实 Generation 从 Hook 采集的 Source 生成记忆并保留来源证据；新会话在不调用工具的情况下使用自动注入的记忆回答。测试使用独立 Kimi home、Scope 和 SQLite 数据库。该单次在线验收不属于自动化测试，也不证明模型在任意提示词下都能正确选择工具。该次线上模型验收不覆盖其他版本/平台、HTTPS 入口或 TUI reload。
-
-在 checkout 执行：
-
-```text
+```bash
 node --test integrations/kimi-code/plugins/powercontext/tests/plugin.test.mjs
 uv run pytest tests/test_cli_kimi_code.py
 ```
 
-设置 KIMI_CLI_BIN 指向真实二进制或构建后的 main.mjs，再运行 uv run pytest tests/e2e/test_kimi_code_host.py tests/e2e/test_kimi_code_workflows.py。该 opt-in 验收使用隔离 Kimi home、workspace、Server 数据库与本地推理，不需要线上模型 key，也不修改用户宿主配置。未设置变量时跳过宿主验收，跳过不代表通过。
+如需运行端到端真实宿主验收，将 `KIMI_CLI_BIN` 指向 Kimi 二进制或构建后的 `main.mjs` 后执行：
 
-[Kimi Code acceptance 工作流](https://github.com/oceanbase/powercontext/actions/workflows/kimi-code-acceptance.yml) 固定 Kimi 2.1.1 和 Node 24.21.0，在 PR 和 master 更新时于 Linux、Windows 执行 Hook 测试与真实宿主验收。两处推理服务均受控，不需要线上模型 Key；宿主测试被跳过时 CI 失败。产物仅保留 CLI 版本来源、JUnit 结果和验收摘要，不上传 Kimi profile 或数据库。
+```bash
+uv run pytest tests/e2e/test_kimi_code_host.py tests/e2e/test_kimi_code_workflows.py
+```
+
+上述验收用例使用隔离的 Kimi home、工作区、SQLite 数据库与本地推理服务，无需线上模型 key，也不修改用户现有配置。
+
+CI 配置见 [Kimi Code acceptance 工作流](https://github.com/oceanbase/powercontext/actions/workflows/kimi-code-acceptance.yml)。
 
 ## 移除插件
 
@@ -296,8 +230,9 @@ uv run pytest tests/test_cli_kimi_code.py
 powercontext setup kimi-code --remove
 ```
 
-该命令从 `plugins/installed.json` 删除 `powercontext` 记录，删除受管理目录 `plugins/managed/powercontext`，并删除已保存的 Kimi Code 连接。该目录保存了你选择的 Scope、采集和 profile 设置，所以再次 setup 时需要重新传入 `--scope-id` 或 `--workspace-scope`。Kimi Code 不保存 PowerContext 凭据，接入也不添加全局 Hook 或项目配置；不再需要时，请自行移除 `POWERCONTEXT_KIMI_TOKEN` 环境变量。移除会保留哪些内容见 [CLI](../develop/interfaces.md#cli)。
+- **清理范围**：从 `plugins/installed.json` 删除 `powercontext` 记录、清理受管理目录 `plugins/managed/powercontext`，并移除已保存的 Kimi Code 连接。
+- **重建与凭据**：Scope、采集与 profile 设置保存在受管理目录中，再次 `setup` 时须重新传入 `--scope-id` 或 `--workspace-scope`。集成不持久化保存凭据，也不添加全局 Hook 或项目配置；不再使用时请自行取消导出 `POWERCONTEXT_KIMI_TOKEN`。移除细节见 [CLI](../develop/interfaces.md#cli)。
 
 ## 自动输入隐私
 
-本宿主的捕获默认值、关闭方式、凭据识别局限及独立只读查询行为见[自动 prompt 隐私策略](index.md#自动-prompt-隐私策略)。识别到凭据的输入会跳过捕获，已接受的 Source 正文和事件身份不被改写。
+捕获默认值、关闭方式、凭据识别范围及只读查询行为见[自动 prompt 隐私策略](index.md#自动-prompt-隐私策略)。命中凭据规则的输入会跳过捕获，已写入的 Source 正文和事件身份保持不变。

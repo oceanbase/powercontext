@@ -294,6 +294,8 @@ def admit_database(  # noqa: C901 -- Preserve ordered fail-closed result classif
             return rejected("database_recovery_required")
         if reason in {"migration_required", "server_migration_unavailable"}:
             return rejected("database_migration_required")
+        if reason == "incompatible_processing_configuration":
+            return rejected("database_processing_migration_required")
         if reason in {
             "embedding_profile_mismatch",
             "unsupported_upgrade_configuration",
@@ -318,6 +320,7 @@ def require_admitted(database: DatabaseClassification) -> None:
     actionable = {
         "database_recovery_required",
         "database_migration_required",
+        "database_processing_migration_required",
         "database_configuration_mismatch",
         "database_snapshot_too_large",
         "database_snapshot_space_insufficient",

@@ -654,6 +654,12 @@ impl Stream {
                     Some("config_validate") => {
                         validation(&v, 0)?;
                     }
+                    Some("model_status") => {
+                        model_status(&v, 0)?;
+                    }
+                    Some("model_check") => {
+                        model_check(&v, 0)?;
+                    }
                     Some("preflight") => {
                         if v["outcome"] == "rejected" {
                             rejected(&v)?;
@@ -735,13 +741,182 @@ fn wire_options(v: &Value) -> Result<OpsOptions> {
             "dashboard_enabled",
             "start_on_login",
             "restart",
+            "generation_model",
+            "generation_base_url",
+            "generation_protocol",
+            "generation_use_env_credential",
+            "generation_clear",
+            "embedding_model",
+            "embedding_base_url",
+            "embedding_protocol",
+            "embedding_dimension",
+            "embedding_profile_id",
+            "embedding_send_dimensions",
+            "embedding_use_env_credential",
+            "embedding_clear",
         ],
     )?;
-    Ok(OpsOptions {
+    let options = OpsOptions {
         http_port: optional(&v["http_port"], parse)?,
         dashboard_enabled: optional(&v["dashboard_enabled"], boolean)?,
         start_on_login: optional(&v["start_on_login"], boolean)?,
         restart: optional(&v["restart"], boolean)?,
+        generation_model: optional(&v["generation_model"], |x| text(x, 2048))?,
+        generation_base_url: optional(&v["generation_base_url"], |x| text(x, 2048))?,
+        generation_protocol: optional(&v["generation_protocol"], parse)?,
+        generation_use_env_credential: optional(&v["generation_use_env_credential"], boolean)?,
+        generation_clear: optional(&v["generation_clear"], boolean)?,
+        embedding_model: optional(&v["embedding_model"], |x| text(x, 2048))?,
+        embedding_base_url: optional(&v["embedding_base_url"], |x| text(x, 2048))?,
+        embedding_protocol: optional(&v["embedding_protocol"], parse)?,
+        embedding_dimension: optional(&v["embedding_dimension"], positive_u32)?,
+        embedding_profile_id: optional(&v["embedding_profile_id"], |x| text(x, 2048))?,
+        embedding_send_dimensions: optional(&v["embedding_send_dimensions"], boolean)?,
+        embedding_use_env_credential: optional(&v["embedding_use_env_credential"], boolean)?,
+        embedding_clear: optional(&v["embedding_clear"], boolean)?,
+    };
+    Ok(options)
+}
+fn positive_u32(v: &Value) -> Result<u32> {
+    let n = v
+        .as_u64()
+        .filter(|n| (1..=u32::MAX as u64).contains(n))
+        .ok_or(INVALID)?;
+    Ok(n as u32)
+}
+fn capability_summary(v: &Value) -> Result<OpsCapabilityModelSummary> {
+    object(
+        v,
+        &[
+            "configured",
+            "protocol",
+            "model",
+            "model_id",
+            "endpoint",
+            "has_credential",
+            "dimension",
+            "profile_id",
+        ],
+        &["revision"],
+    )?;
+    let has_env_credential = boolean(&v["has_credential"])?;
+    Ok(OpsCapabilityModelSummary {
+        configured: boolean(&v["configured"])?,
+        protocol: optional(&v["protocol"], parse)?,
+        model: optional(&v["model"], |x| text(x, 256))?,
+        model_id: optional(&v["model_id"], |x| text(x, 512))?,
+        endpoint: optional(&v["endpoint"], |x| text(x, 2048))?,
+        has_env_credential,
+        credential_state: if has_env_credential {
+            crate::local_models::LocalModelCredentialState::EnvStored
+        } else {
+            crate::local_models::LocalModelCredentialState::Missing
+        },
+        dimension: optional(&v["dimension"], positive_u32)?,
+        profile_id: optional(&v["profile_id"], |x| text(x, 2048))?,
+        revision: optional(&v["revision"], |x| text(x, 128))?,
+    })
+}
+fn staged_entry(v: &Value) -> Result<OpsStagedModelSummary> {
+    object(v, &["protocol", "endpoint", "model", "dimension"], &[])?;
+    Ok(OpsStagedModelSummary {
+        protocol: parse(&v["protocol"])?,
+        endpoint: text(&v["endpoint"], 2048)?,
+        model: text(&v["model"], 256)?,
+        dimension: optional(&v["dimension"], positive_u32)?,
+    })
+}
+fn staging_summary(v: &Value) -> Result<OpsModelStagingSummary> {
+    object(v, &["path", "generation", "embedding", "error"], &[])?;
+    Ok(OpsModelStagingSummary {
+        path: optional(&v["path"], |x| text(x, 4096))?,
+        generation: optional(&v["generation"], staged_entry)?,
+        embedding: optional(&v["embedding"], staged_entry)?,
+        error: optional(&v["error"], parse)?,
+    })
+}
+pub(super) fn model_status(v: &Value, code: i32) -> Result<OpsLocalModelStatusReply> {
+    if v["outcome"] == "rejected" {
+        rejected(v)?;
+        return Ok(OpsLocalModelStatusReply {
+            outcome: OpsOutcome::Rejected,
+            generation: None,
+            embedding: None,
+            revision: None,
+            staging: None,
+            error: Some(error(&v["error"])?),
+            bridge_error: None,
+            exit_code: Some(code),
+        });
+    }
+    object(v, ENVELOPE, &["models"])?;
+    if v["outcome"] != "succeeded" {
+        return Err(INVALID);
+    }
+    let models = object(
+        &v["models"],
+        &["generation", "embedding", "revision", "staging"],
+        &[],
+    )?;
+    Ok(OpsLocalModelStatusReply {
+        outcome: OpsOutcome::Succeeded,
+        generation: Some(capability_summary(&models["generation"])?),
+        embedding: Some(capability_summary(&models["embedding"])?),
+        revision: Some(hash(&models["revision"])?),
+        staging: Some(staging_summary(&models["staging"])?),
+        error: None,
+        bridge_error: None,
+        exit_code: Some(code),
+    })
+}
+pub(super) fn model_check(v: &Value, code: i32) -> Result<OpsLocalModelCheckReply> {
+    if v["outcome"] == "rejected" {
+        rejected(v)?;
+        return Ok(OpsLocalModelCheckReply {
+            outcome: OpsOutcome::Rejected,
+            available_models: vec![],
+            models_listing_supported: false,
+            model_validated: false,
+            detected_dimension: None,
+            send_dimensions: None,
+            error: Some(error(&v["error"])?),
+            bridge_error: None,
+            exit_code: Some(code),
+        });
+    }
+    object(v, ENVELOPE, &["model_check"])?;
+    if v["outcome"] != "succeeded" {
+        return Err(INVALID);
+    }
+    let check = object(
+        &v["model_check"],
+        &[
+            "available_models",
+            "models_listing_supported",
+            "model_validated",
+            "detected_dimension",
+            "send_dimensions",
+        ],
+        &[],
+    )?;
+    let list = check["available_models"]
+        .as_array()
+        .filter(|a| a.len() <= 256)
+        .ok_or(INVALID)?;
+    let available_models = list
+        .iter()
+        .map(|item| text(item, 256))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(OpsLocalModelCheckReply {
+        outcome: OpsOutcome::Succeeded,
+        available_models,
+        models_listing_supported: boolean(&check["models_listing_supported"])?,
+        model_validated: boolean(&check["model_validated"])?,
+        detected_dimension: optional(&check["detected_dimension"], positive_u32)?,
+        send_dimensions: optional(&check["send_dimensions"], boolean)?,
+        error: None,
+        bridge_error: None,
+        exit_code: Some(code),
     })
 }
 // serde_json::Value normally accepts duplicate object keys. Reject them at every

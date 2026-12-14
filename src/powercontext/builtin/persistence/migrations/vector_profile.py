@@ -143,24 +143,12 @@ def load_sqlite_vector_extension(connection: Connection) -> None:
             raise
     else:
         return
-    import sqlite_vec
+    from powercontext.builtin.persistence.sqlite.profile import load_sqlite_vec, load_sqlite_vec_async
 
     driver = connection.connection.dbapi_connection
     if isinstance(driver, AdaptedConnection):
-
-        async def load(raw):
-            await raw.enable_load_extension(True)
-            try:
-                await raw.load_extension(sqlite_vec.loadable_path())
-            finally:
-                await raw.enable_load_extension(False)
-
-        driver.run_async(load)
+        driver.run_async(load_sqlite_vec_async)
     elif isinstance(driver, sqlite3.Connection):
-        driver.enable_load_extension(True)
-        try:
-            sqlite_vec.load(driver)
-        finally:
-            driver.enable_load_extension(False)
+        load_sqlite_vec(driver)
     else:
         raise MigrationError("unsupported_backend", "The managed SQLite vector profile needs a supported driver.")

@@ -355,6 +355,22 @@ test.each(["cancelled", "succeeded"] as const)(
     if (outcome === "cancelled") {
       expect(screen.getByText("Installation cancelled")).toBeTruthy();
       expect(connect).not.toHaveBeenCalled();
+      mocks.references.mockResolvedValue({
+        bindingAvailable: true,
+        operations: [reference],
+      });
+      const port = screen.getByRole("spinbutton", { name: "Service port" });
+      await user.clear(port);
+      await user.type(port, "8123");
+      await user.click(screen.getByRole("button", { name: "Review plan" }));
+      expect(mocks.preflight).toHaveBeenLastCalledWith({
+        setup: true,
+        operation: "install",
+        options: { httpPort: 8123 },
+        previousOperationId: reference.operationId,
+      });
+      expect(mocks.apply).toHaveBeenCalledOnce();
+      expect(mocks.resume).not.toHaveBeenCalled();
     } else {
       await act(async () => finishCancel(acknowledgement));
       expect(screen.queryByText("Installation cancelled")).toBeNull();

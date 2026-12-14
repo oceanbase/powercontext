@@ -86,6 +86,7 @@ async function fixture(
   const listeners = new Map<string, (...args: never[]) => unknown>()
   const provided = new Map<string, unknown>()
   const settings: Array<{ ns: string; patch: unknown }> = []
+  const logger = { warn: vi.fn(), debug: vi.fn() }
   const sections: Array<{ name: string; text: string | ((context: unknown) => string) }> = []
   const sessions = new Map<string, { header: { cwd?: string } }>()
   // Effects still registered with the plugin; disposing the plugin runs them, as Cordis does on a reload.
@@ -139,18 +140,27 @@ async function fixture(
       effects.add(registered)
       return registered
     },
-    logger: { warn: vi.fn(), debug: vi.fn() },
+    logger,
   } as unknown as Context, { baseUrl: 'http://127.0.0.1:8765', timeoutMs: 1000, requestTimeoutMs: 200, ...config })
-  const step = (target: Agent, provider = target.model.current().provider) => {
+  const step = (target: Agent, provider = target.model.current().provider, messages = [userMessage]) => {
     sessions.set(target.session.header.id, target.session)
     const hook = listeners.get('agent/pre-step') as unknown as (
       payload: unknown, next: () => Promise<PreStepDecision>,
     ) => Promise<PreStepDecision>
     return hook({
-      agent: target, messages: [userMessage], turn: 1, signal: new AbortController().signal,
+      agent: target, messages, turn: 1, signal: new AbortController().signal,
       modelSelection: { provider },
-    }, async () => ({ kind: 'enter', messages: [userMessage] }))
+    }, async () => ({ kind: 'enter', messages }))
   }
+  // An MCP call of the session, whose policy resolves the Scope for the call's working directory.
+  const search = (target: Agent, cwd = target.session.header.cwd) => (
+    listeners.get('tools/pre-execute') as unknown as (payload: unknown, next: () => Promise<unknown>) => Promise<unknown>
+  )({
+    name: 'mcp__powercontext__search_memory',
+    arguments: { scope_id: 'scope-test', query: 'Aurora' },
+    signal: new AbortController().signal,
+    agent: { session: { header: { id: target.session.header.id, cwd } } },
+  }, async () => ({ kind: 'allow' }))
   const created = (target: Agent) => (listeners.get('agent/created') as unknown as (payload: unknown) => void)({ agent: target })
   const headers = (request: Record<string, unknown>) => {
     const base = new Headers()
@@ -164,7 +174,9 @@ async function fixture(
     return typeof text === 'string' ? text : text({ modelSelection: { provider } })
   }
   const disposePlugin = () => { for (const dispose of [...effects]) dispose() }
-  return { requests, settings, listeners, provided, step, created, headers, guidance, disposePlugin }
+  const diagnostics = () => logger.warn.mock.calls.map(([line]) => JSON.parse(line as string))
+    .filter(({ event }) => event === 'gateway_scope')
+  return { requests, settings, listeners, provided, step, search, created, headers, guidance, disposePlugin, diagnostics }
 }
 
 afterEach(() => {
@@ -300,7 +312,9 @@ describe('gateway model route', () => {
       'x-powercontext-conversation-id': 'session-a',
     })
     expect(headers({ provider: 'deepseek', sessionId: 'session-a' })).toEqual({})
+    // Core checks the session's internal requests in the session's Scope too.
     expect(headers({ provider: GATEWAY_PROVIDER, sessionId: 'session-a', purpose: 'compaction' })).toEqual({
+      'x-powercontext-scope-id': 'scope-test',
       'x-powercontext-turn': 'internal',
     })
   })
@@ -317,6 +331,61 @@ describe('gateway model route', () => {
     await step(target)
     // The Scope of the earlier step is not reused, and the gateway's own default Scope is not reached.
     expect(headers({ provider: GATEWAY_PROVIDER, sessionId: 'session-a' })).toEqual({ 'x-powercontext-turn': 'internal' })
+  })
+
+  describe('keeps the pre-step\'s Scope for the rest of the prompt', () => {
+    const scopeHeader = (h: Awaited<ReturnType<typeof fixture>>) => (
+      h.headers({ provider: GATEWAY_PROVIDER, sessionId: 'session-a' })['x-powercontext-scope-id']
+    )
+
+    it('when an MCP call resolves the Scope after the pre-step failed', async () => {
+      let resolutions = 0
+      const h = await fixture({ gateway: ROUTE }, path => path === SCOPE && resolutions++ === 0
+        ? response({ error: { message: 'unavailable' } }, 503)
+        : server(path))
+      const target = agent('session-a', GATEWAY_PROVIDER)
+      await h.step(target)
+      await h.search(target)
+      expect(h.requests.filter(path => path === SCOPE)).toHaveLength(2)
+      expect(h.headers({ provider: GATEWAY_PROVIDER, sessionId: 'session-a' })).toEqual({
+        'x-powercontext-turn': 'internal',
+      })
+    })
+
+    it('across the agent loop\'s later steps, which bring no new messages', async () => {
+      const h = await fixture()
+      const target = agent('session-a', GATEWAY_PROVIDER)
+      await h.step(target)
+      await h.step(target, GATEWAY_PROVIDER, [])
+      expect(h.requests.filter(path => path === SCOPE)).toHaveLength(1)
+      expect(scopeHeader(h)).toBe('scope-test')
+    })
+
+    it.each([
+      ['resolves another Scope', () => response({ scope_id: 'scope-other' })],
+      ['fails to resolve', () => response({ error: { message: 'unavailable' } }, 503)],
+    ])('when an MCP call from another cwd %s', async (_, later) => {
+      let resolutions = 0
+      const h = await fixture({ gateway: ROUTE }, path => path === SCOPE && resolutions++ > 0 ? later() : server(path))
+      const target = agent('session-a', GATEWAY_PROVIDER)
+      await h.step(target)
+      await h.search(target, '/work/other')
+      expect(h.requests.filter(path => path === SCOPE)).toHaveLength(2)
+      expect(scopeHeader(h)).toBe('scope-test')
+    })
+  })
+
+  it('marks route requests internal and reports once per prompt for a Scope ID the header cannot carry', async () => {
+    const h = await fixture({ gateway: ROUTE }, path => path === SCOPE ? response({ scope_id: 'team,alpha' }) : server(path))
+    const target = agent('session-a', GATEWAY_PROVIDER)
+    await h.step(target)
+    expect(h.headers({ provider: GATEWAY_PROVIDER, sessionId: 'session-a' })).toEqual({ 'x-powercontext-turn': 'internal' })
+    expect(h.headers({ provider: GATEWAY_PROVIDER, sessionId: 'session-a', purpose: 'compaction' })).toEqual({
+      'x-powercontext-turn': 'internal',
+    })
+    expect(h.diagnostics()).toEqual([{
+      component: 'powercontext.dsh', event: 'gateway_scope', outcome: 'skipped', reason: 'scope_id_unsupported',
+    }])
   })
 
   it('marks a route request internal when its session has not resolved a Scope', async () => {

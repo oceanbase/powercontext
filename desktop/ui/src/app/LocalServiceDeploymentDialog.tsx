@@ -716,7 +716,9 @@ export function LocalServiceDeploymentDialog({
             ? t.changed
             : null;
   const reviewButton =
-    phase.kind === "intro" || phase.kind === "operation_error";
+    phase.kind === "intro" ||
+    phase.kind === "operation_error" ||
+    phase.kind === "cancelled";
   const validPort =
     /^\d+$/.test(port) && Number(port) > 0 && Number(port) <= 65535;
   const disabledByConnection = setup && connectionPending;
@@ -744,7 +746,8 @@ export function LocalServiceDeploymentDialog({
           {reviewButton &&
             setup &&
             !preview &&
-            (phase.kind === "intro" || failureCode === "port_conflict") && (
+            (phase.kind !== "operation_error" ||
+              failureCode === "port_conflict") && (
               <label className="grid gap-1">
                 {t.port}
                 <Input

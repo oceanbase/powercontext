@@ -49,6 +49,9 @@ pub struct Channel {
     /// deduplication, while the case follows the root so a resolution finds the original report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
+    /// Native Feishu topic identity, or a root-based marker if the callback omitted it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic_id: Option<String>,
     /// The conversation a message belongs to when the source keys it by the person rather than by
     /// a thread.
     ///
@@ -70,6 +73,7 @@ impl Channel {
             chat_id: None,
             message_id: None,
             thread_id: None,
+            topic_id: None,
             conversation_id: None,
             direct: false,
         }
@@ -83,6 +87,7 @@ impl Channel {
             chat_id: Some(chat_id.into()),
             message_id: Some(message_id.into()),
             thread_id: None,
+            topic_id: None,
             conversation_id: None,
             direct,
         }

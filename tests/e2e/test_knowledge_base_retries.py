@@ -15,15 +15,14 @@
 """Accepted commands retain their input and batches preserve per-file receipts."""
 
 import asyncio
-import shutil
 
 from tests.e2e.plugin_server import running_server, wait_for
-from tests.e2e.test_knowledge_base import FIXTURE_EMBEDDING, PLUGIN, P
+from tests.e2e.test_knowledge_base import FIXTURE_EMBEDDING, P, stage_kb_plugin
 
 
 def test_reprocess_replay_keeps_the_accepted_snapshot_after_head_changes(tmp_path):
     plugins = tmp_path / "plugins"
-    shutil.copytree(PLUGIN, plugins / "knowledge-base")
+    stage_kb_plugin(plugins / "knowledge-base")
     entry = plugins / "knowledge-base" / "plugin.py"
     entry.write_text(entry.read_text() + FIXTURE_EMBEDDING + INTERRUPTED_SUBMISSION)
 
@@ -141,7 +140,7 @@ def test_reprocess_replay_keeps_the_accepted_snapshot_after_head_changes(tmp_pat
 
 def test_batch_conflicts_preserve_receipts_and_continue_with_later_files(tmp_path):
     plugins = tmp_path / "plugins"
-    shutil.copytree(PLUGIN, plugins / "knowledge-base")
+    stage_kb_plugin(plugins / "knowledge-base")
     entry = plugins / "knowledge-base" / "plugin.py"
     entry.write_text(entry.read_text() + FIXTURE_EMBEDDING)
     for name in ("a", "b", "c"):
@@ -205,7 +204,7 @@ def test_batch_conflicts_preserve_receipts_and_continue_with_later_files(tmp_pat
 
 def test_batch_invalid_paths_preserve_receipts_and_do_not_create_documents(tmp_path):
     plugins = tmp_path / "plugins"
-    shutil.copytree(PLUGIN, plugins / "knowledge-base")
+    stage_kb_plugin(plugins / "knowledge-base")
     entry = plugins / "knowledge-base" / "plugin.py"
     entry.write_text(entry.read_text() + FIXTURE_EMBEDDING)
     for name in ("a", "c"):
@@ -294,7 +293,7 @@ Definition.resolve = _interrupted_resolve
 
 def test_reprocess_cannot_replace_an_upload_published_while_reading_its_snapshot(tmp_path):
     plugins = tmp_path / "plugins"
-    shutil.copytree(PLUGIN, plugins / "knowledge-base")
+    stage_kb_plugin(plugins / "knowledge-base")
     entry = plugins / "knowledge-base" / "plugin.py"
     entry.write_text(entry.read_text() + FIXTURE_EMBEDDING + GATED_SNAPSHOT_READ)
 
@@ -401,7 +400,7 @@ Snapshots.read = _gated_read
 
 def test_conflict_status_survives_observation_failure_after_cursor_commit(tmp_path):
     plugins = tmp_path / "plugins"
-    shutil.copytree(PLUGIN, plugins / "knowledge-base")
+    stage_kb_plugin(plugins / "knowledge-base")
     entry = plugins / "knowledge-base" / "plugin.py"
     entry.write_text(entry.read_text() + FIXTURE_EMBEDDING + LOST_CONFLICT_OBSERVATION)
     environment = {"POWERCONTEXT_KB_DATA_DIR": str(tmp_path / "data"), "KB_CONFLICT_GATE": str(tmp_path)}
