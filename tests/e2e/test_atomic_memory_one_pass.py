@@ -29,6 +29,7 @@ from powercontext import Artifact
 from powercontext.builtin.artifacts.atomic_memory.extraction import AtomicMemoryGenerationPipeline
 from powercontext.builtin.artifacts.prompt import PromptContent, PromptError, PromptRegistry, SystemPromptEntry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
+from powercontext.builtin.artifacts.prompt.models import LegacyPromptAssignment, PromptAssignmentContent
 from powercontext.builtin.inference import GenerationResult, InvalidInferenceOutputError, character_token_estimator
 from powercontext.builtin.inference.models import ConversationReply, ConversationTurn
 from powercontext.builtin.persistence.artifacts import ArtifactRepository, RepositoryArtifactDraft
@@ -836,5 +837,33 @@ def test_deployment_assignment_preserves_legacy_plugin_record(tmp_path: Path) ->
         async with contexts.database.connection() as connection:
             original = await legacy.latest(connection, SCOPE, PluginArtifact.family, "deployment")
         assert original.content == PluginContent(note="Existing plugin data")
+
+    _run(tmp_path, _Conversation(), scenario, prompt_registry=registry)
+
+
+def test_preview_assignment_keeps_its_revision_when_updated(tmp_path: Path) -> None:
+    key = "profile.generate"
+    registry = PromptRegistry(
+        builtin_prompt_definitions(),
+        supported=frozenset({key}),
+        system_prompts={"team": SystemPromptEntry(version=1, keys={key: "Team guidance."})},
+    )
+
+    async def scenario(contexts, _memory) -> None:
+        async with contexts.database.transaction() as connection:
+            await contexts.repositories.artifacts.create(
+                connection,
+                SCOPE,
+                "deployment",
+                RepositoryArtifactDraft(
+                    family=LegacyPromptAssignment.family,
+                    content=PromptAssignmentContent(entry_id="team"),
+                ),
+            )
+        initial = await contexts.prompts.read_assignment(SCOPE)
+        assert initial is not None and initial.revision == 1 and initial.content.entry_id == "team"
+        cleared = await contexts.prompts.write_assignment(SCOPE, None, initial.revision)
+        assert cleared is not None and cleared.revision == 2 and cleared.content.entry_id is None
+        assert await contexts.prompts.read_assignment(SCOPE) == cleared
 
     _run(tmp_path, _Conversation(), scenario, prompt_registry=registry)
