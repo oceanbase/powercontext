@@ -37,6 +37,7 @@ from powercontext.ops import Ops, TargetBinding
 from powercontext.service.controller import ServiceController
 from powercontext.service.environment import protect_directory, read_protected_file, write_protected_file
 from powercontext.service.model import ManagerState, ProbeResult, ProbeState, ServiceError, ServiceTarget
+from tests.e2e.server_startup import SERVER_STARTUP_TIMEOUT_SECONDS
 from tests.test_ops import _apply_request, _request
 from tests.test_service import FakeAdapter
 
@@ -241,7 +242,7 @@ class _RealServerAdapter(FakeAdapter):
                 stderr=subprocess.STDOUT,
             )
         endpoint = self.definition.endpoint
-        deadline = time.monotonic() + 30.0
+        deadline = time.monotonic() + SERVER_STARTUP_TIMEOUT_SECONDS
         with httpx.Client(trust_env=False, timeout=2.0) as client:
             while time.monotonic() < deadline:
                 exit_code = self.process.poll()
@@ -257,7 +258,7 @@ class _RealServerAdapter(FakeAdapter):
                     pass
                 time.sleep(0.1)
         self._terminate_process()
-        reason = f"Server failed readiness timeout (30.0s):\n{self._log_tail()}"
+        reason = f"Server failed readiness timeout ({SERVER_STARTUP_TIMEOUT_SECONDS:g}s):\n{self._log_tail()}"
         raise ServiceError(reason)
 
     def stop(self) -> None:
