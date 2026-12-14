@@ -1143,7 +1143,7 @@ def test_failed_acknowledgement_reaps_reused_worker(tmp_path, timeout) -> None:
 def _crash_after_warmup(assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion:
     if assignment.scope_id == "scope-a":
         return _report_assignment(assignment)
-    if assignment.scope_id == "writer" and os.fork() == 0:
+    if sys.platform == "linux" and assignment.scope_id == "writer" and os.fork() == 0:
         time.sleep(6)
     os._exit(1)
 
@@ -1168,8 +1168,38 @@ def test_reused_worker_exit_without_result_is_a_crash(crash) -> None:
 
 
 def _flush_on_exit(assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion:
-    atexit.register(Path(assignment.scope_id).touch)
+    marker = Path(assignment.scope_id)
+    atexit.register(marker.touch)
+    if marker.name == "failure":
+        raise RuntimeError("synthetic")
+    if marker.name == "conflict":
+        return ArtifactProcessingWorkerCompletion(ArtifactProcessingWorkerOutcome.CURSOR_CONFLICT)
     return _report_assignment(assignment)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux reuse experiment")
+@pytest.mark.parametrize("outcome", ["failure", "conflict"])
+def test_reused_worker_flushes_both_jobs_after_unsuccessful_report(tmp_path, outcome) -> None:
+    async def scenario() -> None:
+        launcher = SpawnArtifactProcessingWorkerLauncher(_flush_on_exit, reuse=True)
+        assignment = _reuse_assignment()
+        try:
+            first = await launcher.start(replace(assignment, scope_id=str(tmp_path / "success")))
+            pid = (await first.wait()).held_count
+            second = await launcher.start(replace(assignment, scope_id=str(tmp_path / outcome)))
+            if outcome == "failure":
+                with pytest.raises(artifact_processing_module._WorkerExecutionError) as raised:
+                    await second.wait()
+                assert raised.value.failure.exception_type == "RuntimeError"
+            else:
+                assert (await second.wait()).outcome is ArtifactProcessingWorkerOutcome.CURSOR_CONFLICT
+            _assert_child_reaped(pid)
+            assert (tmp_path / "success").exists()
+            assert (tmp_path / outcome).exists()
+        finally:
+            await launcher.drain_idle()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux reuse experiment")

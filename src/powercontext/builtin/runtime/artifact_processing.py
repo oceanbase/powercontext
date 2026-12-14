@@ -319,7 +319,14 @@ def _start_owned_spawn_process(process: _OwnedSpawnProcess, owner: _SpawnStartOw
 
 
 class SpawnArtifactProcessingWorkerLauncher:
-    """Launch a picklable Worker entrypoint in a fresh spawn child process."""
+    """Launch a picklable Worker entrypoint in a spawned child process.
+
+    With Linux reuse enabled, successful assignments can leave idle children.
+    The Supervisor drains directly bound instances on binding removal or shutdown.
+    Direct callers and owners of custom wrappers must stop dispatch, finish or
+    terminate active assignments, then await the underlying launcher's
+    `drain_idle()` when removing the binding or shutting down.
+    """
 
     def __init__(
         self,
@@ -670,13 +677,17 @@ class _ReusableHandle(_SpawnedWorkerHandle):
             except _InvalidWorkerResultSize as error:
                 raise _WorkerExecutionError(_invalid_worker_result("WorkerResultSize")) from error
             result = await asyncio.get_running_loop().run_in_executor(self._executor, _decode_worker_result, payload)
-            completion = _validated_completion(result)
-            if completion.outcome is not ArtifactProcessingWorkerOutcome.SUCCEEDED:
-                await self.terminate()
-            elif self._jobs >= _MAX_JOBS_PER_CHILD:
+            # A full report can precede the final log export, including on failure.
+            # Retire before validation raises so pending records can flush.
+            if (
+                not isinstance(result, ArtifactProcessingWorkerCompletion)
+                or result.outcome is not ArtifactProcessingWorkerOutcome.SUCCEEDED
+                or self._jobs >= _MAX_JOBS_PER_CHILD
+            ):
                 await _complete_cleanup(asyncio.create_task(self.retire()), propagate_cancellation=True)
             elif not defer_reuse:
                 self.release()
+            completion = _validated_completion(result)
         except BaseException:
             await _complete_cleanup(asyncio.create_task(self.terminate()))
             raise
