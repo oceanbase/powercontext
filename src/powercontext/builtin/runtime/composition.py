@@ -47,7 +47,7 @@ from powercontext.builtin.artifacts.memory import (
     MemoryWriteGate,
 )
 from powercontext.builtin.artifacts.memory.reranking import MemoryRerankText
-from powercontext.builtin.artifacts.prompt import PromptRegistry
+from powercontext.builtin.artifacts.prompt import PromptRegistry, SystemPromptEntry
 from powercontext.builtin.artifacts.skill import AgentSkillProvider, ExternalSkillProvider, SkillGenerator
 from powercontext.builtin.evidence.models import content_digest
 from powercontext.builtin.evidence.resolver import AuthorizationContext
@@ -656,7 +656,7 @@ async def open_builtin_runtime(  # noqa: C901
                 if config.inference.generation_model is not None
             ),
         )
-        prompt_registry = _prompt_registry(config.runtime, components)
+        prompt_registry = _prompt_registry(config.runtime, components, system_prompts=config.system_prompts)
         if configured_reranker is not None and tracing is not None:
             configured_reranker = _TracingMemoryReranker(configured_reranker, tracing)
         # The decision role is always exposed fail-open wrapped; tracing, when enabled, is outermost
@@ -2679,6 +2679,7 @@ def _prompt_registry(
     runtime: RuntimeConfig,
     components: tuple[tuple[str, object | None, object | None], ...],
     *,
+    system_prompts: Mapping[str, SystemPromptEntry] | None = None,
     worker: bool = False,
 ) -> PromptRegistry:
     """Infer Prompt support from executable generated components in either process."""
@@ -2688,6 +2689,7 @@ def _prompt_registry(
     definitions = builtin_prompt_definitions(runtime.memory_extraction_profile)
     if worker:
         keys = {key for key, _, _ in components}
+        keys.update(key for entry in (system_prompts or {}).values() for key in entry.keys)
         definitions = tuple(definition for definition in definitions if definition.key in keys)
     injected = frozenset(key for key, supplied, _ in components if supplied is not None)
     return PromptRegistry(
@@ -2699,6 +2701,7 @@ def _prompt_registry(
         disabled=frozenset({"memory.rerank"})
         if not worker and not runtime.memory_rerank_enabled and "memory.rerank" not in injected
         else frozenset(),
+        system_prompts=system_prompts,
     )
 
 
@@ -2716,6 +2719,7 @@ def _prompt_dream_registry(config: BuiltinConfig) -> PromptRegistry:
         builtin_prompt_definitions(runtime.memory_extraction_profile),
         supported=supported,
         disabled=frozenset() if runtime.memory_rerank_enabled else frozenset({"memory.rerank"}),
+        system_prompts=config.system_prompts,
     )
 
 

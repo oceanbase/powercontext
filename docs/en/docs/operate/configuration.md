@@ -21,6 +21,15 @@ secret-bearing deployment artifact.
 group or other permissions. The service records its identity and refuses to launch if the file is replaced or its
 ownership, permissions, or contents change; run `service install` again after an intentional update.
 
+## Deployment system prompts
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `POWERCONTEXT_SERVER_SYSTEM_PROMPTS` | `{}` | JSON object mapping binding IDs to a positive integer `version` and a `keys` object containing replacement default guidance keyed by supported Prompt operations |
+
+See [Configure deployment-owned system prompts](../workflows/manage-prompts.md#deployment-system-prompts) for
+a JSON example and the Scope binding workflow.
+
 ## Atomic Memory
 
 See [Use Atomic Memory](../workflows/atomic-memory.md) for creation, search, lifecycle and restoration examples,
