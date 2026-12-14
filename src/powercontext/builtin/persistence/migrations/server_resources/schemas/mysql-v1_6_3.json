@@ -1,7 +1,7 @@
 {
   "format": "powercontext.mysql-state-layouts.v1",
   "revisions": {
-    "000": {
+    "v1_6_3": {
       "statements": [
         "ALTER TABLE pc_artifact_processing_intents ADD COLUMN is_requested TINYINT(1) NOT NULL DEFAULT '0'",
         "ALTER TABLE pc_artifact_processing_intents ADD COLUMN is_dirty TINYINT(1) NOT NULL DEFAULT '0'",
