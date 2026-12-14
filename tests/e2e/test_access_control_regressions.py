@@ -271,6 +271,22 @@ def test_sharing_separates_origin_read_delivery_and_administration(tmp_path):
 
 
 @pytest.mark.parametrize("backend", ["builtin", "casbin"])
+def test_deployment_prompt_assignment_requires_server_admin(tmp_path: Path, backend: str) -> None:
+    async def scenario() -> None:
+        async with _server(tmp_path, backend) as (_, client, _):
+            scope = await _scope(client)
+            await _grant(client, scope, "scope-manager", "scope.admin")
+            path = f"/v1/scopes/{scope}/prompt-assignment"
+            payload = {"entry_id": None, "expected_revision": 0}
+            denied = await client.put(path, headers={"Authorization": "Bearer scope-manager"}, json=payload)
+            assert denied.status_code == 403, denied.text
+            allowed = await client.put(path, json=payload)
+            assert allowed.status_code == 200, allowed.text
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("backend", ["builtin", "casbin"])
 @pytest.mark.parametrize("target_contributor", [False, True])
 def test_missing_subject_target_preserves_authorization(tmp_path, backend, target_contributor):
     async def scenario():

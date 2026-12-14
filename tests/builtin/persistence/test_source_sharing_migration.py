@@ -31,8 +31,8 @@ from tests.builtin.persistence.test_portable_storage_migration import apply, con
 def test_sharing_upgrade_preserves_original_payloads_and_journal_on_reopen(tmp_path, managed):
     database = tmp_path / "old.db"
     config = configuration(None)
-    previous = previous_bundle(tmp_path / "old", None, through="v1_6_0")
-    assert apply(SQLiteMigrationRunner(database, previous, configuration=config)).revision == "v1_6_0"
+    previous = previous_bundle(tmp_path / "old", None, through="v1_6_3")
+    assert apply(SQLiteMigrationRunner(database, previous, configuration=config)).revision == "v1_6_3"
     original = b'{"name":"original","content":"persisted","materialization":"captured"}'
     with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute(

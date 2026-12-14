@@ -16,12 +16,10 @@
 
 import json
 import sqlite3
-from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from powercontext.builtin.persistence import migrations
-from powercontext.builtin.persistence.migrations.deployment import deployment_runner
+from powercontext.builtin.persistence.migrations.deployment import deployment_runner, server_bundle
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import BearerAuthConfig, ServerSettings
@@ -69,11 +67,16 @@ def test_locators_survive_upgrade_reopen_http_and_mcp(tmp_path):
         legacy_id = legacy.json()["artifact_id"]
 
     # Reconstruct the previous registered layout, preserving its real historical evidence.
-    # Remove newer metadata and restore retired plugin storage from its frozen resources.
-    resources = Path(migrations.__file__).parent / "server_resources/schemas"
+    # Remove later additions and restore retired plugin storage from its frozen resources.
+    bundle = server_bundle()
+    resources = bundle.snapshot_directory / "schemas"
     retired = json.loads((resources / "sqlite-v1_5_0_001.json").read_text())
     write_plugins = json.loads((resources / "sqlite-v1_4_1_006.json").read_text())
     with sqlite3.connect(database) as connection:
+        connection.execute("DROP INDEX ix_pc_processing_intent_requested")
+        connection.execute("DROP INDEX ix_pc_processing_intent_dirty")
+        connection.execute("ALTER TABLE pc_artifact_processing_intents DROP COLUMN is_requested")
+        connection.execute("ALTER TABLE pc_artifact_processing_intents DROP COLUMN is_dirty")
         connection.execute("DROP TABLE pc_sources_subscriptions")
         connection.execute("DROP INDEX ix_pc_sources_origin")
         connection.execute("DROP INDEX uq_pc_sources_scope_origin")
@@ -100,7 +103,9 @@ def test_locators_survive_upgrade_reopen_http_and_mcp(tmp_path):
 
     runner = deployment_runner(_settings(database))
     plan = runner.plan()
-    assert plan.revisions == ("v1_5_0_004", "v1_5_0_005", "v1_5_0_006", "v1_6_0", "000")
+    assert plan.source_revision == "v1_5_0_003"
+    revisions = bundle.revisions
+    assert plan.revisions == revisions[revisions.index("v1_5_0_004") :]
     runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
 
     locators = [

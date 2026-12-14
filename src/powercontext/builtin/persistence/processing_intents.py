@@ -18,6 +18,10 @@ Every mutation joins the caller's transaction. Domain callers publish input and
 dirty/requested together; Supervisor callers must first validate their fence.
 Rows are retained after completion so neither generations nor sequence IDs are
 reused. Queue state and retry history are deliberately absent.
+
+``is_requested`` and ``is_dirty`` mirror ``requested > handled`` and
+``dirty > clean``. Each is written by the statement that changes its counters,
+so discovery and backlog counts can read an index range.
 """
 
 from __future__ import annotations
@@ -27,7 +31,7 @@ from datetime import datetime
 from typing import cast
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import bindparam, func, insert, select, update
+from sqlalchemy import bindparam, func, insert, select, true, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -50,7 +54,11 @@ _DIRTY_BINDING_ADVANCE = (
         ARTIFACT_PROCESSING_INTENTS_TABLE.c.scope_id == bindparam("requested_scope_id"),
         ARTIFACT_PROCESSING_INTENTS_TABLE.c.binding_name.in_(bindparam("binding_names", expanding=True)),
     )
-    .values(dirty_generation=ARTIFACT_PROCESSING_INTENTS_TABLE.c.dirty_generation + bindparam("dirty_increment"))
+    # A positive increment always leaves dirty above clean.
+    .values(
+        dirty_generation=ARTIFACT_PROCESSING_INTENTS_TABLE.c.dirty_generation + bindparam("dirty_increment"),
+        is_dirty=True,
+    )
 )
 
 
@@ -66,6 +74,13 @@ class StoredArtifactProcessingIntent(BaseModel):
     handled_generation: int
     last_auto_scan_generation: int
     consecutive_dream_attempts: int = 0
+
+
+# Reads name the counter columns only. Frozen migration validation loads intents on schemas that
+# precede the markers, and no caller needs a marker that the counters already determine.
+_INTENT_COLUMNS = tuple(
+    ARTIFACT_PROCESSING_INTENTS_TABLE.c[name] for name in StoredArtifactProcessingIntent.model_fields
+)
 
 
 class PendingInvocationObservation(BaseModel):
@@ -96,7 +111,7 @@ class ArtifactProcessingIntentRepository:
             # SQLite ignores FOR UPDATE. Even an unmatched UPDATE opens the
             # real write transaction before the read, protecting first inserts.
             await connection.execute(update(table).where(condition).values(dirty_generation=table.c.dirty_generation))
-        statement = select(table).where(condition)
+        statement = select(*_INTENT_COLUMNS).where(condition)
         if for_update:
             statement = statement.with_for_update()
         row = (await connection.execute(statement)).mappings().one_or_none()
@@ -213,7 +228,8 @@ class ArtifactProcessingIntentRepository:
         await connection.execute(
             update(table)
             .where(table.c.scope_id == scope_id, table.c.binding_name == binding_name)
-            .values(requested_generation=table.c.requested_generation + 1)
+            # Handled never exceeds the previous requested value, so the row is pending afterwards.
+            .values(requested_generation=table.c.requested_generation + 1, is_requested=True)
         )
         current = cast(
             StoredArtifactProcessingIntent, await self.load(connection, scope_id, binding_name, for_update=True)
@@ -243,14 +259,18 @@ class ArtifactProcessingIntentRepository:
             if clean_generation > current.dirty_generation:
                 raise InvalidRepositoryArgumentError("clean_generation", "cannot acknowledge unseen domain work")
             clean = max(clean, clean_generation)
+        handled = max(current.handled_generation, generation)
         table = ARTIFACT_PROCESSING_INTENTS_TABLE
         await connection.execute(
             update(table)
             .where(table.c.scope_id == scope_id, table.c.binding_name == binding_name)
             .values(
-                handled_generation=max(current.handled_generation, generation),
+                handled_generation=handled,
                 clean_generation=clean,
                 consecutive_dream_attempts=min(current.consecutive_dream_attempts + 1, 4) if dream else 0,
+                # The row lock above keeps all four counters current for both markers.
+                is_requested=current.requested_generation > handled,
+                is_dirty=current.dirty_generation > clean,
             )
         )
         return cast(StoredArtifactProcessingIntent, await self.load(connection, scope_id, binding_name))
@@ -261,7 +281,8 @@ class ArtifactProcessingIntentRepository:
         """Count all pending Scopes, independently of discovery pages/capacity.
 
         Call in a consistent-snapshot transaction from background observation,
-        never on scrape. The count examines this binding's existing intent rows.
+        never on scrape. The count reads this binding's pending range of the
+        ``is_requested`` index.
         """
 
         from powercontext.builtin.persistence.supervision import database_utc_now
@@ -271,10 +292,7 @@ class ArtifactProcessingIntentRepository:
         pending_count = await connection.scalar(
             select(func.count())
             .select_from(intents)
-            .where(
-                intents.c.binding_name == binding_name,
-                intents.c.requested_generation > intents.c.handled_generation,
-            )
+            .where(intents.c.binding_name == binding_name, intents.c.is_requested == true())
         )
         return PendingInvocationObservation(
             pending_count=int(pending_count or 0),
@@ -298,16 +316,23 @@ class ArtifactProcessingIntentRepository:
         if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
             raise InvalidRepositoryArgumentError("limit", "must be a positive integer")
         table = ARTIFACT_PROCESSING_INTENTS_TABLE
-        statement = select(table).where(table.c.binding_name == binding_name, table.c.pending_sequence > after_sequence)
+        statement = select(*_INTENT_COLUMNS).where(
+            table.c.binding_name == binding_name, table.c.pending_sequence > after_sequence
+        )
         if upper_sequence is not None:
             _require_nonnegative("upper_sequence", upper_sequence)
-            statement = statement.where(table.c.pending_sequence <= upper_sequence)
         if requested_only:
-            statement = statement.where(table.c.requested_generation > table.c.handled_generation)
+            statement = statement.where(table.c.is_requested == true())
         if dirty_only:
-            statement = statement.where(table.c.dirty_generation > table.c.clean_generation)
+            statement = statement.where(table.c.is_dirty == true())
         rows = (await connection.execute(statement.order_by(table.c.pending_sequence).limit(limit))).mappings()
-        return tuple(StoredArtifactProcessingIntent.model_validate(dict(row)) for row in rows)
+        intents = tuple(StoredArtifactProcessingIntent.model_validate(dict(row)) for row in rows)
+        if upper_sequence is None:
+            return intents
+        # The upper bound is applied to the ordered page, not in SQL. Without statistics SQLite rates the
+        # marker index and the (binding_name, pending_sequence) index equally once the sequence is bounded
+        # on both sides, and with the latter it reads every row of the binding.
+        return tuple(intent for intent in intents if intent.pending_sequence <= upper_sequence)
 
     async def max_sequence(self, connection: AsyncConnection, binding_name: str, /) -> int:
         _require_identifier("binding_name", binding_name, MAX_BINDING_NAME_LENGTH)
@@ -366,7 +391,11 @@ class ArtifactProcessingIntentRepository:
         await connection.execute(
             update(table)
             .where(table.c.scope_id == scope_id, table.c.binding_name == binding_name)
-            .values(requested_generation=requested, last_auto_scan_generation=scan_generation)
+            .values(
+                requested_generation=requested,
+                last_auto_scan_generation=scan_generation,
+                is_requested=requested > current.handled_generation,
+            )
         )
         return cast(StoredArtifactProcessingIntent, await self.load(connection, scope_id, binding_name))
 

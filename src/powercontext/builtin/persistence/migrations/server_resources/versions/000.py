@@ -20,7 +20,7 @@ from pathlib import Path
 from alembic import op
 
 revision = "000"
-down_revision = "v1_6_0"
+down_revision = "v1_6_3"
 
 
 def upgrade():
