@@ -72,6 +72,26 @@ impl Budget {
         true
     }
 
+    /// Charge only the recoverable prefix of a response that already overflowed.
+    pub fn reserve_up_to(&mut self, bytes: usize) -> usize {
+        // A coalesced first chunk may have failed before we held any permits.
+        if bytes == 0 || !self.reserve(1) {
+            return 0;
+        }
+        let Some(held) = &self.permits else {
+            return bytes; // No shared pool configured.
+        };
+        let current = held.num_permits().saturating_mul(1024);
+        let free = held.semaphore().available_permits().saturating_mul(1024);
+        let target = bytes.min(current.saturating_add(free));
+        // Availability is a hint. Another request may acquire those permits first.
+        if self.reserve(target) {
+            target
+        } else {
+            current.min(bytes)
+        }
+    }
+
     fn release_excess(&mut self, bytes: usize) {
         if let Some(held) = self.permits.as_mut() {
             let extra = held.num_permits().saturating_sub(bytes.div_ceil(1024));

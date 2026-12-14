@@ -20,6 +20,7 @@
 //! 锚点只在同一重放会话内比较，不用作会话身份。
 
 use crate::turn_message::last_user_index;
+use crate::{ExecutionObservation, LocalDeliveryState};
 use pc_gateway_protocol::CanonicalRequest;
 use pc_gateway_transport::LiveProgress;
 use std::collections::hash_map::DefaultHasher;
@@ -30,13 +31,26 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Mutex as AsyncMutex;
 type TurnKey = (String, String, u64);
 
+struct ActiveStream {
+    progress: LiveProgress,
+    observation: ExecutionObservation,
+    parent: Option<u64>,
+}
+
+impl ActiveStream {
+    fn delivered_answer(&self) -> bool {
+        self.progress.terminal_answer()
+            && self.observation.snapshot().local_delivery == LocalDeliveryState::Completed
+    }
+}
+
 // Only preparation is serialized. Concurrent model requests share the snapshot
 // until all have returned and no sibling is waiting for a tool continuation.
 #[derive(Default)]
 struct ActiveTurn {
     preparing: Arc<AsyncMutex<()>>,
     calls: usize,
-    streams: Vec<(LiveProgress, Option<u64>)>,
+    streams: Vec<ActiveStream>,
     answered: bool,
     forked: bool,
     pending: HashSet<Option<u64>>,
@@ -46,25 +60,28 @@ struct ActiveTurn {
 
 impl ActiveTurn {
     fn finished(&mut self) -> bool {
-        if !self.answered || self.calls != self.streams.len() {
+        if self.calls != self.streams.len() {
             return false;
         }
         // A client can finish several tool steps before the first HTTP EOF.
         // Walk children before parents. Only a tool consumed by a completed
         // continuation can release its own parent here.
-        for (stream, parent) in self.streams.iter().rev() {
-            let Some(tool) = stream.tool_fingerprint() else {
-                return false;
-            };
-            if !self.consumed.contains(&Some(tool)) {
+        for stream in self.streams.iter().rev() {
+            if stream.delivered_answer() {
+                self.answered = true;
+            } else if !stream
+                .progress
+                .tool_fingerprint()
+                .is_some_and(|tool| self.consumed.contains(&Some(tool)))
+            {
                 return false;
             }
-            if parent.is_some() {
-                self.consumed.insert(*parent);
-                self.pending.remove(parent);
+            if stream.parent.is_some() {
+                self.consumed.insert(stream.parent);
+                self.pending.remove(&stream.parent);
             }
         }
-        self.pending.is_empty()
+        self.answered && self.pending.is_empty()
     }
 }
 
@@ -104,8 +121,17 @@ impl Drop for ReplayBranch<'_> {
         if !Arc::ptr_eq(&turn.preparing, &self.preparing) {
             return;
         }
-        if let Some(stream) = &self.stream {
-            turn.streams.retain(|(s, _)| !s.same_stream(stream));
+        if let Some(index) = self.stream.as_ref().and_then(|stream| {
+            turn.streams
+                .iter()
+                .position(|s| s.progress.same_stream(stream))
+        }) {
+            // A transport error after the terminal flush cannot reopen this
+            // turn. It still prevents capture of an incomplete HTTP response.
+            let stream = turn.streams.remove(index);
+            if self.completed.is_none() && stream.delivered_answer() {
+                self.completed = Some(BranchCompletion::Answer);
+            }
         }
         if let Some(completion) = self.completed.take() {
             if self.continuing {
@@ -133,18 +159,13 @@ impl Drop for ReplayBranch<'_> {
             let (scope, id, anchor) = &self.key;
             if finished {
                 self.cache.forget(scope, id, *anchor);
-            } else if let Some(entry) = lock(&self.cache.entries)
-                .iter_mut()
-                .find(|e| e.scope_id == *scope && e.conversation_id == *id && e.anchor == *anchor)
-            {
-                // A single linear tool loop does not need ID matching. Some clients
-                // rewrite IDs when rebuilding history. Track identities across HTTP
-                // gaps only once there are distinct outstanding branches.
-                entry.pending = if turn.forked || turn.pending.len() > 1 {
-                    std::mem::take(&mut turn.pending)
-                } else {
-                    HashSet::new()
-                };
+            } else if !turn.pending.is_empty() && (turn.forked || turn.pending.len() > 1) {
+                // Guidance-only turns have no prepared entry until the first
+                // omission. Save just the fork IDs across gaps in that case.
+                // Linear tool loops still tolerate rewritten IDs.
+                let mut entries = lock(&self.cache.entries);
+                let entry = ReplayCache::entry(&mut entries, scope, id, *anchor, None, u64::MAX);
+                entry.pending = std::mem::take(&mut turn.pending);
             }
             active.remove(&self.key);
         }
@@ -210,47 +231,50 @@ fn fingerprint(id: &str) -> u64 {
 }
 
 impl ReplayCache {
-    pub(crate) fn has_omissions(&self) -> bool {
-        self.has_omissions.load(Ordering::Acquire)
+    // Upstream HTTP EOF can lag behind a locally flushed SSE answer. Retire
+    // that generation before either the guidance or the memory lookup.
+    fn retire_delivered(&self, active: &mut HashMap<TurnKey, ActiveTurn>, key: &TurnKey) {
+        if active.get_mut(key).is_some_and(ActiveTurn::finished) {
+            active.remove(key);
+            self.forget(&key.0, &key.1, key.2);
+        }
     }
 
-    pub(crate) fn omitted_anchor(
+    pub(crate) fn omit_guidance(
         &self,
         scope: &str,
         id: &str,
-        request: &CanonicalRequest,
+        anchor: u64,
+        model: &str,
         exceeds: bool,
-    ) -> Option<u64> {
-        let model = fingerprint(&request.model);
-        if !exceeds {
-            let entries = lock(&self.entries);
-            if !entries.iter().any(|e| {
-                e.omitted_model == Some(model) && e.scope_id == scope && e.conversation_id == id
-            }) {
-                self.has_omissions.store(
-                    entries.iter().any(|e| e.omitted_model.is_some()),
-                    Ordering::Release,
-                );
-                return None;
-            }
+    ) -> bool {
+        if !exceeds && !self.has_omissions.load(Ordering::Acquire) {
+            return false;
         }
-        let anchor = message_anchor(request)?;
+        let model = fingerprint(model);
+        let key = (scope.to_owned(), id.to_owned(), anchor);
+        let mut active = lock(&self.active);
+        self.retire_delivered(&mut active, &key);
         let mut entries = lock(&self.entries);
         if exceeds {
             let entry = Self::entry(&mut entries, scope, id, anchor, None, u64::MAX);
             entry.omitted_model = Some(model);
             self.has_omissions.store(true, Ordering::Release);
-            return Some(anchor);
+            return true;
         }
-        entries
-            .iter()
-            .any(|e| {
-                e.scope_id == scope
-                    && e.conversation_id == id
-                    && e.anchor == anchor
-                    && e.omitted_model == Some(model)
-            })
-            .then_some(anchor)
+        let mut any_omitted = false;
+        for entry in entries.iter().filter(|e| e.omitted_model.is_some()) {
+            any_omitted = true;
+            if entry.scope_id == scope
+                && entry.conversation_id == id
+                && entry.anchor == anchor
+                && entry.omitted_model == Some(model)
+            {
+                return true;
+            }
+        }
+        self.has_omissions.store(any_omitted, Ordering::Release);
+        false
     }
 
     pub(crate) fn branch(
@@ -259,11 +283,12 @@ impl ReplayCache {
         id: &str,
         anchor: u64,
         continuation: Option<&CanonicalRequest>,
-        stream: Option<LiveProgress>,
+        stream: Option<(LiveProgress, ExecutionObservation)>,
     ) -> ReplayBranch<'_> {
         let parent = continuation.and_then(crate::transcript::parent_tool);
         let key = (scope.to_owned(), id.to_owned(), anchor);
         let mut active = lock(&self.active);
+        self.retire_delivered(&mut active, &key);
         let turn = active.entry(key.clone()).or_default();
         if turn.calls == 0 {
             if let Some(entry) = lock(&self.entries)
@@ -275,9 +300,14 @@ impl ReplayCache {
             }
         }
         turn.calls += 1;
-        if let Some(progress) = &stream {
-            turn.streams.push((progress.clone(), parent));
-        }
+        let stream = stream.map(|(progress, observation)| {
+            turn.streams.push(ActiveStream {
+                progress: progress.clone(),
+                observation,
+                parent,
+            });
+            progress
+        });
         ReplayBranch {
             stream,
             cache: self,

@@ -22,6 +22,8 @@ use std::future::Future;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+const BUFFERED_BYTES_PER_WIRE_BYTE: usize = 4;
+
 /// 基于 reqwest 的传输实现：裸 HTTP 直连上游，不经任何厂商 SDK。
 ///
 /// 结果映射（对齐 RFC 失败语义）：
@@ -373,10 +375,23 @@ impl Transport for ReqwestTransport {
                         if !overflowed
                             && (chunk.len() > limit.saturating_sub(body.len())
                                 || !budget.reserve(
-                                    body.len().saturating_add(chunk.len()).saturating_mul(4),
+                                    body.len()
+                                        .saturating_add(chunk.len())
+                                        .saturating_mul(BUFFERED_BYTES_PER_WIRE_BYTE),
                                 ))
                         {
                             if live.is_none() {
+                                if project_sse {
+                                    // Let Drop recover complete usage events even when
+                                    // the same chunk also contains the overflowing tail.
+                                    let end = limit.min(body.len().saturating_add(chunk.len()));
+                                    let charge = end.saturating_mul(BUFFERED_BYTES_PER_WIRE_BYTE);
+                                    let keep =
+                                        budget.reserve_up_to(charge) / BUFFERED_BYTES_PER_WIRE_BYTE;
+                                    body.extend_from_slice(
+                                        &chunk[..keep.saturating_sub(body.len())],
+                                    );
+                                }
                                 // 已送达且部分计费：不重发，向上标记不确定。
                                 return SendOutcome::IncompleteResponse {
                                     reason: SendIndeterminateReason::BufferLimitExceeded,

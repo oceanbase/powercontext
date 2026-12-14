@@ -197,7 +197,7 @@ impl EvidenceSink for AuxiliaryEvidence<'_> {
 enum CallPurpose<'a> {
     Turn {
         replay_identity: Option<&'a str>,
-        omitted_anchor: Option<u64>,
+        guidance_anchor: Option<u64>,
     },
     Disambiguation,
 }
@@ -363,20 +363,17 @@ where
         self
     }
 
-    /// Avoid computing headerless history IDs solely for guidance on the common path.
-    pub fn has_guidance_omissions(&self) -> bool {
-        self.replays.has_omissions()
-    }
-
     /// Keep optional guidance omitted for the lifetime of the original turn snapshot.
-    pub fn omitted_guidance_anchor(
+    pub fn omit_turn_guidance(
         &self,
         scope: &str,
         id: &str,
-        request: &CanonicalRequest,
+        anchor: u64,
+        model: &str,
         exceeds: bool,
-    ) -> Option<u64> {
-        self.replays.omitted_anchor(scope, id, request, exceeds)
+    ) -> bool {
+        self.replays
+            .omit_guidance(scope, id, anchor, model, exceeds)
     }
 
     pub fn capture_stats(&self) -> CaptureStats {
@@ -547,7 +544,8 @@ where
             .await
     }
 
-    /// Preserve the pre-omission anchor for cleanup only, without preparing or replaying context.
+    /// Track guidance across tool branches even when context injection is disabled or omitted.
+    /// When supplied, the anchor must come from the guided request before any omission.
     pub async fn run_with_turn_replay<R: WireRenderer>(
         &self,
         control: RequestControl,
@@ -555,7 +553,7 @@ where
         renderer: &R,
         evidence: &dyn EvidenceSink,
         replay_identity: Option<&str>,
-        omitted_anchor: Option<u64>,
+        guidance_anchor: Option<u64>,
     ) -> ManagedOutcome {
         self.run_call(
             control,
@@ -564,7 +562,7 @@ where
             evidence,
             CallPurpose::Turn {
                 replay_identity,
-                omitted_anchor,
+                guidance_anchor,
             },
         )
         .await
@@ -635,24 +633,30 @@ where
         let pristine_request = call.request.clone();
         // 回合类型只由原始请求尾部决定；在重放与准备之前判定一次，供证据、计数与召回决策共用。
         let kind = turn_kind(&pristine_request, renderer.message_list_key());
-        let (replay_identity, omitted_anchor, max_attempts) = match purpose {
+        let (replay_identity, guidance_anchor, max_attempts) = match purpose {
             CallPurpose::Turn {
                 replay_identity,
-                omitted_anchor,
+                guidance_anchor,
             } => {
                 recording.turn_kind(kind);
                 self.turn_counters.record(kind);
                 tracing::debug!(turn_kind = kind.as_str(), "gateway request turn classified");
-                (replay_identity, omitted_anchor, self.max_attempts.get())
+                (replay_identity, guidance_anchor, self.max_attempts.get())
             }
             CallPurpose::Disambiguation => (None, None, 1),
         };
 
         let conversation = call.conversation_id.clone();
         let identity = conversation.as_deref().or(replay_identity);
-        let replay = identity
-            .filter(|_| call.inject_context)
-            .and_then(|id| Some((id, message_anchor(&pristine_request)?)));
+        let turn = identity.and_then(|id| {
+            let anchor = match guidance_anchor {
+                Some(anchor) => anchor,
+                None if call.inject_context => message_anchor(&pristine_request)?,
+                None => return None,
+            };
+            Some((id, anchor))
+        });
+        let replay = turn.filter(|_| call.inject_context);
         let mut refreshed = false;
         // Core 使已重放的块失效后，本请求需要重新准备一次；`refreshed` 保证每个请求至多刷新一次。
         let mut recall = RecallPolicy {
@@ -666,18 +670,17 @@ where
                 .then_some(evidence),
         };
         let independent = self.independent();
-        let mut branch = replay
-            .or(identity.zip(omitted_anchor))
-            .filter(|_| independent)
-            .map(|(id, anchor)| {
-                self.replays.branch(
-                    &call.scope_id,
-                    id,
-                    anchor,
-                    (kind == TurnKind::ToolContinuation).then_some(&pristine_request),
-                    call.live.as_ref().map(|live| live.progress()),
-                )
-            });
+        let mut branch = turn.filter(|_| independent).map(|(id, anchor)| {
+            self.replays.branch(
+                &call.scope_id,
+                id,
+                anchor,
+                (kind == TurnKind::ToolContinuation).then_some(&pristine_request),
+                call.live
+                    .as_ref()
+                    .map(|live| (live.progress(), execution.lifecycle().observation())),
+            )
+        });
         let list_key = renderer.message_list_key();
         let (payload, mut managed) = loop {
             if let Err(stop) = execution.checkpoint() {
@@ -877,6 +880,7 @@ where
         if let Some(live) = &live {
             recording.live(live.progress());
         }
+        let requested_choices = crate::transcript::requested_chat_choices(&call.request);
         let raw = {
             let mut attempt: u32 = 0;
             loop {
@@ -908,10 +912,7 @@ where
                     .send_attempt(
                         send,
                         !call.prepared_contexts.is_empty(),
-                        call.request
-                            .passthrough_fields
-                            .as_ref()
-                            .and_then(|fields| fields.get("n")?.as_u64()),
+                        requested_choices,
                         execution,
                         recording,
                     )
@@ -1021,9 +1022,18 @@ where
                 let output = recording
                     .take_stream_projection()
                     .unwrap_or_else(|| raw.body.clone());
-                let state = crate::transcript::response_state(&output, list_key);
+                let state = crate::transcript::response_state(
+                    &output,
+                    list_key,
+                    requested_choices.unwrap_or(1),
+                );
                 if recording.stream_complete().is_none() {
                     evidence.record_protocol_completion(state.complete);
+                    // A JSON fallback must be complete before ingress can synthesize [DONE].
+                    // The model already received the request, so never retry it.
+                    if list_key == "messages" && call.request.stream && !state.complete {
+                        return ManagedOutcome::SendIndeterminate;
+                    }
                 }
                 let terminal = recording.stream_terminal().unwrap_or(state.terminal)
                     && recording.stream_complete() != Some(false);

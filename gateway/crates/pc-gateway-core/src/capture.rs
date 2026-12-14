@@ -123,7 +123,8 @@ pub(crate) fn keep_prefix(
             "output_tokens",
         ),
         "messages" => {
-            // Replay only a single completed text choice as a Chat assistant message.
+            // Chat prefix replay can only reproduce an assistant content string.
+            // Keep other visible channels in the Source for ordinary extraction.
             let [choice] = response.get("choices")?.as_array()?.as_slice() else {
                 return None;
             };
@@ -131,6 +132,8 @@ pub(crate) fn keep_prefix(
             let text = message.get("content")?.as_str()?;
             if choice.get("finish_reason")?.as_str()? != "stop"
                 || message.get("role")?.as_str()? != "assistant"
+                || !message["audio"].is_null()
+                || message["refusal"].as_str().is_some_and(|s| !s.is_empty())
                 || text.trim().is_empty()
             {
                 return None;

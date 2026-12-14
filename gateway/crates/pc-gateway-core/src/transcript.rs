@@ -24,7 +24,9 @@
 
 use crate::capture_coverage::declaration;
 use crate::turn_message::last_user_index;
-use pc_gateway_protocol::{tool_fingerprint, CanonicalMessage, CanonicalRequest, Role, SseFramer};
+use pc_gateway_protocol::{
+    tool_fingerprint, CanonicalMessage, CanonicalRequest, Role, SseFramer, StreamProjection,
+};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -157,12 +159,54 @@ pub(crate) struct ResponseState {
     pub tool: Option<u64>,
 }
 
-pub(crate) fn response_state(bytes: &[u8], list_key: &str) -> ResponseState {
+pub(crate) fn requested_chat_choices(request: &CanonicalRequest) -> Option<u64> {
+    request.passthrough_fields.as_ref()?.get("n")?.as_u64()
+}
+
+#[derive(serde::Deserialize)]
+struct ChatChoice<M> {
+    index: Option<u64>,
+    finish_reason: Option<String>,
+    message: Option<M>,
+}
+
+impl<M> ChatChoice<M> {
+    fn complete(&self) -> bool {
+        self.message.is_some()
+            && self
+                .finish_reason
+                .as_deref()
+                .is_some_and(pc_gateway_protocol::valid_chat_finish)
+    }
+}
+
+/// Sort only the parsed choices, never the provider's wire response. The
+/// requested count is untrusted and must not determine allocation size.
+fn primary_choice<M>(mut choices: Vec<ChatChoice<M>>, expected: u64) -> Option<ChatChoice<M>> {
+    if choices.len() as u64 != expected.max(1) {
+        return None;
+    }
+    if choices.len() == 1 {
+        // Some compatible providers omit the index when only one answer exists.
+        return choices
+            .pop()
+            .filter(|choice| choice.index.unwrap_or(0) == 0);
+    }
+    choices.sort_unstable_by_key(|choice| choice.index);
+    for (index, choice) in choices.iter().enumerate() {
+        if choice.index != Some(index as u64) || !choice.complete() {
+            return None;
+        }
+    }
+    choices.into_iter().next()
+}
+
+pub(crate) fn response_state(bytes: &[u8], list_key: &str, expected: u64) -> ResponseState {
     #[derive(serde::Deserialize)]
     struct Response {
         status: Option<String>,
         output: Option<Vec<Item>>,
-        choices: Option<Vec<Choice>>,
+        choices: Option<Vec<ChatChoice<Message>>>,
     }
     #[derive(serde::Deserialize)]
     struct Item {
@@ -175,11 +219,6 @@ pub(crate) fn response_state(bytes: &[u8], list_key: &str) -> ResponseState {
     #[derive(serde::Deserialize)]
     struct Tool {
         id: Option<String>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Choice {
-        finish_reason: Option<String>,
-        message: Option<Message>,
     }
     #[derive(serde::Deserialize)]
     struct Message {
@@ -227,13 +266,11 @@ pub(crate) fn response_state(bytes: &[u8], list_key: &str) -> ResponseState {
     } else {
         let Some(choice) = response
             .choices
-            .as_deref()
-            .and_then(|choices| choices.first())
+            .and_then(|choices| primary_choice(choices, expected))
         else {
             return ResponseState::default();
         };
-        let complete = choice.message.is_some()
-            && choice.finish_reason.as_ref().is_some_and(|s| !s.is_empty());
+        let complete = choice.complete();
         let terminal = choice.finish_reason.as_deref() == Some("stop")
             && choice.message.as_ref().is_some_and(|m| {
                 m.function_call.is_none() && m.tool_calls.as_ref().is_none_or(Vec::is_empty)
@@ -289,13 +326,14 @@ pub(crate) fn turn_transcript_limited(
     let mime = content_type.split(';').next()?.trim();
     let (final_steps, assistant) = if is_responses(list_key) {
         responses_final(&serde_json::from_str(response).ok()?)?
-    } else if mime.eq_ignore_ascii_case("text/event-stream") {
-        (Vec::new(), chat_stream_final_text(response)?)
     } else {
-        (
-            Vec::new(),
-            chat_final_text(&serde_json::from_str(response).ok()?)?,
-        )
+        let expected = requested_chat_choices(request).unwrap_or(1);
+        let text = if mime.eq_ignore_ascii_case("text/event-stream") {
+            chat_stream_final_text(response, expected)?
+        } else {
+            chat_final_text(response.as_bytes(), expected)?
+        };
+        (Vec::new(), text)
     };
     let start = last_user_index(request)?;
     let user = parts_text(&request.messages[start].content);
@@ -451,13 +489,50 @@ fn fit(mut entry: Value, budget: usize, char_budget: usize) -> Option<Vec<Value>
     (!pieces.is_empty()).then_some(pieces)
 }
 
-/// Chat 终止响应：第一个 choice 的消息既没有 `tool_calls`，也没有旧式的 `function_call`。
-fn chat_final_text(response: &Value) -> Option<String> {
-    let message = response.get("choices")?.get(0)?.get("message")?;
-    if chat_has_tool_call(message) {
+/// Only the primary answer ends a Chat turn, regardless of wire order.
+fn chat_final_text(response: &[u8], expected: u64) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Chat {
+        choices: Vec<ChatChoice<Value>>,
+    }
+    let chat = serde_json::from_slice::<Chat>(response).ok()?;
+    let choice = primary_choice(chat.choices, expected)?;
+    let message = choice.message.as_ref()?;
+    if !message.is_object()
+        || choice
+            .finish_reason
+            .as_deref()
+            .is_some_and(|reason| reason != "stop")
+        || chat_has_tool_call(message)
+    {
         return None;
     }
-    Some(content_text(message.get("content")))
+    chat_message_text(message)
+}
+
+/// Preserve each visible channel without promoting audio or refusals to
+/// ordinary Chat content. A missing transcript would make the Source partial.
+fn chat_message_text(message: &Value) -> Option<String> {
+    let mut text = content_text(message.get("content"));
+    let mut append = |part: &str| {
+        if !part.is_empty() {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(part);
+        }
+    };
+    if !message["audio"].is_null() {
+        let transcript = message["audio"]["transcript"].as_str()?;
+        if transcript.trim().is_empty() {
+            return None;
+        }
+        append(transcript);
+    }
+    if !message["refusal"].is_null() {
+        append(message["refusal"].as_str()?);
+    }
+    Some(text)
 }
 
 fn chat_has_tool_call(message: &Value) -> bool {
@@ -469,53 +544,22 @@ fn chat_has_tool_call(message: &Value) -> bool {
 }
 
 /// Project the primary choice of an approved Chat stream once it has a terminal finish reason.
-fn chat_stream_final_text(response: &str) -> Option<String> {
+fn chat_stream_final_text(response: &str, expected: u64) -> Option<String> {
     let response = response.strip_prefix('\u{feff}').unwrap_or(response);
     let mut framer = SseFramer::default();
-    let mut text = String::new();
-    let mut finished = false;
-    let mut done = false;
+    let mut projection = StreamProjection::default();
+    projection.expect_chat_choices(expected);
     for line in response.split_inclusive('\n') {
         if !matches!(line, "\n" | "\r\n") {
             framer.push(line.as_bytes());
             continue;
         }
-        // Dispatch only blank-line-terminated events, one block at a time.
+        // Use the same completed-event projection as independent Chat delivery.
         for event in framer.finish() {
-            if done || event.event.as_deref() == Some("error") {
-                return None;
-            }
-            if event.data == "[DONE]" {
-                done = true;
-                continue;
-            }
-            let chunk: Value = serde_json::from_slice(&event.data).ok()?;
-            for choice in chunk.get("choices")?.as_array()? {
-                if choice.get("index")?.as_u64()? != 0 {
-                    continue;
-                }
-                let delta = &choice["delta"];
-                if finished || chat_has_tool_call(delta) {
-                    return None;
-                }
-                match &delta["content"] {
-                    Value::String(part) => text.push_str(part),
-                    Value::Null => {}
-                    _ => return None,
-                }
-                match &choice["finish_reason"] {
-                    Value::Null => {}
-                    Value::String(reason)
-                        if matches!(reason.as_str(), "stop" | "length" | "content_filter") =>
-                    {
-                        finished = true
-                    }
-                    _ => return None,
-                }
-            }
+            projection.event(event.event.as_deref().unwrap_or_default(), &event.data);
         }
     }
-    finished.then_some(text)
+    chat_final_text(&projection.into_response()?, expected)
 }
 
 /// Responses 条目按语义分类。
@@ -883,6 +927,36 @@ mod tests {
     fn single(projection: &TurnProjection) -> Value {
         assert_eq!(projection.parts.len(), 1);
         serde_json::from_str(&projection.parts[0]).unwrap()
+    }
+
+    #[test]
+    fn chat_audio_needs_a_transcript_for_complete_capture_in_both_formats() {
+        let request = chat_turn(&[]);
+        for transcript in [Some("spoken answer"), None, Some(" ")] {
+            let message = serde_json::json!({
+                "role":"assistant", "content":null,
+                "audio":{"data":"YWJj","id":"audio-1","transcript":transcript}
+            });
+            let json = serde_json::json!({"choices":[{
+                "index":0, "message":message, "finish_reason":"stop"
+            }]});
+            let chunk = serde_json::json!({"choices":[{
+                "index":0, "delta":message, "finish_reason":"stop"
+            }]});
+            let stream = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+            for (body, mime) in [
+                (json.to_string(), "application/json"),
+                (stream, "text/event-stream"),
+            ] {
+                let captured =
+                    turn_transcript(&request, &body, mime, "messages", MAX_SOURCE_TOKENS);
+                if transcript == Some("spoken answer") {
+                    assert_eq!(single(&captured.unwrap())["assistant"], "spoken answer");
+                } else {
+                    assert!(captured.is_none());
+                }
+            }
+        }
     }
 
     #[test]

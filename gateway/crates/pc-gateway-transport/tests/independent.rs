@@ -324,6 +324,50 @@ async fn interrupted_buffered_chat_preserves_only_the_last_complete_usage_event(
 }
 
 #[tokio::test]
+async fn buffered_chat_counts_complete_usage_in_the_chunk_that_exceeds_either_limit() {
+    let early = json!({"prompt_tokens":10,"completion_tokens":1});
+    let latest = json!({"prompt_tokens":17,"completion_tokens":5});
+    let events = format!(
+        "data: {{\"choices\":[],\"usage\":{early}}}\n\ndata: {{\"choices\":[],\"usage\":{latest}}}\n\n"
+    );
+    // Both events fit in one KiB of charged memory. A third event lies beyond it.
+    let wire = format!(
+        "{events}: {}\n\ndata: {{\"usage\":{{\"prompt_tokens\":99}}}}\n\ndata: [DONE]\n\n",
+        "x".repeat(256)
+    );
+    for (kib, limit, expected) in [
+        (2, events.len(), Some(&latest)),
+        (2, events.len() - 1, Some(&early)),
+        (1, usize::MAX, Some(&latest)),
+        (0, usize::MAX, None),
+    ] {
+        let budget = Arc::new(Semaphore::new(kib));
+        let (outcome, observation) = independent_stream(
+            ReqwestTransport::default()
+                .with_buffer_limit(limit)
+                .with_response_budget(budget.clone()),
+            "chat/completions",
+            &wire,
+            None,
+            false,
+        )
+        .await;
+        assert!(matches!(
+            outcome,
+            SendOutcome::IncompleteResponse {
+                reason: SendIndeterminateReason::BufferLimitExceeded,
+                ..
+            }
+        ));
+        assert_eq!(observation.stream_usage.as_ref(), expected);
+        assert_eq!(observation.stream_complete, Some(false));
+        assert!(observation.stream_projection.is_none());
+        assert!(observation.stream_terminal.is_none());
+        assert_eq!(budget.available_permits(), kib);
+    }
+}
+
+#[tokio::test]
 async fn buffered_chat_keeps_reported_usage_on_cancellation_and_budget_exhaustion() {
     for cancel in [true, false] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -53,6 +53,9 @@ pub struct StreamProjection {
 #[derive(Default)]
 struct ChatChoice {
     text: String,
+    audio_transcript: Option<String>,
+    refusal: Option<String>,
+    unreadable_text: bool,
     tools: BTreeMap<u64, Value>,
     function: Value,
     finish: Option<String>,
@@ -75,6 +78,12 @@ fn function_delta(function: &mut Value, delta: &Value) -> Option<()> {
 }
 
 impl ChatChoice {
+    fn text_bytes(&self) -> usize {
+        self.text.len()
+            + self.audio_transcript.as_ref().map_or(0, String::len)
+            + self.refusal.as_ref().map_or(0, String::len)
+    }
+
     fn push(
         &mut self,
         choice: &Value,
@@ -83,6 +92,21 @@ impl ChatChoice {
         let delta = &choice["delta"];
         if let Some(part) = delta.get("content").filter(|value| !value.is_null()) {
             self.text.push_str(part.as_str()?);
+        }
+        // Only retain the transcript. An audio reply without one must remain
+        // distinguishable from an ordinary text reply, even if it includes text.
+        if !delta["audio"].is_null() {
+            let transcript = self.audio_transcript.get_or_insert_default();
+            match &delta["audio"]["transcript"] {
+                Value::String(part) => transcript.push_str(part),
+                Value::Null if delta["audio"].is_object() => {}
+                _ => self.unreadable_text = true,
+            }
+        }
+        match &delta["refusal"] {
+            Value::String(part) => self.refusal.get_or_insert_default().push_str(part),
+            Value::Null => {}
+            _ => self.unreadable_text = true,
         }
         if let Some(tools) = delta.get("tool_calls").filter(|v| !v.is_null()) {
             for tool in tools.as_array()? {
@@ -112,7 +136,16 @@ impl ChatChoice {
 
     fn finish(self, index: u64) -> Option<Value> {
         let reason = self.finish?;
+        if self.unreadable_text {
+            return None;
+        }
         let mut message = json!({"role":"assistant","content":self.text});
+        if let Some(transcript) = self.audio_transcript {
+            message["audio"]["transcript"] = Value::String(transcript);
+        }
+        if let Some(refusal) = self.refusal {
+            message["refusal"] = Value::String(refusal);
+        }
         if !self.tools.is_empty() {
             message["tool_calls"] = Value::Array(self.tools.into_values().collect());
         } else if reason == "tool_calls" {
@@ -127,7 +160,8 @@ impl ChatChoice {
     }
 }
 
-fn valid_finish(reason: &str) -> bool {
+/// Recognized Chat choice finishes, shared by JSON replies and streamed deltas.
+pub fn valid_finish(reason: &str) -> bool {
     matches!(
         reason,
         "stop" | "length" | "content_filter" | "tool_calls" | "function_call"
@@ -334,13 +368,13 @@ impl StreamProjection {
                         .saturating_add(std::mem::size_of::<ChatChoice>());
                 }
                 let current = self.chat.entry(index).or_default();
-                let before = current.text.len();
+                let before = current.text_bytes();
                 current.push(choice, (index == 0).then_some(&mut self.tool))?;
                 let tool = !current.tools.is_empty() || !choice["delta"]["function_call"].is_null();
                 let added = if tool || !current.function.is_null() {
                     bytes
                 } else {
-                    current.text.len() - before
+                    current.text_bytes() - before
                 };
                 self.retained = self.retained.saturating_add(added);
                 self.observe_choice(index, choice["finish_reason"].as_str(), tool)?;

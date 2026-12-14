@@ -787,28 +787,32 @@ async fn ingress_model(
             .renderer
             .render(&canonical, None)
             .is_ok_and(|payload| payload.bytes.len() > routes.max_body_bytes);
-    let check_omission = independent
-        && steering.is_some()
-        && (exceeds_limit || routes.executor.has_guidance_omissions());
+    let track_guidance = independent && steering.is_some();
     // Independent capture also orders headerless turns by their opening history.
     let sediment = state.sediment && !internal;
     let history_id = if conversation.is_none()
-        && (injection_enabled || check_omission || (independent && sediment))
+        && (injection_enabled || track_guidance || (independent && sediment))
     {
         history_conversation_id(&canonical, &format)
     } else {
         None
     };
-    let omitted_anchor = conversation
-        .as_deref()
-        .or(history_id.as_deref())
-        .filter(|_| check_omission)
-        .and_then(|id| {
-            routes
-                .executor
-                .omitted_guidance_anchor(scope_id, id, &canonical, exceeds_limit)
-        });
-    let omitted = exceeds_limit || omitted_anchor.is_some();
+    let identity = conversation.as_deref().or(history_id.as_deref());
+    // Identify the original guided history before any omission. A later tool
+    // result can exceed the limit even when memory injection is off.
+    let guidance_anchor = identity
+        .filter(|_| track_guidance)
+        .and_then(|_| pc_gateway_core::message_anchor(&canonical));
+    let omitted = match identity.zip(guidance_anchor) {
+        Some((id, anchor)) => routes.executor.omit_turn_guidance(
+            scope_id,
+            id,
+            anchor,
+            &canonical.model,
+            exceeds_limit,
+        ),
+        None => exceeds_limit,
+    };
     if omitted {
         if exceeds_limit {
             tracing::warn!("optional guidance and memory omitted at the model input limit");
@@ -913,7 +917,7 @@ async fn ingress_model(
                     &channel.renderer,
                     telemetry.as_ref(),
                     history_id.as_deref(),
-                    omitted_anchor,
+                    guidance_anchor,
                 )
                 .await;
             let _ = finished.send(outcome);
@@ -941,7 +945,7 @@ async fn ingress_model(
             &channel.renderer,
             telemetry,
             history_id.as_deref(),
-            omitted_anchor,
+            guidance_anchor,
         )
         .await;
     model_response(outcome, format, client_stream, independent, telemetry)

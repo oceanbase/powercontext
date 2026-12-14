@@ -52,6 +52,7 @@ struct Peer {
     prepares: AtomicUsize,
     next_tool: Mutex<Option<&'static str>>,
     chat_stream: Mutex<Option<&'static str>>,
+    chat_json: Mutex<Option<Value>>,
     requests: Mutex<Vec<Value>>,
     writes: Mutex<Vec<Value>>,
     finish: Notify,
@@ -105,6 +106,9 @@ async fn chat_provider(State(peer): State<Arc<Peer>>, Json(body): Json<Value>) -
     if let Some(stream) = peer.chat_stream.lock().unwrap().take() {
         return chat_stream(peer.clone(), stream.to_owned());
     }
+    if let Some(reply) = peer.chat_json.lock().unwrap().take() {
+        return Json(reply).into_response();
+    }
     let tool = peer.next_tool.lock().unwrap().take();
     let (mut message, finish) = match tool {
         Some(id) => (chat_tool(id), "tool_calls"),
@@ -116,7 +120,9 @@ async fn chat_provider(State(peer): State<Arc<Peer>>, Json(body): Json<Value>) -
         }]}))
         .into_response();
     }
-    message["tool_calls"][0]["index"] = json!(0);
+    if tool.is_some() {
+        message["tool_calls"][0]["index"] = json!(0);
+    }
     let event = json!({"id":"chat-1","object":"chat.completion.chunk","model":"x",
         "choices":[{"index":0,"delta":message,"finish_reason":finish}]});
     chat_stream(peer, format!("data: {event}\n\ndata: [DONE]\n\n"))
@@ -555,6 +561,76 @@ async fn an_unreachable_explicit_proxy_names_the_problem_without_exposing_its_ur
 }
 
 #[tokio::test]
+async fn chat_json_requires_all_requested_finishes_and_captures_index_zero() {
+    let gw = Gateway::start(Some(4096)).await;
+    let send = |n: u64, stream: bool, choices: Value| {
+        *gw.peer.chat_json.lock().unwrap() = Some(json!({"choices":choices}));
+        gw.request("chat/completions")
+            .header("x-powercontext-conversation-id", "choices")
+            .json(
+                &json!({"model":"x", "messages":[{"role":"user","content":"question"}],
+                "stream":stream, "n":n, "prompt_cache_key":"stable"}),
+            )
+            .send()
+    };
+    let first = json!({"index":0,"message":{"role":"assistant","content":"primary"},"finish_reason":"stop"});
+    let second =
+        json!({"index":1,"message":{"role":"assistant","content":"other"},"finish_reason":"stop"});
+    let mut unfinished = second.clone();
+    unfinished["finish_reason"] = Value::Null;
+    let incomplete = [
+        (2, json!([first])),
+        (2, json!([first, unfinished])),
+        (2, json!([first, first])),
+        (u64::MAX, json!([first])),
+    ];
+    let requests = incomplete.len() + 3;
+    for (n, choices) in incomplete {
+        let response = send(n, true, choices).await.unwrap();
+        assert_eq!(response.status(), 502);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["decision"],
+            "send_indeterminate"
+        );
+    }
+    // Preserve ordinary JSON on the wire, but never persist an incomplete result.
+    let plain = send(2, false, json!([first])).await.unwrap();
+    assert_eq!(plain.status(), 200);
+    assert_eq!(
+        plain.json::<Value>().await.unwrap()["choices"],
+        json!([first])
+    );
+    let reverse = send(2, true, json!([second, first])).await.unwrap();
+    assert_eq!(reverse.status(), 200);
+    let wire = reverse.text().await.unwrap();
+    assert!(wire.ends_with("data: [DONE]\n\n"));
+    let chunk: Value =
+        serde_json::from_str(wire.lines().next().unwrap().strip_prefix("data: ").unwrap()).unwrap();
+    assert_eq!(chunk["choices"][0]["index"], 1);
+    wait_for_writes(&gw.peer, 1).await;
+    gw.peer.accept.notify_one();
+
+    // Single-choice compatible providers may omit the index.
+    let mut single = first.clone();
+    single.as_object_mut().unwrap().remove("index");
+    let response = send(1, true, json!([single])).await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert!(response.text().await.unwrap().ends_with("data: [DONE]\n\n"));
+    wait_for_writes(&gw.peer, 2).await;
+    gw.peer.accept.notify_one();
+    let writes = gw.peer.writes.lock().unwrap();
+    let primary = &writes[0]["sources"][0];
+    let transcript: Value = serde_json::from_str(primary["content"].as_str().unwrap()).unwrap();
+    assert_eq!(transcript["assistant"], "primary");
+    assert!(primary["metadata"].get("prefix_handle").is_none());
+    assert!(writes[1]["sources"][0]["metadata"]["prefix_handle"].is_string());
+    let sent = gw.peer.requests.lock().unwrap();
+    assert_eq!(sent.len(), requests);
+    assert!(sent.iter().all(|r| r["prompt_cache_key"] == "stable"));
+    assert_eq!(gw.peer.checks.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn chat_guidance_yields_to_the_rendered_size_of_a_tool_history() {
     let gw = Gateway::configured(Some(65_536), "direct", "on", "off", false).await;
     let mut messages = vec![json!({"role":"user","content":"q".repeat(2386)})];
@@ -772,6 +848,54 @@ async fn consumed_tool_streams_do_not_hold_the_next_turn_open_until_http_eof() {
 }
 
 #[tokio::test]
+async fn delivered_answers_retire_replay_before_http_eof() {
+    let gw = Gateway::configured(Some(4096), "direct", "off", "on", false).await;
+    let answer = gw.chat_step(&[], None, true).await;
+    // The next question and tool result straddle the old response's HTTP EOF.
+    gw.chat_step(&[], Some("next"), false).await;
+    gw.peer.eof.notify_one();
+    answer.bytes().await.unwrap();
+    gw.chat_step(&[("next", 4)], None, false).await;
+    gw.chat_step(&[], None, false).await;
+    let requests = gw.peer.requests.lock().unwrap();
+    for (request, generation) in requests.iter().zip([1, 2, 2, 3]) {
+        assert_eq!(
+            request["messages"][0]["content"],
+            format!("memo-{generation}\n\nquestion")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_flushed_chat_error_after_stop_does_not_retire_replay() {
+    let gw = Gateway::configured(Some(4096), "direct", "off", "on", false).await;
+    *gw.peer.chat_stream.lock().unwrap() = Some(concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"draft\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "event: error\ndata: failed\n\ndata: [DONE]\n\n"
+    ));
+    let failed = gw.chat_step(&[], None, true).await;
+    gw.chat_step(&[], None, false).await;
+    gw.peer.eof.notify_one();
+    failed.bytes().await.unwrap();
+    let requests = gw.peer.requests.lock().unwrap();
+    assert_eq!(requests[1]["messages"][0]["content"], "memo-1\n\nquestion");
+}
+
+#[tokio::test]
+async fn delivered_tool_answers_retire_omissions_before_http_eof() {
+    let gw = Gateway::configured(Some(1024), "direct", "on", "on", false).await;
+    gw.chat_step(&[], Some("a"), false).await;
+    let answer = gw.chat_step(&[("a", 640)], None, true).await;
+    gw.chat_step(&[], None, false).await;
+    gw.peer.eof.notify_one();
+    answer.bytes().await.unwrap();
+    let requests = gw.peer.requests.lock().unwrap();
+    assert_eq!(requests[1]["messages"][0]["role"], "user");
+    assert_eq!(requests[2]["messages"][0]["role"], "system");
+    assert!(requests[2].to_string().contains("memo-2"));
+}
+
+#[tokio::test]
 async fn late_tool_stream_eof_does_not_revive_a_completed_turn() {
     let gw = Gateway::configured(Some(4096), "direct", "off", "on", false).await;
     let parent = gw.chat_step(&[], Some("a"), true).await;
@@ -782,6 +906,28 @@ async fn late_tool_stream_eof_does_not_revive_a_completed_turn() {
     let requests = gw.peer.requests.lock().unwrap();
     assert_eq!(requests[1]["messages"][0]["content"], "memo-1\n\nquestion");
     assert_eq!(requests[2]["messages"][0]["content"], "memo-2\n\nquestion");
+}
+
+#[tokio::test]
+async fn guidance_only_forks_survive_until_both_tool_results_finish() {
+    for [large, small] in [["a", "b"], ["b", "a"]] {
+        let gw = Gateway::configured(Some(1024), "direct", "on", "off", false).await;
+        let first = gw.chat_step(&[], Some("a"), true).await;
+        gw.chat_step(&[], Some("b"), false).await;
+        gw.peer.eof.notify_one();
+        first.bytes().await.unwrap();
+        gw.chat_step(&[(large, 640)], None, false).await;
+        gw.chat_step(&[(small, 4)], None, false).await;
+        gw.chat_step(&[], None, false).await;
+        let requests = gw.peer.requests.lock().unwrap();
+        let roles = requests
+            .iter()
+            .map(|r| r["messages"][0]["role"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(roles, ["system", "system", "user", "user", "system"]);
+        assert_eq!(gw.peer.prepares.load(Ordering::SeqCst), 0);
+        assert_eq!(gw.peer.checks.load(Ordering::SeqCst), 0);
+    }
 }
 
 #[tokio::test]
@@ -1057,4 +1203,60 @@ async fn a_missing_requested_chat_choice_is_incomplete_even_after_done() {
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0]["n"], 2);
     assert_eq!(requests[1]["n"], 1);
+}
+
+#[tokio::test]
+async fn chat_capture_preserves_spoken_text_without_replaying_a_partial_answer() {
+    let gw = Gateway::start(Some(4096)).await;
+    let missing = concat!(
+        r#"data: {"choices":[{"index":0,"delta":{"content":"partial","audio":{"data":"YWJj"}},"finish_reason":"stop"}]}"#,
+        "\n\ndata: [DONE]\n\n"
+    );
+    let spoken = concat!(
+        r#"data: {"choices":[{"index":0,"delta":{"content":"intro","audio":{"id":"a","transcript":"hello "}}}]}"#,
+        "\n\n",
+        r#"data: {"choices":[{"index":0,"delta":{"audio":{"data":"YWJj","transcript":"world"}},"finish_reason":"stop"}]}"#,
+        "\n\n",
+        r#"data: {"choices":[{"index":0,"delta":{"audio":{"expires_at":1924567890}}}]}"#,
+        "\n\ndata: [DONE]\n\n"
+    );
+    let refusal = concat!(
+        r#"data: {"choices":[{"index":0,"delta":{"content":"sorry","refusal":"cannot "}}]}"#,
+        "\n\n",
+        r#"data: {"choices":[{"index":0,"delta":{"refusal":"comply"},"finish_reason":"stop"}]}"#,
+        "\n\ndata: [DONE]\n\n"
+    );
+    // Writes for this conversation are ordered. A partial write would appear
+    // before the complete answer and block it until explicitly acknowledged.
+    for (question, stream) in [("first", missing), ("second", spoken), ("third", refusal)] {
+        *gw.peer.chat_stream.lock().unwrap() = Some(stream);
+        let response = gw
+            .request("chat/completions")
+            .header("x-powercontext-conversation-id", "audio")
+            .json(
+                &json!({"model":"x","messages":[{"role":"user","content":question}],"stream":true}),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        gw.peer.eof.notify_one();
+        assert_eq!(response.bytes().await.unwrap().as_ref(), stream.as_bytes());
+    }
+    for (index, expected) in ["intro\nhello world", "sorry\ncannot comply"]
+        .iter()
+        .enumerate()
+    {
+        wait_for_writes(&gw.peer, index + 1).await;
+        let writes = gw.peer.writes.lock().unwrap();
+        let source = &writes[index]["sources"][0];
+        let content: Value = serde_json::from_str(source["content"].as_str().unwrap()).unwrap();
+        assert_eq!(content["assistant"], *expected);
+        assert_eq!(
+            source["metadata"]["powercontext_capture_coverage"]["status"],
+            "complete"
+        );
+        assert!(source["metadata"].get("prefix_handle").is_none());
+        gw.peer.accept.notify_one();
+    }
 }

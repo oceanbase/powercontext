@@ -52,6 +52,7 @@ pub struct LiveResponse {
 struct LiveShared {
     content_type: OnceLock<String>,
     tool: OnceLock<u64>,
+    terminal_answer: AtomicBool,
     complete: AtomicBool,
 }
 
@@ -109,7 +110,12 @@ impl LiveOutput {
         if let Some(id) = projection.and_then(|stream| stream.tool_fingerprint()) {
             let _ = self.shared.tool.set(id);
         }
-        if projection.is_some_and(|stream| stream.terminal() == Some(true)) {
+        // A later error or malformed event can invalidate an earlier stop.
+        let terminal_answer = projection.is_some_and(|stream| stream.terminal() == Some(true));
+        self.shared
+            .terminal_answer
+            .store(terminal_answer, Ordering::Release);
+        if terminal_answer {
             if let Some(callback) = &self.before_terminal {
                 callback();
             }
@@ -129,6 +135,11 @@ impl LiveProgress {
 
     pub fn tool_fingerprint(&self) -> Option<u64> {
         self.0.tool.get().copied()
+    }
+
+    /// The provider ended the turn. Local delivery still requires a successful flush.
+    pub fn terminal_answer(&self) -> bool {
+        self.0.terminal_answer.load(Ordering::Acquire)
     }
 
     /// 已经有响应正文从出口交给调用方。
