@@ -129,14 +129,17 @@ cargo test --locked --manifest-path gateway/Cargo.toml --workspace -- --skip liv
 
 These tests use local HTTP peers, synthetic credentials and subprocess fixtures. They cover admission, release, protocol conversion, credential rotation and cancellation. [OAuth fixtures](../tests/fixtures/oauth/README.md) and [protocol fixture notes](crates/pc-gateway-app/tests/fixtures/republic/README.md) record their sources and scope.
 
-For live subscription acceptance, run from the repository root with an existing Codex CLI login and GitHub CLI authentication:
+For live subscription acceptance, run from the repository root. The full suite uses an existing Codex CLI login and GitHub CLI authentication. Select a single channel to use just its credentials.
 
 ```bash
 cargo build --locked --manifest-path gateway/Cargo.toml -p pc-gateway-app
 uv run python tests/e2e/oauth_subscription_acceptance.py
+uv run python tests/e2e/oauth_subscription_acceptance.py --channel codex --routes-only
 ```
 
-The harness uses GPT-6 Luna for Codex and Claude Haiku 5.5 for Copilot Chat, spending subscription usage without starting a login flow. It creates disposable authenticated Core and Gateway processes, temporary SQLite storage and a private UDS. Checks cover native generation and artifact readback, recall injection, conversation capture, API authentication and generation through the Gateway with automatic recall and capture disabled. Inference protection is disabled for native subscription adapters. Select one channel with `--channel codex` or `--channel copilot`; results are written to `.powercontext/oauth-live/report.json`. Use `--routes-only` to check JSON and SSE consumption through the OpenAI SDK for supported Chat and Responses routes; results are written to `.powercontext/oauth-live/routes-report.json`.
+The harness uses GPT-6 Luna for Codex and Claude Haiku 5.5 for Copilot Chat, spending subscription usage without starting a login flow. It creates disposable authenticated Core and Gateway processes, temporary SQLite storage and a private UDS. Checks cover native generation and artifact readback, recall injection, conversation capture, API authentication and generation through the Gateway with automatic recall and capture disabled. Inference protection is disabled for native subscription adapters.
+
+Select one channel with `--channel codex` or `--channel copilot`. The report at `.powercontext/oauth-live/report.json` distinguishes native generation from Gateway calls. If Core returns an error during native generation, the harness still exercises the Gateway and reports a failed run. For example, Core's native output budget can require an explicit limit that the Codex endpoint does not support. Use `--routes-only` to check JSON and SSE consumption through the OpenAI SDK for supported Chat and Responses routes. The route report is written to `.powercontext/oauth-live/routes-report.json`.
 
 The four `live_context_check` tests require a separate Core configured with enforcing protection and a `coding` profile. Their current helper targets `127.0.0.1:8000` without a Bearer token; use an isolated test deployment rather than an authenticated personal service.
 

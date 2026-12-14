@@ -6,7 +6,7 @@ Configure one subscription channel per Gateway process. Clients still choose a m
 
 | `PC_GATEWAY_SUBSCRIPTION` | Login and renewal | Supported routes and limits |
 | --- | --- | --- |
-| `codex` | Read-only Codex CLI `auth.json`; the CLI renews it. | Responses only. Requests use `store:false` and `stream:true`; Core checks the complete response before release. |
+| `codex` | The Gateway reads the Codex CLI's `auth.json`. The CLI renews it. | Responses only. The upstream requires `store:false` and `stream:true`. Independent routes can forward events as they arrive. Managed routes wait for Core to check the complete reply. |
 | `copilot` | Gateway device login or an existing GitHub OAuth token in a private file as `oauth_token`; the token is sent directly, following Pydantic AI. | Chat Completions and Responses, subject to model support. Default github.com service only; GHE and Auto model negotiation are unsupported. |
 | `grok` | Grok CLI `auth.json`; the Gateway refreshes it under the CLI's `auth.json.lock`. | Chat Completions and Responses at `api.x.ai/v1`. This does not provide Magpie's separate SuperGrok proxy path. |
 | `qwen` | Independent Gateway device login with automatic refresh. | Qwen Code Plus/Pro Chat Completions at `api.qwen.ai/compatible-mode/v1`. Legacy free OAuth and API-key plans are separate products. |
@@ -51,7 +51,9 @@ HTTP destinations are limited to each provider's supported HTTPS endpoints, and 
 
 ## Configure Core protection
 
-Core must approve the final target, model and protocol through `PC_GATEWAY_UPSTREAM_PROFILE`. See [inference protection](../docs/en/docs/operate/inference-protection.md) for profile configuration.
+The Gateway reads Core capabilities at startup. When Core advertises `powercontext.gateway-independent.v1` with access control and inference protection disabled, a locally configured subscription can use the [independent route](README.md). The Gateway contacts Core for optional recall and capture without per-request checks. The subscription's endpoint, credential and protocol requirements still apply.
+
+On managed routes, Core checks the final target, model and protocol against `PC_GATEWAY_UPSTREAM_PROFILE`. Required target binding always uses the managed route. See [inference protection](../docs/en/docs/operate/inference-protection.md) for profile configuration.
 
 | Channel | Profile requirement |
 | --- | --- |
