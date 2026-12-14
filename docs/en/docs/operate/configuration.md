@@ -237,6 +237,10 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_WORKER_TIMEOUT_SECONDS` | `600` | Total Memory Scope timeout |
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_WORKER_TIMEOUT_SECONDS` | `600` | Total Experience Scope timeout |
 | `POWERCONTEXT_SERVER_RUNTIME_PROFILE_WORKER_TIMEOUT_SECONDS` | `600` | Total Profile Scope timeout |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE` | `memory` | Implementation of the processing queue. Only `memory` is supported: the queue lives in the process that holds the Lease and is not shared between processes |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SCAN_INTERVAL_SECONDS` | `1` | Seconds between two scans of the Leader for pending Scopes |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_POP_INTERVAL_SECONDS` | `1` | Seconds between two pops of a node from the processing queue; a node pops at once when one of its Workers ends |
+| `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_QUEUE_LIMIT` | `100` | Maximum length of each artifact's processing queue; the Leader stops putting at the limit and continues at the next scan |
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_QUEUE_CAPACITY` | `256` | Queued model-usage records per Runtime, excluding its in-flight batch; further records are dropped with a diagnostic |
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_WRITE_TIMEOUT_SECONDS` | `1` | Total write budget per usage batch; only provably unapplied attempts may retry within it |
 | `POWERCONTEXT_SERVER_RUNTIME_MODEL_USAGE_FLUSH_TIMEOUT_SECONDS` | `0.5` | Bounded wait for already-accepted local usage at statistics reads and explicit flush boundaries; ordinary requests do not wait |
@@ -535,6 +539,13 @@ SQLite and embedded seekdb support only the single-process `all` role. Automatic
 explicit flush work remains recoverable regardless of that interval. Topic workers need file-backed SQLite: configuring
 a generation model with an in-memory SQLite database is rejected before processing is advertised. Use a persistent
 `POWERCONTEXT_SERVER_DATABASE_URL`, such as `sqlite+aiosqlite:////srv/powercontext/runtime.db`.
+
+A Scope whose processing fails is retried after a backoff that starts at 30 seconds, doubles with each consecutive
+failure, and stops growing at 30 minutes. A Scope that a domain check reports as blocked is checked again every
+5 minutes, or at once when a newer request arrives. The failure count and time are stored with the Scope's processing
+intent, so a restart or a change of Leader continues the backoff instead of retrying at once. The Leader scans for
+pending Scopes at the scan interval (every second by default), also when nothing is pending; an idle scan only reads.
+
 Memory, Topic Memory, Experience, and Profile all use the Supervisor. OceanBase permits their schedules in split roles.
 SQLite and embedded seekdb retain one `all` host. Every Family has its own quota and timeout in both modes; spare quota
 is not shared. Disabling automatic admission preserves already accepted requests. The API and background instances must

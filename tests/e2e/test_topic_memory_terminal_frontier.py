@@ -97,6 +97,23 @@ async def _wait(predicate):
             await asyncio.sleep(0.01)
 
 
+async def _wait_block_checked(database, scope):
+    """Wait until the stored block names the latest request: the check for it has then run."""
+    async with asyncio.timeout(10):
+        while True:
+            async with database.transaction() as connection:
+                row = await ArtifactProcessingIntentRepository().schedule(connection, scope, BINDING)
+            if (
+                row is not None
+                and row.claim_token is None
+                and row.report is not None
+                and row.report.category == "blocked"
+                and row.report.request_generation == row.requested_generation
+            ):
+                return
+            await asyncio.sleep(0.02)
+
+
 async def _snapshot(database, scope):
     async with database.transaction() as connection:
         budget = (await connection.execute(select(BUDGETS))).mappings().one_or_none()
@@ -214,12 +231,8 @@ def test_http_recovery_preserves_blocks_across_restart_and_processing_mode_chang
                 # Startup readiness may probe the endpoint independently of processing.
                 calls_before_flush = provider.calls
                 await client.flush_topic_memory(FlushTopicMemoryRequest(scope_id=scope))
-                await _wait(
-                    lambda warnings_before=warnings_before: (
-                        len([r for r in caplog.records if getattr(r, "event", None) == "artifact_processing.blocked"])
-                        > warnings_before
-                    )
-                )
+                # The flush is a newer request, so the block is checked again at once.
+                await _wait_block_checked(database, scope)
                 for _ in range(3):
                     await client.flush_topic_memory(FlushTopicMemoryRequest(scope_id=scope))
                     await asyncio.sleep(0.03)
@@ -228,10 +241,11 @@ def test_http_recovery_preserves_blocks_across_restart_and_processing_mode_chang
                 assert intent.handled_generation == 0 and intent.requested_generation > 0
                 assert not launches and provider.calls == calls_before_flush
                 assert supervisor.family_status["topic-memory"]["failed"] == 0
-                assert (
-                    len([r for r in caplog.records if getattr(r, "event", None) == "artifact_processing.blocked"])
-                    == warnings_before + 1
-                )
+                # The block is stored with the Scope, so it is reported when it is first found and not
+                # again by later checks or by a restarted process.
+                assert len([
+                    r for r in caplog.records if getattr(r, "event", None) == "artifact_processing.blocked"
+                ]) == warnings_before + (1 if retained_block is None else 0)
                 status = await client.get_topic_memory_processing_status(
                     TopicMemoryProcessingStatusRequest(scope_id=scope)
                 )

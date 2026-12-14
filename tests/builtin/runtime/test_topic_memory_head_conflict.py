@@ -39,7 +39,6 @@ from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
-from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository
 from powercontext.builtin.persistence.tables import TOPIC_MEMORY_WORK_BLOCKS_TABLE, TOPIC_MEMORY_WORK_BUDGETS_TABLE
 from powercontext.builtin.persistence.topic_memory_budget import (
     MAX_TOPIC_MEMORY_WORK_ATTEMPTS,
@@ -68,6 +67,7 @@ from tests.builtin.runtime.test_topic_memory_processing import (
     _RepeatingGenerator,
     _repositories,
 )
+from tests.processing_claims import hold_claim
 
 _UPDATED = _content("updated", "zircon")
 
@@ -150,10 +150,9 @@ async def _budget(profile):
     return None if row is None else dict(row)
 
 
-async def _fence(profile):
+async def _claimed(profile):
     async with profile.database.transaction() as connection:
-        term = await ArtifactProcessingLeaseRepository().start_single_process_term(connection, "holder")
-    return term.fence("single-process")
+        await hold_claim(connection, "scope-a", TOPIC_MEMORY_SOURCE_WINDOW_BINDING, "worker-a")
 
 
 async def _assert_published_on_moved_head(profile, topics, moves: int) -> None:
@@ -174,7 +173,8 @@ def test_repeated_head_conflicts_recompute_on_the_new_head_without_spending_atte
     async def scenario() -> None:
         manager, profile, _, topics, stage, processor, _ = await _setup(["move-head"] * moves)
         try:
-            assignment = _assignment(await _fence(profile))
+            await _claimed(profile)
+            assignment = _assignment()
             charged = []
             for _ in range(moves):
                 completion = await processor.process(assignment)
@@ -212,7 +212,8 @@ def test_real_failures_still_spend_attempts_between_head_conflicts(steps, exhaus
     async def scenario() -> None:
         manager, profile, _, topics, stage, processor, _ = await _setup(steps)
         try:
-            assignment = _assignment(await _fence(profile))
+            await _claimed(profile)
+            assignment = _assignment()
             for step in steps:
                 if step == "fail":
                     with pytest.raises(RuntimeError, match="provider unavailable"):
@@ -247,7 +248,8 @@ def test_a_head_that_never_settles_is_stopped_by_the_frontier_provider_ceiling()
     async def scenario() -> None:
         manager, profile, _, _, stage, processor, _ = await _setup(["move-head"] * 1_000, limit=limit)
         try:
-            assignment = _assignment(await _fence(profile))
+            await _claimed(profile)
+            assignment = _assignment()
             conflicts = 0
             with pytest.raises(TopicMemoryGenerationError) as error:
                 while True:
@@ -309,7 +311,7 @@ def test_supervised_scope_rereads_moved_heads_and_publishes_without_a_block(tmp_
                     lease_mode="single-process",
                     retry_base_seconds=0.01,
                     retry_cap_seconds=0.01,
-                    retry_jitter=lambda: 1.0,
+                    retry_jitter=lambda *_: 1.0,
                 ):
                     async with asyncio.timeout(30):
                         while True:

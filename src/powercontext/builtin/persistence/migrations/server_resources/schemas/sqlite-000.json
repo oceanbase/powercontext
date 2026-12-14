@@ -2,6 +2,10 @@
   "statements": [
     "ALTER TABLE pc_artifact_processing_intents ADD COLUMN is_requested BOOLEAN DEFAULT '0' NOT NULL",
     "ALTER TABLE pc_artifact_processing_intents ADD COLUMN is_dirty BOOLEAN DEFAULT '0' NOT NULL",
+    "ALTER TABLE pc_artifact_processing_intents ADD COLUMN claim_token VARCHAR(36)",
+    "ALTER TABLE pc_artifact_processing_intents ADD COLUMN claim_expires_at DATETIME",
+    "ALTER TABLE pc_artifact_processing_intents ADD COLUMN last_report BLOB",
+    "ALTER TABLE pc_artifact_processing_intents ADD COLUMN report_generation BIGINT DEFAULT '0' NOT NULL",
     "UPDATE pc_artifact_processing_intents SET is_requested = (requested_generation > handled_generation), is_dirty = (dirty_generation > clean_generation) WHERE is_requested <> (requested_generation > handled_generation) OR is_dirty <> (dirty_generation > clean_generation)",
     "CREATE INDEX ix_pc_processing_intent_requested ON pc_artifact_processing_intents (binding_name, is_requested, pending_sequence)",
     "CREATE INDEX ix_pc_processing_intent_dirty ON pc_artifact_processing_intents (binding_name, is_dirty, pending_sequence)"

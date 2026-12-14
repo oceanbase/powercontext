@@ -162,7 +162,7 @@ sequenceDiagram
 | `is_dirty` | 布尔，非空，默认 0 | 等价于 `dirty_generation > clean_generation` |
 | `claim_token` | 字符串，可空 | 登记的标识，取本次调用的 `worker_id` |
 | `claim_expires_at` | 时间，可空 | 登记的到期时间 |
-| `last_report` | 规范 JSON，可空 | 最近一次未解决的失败；没有时为空 |
+| `last_report` | 规范 JSON，可空 | 最近一次未解决的失败或阻塞；没有时为空 |
 | `report_generation` | 整数，非空，默认 0 | `last_report` 的版本号。每次给 `last_report` 赋值（写入或清空）加一，从不清零 |
 
 新增两个索引：`(binding_name, is_requested, pending_sequence)` 和 `(binding_name, is_dirty, pending_sequence)`。
@@ -346,19 +346,42 @@ RFC 1515 核对持久化的完成确认，缺少确认按失败处理。
 **正常关闭。** worker 节点停止取出，在有限时间内终止 Worker 进程，清空自己的登记，不写报告。节点处于关闭
 过程中时，不论 Worker 进程返回什么结果，都按正常关闭处理。
 
-`last_report` 的结构固定：
+`last_report` 是一个 JSON 对象，不同类别的报告有各自的结构。所有报告都带两个字段：
 
 | 字段 | 含义 |
 |---|---|
-| `version` | 结构版本 |
-| `category` | `failure`（真实失败，含超时和缺少完成确认）、`blocked`（启动前的阻塞检查或处理器运行中发现的领域阻塞） |
-| `failures` | 连续真实失败次数。只有 `failure` 使它加一 |
-| `failed_at` | 数据库时间 |
+| `category` | 报告的类别，决定其余字段 |
+| `version` | 该类别结构的版本，从 1 开始 |
+
+其余字段由类别定义。本文定义两个类别。
+
+`failure`：一次真实失败，含超时和缺少完成确认。
+
+| 字段 | 含义 |
+|---|---|
+| `failures` | 连续真实失败次数，含本次 |
+| `failed_at` | 失败时的数据库时间 |
 | `request_generation` | 写报告的那次调用所确认的请求代次 |
 | `error_code`, `stage` | 现有的稳定错误词表 |
 | `worker_id`, `trace_id` | 失败调用的标识 |
 
-报告不包含异常文本、内容、Prompt、模型响应或凭证。master 节点遇到不认识的 `version` 时按没有报告处理。
+`blocked`：启动前的阻塞检查或处理器运行中发现的领域阻塞。
+
+| 字段 | 含义 |
+|---|---|
+| `blocked_at` | 最近一次确认阻塞时的数据库时间 |
+| `request_generation` | 写报告的那次调用所确认的请求代次 |
+| `block_code`, `stage` | 现有的稳定阻塞词表 |
+| `failure` | 可空。被这次阻塞取代的那份未解决的 `failure` 报告，原样保留。阻塞期间仍可查到这次失败，阻塞之后的失败从它的 `failures` 继续计数 |
+
+结构按以下规则演进，不需要迁移已有的行：
+
+- 新的一类报告使用新的 `category`，自带一套字段。
+- 某一类别增加读取方可以忽略的字段时不改 `version`；读取方忽略不认识的字段。
+- 某一类别改变已有字段的含义，或增加读取方必须理解的字段时，`version` 加一。
+- 读取方遇到不认识的 `category` 或 `version` 时按没有报告处理：该 Scope 不退避，一行读不懂的报告不会中断扫描。
+
+报告不包含异常文本、内容、Prompt、模型响应或凭证。
 
 worker 节点只记录发生了什么，不计算退避，也不决定是否重试。
 
@@ -369,7 +392,7 @@ worker 节点只记录发生了什么，不计算退避，也不决定是否重�
 | `category` | master 节点的处理 |
 |---|---|
 | `failure` | 从 `failed_at` 起按 `failures` 指数退避：30 秒起，30 分钟封顶，抖动由 Scope 和失败次数确定性导出 |
-| `blocked` | 按 RFC 1515 第 7 节等待 5 分钟后重新放入，由取得登记的 worker 节点重新做阻塞检查；`requested_generation` 大于报告中的 `request_generation` 时提前放入 |
+| `blocked` | 从 `blocked_at` 起按 RFC 1515 第 7 节等待 5 分钟后重新放入，由取得登记的 worker 节点重新做阻塞检查；`requested_generation` 大于报告中的 `request_generation` 时提前放入 |
 
 - 失败次数和失败时间保存在行上，换主和重启后退避继续有效。
 - 重试没有次数上限，不自动跳过失败输入，与 RFC 1515 一致。

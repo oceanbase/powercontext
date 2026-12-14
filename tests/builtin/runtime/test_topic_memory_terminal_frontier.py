@@ -226,7 +226,7 @@ def test_three_actual_failures_are_counted_once_before_terminal_waiting(tmp_path
                 lease_mode="single-process",
                 retry_base_seconds=0.01,
                 retry_cap_seconds=0.01,
-                retry_jitter=lambda: 1,
+                retry_jitter=lambda *_: 1,
                 blocked_check_seconds=0.02,
             ) as supervisor:
                 await _wait(

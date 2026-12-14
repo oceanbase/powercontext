@@ -370,7 +370,14 @@ class PluginManager:
             plugin.missing_scans += 1
             # A directory being replaced by a rename may be missing from one scan.
             if plugin.missing_scans >= 2 or plugin.manifest is None:
-                await self._remove(self.plugins.pop(name))
+                try:
+                    await self._remove(plugin)
+                except Exception as error:
+                    # Such as a Worker that cannot be stopped and whose claim cannot be revoked yet. The plugin
+                    # stays loaded, and the next scan removes it again.
+                    log_safely(logger, logging.WARNING, f"Plugin removal failed ({type(error).__name__})")
+                    continue
+                del self.plugins[name]
         await asyncio.to_thread(self._collect_snapshots)
         if not initial or self.rescan_seconds > 0:
             log_safely(
@@ -920,14 +927,15 @@ class PluginManager:
             log_safely(logger, logging.WARNING, f"Plugin collection request failed ({type(error).__name__})")
 
     async def _unbind(self, plugin: _Plugin) -> None:
+        manifest = plugin.manifest
+        if manifest is not None and self.dispatch and self.supervisor is not None:
+            # Removing a binding cancels its running Workers; their windows run again later. If it fails, the
+            # plugin stays bound, so its timers keep running until the removal succeeds.
+            await self.supervisor.replace_binding(manifest.binding_name, None)
         for task in plugin.tasks:
             task.cancel()
         await asyncio.gather(*plugin.tasks, return_exceptions=True)
         plugin.tasks.clear()
-        manifest = plugin.manifest
-        if manifest is not None and self.dispatch and self.supervisor is not None:
-            # Removing a binding cancels its running Workers; their windows run again later.
-            await self.supervisor.replace_binding(manifest.binding_name, None)
 
     async def _register_source_definitions(self, manifest: PluginManifest) -> None:
         """Register the manifests of the plugin's Source Definitions; identical manifests are reused."""

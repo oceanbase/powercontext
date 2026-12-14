@@ -94,10 +94,15 @@ _STATE_COLUMNS = {
     "scan_in_progress": "BOOLEAN NOT NULL DEFAULT 0",
     "scan_upper_pending_sequence": "BIGINT NULL",
 }
-# Intent columns of later releases. An intents table created before them gets them here, derived from its counters.
+# Intent columns of later releases: name -> (SQLite definition, MySQL definition). An intents table created before
+# them gets them here; the markers are derived from the counters, and the claim and report columns start empty.
 _INTENT_COLUMNS = {
-    "is_requested": "BOOLEAN NOT NULL DEFAULT 0",
-    "is_dirty": "BOOLEAN NOT NULL DEFAULT 0",
+    "is_requested": ("BOOLEAN NOT NULL DEFAULT 0", "BOOLEAN NOT NULL DEFAULT 0"),
+    "is_dirty": ("BOOLEAN NOT NULL DEFAULT 0", "BOOLEAN NOT NULL DEFAULT 0"),
+    "claim_token": ("VARCHAR(36)", "VARCHAR(36) NULL"),
+    "claim_expires_at": ("DATETIME", "DATETIME(6) NULL"),
+    "last_report": ("BLOB", "MEDIUMBLOB NULL"),
+    "report_generation": ("BIGINT NOT NULL DEFAULT 0", "BIGINT NOT NULL DEFAULT 0"),
 }
 _INTENT_INDEXES = ("ix_pc_processing_intent_requested", "ix_pc_processing_intent_dirty")
 # Phase prefix while those columns are added, followed by the phase to return to. It is written before the first
@@ -752,8 +757,9 @@ async def _upgrade_intent_columns(connection: AsyncConnection) -> None:
     """
 
     for name in await _missing_intent_columns(connection):
+        definition = _INTENT_COLUMNS[name][connection.dialect.name == "mysql"]
         # Names/definitions are fixed constants, never user SQL.
-        await connection.exec_driver_sql(f"ALTER TABLE {INTENTS.name} ADD COLUMN {name} {_INTENT_COLUMNS[name]}")
+        await connection.exec_driver_sql(f"ALTER TABLE {INTENTS.name} ADD COLUMN {name} {definition}")
     requested = INTENTS.c.requested_generation > INTENTS.c.handled_generation
     dirty = INTENTS.c.dirty_generation > INTENTS.c.clean_generation
     await connection.execute(

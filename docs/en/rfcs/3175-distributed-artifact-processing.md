@@ -179,7 +179,7 @@ capacity.
 | `is_dirty` | Boolean, not null, default 0 | Equivalent to `dirty_generation > clean_generation` |
 | `claim_token` | String, nullable | The identity of the claim. It is the `worker_id` of the invocation |
 | `claim_expires_at` | Time, nullable | When the claim expires |
-| `last_report` | Canonical JSON, nullable | The most recent unresolved failure; null when there is none |
+| `last_report` | Canonical JSON, nullable | The most recent unresolved failure or block; null when there is none |
 | `report_generation` | Integer, not null, default 0 | The version of `last_report`. Every assignment to `last_report` (write or clear) increments it; it is never reset |
 
 Two indexes are added: `(binding_name, is_requested, pending_sequence)` and `(binding_name, is_dirty,
@@ -404,20 +404,44 @@ budget stays occupied.
 clears its own claims without writing reports. While a node is shutting down, every Worker result is handled as a
 graceful shutdown regardless of what the Worker process returns.
 
-The structure of `last_report` is fixed:
+`last_report` is a JSON object, and each category of report has its own structure. Every report carries two fields:
 
 | Field | Meaning |
 |---|---|
-| `version` | Structure version |
-| `category` | `failure` (an actual failure, including timeouts and a missing durable acknowledgement) or `blocked` (a domain block found by the block check before starting or by the processor while running) |
-| `failures` | Number of consecutive actual failures. Only `failure` increments it |
-| `failed_at` | Database time |
+| `category` | The category of the report, which determines the other fields |
+| `version` | The version of that category's structure, starting at 1 |
+
+The category defines the other fields. This RFC defines two categories.
+
+`failure`: an actual failure, including timeouts and a missing durable acknowledgement.
+
+| Field | Meaning |
+|---|---|
+| `failures` | Number of consecutive actual failures, this one included |
+| `failed_at` | Database time of the failure |
 | `request_generation` | The request generation acknowledged by the invocation that wrote the report |
 | `error_code`, `stage` | The existing stable error vocabulary |
 | `worker_id`, `trace_id` | Identity of the failed invocation |
 
-A report contains no exception text, content, Prompt, model response, or credentials. When the master node meets a
-`version` it does not know, it treats the row as having no report.
+`blocked`: a domain block found by the block check before starting or by the processor while running.
+
+| Field | Meaning |
+|---|---|
+| `blocked_at` | Database time at which the block was last confirmed |
+| `request_generation` | The request generation acknowledged by the invocation that wrote the report |
+| `block_code`, `stage` | The existing stable block vocabulary |
+| `failure` | Nullable. The unresolved `failure` report that this block replaced, kept as it was. The failure stays visible while the Scope is blocked, and a failure after the block continues from its `failures` |
+
+The structure evolves by these rules and needs no migration of existing rows:
+
+- A new kind of report uses a new `category` with its own fields.
+- A category adds a field that readers may ignore without changing `version`; readers ignore fields they do not know.
+- A category increments `version` when it changes the meaning of an existing field or adds a field that readers must
+  understand.
+- A reader that meets a `category` or `version` it does not know treats the row as having no report: the Scope has no
+  backoff, and one unreadable report does not stop a scan.
+
+A report contains no exception text, content, Prompt, model response, or credentials.
 
 A worker node records only what happened. It does not compute backoff or decide whether to retry.
 
@@ -428,7 +452,7 @@ The backoff policy exists only on the master node, which computes it from `last_
 | `category` | Handling by the master node |
 |---|---|
 | `failure` | Exponential backoff by `failures` from `failed_at`: starting at 30 seconds, capped at 30 minutes, with jitter derived deterministically from the Scope and the failure count |
-| `blocked` | Wait 5 minutes as in Section 7 of RFC 1515 and then put the Scope again, so that the worker node holding the claim runs the block check again; put early when `requested_generation` is greater than the report's `request_generation` |
+| `blocked` | Wait 5 minutes from `blocked_at` as in Section 7 of RFC 1515 and then put the Scope again, so that the worker node holding the claim runs the block check again; put early when `requested_generation` is greater than the report's `request_generation` |
 
 - The failure count and failure time are stored on the row, so backoff stays in effect across leadership changes and
   restarts.

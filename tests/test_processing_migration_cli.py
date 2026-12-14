@@ -217,7 +217,8 @@ async def _create_plain_database(config: SQLiteConfig) -> None:
 
 
 def _released_sdk_database(tmp_path, monkeypatch) -> tuple[SQLiteConfig, CliRunner, list[str]]:
-    """An unmanaged database as the 1.6.2 SDK leaves it: migrated, a Lease at generation 2, intents, no markers."""
+    """An unmanaged database as the 1.6.2 SDK leaves it: migrated, a Lease at generation 2, intents, none of the
+    intent columns added since (markers, claim and report)."""
 
     path = tmp_path / "released-sdk.db"
     config = SQLiteConfig(url=f"sqlite+aiosqlite:///{path}")
@@ -238,6 +239,8 @@ def _released_sdk_database(tmp_path, monkeypatch) -> tuple[SQLiteConfig, CliRunn
         for marker in ("requested", "dirty"):
             connection.execute(f"DROP INDEX ix_pc_processing_intent_{marker}")
             connection.execute(f"ALTER TABLE pc_artifact_processing_intents DROP COLUMN is_{marker}")
+        for column in ("claim_token", "claim_expires_at", "last_report", "report_generation"):
+            connection.execute(f"ALTER TABLE pc_artifact_processing_intents DROP COLUMN {column}")
         # Pending work of every kind: requested, dirty, both, and handled.
         for sequence, (scope, requested, handled, dirty, clean) in enumerate(
             (("requested", 2, 1, 0, 0), ("dirty", 0, 0, 3, 1), ("both", 1, 0, 1, 0), ("handled", 1, 1, 2, 2)), 1
@@ -289,7 +292,14 @@ def test_processing_maintenance_adds_the_intent_markers_of_a_released_sdk_databa
     assert plan.exit_code == 0, plan.output
     planned = json.loads(plan.output)
     assert planned["required"] is True and planned["unsupported_schema"] == []
-    assert planned["missing_intent_columns"] == ["is_requested", "is_dirty"]
+    assert planned["missing_intent_columns"] == [
+        "is_requested",
+        "is_dirty",
+        "claim_token",
+        "claim_expires_at",
+        "last_report",
+        "report_generation",
+    ]
     # Planning reads only.
     assert _processing_state(config) == before
 
@@ -297,6 +307,12 @@ def test_processing_maintenance_adds_the_intent_markers_of_a_released_sdk_databa
     assert applied.exit_code == 0, applied.output
     assert json.loads(applied.output) == {"ready": True, "issues": []}
     assert _markers(config) == _DERIVED_MARKERS
+    with sqlite3.connect(config.url.removeprefix("sqlite+aiosqlite:///")) as connection:
+        # No claim and no report: every Scope may be put at once.
+        assert connection.execute(
+            "SELECT DISTINCT claim_token, claim_expires_at, last_report, report_generation "
+            "FROM pc_artifact_processing_intents"
+        ).fetchall() == [(None, None, None, 0)]
     after = _processing_state(config)
     # Only a mode switch invalidates the Lease, and only once.
     assert after["leases"] == [("global", 3 if mode_switch else 2)]
@@ -309,6 +325,17 @@ def test_processing_maintenance_adds_the_intent_markers_of_a_released_sdk_databa
     assert _processing_state(config)["dump"] == after["dump"]
 
 
+# The intent columns the released SDK predates, in the order the migration adds them.
+_LATER_INTENT_COLUMNS = (
+    ("is_requested", "BOOLEAN NOT NULL DEFAULT 0"),
+    ("is_dirty", "BOOLEAN NOT NULL DEFAULT 0"),
+    ("claim_token", "VARCHAR(36)"),
+    ("claim_expires_at", "DATETIME"),
+    ("last_report", "BLOB"),
+    ("report_generation", "BIGINT NOT NULL DEFAULT 0"),
+)
+
+
 def _assert_startup_refused(config: SQLiteConfig) -> None:
     async def check():
         async with SQLiteProfile.open(config, tables=()) as profile, profile.database.transaction() as connection:
@@ -318,7 +345,7 @@ def _assert_startup_refused(config: SQLiteConfig) -> None:
         asyncio.run(check())
 
 
-@pytest.mark.parametrize("added", [(), ("is_requested",), ("is_requested", "is_dirty")])
+@pytest.mark.parametrize("added", [0, 1, 2, len(_LATER_INTENT_COLUMNS)])
 def test_processing_maintenance_reports_an_interrupted_marker_upgrade_until_it_completes(tmp_path, monkeypatch, added):
     config, runner, command = _released_sdk_database(tmp_path, monkeypatch)
     cli = create_cli([app])
@@ -326,10 +353,8 @@ def test_processing_maintenance_reports_an_interrupted_marker_upgrade_until_it_c
         # MySQL commits each ADD COLUMN: an interrupted upgrade leaves its phase and some of the
         # columns it added, with every marker at its default and no index.
         connection.execute("UPDATE pc_artifact_processing_schema SET phase = 'intent_columns:complete'")
-        for marker in added:
-            connection.execute(
-                f"ALTER TABLE pc_artifact_processing_intents ADD COLUMN {marker} BOOLEAN NOT NULL DEFAULT 0"
-            )
+        for column, definition in _LATER_INTENT_COLUMNS[:added]:
+            connection.execute(f"ALTER TABLE pc_artifact_processing_intents ADD COLUMN {column} {definition}")
 
     plan = runner.invoke(cli, [*command, "--action", "plan"])
     assert plan.exit_code == 0, plan.output
@@ -348,7 +373,7 @@ def test_processing_maintenance_reports_an_interrupted_marker_upgrade_until_it_c
     assert _processing_state(config)["marker"] == [("complete", "rfc1515")]
 
 
-@pytest.mark.parametrize("foreign", [("is_dirty",), ("is_requested", "is_dirty")])
+@pytest.mark.parametrize("foreign", [("is_dirty",), ("is_requested", "is_dirty"), ("claim_token",)])
 def test_processing_maintenance_refuses_a_marker_column_it_did_not_add(tmp_path, monkeypatch, foreign):
     config, runner, command = _released_sdk_database(tmp_path, monkeypatch)
     cli = create_cli([app])
@@ -356,7 +381,7 @@ def test_processing_maintenance_refuses_a_marker_column_it_did_not_add(tmp_path,
         # An extension column of the same name, holding its owner's values.
         for marker in foreign:
             connection.execute(
-                f"ALTER TABLE pc_artifact_processing_intents ADD COLUMN {marker} BOOLEAN NOT NULL DEFAULT 0"
+                f"ALTER TABLE pc_artifact_processing_intents ADD COLUMN {marker} {dict(_LATER_INTENT_COLUMNS)[marker]}"
             )
             connection.execute(f"UPDATE pc_artifact_processing_intents SET {marker} = 1 WHERE scope_id = 'handled'")  # noqa: S608
     before = _processing_state(config)

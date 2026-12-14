@@ -48,6 +48,7 @@ from tests.builtin.runtime.test_processing_scheduler import _Launcher, _wait
 from tests.builtin.runtime.test_topic_memory_processing import _repositories
 from tests.builtin.runtime.test_topic_memory_scope import BINDING, _assignment, _capture, _Probe, _processor, _state
 from tests.builtin.runtime.test_topic_memory_terminal_frontier import _budget, _seed
+from tests.processing_claims import claim_intent
 
 
 def test_inspection_cannot_block_or_reset_an_active_third_attempt():
@@ -229,7 +230,9 @@ def test_obsolete_final_attempt_can_be_retried_without_restoring_its_publication
             task = asyncio.create_task(_processor(profile, sources, topics, _Probe(running)).process(assignment))
             async with asyncio.timeout(5):
                 await entered.wait()
-            await _assignment(profile)  # Revoke the old term before it can publish.
+            # A successor takes the row over before the old attempt can publish.
+            async with profile.database.transaction() as connection:
+                await claim_intent(connection, "scope-a", BINDING, "successor")
             service = TopicMemoryRecoveryService(profile.database)
             block = (await service.status("scope-a")).block
             assert block is not None and block.attempts == 3
@@ -339,7 +342,7 @@ def test_generic_failed_workers_retain_last_error_and_stop_after_three_attempts(
                 lease_mode="single-process",
                 retry_base_seconds=0.01,
                 retry_cap_seconds=0.01,
-                retry_jitter=lambda: 1,
+                retry_jitter=lambda *_: 1,
                 blocked_check_seconds=0.03,
             ) as supervisor:
                 await _wait(
@@ -404,7 +407,7 @@ def test_timeout_diagnostics_survive_database_reopen(tmp_path, caplog, error_cod
                 lease_mode="single-process",
                 retry_base_seconds=0.01,
                 retry_cap_seconds=0.01,
-                retry_jitter=lambda: 1,
+                retry_jitter=lambda *_: 1,
                 blocked_check_seconds=0.03,
             ) as supervisor:
                 # Worker failures may precede admission; wait for the exhausted frontier.
