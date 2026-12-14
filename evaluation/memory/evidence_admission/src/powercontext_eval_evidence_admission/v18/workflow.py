@@ -417,10 +417,20 @@ def review_scores(directory, row, record):
     paths = [path for path in (legacy, human) if path.exists()]
     original = record.get("score")
     if not paths:
-        if original and original.get("score_kind") == "assistant_diagnostic":
+        if original is None:
+            return None, None
+        if original.get("score_kind") == "assistant_diagnostic":
             # A legacy diagnostic cache is not a substitute for a bound formal review.
             return None, original
-        return original, None
+        raw = directory / "audit" / (record["call_id"] + ".response-bytes.json")
+        if not raw.exists() or digest(raw.read_bytes().hex()) != record.get("response_hash"):
+            # Leave the audit-unavailable accounting to the report caller; no decisive report can pass without it.
+            return original, None
+        case, value, supports, output, kind = review_context(directory, row, record)
+        recomputed, _ = score_output(case, value, supports, output)
+        if digest(recomputed) != digest(original):
+            raise EvaluationError("v18_review_score_changed")
+        return recomputed, None
     case, value, supports, output, kind = review_context(directory, row, record)
     formal, _ = score_output(case, value, supports, output)
     diagnostic = _legacy_diagnostic(directory, case, value, supports, output, record)

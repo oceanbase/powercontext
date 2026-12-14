@@ -613,6 +613,15 @@ def test_report_rechecks_bound_review_evidence(tmp_path, reviewable_attempt, cha
         report.summarize(tmp_path)
 
 
+def test_report_rejects_changed_cached_score_without_review_file(tmp_path, reviewable_attempt):
+    record, _, _ = reviewable_attempt
+    state = read_json(tmp_path / "state.json")
+    state["records"][0]["score"]["retained_atom_hashes"] = []
+    core.dump(tmp_path / "state.json", state)
+    with pytest.raises(EvaluationError, match="review_score_changed"):
+        report.summarize(tmp_path)
+
+
 def test_known_quality_failure_continues_next_planned_request_without_retry(tmp_path, monkeypatch):
     async def scenario():
         await controlled_session(tmp_path, monkeypatch)
