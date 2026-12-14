@@ -18,20 +18,23 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+import sqlite3
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from itertools import groupby
 from operator import itemgetter
 from typing import Any
 
-from sqlalchemy import func, insert, or_, select, tuple_, update
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy import BindParameter, bindparam, func, insert, or_, select, tuple_, update
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
 from powercontext.builtin.authz.errors import AccessDeniedError, AccessUnavailableError
 from powercontext.builtin.persistence.atomic_memory_evidence_schema import SOURCE_EVIDENCE_BINDINGS_TABLE
+from powercontext.builtin.persistence.bootstrap import mysql_error_code
+from powercontext.builtin.persistence.codec import stored_bytes
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import PersistenceError
 from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository
@@ -46,6 +49,7 @@ from powercontext.builtin.persistence.source_references import (
     validate_binding,
 )
 from powercontext.builtin.persistence.sources import (
+    _JOURNAL_HEAD_ADVANCE,
     SOURCE_PROCESSING_BINDINGS,
     SourceRepository,
     _lock_journal_head,
@@ -66,6 +70,7 @@ _SUB = SOURCE_SUBSCRIPTIONS_TABLE
 _SRC = SOURCES_TABLE
 _HEAD = SOURCE_JOURNAL_HEADS_TABLE
 _BATCH_SIZE = 128
+_MAX_CACHED_PAYLOAD_BYTES = 16 * 1024
 _PAGE_SIZE = 128
 _MAX_ACTIVE_ORIGINS = 4
 _DELIVERY_FAILURES = (
@@ -78,33 +83,53 @@ _DELIVERY_FAILURES = (
 )
 
 
+# Reuse the statement shapes across recipients. Only the bind values
+# change between independently committed subscription intervals.
+_SCOPE_IDS = select(SCOPES_TABLE.c.scope_id).where(SCOPES_TABLE.c.scope_id.in_(bindparam("scopes", expanding=True)))
+_ORIGINAL_WINDOW = (
+    select(_SRC)
+    .where(
+        _SRC.c.scope_id == bindparam("origin"),
+        _SRC.c.journal_position > bindparam("start"),
+        _SRC.c.journal_position <= bindparam("end"),
+    )
+    .order_by(_SRC.c.journal_position)
+    .with_for_update()
+)
+
+
+class _ReferenceConflict(Exception):
+    """Retry a rolled-back subscription delivery with exact identity checks."""
+
+
 def _public(row: Row) -> dict[str, Any]:
     return {k: row[k] for k in row if k != "authority"}
 
 
-def _pair(source: str, target: str):
+def _pair(source: str | BindParameter[str], target: str | BindParameter[str]):
     return (_SUB.c.source_scope_id == source) & (_SUB.c.target_scope_id == target)
 
 
-def _matches(source: ContentSource, subscription: Row) -> bool:
-    if source.metadata.get("publish_to_subscribers") is not True:
-        return False
-    if subscription["rule"] == "all":
-        return True
+# This map lives for one page of one origin. Only routing decisions depend on
+# the immutable inputs below. Authority, tombstones and bindings are read again
+# in each recipient's transaction.
+_Audiences = dict[tuple[str, bytes, str, str, str], frozenset[str] | None]
+
+
+def _audience(source: ContentSource) -> frozenset[str] | None:
+    """None suppresses the message. An empty audience still permits the all rule."""
+    if not shareable(source) or source.metadata.get("publish_to_subscribers") is not True:
+        return None
     related = source.metadata.get("related_subject_ids")
-    return (
-        isinstance(related, list)
-        and all(isinstance(s, str) and s.strip() for s in related)
-        and subscription["subject_id"] in related
-    )
+    if isinstance(related, list) and all(isinstance(s, str) and s.strip() for s in related):
+        return frozenset(related)
+    return frozenset()
 
 
 async def _heads(connection: AsyncConnection, *scopes: str) -> dict[str, int]:
     """All writers take allocator locks in the same order, including reverse deliveries."""
     heads = {scope: await _lock_journal_head(connection, scope) for scope in sorted(set(scopes))}
-    found = (
-        await connection.execute(select(SCOPES_TABLE.c.scope_id).where(SCOPES_TABLE.c.scope_id.in_(heads.keys())))
-    ).scalars()
+    found = await connection.scalars(_SCOPE_IDS, {"scopes": tuple(heads)})
     if set(found) != set(heads):
         # Roll back newly allocated heads as well. Delivery never provisions a Scope.
         raise SourceSharingError(404, "scope_not_found")
@@ -223,35 +248,17 @@ class SourceSharingService:
         position: int,
         items: Sequence[tuple[Row, Row]],
         perspective: ReferenceEnvelope,
+        *,
+        probe: bool = True,
     ) -> list[dict[str, Any]]:
         if not items:
             return []
         keys = [origin_key(source, "content", row["source_id"]) for row, _ in items]
         ids = [reference_id(key) for key in keys]
-        # Both Scope heads are locked. Keep the two identity checks on their
-        # respective indexes so each batch only probes incoming identities.
-        existing = (
-            (
-                await connection.execute(
-                    select(_SRC)
-                    .where(_SRC.c.scope_id == target, _SRC.c.source_type == "content", _SRC.c.source_id.in_(ids))
-                    .with_for_update()
-                )
-            )
-            .mappings()
-            .all()
-        )
-        by_id = {row["source_id"]: row for row in existing}
-        missing = [key for local_id, key in zip(ids, keys, strict=True) if local_id not in by_id]
-        occupied = set()
-        if missing:
-            occupied.update(
-                await connection.scalars(
-                    select(_SRC.c.origin_key)
-                    .where(_SRC.c.scope_id == target, _SRC.c.origin_key.in_(missing))
-                    .with_for_update()
-                )
-            )
+        by_id: dict[str, Row] = {}
+        occupied: set[bytes] = set()
+        if probe:
+            by_id, occupied = await _existing_references(connection, target, ids, keys)
         accepted = await self._sources.bindings(connection, target, tuple(("content", k) for k in by_id))
         references = []
         evidence = []
@@ -301,15 +308,7 @@ class SourceSharingService:
                 .values(share_frozen=True)
             )
         if references:
-            await connection.execute(update(_HEAD).where(_HEAD.c.scope_id == target).values(position=position))
-            await connection.execute(insert(_SRC), references)
-            await connection.execute(insert(SOURCE_EVIDENCE_BINDINGS_TABLE), evidence)
-            intents = ArtifactProcessingIntentRepository()
-            await intents.mark_dirty_many(connection, target, SOURCE_PROCESSING_BINDINGS, increment=len(references))
-            await _mark_plugin_bindings_dirty(connection, target, intents, increment=len(references))
-            await ArtifactProcessingPendingRepository().note_source(
-                connection, target, TOPIC_MEMORY_SOURCE_WINDOW_BINDING, position
-            )
+            await _append_references(connection, target, position, references, evidence, prechecked=probe)
         return results
 
     async def purge(
@@ -461,40 +460,55 @@ class SourceSharingService:
             .select_from(_SUB.join(_HEAD, _HEAD.c.scope_id == source))
             .where(_pending(_HEAD.c.position))
             .order_by(source, target)
-            .limit(_PAGE_SIZE)
+            .limit(_PAGE_SIZE + 1)
         )
         if self._after is not None:
             statement = statement.where(tuple_(source, target) > self._after)
         async with self._database.transaction() as connection:
             pairs = [(row[0], row[1]) for row in await connection.execute(statement)]
-        self._after = pairs[-1] if len(pairs) == _PAGE_SIZE else None
-        return pairs
+        self._after = pairs[_PAGE_SIZE - 1] if len(pairs) > _PAGE_SIZE else None
+        return pairs[:_PAGE_SIZE]
 
     async def drain_once(self, *, stopping: asyncio.Event | None = None) -> int:
         """Visit one page fairly. Separate transactions isolate a blocked pair from its peers."""
-        # Never queue competing deliveries on the same source head. Different
-        # origins can progress independently on a pooled database.
         pairs = await self._pending()
-        if self._database.engine.dialect.name == "sqlite":
-            return await self._drain_group(pairs, stopping)
         groups = [list(group) for _, group in groupby(pairs, key=itemgetter(0))]
         checked = 0
+        if self._database.engine.dialect.name == "sqlite":
+            for group in groups:
+                checked += await self._drain_group(group, {}, stopping)
+            return checked
         for offset in range(0, len(groups), _MAX_ACTIVE_ORIGINS):
             async with asyncio.TaskGroup() as tasks:
-                runs = [
-                    tasks.create_task(self._drain_group(group, stopping))
-                    for group in groups[offset : offset + _MAX_ACTIVE_ORIGINS]
-                ]
+                runs = []
+                for index, group in enumerate(groups[offset : offset + _MAX_ACTIVE_ORIGINS]):
+                    # Groups sharing the same members otherwise all start by
+                    # waiting for the same recipient's journal lock.
+                    start = index % len(group)
+                    queue = iter(group[start:] + group[:start])
+                    audiences: _Audiences = {}
+                    runs.append(tasks.create_task(self._drain_group(queue, audiences, stopping)))
+                    if len(groups) == 1 and len(group) > 1:
+                        # When one origin fills the page, overlap the next
+                        # checkout and lock acquisition with the prior commit.
+                        runs.append(tasks.create_task(self._drain_group(queue, audiences, stopping)))
             checked += sum(task.result() for task in runs)
         return checked
 
-    async def _drain_group(self, pairs: Sequence[tuple[str, str]], stopping: asyncio.Event | None) -> int:
+    async def _drain_group(
+        self, pairs: Iterable[tuple[str, str]], audiences: _Audiences, stopping: asyncio.Event | None
+    ) -> int:
         checked = 0
         for source, target in pairs:
             if stopping is not None and stopping.is_set():
                 break
             try:
-                checked += await self._drain_pair(source, target)
+                try:
+                    checked += await self._drain_pair(source, target, audiences, probe=False)
+                except _ReferenceConflict:
+                    # The failed transaction, including any partial batch, was
+                    # rolled back. Reacquire the heads and revalidate the grant.
+                    checked += await self._drain_pair(source, target, audiences, probe=True)
             except _DELIVERY_FAILURES as error:
                 reason = (
                     "authorization_unavailable" if isinstance(error, AccessUnavailableError) else "delivery_unavailable"
@@ -517,7 +531,7 @@ class SourceSharingService:
                     .values(blocked_position=sub["distribution_watermark"] + 1, blocked_reason=reason)
                 )
 
-    async def _drain_pair(self, source: str, target: str) -> int:
+    async def _drain_pair(self, source: str, target: str, audiences: _Audiences, *, probe: bool) -> int:
         async with self._database.transaction() as connection:
             heads = await _heads(connection, source, target)
             sub = await _first_pending(connection, source, target, heads[source])
@@ -526,21 +540,14 @@ class SourceSharingService:
             start = sub["distribution_watermark"]
             stop = sub["stop_after"] if sub["stop_after"] is not None else heads[source]
             end = min(start + _BATCH_SIZE, stop, heads[source])
-            save = update(_SUB).where(_pair(source, target), _SUB.c.revision == sub["revision"])
+            interval = {"origin": source, "recipient": target, "expected": sub["revision"]}
             if not await grant_active(connection, sub["authority"], source, target, delivery=True, for_update=True):
-                await connection.execute(save.values(blocked_reason="authority_revoked", blocked_position=start + 1))
+                await connection.execute(
+                    _SAVE_INTERVAL.values(blocked_reason="authority_revoked", blocked_position=start + 1), interval
+                )
                 return 0
             rows = (
-                (
-                    await connection.execute(
-                        select(_SRC)
-                        .where(
-                            _SRC.c.scope_id == source, _SRC.c.journal_position > start, _SRC.c.journal_position <= end
-                        )
-                        .order_by(_SRC.c.journal_position)
-                        .with_for_update()
-                    )
-                )
+                (await connection.execute(_ORIGINAL_WINDOW, {"origin": source, "start": start, "end": end}))
                 .mappings()
                 .all()
             )
@@ -557,7 +564,7 @@ class SourceSharingService:
                 if row["journal_position"] != watermark + 1:
                     break
                 try:
-                    item = self._candidate(row, bindings, sub)
+                    item = self._candidate(row, bindings, sub, audiences)
                 except (PersistenceError, ValueError, TypeError):
                     reason = "invalid_source"
                     break
@@ -565,7 +572,7 @@ class SourceSharingService:
                     items.append(item)
                 watermark += 1
             perspective = _envelope(sub["subject_id"], sub["purpose"], sub["revision"], sub["authority"])
-            results = await self._deliver(connection, source, target, heads[target], items, perspective)
+            results = await self._deliver(connection, source, target, heads[target], items, perspective, probe=probe)
             changes: dict[str, Any] = {
                 "blocked_position": None,
                 "blocked_reason": None,
@@ -584,10 +591,15 @@ class SourceSharingService:
                     last_conflict_position=conflicts[-1][0],
                     last_conflict_reason=conflicts[-1][1],
                 )
-            await connection.execute(save.values(**changes))
+            if conflicts or watermark < end:
+                await connection.execute(_SAVE_INTERVAL.values(**changes), interval)
+            else:
+                await connection.execute(_ADVANCE, {**interval, "position": watermark})
             return watermark - start
 
-    def _candidate(self, row: Row, bindings: Mapping[tuple[str, str], Row], sub: Row) -> tuple[Row, Row] | None:
+    def _candidate(
+        self, row: Row, bindings: Mapping[tuple[str, str], Row], sub: Row, audiences: _Audiences
+    ) -> tuple[Row, Row] | None:
         if row["origin_scope_id"] is not None:
             ReferenceEnvelope.read(row)
             return None
@@ -596,8 +608,23 @@ class SourceSharingService:
         binding = bindings.get(("content", row["source_id"]))
         if binding is None or row["source_state"] != "active":
             raise invalid_reference()
-        value = self._sources.verified_original(row, binding).value
-        if not isinstance(value, ContentSource) or not shareable(value) or not _matches(value, sub):
+        payload = stored_bytes(row["payload"], column="payload")
+        key = (
+            row["source_id"],
+            payload,
+            binding["definition_name"],
+            binding["definition_version"],
+            binding["material_digest"],
+        )
+        if key in audiences:
+            audience = audiences[key]
+        else:
+            value = self._sources.verified_original(row, binding).value
+            audience = _audience(value) if isinstance(value, ContentSource) else None
+            # Bound retained payloads independently of the configured Source size.
+            if len(audiences) < _BATCH_SIZE and len(payload) <= _MAX_CACHED_PAYLOAD_BYTES:
+                audiences[key] = audience
+        if audience is None or (sub["rule"] != "all" and sub["subject_id"] not in audience):
             return None
         return row, binding
 
@@ -634,20 +661,80 @@ def _pending(high):
     )
 
 
+_INTERVAL = _pair(bindparam("origin"), bindparam("recipient"))
+_FIRST_PENDING = (
+    select(_SUB).where(_INTERVAL, _pending(bindparam("high"))).order_by(_SUB.c.revision).limit(1).with_for_update()
+)
+_SAVE_INTERVAL = update(_SUB).where(_INTERVAL, _SUB.c.revision == bindparam("expected"))
+_ADVANCE = _SAVE_INTERVAL.values(
+    distribution_watermark=bindparam("position"), blocked_position=None, blocked_reason=None
+)
+
+
 async def _first_pending(connection: AsyncConnection, source: str, target: str, high: int) -> Row | None:
-    return (
+    result = await connection.execute(_FIRST_PENDING, {"origin": source, "recipient": target, "high": high})
+    return result.mappings().first()
+
+
+async def _append_references(
+    connection: AsyncConnection,
+    target: str,
+    position: int,
+    references: Sequence[dict[str, Any]],
+    evidence: Sequence[dict[str, Any]],
+    *,
+    prechecked: bool,
+) -> None:
+    await connection.execute(_JOURNAL_HEAD_ADVANCE, {"requested_scope_id": target, "next_position": position})
+    try:
+        await connection.execute(insert(_SRC), references)
+    except IntegrityError as error:
+        # The primary and origin keys reject replays and collisions.
+        # Only retry a known duplicate, never an ambiguous write.
+        if not prechecked and (
+            mysql_error_code(error) == 1062
+            or getattr(error.orig, "sqlite_errorcode", None)
+            in (sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY, sqlite3.SQLITE_CONSTRAINT_UNIQUE)
+        ):
+            raise _ReferenceConflict from error
+        raise
+    await connection.execute(insert(SOURCE_EVIDENCE_BINDINGS_TABLE), evidence)
+    intents = ArtifactProcessingIntentRepository()
+    await intents.mark_dirty_many(connection, target, SOURCE_PROCESSING_BINDINGS, increment=len(references))
+    await _mark_plugin_bindings_dirty(connection, target, intents, increment=len(references))
+    await ArtifactProcessingPendingRepository().note_source(
+        connection, target, TOPIC_MEMORY_SOURCE_WINDOW_BINDING, position
+    )
+
+
+async def _existing_references(
+    connection: AsyncConnection, target: str, ids: Sequence[str], keys: Sequence[bytes]
+) -> tuple[dict[str, Row], set[bytes]]:
+    # Both Scope heads are locked. Keep the two identity checks on their
+    # respective indexes so each batch only probes incoming identities.
+    existing = (
         (
             await connection.execute(
-                select(_SUB)
-                .where(_pair(source, target), _pending(high))
-                .order_by(_SUB.c.revision)
-                .limit(1)
+                select(_SRC)
+                .where(_SRC.c.scope_id == target, _SRC.c.source_type == "content", _SRC.c.source_id.in_(ids))
                 .with_for_update()
             )
         )
         .mappings()
-        .first()
+        .all()
     )
+    by_id: dict[str, Row] = {row["source_id"]: row for row in existing}
+    missing = [key for local_id, key in zip(ids, keys, strict=True) if local_id not in by_id]
+    occupied = set()
+    if missing:
+        occupied.update(
+            await connection.scalars(
+                select(_SRC.c.origin_key)
+                .where(_SRC.c.scope_id == target, _SRC.c.origin_key.in_(missing))
+                .with_for_update()
+            )
+        )
+    return by_id, occupied
 
 
 async def _existing(

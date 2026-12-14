@@ -216,3 +216,45 @@ def test_batch_reuses_deliveries_and_skips_an_origin_claimed_under_a_different_i
                 ]
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mutation", ["purge", "payload", "digest"])
+def test_each_subscriber_rechecks_original_and_binding_after_first_delivery(mutation):
+    async def scenario():
+        async with open_builtin_runtime(BuiltinConfig(database=SQLiteConfig())) as runtime:
+            group, *members = [await _scope(runtime, key) for key in ("group", "lin", "chen")]
+            sharing = runtime.source_sharing
+            assert sharing is not None
+            for member in members:
+                await sharing.put_subscription(member, group, expected_revision=0, rule="all")
+            await _write(runtime, group, "one")
+            # Change the original at the first delivery boundary, independent of
+            # which subscriber the worker chooses first.
+            change = {
+                "purge": "UPDATE pc_sources SET source_state='purged',payload=x''",
+                "payload": "UPDATE pc_sources SET payload=x'00'",
+                "digest": "UPDATE pc_source_evidence_bindings SET material_digest='changed'",
+            }[mutation]
+            async with runtime.primary_database.transaction() as connection:
+                await connection.exec_driver_sql(
+                    "CREATE TRIGGER change_original AFTER INSERT ON pc_sources "
+                    "WHEN NEW.origin_scope_id IS NOT NULL BEGIN "
+                    f"{change} WHERE scope_id=NEW.origin_scope_id AND source_id=NEW.origin_source_id; END"
+                )
+            await _drain(sharing)
+            states = [(await sharing.list_subscriptions(member, group))["items"][0] for member in members]
+            async with runtime.primary_database.transaction() as connection:
+                delivered = await connection.scalars(
+                    select(SOURCES_TABLE.c.scope_id).where(SOURCES_TABLE.c.origin_scope_id == group)
+                )
+                (recipient,) = delivered.all()
+            for member, state in zip(members, states, strict=True):
+                if member == recipient or mutation == "purge":
+                    assert state["distribution_watermark"] == 1
+                    assert state["blocked_reason"] is None
+                else:
+                    assert state["distribution_watermark"] == 0
+                    assert state["blocked_position"] == 1
+                    assert state["blocked_reason"] == "invalid_source"
+
+    asyncio.run(scenario())

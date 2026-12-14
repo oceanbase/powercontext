@@ -16,8 +16,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import aclosing
+from contextlib import aclosing, nullcontext
 from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any, Literal, cast
@@ -27,6 +28,7 @@ import rfc8785
 from pydantic import JsonValue, TypeAdapter, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.pool import QueuePool
 
 from powercontext.artifacts import Artifact, ArtifactRef, StableHandle
 from powercontext.builtin.artifacts.atomic_memory.errors import AtomicMemoryConflictError
@@ -151,6 +153,11 @@ class RelationalRecordService:
         topic_memory_list_reader: ArtifactListReader | None = None,
     ) -> None:
         self._database = database
+        # Queue bulk writers before checkout. Let discovery and subscription
+        # delivery use the pool's overflow capacity during sustained bursts.
+        pool = database.engine.pool
+        slots = pool.size() if database.engine.dialect.name == "mysql" and isinstance(pool, QueuePool) else 0
+        self._capture_slots = asyncio.Semaphore(slots) if slots else nullcontext()
         self._sources = sources
         self._artifacts = artifacts
         self._family_writers = family_writers
@@ -263,7 +270,8 @@ class RelationalRecordService:
         """Capture one ordered integration batch with a shared journal and pending transition."""
 
         sources = tuple([await CONTENT_SOURCE_ADAPTER.resolve(capture) for capture in captures])
-        return await self._store_sources(scope_id, sources)
+        async with self._capture_slots:
+            return await self._store_sources(scope_id, sources)
 
     async def _store_sources(self, scope_id: str, sources: Sequence[ContentSource]) -> tuple[SourceRecord, ...]:
         if not sources:
