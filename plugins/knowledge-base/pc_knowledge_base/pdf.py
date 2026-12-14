@@ -24,10 +24,12 @@ import hashlib
 import math
 import unicodedata
 from contextlib import ExitStack, closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
 from importlib.metadata import version
 from itertools import pairwise
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pc_knowledge_base.models import identity
 from pc_knowledge_base.parser_contract import (
@@ -53,6 +55,9 @@ from pc_knowledge_base.parser_contract import (
     page_coverage,
 )
 from pc_knowledge_base.pdf_metadata import PdfMetadata, read_pdf_metadata
+
+if TYPE_CHECKING:
+    from pc_knowledge_base.pdf_ocr import OcrRegion, PdfOcr
 
 LIMITS = ResourceLimits(input_bytes=50_000_000, pages=1000, output_bytes=100_000_000)
 CAPABILITY = FormatCapability(format="pdf", extensions=(".pdf",), limits=LIMITS, ocr=True)
@@ -542,15 +547,40 @@ def merge_mixed_lines(regions):
     return _reading_order(merged)
 
 
+class PdfOcrBatch:
+    """Own one lazily initialized OCR engine for serial PDF sessions."""
+
+    def __init__(self):
+        self._engine: tuple[ParserProfile, PdfOcr] | None = None
+
+    def bind(self, adapter: ParserAdapter) -> ParserAdapter:
+        if adapter.session_factory is not PdfSession:
+            return adapter
+        return replace(adapter, session_factory=partial(PdfSession, ocr_batch=self))
+
+    def recognize(self, profile: ParserProfile, image) -> tuple[OcrRegion, ...]:
+        from pc_knowledge_base.pdf_ocr import OcrError, PdfOcr
+
+        if self._engine is None or self._engine[0] != profile:
+            self._engine = None
+            self._engine = (profile, PdfOcr())
+        try:
+            return self._engine[1](image)
+        except OcrError as error:
+            if error.code == "pdf_ocr_failed":
+                self._engine = None
+            raise
+
+
 class PdfSession:
-    def __init__(self, data, limits, profile, restored_pages=()):
+    def __init__(self, data, limits, profile, restored_pages=(), *, ocr_batch: PdfOcrBatch | None = None):
         self.data, self.limits, self.profile = data, limits, profile
         self.digest = hashlib.sha256(data).hexdigest()
         self.document = self.assembly = None
         self.metadata: PdfMetadata | None = None
         self.page_count = None
         self.restored_pages = restored_pages
-        self.ocr = None
+        self._ocr_batch = ocr_batch
         self.ready = False
         self.closed = False
         self.preflight_error = None
@@ -836,7 +866,7 @@ class PdfSession:
             raise self.fail("pdf_render_failed", "render", page=index) from None
 
     def ocr_page(self, page, geometry, index, *, include_native=False):
-        from pc_knowledge_base.pdf_ocr import OcrError, PdfOcr
+        from pc_knowledge_base.pdf_ocr import OcrError
 
         image, size = self.render(page, geometry, index)
         text_pixels = self.text_visibility(page, geometry, index, image)
@@ -847,9 +877,9 @@ class PdfSession:
         except NativeOcrRequired:
             native = []
         try:
-            if self.ocr is None:
-                self.ocr = PdfOcr()
-            facts = self.ocr(image)
+            if self._ocr_batch is None:
+                self._ocr_batch = PdfOcrBatch()
+            facts = self._ocr_batch.recognize(self.profile, image)
         except OcrError as error:
             raise self.fail(error.code, "ocr", page=index) from None
         from pc_knowledge_base.pdf_coverage import (
@@ -968,7 +998,7 @@ class PdfSession:
             self.document.close()
             self.document = None
         self.metadata = None
-        self.ocr = None
+        self._ocr_batch = None
         self.assembly = None
         self.restored_pages = ()
         self.data = b""

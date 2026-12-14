@@ -480,6 +480,7 @@ class KnowledgeBase:
             return
         await self.settings(request.scope_id)
         prepared = []
+        pdf_ocr_batch = None
         for source in request.sources:
             key = source.projection["key"]
             row = await self.store.resource(request.scope_id, "request", key)
@@ -545,6 +546,12 @@ class KnowledgeBase:
                     raise ContentError("Reprocessing would replace manual edits; explicitly choose replace")  # noqa: TRY003, TRY301
                 await self.store.observation(request.scope_id, key, state="processing", error=None)
                 data = await asyncio.to_thread(self.snapshots.read, pinned["snapshot"], pinned["content_digest"])
+                if adapter.capability.format == "pdf":
+                    from pc_knowledge_base.pdf import PdfOcrBatch
+
+                    if pdf_ocr_batch is None:
+                        pdf_ocr_batch = PdfOcrBatch()
+                    adapter = pdf_ocr_batch.bind(adapter)
                 parsed = await asyncio.to_thread(adapter.parse_document, data, profile=profile)
                 blocks = await asyncio.to_thread(chunk_document, parsed, pinned["chunking"], structured=False)
                 manifest = await self.prepare(

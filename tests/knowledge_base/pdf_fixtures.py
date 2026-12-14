@@ -150,6 +150,16 @@ def pdf_bytes(
     return builder.build()
 
 
+def scanned_pdf(value="Verify backups before restarting.", size=(1000, 240)) -> bytes:
+    from PIL import Image, ImageDraw, ImageFont
+
+    image = Image.new("RGB", size, "white")
+    ImageDraw.Draw(image).text((30, 40), value, font=ImageFont.load_default(size=36), fill="black")
+    buffer = io.BytesIO()
+    image.save(buffer, format="PDF", resolution=200)
+    return buffer.getvalue()
+
+
 def image_page(image: Image, commands: str, *, to_unicode: bytes | None = None) -> bytes:
     width, height = image.size
     builder = PdfBuilder(width * 72 / 200, height * 72 / 200, to_unicode)

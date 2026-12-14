@@ -24,7 +24,7 @@ import pytest
 pytest.importorskip("pypdfium2")
 
 import pypdfium2 as pdfium
-from pdf_fixtures import PdfBuilder, encrypted_pdf, image_page, pdf_bytes, text
+from pdf_fixtures import PdfBuilder, encrypted_pdf, image_page, pdf_bytes, scanned_pdf, text
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
 from pc_knowledge_base import content
@@ -205,16 +205,6 @@ def test_utf16_pdfium_indices_do_not_drop_supplementary_unicode():
     result = parse_pdf(pdf_bytes(["BT /F1 12 Tf 30 450 Td <41424344> Tj ET"], to_unicode=cmap))
     assert result.blocks[0].text == "Aé😀中"
     assert read_parsed_document(serialize_parsed_document(result)) == result
-
-
-def scanned_pdf(value="Verify backups before restarting.", size=(1000, 240)):
-    from PIL import Image, ImageDraw, ImageFont
-
-    image = Image.new("RGB", size, "white")
-    ImageDraw.Draw(image).text((30, 40), value, font=ImageFont.load_default(size=36), fill="black")
-    buffer = io.BytesIO()
-    image.save(buffer, format="PDF", resolution=200)
-    return buffer.getvalue()
 
 
 def native_and_scan(commands):
