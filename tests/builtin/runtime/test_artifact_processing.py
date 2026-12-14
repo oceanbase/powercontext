@@ -1035,3 +1035,64 @@ def test_spawn_launcher_reaps_child_when_initializer_cleanup_fails_before_handof
                     process.close()
 
     asyncio.run(scenario())
+
+
+def _report_assignment(assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion:
+    if assignment.scope_id == "fail":
+        raise RuntimeError("synthetic")
+    if assignment.scope_id == "wait":
+        time.sleep(60)
+    return ArtifactProcessingWorkerCompletion(held_count=os.getpid(), hold_codes=(assignment.scope_id,))
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux reuse experiment")
+def test_reuse_preserves_assignment_identity_and_reaps_idle_children() -> None:
+    from dataclasses import replace
+
+    async def scenario() -> None:
+        assignment = ArtifactProcessingWorkAssignment(
+            binding_name=BINDING,
+            scope_id="scope-a",
+            artifact_family="topic-memory",
+            claimed_request_generation=1,
+            fence=ArtifactProcessingFence(
+                supervisor_group="global",
+                holder_id="holder-a",
+                supervisor_generation=1,
+                lease_mode="single-process",
+            ),
+            worker_id="00000000-0000-4000-8000-000000000001",
+        )
+        launcher = SpawnArtifactProcessingWorkerLauncher(_report_assignment, reuse=True)
+        reports = []
+        try:
+            for index in range(9):
+                scope = f"scope-{index}"
+                handle = await launcher.start(replace(assignment, scope_id=scope, worker_id=str(index)))
+                async with asyncio.timeout(SPAWN_COMPLETION_TIMEOUT_SECONDS):
+                    report = await handle.wait()
+                assert report.hold_codes == (scope,)
+                reports.append(report.held_count)
+                await handle.terminate()
+            assert reports[0] == reports[1]
+            assert reports[0] != reports[-1]
+            failed = await launcher.start(replace(assignment, scope_id="fail"))
+            with pytest.raises(RuntimeError):
+                await failed.wait()
+            _assert_child_reaped(reports[-1])
+            fresh = await launcher.start(assignment)
+            fresh_pid = (await fresh.wait()).held_count
+            blocked = await launcher.start(replace(assignment, scope_id="wait"))
+            task = asyncio.create_task(blocked.wait())
+            await asyncio.sleep(0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await blocked.terminate()
+            _assert_child_reaped(fresh_pid)
+        finally:
+            await launcher.drain_idle()
+        for pid in set(reports):
+            _assert_child_reaped(pid)
+
+    asyncio.run(scenario())
