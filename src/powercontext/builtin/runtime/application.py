@@ -4163,7 +4163,7 @@ class ScopedAtomicMemoryApplication:
             self.scope_id,
             values[0],
             idempotency_key=idempotency_key,
-            principal=None if principal is None else (principal.type, principal.id),
+            principal=principal,
             execution_context=context,
         )
         # Both a new creation and a replay read the exact revision with the caller's

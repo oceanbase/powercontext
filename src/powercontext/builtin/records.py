@@ -27,6 +27,8 @@ from powercontext.builtin.sources import ContentCapture
 from powercontext.sources import SourceRef
 
 if TYPE_CHECKING:
+    from powercontext.builtin.authz import PrincipalRef
+    from powercontext.builtin.persistence.atomic_memory_idempotency import MemoryIdempotencyReceipt
     from powercontext.builtin.persistence.cursor_codec import SignedCursorCodec
     from powercontext.builtin.tags import ArtifactTagSet, TagFilter, TagQuery, TagQueryPage, TagTarget
 
@@ -320,9 +322,9 @@ class RecordService(Protocol):
         content: dict[str, JsonValue],
         *,
         idempotency_key: str,
-        principal: tuple[str, str] | None,
+        principal: PrincipalRef | None,
         execution_context: Any = None,
-    ) -> Any: ...
+    ) -> MemoryIdempotencyReceipt: ...
 
     async def bind_artifact_handle(
         self,

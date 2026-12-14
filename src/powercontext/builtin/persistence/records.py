@@ -21,7 +21,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing
 from datetime import UTC, datetime
 from hashlib import sha256
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
 import rfc8785
@@ -42,10 +42,9 @@ from powercontext.builtin.persistence.atomic_memory_idempotency import (
     MemoryIdempotencyReceipt,
     bind_receipt,
     find_receipt,
-    namespace_digest,
+    prepare_key,
     remove_expired_receipts,
     replay,
-    request_digest,
 )
 from powercontext.builtin.persistence.cursor_codec import SignedCursorCodec
 from powercontext.builtin.persistence.database import AsyncDatabase
@@ -123,6 +122,9 @@ from powercontext.builtin.tags import (
 from powercontext.errors import RevisionConflictError
 from powercontext.limits import MAX_QUERY_TAG_LABELS
 from powercontext.sources import SourceMaterialization, SourceObservation, SourceRef
+
+if TYPE_CHECKING:
+    from powercontext.builtin.authz import PrincipalRef
 
 logger = logging.getLogger(__name__)
 
@@ -462,7 +464,7 @@ class RelationalRecordService:
         content: dict[str, JsonValue],
         *,
         idempotency_key: str,
-        principal: tuple[str, str] | None,
+        principal: PrincipalRef | None,
         execution_context=None,
     ) -> MemoryIdempotencyReceipt:
         """Create one memory bound to a retry key, or return the creation the key already names.
@@ -474,8 +476,7 @@ class RelationalRecordService:
         """
         writer = self._atomic_creation_writer()
         command = cast(AtomicMemoryContent, writer.validate_create(content))
-        key = MemoryIdempotencyKey(namespace_digest(scope_id, principal, idempotency_key), command)
-        request_digest(command)
+        key = prepare_key(scope_id, principal, idempotency_key, command)
         artifact_id = self._id_factory("atomic-memory")
         await writer.authorize_creates(scope_id, (artifact_id,), execution_context=execution_context)
         stored = await find_receipt(self._database, key)
@@ -485,7 +486,7 @@ class RelationalRecordService:
         receipt = MemoryIdempotencyReceipt(artifact_id=artifact_id, revision=1, state_version=0)
         try:
             async with self._database.transaction() as connection:
-                await bind_receipt(connection, key, scope_id, receipt, replace_expired=stored is not None)
+                await bind_receipt(connection, key, scope_id, receipt)
                 (created,) = await self._commit_atomic_creations(connection, writer, scope_id, prepared)
                 if (created.artifact_id, created.revision) != (receipt.artifact_id, receipt.revision):
                     raise RuntimeError("an Atomic Memory creation did not produce revision 1")  # noqa: TRY003

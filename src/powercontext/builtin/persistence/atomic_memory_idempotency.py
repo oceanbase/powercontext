@@ -25,6 +25,7 @@ import re
 from dataclasses import dataclass
 from datetime import timedelta
 from hashlib import sha256
+from typing import TYPE_CHECKING
 
 import rfc8785
 from sqlalchemy import delete, insert, select
@@ -37,6 +38,9 @@ from powercontext.builtin.artifacts.memory.errors import InvalidMemoryCandidateE
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.supervision import database_utc_now
 from powercontext.builtin.persistence.tables import ATOMIC_MEMORY_IDEMPOTENCY_TABLE as TABLE
+
+if TYPE_CHECKING:
+    from powercontext.builtin.authz import PrincipalRef
 
 KEY_PATTERN = re.compile(r"[!-~]{1,256}")
 RETENTION = timedelta(hours=24)
@@ -51,6 +55,7 @@ class MemoryIdempotencyKey:
 
     namespace_digest: str
     content: AtomicMemoryContent
+    digest: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,11 +75,17 @@ class _StoredReceipt:
     live: bool
 
 
-def namespace_digest(scope_id: str, principal: tuple[str, str] | None, key: str) -> str:
-    """Digest the key's namespace; an absent principal shares one namespace per Scope."""
+def prepare_key(
+    scope_id: str, principal: PrincipalRef | None, key: str, content: AtomicMemoryContent
+) -> MemoryIdempotencyKey:
+    """Compute both digests before lookup, sharing one namespace per Scope without access control."""
 
-    principal_type, principal_id = principal if principal is not None else ("", "")
-    return sha256(rfc8785.dumps([OPERATION, scope_id, principal_type, principal_id, key])).hexdigest()
+    principal_type, principal_id = ("", "") if principal is None else (principal.type, principal.id)
+    namespace = sha256(rfc8785.dumps([OPERATION, scope_id, principal_type, principal_id, key])).hexdigest()
+    digest = request_digest(content)
+    if digest is None:
+        raise RuntimeError("Unsupported current memory digest version")  # noqa: TRY003
+    return MemoryIdempotencyKey(namespace_digest=namespace, content=content, digest=digest)
 
 
 def request_digest(content: AtomicMemoryContent, version: int = DIGEST_VERSION) -> str | None:
@@ -138,7 +149,10 @@ async def find_receipt(database: AsyncDatabase, key: MemoryIdempotencyKey) -> _S
 def replay(stored: _StoredReceipt, key: MemoryIdempotencyKey) -> MemoryIdempotencyReceipt:
     """Return the bound creation for the same content, or raise a conflict."""
 
-    if request_digest(key.content, stored.digest_version) != stored.request_digest:
+    digest = (
+        key.digest if stored.digest_version == DIGEST_VERSION else request_digest(key.content, stored.digest_version)
+    )
+    if digest != stored.request_digest:
         raise MemoryIdempotencyConflict
     return stored.receipt
 
@@ -148,26 +162,22 @@ async def bind_receipt(
     key: MemoryIdempotencyKey,
     scope_id: str,
     receipt: MemoryIdempotencyReceipt,
-    *,
-    replace_expired: bool,
 ) -> None:
     """Claim the key inside the creating transaction.
 
-    An expired record is removed only when the lookup saw one, and only while it is still
-    expired, so a live key committed concurrently is never removed. A concurrent claim of
-    the same key fails on the primary key.
+    A binding can appear and expire after lookup. Delete only this namespace's
+    expired binding, leaving a concurrent live claim to win on the primary key.
     """
 
     now = await database_utc_now(connection)
-    if replace_expired:
-        await connection.execute(
-            delete(TABLE).where(TABLE.c.namespace_digest == key.namespace_digest, TABLE.c.expires_at <= now)
-        )
+    await connection.execute(
+        delete(TABLE).where(TABLE.c.namespace_digest == key.namespace_digest, TABLE.c.expires_at <= now)
+    )
     await connection.execute(
         insert(TABLE).values(
             namespace_digest=key.namespace_digest,
             digest_version=DIGEST_VERSION,
-            request_digest=request_digest(key.content),
+            request_digest=key.digest,
             scope_id=scope_id,
             artifact_id=receipt.artifact_id,
             revision=receipt.revision,

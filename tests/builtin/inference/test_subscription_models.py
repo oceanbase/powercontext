@@ -341,10 +341,7 @@ from pathlib import Path
 if sys.argv[1:] == ["auth", "status"]:
     print(json.dumps({{"authMethod":"claude.ai"}}))
 else:
-    record = Path({str(record)!r})
-    pending = record.with_suffix('.tmp')
-    pending.write_text(str(os.getpid()))
-    pending.replace(record)
+    Path({str(record)!r}).write_text(str(os.getpid()))
     time.sleep(300)
 """)
 
