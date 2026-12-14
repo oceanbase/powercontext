@@ -19,7 +19,6 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("pypdf")
 pytest.importorskip("pypdfium2")
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
 
@@ -30,7 +29,7 @@ from pc_knowledge_base.parser_contract import (
     serialize_parsed_document,
 )
 from pc_knowledge_base.pdf import ADAPTER
-from test_pdf import pdf_bytes, text
+from pdf_fixtures import pdf_bytes, text
 
 
 def test_recovery_of_noncontiguous_pages_matches_fresh_document_and_survives_json():
@@ -195,16 +194,7 @@ def test_recomputed_checkpoint_cannot_change_warning_coordinate_contract():
 
 
 def test_recovery_cannot_relabel_crop_frame_as_media_frame():
-    import io
-
-    from pypdf import PdfReader, PdfWriter
-    from pypdf.generic import NameObject, RectangleObject
-
-    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(pdf_bytes([text("Cropped body", 50, 450)]))))
-    writer.pages[0][NameObject("/CropBox")] = RectangleObject((20, 20, 380, 480))
-    output = io.BytesIO()
-    writer.write(output)
-    source = output.getvalue()
+    source = pdf_bytes([text("Cropped body", 50, 450)], cropbox=(20, 20, 380, 480))
     session = ADAPTER.open_session(source)
     try:
         page = session.parse_page(0)

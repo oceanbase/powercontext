@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""PDF page sessions using PDFium text/geometry and read-only PDF metadata.
+"""PDF page sessions using PDFium for metadata, text, and rendering.
 
 The adapter is intentionally assembled outside the product registry. Worker and
 publication integration consume this same shared session contract.
@@ -21,7 +21,6 @@ publication integration consume this same shared session contract.
 from __future__ import annotations
 
 import hashlib
-import io
 import math
 import unicodedata
 from contextlib import ExitStack, closing
@@ -53,6 +52,7 @@ from pc_knowledge_base.parser_contract import (
     ResourceLimits,
     page_coverage,
 )
+from pc_knowledge_base.pdf_metadata import PdfMetadata, read_pdf_metadata
 
 LIMITS = ResourceLimits(input_bytes=50_000_000, pages=1000, output_bytes=100_000_000)
 CAPABILITY = FormatCapability(format="pdf", extensions=(".pdf",), limits=LIMITS, ocr=True)
@@ -71,11 +71,12 @@ def pdf_profile() -> ParserProfile:
             LIMITS.model_dump(mode="json"),
             "page-reports=1;target-dpi=200;edge=2000",
             Path(__file__).read_bytes().hex(),
-            [(name, version(name)) for name in ("pypdf", "pypdfium2")],
+            version("pypdfium2"),
             str(PDFIUM_INFO),
             ocr_config,
             Path(__file__).with_name("pdf_fusion.py").read_bytes().hex(),
             Path(__file__).with_name("pdf_coverage.py").read_bytes().hex(),
+            Path(__file__).with_name("pdf_metadata.py").read_bytes().hex(),
         ),
         model_digest=identity(ocr_config["assets"]),
     )
@@ -522,7 +523,8 @@ class PdfSession:
     def __init__(self, data, limits, profile, restored_pages=()):
         self.data, self.limits, self.profile = data, limits, profile
         self.digest = hashlib.sha256(data).hexdigest()
-        self.document = self.metadata = self.assembly = None
+        self.document = self.assembly = None
+        self.metadata: PdfMetadata | None = None
         self.page_count = None
         self.restored_pages = restored_pages
         self.ocr = None
@@ -561,32 +563,21 @@ class PdfSession:
             )
         try:
             import pypdfium2 as pdfium
-            from pypdf import PdfReader
 
-            self.metadata = PdfReader(io.BytesIO(self.data), strict=True)
-            if self.metadata.is_encrypted:
+            try:
+                self.document = pdfium.PdfDocument(self.data)
+            except pdfium.PdfiumError as error:
+                if error.err_code in (pdfium.raw.FPDF_ERR_PASSWORD, pdfium.raw.FPDF_ERR_SECURITY):
+                    raise self.fail("pdf_encrypted") from None
+                raise
+            if pdfium.raw.FPDF_GetSecurityHandlerRevision(self.document) != -1:
                 raise self.fail("pdf_encrypted")  # noqa: TRY301
-            self.document = pdfium.PdfDocument(self.data)
-            form = self.metadata.root_object.get("/AcroForm")
-            if form is not None:
-                from pypdf.generic import BooleanObject, DictionaryObject
-
-                form = form.get_object()
-                if not isinstance(form, DictionaryObject):
-                    raise self.fail("pdf_unsupported_form")  # noqa: TRY301
-                needs_appearance = form.get("/NeedAppearances", BooleanObject(False)).get_object()
-                needs_rendering = self.metadata.root_object.get("/NeedsRendering", BooleanObject(False)).get_object()
-                if (
-                    "/XFA" in form
-                    or not isinstance(needs_appearance, BooleanObject)
-                    or not isinstance(needs_rendering, BooleanObject)
-                    or needs_appearance.value
-                    or needs_rendering.value
-                ):
-                    raise self.fail("pdf_unsupported_form")  # noqa: TRY301
+            if not pdfium.raw.FPDF_DocumentHasValidCrossReferenceTable(self.document):
+                raise self.fail("pdf_invalid")  # noqa: TRY301
             if self.document.get_formtype() not in (pdfium.raw.FORMTYPE_NONE, pdfium.raw.FORMTYPE_ACRO_FORM):
                 raise self.fail("pdf_unsupported_form")  # noqa: TRY301
-            self.page_count = len(self.document)
+            self.metadata = read_pdf_metadata(self.document)
+            self.page_count = len(self.metadata.page_units)
             if self.page_count > min(self.limits.pages or 1000, 1000):
                 raise self.fail(  # noqa: TRY301
                     "pdf_page_limit",
@@ -596,8 +587,10 @@ class PdfSession:
                         "observed": self.page_count,
                     },
                 )
-            if self.page_count < 1 or len(self.metadata.pages) != self.page_count:
+            if self.page_count < 1 or self.page_count != len(self.document):
                 raise self.fail("pdf_invalid")  # noqa: TRY301
+            if self.metadata.unsupported_form:
+                raise self.fail("pdf_unsupported_form")  # noqa: TRY301
             if self.limits.output_bytes is None:
                 raise self.fail("pdf_profile_mismatch")  # noqa: TRY301
             self.assembly = PageResultAssembler(self.digest, self.profile, self.page_count, self.limits.output_bytes)
@@ -654,31 +647,20 @@ class PdfSession:
             raise self.fail("pdf_invalid") from None
 
     def geometry(self, page, index):
-        from pypdf.generic import FloatObject, NumberObject
-
         if self.metadata is None:
             raise self.fail("pdf_invalid", "native", page=index)
-        metadata = self.metadata.pages[index]
-        unit = metadata.get("/UserUnit", NumberObject(1)).get_object()
-        if not isinstance(unit, (FloatObject, NumberObject)) or not math.isfinite(float(unit)) or float(unit) <= 0:
-            raise self.fail("pdf_invalid", "native", page=index)
-        for expected, actual in ((metadata.mediabox, page.get_mediabox()), (metadata.cropbox, page.get_cropbox())):
-            if not all(
-                math.isfinite(float(a)) and math.isclose(float(a), b, rel_tol=1e-7, abs_tol=1e-4)
-                for a, b in zip(expected, actual, strict=True)
-            ):
-                raise self.fail("pdf_invalid", "native", page=index)
-        rotation = metadata.rotation
-        if rotation not in (0, 90, 180, 270) or rotation != page.get_rotation():
+        unit = self.metadata.page_units[index]
+        rotation = page.get_rotation()
+        if unit is None or rotation not in (0, 90, 180, 270):
             raise self.fail("pdf_invalid", "native", page=index)
         bounds = page.get_bbox()
         if not all(math.isfinite(v) for v in bounds) or bounds[0] >= bounds[2] or bounds[1] >= bounds[3]:
             raise self.fail("pdf_invalid", "native", page=index)
-        return PageGeometry(bounds, rotation, float(unit))
+        return PageGeometry(bounds, rotation, unit)
 
     def parse_page(self, index: int) -> PageParseResult:  # noqa: C901
         self.preflight()
-        if self.document is None or self.assembly is None:
+        if self.document is None or self.metadata is None or self.assembly is None:
             raise self.fail("pdf_invalid", "native", page=index)
         if index in self.assembly._results:
             return self.assembly._results[index]
@@ -695,11 +677,10 @@ class PdfSession:
                     page.close()
                     page = resources.enter_context(closing(self.document[index]))
                 text_bounds = [obj.get_bounds() for obj in page.get_objects(filter=[1])]
-                optional_content = self.metadata is not None and "/OCProperties" in self.metadata.root_object
                 visual = (
                     any(_requires_visual(obj, text_bounds) for obj in page.get_objects())
                     or annotations
-                    or optional_content
+                    or self.metadata.optional_content
                 )
                 if visual:
                     # A painted vector obscuring existing visible text is not a

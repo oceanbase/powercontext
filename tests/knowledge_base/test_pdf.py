@@ -16,14 +16,15 @@
 
 import io
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-pytest.importorskip("pypdf")
 pytest.importorskip("pypdfium2")
-from pypdf import PdfWriter
-from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject
+
+import pypdfium2 as pdfium
+from pdf_fixtures import PdfBuilder, encrypted_pdf, image_page, pdf_bytes, text
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
 from pc_knowledge_base import content
@@ -48,44 +49,6 @@ def page_geometry(block):
     assert isinstance(block.locator, PageLocator)
     assert block.locator.region is not None
     return block.locator.region
-
-
-def font_dictionary(page):
-    resources = page["/Resources"]
-    assert isinstance(resources, DictionaryObject)
-    fonts = resources["/Font"]
-    assert isinstance(fonts, DictionaryObject)
-    font = fonts["/F1"]
-    assert isinstance(font, DictionaryObject)
-    return font
-
-
-def pdf_bytes(pages, *, width=400, height=500, rotation=0, unit=1):
-    writer = PdfWriter()
-    font = writer._add_object(
-        DictionaryObject({
-            NameObject("/Type"): NameObject("/Font"),
-            NameObject("/Subtype"): NameObject("/Type1"),
-            NameObject("/BaseFont"): NameObject("/Helvetica"),
-        })
-    )
-    for commands in pages:
-        page = writer.add_blank_page(width, height)
-        page[NameObject("/Resources")] = DictionaryObject({
-            NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})
-        })
-        stream = DecodedStreamObject()
-        stream.set_data(commands.encode() if isinstance(commands, str) else commands)
-        page[NameObject("/Contents")] = writer._add_object(stream)
-        page[NameObject("/Rotate")] = NumberObject(rotation)
-        page[NameObject("/UserUnit")] = NumberObject(unit)
-    result = io.BytesIO()
-    writer.write(result)
-    return result.getvalue()
-
-
-def text(value, x, y):
-    return f"BT /F1 12 Tf {x} {y} Td ({value}) Tj ET\n"
 
 
 def test_native_pdf_restores_reading_order_paragraphs_and_source_pages():
@@ -116,23 +79,26 @@ def test_native_pdf_restores_reading_order_paragraphs_and_source_pages():
 
 @pytest.mark.parametrize("rotation", [0, 90, 180, 270])
 def test_cropped_rotated_userunit_geometry_is_physical_points(rotation):
-    from pypdf import PdfReader
-    from pypdf.generic import FloatObject, RectangleObject
-
-    source = pdf_bytes([text("Boundary", 60, 120)], rotation=rotation, unit=2)
-    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(source)))
-    page = writer.pages[0]
-    page[NameObject("/CropBox")] = RectangleObject((20, 30, 300, 400))
-    page[NameObject("/UserUnit")] = writer._add_object(FloatObject(2.5))
-    output = io.BytesIO()
-    writer.write(output)
-    document = parse_pdf(output.getvalue())
+    builder = PdfBuilder()
+    unit = builder.add(b"2.5")
+    builder.page(
+        text("Boundary", 60, 120), rotation=rotation, cropbox=(20, 30, 300, 400), extra=b"/UserUnit %d 0 R " % unit
+    )
+    document = parse_pdf(builder.build())
     assert document.blocks[0].text == "Boundary"
     geometry = page_geometry(document.blocks[0])
     assert geometry.bounds == (50, 75, 750, 1000)
     assert all(0 <= v <= 1 for p in geometry.canonical_polygon for v in p)
     assert geometry.native_polygon[0][0] >= 150
     assert read_parsed_document(serialize_parsed_document(document)) == document
+
+
+def test_compressed_page_dictionary_preserves_physical_bounds():
+    builder = PdfBuilder()
+    page = builder.page(text("Compressed page", 60, 120), unit=2.5, cropbox=(20, 30, 300, 400))
+    document = parse_pdf(builder.build(compressed_page=page))
+    assert document.blocks[0].text == "Compressed page"
+    assert page_geometry(document.blocks[0]).bounds == (50, 75, 750, 1000)
 
 
 def test_actual_page_and_input_boundaries_preserve_observations():
@@ -161,12 +127,22 @@ def test_actual_page_and_input_boundaries_preserve_observations():
     assert caught.value.report.limit_violation.observed == 50_000_001
 
 
-@pytest.mark.parametrize("case", ["corrupt", "encrypted", "empty", "overlap", "invalid-unit"])
+def test_underreported_page_count_cannot_hide_a_page():
+    source = pdf_bytes([text("First page", 30, 450), text("Second page", 30, 450)]).replace(b"/Count 2", b"/Count 1")
+    with pytest.raises(ContentError) as caught:
+        parse_pdf(source)
+    assert caught.value.report is not None
+    assert (caught.value.report.code, caught.value.report.page_count) == ("pdf_invalid", 2)
+
+
+@pytest.mark.parametrize(
+    "case", ["corrupt", "encrypted", "encrypted-empty-password", "empty", "overlap", "invalid-unit"]
+)
 def test_deterministic_failures_are_structured(case):
-    source = pdf_bytes([text("Visible text", 30, 450)])
     expected = {
         "corrupt": "pdf_invalid",
         "encrypted": "pdf_encrypted",
+        "encrypted-empty-password": "pdf_encrypted",
         "empty": "pdf_no_content",
         "overlap": "pdf_layout_ambiguous",
         "invalid-unit": "pdf_invalid",
@@ -180,13 +156,7 @@ def test_deterministic_failures_are_structured(case):
     elif case == "invalid-unit":
         source = pdf_bytes([text("Invalid unit", 30, 450)], unit=0)
     else:
-        from pypdf import PdfReader
-
-        writer = PdfWriter(clone_from=PdfReader(io.BytesIO(source)))
-        writer.encrypt("private-password")
-        output = io.BytesIO()
-        writer.write(output)
-        source = output.getvalue()
+        source = encrypted_pdf(empty_password=case == "encrypted-empty-password")
     with pytest.raises(ContentError) as caught:
         parse_pdf(source)
     assert caught.value.report is not None
@@ -198,23 +168,14 @@ def test_deterministic_failures_are_structured(case):
 
 
 def test_utf16_pdfium_indices_do_not_drop_supplementary_unicode():
-    from pypdf import PdfReader
-
-    source = pdf_bytes(["BT /F1 12 Tf 30 450 Td <41424344> Tj ET"])
-    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(source)))
-    cmap = DecodedStreamObject()
-    cmap.set_data(
+    cmap = (
         b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap "
         b"/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def "
         b"/CMapName /Test def /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange "
         b"4 beginbfchar <41> <0041> <42> <00E9> <43> <D83DDE00> <44> <4E2D> endbfchar "
         b"endcmap CMapName currentdict /CMap defineresource pop end end"
     )
-    font = font_dictionary(writer.pages[0])
-    font[NameObject("/ToUnicode")] = writer._add_object(cmap)
-    output = io.BytesIO()
-    writer.write(output)
-    result = parse_pdf(output.getvalue())
+    result = parse_pdf(pdf_bytes(["BT /F1 12 Tf 30 450 Td <41424344> Tj ET"], to_unicode=cmap))
     assert result.blocks[0].text == "Aé😀中"
     assert read_parsed_document(serialize_parsed_document(result)) == result
 
@@ -227,6 +188,19 @@ def scanned_pdf(value="Verify backups before restarting.", size=(1000, 240)):
     buffer = io.BytesIO()
     image.save(buffer, format="PDF", resolution=200)
     return buffer.getvalue()
+
+
+def native_and_scan(commands):
+    with (
+        closing(pdfium.PdfDocument(pdf_bytes([commands]))) as native,
+        closing(pdfium.PdfDocument(scanned_pdf())) as scan,
+        closing(pdfium.PdfDocument.new()) as combined,
+    ):
+        combined.import_pages(native)
+        combined.import_pages(scan)
+        output = io.BytesIO()
+        combined.save(output)
+        return output.getvalue()
 
 
 def test_scanned_pdf_uses_real_bounded_ocr_and_page_coordinates():
@@ -250,8 +224,6 @@ def test_scanned_pdf_uses_real_bounded_ocr_and_page_coordinates():
     [(72000, 72000, (2000, 2000)), (72000, 36, (2000, 1)), (36, 72000, (1, 2000)), (0.1, 0.1, (1, 1))],
 )
 def test_full_page_raster_is_bounded_before_native_allocation(monkeypatch, width, height, expected):
-    import pypdfium2 as pdfium
-
     original = pdfium.PdfBitmap.new_native
     seen = []
 
@@ -316,51 +288,25 @@ def test_progressive_render_accepts_only_done_and_always_closes(monkeypatch, sta
 
 
 def appearance_pdf(subtype="/Stamp", *, appearance=True, xfa=False, need_appearances=False):
-    from pypdf import PdfReader
-    from pypdf.generic import ArrayObject, BooleanObject, RectangleObject, TextStringObject
-
-    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(pdf_bytes([""]))))
-    page = writer.pages[0]
-    font = font_dictionary(page)
-    annotation = DictionaryObject({
-        NameObject("/Type"): NameObject("/Annot"),
-        NameObject("/Subtype"): NameObject(subtype),
-        NameObject("/Rect"): RectangleObject((30, 200, 370, 300)),
-        NameObject("/F"): NumberObject(4),
-    })
+    builder = PdfBuilder()
+    annotation = b"<< /Type /Annot /Subtype %s /Rect [30 200 370 300] /F 4 " % subtype.encode()
     if appearance:
-        stream = DecodedStreamObject()
-        stream.set_data(b"1 1 1 rg 0 0 340 100 re f 0 0 0 rg BT /F1 24 Tf 10 40 Td (Appearance text) Tj ET")
-        stream.update({
-            NameObject("/Type"): NameObject("/XObject"),
-            NameObject("/Subtype"): NameObject("/Form"),
-            NameObject("/BBox"): RectangleObject((0, 0, 340, 100)),
-            NameObject("/Resources"): DictionaryObject({
-                NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})
-            }),
-        })
-        annotation[NameObject("/AP")] = DictionaryObject({NameObject("/N"): writer._add_object(stream)})
+        stream = builder.stream(
+            b"1 1 1 rg 0 0 340 100 re f 0 0 0 rg BT /F1 24 Tf 10 40 Td (Appearance text) Tj ET",
+            b"/Type /XObject /Subtype /Form /BBox [0 0 340 100] /Resources << /Font << /F1 %d 0 R >> >>" % builder.font,
+        )
+        annotation += b"/AP << /N %d 0 R >> " % stream
     if subtype == "/Widget":
-        annotation[NameObject("/FT")] = NameObject("/Tx")
-        annotation[NameObject("/T")] = TextStringObject("static-field")
-        annotation[NameObject("/V")] = TextStringObject("Appearance text")
-    ref = writer._add_object(annotation)
-    page[NameObject("/Annots")] = ArrayObject([ref])
+        annotation += b"/FT /Tx /T (static-field) /V (Appearance text) "
+    ref = builder.add(annotation + b">>")
+    builder.page(annots=(ref,))
+    catalog = b"/OpenAction << /S /JavaScript /JS (app.alert\\('must never execute'\\);) >> "
     if subtype == "/Widget" or xfa:
-        form = DictionaryObject({
-            NameObject("/Fields"): ArrayObject([ref]),
-            NameObject("/NeedAppearances"): BooleanObject(need_appearances),
-        })
+        form = b"<< /Fields [%d 0 R] /NeedAppearances %s " % (ref, b"true" if need_appearances else b"false")
         if xfa:
-            form[NameObject("/XFA")] = TextStringObject("unsupported dynamic form")
-        writer._root_object[NameObject("/AcroForm")] = writer._add_object(form)
-    writer._root_object[NameObject("/OpenAction")] = DictionaryObject({
-        NameObject("/S"): NameObject("/JavaScript"),
-        NameObject("/JS"): TextStringObject("app.alert('must never execute');"),
-    })
-    result = io.BytesIO()
-    writer.write(result)
-    return result.getvalue()
+            form += b"/XFA (unsupported dynamic form) "
+        catalog += b"/AcroForm %d 0 R " % builder.add(form + b">>")
+    return builder.build(root_extra=catalog)
 
 
 @pytest.mark.parametrize("subtype", ["/Stamp", "/Widget"])
@@ -387,15 +333,10 @@ def test_unreliable_forms_fail_instead_of_becoming_blank(kwargs):
 
 @pytest.mark.parametrize("value,score,feature", [("", 0.0, "pdf_ocr_empty"), ("uncertain", 0.1, "pdf_ocr_low_score")])
 def test_empty_and_low_recognition_are_page_facts_not_execution_errors(monkeypatch, value, score, feature):
-    from pypdf import PdfReader
     from rapidocr.ch_ppocr_rec.utils import CTCLabelDecode
 
     monkeypatch.setattr(CTCLabelDecode, "__call__", lambda self, *args, **kwargs: ([(value, score)], []))
-    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(pdf_bytes([text("Reliable other page", 30, 450)]))))
-    writer.add_page(PdfReader(io.BytesIO(scanned_pdf())).pages[0])
-    output = io.BytesIO()
-    writer.write(output)
-    result = parse_pdf(output.getvalue())
+    result = parse_pdf(native_and_scan(text("Reliable other page", 30, 450)))
     assert result.coverage.covered == 1 and result.coverage.total == 2
     assert result.pages[1].coverage_state == "gap"
     assert feature in {w.feature for w in result.pages[1].warnings}
@@ -405,19 +346,14 @@ def test_empty_and_low_recognition_are_page_facts_not_execution_errors(monkeypat
 
 
 def test_ocr_execution_failure_retains_completed_pages_without_content(monkeypatch):
-    from pypdf import PdfReader
     from rapidocr.inference_engine.onnxruntime import OrtInferSession
 
     def fail(*args, **kwargs):
         raise RuntimeError("private-provider-content")
 
     monkeypatch.setattr(OrtInferSession, "__call__", fail)
-    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(pdf_bytes([text("Private completed content", 30, 450)]))))
-    writer.add_page(PdfReader(io.BytesIO(scanned_pdf())).pages[0])
-    output = io.BytesIO()
-    writer.write(output)
     with pytest.raises(ContentError) as caught:
-        parse_pdf(output.getvalue())
+        parse_pdf(native_and_scan(text("Private completed content", 30, 450)))
     report = caught.value.report
     assert report is not None
     assert (report.code, report.stage, report.failed_page, report.page_count) == ("pdf_ocr_failed", "ocr", 1, 2)
@@ -480,29 +416,12 @@ def test_thick_rule_covering_native_text_is_not_decoration():
     assert caught.value.report.code == "pdf_fusion_ambiguous"
 
 
-def mixed_pdf(commands, *, scan_text="Scanned maintenance body.", scan_xy=(80, 330)):
+def mixed_pdf(commands, *, scan_text="Scanned maintenance body.", scan_xy=(80, 330), to_unicode=None):
     from PIL import Image, ImageDraw, ImageFont
-    from pypdf import PdfReader
-    from pypdf.generic import ArrayObject
 
     image = Image.new("RGB", (1000, 700), "white")
     ImageDraw.Draw(image).text(scan_xy, scan_text, font=ImageFont.truetype("DejaVuSans.ttf", 34), fill="black")
-    buffer = io.BytesIO()
-    image.save(buffer, format="PDF", resolution=200)
-    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(buffer.getvalue())))
-    page = writer.pages[0]
-    resources = page["/Resources"]
-    assert isinstance(resources, DictionaryObject)
-    native = PdfReader(io.BytesIO(pdf_bytes([commands])))
-    native_resources = native.pages[0]["/Resources"]
-    assert isinstance(native_resources, DictionaryObject)
-    resources[NameObject("/Font")] = native_resources["/Font"]
-    stream = DecodedStreamObject()
-    stream.set_data(commands.encode())
-    page[NameObject("/Contents")] = ArrayObject([page.raw_get("/Contents"), writer._add_object(stream)])
-    output = io.BytesIO()
-    writer.write(output)
-    return output.getvalue()
+    return image_page(image, commands, to_unicode=to_unicode)
 
 
 def test_mixed_page_preserves_native_title_and_real_scanned_body():
@@ -636,15 +555,8 @@ def test_page_fact_capacity_fails_without_truncation_or_content_in_failure(monke
 
 
 def test_cropped_visual_obligation_is_clipped_before_its_source_locator():
-    from pypdf import PdfReader
-    from pypdf.generic import RectangleObject
-
-    source = pdf_bytes([text("Visible caption", 50, 400) + "0 0 0 rg 0 100 200 100 re f"])
-    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(source)))
-    writer.pages[0][NameObject("/CropBox")] = RectangleObject((20, 0, 350, 500))
-    buffer = io.BytesIO()
-    writer.write(buffer)
-    document = parse_pdf(buffer.getvalue())
+    source = pdf_bytes([text("Visible caption", 50, 400) + "0 0 0 rg 0 100 200 100 re f"], cropbox=(20, 0, 350, 500))
+    document = parse_pdf(source)
     assert document.coverage.covered == 0
     for warning in document.pages[0].warnings:
         assert isinstance(warning.locator, PageLocator)
@@ -701,27 +613,10 @@ def test_aligned_ocr_region_spanning_native_and_scanned_lines_preserves_both(mon
 
 def test_narrow_visible_image_content_is_not_assumed_decorative():
     from PIL import Image, ImageDraw
-    from pypdf import PdfReader
-    from pypdf.generic import ArrayObject
 
     image = Image.new("RGB", (1000, 700), "white")
     ImageDraw.Draw(image).rectangle((80, 330, 80, 360), fill="black")
-    buffer = io.BytesIO()
-    image.save(buffer, format="PDF", resolution=200)
-    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(buffer.getvalue())))
-    page = writer.pages[0]
-    resources = page["/Resources"]
-    assert isinstance(resources, DictionaryObject)
-    native = PdfReader(io.BytesIO(pdf_bytes([""])))
-    native_resources = native.pages[0]["/Resources"]
-    assert isinstance(native_resources, DictionaryObject)
-    resources[NameObject("/Font")] = native_resources["/Font"]
-    stream = DecodedStreamObject()
-    stream.set_data(text("Visible heading", 28.8, 210).encode())
-    page[NameObject("/Contents")] = ArrayObject([page.raw_get("/Contents"), writer._add_object(stream)])
-    buffer = io.BytesIO()
-    writer.write(buffer)
-    document = parse_pdf(buffer.getvalue())
+    document = parse_pdf(image_page(image, text("Visible heading", 28.8, 210)))
     assert document.coverage.covered == 0 and document.pages[0].warnings
 
 
@@ -765,39 +660,22 @@ def test_aligned_ocr_between_separated_native_lines_cannot_be_dropped(monkeypatc
 
 
 def test_broken_native_character_mapping_does_not_suppress_scanned_text():
-    from pypdf import PdfReader
-
-    source = mixed_pdf(text("Visible heading", 28.8, 210) + text("XXXXX", 28.8, 160))
-    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(source)))
-    cmap = DecodedStreamObject()
-    cmap.set_data(
-        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def /CMapName /Test def /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <58> <FFFD> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end"
-    )
-    font_dictionary(writer.pages[0])[NameObject("/ToUnicode")] = writer._add_object(cmap)
-    output = io.BytesIO()
-    writer.write(output)
-    result = parse_pdf(output.getvalue())
+    cmap = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def /CMapName /Test def /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <58> <FFFD> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end"
+    source = mixed_pdf(text("Visible heading", 28.8, 210) + text("XXXXX", 28.8, 160), to_unicode=cmap)
+    result = parse_pdf(source)
     value = "\n".join(b.text for b in result.blocks)
     assert "Visible heading" in value and "Scanned maintenance body." in value
     assert "�" not in value
 
 
 def test_partially_broken_native_object_cannot_override_complete_real_ocr():
-    from pypdf import PdfReader
-
-    source = pdf_bytes([text("ABCDE", 30, 450) + "100 200 20 80 re f"])
-    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(source)))
-    cmap = DecodedStreamObject()
-    cmap.set_data(
+    cmap = (
         b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap "
         b"/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def "
         b"/CMapName /Test def /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange "
         b"1 beginbfchar <43> <FFFD> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end"
     )
-    font_dictionary(writer.pages[0])[NameObject("/ToUnicode")] = writer._add_object(cmap)
-    output = io.BytesIO()
-    writer.write(output)
-    document = parse_pdf(output.getvalue())
+    document = parse_pdf(pdf_bytes([text("ABCDE", 30, 450) + "100 200 20 80 re f"], to_unicode=cmap))
     assert [block.text for block in document.blocks] == ["ABCDE"]
     assert "pdf_native_ocr_conflict" not in {warning.feature for warning in document.pages[0].warnings}
     assert read_parsed_document(serialize_parsed_document(document)) == document
@@ -853,27 +731,15 @@ def test_clipped_page_retains_coverage_obligation_for_visible_text_missed_by_rea
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_optional_content_text_follows_rendered_layer_visibility(enabled):
-    from pypdf import PdfReader
-    from pypdf.generic import ArrayObject, TextStringObject
-
-    source = pdf_bytes([text("Visible heading", 30, 450) + "/OC /Layer BDC\n" + text("Layer body", 30, 360) + "EMC"])
-    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(source)))
-    group = writer._add_object(
-        DictionaryObject({NameObject("/Type"): NameObject("/OCG"), NameObject("/Name"): TextStringObject("Layer")})
+    builder = PdfBuilder()
+    group = builder.add(b"<< /Type /OCG /Name (Layer) >>")
+    builder.page(
+        text("Visible heading", 30, 450) + "/OC /Layer BDC\n" + text("Layer body", 30, 360) + "EMC",
+        resources=b"<< /Font << /F1 %d 0 R >> /Properties << /Layer %d 0 R >> >>" % (builder.font, group),
     )
-    resources = writer.pages[0]["/Resources"]
-    assert isinstance(resources, DictionaryObject)
-    resources[NameObject("/Properties")] = DictionaryObject({NameObject("/Layer"): group})
-    writer.root_object[NameObject("/OCProperties")] = DictionaryObject({
-        NameObject("/OCGs"): ArrayObject([group]),
-        NameObject("/D"): DictionaryObject({
-            NameObject("/BaseState"): NameObject("/ON"),
-            NameObject("/OFF"): ArrayObject([] if enabled else [group]),
-        }),
-    })
-    output = io.BytesIO()
-    writer.write(output)
-    document = parse_pdf(output.getvalue())
+    hidden = b"" if enabled else b"%d 0 R" % group
+    catalog = b"/OCProperties << /OCGs [%d 0 R] /D << /BaseState /ON /OFF [%s] >> >> " % (group, hidden)
+    document = parse_pdf(builder.build(root_extra=catalog))
     assert "\n".join(block.text for block in document.blocks) == (
         "Visible heading\nLayer body" if enabled else "Visible heading"
     )
@@ -894,33 +760,19 @@ def test_same_color_text_on_painted_background_is_not_published(color):
 
 
 def test_hidden_form_text_cannot_borrow_visible_text_at_the_same_location():
-    from pypdf import PdfReader
-    from pypdf.generic import ArrayObject, RectangleObject, TextStringObject
-
-    source = pdf_bytes([text("Visible heading", 30, 450) + text("ABCDE", 30, 360) + "q /Hidden Do Q"])
-    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(source)))
-    group = writer._add_object(
-        DictionaryObject({NameObject("/Type"): NameObject("/OCG"), NameObject("/Name"): TextStringObject("Hidden")})
+    builder = PdfBuilder()
+    group = builder.add(b"<< /Type /OCG /Name (Hidden) >>")
+    form = builder.stream(
+        text("XXXXX", 30, 360).encode(),
+        b"/Type /XObject /Subtype /Form /BBox [0 0 400 500] /Resources << /Font << /F1 %d 0 R >> >> /OC %d 0 R"
+        % (builder.font, group),
     )
-    resources = writer.pages[0]["/Resources"]
-    assert isinstance(resources, DictionaryObject)
-    form = DecodedStreamObject()
-    form.set_data(text("XXXXX", 30, 360).encode())
-    form.update({
-        NameObject("/Type"): NameObject("/XObject"),
-        NameObject("/Subtype"): NameObject("/Form"),
-        NameObject("/BBox"): RectangleObject((0, 0, 400, 500)),
-        NameObject("/Resources"): resources,
-        NameObject("/OC"): group,
-    })
-    resources[NameObject("/XObject")] = DictionaryObject({NameObject("/Hidden"): writer._add_object(form)})
-    writer.root_object[NameObject("/OCProperties")] = DictionaryObject({
-        NameObject("/OCGs"): ArrayObject([group]),
-        NameObject("/D"): DictionaryObject({NameObject("/OFF"): ArrayObject([group])}),
-    })
-    output = io.BytesIO()
-    writer.write(output)
-    document = parse_pdf(output.getvalue())
+    builder.page(
+        text("Visible heading", 30, 450) + text("ABCDE", 30, 360) + "q /Hidden Do Q",
+        resources=b"<< /Font << /F1 %d 0 R >> /XObject << /Hidden %d 0 R >> >>" % (builder.font, form),
+    )
+    catalog = b"/OCProperties << /OCGs [%d 0 R] /D << /OFF [%d 0 R] >> >> " % (group, group)
+    document = parse_pdf(builder.build(root_extra=catalog))
     assert [block.text for block in document.blocks] == ["Visible heading", "ABCDE"]
     assert not document.coverage.warnings and document.coverage.covered == 1
 

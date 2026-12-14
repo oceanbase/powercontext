@@ -28,6 +28,7 @@ import resource
 import shutil
 import subprocess
 import sys
+from contextlib import closing
 from importlib.metadata import version
 from pathlib import Path
 from time import perf_counter
@@ -61,17 +62,16 @@ def main() -> int:  # noqa: C901
         raise ValueError("Frozen scorer identity changed")  # noqa: TRY003
     source = files["drainage.pdf"]
     if args.scale:
-        from pypdf import PdfReader, PdfWriter
+        import pypdfium2 as pdfium
 
         if not 1 <= args.pages <= 1000:
             parser.error("--pages must be 1..1000")
-        reader = PdfReader(io.BytesIO(source))
-        writer = PdfWriter()
-        for _ in range(args.pages):
-            writer.add_page(reader.pages[0 if args.scale == "native" else 1])
-        buffer = io.BytesIO()
-        writer.write(buffer)
-        source = buffer.getvalue()
+        page_index = 0 if args.scale == "native" else 1
+        with closing(pdfium.PdfDocument(source)) as reader, closing(pdfium.PdfDocument.new()) as writer:
+            writer.import_pages(reader, [page_index] * args.pages)
+            buffer = io.BytesIO()
+            writer.save(buffer)
+            source = buffer.getvalue()
     started = perf_counter()
     fresh = ADAPTER.parse_document(source)
     if args.scale:
@@ -123,7 +123,7 @@ def main() -> int:  # noqa: C901
         "recovery_seconds": recovery_seconds,
         "checkpoint_pages": len(restored),
         "peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
-        "runtime": {name: version(name) for name in ("pypdf", "pypdfium2", "rapidocr", "onnxruntime", "numpy")},
+        "runtime": {name: version(name) for name in ("pypdfium2", "rapidocr", "onnxruntime", "numpy")},
         "python": sys.version,
         "code_sha": subprocess.check_output([git_executable, "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),  # noqa: S603
     }
