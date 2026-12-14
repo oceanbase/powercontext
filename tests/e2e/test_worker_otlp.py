@@ -15,6 +15,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -31,6 +33,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingBlock,
     ArtifactProcessingBlockedError,
     ArtifactProcessingWorkAssignment,
+    ArtifactProcessingWorkerCompletion,
 )
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import McpConfig, ServerSettings, TracingConfig
@@ -168,6 +171,74 @@ def test_wait_for_failure_stats_requires_the_observed_attempt(monkeypatch):
     result = _wait_for_failure_stats(Client(), "scope", "topic-memory", "expected")
     assert result["last_error_worker_id"] == "current"
     assert result["last_error_trace_id"] == "expected"
+
+
+def _report_pid(_assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion:
+    return ArtifactProcessingWorkerCompletion(held_count=os.getpid())
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux worker reuse")
+def test_reused_worker_exports_each_assignments_own_trace(monkeypatch):
+    import asyncio
+
+    from powercontext.builtin.persistence.supervision import ArtifactProcessingFence
+    from powercontext.builtin.runtime.artifact_processing import SpawnArtifactProcessingWorkerLauncher
+    from powercontext.server.worker_tracing import WorkerTracing
+
+    with _receiver() as (endpoint, received):
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", endpoint + "/v1/traces")
+        monkeypatch.setenv("OTEL_BSP_SCHEDULE_DELAY", "60000")
+        provider = TracerProvider(shutdown_on_exit=False)
+        tracer = provider.get_tracer(__name__)
+        launcher = SpawnArtifactProcessingWorkerLauncher(
+            _report_pid, entrypoint_wrapper=WorkerTracing(TracingConfig(enabled=True)).wrap, reuse=True
+        )
+        parents = {}
+        pids = []
+
+        async def run():
+            try:
+                for i in range(3):
+                    assignment = ArtifactProcessingWorkAssignment(
+                        binding_name="memory-source-window",
+                        scope_id=f"scope-{i}",
+                        artifact_family="memory",
+                        claimed_request_generation=1,
+                        fence=ArtifactProcessingFence(
+                            supervisor_group="global",
+                            holder_id="owner",
+                            supervisor_generation=1,
+                            lease_mode="single-process",
+                        ),
+                        worker_id=f"attempt-{i}",
+                    )
+                    if i < 2:
+                        with tracer.start_as_current_span("parent") as span:
+                            parents[assignment.scope_id] = span.get_span_context()
+                            handle = await launcher.start(assignment)
+                    else:
+                        handle = await launcher.start(assignment)
+                    async with asyncio.timeout(_WORKER_LIFECYCLE_TIMEOUT_SECONDS):
+                        pids.append((await handle.wait()).held_count)
+            finally:
+                await launcher.drain_idle()
+
+        try:
+            asyncio.run(run())
+        finally:
+            provider.shutdown()
+        assert len(set(pids)) == 1
+        executions = {}
+        for span, _ in _spans(received):
+            if span.name == "artifact_processing.worker.execute":
+                attrs = {item.key: item.value.string_value for item in span.attributes}
+                executions[attrs["powercontext.scope.id"]] = span
+        assert set(executions) == {"scope-0", "scope-1", "scope-2"}
+        for scope, parent in parents.items():
+            assert executions[scope].trace_id == parent.trace_id.to_bytes(16, "big")
+            assert executions[scope].parent_span_id == parent.span_id.to_bytes(8, "big")
+        assert not executions["scope-2"].parent_span_id
+        assert len({span.trace_id for span in executions.values()}) == 3
 
 
 def _blocked_worker(_assignment: ArtifactProcessingWorkAssignment):

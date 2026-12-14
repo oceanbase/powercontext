@@ -137,6 +137,19 @@ WorkerEntrypoint = Callable[[ArtifactProcessingWorkAssignment], ArtifactProcessi
 
 
 @runtime_checkable
+class ReusableWorkerWrapper(Protocol):
+    """Opt in to a child lifetime with replaceable per-assignment context.
+
+    Only the first wrapper is spawned. Its stable configuration must be shared
+    across the binding. Subsequent jobs replace the entire context, even if empty.
+    """
+
+    worker_context: dict[str, str]
+
+    def reuse_session(self) -> AbstractContextManager[None]: ...
+
+
+@runtime_checkable
 class WorkerInitializerPreparation(Protocol):
     """Own per-launch resources through spawn or cancellation cleanup.
 
@@ -156,6 +169,7 @@ __all__ = [
     "ArtifactProcessingWorkerHandle",
     "ArtifactProcessingWorkerLauncher",
     "ArtifactProcessingWorkerOutcome",
+    "ReusableWorkerWrapper",
     "WorkerEntrypoint",
     "WorkerInitializerPreparation",
     "processing_error_code",

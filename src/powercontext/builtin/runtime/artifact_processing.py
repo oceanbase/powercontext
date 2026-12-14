@@ -89,6 +89,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkerHandle,
     ArtifactProcessingWorkerLauncher,
     ArtifactProcessingWorkerOutcome,
+    ReusableWorkerWrapper,
     WorkerEntrypoint,
     WorkerInitializerPreparation,
     processing_error_code,
@@ -351,8 +352,9 @@ class SpawnArtifactProcessingWorkerLauncher:
         if self._entrypoint_wrapper is not None:
             with suppress(Exception):
                 entrypoint = self._entrypoint_wrapper(entrypoint)
-        reuse = self._reuse and entrypoint is self._entrypoint and sys.platform == "linux"
-        if reuse and (idle := await self._checkout(assignment)) is not None:
+        wrapper = entrypoint if isinstance(entrypoint, ReusableWorkerWrapper) else None
+        reuse = self._reuse and sys.platform == "linux" and (entrypoint is self._entrypoint or wrapper is not None)
+        if reuse and (idle := await self._checkout(assignment, wrapper)) is not None:
             return idle
         with ExitStack() as launch_resources, ExitStack() as socket_resources:
             initializer = self._initializer
@@ -400,7 +402,7 @@ class SpawnArtifactProcessingWorkerLauncher:
                 await _complete_cleanup(cleanup_task)
                 raise
             handle = (
-                _ReusableHandle(process, receiver, self._idle, assignment, 1)
+                _ReusableHandle(process, receiver, self._idle, assignment, 1, type(wrapper))
                 if reuse
                 else _SpawnedWorkerHandle(process, receiver)
             )
@@ -419,12 +421,14 @@ class SpawnArtifactProcessingWorkerLauncher:
             socket_resources.pop_all()  # The handle owns the receiver; the parent writer is closed.
             return handle
 
-    async def _checkout(self, assignment: ArtifactProcessingWorkAssignment) -> _ReusableHandle | None:
+    async def _checkout(
+        self, assignment: ArtifactProcessingWorkAssignment, wrapper: ReusableWorkerWrapper | None
+    ) -> _ReusableHandle | None:
         while self._idle:
             idle = self._idle.pop()
-            if idle.available(assignment):
+            if idle.available(assignment, type(wrapper)):
                 try:
-                    await idle.assign(assignment)
+                    await idle.assign(assignment, wrapper.worker_context if wrapper is not None else None)
                 except BaseException:
                     await _complete_cleanup(asyncio.create_task(idle.terminate()))
                     raise
@@ -631,22 +635,25 @@ class _ReusableHandle(_SpawnedWorkerHandle):
         idle: list[_ReusableHandle],
         assignment: ArtifactProcessingWorkAssignment,
         jobs: int,
+        wrapper_type: type,
     ) -> None:
         super().__init__(process, receiver)
         self._idle = idle
         self._key = (assignment.binding_name, assignment.artifact_family, assignment.fence)
         self._completion: ArtifactProcessingWorkerCompletion | None = None
+        self._wrapper_type = wrapper_type
         self._jobs = jobs
         self._assignment = assignment
 
-    def available(self, assignment: ArtifactProcessingWorkAssignment) -> bool:
+    def available(self, assignment: ArtifactProcessingWorkAssignment, wrapper_type: type) -> bool:
         return (
-            self._key == (assignment.binding_name, assignment.artifact_family, assignment.fence)
+            self._wrapper_type is wrapper_type
+            and self._key == (assignment.binding_name, assignment.artifact_family, assignment.fence)
             and self._process.is_alive()
         )
 
-    async def assign(self, assignment: ArtifactProcessingWorkAssignment) -> None:
-        payload = ForkingPickler.dumps(assignment)
+    async def assign(self, assignment: ArtifactProcessingWorkAssignment, context: dict[str, str] | None) -> None:
+        payload = ForkingPickler.dumps((assignment, context))
         _check_worker_result_size(len(payload))
         loop = asyncio.get_running_loop()
         await loop.sock_sendall(self._receiver, _RESULT_LENGTH.pack(len(payload)))
@@ -707,7 +714,9 @@ class _ReusableHandle(_SpawnedWorkerHandle):
     def release(self) -> None:
         if self._closed:
             return
-        successor = _ReusableHandle(self._process, self._receiver, self._idle, self._assignment, self._jobs + 1)
+        successor = _ReusableHandle(
+            self._process, self._receiver, self._idle, self._assignment, self._jobs + 1, self._wrapper_type
+        )
         self._closed = True
         self._executor.shutdown(wait=False)
         self._idle.append(successor)
@@ -729,8 +738,8 @@ def _worker_loop(
     collect_model_usage: bool,
     collect_provider_observations: bool,
 ) -> None:
-    # A launcher belongs to one built-in binding. Keep only module imports and
-    # logging bootstrap warm. Every job opens and closes its own domain resources.
+    # Each job opens its own domain resources in a fresh context.
+    wrapper = entrypoint if isinstance(entrypoint, ReusableWorkerWrapper) else None
     channel = sender._channel
 
     def read_exact(size: int) -> bytearray:
@@ -743,20 +752,23 @@ def _worker_loop(
         return data
 
     try:
-        for i in range(_MAX_JOBS_PER_CHILD):
-            if i:
-                (size,) = _RESULT_LENGTH.unpack(read_exact(_RESULT_LENGTH.size))
-                _check_worker_result_size(size)
-                assignment = ForkingPickler.loads(read_exact(size))
-            Context().run(
-                _run_spawned_worker,
-                entrypoint,
-                _WorkerResultSender(channel.dup()),
-                assignment,
-                initializer if i == 0 else None,
-                collect_model_usage,
-                collect_provider_observations,
-            )
+        with wrapper.reuse_session() if wrapper is not None else nullcontext():
+            for i in range(_MAX_JOBS_PER_CHILD):
+                if i:
+                    (size,) = _RESULT_LENGTH.unpack(read_exact(_RESULT_LENGTH.size))
+                    _check_worker_result_size(size)
+                    assignment, context = ForkingPickler.loads(read_exact(size))
+                    if wrapper is not None:
+                        wrapper.worker_context = context
+                Context().run(
+                    _run_spawned_worker,
+                    entrypoint,
+                    _WorkerResultSender(channel.dup()),
+                    assignment,
+                    initializer if i == 0 else None,
+                    collect_model_usage,
+                    collect_provider_observations,
+                )
     except (EOFError, ConnectionResetError):
         return
     finally:

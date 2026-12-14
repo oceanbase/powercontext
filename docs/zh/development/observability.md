@@ -137,8 +137,10 @@ Model provider 或 OTLP backend 的支持声明需要各自的真实执行证据
 
 ## Child execution 与 metric observations
 
-Server 通过 Runtime 的可选 `worker_entrypoint_wrapper` 注入 `WorkerTracing.wrap`。Wrapper 在 launch 时构建，
-只把当前 supervisor execution context 传过 spawn。Child composition 读取可选 `worker_observability` context，
+Server 通过 Runtime 的可选 `worker_entrypoint_wrapper` 注入 `WorkerTracing.wrap`。每次派发都捕获当前 Supervisor 的执行上下文。
+在 Linux 上，实现 `ReusableWorkerWrapper` 的包装器在子进程内保留固定配置，每次任务都替换 `worker_context`。
+`WorkerTracing` 共享子进程内的追踪提供程序直至进程退出。其他更换入口且未声明支持复用的包装器仍为每个任务启动新进程。
+Child composition 读取可选 `worker_observability` context，
 构建 instrumented models 和 runtime stages；不要在 Runtime 中导入 Server settings 或自行配置 provider。
 Custom launcher 自己负责 bootstrap。
 
