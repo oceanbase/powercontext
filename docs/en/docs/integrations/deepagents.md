@@ -2,6 +2,7 @@
 title: Deep Agents
 description: Add bounded PowerContext recall to a Deep Agents agent and its declarative subagents.
 status: community
+icon: langchain
 ---
 
 # Deep Agents

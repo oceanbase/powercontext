@@ -254,6 +254,7 @@ class ScopeApplication:
                 connection,
                 scope_id=scope_id,
                 parent_scope_id=mutation.parent_scope_id,
+                previous_parent=current.parent_scope_id,
                 context_references=mutation.context_references,
             )
             if any(
@@ -381,11 +382,16 @@ class ScopeApplication:
         scope_id: str | None,
         parent_scope_id: str | None,
         context_references: tuple[str, ...],
+        previous_parent: str | None = None,
     ) -> None:
         if scope_id is not None and parent_scope_id == scope_id:
             raise ScopeRelationshipError("Parent", "a Scope cannot parent itself")
         if parent_scope_id is not None:
             parent = await self._required(connection, parent_scope_id)
+            if parent_scope_id != previous_parent and await read_managed_scope_ids(connection, (parent_scope_id,)):
+                raise ScopeRelationshipError(
+                    "parent", "independent Scopes cannot attach to an organization-managed Scope"
+                )
             while parent.parent_scope_id is not None:
                 if parent.parent_scope_id == scope_id:
                     raise ScopeRelationshipError("Parent", "relationships must be acyclic")

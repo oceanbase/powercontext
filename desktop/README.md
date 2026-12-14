@@ -77,15 +77,19 @@ The unsigned installer is for internal verification. If WebView2 is absent, its 
 
 ## Connect an existing Server
 
-Choose **Connect an existing service** on Home or in **Services & Agents**. Enter the service address and choose its authentication mode. Use HTTPS for remote services and a literal loopback address for local HTTP. Choose a [verified compatibility profile](src-tauri/src/connections/compatibility.json) that matches the Server deployment. Bearer credentials can stay in the system vault or be limited to the current session.
+Choose **Connect an existing service** on Home or in **Services & Agents**. Enter the service address and choose its authentication mode. Use HTTPS for remote services and a literal loopback address for local HTTP. Desktop selects the only matching [verified compatibility profile](src-tauri/src/connections/compatibility.json) automatically. If several match, choose the one for your deployment. Bearer credentials can stay in the system vault or be limited to the current session.
 
 For a new HTTPS connection to a service that uses a private CA, open **Advanced settings** and paste the PEM CA certificate from your administrator. Desktop trusts the certificate alongside system certificates for this connection and still verifies the hostname. Leave the field empty to use the system trust store alone.
 
-Confirm the connection, then use the space menu in the top bar to select an authorized space. The Desktop application verifies the target and credentials before enabling qualified operations.
+Quick Connect opens the default space when available. If the service permits exact space lookup but does not expose an accessible default, choose an authorized space in the top bar. The Desktop application verifies the target and credentials before enabling qualified operations.
+
+Saved profiles remain available after you quit Desktop. When you reopen it, Desktop automatically restores the last space when the saved endpoint, Server deployment (`server_id`), signed-in identity, and space access still match. If the service is temporarily unreachable, Home offers **Retry**. If only space access has changed, Desktop keeps the verified service active so you can choose another space from the top bar. If the service identity has changed or cannot be verified—including expired session-only credentials or edited profiles—Home explains why confirmation is needed and lets you confirm a saved service with **Use this connection** or open **Manage connections** before selecting a space.
+
+To change a saved remote address, choose **Edit connection** from the same menu. For Bearer connections, enter the credential for the new address. Saving the edit ends the active context for that connection. Use the edited connection and select a space before writing again.
 
 ## Save, search, and read a memory
 
-In **Memories**, choose **Record memory** and review the service and space before saving. Enter a keyword to search the selected space. The service returns at most ten matches. Open a result to read the exact version it names. Use **Copy content** to copy its text and **Memory sources** to see any attached references. Expand **Revision details** and choose **Copy citation** to copy the artifact family, ID, and revision as JSON. If a save has an unknown outcome, search the original space to check whether it was recorded before trying again.
+Open **Memories** to browse the selected space. Use **Status** to filter and **Load more memories** to continue. Keyword search returns up to ten in-use memories. Open any row to read the exact revision, use **Copy content** to copy the text, and expand **Revision details** to copy its citation. **Memory sources** lists attached references. To save, choose **Record memory** and confirm the service and space. If the save outcome is unknown, search the original space before retrying.
 
 ## Explicit readiness and connection identity
 
@@ -136,7 +140,7 @@ Save, search, exact revision reads, Scope lookup and Scope selection each requir
 
 ## Contracts and resources
 
-`pnpm --dir desktop generate` derives TypeScript schemas, the reviewed thirteen-operation manifest, and the Rust wire models from `openapi/powercontext.yaml`; `generate:check` detects drift, including a normalized contract SHA-256. The OpenAPI Generator CLI version is pinned in `desktop/openapitools.json`, and the limited Rust customization lives in `desktop/scripts/openapi-generator/rust/`. Generated `src-tauri/src/transport/wire.rs` must not be edited by hand: after changing the contract or generator template, run `pnpm --dir desktop generate`, then run `pnpm --dir desktop generate:check` in CI. Typed Rust adapters consume that generated manifest and generated wire schemas. No public route is independently handwritten in the application. The manifest is not an IPC permission grant.
+`pnpm --dir desktop generate` derives TypeScript schemas, the reviewed fourteen-operation manifest, and the Rust wire models from `openapi/powercontext.yaml`; `generate:check` detects drift, including a normalized contract SHA-256. The OpenAPI Generator CLI version is pinned in `desktop/openapitools.json`, and the limited Rust customization lives in `desktop/scripts/openapi-generator/rust/`. Generated `src-tauri/src/transport/wire.rs` must not be edited by hand: after changing the contract or generator template, run `pnpm --dir desktop generate`, then run `pnpm --dir desktop generate:check` in CI. Typed Rust adapters consume that generated manifest and generated wire schemas. No public route is independently handwritten in the application. The manifest is not an IPC permission grant.
 
 `cargo run --locked --manifest-path desktop/src-tauri/Cargo.toml --example export_ipc` derives the TypeScript IPC request/receipt/error types from Rust. `ipc:check` verifies them. IPC exposes typed connection, Scope, memory and diagnostic operations to the main window only; no generic fetch, shell, file, database or secret-read command is granted.
 

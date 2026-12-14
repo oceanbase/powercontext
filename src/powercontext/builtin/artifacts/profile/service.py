@@ -166,6 +166,7 @@ class RelationalProfileService:
         self.policies = ProfilePolicyRepository()
         self.cursors = SourceCursorRepository()
         self.generator = generator
+        self.generator_factory: Callable[[], Awaitable[ProfileGenerator | None]] | None = None
         self._prompt_service = prompt_service
         self.operation_context: Callable[[], AbstractAsyncContextManager[Any]] = nullcontext
         self.scheduled_runner: Callable[[str, int], Awaitable[ProfileFlushResult]] | None = None
@@ -307,13 +308,16 @@ class RelationalProfileService:
         evidence = tuple(item for item in window if is_generation_eligible(item.value))
         markdown = None
         if evidence:
-            if self.generator is None:
+            generator = self.generator
+            if generator is None and self.generator_factory is not None:
+                generator = self.generator = await self.generator_factory()
+            if generator is None:
                 # Import locally to avoid a cycle through the shared Review service.
                 from powercontext.builtin.review.generation import GenerationCapabilityUnavailableError
 
                 raise GenerationCapabilityUnavailableError("profile")
             previous_content = None if current is None else current.content.content
-            evidence, through, markdown = await _generate_within_budget(self.generator, window, previous_content)
+            evidence, through, markdown = await _generate_within_budget(generator, window, previous_content)
             if markdown is not None:
                 try:
                     markdown = normalize_profile_markdown(markdown)

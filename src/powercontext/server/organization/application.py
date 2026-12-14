@@ -34,6 +34,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from powercontext.builtin.authz.errors import AccessDeniedError
 from powercontext.builtin.authz.models import AccessAction, AccessResourceType, AccessRole, PrincipalRef, ResourceRef
+from powercontext.builtin.authz.scope_eligibility import require_scope_administrators
 from powercontext.builtin.authz.service import AccessAuditContext, AccessControlService, AuthorizedResourceFilter
 from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE, AsyncDatabase
 from powercontext.builtin.persistence.scope_ownership import (
@@ -787,9 +788,11 @@ class OrganizationApplication:
             raise OrganizationError(400, "invalid_member_kind", "The organization role is invalid.")
         async with self._write() as connection:
             org, caller = await self._require_membership(connection, slug, principal, admin=True)
-            await self._target(connection, org["org_id"], member_id)
+            member = await self._target(connection, org["org_id"], member_id)
             if member_id == caller["member_id"]:
                 raise AccessDeniedError
+            if member["kind"] == "admin" and kind != "admin":
+                await require_scope_administrators(connection, departing_member=member_id)
             await connection.execute(
                 update(MEMBERS).where(MEMBERS.c.member_id == member_id).values(kind=kind, updated_at=_now())
             )
@@ -813,6 +816,8 @@ class OrganizationApplication:
             if member_id == caller["member_id"]:
                 raise AccessDeniedError
             if member["account_id"] is not None:
+                if member["kind"] == "admin":
+                    await require_scope_administrators(connection, departing_member=member_id)
                 await self.access.revoke_scope_bindings(
                     connection,
                     principal,

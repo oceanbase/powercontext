@@ -569,6 +569,70 @@ async def _seed_organization_admin(settings: ServerSettings) -> None:
 
 
 @pytest.mark.anyio
+async def test_organization_admin_must_hand_off_every_managed_scope(tmp_path: Path):
+    settings = ServerSettings(
+        database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'handoff.sqlite'}"),
+        access=AccessControlConfig(mode="enforced"),
+    )
+    await _seed_organization_admin(settings)
+    base = "/v1/orgs/example"
+    successor = _headers("mei")
+    async with _replica(settings, Accounts()) as client:
+        owner, _ = await _bootstrap_admin(client, _headers("admin"))
+        member = (await client.get("/v1/my/orgs", headers=owner)).json()[0]
+        target = f"{base}/members/{member['id']}"
+        invite = await client.post(
+            f"{base}/members/invite", headers=owner, json={"email": "mei@example.test", "org_member_kind": "admin"}
+        )
+        assert invite.status_code == 200
+        assert (
+            await client.post("/v1/my/org-membership-requests/example/accept", headers=successor)
+        ).status_code == 204
+        for kind in ("teams", "projects"):
+            created = await client.post(f"{base}/{kind}", headers=owner, json={"name": kind})
+            assert created.status_code == 201
+            resource = {"type": "scope", "scope_id": created.json()["scope_id"]}
+            bindings = await client.post(
+                "/v1/access/bindings/list", headers=owner, json={"management_resource": resource}
+            )
+            admin = next(item for item in bindings.json()["items"] if item["role"] == "scope.admin")
+            revoked = await client.post(
+                "/v1/access/bindings/revoke",
+                headers=owner,
+                json={
+                    "binding_id": admin["binding_id"],
+                    "expected_version": admin["version"],
+                    "idempotency_key": f"revoke-{kind}",
+                },
+            )
+            demoted = await client.post(f"{target}/edit", headers=successor, json={"member_kind": "collaborator"})
+            removed = await client.delete(target, headers=successor)
+            for response in (revoked, demoted, removed):
+                assert response.status_code == 409, response.text
+                assert response.json()["error"]["code"] == "scope_admin_handoff_required"
+            handoff = await client.post(
+                "/v1/access/bindings/create",
+                headers=owner,
+                json={
+                    "resource": resource,
+                    "subject": {"type": "user", "id": "mei"},
+                    "role": "scope.admin",
+                    "idempotency_key": f"handoff-{kind}",
+                },
+            )
+            assert handoff.status_code == 201, handoff.text
+        assert (await client.delete(target, headers=successor)).status_code == 204
+        for kind in ("teams", "projects"):
+            (entity,) = (await client.get(f"{base}/{kind}", headers=successor)).json()
+            management = {"type": "scope", "scope_id": entity["scope_id"]}
+            result = await client.post(
+                "/v1/access/bindings/list", headers=successor, json={"management_resource": management}
+            )
+            assert result.status_code == 200
+            assert [entry["subject"]["id"] for entry in result.json()["items"] if entry["state"] == "active"] == ["mei"]
+
+
+@pytest.mark.anyio
 async def test_project_discovery_does_not_wait_for_audit_writes(tmp_path: Path):
     database_path = tmp_path / "shared.sqlite"
     settings = ServerSettings(
@@ -888,6 +952,13 @@ async def test_managed_scope_archive_requires_same_organization_and_owner(tmp_pa
         created = await client.post("/v1/orgs/example/projects", headers=admin, json={"name": "Search"})
         assert created.status_code == 201, created.text
         scope_id = created.json()["scope_id"]
+        child = {"title": "Study", "summary": "Independent work", "parent_scope_id": scope_id}
+        attached = await client.post("/v1/scopes", headers=operator, json={**child, "idempotency_key": "study"})
+        assert attached.status_code == 422, attached.text
+        moved = await client.put(
+            f"/v1/scopes/{parent.json()['scope_id']}", headers=operator, json={**child, "expected_version": 1}
+        )
+        assert moved.status_code == 422, moved.text
         rejected = await client.put(
             f"/v1/scopes/{scope_id}",
             headers=admin,

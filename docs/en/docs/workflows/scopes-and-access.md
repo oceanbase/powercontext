@@ -83,6 +83,14 @@ Use the returned `personal_scope_id` as the explicit Scope for the first session
 Server replicas use the same Access deployment ID and cursor signing secret. Embedded deployments can pass
 an existing account directory to `create_server_app` for authenticated accounts provisioned outside PowerContext.
 
+Each member, team, and project gets a dedicated root Scope. Use the Scope API to organize independent
+Scopes into trees. Creating or moving an independent Scope under a managed root returns `422`.
+
+Before removing or demoting an administrator, grant another active organization administrator `scope.admin`
+on each team and project they alone manage. A change that would leave a managed team or project without
+an administrator returns `409 scope_admin_handoff_required`. This also applies to revoking or replacing
+the last management binding. Reading memory requires a separate grant.
+
 To run background processing on a managed Scope, grant `scope.contributor` on that Scope to the service identity
 configured by `POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID`. The worker checks the current Access grant and
 Scope ownership when it runs. Direct HTTP requests from the same service identity still follow the usual organization

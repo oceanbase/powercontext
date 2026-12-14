@@ -67,6 +67,7 @@ class AccessConflictError(AccessControlError, RuntimeError):
         messages = {
             "artifact-owner": "the logical Artifact already has a different owner",
             "binding_cardinality_conflict": "the Access role already has the maximum active Bindings for this resource",
+            "scope_admin_handoff_required": "Grant another active organization administrator scope.admin first.",
             "binding-version": "the Access Binding version is stale",
             "candidate-owner": "the Candidate is already locked to a different proposed owner",
             "idempotency-key": "the Access Binding idempotency key was reused with different input",

@@ -340,7 +340,8 @@ export const connectionMessages = {
     invalid_response: "The response does not match the verified contract.",
     busy: "Another operation is in progress. Try again shortly.",
     not_found: "The target does not exist or is inaccessible.",
-    cursor_expired: "Pagination expired. Start again from the first page.",
+    cursor_expired:
+      "This pagination cursor is no longer valid. Start again from the first page.",
   },
 };
 export function connectionError(error: unknown, language: "zh" | "en"): string {
@@ -402,6 +403,25 @@ export function operationRestriction(
         ? discoveryMessage(report.discovery, language)
         : text.operation_unverified;
   }
+}
+
+export function checkReportFailureMessage(
+  report: CheckReport | undefined,
+  language: "zh" | "en",
+): string {
+  if (!report) {
+    return connectionError({ code: "compatibility_unverified" }, language);
+  }
+  const directError =
+    report.liveness.error ??
+    report.discovery?.error ??
+    report.connectionIdentity?.error ??
+    report.identity.error;
+  if (directError) return connectionError(directError, language);
+  if (report.discovery && report.discovery.status !== "supported") {
+    return discoveryMessage(report.discovery, language);
+  }
+  return connectionError({ code: "compatibility_unverified" }, language);
 }
 
 export function connectionErrorCode(error: unknown): string | null {

@@ -25,6 +25,7 @@ from sqlalchemy import delete
 from powercontext.builtin.authz import AccessAction, PrincipalRef
 from powercontext.builtin.authz.casbin import CasbinAuthorizationProvider
 from powercontext.builtin.persistence.tables import SCOPE_SETTINGS_TABLE
+from powercontext.builtin.scope.models import ScopeDraft
 from tests.test_dashboard import authenticate_as, create_scope
 from tests.test_dashboard import dashboard as dashboard
 
@@ -152,6 +153,26 @@ def test_default_page_requires_scope_access(dashboard: TestClient, path: str) ->
     assert response.status_code == 403, response.text
     assert scope["title"] not in response.text
     assert scope["summary"] not in response.text
+
+
+def test_dashboard_discovers_cold_static_scopes_but_respects_revocation(dashboard: TestClient) -> None:
+    runtime = cast(FastAPI, dashboard.app).state.application
+    assert dashboard.portal is not None
+    scope = dashboard.portal.call(
+        runtime.scopes.create, ScopeDraft(title="Imported", summary="SDK scope", idempotency_key="import")
+    )
+
+    def listed():
+        response = dashboard.get("/dashboard/scope-options", params={"query": scope.title})
+        assert response.status_code == 200
+        return [item["scope_id"] for item in response.json()["items"]]
+
+    assert listed() == [scope.scope_id]
+    assert dashboard.get(f"/v1/scopes/{scope.scope_id}").status_code == 200
+    for binding in _bindings(dashboard, {"type": "scope", "scope_id": scope.scope_id}):
+        if binding["resource"]["type"] == "scope":
+            _revoke(dashboard, binding)
+    assert listed() == []
 
 
 def test_dangling_default_binding_is_reported_without_repair(dashboard: TestClient) -> None:

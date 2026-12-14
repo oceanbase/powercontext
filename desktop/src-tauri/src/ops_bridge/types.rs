@@ -14,6 +14,10 @@
  * limitations under the License.
  */
 
+use crate::{
+    credentials::{Secret, StorageChoice},
+    local_models::{LocalModelCapability, LocalModelCredentialState, ModelProtocol},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use ts_rs::TS;
@@ -96,11 +100,24 @@ pub enum OpsErrorCode {
     DatabaseCompatibilityUnknown,
     DatabaseRecoveryRequired,
     DatabaseMigrationRequired,
+    DatabaseProcessingMigrationRequired,
     DatabaseConfigurationMismatch,
     DatabaseSnapshotTooLarge,
     DatabaseSnapshotSpaceInsufficient,
     DatabaseAdmissionTimeout,
     DatabaseChangedDuringAdmission,
+    ActivationFailedRestored,
+    CapabilityUnsupported,
+    CredentialExposedInStaging,
+    CredentialMissing,
+    CredentialRejected,
+    EmbeddingDimensionMismatch,
+    EndpointInvalid,
+    EndpointTimeout,
+    EndpointUnreachable,
+    ModelUnsupported,
+    ProviderUnavailable,
+    RateLimited,
     InvalidInputOrBinding,
     ResourceArchiveInvalid,
     ResourceCatalogInvalid,
@@ -171,6 +188,8 @@ pub enum OpsAction {
     OperationStatus,
     Cancel,
     Resume,
+    ModelStatus,
+    ModelCheck,
 }
 
 impl OpsAction {
@@ -183,6 +202,8 @@ impl OpsAction {
             Self::OperationStatus => "operation_status",
             Self::Cancel => "cancel",
             Self::Resume => "resume",
+            Self::ModelStatus => "model_status",
+            Self::ModelCheck => "model_check",
         }
     }
 }
@@ -202,6 +223,45 @@ pub struct OpsOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub restart: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub generation_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub generation_base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub generation_protocol: Option<ModelProtocol>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub generation_use_env_credential: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub generation_clear: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub embedding_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub embedding_base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub embedding_protocol: Option<ModelProtocol>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub embedding_dimension: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub embedding_profile_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub embedding_send_dimensions: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub embedding_use_env_credential: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub embedding_clear: Option<bool>,
 }
 
 impl OpsOptions {
@@ -212,13 +272,43 @@ impl OpsOptions {
             OpsOperation::Install => [true, false, true, false],
             _ => [false, false, false, false],
         };
+        let has_model_options = self.generation_model.is_some()
+            || self.generation_base_url.is_some()
+            || self.generation_protocol.is_some()
+            || self.generation_use_env_credential.is_some()
+            || self.generation_clear.is_some()
+            || self.embedding_model.is_some()
+            || self.embedding_base_url.is_some()
+            || self.embedding_protocol.is_some()
+            || self.embedding_dimension.is_some()
+            || self.embedding_profile_id.is_some()
+            || self.embedding_send_dimensions.is_some()
+            || self.embedding_use_env_credential.is_some()
+            || self.embedding_clear.is_some();
         if (!allowed[0] && self.http_port.is_some())
             || (!allowed[1] && self.dashboard_enabled.is_some())
             || (!allowed[2] && self.start_on_login.is_some())
             || (!allowed[3] && self.restart.is_some())
+            || (operation != OpsOperation::ConfigApply && has_model_options)
             || self.http_port == Some(0)
+            || self.embedding_dimension == Some(0)
         {
             return Err(OpsBridgeError::InvalidInput);
+        }
+        for value in [
+            self.generation_model.as_deref(),
+            self.generation_base_url.as_deref(),
+            self.embedding_model.as_deref(),
+            self.embedding_base_url.as_deref(),
+            self.embedding_profile_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if value.trim().is_empty() || value.len() > 2048 || value.chars().any(char::is_control)
+            {
+                return Err(OpsBridgeError::InvalidInput);
+            }
         }
         Ok(())
     }
@@ -230,6 +320,52 @@ impl OpsOptions {
             ("dashboard_enabled", self.dashboard_enabled.map(Value::from)),
             ("start_on_login", self.start_on_login.map(Value::from)),
             ("restart", self.restart.map(Value::from)),
+            (
+                "generation_model",
+                self.generation_model.clone().map(Value::from),
+            ),
+            (
+                "generation_base_url",
+                self.generation_base_url.clone().map(Value::from),
+            ),
+            (
+                "generation_protocol",
+                self.generation_protocol.map(|p| Value::from(p.wire_name())),
+            ),
+            (
+                "generation_use_env_credential",
+                self.generation_use_env_credential.map(Value::from),
+            ),
+            ("generation_clear", self.generation_clear.map(Value::from)),
+            (
+                "embedding_model",
+                self.embedding_model.clone().map(Value::from),
+            ),
+            (
+                "embedding_base_url",
+                self.embedding_base_url.clone().map(Value::from),
+            ),
+            (
+                "embedding_protocol",
+                self.embedding_protocol.map(|p| Value::from(p.wire_name())),
+            ),
+            (
+                "embedding_dimension",
+                self.embedding_dimension.map(Value::from),
+            ),
+            (
+                "embedding_profile_id",
+                self.embedding_profile_id.clone().map(Value::from),
+            ),
+            (
+                "embedding_send_dimensions",
+                self.embedding_send_dimensions.map(Value::from),
+            ),
+            (
+                "embedding_use_env_credential",
+                self.embedding_use_env_credential.map(Value::from),
+            ),
+            ("embedding_clear", self.embedding_clear.map(Value::from)),
         ] {
             if let Some(item) = item {
                 value.insert(key.into(), item);
@@ -627,4 +763,214 @@ pub struct OpsStoredResult {
     pub error: Option<OpsErrorCode>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recovery_actions: Vec<OpsRecoveryAction>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsCapabilityModelSummary {
+    pub configured: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub protocol: Option<ModelProtocol>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub endpoint: Option<String>,
+    pub has_env_credential: bool,
+    pub credential_state: LocalModelCredentialState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dimension: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub revision: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsStagedModelSummary {
+    pub protocol: ModelProtocol,
+    pub endpoint: String,
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dimension: Option<u32>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsModelStagingSummary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub generation: Option<OpsStagedModelSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub embedding: Option<OpsStagedModelSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<OpsErrorCode>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsLocalModelStatusReply {
+    pub outcome: OpsOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub generation: Option<OpsCapabilityModelSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub embedding: Option<OpsCapabilityModelSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub staging: Option<OpsModelStagingSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<OpsErrorCode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bridge_error: Option<OpsBridgeError>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub exit_code: Option<i32>,
+}
+
+/// Renderer-to-native model check input. Never implements Serialize or Debug.
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OpsLocalModelCheckInput {
+    pub capability: LocalModelCapability,
+    pub protocol: ModelProtocol,
+    pub endpoint: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub model: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub dimension: Option<u32>,
+    #[serde(default)]
+    #[ts(optional, type = "string")]
+    pub api_key: Option<Secret>,
+    #[serde(default)]
+    pub use_stored_credential: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsLocalModelCheckReply {
+    pub outcome: OpsOutcome,
+    pub available_models: Vec<String>,
+    pub models_listing_supported: bool,
+    pub model_validated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub detected_dimension: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub send_dimensions: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<OpsErrorCode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bridge_error: Option<OpsBridgeError>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub exit_code: Option<i32>,
+}
+
+/// Renderer-to-native atomic model save & apply input. Never implements Serialize or Debug.
+#[derive(Deserialize, TS)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OpsLocalModelSaveInput {
+    pub capability: LocalModelCapability,
+    pub protocol: ModelProtocol,
+    pub endpoint: String,
+    pub model: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub dimension: Option<u32>,
+    #[serde(default)]
+    #[ts(optional, type = "string")]
+    pub api_key: Option<Secret>,
+    #[serde(default)]
+    pub use_stored_credential: bool,
+    pub storage: StorageChoice,
+    #[serde(default = "default_true")]
+    pub restart: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsLocalModelSaveReply {
+    pub outcome: OpsOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model_status: Option<OpsLocalModelStatusReply>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub operation: Option<OpsOperationReply>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<OpsErrorCode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bridge_error: Option<OpsBridgeError>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub exit_code: Option<i32>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum OpsAgentModelCheckStatus {
+    Applied,
+    StagedNeedsCredential,
+    Unchanged,
+    Rejected,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OpsAgentModelCheckInput {
+    pub capability: LocalModelCapability,
+    #[serde(default)]
+    #[ts(optional)]
+    pub baseline_revision: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OpsAgentModelCheckReply {
+    pub status: OpsAgentModelCheckStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model_status: Option<OpsLocalModelStatusReply>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub staged: Option<OpsStagedModelSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<OpsErrorCode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bridge_error: Option<OpsBridgeError>,
 }

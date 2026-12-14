@@ -3612,10 +3612,7 @@ paths:
         in: query
         required: false
         schema:
-          type: string
-          enum:
-          - refine_experience
-          - derive_skill
+          $ref: '#/components/schemas/DreamOperation'
       - name: cursor
         in: query
         required: false
@@ -3632,6 +3629,8 @@ paths:
       responses:
         "426":
           $ref: "#/components/responses/ClientUpgradeRequired"
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '200':
           description: The requested Dream state.
           headers:
@@ -8500,7 +8499,7 @@ components:
         budget:
           $ref: '#/components/schemas/DreamBudget'
         prompt_version:
-          default: powercontext.dream.v1.4
+          default: powercontext.dream.v1.5
           type: string
         model_config_id:
           type: string
@@ -11496,6 +11495,12 @@ components:
           minLength: 1
           maxLength: 65536
           description: Present only for allow, bound to this phase, identity, target, policy, and exact payload.
+        early_release:
+          type: boolean
+          description: >-
+            Present and true only on a before_send allow issued while protection is disabled. The
+            executor may forward the response of this request to its caller while it arrives. The
+            completed response still requires before_release with this request's binding.
         target_endpoint:
           type: string
           maxLength: 2048
