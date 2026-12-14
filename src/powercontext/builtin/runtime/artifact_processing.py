@@ -28,6 +28,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext, suppress
+from contextvars import Context
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -88,6 +89,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkerHandle,
     ArtifactProcessingWorkerLauncher,
     ArtifactProcessingWorkerOutcome,
+    ReusableWorkerWrapper,
     WorkerEntrypoint,
     WorkerInitializerPreparation,
     processing_error_code,
@@ -263,6 +265,10 @@ def _decode_worker_result(payload: bytearray) -> object:
         return _invalid_worker_result(type(error).__name__)
 
 
+def _worker_crash() -> ArtifactProcessingWorkerFailure:
+    return ArtifactProcessingWorkerFailure("worker_process", "worker_crash", "WorkerProcessExit", "")
+
+
 def _invalid_worker_result(exception_type: str) -> ArtifactProcessingWorkerFailure:
     return ArtifactProcessingWorkerFailure(
         stage="worker_process",
@@ -314,7 +320,14 @@ def _start_owned_spawn_process(process: _OwnedSpawnProcess, owner: _SpawnStartOw
 
 
 class SpawnArtifactProcessingWorkerLauncher:
-    """Launch a picklable Worker entrypoint in a fresh spawn child process."""
+    """Launch a picklable Worker entrypoint in a spawned child process.
+
+    With Linux reuse enabled, successful assignments can leave idle children.
+    The Supervisor drains directly bound instances on binding removal or shutdown.
+    Direct callers and owners of custom wrappers must stop dispatch, finish or
+    terminate active assignments, then await the underlying launcher's
+    `drain_idle()` when removing the binding or shutting down.
+    """
 
     def __init__(
         self,
@@ -324,7 +337,10 @@ class SpawnArtifactProcessingWorkerLauncher:
         entrypoint_wrapper: Callable[[WorkerEntrypoint], WorkerEntrypoint] | None = None,
         collect_model_usage: bool = False,
         collect_provider_observations: bool = False,
+        reuse: bool = False,
     ) -> None:
+        self._idle: list[_ReusableHandle] = []
+        self._reuse = reuse
         self._entrypoint = entrypoint
         self._initializer = initializer
         self._entrypoint_wrapper = entrypoint_wrapper
@@ -332,6 +348,17 @@ class SpawnArtifactProcessingWorkerLauncher:
         self._collect_provider_observations = collect_provider_observations
 
     async def start(self, assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerHandle:
+        entrypoint = self._entrypoint
+        if self._entrypoint_wrapper is not None:
+            with suppress(Exception):
+                entrypoint = self._entrypoint_wrapper(entrypoint)
+        reuse = self._reuse and sys.platform == "linux"
+        wrapper = None
+        if reuse:
+            wrapper = entrypoint if isinstance(entrypoint, ReusableWorkerWrapper) else None
+            reuse = entrypoint is self._entrypoint or wrapper is not None
+            if reuse and (idle := await self._checkout(assignment, wrapper)) is not None:
+                return idle
         with ExitStack() as launch_resources, ExitStack() as socket_resources:
             initializer = self._initializer
             if isinstance(initializer, WorkerInitializerPreparation):
@@ -343,12 +370,8 @@ class SpawnArtifactProcessingWorkerLauncher:
                 _verify_worker_socket_pair(receiver, child_socket)
             receiver.setblocking(False)
             sender = _WorkerResultSender(child_socket)
-            entrypoint = self._entrypoint
-            if self._entrypoint_wrapper is not None:
-                with suppress(Exception):
-                    entrypoint = self._entrypoint_wrapper(entrypoint)
             process = _OwnedSpawnProcess(
-                target=_run_spawned_worker,
+                target=_worker_loop if reuse else _run_spawned_worker,
                 args=(
                     entrypoint,
                     sender,
@@ -381,7 +404,11 @@ class SpawnArtifactProcessingWorkerLauncher:
                 )
                 await _complete_cleanup(cleanup_task)
                 raise
-            handle = _SpawnedWorkerHandle(process, receiver)
+            handle = (
+                _ReusableHandle(process, receiver, self._idle, assignment, 1, type(wrapper))
+                if reuse
+                else _SpawnedWorkerHandle(process, receiver)
+            )
             sender.close()
             try:
                 # Own the launch resources until the handle can be handed off.
@@ -396,6 +423,25 @@ class SpawnArtifactProcessingWorkerLauncher:
                 raise
             socket_resources.pop_all()  # The handle owns the receiver; the parent writer is closed.
             return handle
+
+    async def _checkout(
+        self, assignment: ArtifactProcessingWorkAssignment, wrapper: ReusableWorkerWrapper | None
+    ) -> _ReusableHandle | None:
+        while self._idle:
+            idle = self._idle.pop()
+            if idle.available(assignment, type(wrapper)):
+                try:
+                    await idle.assign(assignment, wrapper.worker_context if wrapper is not None else None)
+                except BaseException:
+                    await _complete_cleanup(asyncio.create_task(idle.terminate()))
+                    raise
+                return idle
+            await _complete_cleanup(asyncio.create_task(idle.retire()), propagate_cancellation=True)
+        return None
+
+    async def drain_idle(self) -> None:
+        while self._idle:
+            await _complete_cleanup(asyncio.create_task(self._idle.pop().retire()))
 
 
 async def _cleanup_cancelled_spawn_start(
@@ -483,12 +529,7 @@ class _SpawnedWorkerHandle:
             payload = await self._receive_result(join)
             result = await self._decode_result_after_join(join, payload)
         except EOFError:
-            result = ArtifactProcessingWorkerFailure(
-                stage="worker_process",
-                error_code="worker_crash",
-                exception_type="WorkerProcessExit",
-                traceback="",
-            )
+            result = _worker_crash()
         except _InvalidWorkerResultSize:
             # The body was not drained, so the sender may be blocked in sendall.
             await self.terminate()
@@ -514,18 +555,25 @@ class _SpawnedWorkerHandle:
             )
         return await asyncio.shield(self._decode_future)
 
-    async def _receive_result(self, join: asyncio.Future[None]) -> bytearray:
+    async def _receive_result(self, join: asyncio.Future[None] | None) -> bytearray:
         if self._result_future is None:
             self._result_future = asyncio.create_task(
                 _read_worker_result(self._receiver), name=f"{self._process.name}-result"
             )
         receive = self._result_future
         # Drain while the child is alive, since sending a large frame can block.
-        await asyncio.wait((receive, join), return_when=asyncio.FIRST_COMPLETED)
+        if join is None:
+            # A reusable worker stays alive after reporting. Poll its exit status
+            # independently of descriptors that a descendant may have inherited.
+            while not receive.done() and self._process.is_alive():
+                await asyncio.wait((receive,), timeout=0.1)
+        else:
+            await asyncio.wait((receive, join), return_when=asyncio.FIRST_COMPLETED)
         if not receive.done():
             # The child is gone. Let buffered data finish draining without
             # waiting indefinitely for another writer to close.
-            await asyncio.shield(join)
+            if join is not None:
+                await asyncio.shield(join)
             await asyncio.wait((receive,), timeout=_POST_EXIT_RESULT_DRAIN_SECONDS)
             if not receive.done():
                 receive.cancel()
@@ -575,6 +623,164 @@ class _SpawnedWorkerHandle:
         self._process.close()
         self._executor.shutdown(wait=False)
         self._closed = True
+
+
+_MAX_JOBS_PER_CHILD = 8
+
+
+class _ReusableHandle(_SpawnedWorkerHandle):
+    """One assignment owns the child until it fails, retires or hands off to the idle list."""
+
+    def __init__(
+        self,
+        process: BaseProcess,
+        receiver: socket.socket,
+        idle: list[_ReusableHandle],
+        assignment: ArtifactProcessingWorkAssignment,
+        jobs: int,
+        wrapper_type: type,
+    ) -> None:
+        super().__init__(process, receiver)
+        self._idle = idle
+        self._key = (assignment.binding_name, assignment.artifact_family, assignment.fence)
+        self._completion: ArtifactProcessingWorkerCompletion | None = None
+        self._wrapper_type = wrapper_type
+        self._jobs = jobs
+        self._assignment = assignment
+
+    def available(self, assignment: ArtifactProcessingWorkAssignment, wrapper_type: type) -> bool:
+        return (
+            self._wrapper_type is wrapper_type
+            and self._key == (assignment.binding_name, assignment.artifact_family, assignment.fence)
+            and self._process.is_alive()
+        )
+
+    async def assign(self, assignment: ArtifactProcessingWorkAssignment, context: dict[str, str] | None) -> None:
+        payload = ForkingPickler.dumps((assignment, context))
+        _check_worker_result_size(len(payload))
+        loop = asyncio.get_running_loop()
+        await loop.sock_sendall(self._receiver, _RESULT_LENGTH.pack(len(payload)))
+        await loop.sock_sendall(self._receiver, payload)
+        self._assignment = assignment
+
+    async def retire(self) -> None:
+        # EOF releases a worker waiting for another assignment. Give normal
+        # interpreter shutdown (including telemetry flush) a bounded head start.
+        with suppress(OSError):
+            self._receiver.shutdown(socket.SHUT_WR)
+        with suppress(TimeoutError):
+            async with asyncio.timeout(_SPAWN_SIGTERM_GRACE_SECONDS):
+                await asyncio.shield(self._start_join())
+        await super().terminate()
+
+    @override
+    async def terminate(self) -> None:
+        # A completed handle still owning the child is awaiting durable
+        # acknowledgement. Preserve its logs if verification is interrupted.
+        if self._completion is not None and not self._closed:
+            await self.retire()
+        else:
+            await super().terminate()
+
+    @override
+    async def wait(self, *, defer_reuse: bool = False) -> ArtifactProcessingWorkerCompletion:
+        if self._completion is not None:
+            return self._completion
+        if self._closed or self._result_future is not None:
+            raise RuntimeError("worker result unavailable")  # noqa: TRY003
+        try:
+            try:
+                payload = await self._receive_result(None)
+            except EOFError as error:
+                raise _WorkerExecutionError(_worker_crash()) from error
+            except _InvalidWorkerResultSize as error:
+                raise _WorkerExecutionError(_invalid_worker_result("WorkerResultSize")) from error
+            result = await asyncio.get_running_loop().run_in_executor(self._executor, _decode_worker_result, payload)
+            # A full report can precede the final log export, including on failure.
+            # Retire before validation raises so pending records can flush.
+            if (
+                not isinstance(result, ArtifactProcessingWorkerCompletion)
+                or result.outcome is not ArtifactProcessingWorkerOutcome.SUCCEEDED
+                or self._jobs >= _MAX_JOBS_PER_CHILD
+            ):
+                await _complete_cleanup(asyncio.create_task(self.retire()), propagate_cancellation=True)
+            elif not defer_reuse:
+                self.release()
+            completion = _validated_completion(result)
+        except BaseException:
+            await _complete_cleanup(asyncio.create_task(self.terminate()))
+            raise
+        else:
+            self._completion = completion
+            return completion
+
+    def release(self) -> None:
+        if self._closed:
+            return
+        successor = _ReusableHandle(
+            self._process, self._receiver, self._idle, self._assignment, self._jobs + 1, self._wrapper_type
+        )
+        self._closed = True
+        self._executor.shutdown(wait=False)
+        self._idle.append(successor)
+
+
+def _validated_completion(result: object) -> ArtifactProcessingWorkerCompletion:
+    if isinstance(result, ArtifactProcessingWorkerFailure):
+        raise _WorkerExecutionError(result)
+    if not isinstance(result, ArtifactProcessingWorkerCompletion):
+        raise _WorkerExecutionError(_invalid_worker_result(type(result).__name__))
+    return result
+
+
+def _worker_loop(
+    entrypoint: WorkerEntrypoint,
+    sender: _WorkerResultSender,
+    assignment: ArtifactProcessingWorkAssignment,
+    initializer: Callable[[], None] | None,
+    collect_model_usage: bool,
+    collect_provider_observations: bool,
+) -> None:
+    # Each job opens its own domain resources in a fresh context.
+    wrapper = entrypoint if isinstance(entrypoint, ReusableWorkerWrapper) else None
+    channel = sender._channel
+
+    def read_exact(size: int) -> bytearray:
+        data = bytearray()
+        while len(data) < size:
+            chunk = channel.recv(min(size - len(data), _RESULT_READ_SIZE))
+            if not chunk:
+                raise EOFError
+            data.extend(chunk)
+        return data
+
+    try:
+        with wrapper.reuse_session() if wrapper is not None else nullcontext():
+            for i in range(_MAX_JOBS_PER_CHILD):
+                if i:
+                    (size,) = _RESULT_LENGTH.unpack(read_exact(_RESULT_LENGTH.size))
+                    _check_worker_result_size(size)
+                    assignment, context = ForkingPickler.loads(read_exact(size))
+                    if wrapper is not None:
+                        wrapper.worker_context = context
+                Context().run(
+                    _run_spawned_worker,
+                    entrypoint,
+                    _WorkerResultSender(channel.dup()),
+                    assignment,
+                    initializer if i == 0 else None,
+                    collect_model_usage,
+                    collect_provider_observations,
+                )
+    except (EOFError, ConnectionResetError):
+        return
+    finally:
+        sender.close()
+
+
+async def _drain_idle(binding: ArtifactProcessingBinding) -> None:
+    if isinstance(binding.launcher, SpawnArtifactProcessingWorkerLauncher):
+        await binding.launcher.drain_idle()
 
 
 class _WorkerExecutionError(RuntimeError):
@@ -916,6 +1122,7 @@ class ArtifactProcessingSupervisor:
                     for result in results:
                         if isinstance(result, _WorkerTerminationError):
                             raise result  # noqa: TRY301 - propagate failed child reaping to leadership revocation
+                    await _drain_idle(state.binding)
                     del self._families[name]
                 if binding is not None:
                     if any(item.binding.artifact_family == binding.artifact_family for item in self._families.values()):
@@ -1615,7 +1822,10 @@ class ArtifactProcessingSupervisor:
                         ) as wait_span,
                         _observe_worker_error(wait_span),
                     ):
-                        completion = await handle.wait()
+                        if isinstance(handle, _ReusableHandle):
+                            completion = await handle.wait(defer_reuse=True)
+                        else:
+                            completion = await handle.wait()
                     model_usage = completion.model_usage
                     provider_observations = completion.provider_observations
                     if completion.outcome is ArtifactProcessingWorkerOutcome.LEADERSHIP_LOST:
@@ -1644,6 +1854,8 @@ class ArtifactProcessingSupervisor:
                             _observe_worker_error(acknowledgement_span),
                         ):
                             await self._verify_acknowledgement(assignment)
+                        if isinstance(handle, _ReusableHandle):
+                            handle.release()
                         log_safely(
                             logger,
                             logging.INFO,
@@ -1927,6 +2139,7 @@ class ArtifactProcessingSupervisor:
                     self._unreaped.append(result.handle)
         await self._reap_unconfirmed_exits()
         for state in self._families.values():
+            await _drain_idle(state.binding)
             state.running.clear()
             state.pending_observed.clear()
             state.pending_since.clear()
