@@ -477,7 +477,7 @@ def test_mysql_plugin_cleanup_resumes_without_removing_independent_storage(backe
     assert recovery.state == "recovery_required" and recovery.source_revision == PREVIOUS
     token = (recovery.coordination or {}).get("pending_run_id")
     resumed = _full_server_runner(backend, acknowledge_previous_run=token)
-    assert _apply(resumed, policy="skip").revision == "000"
+    assert _apply(resumed, policy="skip").revision == resumed.bundle.head
     assert resumed.verify().state == "ready"
 
     def inspect(connection, _identity, _guard):
@@ -842,7 +842,7 @@ def test_oceanbase_server_upgrade_with_separate_code_cache_preserves_history(
     )
     assert runner.plan(backup_policy="manual").source_revision == "s1300"
     result = _apply(runner, policy="manual")
-    assert result.readiness_scope == "server" and result.revision == "000"
+    assert result.readiness_scope == "server" and result.revision == runner.bundle.head
     assert runner.verify().state == "ready"
     prepare_server_storage(settings)
     assert not _apply(runner, policy="manual").changed
@@ -934,7 +934,8 @@ def test_code_service_cannot_add_unregistered_tables_to_managed_storage(
 
 def test_mysql_registered_processing_mode_switch_preserves_revision_and_history(backend: _BackendTarget) -> None:
     _load_full_server_baseline(backend)
-    _apply(_full_server_runner(backend), policy="manual")
+    full = _full_server_runner(backend)
+    _apply(full, policy="manual")
     settings = ServerSettings(
         database=backend.config,
         runtime=RuntimeConfig(artifact_processing_supervisor_mode="dedicated"),
@@ -973,7 +974,7 @@ def test_mysql_registered_processing_mode_switch_preserves_revision_and_history(
             ).scalar_one(),
         )
 
-    assert backend.connections().run(inspect_history) == ("000", "dedicated", b'{"history":"unchanged"}')
+    assert backend.connections().run(inspect_history) == (full.bundle.head, "dedicated", b'{"history":"unchanged"}')
 
     (main_path,) = backend.evidence_directory.glob("*/maintenance.json")
     evidence = json.loads(main_path.read_text())
@@ -983,7 +984,7 @@ def test_mysql_registered_processing_mode_switch_preserves_revision_and_history(
     for inspect in (runner.plan, runner.verify, runner.apply):
         with pytest.raises(MigrationError, match="checksum_conflict"):
             inspect()
-    assert backend.connections().run(inspect_history) == ("000", "dedicated", b'{"history":"unchanged"}')
+    assert backend.connections().run(inspect_history) == (full.bundle.head, "dedicated", b'{"history":"unchanged"}')
     assert {
         path: path.read_bytes() for path in backend.evidence_directory.rglob("maintenance.json")
     } == original_evidence
@@ -1018,6 +1019,7 @@ def test_mysql_atomic_compatibility_command_uses_shared_server_upgrade(
     assert inspected.exit_code == 0, inspected.output
     plan = json.loads(inspected.output)
     assert plan["source_revision"] == "s1300" and plan["readiness_scope"] == "server"
+    assert plan["target_revision"] == server_bundle().head
     applied = invoke(
         [
             "--action",
@@ -1050,7 +1052,7 @@ def test_mysql_atomic_compatibility_command_uses_shared_server_upgrade(
             ).scalar_one(),
         )
 
-    assert backend.connections().run(inspect_history) == ("000", b'{"history":"unchanged"}')
+    assert backend.connections().run(inspect_history) == (plan["target_revision"], b'{"history":"unchanged"}')
 
 
 def test_mysql_registered_projection_repair_preserves_authority_and_revision(backend: _BackendTarget) -> None:
@@ -1119,7 +1121,7 @@ def test_mysql_registered_projection_repair_preserves_authority_and_revision(bac
         )
 
     assert backend.connections().run(inspect_content) == (
-        "000",
+        full.bundle.head,
         content,
         "Preserve immutable nebula evidence.",
     )
@@ -1286,7 +1288,7 @@ def test_mysql_full_server_interruption_preserves_history_and_original_maintenan
     _load_full_server_baseline(backend)
     runner = _full_server_runner(backend)
     original = runner.plan(backup_policy="manual")
-    assert original.source_revision == "s1300" and original.target_revision == "000"
+    assert original.source_revision == "s1300" and original.target_revision == runner.bundle.head
     _interrupt_after_ddl(runner, interruption)
     journals = list(backend.evidence_directory.rglob("maintenance.json"))
     assert len(journals) == 1
@@ -1308,7 +1310,7 @@ def test_mysql_full_server_interruption_preserves_history_and_original_maintenan
 
     result = _apply(resumed, policy="manual")
 
-    assert result.readiness_scope == "server" and result.revision == "000"
+    assert result.readiness_scope == "server" and result.revision == original.target_revision
     assert result.backup_state == "user_confirmed"
     assert result.backup_ref == interrupted["manual_ref"]
     assert resumed.verify().state == "ready"
@@ -1388,7 +1390,7 @@ def test_oceanbase_full_server_client_exit_requires_acknowledgement_and_preserve
     # interruption. An arbitrary remote failure cannot be acknowledged blindly.
     resumed = _full_server_runner(backend, acknowledge_previous_run=token)
     result = _apply(resumed, policy="manual")
-    assert result.state == "ready" and result.readiness_scope == "server" and result.revision == "000"
+    assert result.state == "ready" and result.readiness_scope == "server" and result.revision == resumed.bundle.head
     assert result.backup_state == "user_confirmed" and result.backup_ref == interrupted["manual_ref"]
     assert resumed.verify().state == "ready"
     completed = json.loads(journals[0].read_text(encoding="utf-8"))

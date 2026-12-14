@@ -235,7 +235,12 @@ def test_three_actual_failures_are_counted_once_before_terminal_waiting(tmp_path
                 await asyncio.sleep(0.08)
                 assert len(launcher.assignments) == len(probe.inputs) == 3
                 assert supervisor.family_status["topic-memory"]["failed"] == 3
-                failures = [r for r in caplog.records if getattr(r, "event", None) == "artifact_processing.failed"]
+                # Scope discovery can log a failure without consuming a processing attempt.
+                failures = [
+                    r
+                    for r in caplog.records
+                    if getattr(r, "event", None) == "artifact_processing.failed" and r.trigger == "accepted_request"
+                ]
                 assert len(failures) == 3
                 assert all(r.stage == "topic_memory" and r.error_code == "probe_unavailable" for r in failures)
                 assert (await _budget(profile.database))["failure_code"] == ""
