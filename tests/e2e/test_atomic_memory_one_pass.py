@@ -20,12 +20,11 @@ import asyncio
 import json
 import logging
 from pathlib import Path
-from typing import Any, ClassVar, Literal
+from typing import Any, Literal
 
 import pytest
-from pydantic import BaseModel, ValidationError
+from sqlalchemy import insert
 
-from powercontext import Artifact
 from powercontext.builtin.artifacts.atomic_memory.extraction import AtomicMemoryGenerationPipeline
 from powercontext.builtin.artifacts.prompt import PromptContent, PromptError, PromptRegistry, SystemPromptEntry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
@@ -34,6 +33,9 @@ from powercontext.builtin.inference import GenerationResult, InvalidInferenceOut
 from powercontext.builtin.inference.models import ConversationReply, ConversationTurn
 from powercontext.builtin.persistence.artifacts import ArtifactRepository, RepositoryArtifactDraft
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.persistence.tables import SCOPES_TABLE
+from powercontext.builtin.plugins.families import PluginArtifactContent, plugin_artifact_repository
+from powercontext.builtin.portability import BundleConflictError
 from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.runtime import BuiltinConfig, RuntimeConfig, open_builtin_contexts
 from powercontext.plugins import ArtifactPluginSpec
@@ -801,14 +803,9 @@ def test_reconciliation_can_use_its_own_generator_without_resetting_history(tmp_
 
 
 def test_deployment_assignment_preserves_legacy_plugin_record(tmp_path: Path) -> None:
-    class PluginContent(BaseModel):
-        note: str
-
-    class PluginArtifact(Artifact[PluginContent]):
-        family: ClassVar[str] = "prompt-assignment"
-
-    with pytest.raises(ValidationError, match="must not reuse a built-in Artifact family"):
-        ArtifactPluginSpec(family=PluginArtifact.family)
+    family = "prompt-assignment"
+    body = PluginArtifactContent(content={"note": "Existing plugin data"})
+    assert ArtifactPluginSpec(family=family).family == family
 
     key = "profile.generate"
     registry = PromptRegistry(
@@ -818,15 +815,14 @@ def test_deployment_assignment_preserves_legacy_plugin_record(tmp_path: Path) ->
     )
 
     async def scenario(contexts, _memory) -> None:
-        legacy = ArtifactRepository((PluginArtifact,))
+        legacy = plugin_artifact_repository(family)
         async with contexts.database.transaction() as connection:
+            await _insert_archive_scope(connection)
             await legacy.create(
                 connection,
                 SCOPE,
                 "deployment",
-                RepositoryArtifactDraft(
-                    family=PluginArtifact.family, content=PluginContent(note="Existing plugin data")
-                ),
+                RepositoryArtifactDraft(family=family, content=body),
             )
         initial = await contexts.prompts.read_configuration(SCOPE, key)
         assert initial.system_prompt_id is None
@@ -835,8 +831,22 @@ def test_deployment_assignment_preserves_legacy_plugin_record(tmp_path: Path) ->
         assert assigned is not None and assigned.revision == 1
         assert (await contexts.prompts.read_configuration(SCOPE, key)).system_prompt_id == "team"
         async with contexts.database.connection() as connection:
-            original = await legacy.latest(connection, SCOPE, PluginArtifact.family, "deployment")
-        assert original.content == PluginContent(note="Existing plugin data")
+            original = await legacy.latest(connection, SCOPE, family, "deployment")
+        assert original.content == body
+        archive = tmp_path / "plugin.pcb"
+        await contexts.portability.export([SCOPE], archive, authorize=_allow_archive)
+        async with open_builtin_contexts(
+            BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'restored.db'}")),
+            prompt_registry=registry,
+        ) as restored:
+            assert not (await restored.portability.validate(archive)).compatible
+            restored.portability.register_artifact_family(family, legacy.decode_content)
+            assert (await restored.portability.validate(archive)).compatible
+            await restored.portability.restore(archive)
+            assert (await restored.prompts.read_configuration(SCOPE, key)).system_prompt_id == "team"
+            async with restored.database.connection() as connection:
+                recovered = await legacy.latest(connection, SCOPE, family, "deployment")
+            assert recovered.content == original.content
 
     _run(tmp_path, _Conversation(), scenario, prompt_registry=registry)
 
@@ -851,7 +861,7 @@ def test_preview_assignment_keeps_its_revision_when_updated(tmp_path: Path) -> N
 
     async def scenario(contexts, _memory) -> None:
         async with contexts.database.transaction() as connection:
-            await contexts.repositories.artifacts.create(
+            await ArtifactRepository((LegacyPromptAssignment,)).create(
                 connection,
                 SCOPE,
                 "deployment",
@@ -867,3 +877,70 @@ def test_preview_assignment_keeps_its_revision_when_updated(tmp_path: Path) -> N
         assert await contexts.prompts.read_assignment(SCOPE) == cleared
 
     _run(tmp_path, _Conversation(), scenario, prompt_registry=registry)
+
+
+async def _allow_archive(_scopes: tuple[str, ...]) -> None:
+    pass
+
+
+async def _insert_archive_scope(connection) -> None:
+    await connection.execute(
+        insert(SCOPES_TABLE).values(
+            scope_id=SCOPE,
+            title=SCOPE,
+            summary="",
+            scope_id_search=SCOPE,
+            title_search=SCOPE,
+            summary_search="",
+            version=1,
+        )
+    )
+
+
+@pytest.mark.parametrize("incoming_preview", [False, True])
+def test_archive_rejects_conflicting_prompt_assignment_formats(tmp_path: Path, incoming_preview: bool) -> None:
+    key = "profile.generate"
+    registry = PromptRegistry(
+        builtin_prompt_definitions(),
+        supported=frozenset({key}),
+        system_prompts={"team": SystemPromptEntry(version=1, keys={key: "Team guidance."})},
+    )
+
+    async def write(contexts, *, preview: bool) -> None:
+        async with contexts.database.transaction() as connection:
+            await _insert_archive_scope(connection)
+        if preview:
+            async with contexts.database.transaction() as connection:
+                await ArtifactRepository((LegacyPromptAssignment,)).create(
+                    connection,
+                    SCOPE,
+                    "deployment",
+                    RepositoryArtifactDraft(
+                        family=LegacyPromptAssignment.family, content=PromptAssignmentContent(entry_id="team")
+                    ),
+                )
+        else:
+            await contexts.prompts.write_assignment(SCOPE, "team", 0)
+
+    async def scenario() -> None:
+        archive = tmp_path / "assignment.pcb"
+        async with open_builtin_contexts(
+            BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'source.db'}")),
+            prompt_registry=registry,
+        ) as source:
+            await write(source, preview=incoming_preview)
+            await source.portability.export([SCOPE], archive, authorize=_allow_archive)
+        async with open_builtin_contexts(
+            BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'target.db'}")),
+            prompt_registry=registry,
+        ) as target:
+            assert (await target.portability.validate(archive)).compatible
+            await write(target, preview=not incoming_preview)
+            before = await target.prompts.read_assignment(SCOPE)
+            validation = await target.portability.validate(archive)
+            assert not validation.compatible and validation.conflicts == 1
+            with pytest.raises(BundleConflictError):
+                await target.portability.restore(archive)
+            assert await target.prompts.read_assignment(SCOPE) == before
+
+    asyncio.run(scenario())

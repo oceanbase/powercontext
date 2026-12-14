@@ -71,9 +71,11 @@ from powercontext.builtin.artifacts.profile.service import RelationalProfileServ
 from powercontext.builtin.artifacts.prompt import Prompt, PromptContent, PromptError, PromptRegistry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
 from powercontext.builtin.artifacts.prompt.models import (
+    PROMPT_ASSIGNMENT_ID,
     LegacyPromptAssignment,
     PromptAssignment,
     PromptAssignmentContent,
+    assignment_storage_family,
 )
 from powercontext.builtin.artifacts.prompt.service import (
     DemonstrationGenerator,
@@ -300,9 +302,8 @@ BUILTIN_ARTIFACT_TYPES = (
     Prompt,
     TopicMemory,
     PromptAssignment,
-    LegacyPromptAssignment,
 )
-_PROMPT_ASSIGNMENT_ID = "deployment"
+_PREVIEW_ASSIGNMENTS = ArtifactRepository((LegacyPromptAssignment,))
 BUILTIN_CANDIDATE_PROPOSAL_TYPES = {
     Experience.family: ExperienceContent,
     Skill.family: SkillContent,
@@ -1101,26 +1102,27 @@ class RelationalContexts:
         heads = ARTIFACT_HEADS_TABLE
         statement = with_artifact_content(select(heads)).where(
             heads.c.scope_id == scope_id,
-            heads.c.artifact_id == _PROMPT_ASSIGNMENT_ID,
+            heads.c.artifact_id == PROMPT_ASSIGNMENT_ID,
             heads.c.family.in_((PromptAssignment.family, LegacyPromptAssignment.family)),
         )
         async with self.database.connection(connection) as bound:
-            rows = {row["family"]: row for row in (await bound.execute(statement)).mappings()}
-            row = rows.get(PromptAssignment.family)
-            if row is None:
-                row = rows.get(LegacyPromptAssignment.family)
-                if row is None:
-                    return None
-                # The preview shared this family with plugins. Only its explicit
-                # schema marker identifies an existing assignment.
-                content = json.loads(bytes(row["content"]))
-                if (
-                    not isinstance(content, dict)
-                    or content.get("schema_version") != "powercontext.prompt-assignment.v1"
-                ):
-                    return None
+            rows = [
+                row
+                for row in (await bound.execute(statement)).mappings()
+                if assignment_storage_family(row["family"], row["artifact_id"], bytes(row["content"])) is not None
+            ]
+            if not rows:
+                return None
+            if len(rows) > 1:
+                raise PromptError("system_prompt_assignment_conflict")
+            row = rows[0]
             reference = ArtifactRef(family=row["family"], artifact_id=row["artifact_id"], revision=row["revision"])
-            return cast(PromptAssignment, await self.repositories.artifacts.get(bound, scope_id, reference))
+            repository = (
+                _PREVIEW_ASSIGNMENTS
+                if reference.family == LegacyPromptAssignment.family
+                else self.repositories.artifacts
+            )
+            return cast(PromptAssignment, await repository.get(bound, scope_id, reference))
 
     async def _write_prompt_assignment(
         self, scope_id: str, entry_id: str | None, expected_revision: int
@@ -1140,9 +1142,11 @@ class RelationalContexts:
                 family=PromptAssignment.family if current is None else current.family,
                 content=PromptAssignmentContent(entry_id=entry_id),
             )
-            artifacts = self.repositories.artifacts
+            artifacts = (
+                _PREVIEW_ASSIGNMENTS if draft.family == LegacyPromptAssignment.family else self.repositories.artifacts
+            )
             if current is None:
-                saved = await artifacts.create(connection, scope_id, _PROMPT_ASSIGNMENT_ID, draft)
+                saved = await artifacts.create(connection, scope_id, PROMPT_ASSIGNMENT_ID, draft)
             else:
                 saved = await artifacts.revise(connection, scope_id, current, draft)
             return cast(PromptAssignment, saved)

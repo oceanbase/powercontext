@@ -707,12 +707,25 @@ def test_concurrent_creation_409_and_revision_412_preserve_draft_and_expose_late
     assert form_412.inputs.get("expected_etag") == '"revision:3"'
 
 
+@pytest.mark.parametrize("entry_removed", [False, True])
 def test_dashboard_preserves_existing_demonstrations_across_edits_and_clears_on_auto(
-    dashboard: TestClient,
+    dashboard: TestClient, entry_removed: bool
 ) -> None:
-    _set_prompt_registry(dashboard, supported=frozenset({"profile.generate"}))
+    supported = frozenset({"profile.generate"})
+    _set_prompt_registry(
+        dashboard,
+        supported=supported,
+        system_prompts={"team": SystemPromptEntry(version=1, keys={"profile.generate": "Team guidance."})},
+    )
     scope = create_scope(dashboard, "Preserve demonstrations")["scope_id"]
     demo = _profile_prompt_demonstration()
+    assert (
+        dashboard.put(
+            f"/v1/scopes/{scope}/prompt-assignment",
+            json={"entry_id": "team", "expected_revision": 0},
+        ).status_code
+        == 200
+    )
 
     created = dashboard.post(
         f"/v1/scopes/{scope}/artifacts",
@@ -735,6 +748,23 @@ def test_dashboard_preserves_existing_demonstrations_across_edits_and_clears_on_
     assert opened.status_code == 200, opened.text
     assert f"{CATALOGS['en']['prompt_demonstrations']} 1" in _prompt_card(opened.text, "profile.generate")
 
+    if entry_removed:
+        _set_prompt_registry(dashboard, supported=supported)
+        rejected = _post_profile_prompt(
+            dashboard,
+            scope=scope,
+            mode="custom",
+            instructions="An edit from an already open form.",
+            expected_etag='"revision:1"',
+        )
+        assert rejected.status_code == 422, rejected.text
+        retained = dashboard.get(f"/v1/scopes/{scope}/artifacts/prompt/profile.generate").json()
+        assert retained["revision"] == 1 and retained["content"]["demonstrations"] == [demo]
+        _set_prompt_registry(
+            dashboard,
+            supported=supported,
+            system_prompts={"team": SystemPromptEntry(version=1, keys={"profile.generate": "Team guidance."})},
+        )
     edited = _post_profile_prompt(
         dashboard,
         scope=scope,

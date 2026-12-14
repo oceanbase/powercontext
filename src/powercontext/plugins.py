@@ -55,7 +55,6 @@ BUILTIN_FAMILIES = frozenset({
     "handoff",
     "profile",
     "prompt",
-    "prompt-assignment",
     "topic-memory",
 })
 

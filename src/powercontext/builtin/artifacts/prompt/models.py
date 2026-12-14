@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import json
 import unicodedata
 from typing import Annotated, ClassVar, Literal
 
@@ -153,6 +154,22 @@ class LegacyPromptAssignment(PromptAssignment):
     """Read assignments saved by the preview implementation."""
 
     family: ClassVar[str] = "prompt-assignment"
+
+
+PROMPT_ASSIGNMENT_ID = "deployment"
+
+
+def assignment_storage_family(family: str, artifact_id: str, content: bytes) -> str | None:
+    """Identify deployment assignment records while leaving historical plugin payloads opaque."""
+    if artifact_id != PROMPT_ASSIGNMENT_ID:
+        return None
+    if family == PromptAssignment.family:
+        return family
+    if family == LegacyPromptAssignment.family:
+        payload = json.loads(content)
+        if isinstance(payload, dict) and payload.get("schema_version") == "powercontext.prompt-assignment.v1":
+            return family
+    return None
 
 
 class PromptCapability(_PromptValue):
