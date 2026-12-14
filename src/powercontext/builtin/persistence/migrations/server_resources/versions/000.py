@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add indexed processing intent markers and keyed Memory creation receipts."""
+"""Add keyed Memory creation receipts."""
 
 import json
 from pathlib import Path
@@ -20,7 +20,7 @@ from pathlib import Path
 from alembic import op
 
 revision = "000"
-down_revision = "v1_6_0"
+down_revision = "v1_6_3"
 
 
 def upgrade():

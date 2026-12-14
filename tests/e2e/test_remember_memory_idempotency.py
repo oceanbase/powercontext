@@ -48,29 +48,20 @@ ADMIN = PrincipalRef(type="service", id="admin")
 
 
 @pytest.mark.parametrize("source_release", [None, "1.4.0"])
-def test_keyed_creation_after_prepare_diagnostics_upgrade(tmp_path: Path, source_release) -> None:
-    """Both registered histories upgrade from the Prepare diagnostics checkpoint before keyed writes."""
-    import shutil
-
-    from powercontext.builtin.persistence.migrations import MigrationBundle, SQLiteMigrationRunner
+def test_keyed_creation_after_processing_intent_upgrade(tmp_path: Path, source_release) -> None:
+    """Both registered histories upgrade from the 1.6.3 processing intent checkpoint before keyed writes."""
+    from powercontext.builtin.persistence.migrations import SQLiteMigrationRunner
     from powercontext.builtin.persistence.migrations.deployment import server_bundle
     from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
+    from tests.builtin.persistence.test_portable_storage_migration import previous_bundle
 
     database = tmp_path / "source-collection.db"
     bundle = server_bundle(source_release=source_release)
     configuration = {"processing_manifest": canonical_processing_manifest(BuiltinConfig()), "embedding_enabled": False}
-    previous_directory = tmp_path / "prepare-diagnostics-bundle"
-    shutil.copytree(bundle.snapshot_directory, previous_directory)
-    revision = bundle.script.get_revision("000")
-    (previous_directory / Path(revision.path).relative_to(bundle.snapshot_directory)).unlink()
-    manifest_path = previous_directory / "manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    for field in ("revision_resources", "sqlite_fingerprints", "domain_readiness"):
-        del manifest[field]["000"]
-    manifest["mysql_state_layouts"].remove("schemas/mysql-000.json")
-    manifest["affected_objects"].remove("pc_atomic_memory_idempotency")
-    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-    previous = SQLiteMigrationRunner(database, MigrationBundle(previous_directory), configuration=configuration)
+    history = previous_bundle(
+        tmp_path / "processing-intents-bundle", None, through="v1_6_3", source_release=source_release
+    )
+    previous = SQLiteMigrationRunner(database, history, configuration=configuration)
     previous.apply(
         plan_id=previous.plan(backup_policy="skip").plan_id,
         backup_policy="skip",
@@ -88,8 +79,8 @@ def test_keyed_creation_after_prepare_diagnostics_upgrade(tmp_path: Path, source
 
     runner = SQLiteMigrationRunner(database, bundle, configuration=configuration)
     plan = runner.plan(backup_policy="skip")
-    assert plan.source_revision == "v1_6_0"
-    assert plan.revisions == ("000",)
+    assert plan.source_revision == "v1_6_3"
+    assert plan.revisions and history.revisions + plan.revisions == bundle.revisions
     runner.apply(
         plan_id=plan.plan_id,
         backup_policy="skip",
