@@ -116,7 +116,7 @@ SQLite、嵌入式 seekDB（自 `0.1.0` 起引入）与 OceanBase 共用同一�
 | `v1_6_0` | 1.6.0 | — | `v1_6_0` | 独立上下文准备诊断 |
 | `v1_6_3` | 1.6.3 | — | `v1_6_3` | Processing 待处理标记及索引 |
 
-迁移 `v1_6_3` 为 `pc_artifact_processing_intents` 新增 `is_requested` 和 `is_dirty` 两列，分别与 `binding_name`、`pending_sequence` 组成索引。迁移根据已有的代次计数器回填标记，保留计数器原值。对于处在 `v1_6_0` 的受管数据库，请停止所有写入，备份数据库，再执行完整的 Server 迁移。验证通过后再启动服务。
+迁移 `v1_6_3` 为 `pc_artifact_processing_intents` 新增 `is_requested` 和 `is_dirty` 两列，分别与 `binding_name`、`pending_sequence` 组成索引。迁移根据已有的代次计数器回填标记，保留计数器原值。对于处在 `v1_6_0` 的受管数据库，请停止所有写入，[备份数据库及其维护证据](#备份选择)，再执行完整的 Server 迁移。验证通过后再启动服务。
 
 两条已登记来源路径均从 `v1_6_0` 升级到 `v1_6_3`。CI 升级验收选择 1.3.0 基线。
 
@@ -385,6 +385,10 @@ powercontext server db-migrate verify --env-file oceanbase.env \
 > 嵌入式 seekdb 引擎必须固定使用 `pylibseekdb==1.4.0.post2`，以包含恢复事务锁与重启进程清理修复。
 
 ## 备份选择
+
+停止所有写入后，在**执行 `apply` 前**复制受管数据库的维护证据目录，将副本与数据库备份一起保存。SQLite 默认使用数据库文件旁的 `<数据库文件名>.pc-migration-state`。若指定了 `--evidence-dir`，请复制该目录。SQLite 的 `--backup auto` 不包含该目录。升级会将新迁移的校验和写入原证据目录，旧版 Server 读取这些记录时可能报 `checksum_conflict`。
+
+回滚时，停止所有写入，将数据库及配套的升级前维护证据一起恢复到各自的原路径。使用旧版 Server 和同一证据目录执行 `powercontext server db-migrate verify`，验证通过后再恢复写入。回滚不会恢复备份之后的写入。
 
 | 策略 | 行为与报告状态 | 参数 |
 | --- | --- | --- |

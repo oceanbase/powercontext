@@ -186,7 +186,8 @@ literal mutable draft ID `000`. The registered revisions are:
 Revision `v1_6_3` adds `is_requested` and `is_dirty` to `pc_artifact_processing_intents` and indexes each
 marker with `binding_name` and `pending_sequence`. The migration derives the markers from the existing
 generation counters without changing those counters. For a managed database at `v1_6_0`, stop all writers,
-back up the database and run the full Server migration. Restart only after verification succeeds.
+[back up the database and its maintenance evidence](#backup-choices), then run the full Server migration.
+Restart only after verification succeeds.
 
 Both registered source paths reach `v1_6_3` after `v1_6_0`. CI selects the 1.3.0 baseline for upgrade acceptance.
 
@@ -693,6 +694,16 @@ old-engine failure evidence locally; CI uploads diagnostic files, not physical d
 from these gates: the full installed-release upgrade matrix remains required.
 
 ## Backup choices
+
+With all writers stopped, copy the managed database's maintenance evidence directory **before `apply`** and
+keep the copy with the database backup. SQLite stores this directory beside the database as
+`<database-file>.pc-migration-state` by default. If you use `--evidence-dir`, copy that directory instead.
+SQLite's `--backup auto` omits this directory. The upgrade updates the live evidence with new
+revision checksums that the previous Server can reject with `checksum_conflict`.
+
+To roll back, stop all writers and restore the database and its matching pre-upgrade evidence to their original
+paths. Run `powercontext server db-migrate verify` with the previous Server version and the same evidence
+directory. Resume writes only after verification succeeds. The backup excludes writes made after it was taken.
 
 | Policy | Behavior | Options |
 | --- | --- | --- |
