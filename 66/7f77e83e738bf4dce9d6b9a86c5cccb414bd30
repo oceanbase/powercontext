@@ -2,11 +2,13 @@ plugins/knowledge-base/pc_knowledge_base/service.py
   s_608daf1eb5517b::t_bebe7e891a71fe 24-26,31-32,740
   s_7f765d4c7223be::t_72e4dd1d1a49e8 24-26,31-32,740
   s_7f765d4c7223be::t_8c29a02e7b5b8d 24-26,31-32,740
+  s_7f765d4c7223be::t_9391d06762c7f6 24-26,31-32,740
 plugins/knowledge-base/pc_knowledge_base/content.py
   s_608daf1eb5517b::t_c1df9d5895dce5 327,408,409
   s_608daf1eb5517b::t_7f966bebc835a7 71-72
   s_96469a3cb53df0::t_a3ecbf99252fc8 71-72,327,408,409
   s_96469a3cb53df0::t_6f0ce599370668 71-72,327,408,409
+  s_96469a3cb53df0::t_599f7fc27bd254 71-72,327,408,409
 src/powercontext/server/dashboard/labels.json
   s_624ad8983708a5::t_fe2c043cf1fc53 728
 src/powercontext/server/dashboard/labels.en.json
