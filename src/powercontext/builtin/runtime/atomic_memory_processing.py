@@ -722,6 +722,7 @@ class AtomicMemorySourceWindowProcessor:
         )
         guidance = _one_pass_scope_guidance(reconciliation_prompt)
         metadata = None if extraction_prompt is None else extraction_prompt.trace_attributes()
+        reconciliation_metadata = None if reconciliation_prompt is None else reconciliation_prompt.trace_attributes()
         conversation = _OnePassConversation(
             pipeline,
             pipeline.conversation,
@@ -731,6 +732,7 @@ class AtomicMemorySourceWindowProcessor:
             metadata,
             self.config.input_tokens_limit,
             reconciler=pipeline.reconciliation_conversation,
+            reconciliation_metadata=reconciliation_metadata,
         )
         evidence = (
             extraction_input.model_dump_json()
@@ -761,6 +763,8 @@ class AtomicMemorySourceWindowProcessor:
                     metadata,
                     self.config.input_tokens_limit,
                     (prefix_start(extraction_input, conversation.estimate(evidence)),),
+                    reconciliation_metadata=reconciliation_metadata,
+                    prefix_tracing=self.tracing,
                 )
                 prepared = await converse(prefixed, source_records(extraction_input.evidence))
             except PrefixedExtractionUnavailable as error:
@@ -1500,6 +1504,8 @@ class _OnePassConversation:
     # The history the first turn continues; a prefixed conversation starts from the agent's prefix.
     start: tuple[object, ...] = ()
     reconciler: StructuredGenerator[ConversationTurn[Any], ConversationReply[Any]] | None = None
+    reconciliation_metadata: dict[str, str | int] | None = None
+    prefix_tracing: RuntimeTracing | None = None
 
     def estimate(self, message: str, previous: ConversationReply[Any] | None = None) -> int:
         transcript = () if previous is None else previous.transcript
@@ -1513,15 +1519,22 @@ class _OnePassConversation:
 
     async def turn(self, message, check, previous: ConversationReply[Any] | None = None):
         generator = self.generator if previous is None or self.reconciler is None else self.reconciler
-        result = await generator.generate(
-            ConversationTurn(
-                instructions=self.instructions,
-                message=message,
-                check=check,
-                history=self.start if previous is None else previous.history,
-                metadata=self.metadata,
-            )
+        metadata = self.metadata if previous is None else self.reconciliation_metadata
+        span = (
+            nullcontext()
+            if self.prefix_tracing is None
+            else self.prefix_tracing.stage("atomic_memory.prefixed_inference", attributes=metadata or {})
         )
+        with span:
+            result = await generator.generate(
+                ConversationTurn(
+                    instructions=self.instructions,
+                    message=message,
+                    check=check,
+                    history=self.start if previous is None else previous.history,
+                    metadata=metadata,
+                )
+            )
         return result.output
 
 

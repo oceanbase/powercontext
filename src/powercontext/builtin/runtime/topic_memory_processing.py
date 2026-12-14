@@ -2006,8 +2006,10 @@ async def _topic_memory_processor(
             stream_idle_timeout_seconds=inference.generation_stream_idle_timeout_seconds,
             protection=inference.protection,
         )
-        for stage_name in _TOPIC_STAGES:
-            await resources.enter_async_context(contexts.prompts.bind(scope_id, f"topic_memory.{stage_name}"))
+        prompt_keys = tuple(f"topic_memory.{stage_name}" for stage_name in _TOPIC_STAGES)
+        await resources.enter_async_context(contexts.prompts.snapshot(scope_id, prompt_keys))
+        for key in prompt_keys:
+            await resources.enter_async_context(contexts.prompts.bind(scope_id, key))
 
         fixed_prompts: dict[str, str] = {}
         stage_input_tokens_limits: dict[str, int] = {}

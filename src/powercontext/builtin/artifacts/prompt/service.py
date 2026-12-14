@@ -178,7 +178,8 @@ class PromptService:
         configured = definition.deployment_configurable and capability.status == "supported" and assignment is not None
         entry = self.registry.system_prompts.get(assignment) if configured and assignment is not None else None
         effective_entry = entry if entry is not None and definition.key in entry.keys else None
-        deployment_auto = mode == "auto" and configured and (entry is None or effective_entry is not None)
+        entry_missing = configured and entry is None
+        deployment_auto = mode == "auto" and effective_entry is not None
         builtin = None
         effective = None
         if capability.reason != "injected_component":
@@ -189,7 +190,7 @@ class PromptService:
             )
             custom = head.content if head is not None and mode == "custom" else None
             # Deployment text stays private. A bound Auto view carries the ID without substituting built-in text.
-            if not deployment_auto:
+            if not entry_missing and not deployment_auto:
                 effective = PromptInstructions(
                     instructions=custom.instructions if custom is not None else definition.default_instructions,
                     demonstrations=custom.demonstrations if custom is not None else (),
@@ -202,6 +203,7 @@ class PromptService:
             mode=mode,
             system_prompt_id=assignment if effective_entry is not None else None,
             system_prompt_version=None if effective_entry is None else effective_entry.version,
+            deployment_entry_missing=entry_missing,
             artifact=None if head is None else head.as_ref(),
             effective=effective,
             builtin=builtin,

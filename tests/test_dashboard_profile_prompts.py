@@ -273,6 +273,15 @@ def test_prompts_dashboard_explains_scope_guidance_with_and_without_assignment(
     assert labels["prompt_unassigned_custom_help"] in topic
     assert private_guidance not in page.text
 
+    _set_prompt_registry(dashboard, supported=frozenset(PROMPT_KEYS))
+    page = dashboard.get(
+        "/dashboard/prompts", params={"scope": scope, "prompt_key": "profile.generate", "lang": language}
+    )
+    profile = _prompt_card(page.text, "profile.generate")
+    assert labels["prompt_deployment_missing_help"] in profile
+    assert labels["prompt_unassigned_custom_help"] not in profile
+    assert labels["prompt_builtin_default"] not in profile
+
 
 @pytest.mark.parametrize("language", ["en", "zh"])
 def test_profile_links_to_generation_prompt_and_prompts_view_before_and_after_revision(

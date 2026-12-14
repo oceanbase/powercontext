@@ -2297,7 +2297,7 @@ class _EmptyProbeHandler(BaseHTTPRequestHandler):
 
 
 @pytest.mark.parametrize("bound", [False, True])
-def test_worker_sizes_windows_against_the_scope_custom_probe_prompt(tmp_path, bound: bool) -> None:
+def test_worker_sizes_windows_against_the_scope_custom_probe_prompt(tmp_path, bound: bool, monkeypatch) -> None:
     # The Scope's custom probe guidance adds about 2,000 tokens to the probe request.
     # Windows sized against the built-in Prompt would not fit one request under it.
     guidance = " ".join(["Keep only durable topics."] * 320)
@@ -2369,9 +2369,21 @@ def test_worker_sizes_windows_against_the_scope_custom_probe_prompt(tmp_path, bo
             return None if cursor is None else cursor.cursor.sequence
 
         assignment = asyncio.run(prepare())
+        from powercontext.builtin.artifacts.prompt.service import PromptService
+
+        original_read = PromptService.read_assignment
+        reads = 0
+
+        async def count_read(service, scope_id):
+            nonlocal reads
+            reads += 1
+            return await original_read(service, scope_id)
+
+        monkeypatch.setattr(PromptService, "read_assignment", count_read)
         # The worker entrypoint runs in this process; it owns its own event loop.
         completion = run_topic_memory_worker(TopicMemoryWorkerSpec(config=config), assignment)
         assert completion.outcome is ArtifactProcessingWorkerOutcome.SUCCEEDED
+        assert reads == 1
         assert asyncio.run(processed_through()) == 12
     finally:
         server.shutdown()

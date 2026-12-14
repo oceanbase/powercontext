@@ -1703,7 +1703,7 @@ def create_app(
     _add_route(app, LIST_ARTIFACT_REVISIONS, list_artifact_revisions)
     _add_route(app, GET_ARTIFACT_RENDERING, get_artifact_rendering)
     _add_route(app, GENERATE_PROMPT_DEMONSTRATIONS, generate_prompt_demonstrations)
-    _add_route(app, GET_PROMPT_CONFIGURATION, get_prompt_configuration)
+    _add_route(app, GET_PROMPT_CONFIGURATION, get_prompt_configuration, response_model_exclude_unset=True)
     _add_route(app, GET_DEPLOYMENT_PROMPT_ASSIGNMENT, get_deployment_prompt_assignment)
     _add_route(app, SET_DEPLOYMENT_PROMPT_ASSIGNMENT, set_deployment_prompt_assignment)
     _add_route(app, REPLACE_ARTIFACT, replace_artifact)
@@ -3540,8 +3540,11 @@ async def get_prompt_configuration(
             context=_access_audit_context(GET_PROMPT_CONFIGURATION.operation_id),
         )
     response.headers["Cache-Control"] = "no-store"
+    excluded = {"deployment_entry_missing"}
+    if result.system_prompt_id is None:
+        excluded.update(("system_prompt_id", "system_prompt_version"))
     return PromptConfiguration.model_validate({
-        **result.model_dump(mode="json"),
+        **result.model_dump(mode="json", exclude=excluded),
         "artifact_etag": None if result.artifact is None else _artifact_etag(result.artifact.revision),
     })
 

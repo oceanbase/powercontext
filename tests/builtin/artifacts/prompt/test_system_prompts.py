@@ -133,6 +133,9 @@ def test_omitted_key_keeps_builtin_but_missing_assignment_fails() -> None:
 
 
 def test_entry_keys_and_prompt_content_are_bounded() -> None:
+    assert SystemPromptEntry(version=2**53 - 1, keys={KEY: GUIDANCE}).version == 2**53 - 1
+    with pytest.raises(ValidationError):
+        SystemPromptEntry(version=2**53, keys={KEY: GUIDANCE})
     with pytest.raises(ValidationError):
         SystemPromptEntry(version=1, keys={"handoff.generate": "Out of scope"})
     with pytest.raises(ValidationError):
@@ -173,6 +176,8 @@ def test_readback_hides_deployment_text_and_snapshot_freezes_assignment() -> Non
             resolved = await service.resolve("scope-a", KEY)
             assert resolved is not None
             assert resolved.system_prompt_id == ENTRY
+        missing = await service.read_configuration("scope-a", KEY)
+        assert missing.deployment_entry_missing and missing.effective is None
         with pytest.raises(PromptError, match="missing"):
             await service.resolve("scope-a", KEY)
 

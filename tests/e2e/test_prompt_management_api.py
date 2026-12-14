@@ -302,6 +302,9 @@ def test_prompt_http_history_generation_and_scoped_inference(
             assert capabilities["prompts"]["profile.generate"]["status"] == "supported"
             assert capabilities["prompts"]["atomic_memory.extract"]["status"] == "supported"
             scope = scopes[0]
+            response = await transport.get(f"/v1/scopes/{scope}/prompts/atomic_memory.extract")
+            assert response.status_code == 200, response.text
+            assert {"system_prompt_id", "system_prompt_version"}.isdisjoint(response.json())
             initial = await client.get_prompt_configuration(scope, "atomic_memory.extract")
             assert initial.mode == "auto" and initial.artifact is None
             assert initial.effective is not None and initial.builtin is not None

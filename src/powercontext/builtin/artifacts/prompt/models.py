@@ -89,7 +89,8 @@ class PromptDemonstration(_PromptValue):
 class SystemPromptEntry(_PromptValue):
     """Deployment-owned default guidance, addressable by a stable identifier."""
 
-    version: Annotated[int, Field(ge=1)]
+    # Prompt compilation includes the version in RFC 8785 canonical JSON.
+    version: Annotated[int, Field(ge=1, le=2**53 - 1)]
     keys: dict[PromptKey, str] = Field(repr=False)
 
     @field_validator("keys")
@@ -144,8 +145,14 @@ class PromptAssignmentContent(_PromptValue):
 class PromptAssignment(Artifact[PromptAssignmentContent]):
     """Deployment-owned Scope assignment stored separately from operational Prompts."""
 
-    family: ClassVar[str] = "prompt-assignment"
+    family: ClassVar[str] = "powercontext.prompt-assignment"
     model_config = ConfigDict(frozen=True)
+
+
+class LegacyPromptAssignment(PromptAssignment):
+    """Read assignments saved by the preview implementation."""
+
+    family: ClassVar[str] = "prompt-assignment"
 
 
 class PromptCapability(_PromptValue):
@@ -181,6 +188,7 @@ class PromptConfiguration(_PromptValue):
     mode: Literal["auto", "custom"]
     system_prompt_id: str | None = None
     system_prompt_version: int | None = None
+    deployment_entry_missing: bool = False
     artifact: ArtifactRef | None
     effective: PromptInstructions | None
     builtin: BuiltinPromptInstructions | None

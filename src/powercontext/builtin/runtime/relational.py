@@ -70,7 +70,11 @@ from powercontext.builtin.artifacts.profile.models import ProfileCandidatePropos
 from powercontext.builtin.artifacts.profile.service import RelationalProfileService
 from powercontext.builtin.artifacts.prompt import Prompt, PromptContent, PromptError, PromptRegistry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
-from powercontext.builtin.artifacts.prompt.models import PromptAssignment, PromptAssignmentContent
+from powercontext.builtin.artifacts.prompt.models import (
+    LegacyPromptAssignment,
+    PromptAssignment,
+    PromptAssignmentContent,
+)
 from powercontext.builtin.artifacts.prompt.service import (
     DemonstrationGenerator,
     PromptService,
@@ -287,7 +291,17 @@ def _artifact_identity(ref: ArtifactRef) -> tuple[str, str, int]:
     return ref.family, ref.artifact_id, ref.revision
 
 
-BUILTIN_ARTIFACT_TYPES = (Handoff, AtomicMemory, Experience, Skill, Profile, Prompt, TopicMemory, PromptAssignment)
+BUILTIN_ARTIFACT_TYPES = (
+    Handoff,
+    AtomicMemory,
+    Experience,
+    Skill,
+    Profile,
+    Prompt,
+    TopicMemory,
+    PromptAssignment,
+    LegacyPromptAssignment,
+)
 _PROMPT_ASSIGNMENT_ID = "deployment"
 BUILTIN_CANDIDATE_PROPOSAL_TYPES = {
     Experience.family: ExperienceContent,
@@ -1084,14 +1098,29 @@ class RelationalContexts:
     async def _read_prompt_assignment(
         self, scope_id: str, connection: AsyncConnection | None = None
     ) -> PromptAssignment | None:
+        heads = ARTIFACT_HEADS_TABLE
+        statement = with_artifact_content(select(heads)).where(
+            heads.c.scope_id == scope_id,
+            heads.c.artifact_id == _PROMPT_ASSIGNMENT_ID,
+            heads.c.family.in_((PromptAssignment.family, LegacyPromptAssignment.family)),
+        )
         async with self.database.connection(connection) as bound:
-            try:
-                artifact = await self.repositories.artifacts.latest(
-                    bound, scope_id, PromptAssignment.family, _PROMPT_ASSIGNMENT_ID
-                )
-            except RepositoryNotFoundError:
-                return None
-        return cast(PromptAssignment, artifact)
+            rows = {row["family"]: row for row in (await bound.execute(statement)).mappings()}
+            row = rows.get(PromptAssignment.family)
+            if row is None:
+                row = rows.get(LegacyPromptAssignment.family)
+                if row is None:
+                    return None
+                # The preview shared this family with plugins. Only its explicit
+                # schema marker identifies an existing assignment.
+                content = json.loads(bytes(row["content"]))
+                if (
+                    not isinstance(content, dict)
+                    or content.get("schema_version") != "powercontext.prompt-assignment.v1"
+                ):
+                    return None
+            reference = ArtifactRef(family=row["family"], artifact_id=row["artifact_id"], revision=row["revision"])
+            return cast(PromptAssignment, await self.repositories.artifacts.get(bound, scope_id, reference))
 
     async def _write_prompt_assignment(
         self, scope_id: str, entry_id: str | None, expected_revision: int
@@ -1108,7 +1137,8 @@ class RelationalContexts:
             if entry_id == (None if current is None else current.content.entry_id):
                 return current
             draft = RepositoryArtifactDraft(
-                family=PromptAssignment.family, content=PromptAssignmentContent(entry_id=entry_id)
+                family=PromptAssignment.family if current is None else current.family,
+                content=PromptAssignmentContent(entry_id=entry_id),
             )
             artifacts = self.repositories.artifacts
             if current is None:

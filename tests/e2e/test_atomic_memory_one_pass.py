@@ -20,18 +20,22 @@ import asyncio
 import json
 import logging
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 import pytest
+from pydantic import BaseModel, ValidationError
 
+from powercontext import Artifact
 from powercontext.builtin.artifacts.atomic_memory.extraction import AtomicMemoryGenerationPipeline
 from powercontext.builtin.artifacts.prompt import PromptContent, PromptError, PromptRegistry, SystemPromptEntry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
 from powercontext.builtin.inference import GenerationResult, InvalidInferenceOutputError, character_token_estimator
 from powercontext.builtin.inference.models import ConversationReply, ConversationTurn
+from powercontext.builtin.persistence.artifacts import ArtifactRepository, RepositoryArtifactDraft
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.runtime import BuiltinConfig, RuntimeConfig, open_builtin_contexts
+from powercontext.plugins import ArtifactPluginSpec
 from tests.e2e.dream_support import _IndependentMemoryReconciler
 from tests.e2e.test_atomic_memory_generation_merge import _RevisionExtractor
 
@@ -173,7 +177,13 @@ def test_one_pass_uses_the_bound_reconciliation_system_prompt(tmp_path: Path, mo
         assert await _texts(memory) == {BUDGET_100}
 
     _run(tmp_path, conversation, scenario, prompt_registry=registry)
-    _, reconciliation = conversation.turns
+    extraction, reconciliation = conversation.turns
+    assert extraction.metadata is None or "powercontext.prompt.system_prompt_id" not in extraction.metadata
+    assert reconciliation.metadata is not None
+    assert reconciliation.metadata["powercontext.prompt.key"] == key
+    assert reconciliation.metadata["powercontext.prompt.system_prompt_id"] == "baseline"
+    assert reconciliation.metadata["powercontext.prompt.system_prompt_version"] == 1
+    assert deployment_rules not in repr(reconciliation.metadata)
     instructions = reconciliation.instructions
     assert deployment_rules in instructions
     assert "Restating the same fact in other words" not in instructions
@@ -787,3 +797,44 @@ def test_reconciliation_can_use_its_own_generator_without_resetting_history(tmp_
     assert second.instructions == first.instructions
     assert second.history[0] == first.message
     assert isinstance(second.history[1], str) and "rollout budget" in second.history[1]
+
+
+def test_deployment_assignment_preserves_legacy_plugin_record(tmp_path: Path) -> None:
+    class PluginContent(BaseModel):
+        note: str
+
+    class PluginArtifact(Artifact[PluginContent]):
+        family: ClassVar[str] = "prompt-assignment"
+
+    with pytest.raises(ValidationError, match="must not reuse a built-in Artifact family"):
+        ArtifactPluginSpec(family=PluginArtifact.family)
+
+    key = "profile.generate"
+    registry = PromptRegistry(
+        builtin_prompt_definitions(),
+        supported=frozenset({key}),
+        system_prompts={"team": SystemPromptEntry(version=1, keys={key: "Team guidance."})},
+    )
+
+    async def scenario(contexts, _memory) -> None:
+        legacy = ArtifactRepository((PluginArtifact,))
+        async with contexts.database.transaction() as connection:
+            await legacy.create(
+                connection,
+                SCOPE,
+                "deployment",
+                RepositoryArtifactDraft(
+                    family=PluginArtifact.family, content=PluginContent(note="Existing plugin data")
+                ),
+            )
+        initial = await contexts.prompts.read_configuration(SCOPE, key)
+        assert initial.system_prompt_id is None
+        assert initial.effective is not None
+        assigned = await contexts.prompts.write_assignment(SCOPE, "team", 0)
+        assert assigned is not None and assigned.revision == 1
+        assert (await contexts.prompts.read_configuration(SCOPE, key)).system_prompt_id == "team"
+        async with contexts.database.connection() as connection:
+            original = await legacy.latest(connection, SCOPE, PluginArtifact.family, "deployment")
+        assert original.content == PluginContent(note="Existing plugin data")
+
+    _run(tmp_path, _Conversation(), scenario, prompt_registry=registry)
