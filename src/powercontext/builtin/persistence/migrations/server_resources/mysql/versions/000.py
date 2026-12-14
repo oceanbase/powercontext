@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Install the shared organization and account schema."""
+"""Install indexed processing markers and the organization and account schema."""
 
 from alembic import context
 

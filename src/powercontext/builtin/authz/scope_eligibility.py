@@ -26,7 +26,7 @@ from typing import Any
 from sqlalchemy import and_, false, inspect, or_, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from powercontext.builtin.authz.errors import AccessDeniedError
+from powercontext.builtin.authz.errors import AccessConflictError, AccessDeniedError
 from powercontext.builtin.authz.models import (
     AccessAction,
     AccessBindingState,
@@ -47,6 +47,37 @@ from powercontext.builtin.persistence.scope_ownership import (
     lock_scope_ownership,
     managed_scope_query,
 )
+
+
+async def require_scope_administrators(
+    connection: AsyncConnection, *, scope_id: str | None = None, departing_member: str | None = None
+) -> None:
+    """Check the affected team/project Scopes under the organization writer lock."""
+    owner, grant, member = SCOPE_OWNERS.c, ACCESS_BINDINGS_TABLE.c, MEMBERS.c
+    assignments = (
+        select(grant.scope_id)
+        .join(MEMBERS, member.account_id == grant.subject_id)
+        .where(
+            grant.scope_id == owner.scope_id,
+            grant.resource_type == AccessResourceType.SCOPE.value,
+            grant.role == AccessRole.SCOPE_ADMIN.value,
+            grant.subject_type == "user",
+            grant.state == AccessBindingState.ACTIVE.value,
+            or_(grant.expires_at.is_(None), grant.expires_at > datetime.now(UTC).isoformat(timespec="microseconds")),
+            member.org_id == owner.org_id,
+            member.state == "active",
+            member.kind == "admin",
+        )
+        .correlate(SCOPE_OWNERS)
+    )
+    affected = select(owner.scope_id).where(owner.owner_kind.in_(("team", "project")))
+    if departing_member is not None:
+        affected = affected.where(assignments.where(member.member_id == departing_member).exists())
+        assignments = assignments.where(member.member_id != departing_member)
+    else:
+        affected = affected.where(owner.scope_id == scope_id)
+    if await connection.scalar(affected.where(~assignments.exists()).limit(1)) is not None:
+        raise AccessConflictError("scope_admin_handoff_required")
 
 
 class RelationalScopeEligibility:
@@ -196,6 +227,10 @@ class RelationalScopeEligibility:
             )
             for action, resource in checks
         )
+
+    async def validate_admin_coverage(self, scope_id: str) -> None:
+        async with self.database.connection(self._connection) as connection:
+            await require_scope_administrators(connection, scope_id=scope_id)
 
     async def validate_grant(
         self,

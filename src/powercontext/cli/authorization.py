@@ -34,6 +34,7 @@ SetupAuthorizationStatus = Literal[
 ]
 
 _AUTHORIZATION_ENVIRONMENTS = {
+    "antigravity": "POWERCONTEXT_ANTIGRAVITY_AUTHORIZATION",
     "codex": "POWERCONTEXT_CODEX_AUTHORIZATION",
     "claude-code": "POWERCONTEXT_CLAUDE_AUTHORIZATION",
     "opencode": "POWERCONTEXT_OPENCODE_AUTHORIZATION",
@@ -75,6 +76,11 @@ def normalize_authorization(value: str) -> str:
 
 def credential_path(host: str) -> Path:
     """Return a PowerContext-owned credential path below the host config root."""
+
+    if host == "antigravity":
+        from powercontext.cli.antigravity import antigravity_home
+
+        return antigravity_home() / "powercontext" / "credentials.json"
 
     from powercontext.cli.dsh_runtime import dsh_home
 

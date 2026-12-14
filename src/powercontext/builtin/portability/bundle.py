@@ -2256,6 +2256,8 @@ def _validate_record_dependencies(  # noqa: C901 - logical record kinds have dis
         if parent is not None:
             if contains("scope_organization_owner", {"scope_id": scope}):
                 raise BundleFormatError("organization-managed Scopes cannot have a parent")
+            if contains("scope_organization_owner", {"scope_id": parent}):
+                raise BundleFormatError("independent Scopes cannot attach to an organization-managed Scope")
             if not contains("scope", {"scope_id": parent}):
                 raise BundleFormatError("scope references missing parent")
     elif record.record_type == "scope_context_reference":

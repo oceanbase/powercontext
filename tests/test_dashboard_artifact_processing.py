@@ -507,6 +507,51 @@ def test_unavailable_local_observer_preserves_durable_status(tmp_path, monkeypat
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("code", "english", "chinese"),
+    [
+        ("storage_lock_contention", "Database lock contention", "数据库锁冲突"),
+        ("storage_connection_unavailable", "Database connection unavailable", "数据库连接不可用"),
+        ("database_access_denied", "Database access denied", "数据库访问被拒绝"),
+        ("target_identity_unavailable", "Database identity unavailable", "无法确认数据库身份"),
+        ("domain_validation_failed", "Domain validation failed", "领域数据校验失败"),
+        ("projection_verification_failed", "Projection verification failed", "投影校验失败"),
+    ],
+)
+def test_dashboard_displays_worker_database_failures(dashboard, monkeypatch, code, english, chinese):
+    scope = create_scope(dashboard, "Database failure")["scope_id"]
+    saved = dashboard.post(f"/v1/scopes/{scope}/sources", json={"content": "Pending input."})
+    assert saved.status_code == 201
+    now = datetime.now(UTC)
+    observation = ProcessingObservation(
+        binding=FAMILY_BINDINGS["memory"],
+        family="memory",
+        state="retry_wait",
+        reason="retry_backoff",
+        scheduler_observed=True,
+        observed_at=now,
+        last_error_code=code,
+        last_error_at=now,
+        last_error_stage="worker",
+    )
+    monkeypatch.setattr(
+        dashboard.app.state.application, "artifact_processing_supervisor", ArtifactProcessingSupervisors(())
+    )
+    monkeypatch.setattr(
+        ArtifactProcessingSupervisors,
+        "observe_scope",
+        lambda self, scope_id: (observation,) if scope_id == scope else (),
+    )
+    for lang, label in [("en", english), ("zh", chinese)]:
+        for page, params in [
+            ("artifact-processing-status", {"family": "atomic-memory"}),
+            ("processing", {"record_type": "sources"}),
+        ]:
+            response = dashboard.get(f"/dashboard/{page}", params={"scope": scope, "lang": lang, **params})
+            assert response.status_code == 200, response.text
+            assert label in response.text
+
+
 @pytest.mark.parametrize("age", [0, 60])
 def test_local_execution_observations_are_scoped_expiring_and_redacted(tmp_path, monkeypatch, age):
     async def scenario():

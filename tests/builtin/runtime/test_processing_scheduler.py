@@ -16,13 +16,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 from collections import Counter
+from contextlib import closing
 from datetime import timedelta
 
 import pytest
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from powercontext.builtin import processing_diagnostics
 from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError
+from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
 from powercontext.builtin.persistence.supervision import (
@@ -45,6 +51,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingWorkerCompletion,
     ArtifactProcessingWorkerOutcome,
 )
+from powercontext.server.tracing import ServerTracing
 
 
 async def _wait(predicate, timeout_seconds=5):
@@ -304,6 +311,89 @@ def test_success_without_durable_acknowledgement_is_a_failure_and_retries(tmp_pa
                 assert (await _intent(profile.database, "memory-binding", "scope")).handled_generation == 1
 
     asyncio.run(scenario())
+
+
+def test_unreadable_worker_error_code_does_not_prevent_cleanup_or_retry(tmp_path, caplog):
+    class WorkerError(Exception):
+        @property
+        def error_code(self):
+            raise ValueError
+
+    async def scenario():
+        async with _profile(tmp_path, "worker-error-code") as profile:
+            await _request(profile.database, "memory-binding", "scope")
+
+            async def fail_once(_work):
+                if len(launcher.assignments) == 1:
+                    raise WorkerError
+
+            launcher = _Launcher(profile.database, on_work=fail_once)
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(ArtifactProcessingBinding("memory-binding", "memory", launcher),),
+                lease_mode="single-process",
+                retry_base_seconds=0.1,
+            ) as supervisor:
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
+                assert launcher.terminated == ["scope"]
+                assert supervisor.family_status["memory"]["last_error"] == "processing_failed"
+                assert any(getattr(record, "exception_type", None) == "WorkerError" for record in caplog.records)
+
+    asyncio.run(scenario())
+
+
+def test_acknowledgement_lock_conflict_has_matching_spans_and_metric(tmp_path):
+    path = tmp_path / "locked-ack.db"
+    config = SQLiteConfig(url=f"sqlite+aiosqlite:///{path}", journal_mode="DELETE", busy_timeout_ms=0)
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider(shutdown_on_exit=False)
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracing = ServerTracing(provider)
+
+    async def scenario():
+        async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
+            await _request(profile.database, "memory-binding", "scope")
+            with closing(sqlite3.connect(path)) as locker:
+
+                async def lock_before_worker_returns(_work):
+                    locker.execute("BEGIN EXCLUSIVE")
+                    return ArtifactProcessingWorkerCompletion()
+
+                launcher = _Launcher(profile.database, on_work=lock_before_worker_returns)
+                async with ArtifactProcessingSupervisor(
+                    database=profile.database,
+                    bindings=(ArtifactProcessingBinding("memory-binding", "memory", launcher),),
+                    lease_mode="single-process",
+                    tracing=tracing,
+                    retry_base_seconds=60,
+                    retry_cap_seconds=60,
+                ) as supervisor:
+                    try:
+                        await _wait(
+                            lambda: any(s.name == "artifact_processing.worker" for s in exporter.get_finished_spans())
+                        )
+                    finally:
+                        locker.rollback()
+                    await _wait(lambda: supervisor.family_status["memory"]["last_error"] == "storage_lock_contention")
+                    counts = dict(supervisor.processing_observations["memory"].error_counts)
+                    assert counts.get("conflict", 0) >= 1
+                    observed = {
+                        span.name: (
+                            (span.attributes or {})["powercontext.operation.outcome"],
+                            (span.attributes or {})["powercontext.error.category"],
+                        )
+                        for span in exporter.get_finished_spans()
+                        if span.name in {"artifact_processing.worker", "artifact_processing.worker.acknowledge"}
+                    }
+                    assert observed == {
+                        "artifact_processing.worker": ("failure", "conflict"),
+                        "artifact_processing.worker.acknowledge": ("failure", "conflict"),
+                    }
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        tracing.shutdown()
 
 
 def test_retry_backoff_is_quiet_and_failure_does_not_starve_other_scopes(tmp_path, monkeypatch):
@@ -1093,8 +1183,19 @@ def test_slow_admission_page_does_not_monopolize_other_families(tmp_path, caplog
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("failure", ["io", "timeout", "deadline"])
-def test_blocked_recheck_errors_preserve_spacing_diagnostics_and_explicit_wakes(tmp_path, monkeypatch, caplog, failure):
+@pytest.mark.parametrize(
+    ("failure", "expected_code"),
+    [
+        (OSError("private-probe-sentinel"), "OSError"),
+        (TimeoutError("private-probe-sentinel"), "TimeoutError"),
+        (None, "TimeoutError"),
+        (MigrationError("storage_lock_contention", "private-probe-sentinel"), "storage_lock_contention"),
+    ],
+    ids=["io", "timeout", "deadline", "storage-lock"],
+)
+def test_blocked_recheck_errors_preserve_spacing_diagnostics_and_explicit_wakes(
+    tmp_path, monkeypatch, caplog, failure, expected_code
+):
     caplog.set_level(logging.WARNING, logger=processing.__name__)
     monkeypatch.setattr(processing, "_ADMISSION_PROBE_TIMEOUT_SECONDS", 0.3)
 
@@ -1108,10 +1209,9 @@ def test_blocked_recheck_errors_preserve_spacing_diagnostics_and_explicit_wakes(
                 nonlocal checks
                 checks += 1
                 if checks in (2, 3):
-                    if failure == "deadline":
-                        await asyncio.Event().wait()
-                    error_type = OSError if failure == "io" else TimeoutError
-                    raise error_type("private-probe-sentinel")
+                    if failure is not None:
+                        raise failure
+                    await asyncio.Event().wait()
                 return block
 
             launcher = _Launcher(profile.database)
@@ -1154,7 +1254,7 @@ def test_blocked_recheck_errors_preserve_spacing_diagnostics_and_explicit_wakes(
                 recheck_logs = [
                     r for r in caplog.records if getattr(r, "event", None) == "artifact_processing.block_recheck_failed"
                 ]
-                assert len(recheck_logs) == 1
+                assert [record.error_code for record in recheck_logs] == [expected_code]
                 assert "private-probe-sentinel" not in caplog.text
 
     asyncio.run(scenario())

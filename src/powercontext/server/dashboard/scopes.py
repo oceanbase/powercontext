@@ -64,6 +64,23 @@ def _branch_path(navigation, branch):
     return tuple(reversed(path))
 
 
+async def _readable_scope_ids(snapshot, actor, ids, audit):
+    checks = tuple((AccessAction.SCOPE_READ, ResourceRef.scope(scope_id)) for scope_id in ids)
+    decisions = await snapshot.check_batch(actor, checks, context=audit)
+    allowed = {scope_id for scope_id, decision in zip(ids, decisions, strict=True) if decision.allowed}
+    if actor is None or not snapshot.uses_static_preset(actor):
+        return allowed
+    # Preview first-read initialization without writing in the discovery snapshot.
+    for scope_id, decision in zip(ids, decisions, strict=True):
+        if decision.reason_code in {"no-matching-binding", "no-matching-policy"} and (
+            await snapshot.static_scope_bootstrap_would_grant(
+                actor, AccessAction.SCOPE_READ, ResourceRef.scope(scope_id)
+            )
+        ):
+            allowed.add(scope_id)
+    return allowed
+
+
 async def browse_scopes(
     api: DashboardAPI,
     *,
@@ -89,9 +106,7 @@ async def browse_scopes(
     async def readable(connection, ids):
         if access is None or not ids:
             return set(ids)
-        checks = tuple((AccessAction.SCOPE_READ, ResourceRef.scope(scope_id)) for scope_id in ids)
-        decisions = await access.for_read(connection).check_batch(actor, checks, context=audit)
-        return {scope_id for scope_id, decision in zip(ids, decisions, strict=True) if decision.allowed}
+        return await _readable_scope_ids(access.for_read(connection), actor, ids, audit)
 
     async def visible(connection, scopes):
         allowed = await readable(connection, tuple(scope.scope_id for scope in scopes))
