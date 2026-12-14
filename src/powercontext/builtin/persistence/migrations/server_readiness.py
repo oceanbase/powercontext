@@ -82,31 +82,26 @@ def _connection_target(connection) -> tuple[object, ...] | None:
         if inode is None:
             return None
         return ("seekdb", inode, connection.exec_driver_sql("SELECT DATABASE()").scalar_one())
-    if connection.dialect.name == "mysql":
+    if url.drivername == "mysql+aoceanbase":
+        # The driver merges query overrides into the URL authority. Options
+        # read from a defaults file and socket destinations are not stable here.
+        _, options = connection.dialect.create_connect_args(url)
+        if options.get("read_default_file") or options.get("unix_socket"):
+            return None
         return (
             "oceanbase",
-            url.drivername,
-            url.host,
-            url.port,
-            url.username,
+            options["host"],
+            options["port"],
+            options["user"],
             connection.exec_driver_sql("SELECT DATABASE()").scalar_one(),
         )
     return None
 
 
-def _record_validated_startup(database, revision: str, profile, connection=None) -> _ValidatedStartup | None:
-    copied_profile = None if profile is None else profile.model_copy(deep=True)
-    if database.kind == "sqlite":
-        path = make_url(database.url).database
-        inode = _file_inode(Path(path).absolute()) if path else None
-        return None if inode is None else _ValidatedStartup(("sqlite", inode), revision, copied_profile)
-    if database.kind == "seekdb":
-        inode = _file_inode(database.path.expanduser().resolve())
-        return (
-            None if inode is None else _ValidatedStartup(("seekdb", inode, database.database), revision, copied_profile)
-        )
-    target = None if connection is None else _connection_target(connection)
-    return None if target is None else _ValidatedStartup(target, revision, copied_profile)
+def _record_validated_startup(target, revision: str, profile) -> _ValidatedStartup | None:
+    if target is None:
+        return None
+    return _ValidatedStartup(target, revision, None if profile is None else profile.model_copy(deep=True))
 
 
 def startup_data_validated(connection, *, embedding_profile, revision=None) -> bool:
@@ -250,6 +245,8 @@ async def server_startup_storage(settings, *, embedding_profile=None):
 
 def _prepare_server_storage(settings, *, injected_embedding=False, embedding_profile=None):  # noqa: C901 -- Keep startup admission and bootstrap decisions together.
     from .deployment import configured_embedding_profile, deployment_runner
+    from .mysql import MySQLMigrationRunner
+    from .sqlite import SQLiteMigrationRunner
 
     database = settings.database
     if database.kind == "sqlite" and database.is_in_memory:
@@ -277,7 +274,7 @@ def _prepare_server_storage(settings, *, injected_embedding=False, embedding_pro
             if stored != profile:
                 raise MigrationError("embedding_profile_mismatch", "Server configuration differs from managed storage.")
             check_server_schema(connection, _bundle=bundle)
-            return _record_validated_startup(database, bundle.head, profile, connection)
+            return _record_validated_startup(_connection_target(connection), bundle.head, profile)
 
         return MaintenanceConnections(database).run(verify)
     runner = deployment_runner(settings, embedding_profile=profile)
@@ -290,9 +287,16 @@ def _prepare_server_storage(settings, *, injected_embedding=False, embedding_pro
         raise guidance from error
     if plan.state == "uninitialized" and database.kind in {"sqlite", "seekdb"}:
         runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
-    elif plan.state != "ready":
+        return None
+    if plan.state != "ready":
         raise MigrationError(plan.state, "Stop writers and run powercontext server db-migrate apply before startup.")
-    return _record_validated_startup(database, plan.target_revision, profile)
+    # Use the identity recorded during the audit. The path may already point elsewhere.
+    if isinstance(runner, SQLiteMigrationRunner) and runner.inspected_inode is not None:
+        return _record_validated_startup(("sqlite", runner.inspected_inode), plan.target_revision, profile)
+    if isinstance(runner, MySQLMigrationRunner) and runner.connections.seekdb_inode is not None:
+        target = ("seekdb", runner.connections.seekdb_inode, database.database)
+        return _record_validated_startup(target, plan.target_revision, profile)
+    return None
 
 
 def _processing_configuration_guidance(error, runner, database):

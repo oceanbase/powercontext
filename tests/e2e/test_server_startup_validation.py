@@ -22,6 +22,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from powercontext.builtin.artifacts.topic_memory import TopicMemoryCapabilityError
@@ -29,6 +30,8 @@ from powercontext.builtin.persistence.migrations import server_readiness
 from powercontext.builtin.persistence.migrations.locking import local_migration_lock
 from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage, server_startup_storage
+from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner
+from powercontext.builtin.persistence.oceanbase import profile as oceanbase_profile
 from powercontext.builtin.persistence.seekdb import SeekDBConfig
 from powercontext.builtin.persistence.seekdb import profile as seekdb_profile
 from powercontext.builtin.persistence.sqlite import SQLiteConfig, SQLiteProfile
@@ -68,10 +71,52 @@ def test_full_validation_still_rejects_projection_damage(tmp_path, entry):
             asyncio.run(reopen())
 
 
+@pytest.mark.parametrize("restore_original", [False, True], ids=["replace-after-plan", "restore-after-plan"])
+def test_server_rechecks_sqlite_replaced_after_preflight(tmp_path, monkeypatch, restore_original):
+    path = tmp_path / "managed.db"
+    replacement = tmp_path / "replacement.db"
+    settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"), mcp=McpConfig(enabled=False))
+    prepare_server_storage(settings)
+    prepare_server_storage(ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{replacement}")))
+    _damage_artifact_fts(path if restore_original else replacement)
+    plan = SQLiteMigrationRunner.plan
+
+    def replace_after_audit(runner, **kwargs):
+        if restore_original:
+            path.rename(tmp_path / "original.db")
+            replacement.replace(path)
+        result = plan(runner, **kwargs)
+        (tmp_path / "original.db" if restore_original else replacement).replace(path)
+        return result
+
+    monkeypatch.setattr(SQLiteMigrationRunner, "plan", replace_after_audit)
+    app = create_server_app(settings=settings)
+    with pytest.raises(MigrationError, match="projection_verification_failed"), TestClient(app):
+        pytest.fail("Server admitted an unaudited replacement database")
+
+
+def test_oceanbase_startup_validation_distinguishes_host_overrides():
+    oceanbase_profile._register_official_dialect()
+
+    def connection(host):
+        url = make_url(f"mysql+aoceanbase://user@proxy:2881/powercontext?charset=utf8mb4&host={host}")
+        return SimpleNamespace(
+            dialect=url.get_dialect()(),
+            engine=SimpleNamespace(url=url),
+            exec_driver_sql=lambda _sql: SimpleNamespace(scalar_one=lambda: "powercontext"),
+        )
+
+    first, second = connection("server-a"), connection("server-b")
+    assert first.dialect.create_connect_args(first.engine.url)[1]["host"] == "server-a"
+    assert second.dialect.create_connect_args(second.engine.url)[1]["host"] == "server-b"
+    assert server_readiness._connection_target(first) != server_readiness._connection_target(second)
+
+
 @pytest.mark.parametrize("change", ["failed_startup", "spawned_task_during_scope", "replaced_database"])
 def test_startup_scope_cannot_authorize_another_open(tmp_path, change):
     path = tmp_path / "managed.db"
     settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"))
+    prepare_server_storage(settings)
 
     async def scenario():
         database = settings.database
@@ -113,6 +158,7 @@ def test_startup_scope_cannot_authorize_another_open(tmp_path, change):
 def test_reused_data_validation_still_checks_live_admission(tmp_path, change):
     path = tmp_path / "managed.db"
     settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{path}"))
+    prepare_server_storage(settings)
 
     async def reopen():
         assert isinstance(settings.database, SQLiteConfig)
@@ -150,6 +196,7 @@ def test_reused_data_validation_still_checks_live_admission(tmp_path, change):
 def test_startup_validation_does_not_cover_another_runtime_vector_profile(tmp_path):
     settings = ServerSettings(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'managed.db'}"))
     embedding = profile(3)
+    prepare_server_storage(settings, embedding_profile=embedding)
 
     async def reopen():
         async with server_startup_storage(settings, embedding_profile=embedding):
@@ -181,7 +228,8 @@ def test_seekdb_startup_validation_binds_to_current_connection_instance(tmp_path
         )
 
     async def scenario():
-        validated = server_readiness._record_validated_startup(config_a, "v1_6_0", None)
+        target = server_readiness._connection_target(fake_connection(engine_a))
+        validated = server_readiness._record_validated_startup(target, "v1_6_0", None)
         assert validated is not None
         validated.task = asyncio.current_task()
         token = server_readiness._STARTUP_DATA_VALIDATION.set(validated)
