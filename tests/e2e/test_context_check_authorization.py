@@ -289,13 +289,13 @@ def test_prepare_commits_referenced_scope_decisions_together(tmp_path, outcome):
             elif outcome == "deny":
                 assert response.status_code == 403, response.text
                 assert rows == [("scope.read", root, 1), ("scope.read", root, 1), ("scope.read", shared, 0)]
-                assert commits == [1, 2]
+                assert commits == [3]
             else:
                 assert response.status_code == 200, response.text
                 assert "Alpha shared deployment." in response.json()["content"]
                 assert rows[1:3] == [("scope.read", root, 1), ("scope.read", shared, 1)]
                 assert len(rows) > 3 and all(allowed for _, _, allowed in rows)
-                assert commits == [1, len(rows) - 1]
+                assert commits == [len(rows)]
 
     asyncio.run(scenario())
 
@@ -323,7 +323,7 @@ def test_prepare_reuse_and_check_preserve_ordered_decision_audits(tmp_path, exte
             rows = _request_decisions(tmp_path, prepared)
             assert rows.count(("scope.read", scope_id, 1)) > 2
             assert all(scope == scope_id and allowed for _, scope, allowed in rows)
-            assert commits == ([1] * len(rows) if external_audit else [1, len(rows) - 1])
+            assert commits == ([1] * len(rows) if external_audit else [len(rows)])
 
             commits.clear()
             request = _send(scope_id, content, envelope["reuse"]["binding"])
@@ -344,7 +344,7 @@ def test_prepare_reuse_and_check_preserve_ordered_decision_audits(tmp_path, exte
             midpoint = len(rechecks) // 2
             assert midpoint > 1 and rechecks[:midpoint] == rechecks[midpoint:]
             assert all(scope == scope_id and allowed for _, scope, allowed in rows)
-            assert commits == ([1] * len(rows) if external_audit else [1, len(rows) - 1])
+            assert commits == ([1] * len(rows) if external_audit else [len(rows)])
 
     asyncio.run(scenario())
 
@@ -406,7 +406,7 @@ def test_prepare_flushes_recorded_decisions_on_task_cancellation(tmp_path, monke
                 await pending
             assert request_id
             assert _decision_rows(tmp_path, request_id) == [("scope.read", scope_id, 1)] * 2
-            assert commits == [1, 1]
+            assert commits == [2]
 
     asyncio.run(scenario())
 
