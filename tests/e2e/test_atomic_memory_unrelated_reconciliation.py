@@ -15,6 +15,7 @@
 import asyncio
 import json
 
+import pytest
 from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
 
@@ -28,12 +29,14 @@ from powercontext.builtin.artifacts.atomic_memory.reconciliation import (
     AtomicMemoryReconciliationInput,
     AtomicMemoryReconciliationOutput,
 )
-from powercontext.builtin.inference import GenerationResult, character_token_estimator
+from powercontext.builtin.artifacts.memory import EmbeddingProfile
+from powercontext.builtin.inference import EmbeddingResult, GenerationResult, character_token_estimator
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
 from powercontext.builtin.runtime import (
     BuiltinConfig,
     CaptureSource,
     InferenceConfig,
+    RuntimeConfig,
     open_builtin_contexts,
     open_builtin_runtime,
 )
@@ -176,7 +179,8 @@ def test_builtin_reconciliation_drops_only_candidates_it_compares(tmp_path, monk
     assert [request["proposal"]["text"] for request in reconciliations] == ["The billing service team had lunch today."]
 
 
-def test_builtin_reconciliation_compares_only_related_window_siblings(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("semantic", "rewrite"), [(False, False), (True, False), (True, True)])
+def test_builtin_reconciliation_compares_only_related_window_siblings(tmp_path, monkeypatch, semantic, rewrite):
     # An earlier candidate of the same window is compared under the threshold that selects published memories.
     reconciliations = []
     texts = (
@@ -184,6 +188,19 @@ def test_builtin_reconciliation_compares_only_related_window_siblings(tmp_path, 
         "Deploys to production never run on Friday afternoons.",
         "The billing service runs PostgreSQL 16 on dedicated hosts.",
     )
+
+    final_text = "Dedicated hosts run PostgreSQL 16 for billing." if rewrite else texts[2]
+    documents = []
+
+    class Embedding:
+        profile = EmbeddingProfile(profile_id="sibling", model="fixture", dimension=2, normalization="unit")
+
+        async def embed(self, values, /):
+            documents.append(values)
+            return EmbeddingResult(vectors=tuple((1.0, 0.0) for _ in values))
+
+        async def embed_query(self, values, /):
+            return EmbeddingResult(vectors=tuple((0.0, 1.0) for _ in values))
 
     def respond(messages, _info) -> ModelResponse:
         prompt = next(
@@ -201,7 +218,7 @@ def test_builtin_reconciliation_compares_only_related_window_siblings(tmp_path, 
             value = {
                 "action": "create",
                 "compared_ids": [item["item_id"] for item in request["related"]],
-                "content": {key: proposal[key] for key in ("kind", "text", "description")},
+                "content": {"kind": proposal["kind"], "text": final_text, "description": proposal["description"]},
                 "evidence_ids": proposal["evidence_ids"],
                 "reason": "Independent fact.",
             }
@@ -222,7 +239,9 @@ def test_builtin_reconciliation_compares_only_related_window_siblings(tmp_path, 
             BuiltinConfig(
                 database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'builtin.db'}"),
                 inference=InferenceConfig(generation_model="test"),
+                runtime=RuntimeConfig(artifact_processing_families=()),
             ),
+            embedding_model=Embedding() if semantic else None,
         ) as runtime:
             assert runtime.scopes is not None
             assert runtime.atomic_memory is not None
@@ -232,12 +251,18 @@ def test_builtin_reconciliation_compares_only_related_window_siblings(tmp_path, 
                 CaptureSource(source_id="note-1", content=" ".join(texts), metadata={})
             )
             memory = runtime.atomic_memory.for_scope(scope_id)
+            documents.clear()
             await memory.flush()
             return (await memory.list(limit=10)).items
 
     memories = asyncio.run(scenario())
 
-    assert sorted(memory.artifact.content.text for memory in memories) == sorted(texts)
+    if semantic:
+        expected = [tuple(f"fact\n{text}" for text in texts)]
+        if rewrite:
+            expected.append((f"fact\n{final_text}",))
+        assert documents == expected
+    assert sorted(memory.artifact.content.text for memory in memories) == sorted((*texts[:2], final_text))
     assert [
         (request["proposal"]["text"], [item["text"] for item in request["related"]]) for request in reconciliations
     ] == [(texts[2], [texts[0]])]

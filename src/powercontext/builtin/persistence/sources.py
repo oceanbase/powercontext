@@ -273,11 +273,7 @@ class SourceRepository:
             await connection.execute(insert(SOURCES_TABLE), new_rows)
             # Reuse only within this journal-locked batch; a rollback or later
             # registration must never inherit an earlier transaction's result.
-            native_manifests: dict[tuple[str, str], SourceDefinitionManifest | None] = {}
-            bindings = [
-                await self._memory_evidence_binding(connection, scope_id, item, native_manifests)
-                for item in new_sources
-            ]
+            bindings = await self._memory_evidence_bindings(connection, scope_id, new_sources)
             await connection.execute(insert(SOURCE_EVIDENCE_BINDINGS_TABLE), bindings)
         for (source_type, source_id), payload in upgrades.items():
             await connection.execute(
@@ -771,40 +767,51 @@ class SourceRepository:
             )
         return tuple(evidence)
 
-    async def _memory_evidence_binding(
-        self,
-        connection: AsyncConnection,
-        scope_id: str,
-        item: _PreparedSource,
-        native_manifests: dict[tuple[str, str], SourceDefinitionManifest | None],
-    ) -> dict[str, Any]:
-        """Prepare the immutable evidence binding within the accepting transaction."""
+    async def _memory_evidence_bindings(
+        self, connection: AsyncConnection, scope_id: str, items: Sequence[_PreparedSource]
+    ) -> Sequence[dict[str, Any]]:
+        repository = SourceDefinitionManifestRepository()
+        observed = await repository.evidence_many(
+            connection,
+            (
+                (item.ref.source_type, item.source.definition_version)
+                for item in items
+                if isinstance(item.source, SourceObservation)
+            ),
+        )
+        # An earlier native item in a mixed batch may register a previously missing observation schema.
+        fingerprints = {key: None if manifest is None else manifest.fingerprint for key, manifest in observed.items()}
+        native: dict[tuple[str, str], SourceDefinitionManifest | None] = {}
+        bindings = []
+        for item in items:
+            source = item.source
+            identity = (item.ref.source_type, source.definition_version)
+            if isinstance(source, SourceObservation):
+                fingerprint = fingerprints.get(identity)
+                if fingerprint is not None and fingerprint != source.definition_fingerprint:
+                    log_evidence_neutralized("digest_mismatch", unit="manifest", level=logging.WARNING)
+                    fingerprint = None
+            else:
+                definition = self._registry.definition_for_source(source)
+                if identity not in native:
+                    native[identity] = await repository.register_native(connection, definition)
+                manifest = native[identity]
+                fingerprint = None if manifest is None else manifest.fingerprint
+                if manifest is not None:
+                    fingerprints[identity] = fingerprint
+                    # A custom decoder may accept values outside its generated schema.
+                    try:
+                        _source_validator(manifest).validate(item.material)
+                    except (JsonSchemaValidationError, SchemaError, Unresolvable):
+                        log_evidence_neutralized("schema_mismatch", unit="source", level=logging.DEBUG)
+                        fingerprint = None
+            bindings.append(self._memory_evidence_binding(scope_id, item, fingerprint))
+        return bindings
 
+    def _memory_evidence_binding(self, scope_id: str, item: _PreparedSource, fingerprint: str | None) -> dict[str, Any]:
         source, ref, material = item.source, item.ref, item.material
-        if isinstance(source, SourceObservation):
-            identity = (ref.source_type, source.definition_version)
-            manifest = (await SourceDefinitionManifestRepository().evidence_many(connection, (identity,))).get(identity)
-            if manifest is not None and manifest.fingerprint != source.definition_fingerprint:
-                log_evidence_neutralized("digest_mismatch", unit="manifest", level=logging.WARNING)
-                manifest = None
-        else:
-            definition = self._registry.definition_for_source(source)
-            identity = (definition.name, definition.version)
-            if identity not in native_manifests:
-                native_manifests[identity] = await SourceDefinitionManifestRepository().register_native(
-                    connection, definition
-                )
-            manifest = native_manifests[identity]
-            if manifest is not None:
-                # A native decoder can accept representations its generated schema
-                # cannot describe. Such captures are valid, but cannot attest evidence.
-                try:
-                    _source_validator(manifest).validate(material)
-                except (JsonSchemaValidationError, SchemaError, Unresolvable):
-                    log_evidence_neutralized("schema_mismatch", unit="source", level=logging.DEBUG)
-                    manifest = None
         declaration = (
-            MemoryEvidenceDeclaration() if manifest is None else self._registry.memory_evidence_for_source(source)
+            MemoryEvidenceDeclaration() if fingerprint is None else self._registry.memory_evidence_for_source(source)
         )
         return {
             "scope_id": scope_id,
@@ -813,7 +820,7 @@ class SourceRepository:
             "material_digest": _source_material_digest(source, material),
             "definition_name": ref.source_type,
             "definition_version": source.definition_version,
-            "manifest_fingerprint": None if manifest is None else manifest.fingerprint,
+            "manifest_fingerprint": fingerprint,
             "declaration": declaration.model_dump_json().encode("utf-8"),
         }
 
