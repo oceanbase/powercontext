@@ -14,6 +14,7 @@
 
 use crate::core_probe::{self, CoreSnapshot, ProbeFailure, ScopeFailure};
 use crate::link::CoreLink;
+use crate::TargetPosture;
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -52,9 +53,10 @@ impl Readiness {
     pub async fn start(
         link: CoreLink,
         scope: String,
+        target_posture: TargetPosture,
     ) -> Result<(CoreSnapshot, Self, JoinHandle<()>), ProbeFailure> {
         let started = Instant::now();
-        match probe(&link, &scope, None, started).await {
+        match probe(&link, &scope, None, target_posture, started).await {
             Ok((startup, default_scope)) => {
                 let (sender, receiver) = watch::channel((Instant::now(), Ok(default_scope)));
                 let identity = startup.identity.clone();
@@ -63,9 +65,10 @@ impl Readiness {
                     loop {
                         sleep_until(started + REFRESH_INTERVAL).await;
                         started = Instant::now();
-                        let diagnostic = probe(&link, &scope, Some(&identity), started)
-                            .await
-                            .map(|(_, scope)| scope);
+                        let diagnostic =
+                            probe(&link, &scope, Some(&identity), target_posture, started)
+                                .await
+                                .map(|(_, scope)| scope);
                         if sender.send((Instant::now(), diagnostic)).is_err() {
                             break;
                         }
@@ -125,10 +128,20 @@ async fn probe(
     link: &CoreLink,
     scope: &str,
     expected: Option<&ExpectedGatewayIdentity>,
+    target_posture: TargetPosture,
     started: Instant,
 ) -> Result<(CoreSnapshot, Result<(), ScopeFailure>), ProbeFailure> {
     let deadline = started + PROBE_BUDGET;
     let snapshot = within_budget(deadline, core_probe::discover(link, expected)).await??;
+    if target_posture == TargetPosture::Bound
+        && !snapshot
+            .capabilities
+            .check_versions
+            .iter()
+            .any(|version| version == "powercontext.context-target.v1")
+    {
+        return Err(ProbeFailure::ContractIncompatible);
+    }
     let bound_link = link.bind_identity(snapshot.identity.clone());
     let scope = within_budget(
         deadline,

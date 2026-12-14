@@ -57,6 +57,7 @@ fn expected_identity() -> ExpectedGatewayIdentity {
 struct Core {
     calls: mpsc::UnboundedReceiver<Call>,
     server: JoinHandle<()>,
+    target_binding: bool,
 }
 
 impl Core {
@@ -114,7 +115,11 @@ impl Core {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         (
-            Self { calls, server },
+            Self {
+                calls,
+                server,
+                target_binding: false,
+            },
             CoreLink::Http(HttpGateClient::with_token(url, None)),
         )
     }
@@ -146,7 +151,11 @@ impl Core {
                 "/v1/capabilities" => call.respond(StatusCode::OK, json!({
                     "context_protection": {
                         "enforcing": false, "reuse_families": [], "reuse_versions": [],
-                        "check_versions": ["powercontext.context-check.v1"],
+                        "check_versions": if self.target_binding {
+                            vec!["powercontext.context-check.v1", "powercontext.context-target.v1"]
+                        } else {
+                            vec!["powercontext.context-check.v1"]
+                        },
                         "payload_versions": ["powercontext.model-json-payload.v1"],
                         "limits": {
                             "payload_bytes": 1024, "binding_bytes": 1024, "prepared_contexts": 1,
@@ -224,7 +233,11 @@ async fn wait_for_report(readiness: &Readiness, expected: &(StatusCode, Value)) 
 async fn startup_timeout_is_shared_by_required_and_optional_core_operations() {
     for scope_only in [false, true] {
         let (mut core, link) = Core::listen().await;
-        let startup = tokio::spawn(Readiness::start(link, "synthetic-scope".into()));
+        let startup = tokio::spawn(Readiness::start(
+            link,
+            "synthetic-scope".into(),
+            TargetPosture::Compatible,
+        ));
         let initial = core.start_round().await;
         advance(Duration::from_secs(6)).await;
         confirm_identity(initial);
@@ -267,7 +280,11 @@ async fn startup_timeout_is_shared_by_required_and_optional_core_operations() {
 #[tokio::test(start_paused = true)]
 async fn a_success_without_same_request_identity_confirmation_is_incompatible() {
     let (mut core, link) = Core::listen().await;
-    let startup = tokio::spawn(Readiness::start(link, "synthetic-scope".into()));
+    let startup = tokio::spawn(Readiness::start(
+        link,
+        "synthetic-scope".into(),
+        TargetPosture::Compatible,
+    ));
     confirm_identity(core.start_round().await);
     let call = core.next().await;
     assert_eq!(call.path, "/v1/server-info");
@@ -293,7 +310,11 @@ async fn a_success_without_same_request_identity_confirmation_is_incompatible() 
 #[tokio::test(start_paused = true)]
 async fn a_mismatched_same_request_identity_confirmation_requires_a_restart() {
     let (mut core, link) = Core::listen().await;
-    let startup = tokio::spawn(Readiness::start(link, "synthetic-scope".into()));
+    let startup = tokio::spawn(Readiness::start(
+        link,
+        "synthetic-scope".into(),
+        TargetPosture::Compatible,
+    ));
     confirm_identity(core.start_round().await);
     let call = core.next().await;
     assert_eq!(call.path, "/v1/server-info");
@@ -312,7 +333,11 @@ async fn a_mismatched_same_request_identity_confirmation_requires_a_restart() {
 #[tokio::test(start_paused = true)]
 async fn incomplete_access_decisions_do_not_make_the_default_scope_ready() {
     let (mut core, link) = Core::listen().await;
-    let startup = tokio::spawn(Readiness::start(link, "synthetic-scope".into()));
+    let startup = tokio::spawn(Readiness::start(
+        link,
+        "synthetic-scope".into(),
+        TargetPosture::Compatible,
+    ));
     confirm_identity(core.start_round().await);
     core.check_instance(StatusCode::OK).await;
     core.resolve_scope()
@@ -343,7 +368,11 @@ async fn incomplete_access_decisions_do_not_make_the_default_scope_ready() {
 async fn empty_or_oversized_access_reason_codes_do_not_make_the_default_scope_ready() {
     for reason_code in [String::new(), "x".repeat(65)] {
         let (mut core, link) = Core::listen().await;
-        let startup = tokio::spawn(Readiness::start(link, "synthetic-scope".into()));
+        let startup = tokio::spawn(Readiness::start(
+            link,
+            "synthetic-scope".into(),
+            TargetPosture::Compatible,
+        ));
         confirm_identity(core.start_round().await);
         core.check_instance(StatusCode::OK).await;
         core.resolve_scope()
@@ -380,7 +409,11 @@ async fn empty_or_oversized_access_reason_codes_do_not_make_the_default_scope_re
 #[tokio::test(start_paused = true)]
 async fn complete_access_decisions_make_the_default_scope_ready() {
     let (mut core, link) = Core::listen().await;
-    let startup = tokio::spawn(Readiness::start(link, "synthetic-scope".into()));
+    let startup = tokio::spawn(Readiness::start(
+        link,
+        "synthetic-scope".into(),
+        TargetPosture::Compatible,
+    ));
     confirm_identity(core.start_round().await);
     core.check_instance(StatusCode::OK).await;
     core.resolve_scope()
@@ -416,7 +449,11 @@ async fn complete_access_decisions_make_the_default_scope_ready() {
 #[tokio::test(start_paused = true)]
 async fn readiness_keeps_previous_state_during_a_delayed_refresh_and_recovers_without_catchup() {
     let (mut core, link) = Core::listen().await;
-    let startup = tokio::spawn(Readiness::start(link, "synthetic-scope".into()));
+    let startup = tokio::spawn(Readiness::start(
+        link,
+        "synthetic-scope".into(),
+        TargetPosture::Compatible,
+    ));
     confirm_identity(core.start_round().await);
     core.check_instance(StatusCode::OK).await;
     core.resolve_scope().await.respond(
@@ -467,6 +504,60 @@ async fn readiness_keeps_previous_state_during_a_delayed_refresh_and_recovers_wi
         }),
     );
     wait_for_report(&readiness, &expected).await;
+    refresh.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn readiness_tracks_required_target_binding_across_refreshes() {
+    let (mut core, link) = Core::listen().await;
+    core.target_binding = true;
+    let startup = tokio::spawn(Readiness::start(
+        link,
+        "synthetic-scope".into(),
+        TargetPosture::Bound,
+    ));
+    confirm_identity(core.start_round().await);
+    core.check_instance(StatusCode::OK).await;
+    core.resolve_scope().await.respond(
+        StatusCode::NOT_FOUND,
+        json!({"error": {"code": "scope_not_found"}}),
+    );
+    settle(|| startup.is_finished().then_some(())).await;
+    let (_, readiness, refresh) = startup.await.unwrap().unwrap();
+    let ready = (
+        StatusCode::OK,
+        json!({
+            "status": "ready", "restart_required": false,
+            "default_scope": {"status": "not_ready", "reason": "scope_not_found"}
+        }),
+    );
+    assert_eq!(report(&readiness).await, ready);
+
+    core.target_binding = false;
+    advance(REFRESH_INTERVAL).await;
+    confirm_identity(core.start_round().await);
+    core.check_instance(StatusCode::OK).await;
+    wait_for_report(
+        &readiness,
+        &(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({
+                "status": "not_ready", "reason": "core_contract_incompatible",
+                "restart_required": false, "default_scope": {"status": "not_checked"}
+            }),
+        ),
+    )
+    .await;
+
+    core.target_binding = true;
+    advance(REFRESH_INTERVAL).await;
+    confirm_identity(core.start_round().await);
+    core.check_instance(StatusCode::OK).await;
+    core.resolve_scope().await.respond(
+        StatusCode::NOT_FOUND,
+        json!({"error": {"code": "scope_not_found"}}),
+    );
+    wait_for_report(&readiness, &ready).await;
     refresh.abort();
 }
 

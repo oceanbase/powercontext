@@ -323,7 +323,9 @@ explicitly selecting another authorized Scope.
 Startup and each refresh have a shared ten-second budget across all Core calls in that round. The single refresh task
 starts rounds at least 30 seconds apart. Polling `/readyz` only reads a finished snapshot and makes no Core calls;
 snapshots expire 50 seconds after completion. This TTL is the 30-second refresh interval plus twice the ten-second probe
-budget, leaving headroom for a slow refresh. Neither probe validates profiles, contacts a provider, or checks capture
+budget, leaving headroom for a slow refresh. In required target binding mode, startup and each refresh require Core
+to advertise `powercontext.context-target.v1`. If the capability disappears, `/readyz` reports
+`core_contract_incompatible`. Neither probe validates individual profiles, contacts a provider, or checks capture
 eligibility. A ready instance does not authorize a model request or guarantee that it can be sent or released.
 
 ### Gateway byte capacity

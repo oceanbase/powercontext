@@ -225,10 +225,21 @@ async fn main() {
         }
     };
 
+    let target_posture = if config.target_binding_required {
+        TargetPosture::Bound
+    } else {
+        TargetPosture::Compatible
+    };
     let (snapshot, readiness, refresh) = if config.max_body_bytes == 0 {
         (None, Readiness::disabled(), None)
     } else {
-        match Readiness::start(core_link.clone(), config.default_scope.clone()).await {
+        match Readiness::start(
+            core_link.clone(),
+            config.default_scope.clone(),
+            target_posture,
+        )
+        .await
+        {
             Ok((snapshot, readiness, refresh)) => (Some(snapshot), readiness, Some(refresh)),
             Err(reason) => {
                 eprintln!("{}; model routes paused until restart", reason.code());
@@ -243,24 +254,15 @@ async fn main() {
         .unwrap_or(0);
     // Upgrading Core alone must not migrate existing model routes. Required mode
     // confirms capability and identity and stays required for every admission.
-    let target_posture = if config.target_binding_required {
-        // The readiness snapshot already confirms the enforced service identity.
-        if config.max_body_bytes != 0
-            && !capabilities.is_some_and(|caps| {
-                caps.check_versions
-                    .iter()
-                    .any(|version| version == "powercontext.context-target.v1")
-            })
-        {
+    if target_posture == TargetPosture::Bound {
+        if config.max_body_bytes != 0 && snapshot.is_none() {
             eprintln!("PC_GATEWAY_TARGET_BINDING=required needs Core target resolution and a confirmed enforced service identity; no model sends are permitted");
             std::process::exit(2);
         }
         tracing::info!("Core-bound model sends required; ordinary PC_GATEWAY_UPSTREAM_URL* settings are ignored");
-        TargetPosture::Bound
     } else {
         tracing::warn!("compatible model routes use configured upstream URLs without Core target binding; configure Core and set PC_GATEWAY_TARGET_BINDING=required to enable binding");
-        TargetPosture::Compatible
-    };
+    }
     let degrade = if config.target_binding_required
         && config.degrade == pc_gateway_core::DegradePolicy::PassthroughWithoutMemory
     {
