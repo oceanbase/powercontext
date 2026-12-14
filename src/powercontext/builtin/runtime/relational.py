@@ -70,13 +70,7 @@ from powercontext.builtin.artifacts.profile.models import ProfileCandidatePropos
 from powercontext.builtin.artifacts.profile.service import RelationalProfileService
 from powercontext.builtin.artifacts.prompt import Prompt, PromptContent, PromptError, PromptRegistry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
-from powercontext.builtin.artifacts.prompt.models import (
-    PROMPT_ASSIGNMENT_ID,
-    LegacyPromptAssignment,
-    PromptAssignment,
-    PromptAssignmentContent,
-    assignment_storage_family,
-)
+from powercontext.builtin.artifacts.prompt.models import PromptAssignment, PromptAssignmentContent
 from powercontext.builtin.artifacts.prompt.service import (
     DemonstrationGenerator,
     PromptService,
@@ -293,17 +287,8 @@ def _artifact_identity(ref: ArtifactRef) -> tuple[str, str, int]:
     return ref.family, ref.artifact_id, ref.revision
 
 
-BUILTIN_ARTIFACT_TYPES = (
-    Handoff,
-    AtomicMemory,
-    Experience,
-    Skill,
-    Profile,
-    Prompt,
-    TopicMemory,
-    PromptAssignment,
-)
-_PREVIEW_ASSIGNMENTS = ArtifactRepository((LegacyPromptAssignment,))
+BUILTIN_ARTIFACT_TYPES = (Handoff, AtomicMemory, Experience, Skill, Profile, Prompt, TopicMemory, PromptAssignment)
+_PROMPT_ASSIGNMENT_ID = "deployment"
 BUILTIN_CANDIDATE_PROPOSAL_TYPES = {
     Experience.family: ExperienceContent,
     Skill.family: SkillContent,
@@ -1099,30 +1084,14 @@ class RelationalContexts:
     async def _read_prompt_assignment(
         self, scope_id: str, connection: AsyncConnection | None = None
     ) -> PromptAssignment | None:
-        heads = ARTIFACT_HEADS_TABLE
-        statement = with_artifact_content(select(heads)).where(
-            heads.c.scope_id == scope_id,
-            heads.c.artifact_id == PROMPT_ASSIGNMENT_ID,
-            heads.c.family.in_((PromptAssignment.family, LegacyPromptAssignment.family)),
-        )
         async with self.database.connection(connection) as bound:
-            rows = [
-                row
-                for row in (await bound.execute(statement)).mappings()
-                if assignment_storage_family(row["family"], row["artifact_id"], bytes(row["content"])) is not None
-            ]
-            if not rows:
+            try:
+                artifact = await self.repositories.artifacts.latest(
+                    bound, scope_id, PromptAssignment.family, _PROMPT_ASSIGNMENT_ID
+                )
+            except RepositoryNotFoundError:
                 return None
-            if len(rows) > 1:
-                raise PromptError("system_prompt_assignment_conflict")
-            row = rows[0]
-            reference = ArtifactRef(family=row["family"], artifact_id=row["artifact_id"], revision=row["revision"])
-            repository = (
-                _PREVIEW_ASSIGNMENTS
-                if reference.family == LegacyPromptAssignment.family
-                else self.repositories.artifacts
-            )
-            return cast(PromptAssignment, await repository.get(bound, scope_id, reference))
+        return cast(PromptAssignment, artifact)
 
     async def _write_prompt_assignment(
         self, scope_id: str, entry_id: str | None, expected_revision: int
@@ -1139,14 +1108,11 @@ class RelationalContexts:
             if entry_id == (None if current is None else current.content.entry_id):
                 return current
             draft = RepositoryArtifactDraft(
-                family=PromptAssignment.family if current is None else current.family,
-                content=PromptAssignmentContent(entry_id=entry_id),
+                family=PromptAssignment.family, content=PromptAssignmentContent(entry_id=entry_id)
             )
-            artifacts = (
-                _PREVIEW_ASSIGNMENTS if draft.family == LegacyPromptAssignment.family else self.repositories.artifacts
-            )
+            artifacts = self.repositories.artifacts
             if current is None:
-                saved = await artifacts.create(connection, scope_id, PROMPT_ASSIGNMENT_ID, draft)
+                saved = await artifacts.create(connection, scope_id, _PROMPT_ASSIGNMENT_ID, draft)
             else:
                 saved = await artifacts.revise(connection, scope_id, current, draft)
             return cast(PromptAssignment, saved)

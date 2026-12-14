@@ -76,21 +76,12 @@ from powercontext.builtin.artifacts.experience.recurrence import (
     selection_key,
     verdict_key,
 )
-from powercontext.builtin.artifacts.prompt.models import (
-    PROMPT_ASSIGNMENT_ID,
-    LegacyPromptAssignment,
-    PromptAssignment,
-    PromptAssignmentContent,
-    assignment_storage_family,
-)
 from powercontext.builtin.artifacts.skill.package import SkillPackageError, capture_skill_archive
-from powercontext.builtin.persistence.artifacts import with_artifact_content
 from powercontext.builtin.persistence.atomic_memory_evidence_schema import (
     ATOMIC_MEMORY_EVIDENCE_HISTORY_TABLE,
     SOURCE_EVIDENCE_BINDINGS_TABLE,
 )
 from powercontext.builtin.persistence.candidates import decode_candidate_proposal_envelope
-from powercontext.builtin.persistence.codec import load_model
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import (
     IdentityMismatchError,
@@ -534,50 +525,6 @@ _SPECS: dict[RecordType, _RecordSpec] = {
 _EXPORT_ORDER: tuple[RecordType, ...] = tuple(_SPECS)
 
 
-def _assignment_family(record: _Record) -> str | None:
-    if record.record_type != "artifact_revision" or record.identity["artifact_id"] != PROMPT_ASSIGNMENT_ID:
-        return None
-    family = str(record.identity["family"])
-    if family not in (PromptAssignment.family, LegacyPromptAssignment.family):
-        return None
-    return assignment_storage_family(family, PROMPT_ASSIGNMENT_ID, _row_values(record)["content"])
-
-
-def _collect_assignment(record: _Record, by_scope: dict[str, set[str]]) -> None:
-    if (family := _assignment_family(record)) is not None:
-        by_scope.setdefault(str(record.identity["scope_id"]), set()).add(family)
-
-
-async def _assignment_conflicts(
-    connection: AsyncConnection, by_scope: dict[str, set[str]], *, lock: bool = False, tables_present: bool = True
-) -> int:
-    if not tables_present:
-        return sum(len(families) > 1 for families in by_scope.values())
-    conflicts = 0
-    heads = ARTIFACT_HEADS_TABLE
-    for scope, incoming in sorted(by_scope.items()):
-        if lock:
-            # The live assignment writer takes the same Scope row lock.
-            await connection.execute(
-                update(SCOPES_TABLE).where(SCOPES_TABLE.c.scope_id == scope).values(version=SCOPES_TABLE.c.version)
-            )
-        statement = with_artifact_content(select(heads)).where(
-            heads.c.scope_id == scope,
-            heads.c.artifact_id == PROMPT_ASSIGNMENT_ID,
-            heads.c.family.in_((PromptAssignment.family, LegacyPromptAssignment.family)),
-        )
-        if lock and connection.dialect.name != "sqlite":
-            statement = statement.with_for_update()
-        existing = {
-            family
-            for row in (await connection.execute(statement)).mappings()
-            if (family := assignment_storage_family(row["family"], row["artifact_id"], bytes(row["content"])))
-            is not None
-        }
-        conflicts += len(incoming | existing) > 1
-    return conflicts
-
-
 class PortableBundleService:
     """Export and restore complete scopes without depending on a DB dialect.
 
@@ -910,9 +857,7 @@ class PortableBundleService:
                     _report_progress(progress, "target", processed, total, force=True)
                 pending.clear()
 
-            assignments: dict[str, set[str]] = {}
             for record in _iter_records(source):
-                _collect_assignment(record, assignments)
                 self._validate_target_content(record, supported_source_types=supported_source_types)
                 spec = _SPECS[record.record_type]
                 table = spec.table
@@ -945,11 +890,6 @@ class PortableBundleService:
                 pending_parameters += parameters
                 pending_bytes += size
             await flush()
-            conflicts += await _assignment_conflicts(
-                connection,
-                assignments,
-                tables_present={ARTIFACT_HEADS_TABLE.name, ARTIFACTS_TABLE.name} <= existing_tables,
-            )
             if (
                 conflicts == 0
                 and ARTIFACT_PUBLICATIONS_TABLE.name in existing_tables
@@ -975,12 +915,6 @@ class PortableBundleService:
         if record.record_type != "artifact_revision":
             return
         family = str(record.identity["family"])
-        if family == LegacyPromptAssignment.family and _assignment_family(record) == family:
-            try:
-                load_model(PromptAssignmentContent, _row_values(record)["content"], kind="artifact", name=family)
-            except InvalidStoredPayloadError as error:
-                raise BundleFormatError("Preview assignment content does not match its schema") from error
-            return
         decoder = self._family_decoders.get(family, self._artifact_content_decoder)
         if decoder is None:
             return
@@ -1030,11 +964,6 @@ class PortableBundleService:
             existing += skipped
             processed += 1
             _report_progress(progress, "restore", processed, total)
-        assignments: dict[str, set[str]] = {}
-        for record in _staged_type_records(staged, "artifact_revision"):
-            _collect_assignment(record, assignments)
-        if await _assignment_conflicts(connection, assignments, lock=True):
-            raise BundleConflictError("target contains conflicting deployment assignment histories")
         # The disk index was built before acquiring the target write transaction.
         for record_type in _EXPORT_ORDER:
             if record_type == "scope":
@@ -2050,7 +1979,6 @@ def _validate_dependencies(
     heads, packages = _dependency_metadata(source)
     required_sources: set[str] = set()
     required_families: set[str] = set()
-    preview_assignments = plugin_assignments = False
     with _identity_index(source) as index:
 
         def contains(record_type: str, identity: Mapping[str, object]) -> bool:
@@ -2072,14 +2000,7 @@ def _validate_dependencies(
                     raise BundleFormatError("source journal snapshot is inconsistent")
                 if _source_observation(record) is None:
                     required_sources.add(str(record.identity["source_type"]))
-            if record.record_type == "artifact_revision" and record.identity["family"] == LegacyPromptAssignment.family:
-                if _assignment_family(record) == LegacyPromptAssignment.family:
-                    preview_assignments = True
-                else:
-                    plugin_assignments = True
             required_families.update(_required_artifact_families((record,)))
-        if preview_assignments and not plugin_assignments:
-            required_families.discard(LegacyPromptAssignment.family)
         _validate_publication_chains(index)
         _validate_tag_sets(index, maximum=maximum)
         yield required_sources, required_families, index
