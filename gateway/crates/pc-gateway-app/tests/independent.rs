@@ -1,0 +1,563 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Real Gateway process with controlled Core and upstream HTTP peers.
+
+#[path = "support/gateway_process.rs"]
+mod gateway_process;
+
+use axum::{
+    body::{Body, Bytes},
+    extract::{DefaultBodyLimit, State},
+    http::{header, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use gateway_process::GatewayFiles;
+use serde_json::{json, Value};
+use std::{
+    convert::Infallible,
+    pin::Pin,
+    process::{Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    task::{Context, Poll},
+    time::Duration,
+};
+use tokio::{
+    sync::{mpsc, Notify},
+    time::{sleep, timeout},
+};
+
+#[derive(Default)]
+struct Peer {
+    ready: AtomicBool,
+    discoveries: AtomicUsize,
+    wait_for_discovery: Option<Notify>,
+    checks: AtomicUsize,
+    requests: Mutex<Vec<Value>>,
+    writes: Mutex<Vec<Value>>,
+    finish: Notify,
+    cancelled: Notify,
+    hold_eof: AtomicBool,
+    eof: Notify,
+    accept: Notify,
+}
+
+async fn capabilities(State(peer): State<Arc<Peer>>) -> Response {
+    peer.discoveries.fetch_add(1, Ordering::SeqCst);
+    if let Some(wait) = &peer.wait_for_discovery {
+        wait.notified().await;
+    }
+    if !peer.ready.load(Ordering::SeqCst) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    Json(json!({"context_protection":{
+        "check_versions":["powercontext.context-check.v1","powercontext.gateway-independent.v1"],
+        "payload_versions":["powercontext.model-json-payload.v1"],
+        "reuse_versions":[],"reuse_families":[], "enforcing":false,
+        "limits":{"payload_bytes":1024,"binding_bytes":8192,"prepared_contexts":16,
+            "dependencies":256,"send_seconds":60,"correlate_seconds":300,"capture_batch_sources":128}
+    }})).into_response()
+}
+
+struct Frames(mpsc::Receiver<Bytes>);
+
+impl http_body::Body for Frames {
+    type Data = Bytes;
+    type Error = Infallible;
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<http_body::Frame<Bytes>, Infallible>>> {
+        self.0
+            .poll_recv(cx)
+            .map(|data| data.map(|bytes| Ok(http_body::Frame::data(bytes))))
+    }
+}
+
+async fn provider(State(peer): State<Arc<Peer>>, Json(body): Json<Value>) -> Response {
+    let streaming = body["stream"] == true;
+    let tool_step = body["input"]
+        .as_array()
+        .and_then(|input| input.last())
+        .and_then(|item| item["output"].as_str())
+        .is_some_and(|output| output.len() >= 512);
+    peer.requests.lock().unwrap().push(body);
+    let completed = json!({
+        "id":"response-1","status":"completed","model":"test-model",
+        "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"first"}]}],
+        "usage":{"input_tokens":2100,"output_tokens":4,"input_tokens_details":{"cached_tokens":2048}}
+    });
+    if tool_step {
+        return Json(json!({
+            "id":"response-1","status":"completed","model":"test-model",
+            "output":[{"type":"function_call","name":"read","call_id":"two","arguments":"{}"}]
+        }))
+        .into_response();
+    }
+    if !streaming {
+        return Json(completed).into_response();
+    }
+    let (tx, rx) = mpsc::channel(2);
+    tokio::spawn(async move {
+        tx.send(Bytes::from_static(b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"first\",\"output_index\":0,\"content_index\":0}\n\n")).await.unwrap();
+        tokio::select! {
+            _ = tx.closed() => {
+                peer.cancelled.notify_one();
+                return;
+            }
+            _ = peer.finish.notified() => {}
+        }
+        let event = json!({"type":"response.completed","response":completed});
+        tx.send(Bytes::from(format!(
+            "event: response.completed\ndata: {event}\n\n"
+        )))
+        .await
+        .unwrap();
+        if peer.hold_eof.load(Ordering::SeqCst) {
+            peer.eof.notified().await;
+        }
+    });
+    (
+        [(header::CONTENT_TYPE, "text/event-stream")],
+        Body::new(Frames(rx)),
+    )
+        .into_response()
+}
+
+struct Gateway {
+    child: Child,
+    _files: GatewayFiles,
+    base: String,
+    peer: Arc<Peer>,
+    service: tokio::task::JoinHandle<()>,
+    client: reqwest::Client,
+}
+
+impl Drop for Gateway {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.service.abort();
+    }
+}
+
+impl Gateway {
+    async fn start(limit: Option<usize>) -> Self {
+        Self::configured(limit, "direct", "off", false).await
+    }
+
+    async fn configured(limit: Option<usize>, proxy: &str, steering: &str, pending: bool) -> Self {
+        let peer = Arc::new(Peer {
+            wait_for_discovery: pending.then(Notify::new),
+            ..Default::default()
+        });
+        peer.ready.store(limit.is_some(), Ordering::SeqCst);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new()
+            .route("/v1/capabilities", get(capabilities))
+            .route("/responses", post(provider))
+            .route(
+                "/v1/sources/content/batch",
+                post(
+                    |State(s): State<Arc<Peer>>, Json(value): Json<Value>| async move {
+                        s.writes.lock().unwrap().push(value);
+                        s.accept.notified().await;
+                        (StatusCode::ACCEPTED, Json(json!({})))
+                    },
+                ),
+            )
+            .fallback(|State(s): State<Arc<Peer>>| async move {
+                s.checks.fetch_add(1, Ordering::SeqCst);
+                StatusCode::FORBIDDEN
+            })
+            .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
+            .with_state(peer.clone());
+        let service = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let files = GatewayFiles::new();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pc-gateway"));
+        command
+            .env_clear()
+            .env("PC_GATEWAY_CORE_BASE", &url)
+            .env("PC_GATEWAY_UPSTREAM_PROXY", proxy)
+            .env(
+                "PC_GATEWAY_UPSTREAM_URL_RESPONSES",
+                format!("{url}/responses"),
+            )
+            .env("PC_GATEWAY_EVIDENCE", "off")
+            .env("PC_GATEWAY_INJECTION", "off")
+            .env("PC_GATEWAY_SEDIMENT", "on")
+            .env("PC_GATEWAY_STEERING", steering)
+            .stdout(Stdio::null());
+        if let Some(limit) = limit {
+            command.env("PC_GATEWAY_MAX_BODY_BYTES", limit.to_string());
+        }
+        files.configure(&mut command);
+        let mut child = command.spawn().unwrap();
+        let address = timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(address) = files.bound_address(&mut child) {
+                    break address;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(8))
+            .build()
+            .unwrap();
+        Self {
+            child,
+            _files: files,
+            base: format!("http://{address}"),
+            peer,
+            service,
+            client,
+        }
+    }
+
+    fn request(&self, path: &str) -> reqwest::RequestBuilder {
+        self.client
+            .post(format!("{}/gateway/v1/{path}", self.base))
+            .header("thread-id", "main")
+    }
+
+    async fn ready(&self) -> bool {
+        self.client
+            .get(format!("{}/healthz", self.base))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["model_ready"]
+            .as_bool()
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn recovers_once_streams_before_completion_and_reuses_the_exact_prefix() {
+    let gw = Gateway::start(None).await;
+    assert!(!gw.ready().await);
+    assert_eq!(
+        gw.request("responses")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        503
+    );
+    gw.peer.ready.store(true, Ordering::SeqCst);
+    timeout(Duration::from_secs(5), async {
+        while !gw.ready().await {
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let probes = gw.peer.discoveries.load(Ordering::SeqCst);
+    // Core no longer grants the startup capability. An active process must not poll it.
+    gw.peer.ready.store(false, Ordering::SeqCst);
+    let image = format!("data:image/png;base64,{}", "a".repeat(1_200_000));
+    let request = json!({
+        "model":"test-model","prompt_cache_key":"stable","stream":true,
+        "tools":[{"type":"function","name":"read_file","parameters":{"type":"object"}}],
+        "input":[{"role":"user","content":[{"type":"input_text","text":"describe"},{"type":"input_image","image_url":image}]}]
+    });
+    let mut response = gw.request("responses").json(&request).send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    let mut first = Vec::new();
+    while !first.ends_with(b"\n\n") {
+        first.extend_from_slice(&response.chunk().await.unwrap().unwrap());
+    }
+    assert!(std::str::from_utf8(&first).unwrap().contains("first"));
+    gw.peer.finish.notify_one();
+    assert!(response
+        .text()
+        .await
+        .unwrap()
+        .contains("response.completed"));
+    // The batch is intentionally still waiting for an acknowledgment.
+    let batch = timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(batch) = gw.peer.writes.lock().unwrap().first().cloned() {
+                break batch;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    gw.peer.accept.notify_one();
+    let metadata = &batch["sources"][0]["metadata"];
+    assert_eq!(metadata["prefix_input_tokens"], 2100);
+    assert_eq!(metadata["prefix_output_tokens"], 4);
+    assert!(metadata["prefix_handle"].is_string());
+    assert!(!batch.to_string().contains("data:image/png;base64,"));
+    let result = gw
+        .request("extract")
+        .json(&json!({"handle":metadata["prefix_handle"],"instruction":"summarize"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(result.status(), 200);
+    assert_eq!(result.json::<Value>().await.unwrap()["text"], "first");
+    {
+        let sent = gw.peer.requests.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0]["stream"], true);
+        assert_eq!(sent[1]["stream"], false);
+        assert!(sent[0]["input"][0]["content"][1]["image_url"] == image);
+        assert!(sent[1]["input"][0] == sent[0]["input"][0]);
+        assert_eq!(sent[1]["prompt_cache_key"], "stable");
+        assert_eq!(sent[1]["tools"], request["tools"]);
+        assert_eq!(sent[1]["input"].as_array().unwrap().len(), 3);
+    }
+    let metrics = gw
+        .client
+        .get(format!("{}/gateway/metrics", gw.base))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    for expected in [
+        r#"delivered_cache_tokens_total{direction="input"} 2100"#,
+        r#"delivered_cache_tokens_total{direction="uncached"} 52"#,
+        r#"delivered_cache_responses_total{population="hit"} 1"#,
+        r#"capture_events_total{event="prefix_found"} 1"#,
+        r#"capture_events_total{event="started"} 1"#,
+        r#"capture_events_total{event="retry"} 0"#,
+        "powercontext_gateway_capture_queue_wait_ms_total ",
+        r#"provider_tokens_total{purpose="prefix_extract",direction="input"} 2100"#,
+        r#"provider_cache_responses_total{purpose="prefix_extract",population="hit"} 1"#,
+        r#"provider_cache_tokens_total{purpose="prefix_extract",direction="uncached"} 52"#,
+        r#"provider_cache_tokens_total{purpose="main",direction="uncached"} 52"#,
+    ] {
+        assert!(
+            metrics.contains(expected),
+            "missing {expected}: {}",
+            metrics
+                .lines()
+                .filter(|s| s.contains("cache")
+                    || s.contains("capture_events")
+                    || s.contains("provider_token"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+    assert_eq!(gw.peer.checks.load(Ordering::SeqCst), 0);
+    assert_eq!(gw.peer.discoveries.load(Ordering::SeqCst), probes);
+}
+
+#[tokio::test]
+async fn an_independent_deployment_limit_is_visible_to_both_upload_styles() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let gw = Gateway::start(Some(1024)).await;
+    let mut socket = tokio::net::TcpStream::connect(gw.base.trim_start_matches("http://"))
+        .await
+        .unwrap();
+    socket.write_all(b"POST /gateway/v1/responses HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\nContent-Length: 4000000\r\nConnection: close\r\n\r\n").await.unwrap();
+    let mut result = String::new();
+    timeout(Duration::from_secs(5), socket.read_to_string(&mut result))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(result.starts_with("HTTP/1.1 413 "), "{result}");
+    let reply = gw
+        .request("responses")
+        .body(vec![b'x'; 4_000_000])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 413);
+    assert!(reply
+        .text()
+        .await
+        .unwrap()
+        .contains("request_body_too_large"));
+    assert!(gw.peer.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn closing_at_the_flushed_responses_marker_preserves_capture_and_usage() {
+    let gw = Gateway::start(Some(4096)).await;
+    gw.peer.hold_eof.store(true, Ordering::SeqCst);
+    let mut response = gw
+        .request("responses")
+        .json(&json!({"model":"test-model","input":"hello","stream":true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    gw.peer.finish.notify_one();
+    let mut body = Vec::new();
+    while !(body.ends_with(b"\n\n")
+        && body
+            .windows(b"response.completed".len())
+            .any(|w| w == b"response.completed"))
+    {
+        body.extend_from_slice(&response.chunk().await.unwrap().unwrap());
+    }
+    drop(response);
+    // Models may send their HTTP EOF later than the last protocol event.
+    // Let the client disconnect first, then complete the upstream response.
+    sleep(Duration::from_millis(100)).await;
+    gw.peer.eof.notify_one();
+    gw.peer.accept.notify_one();
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let metrics = gw
+                .client
+                .get(format!("{}/gateway/metrics", gw.base))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            if metrics.contains(r#"delivered_cache_responses_total{population="hit"} 1"#)
+                && metrics.contains(r#"delivery_events_total{boundary="body_completed"} 1"#)
+                && metrics.contains(r#"delivery_events_total{boundary="body_dropped"} 0"#)
+                && gw.peer.writes.lock().unwrap().len() == 1
+            {
+                break;
+            }
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn closing_before_the_responses_marker_cancels_the_upstream() {
+    let gw = Gateway::start(Some(4096)).await;
+    let mut response = gw
+        .request("responses")
+        .json(&json!({"model":"test-model", "input":"hello", "stream":true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert!(response.chunk().await.unwrap().is_some());
+    drop(response);
+    timeout(Duration::from_secs(5), gw.peer.cancelled.notified())
+        .await
+        .unwrap();
+    let metrics = gw
+        .client
+        .get(format!("{}/gateway/metrics", gw.base))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(metrics.contains(r#"delivery_events_total{boundary="body_dropped"} 1"#));
+    assert!(metrics.contains(r#"delivered_cache_responses_total{population="complete"} 0"#));
+    assert!(gw.peer.writes.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_unreachable_explicit_proxy_names_the_problem_without_exposing_its_url() {
+    let address = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let gw = Gateway::configured(Some(4096), &format!("http://{address}"), "off", false).await;
+    let response = gw
+        .request("responses")
+        .json(&json!({"model":"test-model", "input":"hello", "stream":true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 502);
+    let body = response.json::<Value>().await.unwrap();
+    assert_eq!(body["decision"], "not_sent");
+    assert_eq!(body["reason"], "proxy_failed");
+    assert!(!body.to_string().contains("127.0.0.1"));
+    assert!(gw.peer.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn guidance_omitted_at_a_hard_limit_stays_out_until_the_turn_ends() {
+    let gw = Gateway::configured(Some(1024), "direct", "on", false).await;
+    let step = |size| {
+        json!({"model":"test-model","stream":false, "input":[
+            {"role":"user","content":"question"},
+            {"type":"function_call","name":"read","call_id":"one","arguments":"{}"},
+            {"type":"function_call_output","call_id":"one","output":"x".repeat(size)}
+        ]})
+    };
+    for (scope, size) in [("a", 550), ("b", 4), ("a", 4), ("a", 4)] {
+        let response = gw
+            .request("responses")
+            .header("x-powercontext-scope-id", scope)
+            .json(&step(size))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+    }
+    let requests = gw.peer.requests.lock().unwrap();
+    let roles = requests
+        .iter()
+        .map(|r| r["input"][0]["role"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(roles, ["user", "developer", "user", "developer"]);
+}
+
+#[tokio::test]
+async fn a_slow_startup_probe_keeps_the_listener_live_without_a_second_probe() {
+    let gateway = Gateway::configured(Some(4096), "direct", "off", true).await;
+    assert!(!gateway.ready().await);
+    assert_eq!(
+        gateway
+            .request("responses")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        503
+    );
+    assert!(gateway.peer.requests.lock().unwrap().is_empty());
+    gateway
+        .peer
+        .wait_for_discovery
+        .as_ref()
+        .unwrap()
+        .notify_one();
+    timeout(Duration::from_secs(5), async {
+        while !gateway.ready().await {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(gateway.peer.discoveries.load(Ordering::SeqCst), 1);
+    assert_eq!(gateway.peer.checks.load(Ordering::SeqCst), 0);
+}

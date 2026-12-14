@@ -28,11 +28,11 @@ use pc_gateway_core::{
 };
 use pc_gateway_protocol::{
     first_model_content_offset, CanonicalMessage, CanonicalRequest, OutputLimits, OutputProtocol,
-    Role,
+    Role, WireRenderer,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::hash::{BuildHasher, RandomState};
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::{Arc, LazyLock};
 
 #[derive(Debug, Deserialize)]
@@ -137,6 +137,7 @@ pub async fn responses(
     ingress_common(state, headers, req, Format::Responses).await
 }
 
+#[derive(Clone, Copy)]
 enum Format {
     Chat,
     Responses,
@@ -220,7 +221,13 @@ pub async fn extract(
     let error = |status: StatusCode, code: &str| {
         (status, Json(serde_json::json!({ "error": code }))).into_response()
     };
-    if !state.prefix_extraction {
+    let Some(routes) = state.models.get() else {
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "input_capacity_unconfirmed",
+        );
+    };
+    if !routes.prefix_extraction {
         return error(StatusCode::NOT_FOUND, "prefix_extraction_disabled");
     }
     if let Some(rejected) = unauthorized(&state, &headers) {
@@ -245,7 +252,7 @@ pub async fn extract(
     if !valid_continuation(&request.continuation) {
         return error(StatusCode::BAD_REQUEST, "invalid_continuation");
     }
-    let Some(prefix) = state.executor.prefix(&request.handle, scope_id) else {
+    let Some(prefix) = routes.executor.prefix(&request.handle, scope_id) else {
         return error(StatusCode::NOT_FOUND, "prefix_unavailable");
     };
     let (format, profile, target_protocol) = match &prefix.response_output {
@@ -260,6 +267,13 @@ pub async fn extract(
     if prefix.target_profile != *profile {
         return error(StatusCode::CONFLICT, "target_mismatch");
     }
+    let _reservation = match routes.budget.as_ref() {
+        Some(budget) => match budget.reserve_prefix(prefix.request_body.len()) {
+            Ok(permit) => permit,
+            Err(error) => return error.response(),
+        },
+        None => None,
+    };
     let canonical = match &prefix.response_output {
         PrefixOutput::Chat(text) => prefixed_chat_request(&prefix, text, &request),
         PrefixOutput::Responses(_) => prefixed_request(&prefix, &request)
@@ -305,9 +319,14 @@ pub async fn extract(
             None,
         ),
     };
-    match state
+    match routes
         .executor
-        .run(control, call, &channel.renderer, state.evidence.as_ref())
+        .run(
+            control,
+            call,
+            &channel.renderer,
+            &crate::telemetry::Extraction(&state),
+        )
         .await
     {
         ManagedOutcome::Released { status, body, .. } if (200..300).contains(&status) => {
@@ -497,6 +516,11 @@ async fn ingress_common(
         },
         observation.call_id(),
     );
+    if let Some(owner) = &owner {
+        // Retain until Hyper has flushed its last write. Body EOF alone is not a delivery.
+        telemetry.observe_connection(observation.clone());
+        owner.observe_delivery(telemetry.clone());
+    }
     let mut response = match lifecycle
         .run(ingress_model(
             state.clone(),
@@ -582,7 +606,7 @@ async fn ingress_model(
         }
     };
 
-    if state.max_body_bytes == 0 {
+    let Some(routes) = state.models.get().filter(|r| r.max_body_bytes != 0) else {
         return respond(
             ManagedOutcome::GatePaused("input_capacity_unconfirmed".into()),
             match format {
@@ -590,29 +614,44 @@ async fn ingress_model(
                 Format::Responses => OutputProtocol::OpenAiResponses,
             },
         );
-    }
-
-    // Applies the configured limit to the consumed body as well: chunked requests have no Content-Length,
-    // so the middleware precheck cannot limit them. Here we use the same configured value to prevent bypassing via framing.
-    let body = match axum::body::to_bytes(req.into_body(), state.max_body_bytes).await {
-        Ok(b) => b,
-        Err(e) => {
-            // 区分超限（413，与中间件预检语义一致）与其他读取错误（400）。
-            let over_limit = std::error::Error::source(&e)
-                .and_then(|s| s.downcast_ref::<http_body_util::LengthLimitError>())
-                .is_some();
-            let (status, code) = if over_limit {
-                (StatusCode::PAYLOAD_TOO_LARGE, "request_body_too_large")
-            } else {
-                (StatusCode::BAD_REQUEST, "invalid_body")
-            };
-            return (
-                status,
-                Json(serde_json::json!({ "error": code, "detail": e.to_string() })),
+    };
+    let independent = routes.executor.independent();
+    let declared = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse().ok());
+    let (body, mut reservation) = if let Some(budget) = &routes.budget {
+        match budget
+            .read(
+                req.into_body(),
+                declared,
+                routes.max_body_bytes,
+                headers.contains_key(header::EXPECT),
             )
-                .into_response();
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => return error.response(),
+        }
+    } else {
+        match axum::body::to_bytes(req.into_body(), routes.max_body_bytes).await {
+            Ok(body) => (body, None),
+            Err(error) => {
+                let over_limit = std::error::Error::source(&error)
+                    .and_then(|s| s.downcast_ref::<http_body_util::LengthLimitError>())
+                    .is_some();
+                return if over_limit {
+                    crate::capacity::CapacityError::TooLarge.response()
+                } else {
+                    crate::capacity::CapacityError::Body.response()
+                };
+            }
         }
     };
+    if let Some(owner) = &owner {
+        if let Some(permit) = reservation.take() {
+            owner.hold_input(permit);
+        }
+    }
     let lifecycle = control.lifecycle();
     if let Err(reason) = lifecycle.checkpoint() {
         return respond(
@@ -628,80 +667,18 @@ async fn ingress_model(
     }
     use pc_gateway_evidence::{CallStage, StageTimer};
     let classify = StageTimer::new(telemetry, CallStage::Classify);
-    let mut client_stream = false;
-    let canonical = match format {
-        Format::Chat => {
-            let mut chat: OpenAiChatRequest = match serde_json::from_slice(&body) {
-                Ok(c) => c,
-                Err(e) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({ "error": "invalid_openai_body", "detail": e.to_string() })),
-                    )
-                        .into_response()
-                }
-            };
-            let mut omitted = false;
-            for message in &mut chat.messages {
-                if message.role == "tool" && message.tool_call_id.is_some() {
-                    omitted |= omit_prepared_tool_output(&mut message.content, "text");
-                }
-            }
-            if omitted {
-                tracing::warn!("{OMITTED_PLUGIN_CONTEXT}");
-            }
-            match to_canonical_chat(chat) {
-                Ok(mut canonical) => {
-                    if !internal {
-                        if let Some(text) = &state.steering {
-                            crate::steering::insert_chat(&mut canonical.messages, text);
-                        }
-                    }
-                    canonical
-                }
-                Err(msg) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({ "error": "unsupported_field", "detail": msg })),
-                    )
-                        .into_response()
-                }
-            }
-        }
-        Format::Responses => {
-            let mut r: OpenAiResponsesRequest = match serde_json::from_slice(&body) {
-                Ok(c) => c,
-                Err(e) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({ "error": "invalid_responses_body", "detail": e.to_string() })),
-                    )
-                        .into_response()
-                }
-            };
-            client_stream = r.stream.unwrap_or(false);
-            // Clean the client history before steering selects a developer message, and
-            // before the executor renders and binds its own prepared context.
-            if omit_responses_plugin_context(&mut r.input) {
-                tracing::warn!("{OMITTED_PLUGIN_CONTEXT}");
-            }
-            if !internal {
-                if let Some(text) = &state.steering {
-                    crate::steering::insert(&mut r.input, text);
-                }
-            }
-            match to_canonical_responses(r) {
-                Ok(c) => c,
-                Err(msg) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({ "error": "unsupported_field", "detail": msg })),
-                    )
-                        .into_response()
-                }
-            }
-        }
+    let subscription_kind = state.subscription.as_ref().map(|auth| auth.kind());
+    let native_stream = subscription_kind.is_none()
+        || (matches!(format, Format::Responses)
+            && subscription_kind == Some(pc_gateway_auth::Subscription::Codex));
+    let steering = state.steering.as_deref().filter(|_| !internal);
+    let (mut canonical, client_stream) = match parse_request(&body, format, steering) {
+        Ok(result) => result,
+        Err(error) => return error.into_response(),
     };
+    if independent && native_stream {
+        canonical.stream = client_stream;
+    }
     drop(classify);
     // P1 review：未配置的上游禁用路由（不默认到任何第三方）。
     let target_profile = match format {
@@ -733,7 +710,6 @@ async fn ingress_model(
         )
             .into_response();
     }
-    let subscription_kind = state.subscription.as_ref().map(|auth| auth.kind());
     if subscription_kind == Some(pc_gateway_auth::Subscription::Codex)
         && matches!(format, Format::Chat)
     {
@@ -784,19 +760,64 @@ async fn ingress_model(
         state.injection
     };
     let injection_enabled = !internal && injects(&format, injection, state.inject_responses, true);
-    let history_id = if injection_enabled && conversation.is_none() {
+    // A hard deployment limit can leave room for the user's original prompt
+    // but not the optional guidance. Only render twice near that boundary.
+    let exceeds_limit = independent
+        && steering.is_some_and(|text| {
+            body.len()
+                .saturating_add(text.len().saturating_mul(6))
+                .saturating_add(2048)
+                >= routes.max_body_bytes
+        })
+        && channel
+            .renderer
+            .render(&canonical, None)
+            .is_ok_and(|payload| payload.bytes.len() > routes.max_body_bytes);
+    let check_omission = independent
+        && steering.is_some()
+        && (exceeds_limit || !routes.steering_omissions.is_empty());
+    let history_id = if (injection_enabled || check_omission) && conversation.is_none() {
         history_conversation_id(&canonical, &format)
     } else {
         None
     };
+    let omission = conversation
+        .as_deref()
+        .or(history_id.as_deref())
+        .filter(|_| check_omission)
+        .and_then(|id| {
+            routes
+                .steering_omissions
+                .for_turn(scope_id, id, &canonical, exceeds_limit)
+        });
+    let omitted = exceeds_limit || omission.is_some();
+    if let Some(turn) = omission {
+        let _ = telemetry.omitted_turn.set(turn);
+    }
+    if omitted {
+        if exceeds_limit {
+            tracing::warn!("optional guidance and memory omitted at the model input limit");
+        }
+        drop(canonical);
+        canonical = match parse_request(&body, format, None) {
+            Ok((request, _)) => request,
+            Err(error) => return error.into_response(),
+        };
+        if native_stream {
+            canonical.stream = client_stream;
+        }
+    }
+    drop(body);
+
     let inject_context = !internal
+        && !omitted
         && injects(
             &format,
             injection,
             state.inject_responses,
             conversation.is_some() || history_id.is_some(),
         );
-    if injection_enabled && !inject_context {
+    if injection_enabled && !inject_context && !omitted {
         tracing::warn!("context injection skipped: no conversation identity");
     }
     if let Some(conversation_id) = &conversation {
@@ -805,7 +826,7 @@ async fn ingress_model(
     let mut call = ManagedCall {
         live: None,
         degrade_policy: if state.target_posture == TargetPosture::Compatible
-            && state.degradation_allowed
+            && routes.degradation_allowed
             && subscription_kind != Some(pc_gateway_auth::Subscription::Claude)
         {
             state.degrade
@@ -834,7 +855,7 @@ async fn ingress_model(
         headers: channel.headers,
         inject_context,
         include_code: state.inject_code,
-        capture_prefix: state.prefix_extraction && !internal,
+        capture_prefix: routes.prefix_extraction && !internal,
         conversation_id: conversation,
         // An internal request is not a turn: it never prepares, replays or captures context.
         sediment: state.sediment && !internal,
@@ -854,11 +875,10 @@ async fn ingress_model(
             },
         );
     }
-    // A streamed Chat reply that reaches the client unchanged can be forwarded while it arrives, when
-    // Core permits it for this request. The connection driver owns that execution: it ends the response
-    // with the upstream body and completes the release record and capture afterwards.
+    // The connection owns a live execution until the last frame or cancellation.
+    // A managed route may only forward a native Chat stream on Core's approval.
     if let Some(owner) = owner.filter(|_| {
-        call.request.stream && matches!(format, Format::Chat) && subscription_kind.is_none()
+        call.request.stream && native_stream && (independent || matches!(format, Format::Chat))
     }) {
         let (output, mut reply) = pc_gateway_transport::LiveOutput::channel();
         call.live = Some(output);
@@ -867,7 +887,10 @@ async fn ingress_model(
         // The execution outlives this request future, so it holds the call's telemetry itself.
         let telemetry = shared_telemetry.clone();
         owner.own(async move {
-            let outcome = execution
+            let Some(routes) = execution.models.get() else {
+                return;
+            };
+            let outcome = routes
                 .executor
                 .run_with_replay_identity(
                     control,
@@ -880,24 +903,21 @@ async fn ingress_model(
             let _ = finished.send(outcome);
         });
         return match reply.next().await {
-            Some(first) => live_response(owner, reply, first),
+            Some(first) => live_response(owner, reply, first, format),
             // Nothing was forwarded: the complete outcome decides the response, as on every other call.
-            None => match outcome.await {
-                Ok(outcome) => respond(outcome, OutputProtocol::OpenAiChat),
-                Err(_) => respond(
-                    ManagedOutcome::Stopped {
-                        reason: lifecycle
-                            .checkpoint()
-                            .err()
-                            .unwrap_or(pc_gateway_core::LifecycleStopReason::RequestCancelled),
-                        model_send: lifecycle.observation().snapshot().model_send,
-                    },
-                    OutputProtocol::OpenAiChat,
-                ),
-            },
+            None => {
+                let result = outcome.await.unwrap_or_else(|_| ManagedOutcome::Stopped {
+                    reason: lifecycle
+                        .checkpoint()
+                        .err()
+                        .unwrap_or(LifecycleStopReason::RequestCancelled),
+                    model_send: lifecycle.observation().snapshot().model_send,
+                });
+                model_response(result, format, client_stream, independent, shared_telemetry)
+            }
         };
     }
-    let outcome = state
+    let outcome = routes
         .executor
         .run_with_replay_identity(
             control,
@@ -907,24 +927,96 @@ async fn ingress_model(
             history_id.as_deref(),
         )
         .await;
-    if client_stream {
-        return respond_responses_sse(outcome);
-    }
-    respond(
-        outcome,
-        match format {
-            Format::Chat => OutputProtocol::OpenAiChat,
-            Format::Responses => OutputProtocol::OpenAiResponses,
-        },
-    )
+    model_response(outcome, format, client_stream, independent, telemetry)
 }
 
-/// 边到达边交付的 Chat SSE 响应。正文在上游正文结束时结束；上游中途停止时以错误结束，连接随之中断，
+type InvalidRequest = (StatusCode, Json<Value>);
+
+fn parse_request(
+    body: &[u8],
+    format: Format,
+    steering: Option<&str>,
+) -> Result<(CanonicalRequest, bool), InvalidRequest> {
+    let invalid = |code: &str, detail: String| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": code, "detail": detail})),
+        )
+    };
+    match format {
+        Format::Chat => {
+            let mut chat: OpenAiChatRequest = serde_json::from_slice(body)
+                .map_err(|e| invalid("invalid_openai_body", e.to_string()))?;
+            let mut omitted = false;
+            for message in &mut chat.messages {
+                if message.role == "tool" && message.tool_call_id.is_some() {
+                    omitted |= omit_prepared_tool_output(&mut message.content, "text");
+                }
+            }
+            if omitted {
+                tracing::warn!("{OMITTED_PLUGIN_CONTEXT}");
+            }
+            let mut canonical =
+                to_canonical_chat(chat).map_err(|e| invalid("unsupported_field", e))?;
+            if let Some(text) = steering {
+                crate::steering::insert_chat(&mut canonical.messages, text);
+            }
+            let stream = canonical.stream;
+            Ok((canonical, stream))
+        }
+        Format::Responses => {
+            let mut request: OpenAiResponsesRequest = serde_json::from_slice(body)
+                .map_err(|e| invalid("invalid_responses_body", e.to_string()))?;
+            let stream = request.stream.unwrap_or(false);
+            if omit_responses_plugin_context(&mut request.input) {
+                tracing::warn!("{OMITTED_PLUGIN_CONTEXT}");
+            }
+            if let Some(text) = steering {
+                crate::steering::insert(&mut request.input, text);
+            }
+            to_canonical_responses(request)
+                .map(|canonical| (canonical, stream))
+                .map_err(|e| invalid("unsupported_field", e))
+        }
+    }
+}
+
+fn model_response(
+    outcome: ManagedOutcome,
+    format: Format,
+    stream: bool,
+    independent: bool,
+    telemetry: &crate::telemetry::ModelCall,
+) -> Response {
+    if let ManagedOutcome::NotSent { attempts } = &outcome {
+        if let Some(reason) = telemetry.connection_failure() {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"decision": "not_sent", "attempts": attempts, "reason": reason})),
+            )
+                .into_response();
+        }
+    }
+    if independent
+        && matches!(&outcome, ManagedOutcome::Blocked { reason_codes } if reason_codes.iter().any(|reason| reason == "request_payload_too_large"))
+    {
+        return crate::capacity::CapacityError::TooLarge.response();
+    }
+    match format {
+        Format::Responses if stream => respond_responses_sse(outcome),
+        Format::Responses => respond(outcome, OutputProtocol::OpenAiResponses),
+        Format::Chat if stream && independent => respond_chat_sse(outcome),
+        Format::Chat => respond(outcome, OutputProtocol::OpenAiChat),
+    }
+}
+
+/// 边到达边交付的 SSE 响应。正文在上游正文结束时结束；上游中途停止时以错误结束，连接随之中断，
 /// 客户端不会把残缺的流当成完整回复。
 fn live_response(
     owner: crate::connection::ModelConnection,
     reply: pc_gateway_transport::LiveResponse,
     first: bytes::Bytes,
+    format: Format,
 ) -> Response {
     let content_type = header::HeaderValue::from_str(reply.content_type().unwrap_or_default())
         .unwrap_or(header::HeaderValue::from_static("text/event-stream"));
@@ -934,7 +1026,7 @@ fn live_response(
         axum::body::Body::new(LiveBody {
             first: Some(first),
             reply,
-            end: Default::default(),
+            end: matches!(format, Format::Chat).then(ChatStreamEnd::default),
             owner,
             ended: false,
         }),
@@ -953,7 +1045,7 @@ pub(crate) struct LiveContent;
 struct LiveBody {
     first: Option<bytes::Bytes>,
     reply: pc_gateway_transport::LiveResponse,
-    end: ChatStreamEnd,
+    end: Option<ChatStreamEnd>,
     owner: crate::connection::ModelConnection,
     ended: bool,
 }
@@ -1038,11 +1130,59 @@ impl http_body::Body for LiveBody {
             return Poll::Ready(None);
         };
         // A client may close as soon as it reads the protocol end; from here on that is not a cancellation.
-        if self.end.passed(&chunk) {
+        let passed = match &mut self.end {
+            Some(chat) => chat.passed(&chunk),
+            None => self.reply.protocol_end(),
+        };
+        if passed {
             self.owner.reply_complete();
         }
         Poll::Ready(Some(Ok(http_body::Frame::data(chunk))))
     }
+}
+
+/// Some compatible providers accept a streamed request but return a complete
+/// Chat JSON body. Frame it once without sending a second model request.
+fn respond_chat_sse(outcome: ManagedOutcome) -> Response {
+    let ManagedOutcome::Released {
+        status: 200,
+        ref body,
+        ..
+    } = outcome
+    else {
+        return respond(outcome, OutputProtocol::OpenAiChat);
+    };
+    let Some(data) = chat_sse(body) else {
+        return respond(outcome, OutputProtocol::OpenAiChat);
+    };
+    let offset = first_model_content_offset(data.as_bytes(), OutputProtocol::OpenAiChat, true);
+    let mut response = ([(header::CONTENT_TYPE, "text/event-stream")], data).into_response();
+    response.extensions_mut().insert(ModelContent);
+    response.extensions_mut().insert(FirstContentOffset(offset));
+    response
+}
+
+fn chat_sse(body: &[u8]) -> Option<String> {
+    let mut response: Value = serde_json::from_slice(body).ok()?;
+    let choices = response.get_mut("choices")?.as_array_mut()?;
+    if choices.is_empty() {
+        return None;
+    }
+    for choice in choices {
+        let fields = choice.as_object_mut()?;
+        let mut delta = fields.remove("message")?;
+        if !delta.is_object() || !fields.get("finish_reason")?.is_string() {
+            return None;
+        }
+        if let Some(tools) = delta.get_mut("tool_calls").and_then(Value::as_array_mut) {
+            for (index, tool) in tools.iter_mut().enumerate() {
+                tool.as_object_mut()?.entry("index").or_insert(json!(index));
+            }
+        }
+        fields.insert("delta".into(), delta);
+    }
+    response["object"] = json!("chat.completion.chunk");
+    Some(format!("data: {response}\n\ndata: [DONE]\n\n"))
 }
 
 /// 流式 Responses 客户端：把放行（或允许降级直通）后的完整响应重放为 Responses SSE 事件。
@@ -1061,6 +1201,9 @@ fn respond_responses_sse(outcome: ManagedOutcome) -> Response {
     let Ok(resp) = serde_json::from_slice::<serde_json::Value>(body) else {
         return respond(outcome, OutputProtocol::OpenAiResponses);
     };
+    if !resp.is_object() {
+        return respond(outcome, OutputProtocol::OpenAiResponses);
+    }
     let body = responses_sse(&resp);
     let first_content =
         first_model_content_offset(body.as_bytes(), OutputProtocol::OpenAiResponses, true);
@@ -1399,14 +1542,30 @@ fn history_conversation_id(request: &CanonicalRequest, format: &Format) -> Optio
             "responses"
         }
     };
-    let prefix = serde_json::to_vec(&(
-        &request.model,
-        &request.instructions,
-        &request.messages[..=first_user],
-    ))
-    .ok()?;
+    // The opening user message can contain a multi-megabyte data URI.
+    // Hash in place without materializing a second copy of the prefix.
+    struct Digest(std::collections::hash_map::DefaultHasher);
+    impl std::io::Write for Digest {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.write(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
     static HASHER: LazyLock<RandomState> = LazyLock::new(RandomState::new);
-    Some(format!("history:{route}:{:016x}", HASHER.hash_one(prefix)))
+    let mut digest = Digest(HASHER.build_hasher());
+    serde_json::to_writer(
+        &mut digest,
+        &(
+            &request.model,
+            &request.instructions,
+            &request.messages[..=first_user],
+        ),
+    )
+    .ok()?;
+    Some(format!("history:{route}:{:016x}", digest.0.finish()))
 }
 
 fn header_id<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -1772,9 +1931,12 @@ fn to_canonical_responses(r: OpenAiResponsesRequest) -> Result<CanonicalRequest,
             });
             continue;
         }
-        let content = match item.get("content") {
-            Some(serde_json::Value::String(s)) => vec![serde_json::Value::String(s.clone())],
-            Some(serde_json::Value::Array(a)) => a.clone(),
+        let content = match item {
+            Value::Object(mut fields) => match fields.remove("content") {
+                Some(text @ Value::String(_)) => vec![text],
+                Some(Value::Array(parts)) => parts,
+                _ => vec![],
+            },
             _ => vec![],
         };
         messages.push(CanonicalMessage {
@@ -1798,9 +1960,8 @@ fn to_canonical_responses(r: OpenAiResponsesRequest) -> Result<CanonicalRequest,
         output_limits: OutputLimits {
             max_output_tokens: r.max_output_tokens,
         },
-        // 上游一律非流式：发送检查目前只支持 openai-chat 的流式，Responses 流式请求会被 withhold。
-        // 客户端要求流式时，由 `respond_responses_sse` 在 before_release 放行后重放为 SSE，
-        // 保持“检查通过前不释放任何内容”的语义。
+        // Only the independent native streaming path opts back into SSE.
+        // Managed responses remain buffered for the release check.
         stream: false,
         // Responses 的结构化输出在 text.format，不在 response_format（Chat 字段）。
         response_format: r.text,
@@ -1851,12 +2012,8 @@ fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
         } => {
             // 上游状态码与 Content-Type 原样透传（错误不伪装 200）。
             let code = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
-            let mut response = (
-                code,
-                [(header::CONTENT_TYPE, content_type.as_str())],
-                body.to_vec(),
-            )
-                .into_response();
+            let mut response =
+                (code, [(header::CONTENT_TYPE, content_type.as_str())], body).into_response();
             response.extensions_mut().insert(ModelContent);
             response
         }
@@ -1868,7 +2025,7 @@ fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
             .status(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY))
             .header(header::CONTENT_TYPE, content_type.as_str())
             .header("x-pc-degraded", "passthrough_without_memory")
-            .body(axum::body::Body::from(body.to_vec()))
+            .body(axum::body::Body::from(body))
         {
             Ok(mut response) => {
                 response.extensions_mut().insert(ModelContent);
@@ -2189,15 +2346,22 @@ pub(crate) mod tests {
         let mock = mock.with_state(received.clone());
         let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
         let state = Arc::new(AppState {
-            executor: Arc::new(Executor::new(
-                crate::link::CoreLink::Http(HttpGateClient::with_token(&base, None)),
-                pc_gateway_transport::GatewayTransport::new(
-                    pc_gateway_transport::ReqwestTransport::new(std::time::Duration::from_secs(
-                        120,
-                    )),
+            models: std::sync::OnceLock::from(crate::ModelRoutes {
+                executor: Executor::new(
+                    crate::link::CoreLink::Http(HttpGateClient::with_token(&base, None)),
+                    pc_gateway_transport::GatewayTransport::new(
+                        pc_gateway_transport::ReqwestTransport::new(
+                            std::time::Duration::from_secs(120),
+                        ),
+                    ),
+                    std::num::NonZeroU32::new(2).unwrap(),
                 ),
-                std::num::NonZeroU32::new(2).unwrap(),
-            )),
+                max_body_bytes: 1024 * 1024,
+                prefix_extraction: false,
+                budget: None,
+                steering_omissions: Default::default(),
+                degradation_allowed: false,
+            }),
             telemetry: Arc::new(crate::telemetry::Telemetry::new(
                 evidence.clone(),
                 exporter,
@@ -2217,17 +2381,14 @@ pub(crate) mod tests {
             inject_code: false,
             sediment: false,
             steering,
-            prefix_extraction: false,
             default_scope: "test".into(),
-            max_body_bytes: 1024 * 1024,
             target_posture: TargetPosture::Bound,
             degrade: pc_gateway_core::DegradePolicy::Pause,
-            degradation_allowed: false,
         });
         let router = crate::middleware::apply_chain(
-            crate::router(state, crate::proxy::ProxyState::from_env()),
+            crate::router(state.clone(), crate::proxy::ProxyState::from_env()),
             vec![
-                crate::middleware::ResourceLimits::new(1024 * 1024, 1024 * 1024, 1),
+                crate::middleware::ResourceLimits::new(state, 1024 * 1024, 1),
                 Arc::new(crate::middleware::RequestId),
             ],
         );
@@ -2799,13 +2960,25 @@ pub(crate) mod tests {
         use pc_gateway_core::{Executor, HttpGateClient};
         let evidence = Arc::new(pc_gateway_evidence::NoopEvidenceSink);
         Arc::new(AppState {
-            executor: Arc::new(Executor::new(
-                crate::link::CoreLink::Http(HttpGateClient::with_token("http://127.0.0.1:9", None)),
-                pc_gateway_transport::GatewayTransport::new(
-                    pc_gateway_transport::ReqwestTransport::new(std::time::Duration::from_secs(1)),
+            models: std::sync::OnceLock::from(crate::ModelRoutes {
+                executor: Executor::new(
+                    crate::link::CoreLink::Http(HttpGateClient::with_token(
+                        "http://127.0.0.1:9",
+                        None,
+                    )),
+                    pc_gateway_transport::GatewayTransport::new(
+                        pc_gateway_transport::ReqwestTransport::new(
+                            std::time::Duration::from_secs(1),
+                        ),
+                    ),
+                    std::num::NonZeroU32::new(1).unwrap(),
                 ),
-                std::num::NonZeroU32::new(1).unwrap(),
-            )),
+                max_body_bytes: 1024 * 1024,
+                prefix_extraction: true,
+                budget: None,
+                steering_omissions: Default::default(),
+                degradation_allowed: false,
+            }),
             telemetry: Arc::new(crate::telemetry::Telemetry::new(
                 evidence.clone(),
                 None,
@@ -2825,12 +2998,9 @@ pub(crate) mod tests {
             inject_code: false,
             sediment: false,
             steering: None,
-            prefix_extraction: true,
             default_scope: "test".into(),
-            max_body_bytes: 1024 * 1024,
             target_posture: TargetPosture::Bound,
             degrade: pc_gateway_core::DegradePolicy::Pause,
-            degradation_allowed: false,
         })
     }
 

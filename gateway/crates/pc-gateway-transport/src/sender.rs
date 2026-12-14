@@ -22,11 +22,11 @@ use tokio::sync::mpsc;
 /// 一次发送里最多有这么多块响应正文在等调用方取走；取走之前传输器不再读上游。
 const LIVE_CHUNKS: usize = 16;
 
-/// 把响应正文在到达时交给调用方的出口。只有 Core 在 before_send 许可提前交付时，执行器才把它放进
-/// [`AdmittedSend`]。传输器只转发原样交付的 200 SSE 响应；其他响应仍然只随 [`SendOutcome`] 整体返回。
+/// 独立路由或取得 Core 提前交付许可后，执行器将此出口放进 [`AdmittedSend`]。
+/// 传输器只转发原样交付的 200 SSE 响应；其他响应随 [`SendOutcome`] 整体返回。
 #[derive(Debug, Clone)]
 pub struct LiveOutput {
-    chunks: mpsc::Sender<Bytes>,
+    chunks: mpsc::Sender<(Bytes, bool)>,
     shared: Arc<LiveShared>,
 }
 
@@ -34,8 +34,9 @@ pub struct LiveOutput {
 /// 完整结束与中途停止。
 #[derive(Debug)]
 pub struct LiveResponse {
-    chunks: mpsc::Receiver<Bytes>,
+    chunks: mpsc::Receiver<(Bytes, bool)>,
     shared: Arc<LiveShared>,
+    protocol_end: bool,
 }
 
 #[derive(Debug, Default)]
@@ -56,6 +57,7 @@ impl LiveOutput {
             LiveResponse {
                 chunks: receiver,
                 shared,
+                protocol_end: false,
             },
         )
     }
@@ -72,10 +74,14 @@ impl LiveOutput {
 
     /// 交出一块响应正文，等到调用方有位置接收。调用方已经不再接收时直接返回，不算传输失败。
     pub async fn forward(&self, content_type: &str, chunk: Bytes) {
+        self.forward_observed(content_type, chunk, false).await;
+    }
+
+    pub(crate) async fn forward_observed(&self, content_type: &str, chunk: Bytes, end: bool) {
         self.shared
             .content_type
             .get_or_init(|| content_type.to_owned());
-        let _ = self.chunks.send(chunk).await;
+        let _ = self.chunks.send((chunk, end)).await;
     }
 }
 
@@ -92,11 +98,21 @@ impl LiveProgress {
 
 impl LiveResponse {
     pub async fn next(&mut self) -> Option<Bytes> {
-        self.chunks.recv().await
+        std::future::poll_fn(|cx| self.poll_next(cx)).await
     }
 
     pub fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
-        self.chunks.poll_recv(cx)
+        self.chunks.poll_recv(cx).map(|result| {
+            result.map(|(chunk, end)| {
+                self.protocol_end |= end;
+                chunk
+            })
+        })
+    }
+
+    /// A terminal event has reached the receiver, including its terminating blank line.
+    pub fn protocol_end(&self) -> bool {
+        self.protocol_end
     }
 
     /// 上游响应的 Content-Type；第一块到达之前为 `None`。
@@ -123,11 +139,12 @@ pub struct AdmittedSend {
     pub headers: Vec<(String, String)>,
     /// 上游流式（SSE）接收：逐块读入并计量，strict 语义不变。
     pub stream: bool,
-    /// Core 许可提前交付时的响应出口；`None` 时响应只整体返回。
+    /// 独立路由或获准提前交付时的响应出口；`None` 时响应只整体返回。
     pub live: Option<LiveOutput>,
 }
 
-/// 原始响应 + 传输结果，交给 output/check 后才允许释放。
+/// 受管路由保留待检查的原始响应。独立流式路由已经交付原始字节，
+/// body 仅携带抽取所需的终态 JSON，无法留存时为空对象。
 #[derive(Debug)]
 pub struct RawResponse {
     pub status: u16,
@@ -165,6 +182,16 @@ pub enum SendOutcome {
 pub enum NotSentReason {
     #[error("connection refused before request sent")]
     ConnectRefused,
+    #[error("upstream certificate issuer not trusted")]
+    TlsUntrusted,
+    #[error("upstream certificate expired")]
+    TlsExpired,
+    #[error("upstream certificate hostname mismatch")]
+    TlsHostname,
+    #[error("upstream TLS handshake failed")]
+    TlsHandshake,
+    #[error("upstream proxy connection failed")]
+    ProxyFailed,
     #[error("request rejected before body accepted")]
     RejectedLocally,
 }
@@ -189,6 +216,13 @@ pub struct TransportObservation {
     pub response_first_byte_ms: Option<u64>,
     pub response_complete_ms: Option<u64>,
     pub anthropic_usage: Option<serde_json::Value>,
+    /// Protocol completion, independent of downstream delivery and capture.
+    pub stream_complete: Option<bool>,
+    /// Whether a completed step ends the user turn. Unknown when terminal
+    /// evidence is missing, even if the protocol itself completed.
+    pub stream_terminal: Option<bool>,
+    /// Last valid cumulative usage parsed before interruption or EOF.
+    pub stream_usage: Option<serde_json::Value>,
 }
 
 /// 传输器抽象；实现保证只发送 `AdmittedSend`（类型上无法构造未准入的发送）。

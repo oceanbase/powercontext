@@ -5421,3 +5421,254 @@ async fn a_degraded_delivery_is_never_captured() {
     assert_eq!(transport.sends.lock().unwrap().len(), 1);
     assert!(gate.captured.lock().unwrap().is_empty());
 }
+
+fn independent_memory(text: &str) -> Result<PrepareContextResult, GateError> {
+    Ok(PrepareContextResult::Plain(PreparedContext {
+        schema: pc_gateway_types::PREPARED_CONTEXT_SCHEMA.into(),
+        status: "ready".into(),
+        content: Some(text.into()),
+        content_bytes: text.len() as u64,
+    }))
+}
+
+#[tokio::test(start_paused = true)]
+async fn independent_tool_turn_keeps_the_same_prefix_until_terminal_and_never_checks() {
+    let mut responses = (0..19)
+        .map(|_| chat_tool_call_response())
+        .collect::<Vec<_>>();
+    responses.extend([chat_final_response("done"), chat_final_response("new")]);
+    let (executor, renderer, transport, gate) = harness(vec![], responses, 2);
+    let executor = executor.with_independent(true).with_core_enforcement(false);
+    gate.prepare_queue.lock().unwrap().extend([
+        independent_memory("snapshot A"),
+        independent_memory("snapshot B"),
+    ]);
+    let r = RendererRef(renderer);
+    for i in 0..20 {
+        let mut request = tool_loop_call("make the change", i, false);
+        request.sediment = true;
+        request.capture_prefix = true;
+        let outcome = executor
+            .run(
+                RequestControl::without_deadline(None),
+                request,
+                &r,
+                &NoopEvidenceSink,
+            )
+            .await;
+        assert!(matches!(
+            outcome,
+            ManagedOutcome::Released { binding: None, .. }
+        ));
+        tokio::time::advance(std::time::Duration::from_secs(310)).await;
+    }
+    executor.drain_captures().await;
+    assert_eq!(gate.capture_requests.load(Ordering::SeqCst), 1);
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+    let handle = gate.captured_metadata.lock().unwrap()[0]["prefix_handle"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let prefix = executor.prefix(&handle, "project:test").unwrap();
+    assert_eq!(prefix.request_body, transport.sends.lock().unwrap()[19]);
+    assert!(!gate.captured.lock().unwrap()[0].1.contains("snapshot A"));
+    assert!(executor.prefix(&handle, "another-scope").is_none());
+    let request = tool_loop_call("make the change", 0, false);
+    executor
+        .run(
+            RequestControl::without_deadline(None),
+            request,
+            &r,
+            &NoopEvidenceSink,
+        )
+        .await;
+    let sent = transport.sends.lock().unwrap();
+    for (ix, payload) in sent.iter().enumerate() {
+        let body: serde_json::Value = serde_json::from_slice(payload).unwrap();
+        let name = if ix == 20 { "B" } else { "A" };
+        assert_eq!(
+            body["messages"][0]["content"],
+            format!("snapshot {name}\n\nmake the change")
+        );
+    }
+    assert!(gate.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn independent_concurrent_prepare_is_shared() {
+    let (executor, renderer, _, gate) = harness(
+        vec![],
+        vec![chat_tool_call_response(), chat_tool_call_response()],
+        1,
+    );
+    let executor = executor.with_independent(true).with_core_enforcement(false);
+    let hold = Arc::new(tokio::sync::Notify::new());
+    gate.prepare_holds
+        .lock()
+        .unwrap()
+        .push_back(Some(hold.clone()));
+    let r = RendererRef(renderer);
+    let run = || {
+        executor.run(
+            RequestControl::without_deadline(None),
+            tool_loop_call("hello", 0, false),
+            &r,
+            &NoopEvidenceSink,
+        )
+    };
+    let wait = async {
+        tokio::task::yield_now().await;
+        assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+        hold.notify_one();
+    };
+    let (a, b, _) = tokio::join!(run(), run(), wait);
+    assert!(
+        matches!(a, ManagedOutcome::Released { .. })
+            && matches!(b, ManagedOutcome::Released { .. })
+    );
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn independent_capture_retries_only_the_same_source_and_handle_after_unknown_write() {
+    let (executor, renderer, transport, gate) =
+        harness(vec![], vec![chat_final_response("answer")], 1);
+    let executor = executor.with_independent(true).with_core_enforcement(false);
+    let hold = Arc::new(tokio::sync::Notify::new());
+    *gate.capture_hold.lock().unwrap() = Some(hold.clone());
+    *gate.capture_error.lock().unwrap() = Some(GateError::GateUnavailable("lost ack".into()));
+    let mut request = tool_loop_call("hello", 0, false);
+    request.sediment = true;
+    request.capture_prefix = true;
+    let r = RendererRef(renderer);
+    let result = executor
+        .run(
+            RequestControl::without_deadline(None),
+            request,
+            &r,
+            &NoopEvidenceSink,
+        )
+        .await;
+    assert!(matches!(result, ManagedOutcome::Released { .. }));
+    *gate.capture_hold.lock().unwrap() = None;
+    hold.notify_one();
+    executor.drain_captures().await;
+    let captured = gate.captured.lock().unwrap();
+    let metadata = gate.captured_metadata.lock().unwrap();
+    assert_eq!(captured.len(), 2);
+    assert_eq!(captured[0], captured[1]);
+    assert_eq!(metadata[0], metadata[1]);
+    assert!(metadata[0].get("prefix_handle").is_some());
+    assert_eq!(executor.capture_stats().accepted, 1);
+    assert_eq!(transport.sends.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn independent_does_not_retry_invalid_certificates_or_override_required_checks() {
+    for reason in [
+        pc_gateway_transport::NotSentReason::TlsUntrusted,
+        pc_gateway_transport::NotSentReason::TlsHostname,
+    ] {
+        let (executor, renderer, transport, _) =
+            harness(vec![], vec![SendOutcome::NotSent(reason)], 3);
+        let result = executor
+            .with_core_enforcement(false)
+            .with_independent(true)
+            .run(
+                request_control(),
+                call(),
+                &RendererRef(renderer),
+                &NoopEvidenceSink,
+            )
+            .await;
+        assert!(matches!(result, ManagedOutcome::NotSent { attempts: 1 }));
+        assert_eq!(transport.sends.lock().unwrap().len(), 1);
+    }
+    for required in [false, true] {
+        let (executor, renderer, transport, gate) = harness(
+            vec![Ok(result(
+                CheckPhase::BeforeSend,
+                CheckDecision::Block,
+                &[],
+            ))],
+            vec![],
+            1,
+        );
+        let executor = executor
+            .with_independent(true)
+            .with_target_binding(required)
+            .with_core_enforcement(!required);
+        let outcome = executor
+            .run(
+                request_control(),
+                call(),
+                &RendererRef(renderer),
+                &NoopEvidenceSink,
+            )
+            .await;
+        assert!(matches!(outcome, ManagedOutcome::Blocked { .. }));
+        assert_eq!(gate.seen.lock().unwrap().len(), 1);
+        assert!(transport.sends.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn independent_capture_preserves_turn_order_without_blocking_other_scopes() {
+    let (executor, renderer, _, gate) = harness(
+        vec![],
+        vec![
+            chat_final_response("one"),
+            chat_final_response("two"),
+            chat_final_response("three"),
+        ],
+        1,
+    );
+    let executor = executor.with_independent(true).with_core_enforcement(false);
+    let r = RendererRef(renderer);
+    let submit = |scope: &str, prompt: &str| {
+        let mut request = tool_loop_call(prompt, 0, false);
+        request.scope_id = scope.to_owned();
+        request.sediment = true;
+        request.inject_context = false;
+        executor.run(
+            RequestControl::without_deadline(None),
+            request,
+            &r,
+            &NoopEvidenceSink,
+        )
+    };
+    let hold = Arc::new(tokio::sync::Notify::new());
+    *gate.capture_hold.lock().unwrap() = Some(hold.clone());
+    let wait_for = |n| {
+        let gate = &gate;
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while gate.capture_requests.load(Ordering::SeqCst) < n {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+    };
+    assert!(matches!(
+        submit("first", "alpha").await,
+        ManagedOutcome::Released { .. }
+    ));
+    wait_for(1).await;
+    *gate.capture_hold.lock().unwrap() = None;
+    assert!(matches!(
+        submit("first", "beta").await,
+        ManagedOutcome::Released { .. }
+    ));
+    assert!(matches!(
+        submit("second", "gamma").await,
+        ManagedOutcome::Released { .. }
+    ));
+    wait_for(2).await;
+    assert!(gate.captured.lock().unwrap()[1].1.contains("gamma"));
+    hold.notify_one();
+    executor.drain_captures().await;
+    assert!(gate.captured.lock().unwrap()[2].1.contains("beta"));
+    assert_eq!(executor.capture_stats().accepted, 3);
+}

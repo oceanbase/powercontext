@@ -22,6 +22,7 @@
 
 mod claude;
 mod reqwest_transport;
+mod response;
 mod sender;
 mod subscription;
 

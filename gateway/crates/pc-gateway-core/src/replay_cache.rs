@@ -23,8 +23,29 @@ use crate::turn_message::last_user_index;
 use pc_gateway_protocol::CanonicalRequest;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::VecDeque;
-use std::hash::{Hash, Hasher};
-use std::sync::Mutex;
+use std::hash::Hasher;
+use std::sync::{Arc, Mutex, Weak};
+use tokio::sync::Mutex as AsyncMutex;
+type TurnKey = (String, String, u64);
+
+/// A cancelled owner releases its lock. Other turns never wait for a slow prepare.
+#[derive(Default)]
+pub(crate) struct PreparationLocks {
+    active: Mutex<std::collections::HashMap<TurnKey, Weak<AsyncMutex<()>>>>,
+}
+
+impl PreparationLocks {
+    pub(crate) fn get(&self, scope: &str, id: &str, anchor: u64) -> Arc<AsyncMutex<()>> {
+        let mut active = lock(&self.active);
+        active.retain(|_, guard| guard.strong_count() != 0);
+        let entry = active.entry((scope.into(), id.into(), anchor)).or_default();
+        entry.upgrade().unwrap_or_else(|| {
+            let guard = Arc::new(AsyncMutex::new(()));
+            *entry = Arc::downgrade(&guard);
+            guard
+        })
+    }
+}
 
 /// 条目总上限与每个会话的锚点上限：超出后按写入顺序淘汰最旧的条目。
 const MAX_ENTRIES: usize = 1024;
@@ -55,12 +76,23 @@ pub(crate) struct ReplayCache {
 }
 
 /// 消息锚点：截至最后一条用户消息（含）的原始消息摘要；没有用户消息时为 `None`。
-pub(crate) fn message_anchor(request: &CanonicalRequest) -> Option<u64> {
+pub fn message_anchor(request: &CanonicalRequest) -> Option<u64> {
     let last_user = last_user_index(request)?;
-    let prefix = serde_json::to_string(&request.messages[..=last_user]).ok()?;
-    let mut hasher = DefaultHasher::new();
-    prefix.hash(&mut hasher);
-    Some(hasher.finish())
+    // Stream the canonical representation into the digest. A second copy of
+    // every data URI or tool result would be retained just to hash the prefix.
+    struct Digest(DefaultHasher);
+    impl std::io::Write for Digest {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.write(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut digest = Digest(DefaultHasher::new());
+    serde_json::to_writer(&mut digest, &request.messages[..=last_user]).ok()?;
+    Some(digest.0.finish())
 }
 
 impl ReplayCache {
@@ -80,6 +112,18 @@ impl ReplayCache {
                 e.scope_id == scope_id && e.conversation_id == conversation_id && e.anchor == anchor
             })
             .map(|e| e.prepared.clone())
+    }
+
+    pub(crate) fn omit(&self, scope: &str, id: &str, anchor: u64) {
+        if let Some(entry) = lock(&self.entries).iter_mut().find(|entry| {
+            entry.scope_id == scope && entry.conversation_id == id && entry.anchor == anchor
+        }) {
+            entry.prepared = None;
+        }
+    }
+
+    pub(crate) fn forget_scope(&self, scope: &str) {
+        lock(&self.entries).retain(|e| e.scope_id != scope);
     }
 
     /// 丢弃一个锚点的结果，例如它的复用证明已不能通过 check；下一次请求重新准备。

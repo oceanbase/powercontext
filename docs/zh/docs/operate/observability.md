@@ -226,8 +226,8 @@ Rust 网关在 `/gateway/metrics` 导出进程级 OpenMetrics，独立运行时�
 - `tokens_total` 在调用完成时按完整性汇总已知及经对账的用量。此时 `tokens_missing_total` 统计缺失的用量。
   查看上游活动时，使用
   `attempt_tokens_total{direction}` 查看 Token 总量，使用
-  `attempt_token_observations_total{direction,observation}` 查看覆盖情况。两项指标均在尝试报告完整适配器
-  响应（`delivered` 或 `upstream_error`）时更新。适配器响应也可来自非 HTTP 传输。
+  `attempt_token_observations_total{direction,observation}` 查看覆盖情况。两项指标统计完整适配器响应
+  （`delivered` 或 `upstream_error`）以及中断前已收到合法用量的尝试。适配器响应也可来自非 HTTP 传输。
   四个方向为 `input`、`output`、`cache_read` 和 `cache_write`。每个方向分别统计服务商报告了该值的响应
   （`known`，含明确报告的零）和其他完整响应（`missing`）。OpenAI 协议报告的输入数量包含缓存读取，
   缓存写入数量可能未知。
@@ -247,6 +247,21 @@ Rust 网关在 `/gateway/metrics` 导出进程级 OpenMetrics，独立运行时�
   （`paired`）、缓存读取已知的响应（`read_known`）以及缓存读取大于零的响应（`hit`）。
   `cache_reuse_tokens_total` 按 `direction` 汇总同一批配对响应的输入与缓存读取 Token。
   `delivery_events_total` 按 `boundary` 统计观测到的本地交付节点。
+- 独立路由用 `protocol_responses_total{route,result}` 区分模型协议终态与 HTTP 完成。
+  `delivered_cache_responses_total{population}` 统计协议成功且本地交付完成的模型步骤。请求命中率取
+  `hit / read_known`，配对覆盖率取 `paired / complete`。同组配对样本的
+  `delivered_cache_tokens_total{direction}` 分别记录 `input`、`cache_read` 与 `uncached`。
+  缓存读取占比用缓存读取总量除以输入总量，分母为零时显示暂无数据。
+- `provider_tokens_total{purpose,direction}` 按 `main`、`internal`、`recall_aux` 和 `prefix_extract`
+  分列上游尝试中已知的用量。`provider_token_observations_total{purpose,direction,observation}` 统计
+  `input`、`output`、`cache_read`、`cache_write` 的已知值（`known`）与缺失值（`missing`），
+  包含中断的尝试，排除明确未发出的尝试。`provider_cache_responses_total{purpose,population}` 与
+  `provider_cache_tokens_total{purpose,direction}` 按用途统计完整适配器响应，包含上游错误。
+  样本分类和配对 Token 方向与交付指标相同。配对要求输入与缓存读取均已知，且缓存读取不大于输入。
+  核算任务总成本时还要计入 Core 观察到的普通抽取，同一次前缀抽取只计一次。
+- `capture_events_total{event}` 分别报告 `queued`、`started`、`retry`、`accepted`、`skipped`、`failed`、
+  `prefix_saved`、`prefix_found` 和 `prefix_missing`。找到句柄仅说明本地存在可用条目。
+  用 `capture_queue_wait_ms_total` 的增量除以同期 `started` 的增量得到平均排队毫秒数。
 - `context_disambiguation_enabled` 报告进程生效的配置（1 为开启，0 为关闭）。
   `main_call_duration_ms{route}` 以毫秒记录已完成的主调用流程，包含工具续轮。
   `recall_queries_total{route,path}` 对符合条件的用户回合按首次路径计一次。

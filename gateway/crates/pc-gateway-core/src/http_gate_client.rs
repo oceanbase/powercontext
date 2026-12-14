@@ -208,6 +208,11 @@ impl GateClient for HttpGateClient {
             .await
     }
 
+    async fn source_limits(&self) -> Result<serde_json::Value, GateError> {
+        self.request(reqwest::Method::GET, "/v1/source-limits", None, true, false)
+            .await
+    }
+
     async fn access_principal(&self) -> Result<serde_json::Value, GateError> {
         self.request(reqwest::Method::GET, "/v1/access/me", None, true, false)
             .await

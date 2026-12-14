@@ -18,12 +18,13 @@
 //! Compatible mode retains explicitly configured URLs and the host-requested,
 //! non-enforcing-only memory-free degradation path. Uncertain sends never retry.
 
+use crate::capture::{CaptureQueue, CaptureStats, PendingTurn};
 use crate::disambiguation::{
     auxiliary_request, parse_decision, references_provider_history, RecallDecision,
 };
 use crate::evidence::CallRecorder;
 use crate::lifecycle::Execution;
-use crate::prefix_store::{PrefixEntry, PrefixOutput, PrefixStore};
+use crate::prefix_store::{PrefixEntry, PrefixStore};
 use crate::replay_cache::{message_anchor, PreparedBlock, ReplayCache, MAX_REPLAY_MS};
 use crate::transcript::turn_transcript;
 use crate::turn::{TurnCounterSnapshot, TurnCounters};
@@ -37,14 +38,14 @@ use pc_gateway_evidence::{
     AttemptEvidence, CallEvidence, CallStage, ClientRoute, EvidenceSink, PrepareResult,
     RecallQueryPath, RecallRewriteResult, StageTimer, UsageMapping,
 };
-use pc_gateway_protocol::{turn_kind, CanonicalRequest, Role, WireRenderer};
+use pc_gateway_protocol::{turn_kind, CanonicalRequest, WireRenderer};
 use pc_gateway_transport::{
     AdmittedSend, RawResponse, SendIndeterminateReason, SendOutcome, Transport,
 };
 use pc_gateway_types::{
-    parse_rfc3339_ms, CaptureContentSource, CaptureContentSourcesRequest, CheckDecision,
-    CheckPhase, ContextCheckRequest, ContextCheckResult, ModelJsonPayload, ModelJsonTextLocation,
-    PrepareContextRequest, PreparedContextLocation, TurnKind,
+    parse_rfc3339_ms, CheckDecision, CheckPhase, ContextCheckRequest, ContextCheckResult,
+    ModelJsonPayload, ModelJsonTextLocation, PrepareContextRequest, PreparedContextLocation,
+    TurnKind,
 };
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -67,9 +68,8 @@ pub struct ManagedCall {
     pub target_profile: String,
     pub request: CanonicalRequest,
     pub target_protocol: String,
-    /// Explicitly configured local upstream target. Used as the send destination
-    /// only when the Core verdict predates target binding (no approved endpoint);
-    /// when Core approves an endpoint it wins, and this value is not consulted.
+    /// The configured local target for independent execution and compatible
+    /// unbound calls. A managed Core-approved endpoint always takes precedence.
     pub target_url: String,
     /// A subscription credential may only accompany its own approved destination.
     pub credential_target: Option<String>,
@@ -212,7 +212,12 @@ impl RecallPolicy<'_> {
 }
 
 pub struct Executor<G, T> {
-    gate: G,
+    gate: Arc<G>,
+    independent: bool,
+    captures: CaptureQueue,
+    /// Single-flight preparation per active turn. No lock is held during model I/O.
+    pending: crate::replay_cache::PreparationLocks,
+    prepare_backoff: Mutex<Option<tokio::time::Instant>>,
     transport: T,
     max_attempts: NonZeroU32,
     model_admission: ModelAdmission,
@@ -224,7 +229,7 @@ pub struct Executor<G, T> {
     capture_batch: Option<usize>,
     require_privacy_coverage: bool,
     require_target_binding: bool,
-    prefixes: PrefixStore,
+    prefixes: Arc<PrefixStore>,
     turn_counters: TurnCounters,
     context_disambiguation: bool,
 }
@@ -315,12 +320,16 @@ impl Admission {
 
 impl<G, T> Executor<G, T>
 where
-    G: GateClient,
+    G: GateClient + 'static,
     T: Transport,
 {
     pub fn new(gate: G, transport: T, max_attempts: NonZeroU32) -> Self {
         Self {
-            gate,
+            gate: Arc::new(gate),
+            independent: false,
+            captures: CaptureQueue::default(),
+            pending: Default::default(),
+            prepare_backoff: Mutex::new(None),
             transport,
             max_attempts,
             model_admission: ModelAdmission::default(),
@@ -331,10 +340,40 @@ where
             capture_batch: Some(128),
             require_privacy_coverage: true,
             require_target_binding: false,
-            prefixes: PrefixStore::default(),
+            prefixes: Arc::default(),
             turn_counters: TurnCounters::default(),
             context_disambiguation: false,
         }
+    }
+
+    /// Enable only after verifying independent execution in the configured Core's capabilities.
+    /// Binding and enforcement always take precedence, regardless of builder order.
+    pub fn with_independent(mut self, enabled: bool) -> Self {
+        self.independent = enabled;
+        self
+    }
+
+    pub fn independent(&self) -> bool {
+        self.independent && !self.require_target_binding && !self.require_privacy_coverage
+    }
+
+    pub fn with_memory_budget(mut self, budget: Arc<tokio::sync::Semaphore>) -> Self {
+        self.captures.budget = Some(budget.clone());
+        self.prefixes = Arc::new(PrefixStore::with_budget(budget));
+        self
+    }
+
+    pub fn capture_stats(&self) -> CaptureStats {
+        self.captures.snapshot()
+    }
+
+    pub async fn drain_captures(&self) {
+        self.captures.drain().await;
+    }
+
+    pub fn with_model_admission(mut self, admission: ModelAdmission) -> Self {
+        self.model_admission = admission;
+        self
     }
 
     /// Enforce Core target resolution on initial and retry admission, independently
@@ -424,10 +463,9 @@ where
         Ok(result)
     }
 
-    /// Apply the deployment/Core input intersection. Increasing configuration
-    /// cannot bypass the currently supported complete-body parser ceiling.
+    /// Set the deployment input budget. Managed calls also enforce the Core parser limit.
     pub fn with_input_limit(mut self, limit: usize) -> Self {
-        self.max_input_bytes = limit.min(pc_gateway_types::CONTEXT_CHECK_BODY_LIMIT);
+        self.max_input_bytes = limit;
         self
     }
 
@@ -591,7 +629,9 @@ where
                 && !call.internal)
                 .then_some(evidence),
         };
-        let (payload, admission, model_payload) = loop {
+        let independent = self.independent();
+        let list_key = renderer.message_list_key();
+        let (payload, mut managed) = loop {
             if let Err(stop) = execution.checkpoint() {
                 return stop;
             }
@@ -615,7 +655,7 @@ where
             if let Err(stop) = execution.checkpoint() {
                 return stop;
             }
-            let payload = match renderer.render(&call.request, None) {
+            let mut payload = match renderer.render(&call.request, None) {
                 Ok(p) => p,
                 Err(e) => {
                     return ManagedOutcome::Blocked {
@@ -627,10 +667,38 @@ where
                 return stop;
             }
             // Measure every rendered body, including a refreshed prepare result.
-            if payload.bytes.len() > self.max_input_bytes {
+            if independent
+                && payload.bytes.len() > self.max_input_bytes
+                && !call.prepared_contexts.is_empty()
+            {
+                // Never truncate an image, user text or tool output to fit optional recall.
+                call.request = pristine_request.clone();
+                call.prepared_contexts.clear();
+                if let Some((id, anchor)) = replay {
+                    self.replays.omit(&call.scope_id, id, anchor);
+                }
+                if let Ok(original) = renderer.render(&call.request, None) {
+                    payload = original;
+                }
+            }
+            if payload.bytes.len() > self.max_input_bytes
+                || (!independent
+                    && payload.bytes.len() > pc_gateway_types::CONTEXT_CHECK_BODY_LIMIT)
+            {
                 return ManagedOutcome::Blocked {
                     reason_codes: vec!["request_payload_too_large".into()],
                 };
+            }
+            if independent {
+                if call.target_url.is_empty()
+                    || call
+                        .credential_target
+                        .as_ref()
+                        .is_some_and(|url| url != &call.target_url)
+                {
+                    return ManagedOutcome::GatePaused("invalid_independent_target".into());
+                }
+                break (payload, None);
             }
             let payload_body = match String::from_utf8(payload.bytes.clone().to_vec()) {
                 Ok(text) => text,
@@ -734,7 +802,7 @@ where
                     })
                     .fold(0, u64::saturating_add),
             );
-            break (payload, admission, model_payload);
+            break (payload, Some((admission, model_payload)));
         };
 
         // P1-4：发送阶段。每次尝试前验有效期；确定性失败后重新走 check 拿新准入。
@@ -744,7 +812,6 @@ where
             recording.live(live.progress());
         }
         let raw = {
-            let mut current = admission;
             let mut attempt: u32 = 0;
             loop {
                 if let Err(stop) = execution.checkpoint() {
@@ -753,22 +820,24 @@ where
                 attempt += 1;
                 evidence.record_attempt(attempt);
                 // P1-4：发送前验 valid_until（解析失败=0=立即过期，fail-closed）。
-                if now_ms() >= current.valid_until_ms {
+                let current = managed.as_ref().map(|(admission, _)| admission);
+                if current.is_some_and(|a| now_ms() >= a.valid_until_ms) {
                     return ManagedOutcome::AdmissionExpired;
                 }
                 // 提前交付的许可属于这一次准入；重试拿到的新准入各自决定。
                 let send = AdmittedSend {
-                    live: live.clone().filter(|_| current.early_release),
-                    binding: current.binding.clone(),
+                    live: live
+                        .clone()
+                        .filter(|_| current.is_none_or(|a| a.early_release)),
+                    binding: current.map(|a| a.binding.clone()).unwrap_or_default(),
                     payload: payload.bytes.clone(),
                     target_url: current
-                        .target_endpoint
-                        .clone()
+                        .and_then(|a| a.target_endpoint.clone())
                         .unwrap_or_else(|| call.target_url.clone()),
                     headers: call.headers.clone(),
                     stream: call.request.stream,
                 };
-                let sent_binding = current.binding.clone();
+
                 let outcome = match self
                     .send_attempt(
                         send,
@@ -785,7 +854,7 @@ where
                     SendOutcome::Delivered(raw) => {
                         recording.received(&raw);
                         execution.model_send(ModelSendState::ResponseReceived);
-                        break (raw, sent_binding);
+                        break raw;
                     }
                     SendOutcome::IncompleteResponse {
                         reason,
@@ -803,12 +872,21 @@ where
                         recording.not_sent(&reason);
                         execution.model_send(ModelSendState::DefinitelyNotSent);
                         evidence.record_not_sent(attempt, &reason.to_string());
-                        if attempt >= max_attempts {
+                        let retryable = match reason {
+                            pc_gateway_transport::NotSentReason::ConnectRefused => true,
+                            // A managed re-admission may supply a different destination.
+                            pc_gateway_transport::NotSentReason::RejectedLocally => !independent,
+                            _ => false,
+                        };
+                        if attempt >= max_attempts || !retryable {
                             return ManagedOutcome::NotSent { attempts: attempt };
                         }
                         if let Err(stop) = self.attempt_checkpoint(execution) {
                             return stop;
                         }
+                        let Some((current, model_payload)) = managed.as_mut() else {
+                            continue;
+                        };
                         // P1-4：重试前重新准入——撤销在这里被看见。
                         let recheck = ContextCheckRequest::BeforeSend {
                             scope_id: call.scope_id.clone(),
@@ -826,7 +904,7 @@ where
                         }
                         match checked {
                             Ok(r) if r.decision == CheckDecision::Allow => {
-                                current = match Admission::from_allowed(
+                                *current = match Admission::from_allowed(
                                     &r,
                                     &call.target_protocol,
                                     call.credential_target.as_deref(),
@@ -862,12 +940,58 @@ where
         if let Err(stop) = execution.checkpoint() {
             return stop;
         }
-        let (raw, send_binding_for_release) = raw;
         let original_body = raw.body.clone();
-        let raw = match restore_protocol_response(&call.request, renderer, raw) {
+        let raw = match restore_protocol_response(&call.request, renderer, raw, independent) {
             Ok(raw) => raw,
             Err(outcome) => return outcome,
         };
+        let Some((admission, _)) = managed else {
+            if (200..300).contains(&raw.status) {
+                let state = crate::transcript::response_state(&raw.body, list_key);
+                if recording.stream_complete().is_none() {
+                    evidence.record_protocol_completion(state.complete);
+                }
+                if recording.stream_terminal().unwrap_or(state.terminal)
+                    && recording.stream_complete() != Some(false)
+                {
+                    evidence.record_turn_finished();
+                    if let Some((conversation, anchor)) = replay {
+                        self.replays.forget(&call.scope_id, conversation, anchor);
+                    }
+                    if call.sediment && !call.internal && !state.terminal {
+                        // A large response can have a verified terminal event without
+                        // a retained transcript. End replay but never persist a fragment.
+                        self.captures.skip();
+                    } else if call.sediment && !call.internal {
+                        let call_id = execution.lifecycle().observation().call_id().to_owned();
+                        call.request = pristine_request;
+                        // No credentials or model delivery handles in the background queue.
+                        call.headers.retain(|(key, _)| {
+                            key.eq_ignore_ascii_case(crate::UPSTREAM_SESSION_HEADER)
+                        });
+                        call.prepared_contexts.clear();
+                        let pending = PendingTurn {
+                            call,
+                            call_id,
+                            list_key,
+                            sent: payload.bytes,
+                            output: raw.body.clone(),
+                            source_tokens: self.source_tokens,
+                            batch_size: self.capture_batch,
+                        };
+                        self.captures
+                            .submit(pending, self.gate.clone(), self.prefixes.clone());
+                    }
+                }
+            }
+            return ManagedOutcome::Released {
+                binding: None,
+                status: raw.status,
+                content_type: raw.content_type,
+                body: raw.body,
+            };
+        };
+        let send_binding_for_release = admission.binding;
         let release_body = match String::from_utf8(raw.body.clone().to_vec()) {
             Ok(text) => text,
             Err(_) => {
@@ -974,65 +1098,15 @@ where
                                         .map(simple_digest)
                                         .unwrap_or_else(|| simple_digest(&release_body))
                                 });
-                            // Use the entire ordered normalized batch, not only its first part, to
-                            // distinguish terminal captures without depending on provider metadata.
-                            let record_digest = simple_digest(
-                                &serde_json::to_string(&transcript.parts)
-                                    .expect("serializing normalized string parts cannot fail"),
-                            );
-                            let source_id = format!("gw-turn-{digest}-{record_digest}");
-                            // 保留前缀供 Core 复用缓存抽取：句柄写在这一回合最后一段 Source 的元数据里。注入的准备块在
-                            // 前缀里、不在 Source 里，Core 的抽取指令说明标记内的内容不是证据。
-                            let prefix = self.keep_prefix(
+                            let prefix = crate::capture::keep_prefix(
+                                &self.prefixes,
                                 &call,
                                 &pristine_request,
                                 &payload.bytes,
                                 &release_body,
                                 renderer.message_list_key(),
                             );
-                            let count = transcript.parts.len();
-                            let coverage = transcript.coverage;
-                            let sources = transcript
-                                .parts
-                                .into_iter()
-                                .enumerate()
-                                .map(|(index, content)| {
-                                    let mut metadata = serde_json::json!({
-                                        "kind": "gateway_turn",
-                                        "turn_digest": digest,
-                                        "target_profile": call.target_profile,
-                                        "powercontext_capture_coverage": coverage,
-                                    });
-                                    if count > 1 {
-                                        metadata["turn"] = serde_json::json!({
-                                            "source_id": source_id,
-                                            "part": index + 1,
-                                            "parts": count,
-                                        });
-                                    }
-                                    // 第一段使用完整记录标识；相同内容重复写入保持幂等，
-                                    // 不同终止记录具有不同的批次 Source ID。
-                                    let part_id = if index == 0 {
-                                        source_id.clone()
-                                    } else {
-                                        format!("{source_id}-{}of{count}", index + 1)
-                                    };
-                                    if index + 1 == count {
-                                        for (key, value) in prefix.iter().flatten() {
-                                            metadata[*key] = value.clone();
-                                        }
-                                    }
-                                    CaptureContentSource {
-                                        source_id: part_id,
-                                        content,
-                                        metadata: Some(metadata),
-                                    }
-                                })
-                                .collect();
-                            let capture = CaptureContentSourcesRequest {
-                                scope_id: call.scope_id.clone(),
-                                sources,
-                            };
+                            let capture = crate::capture::batch(&call, digest, transcript, prefix);
                             if let Err(stop) = execution.checkpoint() {
                                 return stop;
                             }
@@ -1089,89 +1163,9 @@ where
 
     /// Core 凭句柄取回的前缀（同一 Scope、未过期）。
     pub fn prefix(&self, handle: &str, scope_id: &str) -> Option<std::sync::Arc<PrefixEntry>> {
-        self.prefixes.get(handle, scope_id, now_ms())
-    }
-
-    /// 保留一个回合的终止请求与响应输出，返回要写入 Source 元数据的句柄和前缀规模。只用于可信会话。
-    /// 规模取自终止响应的用量：输入部分在抽取时命中缓存，输出部分作为新输入计费，Core 据此判断复用前缀是否比
-    /// 普通抽取便宜。
-    fn keep_prefix(
-        &self,
-        call: &ManagedCall,
-        pristine: &CanonicalRequest,
-        sent: &bytes::Bytes,
-        release_body: &str,
-        list_key: &str,
-    ) -> Option<Vec<(&'static str, serde_json::Value)>> {
-        if !call.capture_prefix {
-            return None;
-        }
-        // Core's prefix extractors start at the last wire user message. If
-        // that message is a reminder, use ordinary extraction from the
-        // captured Source, whose boundary is the actual prompt.
-        let prompt = last_user_index(pristine)?;
-        let last_user = pristine
-            .messages
-            .iter()
-            .rposition(|message| message.role == Role::User)?;
-        if prompt != last_user {
-            return None;
-        }
-        let conversation_id = call.conversation_id.clone()?;
-        let response: serde_json::Value = serde_json::from_str(release_body).ok()?;
-        let (response_output, input_field, output_field) = match list_key {
-            "input" => (
-                PrefixOutput::Responses(response.get("output")?.as_array()?.clone()),
-                "input_tokens",
-                "output_tokens",
-            ),
-            "messages" => {
-                // Replay only a single completed text choice as a Chat assistant message.
-                let [choice] = response.get("choices")?.as_array()?.as_slice() else {
-                    return None;
-                };
-                let message = choice.get("message")?;
-                let text = message.get("content")?.as_str()?;
-                if choice.get("finish_reason")?.as_str()? != "stop"
-                    || message.get("role")?.as_str()? != "assistant"
-                    || text.trim().is_empty()
-                {
-                    return None;
-                }
-                (
-                    PrefixOutput::Chat(text.to_owned()),
-                    "prompt_tokens",
-                    "completion_tokens",
-                )
-            }
-            _ => return None,
-        };
-        let usage = response.get("usage");
-        let tokens = |field: &str| usage.and_then(|u| u.get(field)).and_then(|v| v.as_u64());
-        let handle = self.prefixes.add(
-            PrefixEntry {
-                scope_id: call.scope_id.clone(),
-                target_profile: call.target_profile.clone(),
-                conversation_id,
-                request_body: sent.clone(),
-                response_output,
-                prepared_contexts: call.prepared_contexts.clone(),
-                session_id: call
-                    .headers
-                    .iter()
-                    .find(|(name, _)| {
-                        name.eq_ignore_ascii_case(crate::prefix_store::UPSTREAM_SESSION_HEADER)
-                    })
-                    .map(|(_, value)| value.clone()),
-            },
-            now_ms(),
-        )?;
-        let mut fields = vec![("prefix_handle", handle.into())];
-        if let (Some(input), Some(output)) = (tokens(input_field), tokens(output_field)) {
-            fields.push(("prefix_input_tokens", input.into()));
-            fields.push(("prefix_output_tokens", output.into()));
-        }
-        Some(fields)
+        let entry = self.prefixes.get(handle, scope_id, now_ms());
+        self.captures.prefix_lookup(entry.is_some());
+        entry
     }
 
     /// 用户回合准备并注入；非用户回合只复用本轮已准备的块，不发起新的查询。
@@ -1190,6 +1184,15 @@ where
         recording: &mut CallRecorder<'_>,
         execution: &Execution,
     ) {
+        let _preparing = match replay {
+            Some((id, anchor)) if self.independent() => Some(
+                self.pending
+                    .get(&call.scope_id, id, anchor)
+                    .lock_owned()
+                    .await,
+            ),
+            _ => None,
+        };
         let cached = replay.and_then(|(conversation, anchor)| {
             self.replays
                 .get(&call.scope_id, conversation, anchor, now_ms())
@@ -1252,11 +1255,13 @@ where
                             RecallQueryPath::Original
                         });
                         let query = policy.rewritten_query.clone().unwrap_or(original);
-                        let Some((mut prepared, expires_at)) = self
+                        let (mut prepared, expires_at) = match self
                             .prepare_turn(call, query, rewritten, recording, execution)
                             .await
-                        else {
-                            return;
+                        {
+                            Some(result) => result,
+                            None if self.independent() => (None, None),
+                            None => return,
                         };
                         if let Some(block) = &mut prepared {
                             block.rewritten_query = policy.rewritten_query.clone();
@@ -1267,10 +1272,16 @@ where
                 match replay {
                     Some((conversation, anchor)) => {
                         let now = now_ms();
-                        let expires = expires_at
-                            .as_deref()
-                            .and_then(parse_rfc3339_ms)
-                            .map_or(now + MAX_REPLAY_MS, |at| at.min(now + MAX_REPLAY_MS));
+                        let expires = if self.independent() {
+                            // A deployment-authorized turn snapshot ends with the user turn.
+                            // This does not extend any expiry on a managed reuse binding.
+                            u64::MAX
+                        } else {
+                            expires_at
+                                .as_deref()
+                                .and_then(parse_rfc3339_ms)
+                                .map_or(now + MAX_REPLAY_MS, |at| at.min(now + MAX_REPLAY_MS))
+                        };
                         self.replays.put_if_absent(
                             &call.scope_id,
                             conversation,
@@ -1371,6 +1382,17 @@ where
         if execution.checkpoint().is_err() {
             return None;
         }
+        if self.independent()
+            && self
+                .prepare_backoff
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some_and(|until| tokio::time::Instant::now() < until)
+        {
+            recording.prepare_skipped();
+            evidence.record_prepare(PrepareResult::Skipped);
+            return None;
+        }
         let timer = StageTimer::new(evidence, CallStage::Prepare);
         let prepared = self
             .gate
@@ -1378,7 +1400,7 @@ where
                 scope_id: call.scope_id.clone(),
                 query,
                 max_bytes: 8192,
-                include_reuse: true,
+                include_reuse: !self.independent(),
                 include_code: call.include_code,
                 // P2 review：限定 memory-only（#2313 reuse 只支持 atomic-memory），
                 // 防止 Experience/Topic 加入后 check 拒绝导致注入静默失效。
@@ -1391,7 +1413,23 @@ where
         }
         let prepared = match prepared {
             Ok(p) => p,
-            Err(_) => {
+            Err(error) => {
+                if self.independent() {
+                    match error {
+                        GateError::GateUnavailable(_) => {
+                            *self
+                                .prepare_backoff
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner()) =
+                                Some(tokio::time::Instant::now() + Duration::from_secs(2));
+                        }
+                        GateError::GateRejected(r) if matches!(r.status, 401 | 403 | 404) => {
+                            self.replays.forget_scope(&call.scope_id);
+                            self.prefixes.forget_scope(&call.scope_id);
+                        }
+                        _ => {}
+                    }
+                }
                 evidence.record_prepare(PrepareResult::Failed);
                 if rewritten {
                     evidence.record_rewritten_prepare(PrepareResult::Failed, 0);
@@ -1402,13 +1440,35 @@ where
             }
         };
         let expires_at = prepared.expires_at().map(str::to_owned);
-        let block = match (prepared.content(), prepared.binding()) {
-            (Some(content), Some(binding)) if !content.is_empty() => Some(PreparedBlock {
-                block: content.to_owned(),
-                binding: binding.to_owned(),
-                rewritten_query: None,
-            }),
-            _ => None,
+        let block = if self.independent() {
+            match &prepared {
+                pc_gateway_types::PrepareContextResult::Plain(context)
+                    if context.schema == pc_gateway_types::PREPARED_CONTEXT_SCHEMA
+                        && context.status == "ready" =>
+                {
+                    context
+                        .content
+                        .as_ref()
+                        .filter(|text| {
+                            !text.is_empty() && text.len() as u64 == context.content_bytes
+                        })
+                        .map(|text| PreparedBlock {
+                            block: text.clone(),
+                            binding: String::new(),
+                            rewritten_query: None,
+                        })
+                }
+                _ => None,
+            }
+        } else {
+            match (prepared.content(), prepared.binding()) {
+                (Some(content), Some(binding)) if !content.is_empty() => Some(PreparedBlock {
+                    block: content.to_owned(),
+                    binding: binding.to_owned(),
+                    rewritten_query: None,
+                }),
+                _ => None,
+            }
         };
         let result = if block.is_some() {
             PrepareResult::Prepared
@@ -1537,7 +1597,7 @@ where
             SendOutcome::Delivered(raw) => {
                 recording.received(&raw);
                 execution.model_send(ModelSendState::ResponseReceived);
-                let raw = match restore_protocol_response(&call.request, renderer, raw) {
+                let raw = match restore_protocol_response(&call.request, renderer, raw, false) {
                     Ok(raw) => raw,
                     Err(outcome) => return outcome,
                 };
@@ -1573,6 +1633,7 @@ fn restore_protocol_response<R: WireRenderer>(
     request: &CanonicalRequest,
     renderer: &R,
     mut raw: RawResponse,
+    independent: bool,
 ) -> Result<RawResponse, ManagedOutcome> {
     if (200..300).contains(&raw.status) {
         raw.body = renderer
@@ -1582,7 +1643,7 @@ fn restore_protocol_response<R: WireRenderer>(
                 retryable: false,
             })?;
     }
-    if raw.body.len() > pc_gateway_types::CONTEXT_CHECK_BODY_LIMIT {
+    if !independent && raw.body.len() > pc_gateway_types::CONTEXT_CHECK_BODY_LIMIT {
         return Err(indeterminate_outcome(
             SendIndeterminateReason::BufferLimitExceeded,
         ));
@@ -1770,7 +1831,7 @@ fn turn_digest(call: &ManagedCall, pristine: &CanonicalRequest) -> Option<String
     )))
 }
 
-fn simple_digest(input: &str) -> String {
+pub(crate) fn simple_digest(input: &str) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
     for b in input.as_bytes() {
         hash ^= *b as u64;
@@ -1779,7 +1840,7 @@ fn simple_digest(input: &str) -> String {
     format!("{hash:016x}")
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)

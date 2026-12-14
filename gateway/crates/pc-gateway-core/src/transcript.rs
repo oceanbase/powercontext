@@ -19,8 +19,8 @@
 //! 文本；字段不截断，步骤不省略。独立的宿主提醒、推理密文、各类 ID、状态、用量等传输元数据不进入记录，二进制数据（截图、
 //! 图片、文件）记为带字节数的占位文本。用户文本取自注入前的请求，不含准备结果。
 //!
-//! 一段 Source 的估算规模不超过 Core 生效的 Atomic Memory 输入上限，也不超过 [`MAX_SOURCE_TOKENS`]；超过时记录
-//! 按顺序拆成几段，每段都是独立的 Source。
+//! 一段 Source 同时受 Atomic Memory 的估算 token 上限和 Source 正文字符上限约束。超过时按顺序拆成几段，
+//! 每段都是独立的 Source，整个回合在一个批次中提交。
 
 use crate::capture_coverage::declaration;
 use crate::turn_message::last_user_index;
@@ -36,6 +36,10 @@ pub(crate) const PROJECTION: &str = "gateway-turn-text.v2";
 pub const MAX_SOURCE_TOKENS: usize = 50_000;
 /// 段的外层（kind、part、parts、括号与分隔符）占用的估算 token 余量。
 const PART_ENVELOPE_TOKENS: usize = 200;
+/// CaptureContentSourcesRequest 最多接受 128 段。按最大的段号预留外层字符数。
+const MAX_BATCH_PARTS: usize = 128;
+const PART_ENVELOPE_CHARS: usize =
+    r#"{"kind":"gateway_turn","part":128,"parts":128,"steps":[]}"#.len();
 
 /// 一段 Source 的估算 token 上限：Core 生效的 Atomic Memory 输入上限与 [`MAX_SOURCE_TOKENS`] 中较小的一个。Core
 /// 没有报告上限时用 [`MAX_SOURCE_TOKENS`]。结果不小于段外层余量的两倍，这样每段总能放进内容。
@@ -101,6 +105,79 @@ fn is_responses(list_key: &str) -> bool {
     list_key == pc_gateway_protocol::RESPONSES_LIST_KEY
 }
 
+/// Inspect terminal metadata without making another full copy of text, images or tool arguments.
+#[derive(Default)]
+pub(crate) struct ResponseState {
+    pub complete: bool,
+    pub terminal: bool,
+}
+
+pub(crate) fn response_state(bytes: &[u8], list_key: &str) -> ResponseState {
+    #[derive(serde::Deserialize)]
+    struct Response {
+        status: Option<String>,
+        output: Option<Vec<Item>>,
+        choices: Option<Vec<Choice>>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Item {
+        #[serde(rename = "type")]
+        kind: Option<String>,
+        role: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Choice {
+        finish_reason: Option<String>,
+        message: Option<Message>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Message {
+        tool_calls: Option<Vec<serde::de::IgnoredAny>>,
+        function_call: Option<serde::de::IgnoredAny>,
+    }
+    let Ok(response) = serde_json::from_slice::<Response>(bytes) else {
+        return ResponseState::default();
+    };
+    if is_responses(list_key) {
+        let complete = response.status.as_deref().is_none_or(|s| s == "completed")
+            && response
+                .output
+                .as_ref()
+                .is_some_and(|items| !items.is_empty());
+        let terminal = complete
+            && response.output.as_ref().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item.role.as_deref() == Some("assistant"))
+                    && items.iter().all(|item| {
+                        matches!(
+                            classify_type(item.kind.as_deref().unwrap_or("message")),
+                            ItemKind::Message
+                                | ItemKind::Reasoning
+                                | ItemKind::HostedCall
+                                | ItemKind::Ignored
+                        )
+                    })
+            });
+        ResponseState { complete, terminal }
+    } else {
+        let Some(choice) = response
+            .choices
+            .as_deref()
+            .and_then(|choices| choices.first())
+        else {
+            return ResponseState::default();
+        };
+        let complete = choice.message.is_some()
+            && choice.finish_reason.as_ref().is_some_and(|s| !s.is_empty());
+        let terminal = choice.finish_reason.as_deref() == Some("stop")
+            && choice.message.as_ref().is_some_and(|m| {
+                m.function_call.is_none() && m.tool_calls.as_ref().is_none_or(Vec::is_empty)
+            });
+        ResponseState { complete, terminal }
+    }
+}
+
 /// 回合的记录：放得下时是一段，否则按顺序拆成几段；以及投影的覆盖声明。
 #[derive(Debug, PartialEq)]
 pub(crate) struct TurnProjection {
@@ -116,6 +193,25 @@ pub(crate) fn turn_transcript(
     content_type: &str,
     list_key: &str,
     source_tokens: usize,
+) -> Option<TurnProjection> {
+    turn_transcript_limited(
+        request,
+        response,
+        content_type,
+        list_key,
+        source_tokens,
+        4 * MAX_SOURCE_TOKENS,
+    )
+}
+
+/// Core 按 Source 正文的 Unicode 字符数校验长度，另按正文作为 JSON 字符串转义后的内容估算 token。
+pub(crate) fn turn_transcript_limited(
+    request: &CanonicalRequest,
+    response: &str,
+    content_type: &str,
+    list_key: &str,
+    source_tokens: usize,
+    max_chars: usize,
 ) -> Option<TurnProjection> {
     let mime = content_type.split(';').next()?.trim();
     let (final_steps, assistant) = if is_responses(list_key) {
@@ -150,7 +246,7 @@ pub(crate) fn turn_transcript(
         assistant,
     };
     Some(TurnProjection {
-        parts: split(&transcript, source_tokens)?,
+        parts: split(&transcript, source_tokens, max_chars)?,
         coverage: declaration(PROJECTION, &[]),
     })
 }
@@ -159,32 +255,46 @@ pub(crate) fn turn_transcript(
 /// `{"kind": "gateway_turn", "part": i, "parts": n, "steps": [...]}`，用户文本作为第一段的第一个步骤（`user`），
 /// 助手文本作为最后一段的最后一个步骤；单个步骤放不下时，它最长的文本字段拆成连续的几个同类步骤，后续部分带
 /// `"continued": true`，断点优先落在换行处。
-fn split(transcript: &Transcript, source_tokens: usize) -> Option<Vec<String>> {
-    let budget = source_tokens * UNITS_PER_TOKEN;
+fn split(transcript: &Transcript, source_tokens: usize, max_chars: usize) -> Option<Vec<String>> {
+    let budget = source_tokens.saturating_mul(UNITS_PER_TOKEN);
     let whole = serde_json::to_string(transcript).ok()?;
-    if units(&whole) <= budget {
+    let chars = whole.chars().count();
+    if chars <= max_chars && units(&whole) <= budget {
         return Some(vec![whole]);
     }
+    // 分段只会增加外层开销。极小的字符限制不应让单次请求产生大量无法提交的小段。
+    if chars > max_chars.saturating_mul(MAX_BATCH_PARTS) {
+        return None;
+    }
+    let budget = budget.checked_sub(PART_ENVELOPE_TOKENS * UNITS_PER_TOKEN)?;
+    let char_budget = max_chars.checked_sub(PART_ENVELOPE_CHARS)?;
     let mut entries = vec![serde_json::json!({"type": "user", "text": transcript.user})];
     for step in &transcript.steps {
         entries.push(serde_json::to_value(step).ok()?);
     }
     entries.push(serde_json::json!({"type": "assistant", "text": transcript.assistant}));
-    let budget = budget.saturating_sub(PART_ENVELOPE_TOKENS * UNITS_PER_TOKEN);
-    let pieces: Vec<Value> = entries
-        .into_iter()
-        .flat_map(|entry| fit(entry, budget))
-        .collect();
     let mut groups: Vec<Vec<Value>> = vec![Vec::new()];
     let mut used = 0;
-    for piece in pieces {
-        let size = units(&piece.to_string()) + 4;
-        if used + size > budget && !groups.last().is_some_and(Vec::is_empty) {
-            groups.push(Vec::new());
-            used = 0;
+    let mut used_chars = 0;
+    for entry in entries {
+        for piece in fit(entry, budget, char_budget)? {
+            let json = piece.to_string();
+            let size = units(&json) + 4;
+            let chars = json.chars().count();
+            if (used + size > budget || used_chars + chars > char_budget)
+                && !groups.last()?.is_empty()
+            {
+                if groups.len() == MAX_BATCH_PARTS {
+                    return None;
+                }
+                groups.push(Vec::new());
+                used = 0;
+                used_chars = 0;
+            }
+            used += size;
+            used_chars += chars + 1; // 下一步之前的逗号。
+            groups.last_mut()?.push(piece);
         }
-        used += size;
-        groups.last_mut()?.push(piece);
     }
     let count = groups.len();
     groups
@@ -204,66 +314,68 @@ fn split(transcript: &Transcript, source_tokens: usize) -> Option<Vec<String>> {
 
 /// 把一个放不下的步骤按其最长的字符串字段拆成连续的几个步骤，每个的估算单位数都不超过 `budget`。断点落在
 /// 最后一个换行之后；只有一行自身就放不下时才在行内断开。
-fn fit(entry: Value, budget: usize) -> Vec<Value> {
-    if units(&entry.to_string()) < budget {
-        return vec![entry];
+fn fit(mut entry: Value, budget: usize, char_budget: usize) -> Option<Vec<Value>> {
+    let json = entry.to_string();
+    if json.chars().count() <= char_budget && units(&json) < budget {
+        return Some(vec![entry]);
     }
-    let Some(fields) = entry.as_object() else {
-        return vec![entry];
-    };
-    let Some((key, text)) = fields
+    let key = entry
+        .as_object()?
         .iter()
-        .filter_map(|(key, value)| value.as_str().map(|text| (key.clone(), text.to_owned())))
-        .max_by_key(|(_, text)| text.len())
-    else {
-        return vec![entry];
+        .filter(|(key, _)| *key != "type")
+        .filter_map(|(key, value)| Some((key, value.as_str()?.len())))
+        .max_by_key(|(_, len)| *len)?
+        .0
+        .clone();
+    // 只复制空壳，避免每次截取小段都复制整条长文本。
+    let Value::String(text) = std::mem::replace(&mut entry[&key], Value::from("")) else {
+        return None;
     };
-    let mut shell = fields.clone();
-    shell.insert(key.clone(), Value::from(""));
-    shell.insert("continued".into(), Value::from(true));
-    let room = budget
-        .saturating_sub(units(&Value::Object(shell).to_string()))
-        .max(1);
-    // 每个字符在步骤 JSON 里转义一次、在 Source 字符串里再转义一次后的单位数。
-    let cost = |c: char| units(&Value::from(c.to_string()).to_string()) - units("\"\"");
-    let mut chunks = vec![String::new()];
-    let mut used = 0;
-    for c in text.chars() {
-        let size = cost(c);
-        if used + size > room && !chunks.last().is_some_and(String::is_empty) {
-            let line = chunks
-                .last_mut()
-                .and_then(|chunk| chunk.rfind('\n').map(|at| chunk.split_off(at + 1)))
-                .unwrap_or_default();
-            used = line.chars().map(cost).sum();
-            if used + size > room {
-                // 这一行自身放不下：留在原处，从行内断开。
-                if let Some(chunk) = chunks.last_mut() {
-                    chunk.push_str(&line);
+    entry["continued"] = Value::from(true);
+    let shell = entry.to_string();
+    let room = budget.checked_sub(units(&shell))?;
+    let char_room = char_budget.checked_sub(shell.chars().count())?;
+    let mut pieces = Vec::new();
+    let mut remaining = text.as_str();
+    while !remaining.is_empty() {
+        if pieces.len() == MAX_BATCH_PARTS {
+            return None;
+        }
+        let (mut used, mut chars, mut end, mut line) = (0, 0, 0, 0);
+        for (offset, c) in remaining.char_indices() {
+            // 字符数按步骤 JSON 的一次转义计算，token 单位数还需计入外层 Source 字符串的转义。
+            let (width, cost) = match c {
+                '"' | '\\' => (2, 16),
+                '\n' | '\r' | '\t' | '\u{08}' | '\u{0c}' => (2, 12),
+                '\0'..='\u{1f}' => (6, 28),
+                c if c.is_ascii() => (1, 4),
+                _ => (1, 16),
+            };
+            if used + cost > room || chars + width > char_room {
+                if line > 0 {
+                    end = line;
                 }
-                chunks.push(String::new());
-                used = 0;
-            } else {
-                chunks.push(line);
+                break;
+            }
+            used += cost;
+            chars += width;
+            end = offset + c.len_utf8();
+            if c == '\n' {
+                line = end;
             }
         }
-        used += size;
-        if let Some(chunk) = chunks.last_mut() {
-            chunk.push(c);
+        if end == 0 {
+            return None;
         }
+        let mut piece = entry.clone();
+        if pieces.is_empty() {
+            piece.as_object_mut()?.remove("continued");
+        }
+        piece[&key] = Value::from(&remaining[..end]);
+        remaining = &remaining[end..];
+        pieces.push(piece);
     }
-    chunks
-        .into_iter()
-        .enumerate()
-        .map(|(index, chunk)| {
-            let mut piece = fields.clone();
-            piece.insert(key.clone(), Value::from(chunk));
-            if index > 0 {
-                piece.insert("continued".into(), Value::from(true));
-            }
-            Value::Object(piece)
-        })
-        .collect()
+    (!pieces.is_empty()).then_some(pieces)
 }
 
 /// Chat 终止响应：第一个 choice 的消息既没有 `tool_calls`，也没有旧式的 `function_call`。
@@ -359,11 +471,15 @@ const HOSTED_CALLS: &[&str] = &[
 ];
 
 fn classify(item: &Value) -> ItemKind {
-    match item
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or("message")
-    {
+    classify_type(
+        item.get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("message"),
+    )
+}
+
+fn classify_type(kind: &str) -> ItemKind {
+    match kind {
         "message" => ItemKind::Message,
         "reasoning" => ItemKind::Reasoning,
         "mcp_list_tools" => ItemKind::Ignored,
@@ -748,6 +864,93 @@ mod tests {
         assert!(parts
             .iter()
             .all(|part| units(part) <= 24_000 * UNITS_PER_TOKEN));
+    }
+
+    #[test]
+    fn a_short_turn_uses_the_exact_character_limit_before_reserving_space_for_parts() {
+        let mut request = chat_turn(&[]);
+        request.messages[0].content = vec![Value::from("中文🌏")];
+        let project = |chars| {
+            turn_transcript_limited(
+                &request,
+                FINAL,
+                "application/json",
+                "messages",
+                MAX_SOURCE_TOKENS,
+                chars,
+            )
+        };
+        let whole = project(512).unwrap();
+        assert_eq!(single(&whole)["user"], "中文🌏");
+        let chars = whole.parts[0].chars().count();
+        assert!(chars < whole.parts[0].len());
+        assert_eq!(project(chars), Some(whole));
+        assert!(project(chars - 1).is_none());
+    }
+
+    #[test]
+    fn a_small_source_fits_both_limits_without_losing_escaped_or_non_ascii_text() {
+        let output = format!(
+            "{}\n{}{}",
+            "x".repeat(1_200),
+            "中文🌏".repeat(600),
+            "\"\\\t\r\n\u{08}\u{0c}\u{01}".repeat(130)
+        );
+        let request = chat_turn(std::slice::from_ref(&output));
+        for tokens in [400, MAX_SOURCE_TOKENS] {
+            let projection = turn_transcript_limited(
+                &request,
+                FINAL,
+                "application/json",
+                "messages",
+                tokens,
+                512,
+            )
+            .unwrap();
+            let count = projection.parts.len();
+            assert!(count > 1);
+            let mut restored = String::new();
+            for (index, part) in projection.parts.iter().enumerate() {
+                assert!(part.chars().count() <= 512);
+                assert!(units(part) <= tokens * UNITS_PER_TOKEN);
+                let part: Value = serde_json::from_str(part).unwrap();
+                assert_eq!(part["part"], index + 1);
+                assert_eq!(part["parts"], count);
+                for step in part["steps"].as_array().unwrap() {
+                    if step["type"] == "tool_output" {
+                        assert_eq!(step["continued"] == true, !restored.is_empty());
+                        restored.push_str(step["output"].as_str().unwrap());
+                    }
+                }
+            }
+            assert_eq!(restored, output);
+        }
+    }
+
+    #[test]
+    fn impossible_char_or_batch_limits_skip_the_entire_turn() {
+        let request = chat_turn(&["x".repeat(60_000)]);
+        for chars in [0, 1, 104, 512] {
+            assert!(turn_transcript_limited(
+                &request,
+                FINAL,
+                "application/json",
+                "messages",
+                MAX_SOURCE_TOKENS,
+                chars
+            )
+            .is_none());
+        }
+        let request = chat_turn(&["\0".repeat(8)]);
+        assert!(turn_transcript_limited(
+            &request,
+            FINAL,
+            "application/json",
+            "messages",
+            MAX_SOURCE_TOKENS,
+            104
+        )
+        .is_none());
     }
 
     #[test]

@@ -15,7 +15,10 @@
 use pc_gateway_evidence::{ClientRoute, EvidenceSink, UsageCompleteness, UsageEvidence};
 use prometheus_client::{
     collector::Collector,
-    encoding::{text::encode, DescriptorEncoder, EncodeMetric, MetricEncoder},
+    encoding::{
+        text::{encode, encode_registry},
+        DescriptorEncoder, EncodeMetric, MetricEncoder,
+    },
     metrics::{
         counter::{Atomic, ConstCounter, Counter},
         exemplar::HistogramWithExemplars,
@@ -58,6 +61,13 @@ pub(crate) struct Metrics {
     pub(crate) attempt_tokens: Arc<AttemptTokens>,
     pub(crate) delivery_events: Counters<1>,
     pub(crate) cache_responses: Counters<1>,
+    pub(crate) protocol_responses: Counters<2>,
+    pub(crate) delivered_cache_responses: Counters<1>,
+    pub(crate) delivered_cache_tokens: Family<Labels<1>, Counter<u64, SaturatingAtomic>>,
+    pub(crate) provider_tokens: Family<Labels<2>, Counter<u64, SaturatingAtomic>>,
+    pub(crate) provider_token_observations: Counters<3>,
+    pub(crate) provider_cache_responses: Counters<2>,
+    pub(crate) provider_cache_tokens: Family<Labels<2>, Counter<u64, SaturatingAtomic>>,
     pub(crate) cache_reuse_tokens: Family<Labels<1>, Counter<u64, SaturatingAtomic>>,
     pub(crate) blocked: Counters<1>,
     pub(crate) degraded: Counter,
@@ -211,6 +221,41 @@ impl Metrics {
                 "delivery_events",
                 "Observed local response delivery boundaries",
                 Counters::default(),
+            ),
+            protocol_responses: metric!(
+                "protocol_responses",
+                "Independent model responses classified by protocol termination",
+                Counters::default(),
+            ),
+            delivered_cache_responses: metric!(
+                "delivered_cache_responses",
+                "Protocol-complete, locally delivered independent model replies by cache population",
+                Counters::default(),
+            ),
+            delivered_cache_tokens: metric!(
+                "delivered_cache_tokens",
+                "Paired token counts for protocol-complete, locally delivered independent model replies",
+                Family::default(),
+            ),
+            provider_tokens: metric!(
+                "provider_tokens",
+                "Provider-reported tokens by operation including interrupted attempts with known usage",
+                Family::default(),
+            ),
+            provider_token_observations: metric!(
+                "provider_token_observations",
+                "Known or missing provider token measurements by operation for potentially sent attempts",
+                Counters::default(),
+            ),
+            provider_cache_responses: metric!(
+                "provider_cache_responses",
+                "Adapter-complete responses by operation and cache population",
+                Counters::default(),
+            ),
+            provider_cache_tokens: metric!(
+                "provider_cache_tokens",
+                "Paired input, cache-read and uncached tokens on adapter-complete responses by operation",
+                Family::default(),
             ),
             cache_responses: metric!(
                 "cache_responses",
@@ -463,7 +508,28 @@ impl Metrics {
                     .get_or_create(&[("boundary", boundary)]),
             );
         }
+        for route in [ClientRoute::Chat, ClientRoute::Responses] {
+            for result in ["complete", "incomplete"] {
+                drop(
+                    metrics
+                        .protocol_responses
+                        .get_or_create(&[("route", route.metric_label()), ("result", result)]),
+                );
+            }
+        }
+        for direction in ["input", "cache_read", "uncached"] {
+            drop(
+                metrics
+                    .delivered_cache_tokens
+                    .get_or_create(&[("direction", direction)]),
+            );
+        }
         for population in ["complete", "paired", "read_known", "hit"] {
+            drop(
+                metrics
+                    .delivered_cache_responses
+                    .get_or_create(&[("population", population)]),
+            );
             drop(
                 metrics
                     .cache_responses
@@ -480,10 +546,57 @@ impl Metrics {
         metrics
     }
 
+    #[cfg(test)]
     pub(crate) fn render(&self) -> Result<String, fmt::Error> {
+        self.render_snapshot(Default::default())
+    }
+
+    pub(crate) fn render_snapshot(
+        &self,
+        stats: pc_gateway_core::CaptureStats,
+    ) -> Result<String, fmt::Error> {
+        // A fresh, content-free snapshot avoids retaining the executor in a
+        // registry collector and counts a queued capture only where it ran.
+        let mut extra = Registry::with_prefix("powercontext_gateway");
+        extra.register_collector(Box::new(CaptureEvents(stats)));
         let mut text = String::new();
-        encode(&mut text, &self.registry)?;
+        encode_registry(&mut text, &self.registry)?;
+        encode(&mut text, &extra)?;
         Ok(text)
+    }
+}
+
+#[derive(Debug)]
+struct CaptureEvents(pc_gateway_core::CaptureStats);
+
+impl Collector for CaptureEvents {
+    fn encode(&self, mut encoder: DescriptorEncoder<'_>) -> Result<(), fmt::Error> {
+        let mut totals = encoder.encode_descriptor(
+            "capture_events",
+            "Asynchronous turn capture and extraction prefix events",
+            None,
+            ConstCounter::<u64>::new(0).metric_type(),
+        )?;
+        for (event, value) in [
+            ("queued", self.0.queued),
+            ("started", self.0.started),
+            ("retry", self.0.retry),
+            ("accepted", self.0.accepted),
+            ("skipped", self.0.skipped),
+            ("failed", self.0.failed),
+            ("prefix_saved", self.0.prefixes),
+            ("prefix_found", self.0.prefix_found),
+            ("prefix_missing", self.0.prefix_missing),
+        ] {
+            encode_counter(&mut totals, &[("event", event)], value)?;
+        }
+        let wait = ConstCounter::new(self.0.queue_wait_ms);
+        wait.encode(encoder.encode_descriptor(
+            "capture_queue_wait_ms",
+            "Cumulative time in milliseconds spent waiting for asynchronous turn capture to start",
+            None,
+            wait.metric_type(),
+        )?)
     }
 }
 
@@ -530,7 +643,7 @@ impl Collector for AttemptTokenCollector {
             .unwrap_or_else(|error| error.into_inner());
         let mut totals = encoder.encode_descriptor(
             "attempt_tokens",
-            "Provider-reported tokens on completed adapter responses",
+            "Provider-reported tokens on completed adapter responses and interrupted attempts with known usage",
             None,
             ConstCounter::<u64>::new(0).metric_type(),
         )?;
@@ -539,7 +652,7 @@ impl Collector for AttemptTokenCollector {
         }
         let mut observations = encoder.encode_descriptor(
             "attempt_token_observations",
-            "Known and missing token measurements on completed adapter responses",
+            "Known and missing token measurements on completed adapter responses and interrupted attempts with known usage",
             None,
             ConstCounter::<u64>::new(0).metric_type(),
         )?;

@@ -1,0 +1,367 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Incremental SSE framing and response memory charged to the host's shared budget.
+
+use bytes::Bytes;
+use pc_gateway_protocol::StreamProjection;
+use std::io::{BufReader, Seek, Write};
+use std::sync::Arc;
+use tempfile::{spooled_tempfile, SpooledData, SpooledTempFile};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+/// The shared semaphore is measured in KiB. Keep the permits attached to the
+/// bytes until the last clone (including a pending socket write) is dropped.
+pub(crate) struct Budget {
+    pool: Option<Arc<Semaphore>>,
+    permits: Option<OwnedSemaphorePermit>,
+}
+
+impl Budget {
+    pub fn new(pool: Option<Arc<Semaphore>>) -> Self {
+        Self {
+            pool,
+            permits: None,
+        }
+    }
+
+    pub fn reserve(&mut self, bytes: usize) -> bool {
+        let Some(pool) = &self.pool else { return true };
+        let held = self
+            .permits
+            .as_ref()
+            .map_or(0, OwnedSemaphorePermit::num_permits);
+        let wanted = bytes.div_ceil(1024);
+        if wanted <= held {
+            return true;
+        }
+        let Ok(count) = u32::try_from(wanted - held) else {
+            return false;
+        };
+        let Ok(extra) = pool.clone().try_acquire_many_owned(count) else {
+            return false;
+        };
+        match &mut self.permits {
+            Some(current) => current.merge(extra),
+            None => self.permits = Some(extra),
+        }
+        true
+    }
+
+    fn release_excess(&mut self, bytes: usize) {
+        if let Some(held) = self.permits.as_mut() {
+            let extra = held.num_permits().saturating_sub(bytes.div_ceil(1024));
+            if extra != 0 {
+                drop(held.split(extra));
+            }
+        }
+    }
+
+    pub fn body(mut self, data: Vec<u8>) -> Bytes {
+        self.release_excess(data.capacity());
+        match self.permits {
+            Some(permit) => Bytes::from_owner(BufferedBytes {
+                data,
+                _permit: permit,
+            }),
+            None => Bytes::from(data),
+        }
+    }
+}
+
+struct BufferedBytes {
+    data: Vec<u8>,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl AsRef<[u8]> for BufferedBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.data
+    }
+}
+
+#[derive(Default)]
+enum Field {
+    #[default]
+    Prefix,
+    Name,
+    Data,
+    Ignore,
+}
+
+#[derive(Default)]
+struct Line {
+    prefix: Vec<u8>,
+    field: Field,
+    skip_space: bool,
+}
+
+pub(crate) struct EventStream {
+    pub projection: StreamProjection,
+    budget: Budget,
+    data: SpooledTempFile,
+    bytes: usize,
+    name: Vec<u8>,
+    has_data: bool,
+    first_line: bool,
+    skip_lf: bool,
+    line: Line,
+}
+
+impl EventStream {
+    pub fn new(budget: Budget) -> Self {
+        Self {
+            projection: StreamProjection::default(),
+            budget,
+            data: spooled_tempfile(usize::MAX),
+            bytes: 0,
+            name: Vec::new(),
+            has_data: false,
+            first_line: true,
+            skip_lf: false,
+            line: Line::default(),
+        }
+    }
+
+    /// Split on CR, LF or CRLF even if a network chunk ends in the middle
+    /// of the delimiter. EOF never supplies an implicit blank line.
+    pub fn push(&mut self, chunk: &[u8]) {
+        for mut part in chunk.split_inclusive(|b| matches!(b, b'\r' | b'\n')) {
+            if std::mem::take(&mut self.skip_lf) && part == b"\n" {
+                continue;
+            }
+            let end = matches!(part.last(), Some(b'\r' | b'\n'));
+            if end {
+                self.skip_lf = part.last() == Some(&b'\r');
+                part = &part[..part.len() - 1];
+            }
+            if matches!(self.line.field, Field::Prefix) {
+                let prefix = &mut self.line.prefix;
+                while let Some((&byte, rest)) = part.split_first() {
+                    part = rest;
+                    if byte == b':' || prefix.len() >= 8 {
+                        let field = if self.first_line {
+                            prefix.strip_prefix(b"\xef\xbb\xbf").unwrap_or(prefix)
+                        } else {
+                            prefix
+                        };
+                        self.line.field = match field {
+                            b"event" if byte == b':' => {
+                                self.name.clear();
+                                Field::Name
+                            }
+                            b"data" if byte == b':' => {
+                                if self.has_data {
+                                    self.append(b"\n");
+                                }
+                                self.has_data = true;
+                                Field::Data
+                            }
+                            _ => Field::Ignore,
+                        };
+                        self.line.skip_space = true;
+                        break;
+                    }
+                    prefix.push(byte);
+                }
+            }
+            if !part.is_empty() && std::mem::take(&mut self.line.skip_space) {
+                part = part.strip_prefix(b" ").unwrap_or(part);
+            }
+            match self.line.field {
+                Field::Data if !part.is_empty() => self.append(part),
+                Field::Name if self.name.len() < 128 => self
+                    .name
+                    .extend_from_slice(&part[..part.len().min(128 - self.name.len())]),
+                _ => {}
+            }
+            if end {
+                self.first_line = false;
+                let line = std::mem::take(&mut self.line);
+                if matches!(line.field, Field::Prefix) && line.prefix.is_empty() {
+                    self.dispatch();
+                }
+            }
+        }
+    }
+
+    fn append(&mut self, data: &[u8]) {
+        self.bytes = self.bytes.saturating_add(data.len());
+        // Include decoded fields, output assembly and serialization in the reservation.
+        // Under memory pressure stream one event to an unnamed file for metadata-only
+        // decoding. A large event must not prevent the next usage event being read.
+        let required = self
+            .projection
+            .retained_bytes()
+            .saturating_mul(4)
+            .saturating_add(self.bytes.saturating_mul(8));
+        if (!self.data.is_rolled()
+            && !self.budget.reserve(required)
+            && self.bytes > 128
+            && self.data.roll().is_err())
+            || self.data.write_all(data).is_err()
+        {
+            self.projection.invalidate();
+        }
+    }
+
+    fn dispatch(&mut self) {
+        if self.has_data {
+            let event = std::mem::replace(&mut self.data, spooled_tempfile(usize::MAX));
+            let name = std::str::from_utf8(&self.name).unwrap_or("");
+            match event.into_inner() {
+                SpooledData::InMemory(bytes) => {
+                    let bytes = bytes.get_ref().as_slice();
+                    let required = self
+                        .projection
+                        .retained_bytes()
+                        .saturating_mul(4)
+                        .saturating_add(bytes.len().saturating_mul(8));
+                    if bytes != b"[DONE]" && !self.budget.reserve(required) {
+                        // A stream of tiny deltas can also exceed the budget.
+                        self.projection.metadata_only(name, bytes);
+                    } else {
+                        self.projection.event(name, bytes);
+                    }
+                }
+                SpooledData::OnDisk(mut file) => {
+                    if file.rewind().is_ok() {
+                        self.projection.metadata_only(name, BufReader::new(file));
+                    } else {
+                        self.projection.invalidate();
+                    }
+                }
+            }
+            self.bytes = 0;
+            self.has_data = false;
+            self.budget
+                .release_excess(self.projection.retained_bytes().saturating_mul(4));
+        }
+        self.name.clear();
+    }
+
+    pub fn into_body(self) -> Option<Bytes> {
+        let body = self.projection.into_response()?;
+        Some(self.budget.body(body))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    #[test]
+    fn split_delimiters_and_multiline_data_have_one_shared_terminal() {
+        let bytes =
+            concat!("\u{feff}data: {\"choices\":[{\"index\":0,\r\n",
+            "data: \"delta\":{\"content\":\"hello\"}}],\"usage\":{\"prompt_tokens\":1}}\r\n\r\n",
+            ": comment\n\n",
+            "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\r\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7}}\n\n");
+        let mut events = EventStream::new(Budget::new(None));
+        for byte in bytes.as_bytes().chunks(1) {
+            events.push(byte);
+        }
+        assert!(events.projection.completed());
+        let json: Value = serde_json::from_slice(&events.into_body().unwrap()).unwrap();
+        assert_eq!(json["choices"][0]["message"]["content"], "hello");
+        assert_eq!(json["usage"]["prompt_tokens"], 7);
+    }
+
+    #[test]
+    fn eof_neither_completes_missing_finish_nor_dispatches_partial_events() {
+        for tail in ["", "data: [DONE]\n\n", "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":9}}\n"] {
+            let mut events=EventStream::new(Budget::new(None));
+            events.push(b"data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}],\"usage\":{\"prompt_tokens\":8}}\n\n");
+            events.push(tail.as_bytes());
+            assert!(!events.projection.ended());
+            assert_eq!(events.projection.terminal(), None);
+            assert_eq!(events.projection.usage().unwrap()["prompt_tokens"],8);
+            assert!(events.into_body().is_none());
+        }
+    }
+
+    #[test]
+    fn responses_turn_requires_an_assistant_and_no_pending_tools_even_without_a_copy() {
+        use serde_json::json;
+        let assistant = json!({"type":"message","role":"assistant","content":"x".repeat(512)});
+        for (output, expected) in [
+            (json!([]), None),
+            (json!([{"type":"function_call"}]), Some(false)),
+            (json!([assistant, {"type":"function_call"}]), Some(false)),
+            (
+                json!([assistant, {"type":"mcp_approval_request"}]),
+                Some(false),
+            ),
+            (json!([assistant, {"type":"unrecognized"}]), None),
+            (json!([{"type":"web_search_call"}]), None),
+            (json!([{"type":"web_search_call"}, assistant]), Some(true)),
+        ] {
+            let data = json!({"response":{"status":"completed","output":output,"usage":{"input_tokens":6}}});
+            let event = format!("event: response.completed\ndata: {data}\n\n");
+            for budget in [None, Some(Arc::new(Semaphore::new(0)))] {
+                let mut events = EventStream::new(Budget::new(budget));
+                events.push(event.as_bytes());
+                assert!(events.projection.completed());
+                assert_eq!(events.projection.terminal(), expected);
+                assert_eq!(events.projection.usage().unwrap()["input_tokens"], 6);
+            }
+        }
+    }
+
+    #[test]
+    fn metadata_only_keeps_chat_and_sparse_responses_tool_state_across_events() {
+        use serde_json::json;
+        for (first, last, expected) in [
+            (
+                json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"lookup"}}]}}]}),
+                json!({"choices":[{"delta":{},"finish_reason":"stop"}]}),
+                Some(false),
+            ),
+            (
+                json!({"choices":[{"delta":{"content":"partial"}}]}),
+                json!({"choices":[{"delta":{},"finish_reason":"length"}]}),
+                Some(false),
+            ),
+            (
+                json!({"type":"response.output_item.done","item":{"type":"function_call"}}),
+                json!({"type":"response.completed","response":{"output":[]}}),
+                Some(false),
+            ),
+            (
+                json!({"type":"response.output_text.delta","delta":"hello"}),
+                json!({"type":"response.completed","response":{"output":[]}}),
+                Some(true),
+            ),
+        ] {
+            for omit_first in [true, false] {
+                let pool = Arc::new(Semaphore::new(if omit_first { 0 } else { 8 }));
+                let mut events = EventStream::new(Budget::new(Some(pool.clone())));
+                events.push(format!("data: {first}\n\n").as_bytes());
+                assert_eq!(events.projection.terminal(), None);
+                let mut last = last.clone();
+                if omit_first {
+                    pool.add_permits(8);
+                } else {
+                    last["padding"] = "x".repeat(2048).into();
+                }
+                events.push(format!("data: {last}\n\n").as_bytes());
+                assert!(events.projection.completed());
+                assert_eq!(events.projection.terminal(), expected);
+                assert!(events.into_body().is_none());
+            }
+        }
+    }
+}

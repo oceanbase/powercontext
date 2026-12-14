@@ -90,6 +90,13 @@ impl GateClient for CoreLink {
         }
     }
 
+    async fn source_limits(&self) -> Result<serde_json::Value, GateError> {
+        match self {
+            CoreLink::Uds(client) => client.source_limits().await,
+            CoreLink::Http(client) => client.source_limits().await,
+        }
+    }
+
     async fn capture(
         &self,
         request: CaptureContentSourcesRequest,

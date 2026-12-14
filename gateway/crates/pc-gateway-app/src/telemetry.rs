@@ -41,6 +41,7 @@ pub(crate) struct Telemetry {
     exporter: Option<otlp::Exporter>,
     logs: Option<otlp::LogExporter>,
     session_evidence: bool,
+    last_recall: Mutex<Option<bool>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -63,6 +64,72 @@ impl Telemetry {
             exporter,
             logs,
             session_evidence: false,
+            last_recall: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn last_recall_succeeded(&self) -> Option<bool> {
+        *lock(&self.last_recall)
+    }
+
+    fn provider_usage(&self, purpose: &'static str, attempt: &AttemptEvidence) {
+        let complete = match attempt.outcome {
+            AttemptOutcome::Delivered | AttemptOutcome::UpstreamError => true,
+            AttemptOutcome::PossiblySent
+            | AttemptOutcome::LostAfterHandoff
+            | AttemptOutcome::TimeoutAwaitingResponse
+            | AttemptOutcome::BufferLimitExceeded => false,
+            // No provider usage was expected on a definite pre-send failure.
+            AttemptOutcome::ConnectRefused
+            | AttemptOutcome::TlsUntrusted
+            | AttemptOutcome::TlsExpired
+            | AttemptOutcome::TlsHostname
+            | AttemptOutcome::TlsHandshake
+            | AttemptOutcome::ProxyFailed
+            | AttemptOutcome::RejectedLocally => return,
+        };
+        for (direction, value) in [
+            ("input", &attempt.usage.input),
+            ("output", &attempt.usage.output),
+            ("cache_read", &attempt.usage.cache_read),
+            ("cache_write", &attempt.usage.cache_write),
+        ] {
+            let tokens = known_tokens(value);
+            self.metrics
+                .provider_token_observations
+                .get_or_create(&[
+                    ("purpose", purpose),
+                    ("direction", direction),
+                    (
+                        "observation",
+                        if tokens.is_some() { "known" } else { "missing" },
+                    ),
+                ])
+                .inc();
+            if let Some(tokens) = tokens {
+                self.metrics
+                    .provider_tokens
+                    .get_or_create(&[("purpose", purpose), ("direction", direction)])
+                    .inc_by(tokens);
+            }
+        }
+        if complete {
+            record_cache(
+                known_tokens(&attempt.usage.input),
+                known_tokens(&attempt.usage.cache_read),
+                |population| {
+                    self.metrics
+                        .provider_cache_responses
+                        .get_or_create(&[("purpose", purpose), ("population", population)])
+                        .inc();
+                },
+                |direction, count| {
+                    self.metrics
+                        .provider_cache_tokens
+                        .get_or_create(&[("purpose", purpose), ("direction", direction)])
+                        .inc_by(count);
+                },
+            );
         }
     }
 
@@ -93,6 +160,14 @@ impl Telemetry {
             evidence,
             route,
             trace,
+            internal: headers
+                .get("x-powercontext-turn")
+                .is_some_and(|h| h.as_bytes().eq_ignore_ascii_case(b"internal")),
+            protocol: OnceLock::new(),
+            connection: OnceLock::new(),
+            cache_usage: OnceLock::new(),
+            connection_failure: Mutex::new(None),
+            omitted_turn: OnceLock::new(),
             admitted: AtomicBool::new(false),
             blocked_by_core: AtomicBool::new(false),
             completed: OnceLock::new(),
@@ -108,7 +183,13 @@ pub(crate) async fn scrape(State((state, _)): State<SharedProxy>) -> impl IntoRe
     let text = state
         .telemetry
         .metrics
-        .render()
+        .render_snapshot(
+            state
+                .models
+                .get()
+                .map(|routes| routes.executor.capture_stats())
+                .unwrap_or_default(),
+        )
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok::<_, StatusCode>((
         [(
@@ -119,11 +200,32 @@ pub(crate) async fn scrape(State((state, _)): State<SharedProxy>) -> impl IntoRe
     ))
 }
 
+// A prefix callback is a model attempt, but is not an end-user request or an
+// implicit recall. Keep it outside the main cache and delivery populations.
+pub(crate) struct Extraction<'a>(pub &'a crate::AppState);
+
+impl EvidenceSink for Extraction<'_> {
+    fn record_call(&self, call: &CallEvidence) {
+        self.0.evidence.record_call(call);
+    }
+
+    fn record_attempt_evidence(&self, attempt: &AttemptEvidence) {
+        self.0.evidence.record_attempt_evidence(attempt);
+        self.0.telemetry.provider_usage("prefix_extract", attempt);
+    }
+}
+
 pub(crate) struct ModelCall {
     telemetry: Arc<Telemetry>,
     evidence: Arc<dyn EvidenceSink>,
     route: ClientRoute,
     trace: Option<otlp::Trace>,
+    internal: bool,
+    protocol: OnceLock<bool>,
+    connection: OnceLock<pc_gateway_core::ExecutionObservation>,
+    cache_usage: OnceLock<(Option<u64>, Option<u64>)>,
+    connection_failure: Mutex<Option<&'static str>>,
+    pub(crate) omitted_turn: OnceLock<Arc<crate::steering::OmittedTurn>>,
     admitted: AtomicBool,
     blocked_by_core: AtomicBool,
     completed: OnceLock<(&'static str, u32, u64, &'static str)>,
@@ -134,6 +236,45 @@ pub(crate) struct ModelCall {
 }
 
 impl ModelCall {
+    pub(crate) fn observe_connection(&self, observation: pc_gateway_core::ExecutionObservation) {
+        let _ = self.connection.set(observation);
+    }
+
+    pub(crate) fn connection_failure(&self) -> Option<&'static str> {
+        *lock(&self.connection_failure)
+    }
+
+    fn delivered_cache_usage(&self) {
+        if self.internal
+            || self.protocol.get() != Some(&true)
+            || !self.connection.get().is_some_and(|connection| {
+                connection.snapshot().local_delivery
+                    == pc_gateway_core::LocalDeliveryState::Completed
+            })
+        {
+            return;
+        }
+        let metrics = &self.telemetry.metrics;
+        if let Some(&(input, cached)) = self.cache_usage.get() {
+            record_cache(
+                input,
+                cached,
+                |population| {
+                    metrics
+                        .delivered_cache_responses
+                        .get_or_create(&[("population", population)])
+                        .inc();
+                },
+                |direction, count| {
+                    metrics
+                        .delivered_cache_tokens
+                        .get_or_create(&[("direction", direction)])
+                        .inc_by(count);
+                },
+            );
+        }
+    }
+
     pub(crate) fn bind_session(&self, scope_id: &str, conversation_id: &str) {
         if self.telemetry.session_evidence {
             use std::collections::hash_map::RandomState;
@@ -183,6 +324,7 @@ impl ModelCall {
 
 impl Drop for ModelCall {
     fn drop(&mut self) {
+        self.delivered_cache_usage();
         self.telemetry.metrics.in_flight.dec();
         if self.admitted.load(Ordering::Relaxed) {
             self.telemetry.metrics.admitted.dec();
@@ -209,10 +351,44 @@ impl Drop for ModelCall {
     }
 }
 
+/// HTTP/adapter completion and local protocol delivery have distinct
+/// denominators. Both pair input and cache only within a single response.
+fn record_cache(
+    input: Option<u64>,
+    cached: Option<u64>,
+    population: impl Fn(&'static str),
+    tokens: impl Fn(&'static str, u64),
+) {
+    population("complete");
+    if let Some(cached) = cached {
+        population("read_known");
+        if cached > 0 {
+            population("hit");
+        }
+        if let Some(input) = input.filter(|input| *input >= cached) {
+            population("paired");
+            tokens("input", input);
+            tokens("cache_read", cached);
+            tokens("uncached", input - cached);
+        }
+    }
+}
+
 fn known_tokens(usage: &TokenUsage) -> Option<u64> {
     (usage.completeness == UsageCompleteness::Known)
         .then_some(usage.tokens)
         .flatten()
+}
+
+fn has_reported_usage(usage: &pc_gateway_evidence::UsageEvidence) -> bool {
+    [
+        &usage.input,
+        &usage.output,
+        &usage.cache_read,
+        &usage.cache_write,
+    ]
+    .into_iter()
+    .any(|value| known_tokens(value).is_some())
 }
 
 fn terminal_label(terminal: Terminal) -> &'static str {
@@ -247,6 +423,22 @@ pub(crate) const TERMINAL_LABELS: [&str; 11] = [
 ];
 
 impl EvidenceSink for ModelCall {
+    fn record_turn_finished(&self) {
+        if let Some(turn) = self.omitted_turn.get() {
+            turn.finish();
+        }
+    }
+
+    fn record_protocol_completion(&self, complete: bool) {
+        if self.protocol.set(complete).is_ok() {
+            let result = if complete { "complete" } else { "incomplete" };
+            self.telemetry
+                .metrics
+                .protocol_responses
+                .get_or_create(&[("route", self.route.metric_label()), ("result", result)])
+                .inc();
+        }
+    }
     fn client_route(&self) -> Option<ClientRoute> {
         Some(self.route)
     }
@@ -350,7 +542,7 @@ impl EvidenceSink for ModelCall {
             metrics.send_indeterminate.inc();
         }
         // A call stopped before sending has no provider usage to report as missing.
-        if call.sending != Sending::ResponseReceived {
+        if call.sending != Sending::ResponseReceived && !has_reported_usage(&call.usage) {
             return;
         }
         for (direction, usage) in [
@@ -397,6 +589,7 @@ impl EvidenceSink for ModelCall {
     }
 
     fn record_auxiliary_attempt(&self, attempt: &AttemptEvidence) {
+        self.telemetry.provider_usage("recall_aux", attempt);
         self.evidence.record_attempt_evidence(attempt);
         self.export_log(|| EvidenceEvent::Attempt(attempt.clone()));
         let metrics = &self.telemetry.metrics;
@@ -522,6 +715,14 @@ impl EvidenceSink for ModelCall {
     }
 
     fn record_attempt_evidence(&self, attempt: &AttemptEvidence) {
+        self.telemetry
+            .provider_usage(if self.internal { "internal" } else { "main" }, attempt);
+        if attempt.outcome == AttemptOutcome::Delivered {
+            let _ = self.cache_usage.set((
+                known_tokens(&attempt.usage.input),
+                known_tokens(&attempt.usage.cache_read),
+            ));
+        }
         self.evidence.record_attempt_evidence(attempt);
         self.export_log(|| EvidenceEvent::Attempt(attempt.clone()));
         let outcome = match attempt.outcome {
@@ -529,11 +730,27 @@ impl EvidenceSink for ModelCall {
             AttemptOutcome::Delivered => "delivered",
             AttemptOutcome::UpstreamError => "upstream_error",
             AttemptOutcome::ConnectRefused => "connect_refused",
+            AttemptOutcome::TlsUntrusted => "tls_untrusted",
+            AttemptOutcome::TlsExpired => "tls_expired",
+            AttemptOutcome::TlsHostname => "tls_hostname",
+            AttemptOutcome::TlsHandshake => "tls_handshake",
+            AttemptOutcome::ProxyFailed => "proxy_failed",
             AttemptOutcome::RejectedLocally => "rejected_locally",
             AttemptOutcome::LostAfterHandoff => "lost_after_handoff",
             AttemptOutcome::TimeoutAwaitingResponse => "timeout_awaiting_response",
             AttemptOutcome::BufferLimitExceeded => "buffer_limit_exceeded",
         };
+        // Expose only a fixed category from the last main attempt. A prior
+        // retry, proxy address or raw TLS diagnostic cannot reach the client.
+        *lock(&self.connection_failure) = matches!(
+            attempt.outcome,
+            AttemptOutcome::TlsUntrusted
+                | AttemptOutcome::TlsExpired
+                | AttemptOutcome::TlsHostname
+                | AttemptOutcome::TlsHandshake
+                | AttemptOutcome::ProxyFailed
+        )
+        .then_some(outcome);
         if self.trace.is_some() {
             let now = Instant::now();
             self.phase(
@@ -581,11 +798,16 @@ impl EvidenceSink for ModelCall {
                     .inc();
             }
         }
-        if matches!(
+        let complete = matches!(
             attempt.outcome,
             AttemptOutcome::Delivered | AttemptOutcome::UpstreamError
-        ) {
+        );
+        // A valid usage frame may precede a truncated HTTP body. It still
+        // belongs to this attempt, outside the complete-response population.
+        if complete || has_reported_usage(&attempt.usage) {
             metrics.attempt_tokens.record(&attempt.usage);
+        }
+        if complete {
             let population = |name| {
                 metrics
                     .cache_responses
@@ -688,6 +910,13 @@ impl EvidenceSink for ModelCall {
     }
 
     fn record_prepare(&self, result: PrepareResult) {
+        match result {
+            PrepareResult::Prepared | PrepareResult::Empty => {
+                *lock(&self.telemetry.last_recall) = Some(true)
+            }
+            PrepareResult::Failed => *lock(&self.telemetry.last_recall) = Some(false),
+            _ => {}
+        }
         let result = match result {
             PrepareResult::Replay => "hit_replay",
             PrepareResult::Prepared => "prepared",
@@ -813,6 +1042,88 @@ mod tests {
             r#"powercontext_gateway_call_duration_ms_bucket{le="180000.0"} 3"#,
         ] {
             assert!(text.lines().any(|line| line == sample), "missing {sample}");
+        }
+    }
+
+    #[test]
+    fn per_purpose_coverage_distinguishes_missing_zero_and_unsent() {
+        let telemetry = Telemetry::new(Arc::new(NoopEvidenceSink), None, None);
+        for outcome in [
+            AttemptOutcome::Delivered,
+            AttemptOutcome::LostAfterHandoff,
+            AttemptOutcome::TlsUntrusted,
+        ] {
+            let usage = if outcome == AttemptOutcome::Delivered {
+                let known = |tokens| TokenUsage {
+                    tokens: Some(tokens),
+                    completeness: UsageCompleteness::Known,
+                };
+                UsageEvidence {
+                    input: known(8),
+                    cache_read: known(0),
+                    ..Default::default()
+                }
+            } else {
+                UsageEvidence::default()
+            };
+            telemetry.provider_usage(
+                "internal",
+                &AttemptEvidence {
+                    outcome,
+                    usage,
+                    ..Default::default()
+                },
+            );
+        }
+        let metrics = telemetry.metrics.render().unwrap();
+        for expected in [
+            r#"provider_token_observations_total{purpose="internal",direction="cache_read",observation="known"} 1"#,
+            r#"provider_token_observations_total{purpose="internal",direction="cache_read",observation="missing"} 1"#,
+            r#"provider_cache_responses_total{purpose="internal",population="complete"} 1"#,
+            r#"provider_cache_responses_total{purpose="internal",population="paired"} 1"#,
+            r#"provider_cache_tokens_total{purpose="internal",direction="uncached"} 8"#,
+        ] {
+            assert!(metrics.contains(expected), "missing {expected}");
+        }
+        assert!(!metrics
+            .contains(r#"provider_cache_responses_total{purpose="internal",population="hit"} 1"#));
+    }
+
+    #[test]
+    fn a_truncated_response_can_have_usage_but_is_not_a_completed_cache_hit() {
+        let evidence = Arc::new(NoopEvidenceSink);
+        let telemetry = Arc::new(Telemetry::new(evidence.clone(), None, None));
+        let call = telemetry.call(evidence, &HeaderMap::new(), ClientRoute::Chat, "fixture");
+        let known = |n| TokenUsage {
+            tokens: Some(n),
+            completeness: UsageCompleteness::Known,
+        };
+        call.record_protocol_completion(false);
+        call.record_attempt_evidence(&AttemptEvidence {
+            attempt: 1,
+            http_status: Some(200),
+            outcome: AttemptOutcome::LostAfterHandoff,
+            usage: UsageEvidence {
+                input: known(8),
+                cache_read: known(6),
+                output: known(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        drop(call);
+        let metrics = telemetry.metrics.render().unwrap();
+        for expected in [
+            r#"powercontext_gateway_attempt_tokens_total{direction="input"} 8"#,
+            r#"powercontext_gateway_attempt_tokens_total{direction="output"} 1"#,
+            r#"powercontext_gateway_attempt_tokens_total{direction="cache_read"} 6"#,
+            r#"powercontext_gateway_cache_responses_total{population="complete"} 0"#,
+            r#"powercontext_gateway_delivered_cache_responses_total{population="hit"} 0"#,
+        ] {
+            assert!(
+                metrics.lines().any(|line| line == expected),
+                "missing {expected}"
+            );
         }
     }
 

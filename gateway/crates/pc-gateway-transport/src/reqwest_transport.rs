@@ -12,13 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::response::{Budget, EventStream};
 use crate::sender::{
     AdmittedSend, NotSentReason, RawResponse, SendIndeterminateReason, SendOutcome, Transport,
     TransportObservation,
 };
 use bytes::Bytes;
 use std::future::Future;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
+use tokio::sync::Semaphore;
 
 /// 基于 reqwest 的传输实现：裸 HTTP 直连上游，不经任何厂商 SDK。
 ///
@@ -27,13 +30,16 @@ use std::time::{Duration, Instant};
 /// - 发送后连接丢失、超时、解码中断 → Indeterminate（不自动重发）；
 /// - 流式接收：逐块读入（计量首字节延迟、字节数受 `max_buffer_bytes` 上限），
 ///   strict 语义不变——完整缓冲后仍需过 before_release 才释放；
-/// - 发送带有 [`crate::LiveOutput`] 时，原样交付的 200 SSE 响应在逐块读入的同时交给它，并照常缓冲。
+/// - 独立调用的流式响应按事件提取终态与用量，原始 SSE 只转发一次。
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
     client: reqwest::Client,
     timeout: Duration,
     /// 流式/非流式响应的缓冲字节上限（容量保护）。
-    max_buffer_bytes: usize,
+    max_buffer_bytes: Option<usize>,
+    independent: bool,
+    configured_proxy: bool,
+    response_budget: Option<Arc<Semaphore>>,
     subscription_responses_sse: bool,
     codeassist_chat: bool,
     copilot_chat: bool,
@@ -47,6 +53,7 @@ impl ReqwestTransport {
     /// An explicitly configured proxy, or `None` to disable all proxy inheritance.
     /// Parsing deployment configuration belongs to the host, not this transport.
     pub fn with_proxy(mut self, proxy: Option<reqwest::Proxy>) -> Self {
+        self.configured_proxy = proxy.is_some();
         let mut builder = reqwest::Client::builder().no_proxy();
         if let Some(proxy) = proxy {
             builder = builder.proxy(proxy);
@@ -55,20 +62,42 @@ impl ReqwestTransport {
         self
     }
 
-    fn from_builder(builder: reqwest::ClientBuilder, timeout: Duration) -> Self {
+    fn from_builder(mut builder: reqwest::ClientBuilder, timeout: Duration) -> Self {
+        // Supplement the public trust store only for model HTTP. The native
+        // reqwest feature is global and makes *all* clients fail to build when
+        // a local bundle contains only unreadable certificates.
+        static ROOTS: OnceLock<Vec<reqwest::Certificate>> = OnceLock::new();
+        let roots = ROOTS.get_or_init(|| {
+            let mut valid = rustls::RootCertStore::empty();
+            rustls_native_certs::load_native_certs()
+                .certs
+                .into_iter()
+                .filter_map(|cert| {
+                    valid.add(cert.clone()).ok()?;
+                    reqwest::Certificate::from_der(&cert).ok()
+                })
+                .collect()
+        });
+        for root in roots {
+            builder = builder.add_root_certificate(root.clone());
+        }
         let client = builder
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             // Prevent hyper from replaying a stale pooled connection outside admission.
             .http1_only()
             .pool_max_idle_per_host(0)
-            .timeout(timeout)
+            .connect_timeout(timeout)
+            .read_timeout(timeout)
             .build()
             .expect("reqwest client build");
         Self {
             client,
             timeout,
-            max_buffer_bytes: pc_gateway_types::CONTEXT_CHECK_BODY_LIMIT,
+            max_buffer_bytes: None,
+            independent: false,
+            configured_proxy: false,
+            response_budget: None,
             subscription_responses_sse: false,
             codeassist_chat: false,
             copilot_chat: false,
@@ -76,7 +105,19 @@ impl ReqwestTransport {
     }
 
     pub fn with_buffer_limit(mut self, max_buffer_bytes: usize) -> Self {
-        self.max_buffer_bytes = max_buffer_bytes.min(pc_gateway_types::CONTEXT_CHECK_BODY_LIMIT);
+        self.max_buffer_bytes = Some(max_buffer_bytes);
+        self
+    }
+
+    /// Installed only after Core has explicitly authorized independent egress.
+    pub fn with_independent(mut self, enabled: bool) -> Self {
+        self.independent = enabled;
+        self
+    }
+
+    /// Share the process-wide KiB budget with request intake and rendering.
+    pub fn with_response_budget(mut self, budget: Arc<Semaphore>) -> Self {
+        self.response_budget = Some(budget);
         self
     }
 
@@ -122,6 +163,14 @@ impl Transport for ReqwestTransport {
                 None
             };
             let mut req = self.client.post(&send.target_url);
+            if !self.independent {
+                // Keep the existing total HTTP deadline on gated traffic only.
+                req = req.timeout(self.timeout);
+            }
+            let mut limit = self.max_buffer_bytes.unwrap_or(usize::MAX);
+            if !self.independent {
+                limit = limit.min(pc_gateway_types::CONTEXT_CHECK_BODY_LIMIT);
+            }
             let mut has_content_type = false;
             for (k, v) in &send.headers {
                 if k.eq_ignore_ascii_case("content-type") {
@@ -133,8 +182,12 @@ impl Transport for ReqwestTransport {
                 req = req.header("content-type", "application/json");
             }
             let live = send.live;
-            let converts_response = self.codeassist_chat
-                || (self.subscription_responses_sse && send.target_url.ends_with("/responses"));
+            let subscription_stream = self.subscription_responses_sse
+                && send
+                    .target_url
+                    .split('?')
+                    .next()
+                    .is_some_and(|url| url.trim_end_matches('/').ends_with("/responses"));
             let body_bytes = send.payload.len() as u64;
             let Ok(req) = req.body(send.payload).build() else {
                 return SendOutcome::NotSent(NotSentReason::RejectedLocally);
@@ -151,7 +204,7 @@ impl Transport for ReqwestTransport {
                     // 涵盖「对端读完全部 body 后关闭/超时」，按未送达重试会
                     // 重复计费。一律归 Indeterminate，不重试。
                     return if e.is_connect() {
-                        SendOutcome::NotSent(NotSentReason::ConnectRefused)
+                        SendOutcome::NotSent(connect_failure(&e, self.configured_proxy))
                     } else if e.is_builder() {
                         SendOutcome::NotSent(NotSentReason::RejectedLocally)
                     } else if e.is_timeout() {
@@ -173,21 +226,106 @@ impl Transport for ReqwestTransport {
                 .clone()
                 .unwrap_or_else(|| "application/json".into());
 
-            // 两种接收模式共用逐块累积 + 字节上限（review P2：非流式路径
-            // 此前用 resp.bytes() 一次性收集，max_buffer_bytes 完全不生效）。
-            // 首字节是 HTTP 正文的首个非空 chunk，不是模型首 token。
-            let mut body: Vec<u8> = Vec::with_capacity(16 * 1024);
-            let mut first_byte: Option<u64> = None;
-            let mut stream = resp.bytes_stream();
-            // 调用方拿到的必须就是上游的字节：非 200、非 SSE 或要转换的响应不提前交付。
+            let sse = content_type
+                .split(';')
+                .next()
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
+                || (subscription_stream && declared_content_type.is_none());
+            if sse && declared_content_type.is_none() {
+                content_type = "text/event-stream".into();
+            }
             let live = live.filter(|_| {
                 status == 200
-                    && !converts_response
-                    && content_type
-                        .split(';')
-                        .next()
-                        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
+                    && sse
+                    && !self.codeassist_chat
+                    && (self.independent || !subscription_stream)
             });
+            let mut budget = Budget::new(self.response_budget.clone());
+            let mut body = Vec::new();
+            let mut first_byte = None;
+            let mut stream = resp.bytes_stream();
+            // On a live path raw SSE is passed to the client only once. For
+            // non-streaming clients the same projection assembles provider SSE.
+            if self.independent
+                && status == 200
+                && sse
+                && !self.codeassist_chat
+                && (live.is_some() || subscription_stream || !send.stream)
+            {
+                let mut events = EventStream::new(budget);
+                observation.stream_complete = Some(false);
+                while let Some(chunk) = next_chunk(&mut stream).await {
+                    let chunk = match chunk {
+                        Ok(chunk) if chunk.is_empty() => continue,
+                        Ok(chunk) => chunk,
+                        Err(reason) => {
+                            return SendOutcome::IncompleteResponse {
+                                reason,
+                                status,
+                                response_first_byte_ms: first_byte,
+                            }
+                        }
+                    };
+                    if first_byte.is_none() {
+                        first_byte = Some(start.elapsed().as_millis() as u64);
+                        observation.response_first_byte_ms = first_byte;
+                    }
+                    events.push(&chunk);
+                    let ended = events.projection.ended();
+                    observation.stream_usage = events.projection.usage().cloned();
+                    if let Some(output) = &live {
+                        if tokio::time::timeout(
+                            self.timeout,
+                            output.forward_observed(&content_type, chunk, ended),
+                        )
+                        .await
+                        .is_err()
+                        {
+                            return SendOutcome::IncompleteResponse {
+                                reason: SendIndeterminateReason::TimeoutAwaitingResponse,
+                                status,
+                                response_first_byte_ms: first_byte,
+                            };
+                        }
+                    }
+                }
+                let complete_ms = start.elapsed().as_millis() as u64;
+                observation.response_complete_ms = Some(complete_ms);
+                observation.stream_complete = Some(events.projection.completed());
+                observation.stream_terminal = events.projection.terminal();
+                let ended = events.projection.ended();
+                let forwarded = live
+                    .as_ref()
+                    .is_some_and(|output| output.progress().forwarded());
+                if ended {
+                    if let Some(output) = live {
+                        output.complete();
+                    }
+                }
+                let body = match events.into_body() {
+                    Some(body) => body,
+                    // No replayable copy. Never synthesize a successful response
+                    // for a client that has not already received the wire bytes.
+                    None if forwarded => Bytes::from_static(b"{}"),
+                    None => {
+                        return SendOutcome::IncompleteResponse {
+                            reason: SendIndeterminateReason::LostAfterHandoff,
+                            status,
+                            response_first_byte_ms: first_byte,
+                        }
+                    }
+                };
+                return SendOutcome::Delivered(RawResponse {
+                    status,
+                    body,
+                    upstream_payload: None,
+                    content_type: "application/json".into(),
+                    response_first_byte_ms: first_byte,
+                    response_complete_ms: Some(complete_ms),
+                    usage: observation.stream_usage.clone(),
+                });
+            }
+            // Managed egress retains exactly the bytes required by before_release.
             let mut overflowed = false;
             loop {
                 match next_chunk(&mut stream).await {
@@ -205,7 +343,10 @@ impl Transport for ReqwestTransport {
                             observation.response_first_byte_ms = first_byte;
                         }
                         if !overflowed
-                            && chunk.len() > self.max_buffer_bytes.saturating_sub(body.len())
+                            && (chunk.len() > limit.saturating_sub(body.len())
+                                || !budget.reserve(
+                                    body.len().saturating_add(chunk.len()).saturating_mul(4),
+                                ))
                         {
                             if live.is_none() {
                                 // 已送达且部分计费：不重发，向上标记不确定。
@@ -241,7 +382,7 @@ impl Transport for ReqwestTransport {
             }
             let complete_ms = start.elapsed().as_millis() as u64;
             observation.response_complete_ms = Some(complete_ms);
-            let upstream_body = Bytes::from(body);
+            let upstream_body = budget.body(body);
             let mut upstream_type = content_type.clone();
             let mut body = upstream_body.clone();
             if self.copilot_chat
@@ -286,10 +427,7 @@ impl Transport for ReqwestTransport {
                     }
                 }
             }
-            if self.subscription_responses_sse
-                && send.target_url.ends_with("/responses")
-                && (200..300).contains(&status)
-            {
+            if subscription_stream && (!self.independent || sse) && (200..300).contains(&status) {
                 // These subscription routes explicitly request SSE. Like the upstream SDK,
                 // decode that protocol even when a peer omits Content-Type; a complete
                 // terminal response is still mandatory before Core can check release.
@@ -311,14 +449,14 @@ impl Transport for ReqwestTransport {
                     }
                 }
             }
-            if body.len() > self.max_buffer_bytes {
+            if body.len() > limit {
                 return SendOutcome::IncompleteResponse {
                     reason: SendIndeterminateReason::BufferLimitExceeded,
                     status,
                     response_first_byte_ms: first_byte,
                 };
             }
-            let upstream_payload = if body != upstream_body {
+            let upstream_payload = if !self.independent && body != upstream_body {
                 let Ok(original) = String::from_utf8(upstream_body.to_vec()) else {
                     return SendOutcome::Indeterminate(SendIndeterminateReason::LostAfterHandoff);
                 };
@@ -349,6 +487,48 @@ impl Transport for ReqwestTransport {
     }
 }
 
+/// Recover typed TLS errors without formatting or logging provider URLs.
+/// Hyper can wrap rustls inside io::Error, which skips its inner error in source().
+fn connect_failure(error: &reqwest::Error, proxy: bool) -> NotSentReason {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    let mut tunnel = proxy;
+    while let Some(current) = cause {
+        if let Some(error) = current.downcast_ref::<rustls::Error>() {
+            use rustls::CertificateError as Certificate;
+            return match error {
+                rustls::Error::InvalidCertificate(reason) => match reason {
+                    Certificate::UnknownIssuer => NotSentReason::TlsUntrusted,
+                    Certificate::Expired | Certificate::ExpiredContext { .. } => {
+                        NotSentReason::TlsExpired
+                    }
+                    Certificate::NotValidForName | Certificate::NotValidForNameContext { .. } => {
+                        NotSentReason::TlsHostname
+                    }
+                    _ => NotSentReason::TlsHandshake,
+                },
+                _ => NotSentReason::TlsHandshake,
+            };
+        }
+        // hyper-util keeps TunnelError private, with a stable display prefix.
+        if !tunnel && !current.is::<reqwest::Error>() {
+            tunnel = current.to_string().starts_with("tunnel error:");
+        }
+        cause = if let Some(inner) = current
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+        {
+            Some(inner)
+        } else {
+            current.source()
+        };
+    }
+    if tunnel {
+        NotSentReason::ProxyFailed
+    } else {
+        NotSentReason::ConnectRefused
+    }
+}
+
 fn extract_usage(body: &[u8], content_type: &str) -> Option<serde_json::Value> {
     let media_type = content_type.split(';').next().unwrap_or("").trim();
     if !media_type.eq_ignore_ascii_case("text/event-stream") {
@@ -363,7 +543,7 @@ fn extract_usage(body: &[u8], content_type: &str) -> Option<serde_json::Value> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut data = String::new();
     let mut usage = None;
-    for line in text.lines().chain(std::iter::once("")) {
+    for line in text.lines() {
         if line.is_empty() {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(&data) {
                 let found = value

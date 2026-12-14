@@ -22,7 +22,8 @@ use std::future::Future;
 /// 实现：TCP（独立部署形态）或 UDS（同机组合部署形态）；
 /// 嵌入式实现直接进程内调用等价算法。
 ///
-/// Gate 不可用 → `GateUnavailable`；没有 Core 签发的目标时，调用方不得发送。
+/// Managed routes require their per-call grant. Independent routes use the
+/// startup authorization and contact Core only for memory operations.
 pub trait GateClient: Send + Sync {
     fn check(
         &self,
@@ -36,6 +37,15 @@ pub trait GateClient: Send + Sync {
     /// 用于启动期目标绑定姿态推导。失败不改变运行时裁决——运行时仍按每请求 fail-closed。
     fn access_principal(&self)
         -> impl Future<Output = Result<serde_json::Value, GateError>> + Send;
+
+    /// Optional discovery used only after a deterministic capture-size rejection.
+    fn source_limits(&self) -> impl Future<Output = Result<serde_json::Value, GateError>> + Send {
+        async {
+            Err(GateError::GateUnavailable(
+                "source limits unavailable".into(),
+            ))
+        }
+    }
 
     /// PREPARE_CONTEXT：检索并装配注入内容（智力全在 Core；网关只放置）。
     fn prepare(

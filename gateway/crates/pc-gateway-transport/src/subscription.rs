@@ -31,6 +31,14 @@ impl GatewayTransport {
         self.claude = executable;
         self
     }
+    pub fn with_independent(mut self, enabled: bool) -> Self {
+        self.http = self.http.with_independent(enabled);
+        self
+    }
+    pub fn with_response_budget(mut self, budget: std::sync::Arc<tokio::sync::Semaphore>) -> Self {
+        self.http = self.http.with_response_budget(budget);
+        self
+    }
 }
 
 impl Transport for GatewayTransport {

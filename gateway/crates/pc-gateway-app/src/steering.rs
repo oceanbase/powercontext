@@ -17,8 +17,83 @@
 //! 文本在启动时读取并校验一次；每个请求插入同一位置的同一文本，因此它是稳定前缀的一部分，
 //! 可复用上游前缀缓存，实际命中与计费取决于服务商。它与上下文注入、沉淀和准备结果的重放相互独立。
 
-use pc_gateway_protocol::{CanonicalMessage, Role};
+use pc_gateway_protocol::{CanonicalMessage, CanonicalRequest, Role};
 use serde_json::Value;
+use std::{
+    collections::VecDeque,
+    hash::{BuildHasher, RandomState},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+};
+
+/// The only exception to stable guidance is a hard limit. Remember the
+/// exception across tool calls, even when the next tool result is compacted.
+/// Keep just two process-local fingerprints, never the messages themselves.
+#[derive(Default)]
+pub(crate) struct Omissions {
+    hasher: RandomState,
+    turns: Mutex<VecDeque<Arc<OmittedTurn>>>,
+}
+
+pub(crate) struct OmittedTurn {
+    session: u64,
+    anchor: u64,
+    finished: AtomicBool,
+}
+
+impl OmittedTurn {
+    pub(crate) fn finish(&self) {
+        self.finished.store(true, Ordering::Release);
+    }
+}
+
+impl Omissions {
+    pub(crate) fn is_empty(&self) -> bool {
+        let mut turns = self.turns.lock().unwrap_or_else(|e| e.into_inner());
+        turns.retain(|t| !t.finished.load(Ordering::Acquire));
+        turns.is_empty()
+    }
+
+    pub(crate) fn for_turn(
+        &self,
+        scope: &str,
+        conversation: &str,
+        request: &CanonicalRequest,
+        exceeds_limit: bool,
+    ) -> Option<Arc<OmittedTurn>> {
+        let session = self.hasher.hash_one((scope, conversation, &request.model));
+        let entries = || self.turns.lock().unwrap_or_else(|e| e.into_inner());
+        if !exceeds_limit && !entries().iter().any(|t| t.session == session) {
+            return None;
+        }
+        // Always fingerprint the same candidate, before removing the fixed
+        // instructions. The anchor excludes reminders and trailing tool data.
+        let anchor = pc_gateway_core::message_anchor(request)?;
+        let mut turns = entries();
+        turns.retain(|t| !t.finished.load(Ordering::Acquire));
+        if let Some(turn) = turns
+            .iter()
+            .find(|t| t.session == session && t.anchor == anchor)
+        {
+            return Some(turn.clone());
+        }
+        if !exceeds_limit {
+            return None;
+        }
+        if turns.len() >= 1024 {
+            turns.pop_front();
+        }
+        let turn = Arc::new(OmittedTurn {
+            session,
+            anchor,
+            finished: AtomicBool::new(false),
+        });
+        turns.push_back(turn.clone());
+        Some(turn)
+    }
+}
 
 /// 指令文本的字节上限。
 pub const MAX_STEERING_BYTES: usize = 4096;

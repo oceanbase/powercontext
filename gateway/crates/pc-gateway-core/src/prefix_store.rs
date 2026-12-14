@@ -68,6 +68,7 @@ impl PrefixEntry {
 }
 
 struct Kept {
+    _memory: Option<tokio::sync::OwnedSemaphorePermit>,
     handle: String,
     entry: Arc<PrefixEntry>,
     bytes: usize,
@@ -77,9 +78,21 @@ struct Kept {
 #[derive(Default)]
 pub struct PrefixStore {
     entries: Mutex<VecDeque<Kept>>,
+    budget: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl PrefixStore {
+    pub fn with_budget(budget: Arc<tokio::sync::Semaphore>) -> Self {
+        Self {
+            budget: Some(budget),
+            ..Self::default()
+        }
+    }
+
+    pub fn forget_scope(&self, scope: &str) {
+        lock(&self.entries).retain(|kept| kept.entry.scope_id != scope);
+    }
+
     /// 保存一个前缀，返回 128 位随机句柄。取不到随机数，或这一个前缀就超过总字节数上限时不保存：没有句柄的
     /// 回合走普通抽取。
     pub fn add(&self, entry: PrefixEntry, now_ms: u64) -> Option<String> {
@@ -99,7 +112,18 @@ impl PrefixStore {
                 None => break,
             }
         }
+        let memory = if let Some(budget) = &self.budget {
+            let units = u32::try_from(bytes.div_ceil(1024)).ok()?;
+            // Leave room for fresh model traffic even with many retained prefixes.
+            if bytes.saturating_add(total) / 1024 > budget.available_permits() / 2 {
+                return None;
+            }
+            Some(budget.clone().try_acquire_many_owned(units).ok()?)
+        } else {
+            None
+        };
         entries.push_back(Kept {
+            _memory: memory,
             handle: handle.clone(),
             entry: Arc::new(entry),
             bytes,
@@ -110,7 +134,9 @@ impl PrefixStore {
 
     /// 句柄对应的前缀；句柄未知、已过期或属于其他 Scope 时为 `None`。
     pub fn get(&self, handle: &str, scope_id: &str, now_ms: u64) -> Option<Arc<PrefixEntry>> {
-        lock(&self.entries)
+        let mut entries = lock(&self.entries);
+        entries.retain(|kept| kept.expires_ms > now_ms);
+        entries
             .iter()
             .find(|kept| {
                 kept.handle == handle && kept.entry.scope_id == scope_id && kept.expires_ms > now_ms

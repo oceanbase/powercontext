@@ -496,8 +496,8 @@ or `responses`.
 - `tokens_total` sums known and reconciled usage by completeness at call completion.
   `tokens_missing_total` counts missing usage at that same boundary. For upstream activity, use
   `attempt_tokens_total{direction}` for the token sum and
-  `attempt_token_observations_total{direction,observation}` for coverage. Both update when the attempt reports
-  a complete adapter response (`delivered` or `upstream_error`). Adapter responses can come from a non-HTTP
+  `attempt_token_observations_total{direction,observation}` for coverage. Both update for complete adapter responses
+  (`delivered` or `upstream_error`) and interrupted attempts with valid usage already received. Adapter responses can come from a non-HTTP
   transport. Each direction (`input`, `output`, `cache_read`, `cache_write`) counts a response as
   `known` when the provider reported that value, including an explicit zero. Other complete responses count
   as `missing`.
@@ -520,6 +520,22 @@ or `responses`.
   with positive cache reads (`hit`).
   `cache_reuse_tokens_total` sums input and cache-read tokens from the same paired responses by `direction`.
   `delivery_events_total` counts observed local delivery milestones by `boundary`.
+- `protocol_responses_total{route,result}` records model completion separately from HTTP completion on independent routes.
+  `delivered_cache_responses_total{population}` counts completed, locally delivered model steps. Use `hit / read_known`
+  for request hit rate and `paired / complete` for usage coverage. For those paired samples,
+  `delivered_cache_tokens_total{direction}` reports `input`, `cache_read` and `uncached`. Divide the summed cache reads
+  by the summed inputs for the token-weighted share. A zero denominator means no data.
+- `provider_tokens_total{purpose,direction}` counts known attempt usage separately for `main`, `internal`, `recall_aux`
+  and `prefix_extract`. `provider_token_observations_total{purpose,direction,observation}` counts `known` and `missing`
+  observations for `input`, `output`, `cache_read` and `cache_write`, including interrupted attempts. Attempts proven
+  unsent are excluded. `provider_cache_responses_total{purpose,population}` and
+  `provider_cache_tokens_total{purpose,direction}` report complete adapter responses by purpose, including upstream
+  errors. They use the same populations and paired token directions as the delivery metrics. Pairing requires known
+  input and cache reads with reads no greater than input. Include ordinary extraction observed at Core when comparing
+  total task costs. Count each prefix call only once.
+- `capture_events_total{event}` reports `queued`, `started`, `retry`, `accepted`, `skipped`, `failed`,
+  `prefix_saved`, `prefix_found` and `prefix_missing`. Finding a handle proves only that the local entry was available.
+  Divide the increase in `capture_queue_wait_ms_total` by the increase in `started` for average queue delay in ms.
 - `context_disambiguation_enabled` reports effective process configuration (1 on, 0 off).
   `main_call_duration_ms{route}` measures completed main pipeline duration in milliseconds, including tool continuations.
   `recall_queries_total{route,path}` counts each eligible user turn once by initial path.

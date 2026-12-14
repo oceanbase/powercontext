@@ -508,6 +508,20 @@ impl GateClient for UdsGateClient {
         }
     }
 
+    async fn source_limits(&self) -> Result<serde_json::Value, GateError> {
+        let this = self.clone();
+        {
+            let (status, body) = this
+                .request("GET", "/v1/source-limits", None, true, false)
+                .await?;
+            if !(200..300).contains(&status) {
+                return Err(GateError::GateRejected(gate_rejection(status, &body)));
+            }
+            serde_json::from_slice(&body)
+                .map_err(|e| GateError::Malformed(format!("decode source_limits: {e}")))
+        }
+    }
+
     async fn access_principal(&self) -> Result<serde_json::Value, GateError> {
         let this = self.clone();
         {

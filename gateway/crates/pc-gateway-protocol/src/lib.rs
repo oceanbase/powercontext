@@ -29,6 +29,7 @@ mod json;
 mod render;
 mod responses;
 mod sse;
+mod stream_projection;
 mod subscription;
 mod turn;
 
@@ -39,5 +40,6 @@ pub use gemini::codeassist_chat_response;
 pub use render::*;
 pub use responses::buffered_subscription_response;
 pub use sse::*;
+pub use stream_projection::StreamProjection;
 pub use subscription::*;
 pub use turn::turn_kind;

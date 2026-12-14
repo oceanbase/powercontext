@@ -200,6 +200,12 @@ pub enum AttemptOutcome {
     Delivered,
     UpstreamError,
     ConnectRefused,
+    TlsUntrusted,
+    TlsExpired,
+    TlsHostname,
+    TlsHandshake,
+    ProxyFailed,
+
     RejectedLocally,
     LostAfterHandoff,
     TimeoutAwaitingResponse,
@@ -351,6 +357,10 @@ impl Drop for StageTimer<'_> {
 /// Synchronous submissions MUST be bounded, nonblocking and non-I/O.
 /// Use JsonEvidenceSink to isolate arbitrary I/O on a dedicated bounded worker.
 pub trait EvidenceSink: Send + Sync {
+    /// Whether an independent stream reached a model-level terminal event.
+    fn record_protocol_completion(&self, _complete: bool) {}
+    /// The model returned a final answer without an outstanding client tool call.
+    fn record_turn_finished(&self) {}
     fn client_route(&self) -> Option<ClientRoute> {
         None
     }
