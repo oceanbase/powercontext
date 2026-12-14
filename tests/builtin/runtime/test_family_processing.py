@@ -25,6 +25,8 @@ from sqlalchemy import func, select
 
 from powercontext.builtin.artifacts.atomic_memory.extraction import AtomicMemoryCandidate, AtomicMemoryExtractionOutput
 from powercontext.builtin.artifacts.experience import ExperienceCandidateInput, ExperienceContent
+from powercontext.builtin.artifacts.memory import EmbeddingProfile
+from powercontext.builtin.artifacts.topic_memory import TopicMemoryCapabilityError
 from powercontext.builtin.authz import AccessConflictError, AccessDeniedError, PrincipalRef
 from powercontext.builtin.authz.repository import ACCESS_OWNERS_TABLE, ACCESS_TABLES
 from powercontext.builtin.authz.worker import WorkerSecuritySpec, open_worker_security
@@ -49,6 +51,7 @@ from powercontext.builtin.runtime.family_processing import (
     FAMILY_BINDINGS,
     FamilyWorkerSpec,
     _process_family_invocation,
+    _run_family_worker,
     process_family_invocation,
     run_family_worker,
 )
@@ -455,6 +458,42 @@ def test_spawned_family_restores_trusted_identity_and_persists_noop_ack(tmp_path
                 )
                 assert intent is not None and intent.handled_generation == assignment.claimed_request_generation
                 assert intent.clean_generation == intent.dirty_generation
+
+    asyncio.run(scenario())
+
+
+def test_profile_worker_rejects_a_different_vector_profile_without_opening_embedding_provider(tmp_path):
+    class Embedding:
+        profile = EmbeddingProfile(
+            profile_id="original", model="openai:test-embedding", dimension=2, distance="l2", normalization="unit"
+        )
+
+        async def embed(self, _texts):
+            pytest.fail("Profile worker does not embed")
+
+    async def scenario():
+        config = BuiltinConfig(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'vector-profile.db'}"),
+            # No provider for this identifier. The worker must validate the
+            # stored vector profile without constructing an embedding client.
+            inference=InferenceConfig(
+                generation_model="test",
+                embedding_model="unconfigured:test-embedding",
+                embedding_profile_id="different",
+                embedding_dimension=2,
+            ),
+        )
+        async with open_builtin_contexts(config, embedding_model=Embedding()):
+            pass
+        async with _open_sqlite(config, tables=BUILTIN_TABLES) as profile:
+            _, assignment = await prepare(profile, "profile")
+            with pytest.raises(TopicMemoryCapabilityError, match="database requires hybrid"):
+                await _run_family_worker(FamilyWorkerSpec(config=config), assignment)
+            async with profile.database.transaction() as connection:
+                intent = await ArtifactProcessingIntentRepository().load(
+                    connection, assignment.scope_id, assignment.binding_name
+                )
+                assert intent is not None and intent.handled_generation == 0
 
     asyncio.run(scenario())
 

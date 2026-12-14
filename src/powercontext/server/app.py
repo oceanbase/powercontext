@@ -4746,6 +4746,15 @@ async def query_code(
     return CodeQueryResponse.model_validate_json(result.model_dump_json(by_alias=True))
 
 
+@asynccontextmanager
+async def _context_decision_audit(access: AccessControlService | None) -> AsyncIterator[None]:
+    if access is None:
+        yield
+        return
+    async with access.defer_decision_audit():
+        yield
+
+
 async def prepare_context(
     request: PrepareContextRequest,
     application: Annotated[ServerApplication, Depends(_require_application)],
@@ -4776,12 +4785,13 @@ async def prepare_context(
                 context=_access_audit_context(PREPARE_CONTEXT.operation_id),
             )
 
-        result = await scoped.prepare(
-            prepared_request,
-            authorize_scopes=authorize_scopes,
-            atomic_context=_atomic_execution_context(http_request, PREPARE_CONTEXT.operation_id),
-            **reuse_arguments,
-        )
+        async with _context_decision_audit(access):
+            result = await scoped.prepare(
+                prepared_request,
+                authorize_scopes=authorize_scopes,
+                atomic_context=_atomic_execution_context(http_request, PREPARE_CONTEXT.operation_id),
+                **reuse_arguments,
+            )
     return mapping.prepare_context_result_response(result)
 
 
@@ -4868,13 +4878,14 @@ async def check_context(
                 context=_access_audit_context(CHECK_CONTEXT.operation_id),
             )
 
-    result = await scoped.check(
-        checked_request,
-        binding_identity=_context_binding_identity(),
-        resolve_target=x_powercontext_resolve_target,
-        atomic_context=_atomic_execution_context(http_request, CHECK_CONTEXT.operation_id),
-        authorize_scopes=authorize_scopes,
-    )
+    async with _context_decision_audit(access):
+        result = await scoped.check(
+            checked_request,
+            binding_identity=_context_binding_identity(),
+            resolve_target=x_powercontext_resolve_target,
+            atomic_context=_atomic_execution_context(http_request, CHECK_CONTEXT.operation_id),
+            authorize_scopes=authorize_scopes,
+        )
     return ContextCheckResult.model_validate_json(result.model_dump_json(by_alias=True, exclude_none=True))
 
 
