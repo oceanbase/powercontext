@@ -393,6 +393,21 @@ class AtomicMemorySourceWindowProcessor:
         decision, observation = await self._assess_write_gate(scope_id, workset, prepared)
         return prepared, decision, observation
 
+    @staticmethod
+    async def _lock_publication(connection, scope_id: str, processing: ScopeInvocation | None) -> None:
+        # Match Topic publication: lease -> journal -> intent. Source capture
+        # also takes the journal before intent. Keep the guard below to
+        # revalidate the term after waiting for the journal row.
+        if processing is not None:
+            await processing.leases.require_fence(connection, processing.assignment.fence)
+        await connection.execute(
+            update(SOURCE_JOURNAL_HEADS_TABLE)
+            .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == scope_id)
+            .values(position=SOURCE_JOURNAL_HEADS_TABLE.c.position)
+        )
+        if processing is not None:
+            await processing.guard(connection)
+
     async def _publish(
         self,
         scope_id,
@@ -424,15 +439,7 @@ class AtomicMemorySourceWindowProcessor:
                 classify_processing_storage_failure("atomic-memory-publish-storage"),
                 application.database.transaction() as connection,
             ):
-                # Every Atomic write uses journal -> heads. Source capture's journal
-                # reservation prevents the exact window changing under validation.
-                await connection.execute(
-                    update(SOURCE_JOURNAL_HEADS_TABLE)
-                    .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == scope_id)
-                    .values(position=SOURCE_JOURNAL_HEADS_TABLE.c.position)
-                )
-                if processing is not None:
-                    await processing.guard(connection)
+                await self._lock_publication(connection, scope_id, processing)
                 actual = await self.cursors.load(connection, scope_id, SOURCE_WINDOW_TRIGGER_NAME, for_update=True)
                 actual_generation = None if actual is None else actual.generation
                 expected_generation = None if cursor is None else cursor.generation
