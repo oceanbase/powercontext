@@ -1,7 +1,7 @@
 ---
 {
   "schema_version": "authorship/3.0.0",
-  "git_ai_version": "1.7.7",
+  "git_ai_version": "1.7.8",
   "base_commit_sha": "822cc788da7db6f736495e267e27d0ac51fa4fa5",
   "prompts": {},
   "humans": {
@@ -42,5 +42,8 @@
       },
       "human_author": "Frey <370805886@qq.com>"
     }
+  },
+  "trace_turns": {
+    "t_77a2d3e6216e42": 25
   }
 }
