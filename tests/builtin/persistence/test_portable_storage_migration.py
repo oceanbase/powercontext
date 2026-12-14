@@ -122,21 +122,8 @@ def test_registered_s1401_upgrade_preserves_completed_evidence_and_matches_fresh
     upgraded = SQLiteMigrationRunner(database, bundle, configuration=config)
     plan = upgraded.plan()
     assert plan.source_revision == "s1401"
-    assert plan.revisions == (
-        "s1402",
-        "v1_4_1_004",
-        "v1_4_1_005",
-        "v1_4_1_006",
-        "v1_5_0_001",
-        "v1_5_0_002",
-        "v1_5_0_003",
-        "v1_5_0_004",
-        "v1_5_0_005",
-        "v1_5_0_006",
-        "v1_6_0",
-        "v1_6_3",
-    )
-    assert apply(upgraded).revision == "v1_6_3"
+    assert previous.revisions + plan.revisions == bundle.revisions
+    assert apply(upgraded).revision == bundle.head
     assert upgraded.verify().state == "ready"
     assert not apply(upgraded).changed
     fresh = SQLiteMigrationRunner(tmp_path / "fresh.db", bundle, configuration=config)
@@ -194,35 +181,8 @@ def test_release_upgrade_preserves_data_and_adds_collection_runners(tmp_path, ve
         )
     bundle = server_bundle(embedding_profile=embedding)
     upgraded = SQLiteMigrationRunner(database, bundle, configuration=config)
-    assert upgraded.plan().revisions == (
-        (
-            "v1_4_1_005",
-            "v1_4_1_006",
-            "v1_5_0_001",
-            "v1_5_0_002",
-            "v1_5_0_003",
-            "v1_5_0_004",
-            "v1_5_0_005",
-            "v1_5_0_006",
-            "v1_6_0",
-            "v1_6_3",
-        )
-        if include_owner
-        else (
-            "v1_4_1_004",
-            "v1_4_1_005",
-            "v1_4_1_006",
-            "v1_5_0_001",
-            "v1_5_0_002",
-            "v1_5_0_003",
-            "v1_5_0_004",
-            "v1_5_0_005",
-            "v1_5_0_006",
-            "v1_6_0",
-            "v1_6_3",
-        )
-    )
-    assert apply(upgraded).revision == "v1_6_3"
+    assert previous.revisions + upgraded.plan().revisions == bundle.revisions
+    assert apply(upgraded).revision == bundle.head
     capabilities = b'[{"error":null,"name":"tickets","version":"1.0.0"}]'
     with closing(sqlite3.connect(database)) as connection, connection:
         assert connection.execute("SELECT title FROM pc_scopes").fetchall() == [("preserved",)]
