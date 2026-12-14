@@ -295,7 +295,7 @@ Backfill Manager 对每个已注册支持向量的 family 执行以下初始化�
 | 配置项 | 默认值 | 含义 |
 | --- | --- | --- |
 | `batch_size` | `20` | 每页扫描的 Artifact head 数 |
-| `request_max_items` | `10` | 每次模型请求的最大输入条数（未显式设置时受模型声明的 `embedding_batch_items_limit` 限制） |
+| `request_max_items` | `10` | 每次补算请求的最大输入条数，独立于在线批量大小 |
 | `request_max_tokens` | `8192` | 每次模型请求的最大估算输入 token 数（未显式设置时受模型声明的 `embedding_input_tokens_per_batch_limit` 限制） |
 | `concurrency` | `1` | 补算模型请求的最大并发数（`1` 为串行，`> 1` 使用有界流水线） |
 | `requests_per_second` | `1` | 模型请求的最大发起速率 |
@@ -445,7 +445,8 @@ Topic Memory 的上述规则仅控制历史候选搜索，不停用 embedding �
 
 扫描分页和模型请求上限独立于在线 `embedding_batch_size`。`batch_size=20` 限制单页读取的 head 数。单次模型请求中，
 `request_max_items=10` 限制输入条数，`request_max_tokens=8192` 限制估算 token 数。将条数设到模型服务上限未能改善 SQLite
-的表现，因此不将服务上限作为吞吐量调优目标。条数和 token 数的自动默认值均受模型声明的硬上限约束，显式配置若超出上限则会被拒绝。
+的表现，因此不将服务上限作为吞吐量调优目标。如果模型每次最多接收少于 10 条输入，部署者需显式调低 `request_max_items`。
+模型声明的每批 token 上限会限制 `request_max_tokens` 的自动值，显式配置超过该上限时会被拒绝。
 
 实现验收时需实测并报告：不同输入长度下模型耗时中位数与 P95、每秒写入向量数、限流/重试次数、补算对在线查询延迟的影响，
 以及最终全量核验的耗时与资源占用。

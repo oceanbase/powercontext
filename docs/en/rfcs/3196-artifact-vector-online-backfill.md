@@ -351,7 +351,7 @@ Historical backfill uses controls independent of the online `embedding_batch_siz
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `batch_size` | `20` | Artifact heads per scan page |
-| `request_max_items` | `10` | Maximum input items per model request (capped by the model's declared `embedding_batch_items_limit` when unset) |
+| `request_max_items` | `10` | Maximum items per backfill request, independent of online batch size |
 | `request_max_tokens` | `8192` | Maximum estimated input tokens per model request (capped by the model's declared `embedding_input_tokens_per_batch_limit` when unset) |
 | `concurrency` | `1` | Maximum concurrent backfill model requests (`1` runs serially, `> 1` uses a bounded pipeline) |
 | `requests_per_second` | `1` | Maximum model request start rate |
@@ -547,8 +547,9 @@ tested configurations. Pauses occur outside the transaction, and a Topic still c
 Keep scan paging and model request limits independent of online `embedding_batch_size`. A `batch_size=20` scan page
 limits the number of heads read at once. Within each model request, `request_max_items=10` bounds the input count and
 `request_max_tokens=8192` bounds the estimated token count. Setting the item count at the provider ceiling did not
-improve SQLite performance, so the ceiling is not a throughput target. Declared model hard limits cap the automatic
-item and token defaults, and explicit settings above those limits are rejected.
+improve SQLite performance, so the ceiling is not a throughput target. If the provider accepts fewer than 10 items per request, operators must
+lower `request_max_items` explicitly. The declared per-batch token limit caps the automatic `request_max_tokens`
+value. Configuration rejects an explicit token limit above that bound.
 
 Implementation acceptance must measure and report median/P95 model latency by input length, vectors written per second,
 rate-limit/retry counts, impact on online query latency, and final verification duration and resource cost.
