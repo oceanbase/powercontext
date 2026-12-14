@@ -45,6 +45,9 @@ from tests.e2e.server_startup import wait_for_server_startup
 _WORKER_LIFECYCLE_TIMEOUT_SECONDS = 60
 
 OTLPSpanExporter = pytest.importorskip("opentelemetry.exporter.otlp.proto.http.trace_exporter").OTLPSpanExporter
+ExportLogsServiceRequest = pytest.importorskip(
+    "opentelemetry.proto.collector.logs.v1.logs_service_pb2"
+).ExportLogsServiceRequest
 ExportTraceServiceRequest = pytest.importorskip(
     "opentelemetry.proto.collector.trace.v1.trace_service_pb2"
 ).ExportTraceServiceRequest
@@ -70,8 +73,6 @@ def _receiver(timeout=False, *, log_events=None):
                 self.send_response(200)
                 self.end_headers()
             elif self.path == "/v1/logs" and log_events is not None:
-                from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceRequest
-
                 logs = ExportLogsServiceRequest.FromString(payload)
                 log_events.extend(
                     record.event_name
