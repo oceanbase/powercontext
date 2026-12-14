@@ -449,10 +449,13 @@ impl PendingTurn {
             let mut delay = Duration::from_millis(250);
             let mut uncertain = false;
             loop {
-                match gate.capture(request.clone()).await {
-                    Ok(_) => return CaptureResult::Accepted,
+                let Err(failure) = gate.capture_with_delivery(request.clone()).await else {
+                    return CaptureResult::Accepted;
+                };
+                uncertain |= failure.may_have_committed;
+                match failure.error {
                     // Re-split only after a definitive refusal, never after ambiguous handoff.
-                    Err(GateError::GateRejected(r))
+                    GateError::GateRejected(r)
                         if !uncertain && matches!(r.status, 400 | 413 | 422) =>
                     {
                         let smaller = gate
@@ -469,15 +472,14 @@ impl PendingTurn {
                         tracing::warn!(status = r.status, "capture rejected");
                         return CaptureResult::Failed;
                     }
-                    Err(GateError::GateRejected(r))
+                    GateError::GateRejected(r)
                         if r.status < 500 && !matches!(r.status, 408 | 429) =>
                     {
                         tracing::warn!(status = r.status, "capture rejected");
                         return CaptureResult::Failed;
                     }
-                    Err(_) => {
+                    _ => {
                         // Includes a lost 202. Retry exactly this batch, including the same handle.
-                        uncertain = true;
                         tokio::time::sleep(delay).await;
                         stats.update(|s| s.retry += 1);
                         delay = (delay * 2).min(Duration::from_secs(10));

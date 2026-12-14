@@ -210,6 +210,8 @@ pub enum SendOutcome {
 pub enum NotSentReason {
     #[error("connection refused before request sent")]
     ConnectRefused,
+    #[error("connection failed before request sent")]
+    ConnectFailed,
     #[error("upstream certificate issuer not trusted")]
     TlsUntrusted,
     #[error("upstream certificate expired")]

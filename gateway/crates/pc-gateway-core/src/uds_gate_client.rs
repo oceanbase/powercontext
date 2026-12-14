@@ -21,7 +21,8 @@
 //! 池有上限；connect/read 均有超时，防止对端假死导致请求悬挂。
 //! 认证与 TCP 形态一致（UDS 不替代 bearer 认证）。
 
-use crate::{gate_rejection, GateClient, GateError};
+use crate::gate_client::Replay;
+use crate::{gate_rejection, CaptureFailure, GateClient, GateError};
 use pc_gateway_types::{
     CaptureContentSourcesRequest, ContextCheckRequest, ContextCheckResult, PrepareContextRequest,
     PrepareContextResult,
@@ -97,7 +98,7 @@ impl UdsGateClient {
         method: &str,
         path: &str,
         body: Option<&[u8]>,
-        replay_safe: bool,
+        mut replay: Replay<'_>,
         resolve_target: bool,
     ) -> Result<(u16, Vec<u8>), GateError> {
         tokio::time::timeout(READ_TIMEOUT, async {
@@ -113,9 +114,9 @@ impl UdsGateClient {
                 {
                     Ok(response) => return Ok(response),
                     Err(failure) => {
-                        if attempt == 0
+                        if replay.transport_failure(failure.handed_off)
+                            && attempt == 0
                             && matches!(failure.error, GateError::GateUnavailable(_))
-                            && (replay_safe || !failure.handed_off)
                         {
                             continue;
                         }
@@ -126,7 +127,10 @@ impl UdsGateClient {
             unreachable!("the last attempt always returns")
         })
         .await
-        .map_err(|_| GateError::GateUnavailable("uds operation timeout".into()))?
+        .map_err(|_| {
+            replay.transport_failure(true);
+            GateError::GateUnavailable("uds operation timeout".into())
+        })?
     }
 
     async fn request_once(
@@ -481,7 +485,7 @@ impl GateClient for UdsGateClient {
                     "POST",
                     "/v1/context/check",
                     Some(&body),
-                    true,
+                    Replay::ReadOnly,
                     self.target_resolution
                         && matches!(request, ContextCheckRequest::BeforeSend { .. }),
                 )
@@ -498,7 +502,7 @@ impl GateClient for UdsGateClient {
         let this = self.clone();
         {
             let (status, body) = this
-                .request("GET", "/v1/capabilities", None, true, false)
+                .request("GET", "/v1/capabilities", None, Replay::ReadOnly, false)
                 .await?;
             if !(200..300).contains(&status) {
                 return Err(GateError::GateRejected(gate_rejection(status, &body)));
@@ -512,7 +516,7 @@ impl GateClient for UdsGateClient {
         let this = self.clone();
         {
             let (status, body) = this
-                .request("GET", "/v1/source-limits", None, true, false)
+                .request("GET", "/v1/source-limits", None, Replay::ReadOnly, false)
                 .await?;
             if !(200..300).contains(&status) {
                 return Err(GateError::GateRejected(gate_rejection(status, &body)));
@@ -526,7 +530,7 @@ impl GateClient for UdsGateClient {
         let this = self.clone();
         {
             let (status, body) = this
-                .request("GET", "/v1/access/me", None, true, false)
+                .request("GET", "/v1/access/me", None, Replay::ReadOnly, false)
                 .await?;
             if !(200..300).contains(&status) {
                 return Err(GateError::GateRejected(gate_rejection(status, &body)));
@@ -544,7 +548,13 @@ impl GateClient for UdsGateClient {
         let this = self.clone();
         {
             let (status, body) = this
-                .request("POST", "/v1/context/prepare", Some(&body), false, false)
+                .request(
+                    "POST",
+                    "/v1/context/prepare",
+                    Some(&body),
+                    Replay::BeforeHandoff,
+                    false,
+                )
                 .await?;
             if !(200..300).contains(&status) {
                 return Err(GateError::GateRejected(gate_rejection(status, &body)));
@@ -558,23 +568,34 @@ impl GateClient for UdsGateClient {
         &self,
         request: CaptureContentSourcesRequest,
     ) -> Result<serde_json::Value, GateError> {
+        self.capture_with_delivery(request)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    async fn capture_with_delivery(
+        &self,
+        request: CaptureContentSourcesRequest,
+    ) -> Result<serde_json::Value, CaptureFailure> {
         let body = serde_json::to_vec(&request).expect("serialize gate request");
-        let this = self.clone();
-        {
-            let (status, body) = this
-                .request(
-                    "POST",
-                    "/v1/sources/content/batch",
-                    Some(&body),
-                    true,
-                    false,
-                )
-                .await?;
-            if !(200..300).contains(&status) {
-                return Err(GateError::GateRejected(gate_rejection(status, &body)));
-            }
-            serde_json::from_slice(&body)
-                .map_err(|e| GateError::Malformed(format!("decode capture: {e}")))
-        }
+        let mut uncertain = false;
+        let response = self
+            .request(
+                "POST",
+                "/v1/sources/content/batch",
+                Some(&body),
+                Replay::Capture(&mut uncertain),
+                false,
+            )
+            .await;
+        response
+            .and_then(|(status, body)| {
+                if !(200..300).contains(&status) {
+                    return Err(GateError::GateRejected(gate_rejection(status, &body)));
+                }
+                serde_json::from_slice(&body)
+                    .map_err(|e| GateError::Malformed(format!("decode capture: {e}")))
+            })
+            .map_err(|error| CaptureFailure::new(error, uncertain))
     }
 }

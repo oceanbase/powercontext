@@ -177,6 +177,15 @@ impl Gateway {
             .route("/v1/capabilities", get(capabilities))
             .route("/responses", post(provider))
             .route(
+                "/chat",
+                post(|State(s): State<Arc<Peer>>, Json(body): Json<Value>| async move {
+                    s.requests.lock().unwrap().push(body);
+                    Json(json!({"id":"chat-1","model":"x","choices":[{
+                        "index":0, "message":{"role":"assistant","content":"done"}, "finish_reason":"stop"
+                    }]}))
+                }),
+            )
+            .route(
                 "/v1/context/prepare",
                 post(|State(s): State<Arc<Peer>>| async move {
                     let content = format!("memo-{}", s.prepares.fetch_add(1, Ordering::SeqCst) + 1);
@@ -209,6 +218,7 @@ impl Gateway {
             .env_clear()
             .env("PC_GATEWAY_CORE_BASE", &url)
             .env("PC_GATEWAY_UPSTREAM_PROXY", proxy)
+            .env("PC_GATEWAY_UPSTREAM_URL_CHAT", format!("{url}/chat"))
             .env(
                 "PC_GATEWAY_UPSTREAM_URL_RESPONSES",
                 format!("{url}/responses"),
@@ -295,6 +305,7 @@ async fn recovers_once_streams_before_completion_and_reuses_the_exact_prefix() {
     let image = format!("data:image/png;base64,{}", "a".repeat(1_200_000));
     let request = json!({
         "model":"test-model","prompt_cache_key":"stable","stream":true,
+        "stream_options":{"include_obfuscation":false},
         "tools":[{"type":"function","name":"read_file","parameters":{"type":"object"}}],
         "input":[{"role":"user","content":[{"type":"input_text","text":"describe"},{"type":"input_image","image_url":image}]}]
     });
@@ -340,7 +351,9 @@ async fn recovers_once_streams_before_completion_and_reuses_the_exact_prefix() {
         let sent = gw.peer.requests.lock().unwrap();
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[0]["stream"], true);
+        assert_eq!(sent[0]["stream_options"], request["stream_options"]);
         assert_eq!(sent[1]["stream"], false);
+        assert!(sent[1].get("stream_options").is_none());
         assert!(sent[0]["input"][0]["content"][1]["image_url"] == image);
         assert!(sent[1]["input"][0] == sent[0]["input"][0]);
         assert_eq!(sent[1]["prompt_cache_key"], "stable");
@@ -504,6 +517,50 @@ async fn an_unreachable_explicit_proxy_names_the_problem_without_exposing_its_ur
     assert_eq!(body["reason"], "proxy_failed");
     assert!(!body.to_string().contains("127.0.0.1"));
     assert!(gw.peer.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn chat_guidance_yields_to_the_rendered_size_of_a_tool_history() {
+    let gw = Gateway::configured(Some(65_536), "direct", "on", "off", false).await;
+    let mut messages = vec![json!({"role":"user","content":"q".repeat(2386)})];
+    for i in 0..350 {
+        let id = i.to_string();
+        messages.push(json!({"role":"assistant","content":null,"tool_calls":[{
+            "id":id,"type":"function","function":{"name":"read","arguments":"{}"}
+        }]}));
+        messages.push(json!({"role":"tool","tool_call_id":id,"content":"done"}));
+    }
+    let expected = json!({"model":"x","messages":messages,"stream":false});
+    let mut compact = expected.clone();
+    for message in compact["messages"].as_array_mut().unwrap() {
+        if message["role"] == "assistant" {
+            message.as_object_mut().unwrap().remove("content");
+        }
+    }
+    // Both bodies render to 65,236 bytes before guidance. The compact form
+    // leaves 5,550 bytes of apparent headroom on ingress.
+    for body in [&expected, &compact] {
+        let response = gw
+            .request("chat/completions")
+            .json(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+    }
+    // Even without guidance this would exceed the hard limit by one byte.
+    compact["messages"][0]["content"] = json!("q".repeat(2687));
+    let response = gw
+        .request("chat/completions")
+        .json(&compact)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 413);
+    let requests = gw.peer.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0], expected);
+    assert_eq!(requests[1], expected);
 }
 
 #[tokio::test]

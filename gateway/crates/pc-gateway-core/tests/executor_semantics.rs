@@ -5736,3 +5736,154 @@ async fn independent_buffered_chat_delivers_the_stream_and_captures_one_turn() {
     assert!(!captured[0].1.contains("[DONE]"));
     server.abort();
 }
+
+#[tokio::test]
+async fn an_independent_terminal_sibling_keeps_the_snapshot_for_a_tool_continuation() {
+    // The terminal branch may finish either before or after the tool branch.
+    for slow_tool in [false, true] {
+        let mut responses = vec![chat_tool_call_response(), chat_final_response("sibling")];
+        if !slow_tool {
+            responses.reverse();
+        }
+        responses.extend([chat_final_response("done"), chat_final_response("new")]);
+        let (executor, renderer, transport, gate) = harness(vec![], responses, 1);
+        let executor = executor.with_independent(true).with_core_enforcement(false);
+        gate.prepare_queue.lock().unwrap().extend([
+            independent_memory("first snapshot"),
+            independent_memory("fresh snapshot"),
+        ]);
+        let hold = Arc::new(tokio::sync::Notify::new());
+        transport
+            .send_holds
+            .lock()
+            .unwrap()
+            .push_back(Some(hold.clone()));
+        let renderer = RendererRef(renderer);
+        let run = |step| {
+            executor.run(
+                RequestControl::without_deadline(None),
+                tool_loop_call("question", step, false),
+                &renderer,
+                &NoopEvidenceSink,
+            )
+        };
+        let sibling = async {
+            let response = run(0).await;
+            hold.notify_one();
+            response
+        };
+        let (a, b) = tokio::join!(biased; run(0), sibling);
+        for response in [a, b, run(1).await, run(0).await] {
+            assert!(matches!(response, ManagedOutcome::Released { .. }));
+        }
+        let sent = transport.sends.lock().unwrap();
+        for (index, payload) in sent.iter().enumerate() {
+            let body: serde_json::Value = serde_json::from_slice(payload).unwrap();
+            let expected = if index == 3 {
+                "fresh snapshot"
+            } else {
+                "first snapshot"
+            };
+            assert_eq!(
+                body["messages"][0]["content"],
+                format!("{expected}\n\nquestion")
+            );
+        }
+        assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn independent_capture_resplits_after_refusal_but_never_after_a_possible_commit() {
+    use axum::{
+        http::StatusCode,
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::time::Duration;
+    use tokio::{io::AsyncReadExt, net::TcpSocket, time::timeout};
+
+    for lost_ack in [false, true] {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let core = pc_gateway_core::HttpGateClient::with_token(
+            format!("http://{}", socket.local_addr().unwrap()),
+            None,
+        );
+        let (_, renderer, transport, _) = harness(vec![], vec![chat_final_response("answer")], 1);
+        let executor = Executor::new(core, TransportRef(transport), NonZeroU32::MIN)
+            .with_independent(true)
+            .with_core_enforcement(false);
+        let mut turn = tool_loop_call(&"x".repeat(1500), 0, false);
+        turn.inject_context = false;
+        turn.sediment = true;
+        let outcome = executor
+            .run(
+                request_control(),
+                turn,
+                &RendererRef(renderer),
+                &NoopEvidenceSink,
+            )
+            .await;
+        assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+
+        let listener = timeout(Duration::from_secs(3), async {
+            if lost_ack {
+                let listener = socket.listen(8).unwrap();
+                let (mut stream, _) = listener.accept().await.unwrap();
+                // Core received bytes, then the connection closed without a response.
+                stream.read_u8().await.unwrap();
+                listener
+            } else {
+                // Wait for the first round of connection refusals before accepting.
+                while executor.capture_stats().retry == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                socket.listen(8).unwrap()
+            }
+        })
+        .await
+        .unwrap();
+
+        let batches = Arc::new(Mutex::new(Vec::new()));
+        let seen = batches.clone();
+        let app = Router::new()
+            .route(
+                "/v1/source-limits",
+                get(|| async { Json(serde_json::json!({"source_content_max_chars":512})) }),
+            )
+            .route(
+                "/v1/sources/content/batch",
+                post(
+                    move |Json(batch): Json<CaptureContentSourcesRequest>| async move {
+                        let oversized = batch
+                            .sources
+                            .iter()
+                            .any(|source| source.content.chars().count() > 512);
+                        seen.lock().unwrap().push(batch.sources.len());
+                        (
+                            if oversized {
+                                StatusCode::UNPROCESSABLE_ENTITY
+                            } else {
+                                StatusCode::ACCEPTED
+                            },
+                            Json(serde_json::json!({})),
+                        )
+                    },
+                ),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        timeout(Duration::from_secs(4), executor.drain_captures())
+            .await
+            .unwrap();
+        server.abort();
+        let batches = batches.lock().unwrap();
+        if lost_ack {
+            assert_eq!(*batches, [1]);
+            assert_eq!(executor.capture_stats().failed, 1);
+        } else {
+            assert!(matches!(batches.as_slice(), [1, parts] if *parts > 1));
+            assert_eq!(executor.capture_stats().accepted, 1);
+        }
+    }
+}

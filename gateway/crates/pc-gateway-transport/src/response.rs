@@ -336,6 +336,42 @@ mod tests {
     }
 
     #[test]
+    fn sparse_responses_keep_pending_tools_even_when_text_was_reconstructed() {
+        use serde_json::json;
+        let added = json!({"type":"response.output_item.added","output_index":1,"item":{"type":"function_call"}});
+        let arguments = json!({"type":"response.function_call_arguments.done","output_index":1,"arguments":"{}"});
+        let custom =
+            json!({"type":"response.custom_tool_call_input.done","output_index":1,"input":"read"});
+        for pending in [
+            vec![],
+            vec![&added],
+            vec![&added, &arguments],
+            vec![&arguments],
+            vec![&custom],
+        ] {
+            for kib in [0, 16] {
+                for output in [json!([]), json!([{"type":"message","role":"assistant"}])] {
+                    let mut events =
+                        EventStream::new(Budget::new(Some(Arc::new(Semaphore::new(kib)))));
+                    events.push(b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"working\"}\n\n");
+                    for event in &pending {
+                        events.push(format!("data: {event}\n\n").as_bytes());
+                    }
+                    let end = json!({"type":"response.completed","response":{"status":"completed","output":output}});
+                    events.push(format!("data: {end}\n\n").as_bytes());
+                    assert!(events.projection.completed());
+                    let terminal = pending.is_empty() || !output.as_array().unwrap().is_empty();
+                    assert_eq!(
+                        events.projection.terminal(),
+                        Some(terminal),
+                        "{kib} {pending:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn metadata_only_keeps_chat_and_sparse_responses_tool_state_across_events() {
         use serde_json::json;
         for (first, last, expected) in [

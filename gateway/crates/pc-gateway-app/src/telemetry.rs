@@ -81,6 +81,7 @@ impl Telemetry {
             | AttemptOutcome::BufferLimitExceeded => false,
             // No provider usage was expected on a definite pre-send failure.
             AttemptOutcome::ConnectRefused
+            | AttemptOutcome::ConnectFailed
             | AttemptOutcome::TlsUntrusted
             | AttemptOutcome::TlsExpired
             | AttemptOutcome::TlsHostname
@@ -730,6 +731,7 @@ impl EvidenceSink for ModelCall {
             AttemptOutcome::Delivered => "delivered",
             AttemptOutcome::UpstreamError => "upstream_error",
             AttemptOutcome::ConnectRefused => "connect_refused",
+            AttemptOutcome::ConnectFailed => "connect_failed",
             AttemptOutcome::TlsUntrusted => "tls_untrusted",
             AttemptOutcome::TlsExpired => "tls_expired",
             AttemptOutcome::TlsHostname => "tls_hostname",

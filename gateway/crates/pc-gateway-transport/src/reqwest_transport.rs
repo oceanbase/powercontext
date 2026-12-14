@@ -500,6 +500,8 @@ impl Transport for ReqwestTransport {
 fn connect_failure(error: &reqwest::Error, proxy: bool) -> NotSentReason {
     let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
     let mut tunnel = proxy;
+    let mut refused = false;
+    let mut closed = false;
     while let Some(current) = cause {
         if let Some(error) = current.downcast_ref::<rustls::Error>() {
             use rustls::CertificateError as Certificate;
@@ -521,19 +523,31 @@ fn connect_failure(error: &reqwest::Error, proxy: bool) -> NotSentReason {
         if !tunnel && !current.is::<reqwest::Error>() {
             tunnel = current.to_string().starts_with("tunnel error:");
         }
-        cause = if let Some(inner) = current
-            .downcast_ref::<std::io::Error>()
-            .and_then(std::io::Error::get_ref)
-        {
-            Some(inner)
+        cause = if let Some(io) = current.downcast_ref::<std::io::Error>() {
+            use std::io::ErrorKind;
+            refused |= io.kind() == ErrorKind::ConnectionRefused;
+            closed |= matches!(
+                io.kind(),
+                ErrorKind::UnexpectedEof
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+            );
+            io.get_ref()
+                .map(|inner| inner as &(dyn std::error::Error + 'static))
         } else {
             current.source()
         };
     }
     if tunnel {
         NotSentReason::ProxyFailed
-    } else {
+    } else if refused {
         NotSentReason::ConnectRefused
+    } else if closed && error.url().is_some_and(|url| url.scheme() == "https") {
+        NotSentReason::TlsHandshake
+    } else {
+        // is_connect() also covers DNS failures and connection timeouts.
+        // Only a positive refusal authorizes a retry.
+        NotSentReason::ConnectFailed
     }
 }
 

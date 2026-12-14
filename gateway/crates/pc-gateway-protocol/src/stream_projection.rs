@@ -281,14 +281,18 @@ impl StreamProjection {
                         && value["response"]["status"]
                             .as_str()
                             .is_none_or(|s| s == "completed");
-                    // A sparse terminal may reuse previously assembled output.
-                    self.retained = if value["response"]["output"]
-                        .as_array()
-                        .is_some_and(Vec::is_empty)
-                    {
-                        self.retained.saturating_add(bytes)
-                    } else {
+                    // Reconstructing text from deltas can hide pending tool calls
+                    // that never supplied an output_item.done. Consult the wire
+                    // output before ResponsesProjection fills an empty array.
+                    let mut output = OutputFacts::default();
+                    for item in value["response"]["output"].as_array()? {
+                        output.observe(item["type"].as_str(), item["role"].as_str());
+                    }
+                    self.terminal = output.terminal(self.sparse);
+                    self.retained = if output.present {
                         bytes
+                    } else {
+                        self.retained.saturating_add(bytes)
                     };
                 }
                 "response.output_text.delta" => {
@@ -298,13 +302,6 @@ impl StreamProjection {
                 _ => {}
             }
             self.responses.accept(value)?;
-            if let Some(response) = &self.responses.terminal {
-                let mut facts = OutputFacts::default();
-                for item in response["output"].as_array()? {
-                    facts.observe(item["type"].as_str(), item["role"].as_str());
-                }
-                self.terminal = facts.terminal();
-            }
         } else if value.get("usage").is_none() {
             return None;
         }
@@ -362,7 +359,7 @@ impl StreamProjection {
                             .status
                             .as_deref()
                             .is_none_or(|v| v == "completed");
-                    self.terminal = if output.present { output } else { self.sparse }.terminal();
+                    self.terminal = output.terminal(self.sparse);
                 }
                 _ => {}
             }
@@ -486,18 +483,20 @@ impl OutputFacts {
             "response.output_item.done" => self.observe(kind, role),
             "response.output_item.added" if kind != Some("message") => self.observe(kind, role),
             "response.output_text.delta" => self.assistant = true,
-            "response.function_call_arguments.delta" | "response.custom_tool_call_input.delta" => {
-                self.client_tool = true;
-            }
+            "response.function_call_arguments.delta"
+            | "response.function_call_arguments.done"
+            | "response.custom_tool_call_input.delta"
+            | "response.custom_tool_call_input.done" => self.client_tool = true,
             _ => {}
         }
     }
 
-    fn terminal(self) -> Option<bool> {
-        if self.client_tool {
+    fn terminal(self, sparse: Self) -> Option<bool> {
+        let facts = if self.present { self } else { sparse };
+        if facts.client_tool {
             Some(false)
         } else {
-            (self.assistant && !self.unknown).then_some(true)
+            (facts.assistant && !facts.unknown).then_some(true)
         }
     }
 }

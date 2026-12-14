@@ -185,8 +185,13 @@ call that was released only when complete.
 
 Each `attempt` contains `attempt`, `outcome`, `started_ms`, `duration_ms`, `upstream_status`, normalized `usage`,
 `response_first_byte_ms`, and `response_complete_ms`. Outcomes are `possibly_sent` (interrupted pending send),
-`delivered`, `upstream_error` (complete HTTP response with status >= 400), `connect_refused`, `rejected_locally`,
-`lost_after_handoff`, `timeout_awaiting_response`, and `buffer_limit_exceeded`. A partial-response failure preserves
+`delivered`, `upstream_error` (complete HTTP response with status >= 400), `connect_refused`, `connect_failed`,
+`tls_untrusted`, `tls_expired`, `tls_hostname`, `tls_handshake`, `proxy_failed`, `rejected_locally`,
+`lost_after_handoff`, `timeout_awaiting_response`, and `buffer_limit_exceeded`. Of the connection failures,
+only a confirmed TCP refusal (`connect_refused`) permits an automatic retry. Other connection failures without
+a more specific diagnosis, such as DNS failures and connect timeouts, use `connect_failed`.
+
+A partial-response failure preserves
 its observed status/first-byte timing but keeps completion and usage unknown. `timeout_awaiting_response` covers
 both waiting for response headers and timing out while reading the body, including after a partial body;
 `lost_after_handoff` covers other transport/body failures. Neither permits automatic retry. Once the transport reports delivery,

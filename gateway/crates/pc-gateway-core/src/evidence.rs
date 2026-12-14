@@ -147,6 +147,7 @@ impl<'a> CallRecorder<'a> {
                 NotSentReason::TlsHandshake => AttemptOutcome::TlsHandshake,
                 NotSentReason::ProxyFailed => AttemptOutcome::ProxyFailed,
                 NotSentReason::ConnectRefused => AttemptOutcome::ConnectRefused,
+                NotSentReason::ConnectFailed => AttemptOutcome::ConnectFailed,
                 NotSentReason::RejectedLocally => AttemptOutcome::RejectedLocally,
             };
         }

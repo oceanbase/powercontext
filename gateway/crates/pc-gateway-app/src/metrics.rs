@@ -441,6 +441,7 @@ impl Metrics {
                 "delivered",
                 "upstream_error",
                 "connect_refused",
+                "connect_failed",
                 "rejected_locally",
                 "lost_after_handoff",
                 "timeout_awaiting_response",

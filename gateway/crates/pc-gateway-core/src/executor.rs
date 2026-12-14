@@ -218,8 +218,6 @@ pub struct Executor<G, T> {
     gate: Arc<G>,
     independent: bool,
     captures: CaptureQueue,
-    /// Single-flight preparation per active turn. No lock is held during model I/O.
-    pending: crate::replay_cache::PreparationLocks,
     prepare_backoff: Mutex<Option<tokio::time::Instant>>,
     transport: T,
     max_attempts: NonZeroU32,
@@ -331,7 +329,6 @@ where
             gate: Arc::new(gate),
             independent: false,
             captures: CaptureQueue::default(),
-            pending: Default::default(),
             prepare_backoff: Mutex::new(None),
             transport,
             max_attempts,
@@ -651,6 +648,17 @@ where
                 .then_some(evidence),
         };
         let independent = self.independent();
+        let mut branch = replay
+            .or(identity.zip(omitted_anchor))
+            .filter(|_| independent)
+            .map(|(id, anchor)| {
+                self.replays.branch(
+                    &call.scope_id,
+                    id,
+                    anchor,
+                    kind == TurnKind::ToolContinuation,
+                )
+            });
         let list_key = renderer.message_list_key();
         let (payload, mut managed) = loop {
             if let Err(stop) = execution.checkpoint() {
@@ -658,6 +666,10 @@ where
             }
             let enrich = StageTimer::new(evidence, CallStage::Enrich);
             if call.inject_context {
+                let _preparing = match &branch {
+                    Some(branch) => Some(branch.preparing.lock().await),
+                    None => None,
+                };
                 self.enrich(
                     &mut call,
                     &mut recall,
@@ -990,13 +1002,15 @@ where
                 if recording.stream_complete().is_none() {
                     evidence.record_protocol_completion(state.complete);
                 }
-                if recording.stream_terminal().unwrap_or(state.terminal)
-                    && recording.stream_complete() != Some(false)
-                {
-                    evidence.record_turn_finished();
-                    if let Some((conversation, anchor)) = replay.or(identity.zip(omitted_anchor)) {
-                        self.replays.forget(&call.scope_id, conversation, anchor);
+                let terminal = recording.stream_terminal().unwrap_or(state.terminal)
+                    && recording.stream_complete() != Some(false);
+                if let Some(branch) = &mut branch {
+                    if recording.stream_complete().unwrap_or(state.complete) {
+                        branch.terminal = Some(terminal);
                     }
+                }
+                if terminal {
+                    evidence.record_turn_finished();
                     if capture.is_some() && !state.terminal {
                         // A large response can have a verified terminal event without
                         // a retained transcript. End replay but never persist a fragment.
@@ -1227,15 +1241,6 @@ where
         recording: &mut CallRecorder<'_>,
         execution: &Execution,
     ) {
-        let _preparing = match replay {
-            Some((id, anchor)) if self.independent() => Some(
-                self.pending
-                    .get(&call.scope_id, id, anchor)
-                    .lock_owned()
-                    .await,
-            ),
-            _ => None,
-        };
         let cached = replay.and_then(|(conversation, anchor)| {
             self.replays
                 .get(&call.scope_id, conversation, anchor, now_ms())

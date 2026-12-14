@@ -22,28 +22,49 @@
 use crate::turn_message::last_user_index;
 use pc_gateway_protocol::CanonicalRequest;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::hash::Hasher;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use tokio::sync::Mutex as AsyncMutex;
 type TurnKey = (String, String, u64);
 
-/// A cancelled owner releases its lock. Other turns never wait for a slow prepare.
+// Only preparation is serialized. Concurrent model requests share the snapshot
+// until all have returned and no sibling is waiting for a tool continuation.
 #[derive(Default)]
-pub(crate) struct PreparationLocks {
-    active: Mutex<std::collections::HashMap<TurnKey, Weak<AsyncMutex<()>>>>,
+struct ActiveTurn {
+    preparing: Arc<AsyncMutex<()>>,
+    calls: usize,
+    answered: bool,
+    needs_continuation: bool,
 }
 
-impl PreparationLocks {
-    pub(crate) fn get(&self, scope: &str, id: &str, anchor: u64) -> Arc<AsyncMutex<()>> {
-        let mut active = lock(&self.active);
-        active.retain(|_, guard| guard.strong_count() != 0);
-        let entry = active.entry((scope.into(), id.into(), anchor)).or_default();
-        entry.upgrade().unwrap_or_else(|| {
-            let guard = Arc::new(AsyncMutex::new(()));
-            *entry = Arc::downgrade(&guard);
-            guard
-        })
+pub(crate) struct ReplayBranch<'a> {
+    cache: &'a ReplayCache,
+    key: TurnKey,
+    pub preparing: Arc<AsyncMutex<()>>,
+    pub terminal: Option<bool>,
+}
+
+impl Drop for ReplayBranch<'_> {
+    fn drop(&mut self) {
+        let mut active = lock(&self.cache.active);
+        let Some(turn) = active.get_mut(&self.key) else {
+            return;
+        };
+        match self.terminal {
+            Some(true) => turn.answered = true,
+            Some(false) => turn.needs_continuation = true,
+            None => {} // An interrupted request cannot finish a turn.
+        }
+        turn.calls -= 1;
+        if turn.calls == 0 {
+            // Keep the registration lock through removal, so a late completion
+            // cannot retire a new snapshot created under the same anchor.
+            if turn.answered && !turn.needs_continuation {
+                self.cache.forget(&self.key.0, &self.key.1, self.key.2);
+            }
+            active.remove(&self.key);
+        }
     }
 }
 
@@ -72,6 +93,7 @@ struct Entry {
 
 #[derive(Default)]
 pub(crate) struct ReplayCache {
+    active: Mutex<HashMap<TurnKey, ActiveTurn>>,
     entries: Mutex<VecDeque<Entry>>,
 }
 
@@ -96,6 +118,30 @@ pub fn message_anchor(request: &CanonicalRequest) -> Option<u64> {
 }
 
 impl ReplayCache {
+    pub(crate) fn branch(
+        &self,
+        scope: &str,
+        id: &str,
+        anchor: u64,
+        continuing: bool,
+    ) -> ReplayBranch<'_> {
+        let key = (scope.to_owned(), id.to_owned(), anchor);
+        let mut active = lock(&self.active);
+        let turn = active.entry(key.clone()).or_default();
+        if continuing && turn.needs_continuation {
+            // A continuation may arrive while an earlier sibling is still running.
+            turn.needs_continuation = false;
+            turn.answered = false;
+        }
+        turn.calls += 1;
+        ReplayBranch {
+            cache: self,
+            key,
+            preparing: turn.preparing.clone(),
+            terminal: None,
+        }
+    }
+
     /// 同一会话、同一锚点、未过期的结果：`Some(None)` 表示已知为空，`None` 表示需要准备。
     pub(crate) fn get(
         &self,

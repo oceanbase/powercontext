@@ -200,6 +200,7 @@ pub enum AttemptOutcome {
     Delivered,
     UpstreamError,
     ConnectRefused,
+    ConnectFailed,
     TlsUntrusted,
     TlsExpired,
     TlsHostname,

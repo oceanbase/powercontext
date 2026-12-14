@@ -389,6 +389,7 @@ fn prefixed_request(
     }
     body["tool_choice"] = "none".into();
     body["stream"] = false.into();
+    body.as_object_mut()?.remove("stream_options");
     if let Some(limit) = request.max_output_tokens {
         body["max_output_tokens"] = limit.into();
     }
@@ -760,11 +761,18 @@ async fn ingress_model(
         state.injection
     };
     let injection_enabled = !internal && injects(&format, injection, state.inject_responses, true);
-    // A hard deployment limit can leave room for the user's original prompt
-    // but not the optional guidance. Only render twice near that boundary.
+    // Only pre-render near the limit. The wire format can add fields for
+    // every message, so a fixed allowance for guidance alone is insufficient.
     let exceeds_limit = independent
         && steering.is_some_and(|text| {
+            let per_message = match format {
+                // Chat restores missing content on assistant tool calls.
+                Format::Chat => r#","content":null"#.len(),
+                // Responses can also wrap bare input in a message.
+                Format::Responses => r#"{"role":"user","content":[]}"#.len(),
+            };
             body.len()
+                .saturating_add(canonical.messages.len().saturating_mul(per_message))
                 .saturating_add(text.len().saturating_mul(6))
                 .saturating_add(2048)
                 >= routes.max_body_bytes

@@ -59,6 +59,57 @@ pub trait GateClient: Send + Sync {
         &self,
         request: CaptureContentSourcesRequest,
     ) -> impl Future<Output = Result<serde_json::Value, GateError>> + Send;
+
+    /// Preserve delivery evidence across retries for the independent capture queue.
+    /// Clients with hidden retries must report any earlier ambiguous handoff.
+    fn capture_with_delivery(
+        &self,
+        request: CaptureContentSourcesRequest,
+    ) -> impl Future<Output = Result<serde_json::Value, CaptureFailure>> + Send {
+        async move {
+            self.capture(request).await.map_err(|error| {
+                let unknown = matches!(error, GateError::GateUnavailable(_));
+                CaptureFailure::new(error, unknown)
+            })
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct CaptureFailure {
+    pub error: GateError,
+    pub may_have_committed: bool,
+}
+
+impl CaptureFailure {
+    pub(crate) fn new(error: GateError, ambiguous_handoff: bool) -> Self {
+        let may_have_committed = ambiguous_handoff
+            || match &error {
+                GateError::GateRejected(r) => r.status >= 500 || matches!(r.status, 408 | 429),
+                GateError::Malformed(_) => true,
+                GateError::GateUnavailable(_) => false,
+            };
+        Self {
+            error,
+            may_have_committed,
+        }
+    }
+}
+
+pub(crate) enum Replay<'a> {
+    ReadOnly,
+    BeforeHandoff,
+    Capture(&'a mut bool),
+}
+
+impl Replay<'_> {
+    /// A later refusal cannot rule out a commit by an earlier attempt.
+    pub(crate) fn transport_failure(&mut self, handed_off: bool) -> bool {
+        if let Self::Capture(uncertain) = self {
+            **uncertain |= handed_off;
+        }
+        !handed_off || !matches!(self, Self::BeforeHandoff)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

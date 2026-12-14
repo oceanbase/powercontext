@@ -267,6 +267,7 @@ fn operational_fields_preserve_domain_facts_and_do_not_infer_interruption_causes
         (AttemptOutcome::Delivered, json!("success")),
         (AttemptOutcome::UpstreamError, json!("failure")),
         (AttemptOutcome::ConnectRefused, json!("failure")),
+        (AttemptOutcome::ConnectFailed, json!("failure")),
         (AttemptOutcome::RejectedLocally, json!("failure")),
         (AttemptOutcome::LostAfterHandoff, json!("failure")),
         (AttemptOutcome::TimeoutAwaitingResponse, json!("failure")),

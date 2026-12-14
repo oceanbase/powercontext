@@ -58,6 +58,7 @@ fn operational_outcome(event: &EvidenceEvent) -> Option<OperationalOutcome> {
             | AttemptOutcome::TlsHandshake
             | AttemptOutcome::ProxyFailed
             | AttemptOutcome::ConnectRefused
+            | AttemptOutcome::ConnectFailed
             | AttemptOutcome::RejectedLocally
             | AttemptOutcome::LostAfterHandoff
             | AttemptOutcome::TimeoutAwaitingResponse
