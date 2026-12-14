@@ -341,8 +341,9 @@ class SourceSharingService:
                     )
                 ).scalars()
                 intents = ArtifactProcessingIntentRepository()
-                for scope in sorted([scope_id, *consumers]):
-                    await intents.mark_dirty_many(connection, scope, SOURCE_PROCESSING_BINDINGS, increment=1)
+                affected = sorted([scope_id, *consumers])
+                await intents.mark_dirty_scopes(connection, affected, SOURCE_PROCESSING_BINDINGS)
+                for scope in affected:
                     await _mark_plugin_bindings_dirty(connection, scope, intents, increment=1)
         return {"source_state": "purged"}
 

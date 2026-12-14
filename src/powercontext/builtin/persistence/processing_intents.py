@@ -44,6 +44,7 @@ from powercontext.builtin.persistence.tables import (
 )
 from powercontext.limits import MAX_BINDING_NAME_LENGTH, MAX_SCOPE_ID_LENGTH
 
+_DIRTY_SCOPE_BATCH_SIZE = 256
 _DIRTY_BINDING_SELECTION = select(ARTIFACT_PROCESSING_INTENTS_TABLE.c.binding_name).where(
     ARTIFACT_PROCESSING_INTENTS_TABLE.c.scope_id == bindparam("requested_scope_id"),
     ARTIFACT_PROCESSING_INTENTS_TABLE.c.binding_name.in_(bindparam("binding_names", expanding=True)),
@@ -213,6 +214,32 @@ class ArtifactProcessingIntentRepository:
             _DIRTY_BINDING_ADVANCE,
             {**selection, "dirty_increment": increment},
         )
+
+    async def mark_dirty_scopes(
+        self, connection: AsyncConnection, scope_ids: Sequence[str], binding_names: Sequence[str], /
+    ) -> None:
+        """Invalidate one input across its origin and consumers in primary key order."""
+        scopes = sorted(set(scope_ids))
+        names = sorted(set(binding_names))
+        if len(scopes) == 1:
+            await self.mark_dirty_many(connection, scopes[0], names)
+            return
+        table = ARTIFACT_PROCESSING_INTENTS_TABLE
+        for name in names:
+            for start in range(0, len(scopes), _DIRTY_SCOPE_BATCH_SIZE):
+                batch = scopes[start : start + _DIRTY_SCOPE_BATCH_SIZE]
+                for scope in batch:
+                    _require_key(scope, name)
+                where = (table.c.binding_name == name) & table.c.scope_id.in_(batch)
+                existing = set(await connection.scalars(select(table.c.scope_id).where(where)))
+                # Delivery normally registered every binding. Restored or
+                # earlier records can still need their first stable sequence.
+                for scope in batch:
+                    if scope not in existing:
+                        await self.ensure(connection, scope, name)
+                await connection.execute(
+                    update(table).where(where).values(dirty_generation=table.c.dirty_generation + 1, is_dirty=True)
+                )
 
     async def request(
         self,

@@ -70,6 +70,36 @@ def test_dirty_batches_preserve_scope_binding_and_increment_boundaries() -> None
     asyncio.run(scenario())
 
 
+def test_shared_invalidation_visits_each_scope_binding_once_and_registers_missing_work() -> None:
+    async def scenario() -> None:
+        intents = ArtifactProcessingIntentRepository()
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile,
+            profile.database.transaction() as connection,
+        ):
+            original = await intents.mark_dirty(connection, "a", BINDING)
+            request = await intents.request(connection, "a", BINDING)
+            cleared = await intents.acknowledge(
+                connection, "a", BINDING, request.requested_generation, clean_generation=1
+            )
+            assert cleared.clean_generation == cleared.dirty_generation == 1
+            requested = await intents.request(connection, "b", BINDING)
+            unrelated = await intents.mark_dirty(connection, "outside", BINDING)
+            await intents.mark_dirty_scopes(connection, ["b", "a", "b"], [BINDING, "another", BINDING])
+            for scope in ("a", "b"):
+                stored = await intents.load(connection, scope, BINDING)
+                assert stored is not None
+                assert stored.pending_sequence == (original if scope == "a" else requested).pending_sequence
+                assert stored.dirty_generation == stored.clean_generation + 1
+                assert stored.requested_generation == 1 and stored.handled_generation == int(scope == "a")
+                added = await intents.load(connection, scope, "another")
+                assert added is not None and added.dirty_generation == 1
+            assert await intents.load(connection, "outside", BINDING) == unrelated
+            assert await intents.load(connection, "outside", "another") is None
+
+    asyncio.run(scenario())
+
+
 def test_late_requests_and_dirty_survive_partial_and_duplicate_acknowledgement() -> None:
     async def scenario() -> None:
         intents = ArtifactProcessingIntentRepository()
