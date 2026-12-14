@@ -127,6 +127,11 @@ The worker checks up to 128 journal positions per subscription revision in a bat
 checks the interval for every subscriber, but only matching subscribers receive references. A group used
 only for storage and delivery can keep `processing_enabled` off.
 
+Stopping a subscription fixes its last eligible journal position. The worker keeps checking that revision
+until it reaches the cutoff, unless its original grant is revoked. Completed revisions remain in subscription
+history and leave the polling index's active range. Each recipient commits independently. If one transaction
+rolls back, that recipient keeps its last committed watermark and other recipients can continue.
+
 For a reply such as “Yes”, set `metadata.context_ref` to the earlier message in the same original Scope,
 for example `{"source_type":"content","source_id":"M1"}`. If the recipient needs M1, deliver it separately
 before the reply. Generation can add at most one earlier message per input, using only readable, eligible

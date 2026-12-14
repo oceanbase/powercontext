@@ -88,7 +88,11 @@ from powercontext.builtin.persistence.errors import (
     InvalidStoredPayloadError,
     RepositoryNotFoundError,
 )
-from powercontext.builtin.persistence.source_references import ReferenceEnvelope, validate_binding
+from powercontext.builtin.persistence.source_references import (
+    ReferenceEnvelope,
+    subscription_needs_scan,
+    validate_binding,
+)
 from powercontext.builtin.persistence.sources import SourceRepository
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_HANDLES_TABLE,
@@ -1290,6 +1294,10 @@ def _row_values(record: _Record) -> dict[str, Any]:
         values["searchable_text"] = None
     elif record.record_type == "memory_entry_head":
         values["searchable_text"] = str(record.payload["entry_content_hash"])
+    elif record.record_type == "source_subscription":
+        values["needs_scan"] = subscription_needs_scan(
+            record.payload["stop_after"], record.payload["distribution_watermark"], record.payload["blocked_reason"]
+        )
     elif record.record_type == "scope":
         values["scope_id_search"] = str(record.identity["scope_id"])
         values["title_search"] = str(record.payload["title"])

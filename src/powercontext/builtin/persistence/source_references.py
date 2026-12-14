@@ -33,6 +33,11 @@ from powercontext.sources import Source, SourceMaterialization
 Row = Mapping[Any, Any]
 
 
+def subscription_needs_scan(stop_after: int | None, watermark: int, blocked_reason: str | None) -> bool:
+    """Open intervals may receive future inputs. Closed intervals must finish their backlog."""
+    return blocked_reason != "authority_revoked" and (stop_after is None or watermark < stop_after)
+
+
 def origin_key(scope_id: str, source_type: str, source_id: str) -> bytes:
     digest = sha256()
     for component in (scope_id, source_type, source_id):

@@ -73,7 +73,7 @@ _SHARING_COLUMNS = {
     SCOPES_TABLE: ("processing_enabled",),
     SOURCES_TABLE: SOURCE_SHARING_COLUMNS,
     CANDIDATE_VERSIONS_TABLE: ("input_sources",),
-    SOURCE_SUBSCRIPTIONS_TABLE: (),
+    SOURCE_SUBSCRIPTIONS_TABLE: ("needs_scan",),
 }
 
 

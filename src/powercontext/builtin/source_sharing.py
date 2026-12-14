@@ -25,7 +25,7 @@ from itertools import groupby
 from operator import itemgetter
 from typing import Any
 
-from sqlalchemy import BindParameter, bindparam, func, insert, or_, select, tuple_, update
+from sqlalchemy import BindParameter, bindparam, func, insert, or_, select, true, tuple_, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -46,6 +46,7 @@ from powercontext.builtin.persistence.source_references import (
     origin_key,
     reference_id,
     shareable,
+    subscription_needs_scan,
     validate_binding,
 )
 from powercontext.builtin.persistence.sources import (
@@ -103,7 +104,7 @@ class _ReferenceConflict(Exception):
 
 
 def _public(row: Row) -> dict[str, Any]:
-    return {k: row[k] for k in row if k != "authority"}
+    return {k: row[k] for k in row if k not in ("authority", "needs_scan")}
 
 
 def _pair(source: str | BindParameter[str], target: str | BindParameter[str]):
@@ -415,7 +416,14 @@ class SourceSharingService:
                 raise SourceSharingError(409, "subscription_not_active")
             if current is not None and current["stop_after"] is None:
                 await connection.execute(
-                    update(_SUB).where(_pair(source, target), _SUB.c.revision == expected).values(stop_after=high)
+                    update(_SUB)
+                    .where(_pair(source, target), _SUB.c.revision == expected)
+                    .values(
+                        stop_after=high,
+                        needs_scan=subscription_needs_scan(
+                            high, current["distribution_watermark"], current["blocked_reason"]
+                        ),
+                    )
                 )
             values = {
                 "source_scope_id": source,
@@ -427,6 +435,7 @@ class SourceSharingService:
                 "authority": authority,
                 "start_after": high,
                 "distribution_watermark": high,
+                "needs_scan": rule != "stopped",
                 "stop_after": high if rule == "stopped" else None,
                 "blocked_position": None,
                 "blocked_reason": None,
@@ -543,7 +552,10 @@ class SourceSharingService:
             interval = {"origin": source, "recipient": target, "expected": sub["revision"]}
             if not await grant_active(connection, sub["authority"], source, target, delivery=True, for_update=True):
                 await connection.execute(
-                    _SAVE_INTERVAL.values(blocked_reason="authority_revoked", blocked_position=start + 1), interval
+                    _SAVE_INTERVAL.values(
+                        blocked_reason="authority_revoked", blocked_position=start + 1, needs_scan=False
+                    ),
+                    interval,
                 )
                 return 0
             rows = (
@@ -591,7 +603,8 @@ class SourceSharingService:
                     last_conflict_position=conflicts[-1][0],
                     last_conflict_reason=conflicts[-1][1],
                 )
-            if conflicts or watermark < end:
+            if conflicts or watermark < end or watermark == sub["stop_after"]:
+                changes["needs_scan"] = subscription_needs_scan(sub["stop_after"], watermark, changes["blocked_reason"])
                 await connection.execute(_SAVE_INTERVAL.values(**changes), interval)
             else:
                 await connection.execute(_ADVANCE, {**interval, "position": watermark})
@@ -655,7 +668,8 @@ class SourceSharingService:
 
 def _pending(high):
     return (
-        (_SUB.c.rule != "stopped")
+        (_SUB.c.needs_scan == true())
+        & (_SUB.c.rule != "stopped")
         & or_(_SUB.c.blocked_reason.is_(None), _SUB.c.blocked_reason != "authority_revoked")
         & (_SUB.c.distribution_watermark < func.coalesce(_SUB.c.stop_after, high))
     )
