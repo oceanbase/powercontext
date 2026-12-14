@@ -43,9 +43,13 @@ BackupMethod = Literal["sqlite_online", "fork_database", "fork_table"]
 ForkProduct = Literal["seekdb", "oceanbase_ai", "oceanseek"]
 
 
-def expected_fork_products(product: Literal["sqlite", "seekdb", "oceanbase"]) -> tuple[ForkProduct, ...]:
+def expected_fork_products(product: Literal["seekdb", "oceanbase"]) -> tuple[ForkProduct, ...]:
     """Return the Fork engine products valid for a configured backend."""
-    return ("seekdb",) if product == "seekdb" else ("oceanbase_ai", "oceanseek")
+    if product == "seekdb":
+        return ("seekdb",)
+    if product == "oceanbase":
+        return ("oceanbase_ai", "oceanseek")
+    raise ValueError(f"Fork backup is unsupported for backend {product!r}.")  # noqa: TRY003
 
 
 class BackupContext(BaseModel):
@@ -417,7 +421,7 @@ class ForkBackupProvider:
             self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
             # Reserve the external name before any nontransactional DDL. On
             # failure its pending record names every object that may exist.
-            inventory, fingerprint = self._inventory()
+            inventory, fingerprint = self._inventory(capability.product)
             if capability.method == "fork_database":
                 mapping = {name: f"{backup_name}.{name}" for name in inventory}
                 statements = (
@@ -588,7 +592,7 @@ class ForkBackupProvider:
             rows = self.connection.exec_driver_sql("SHOW VARIABLES LIKE 'ob_compatibility_mode'").all()
             if not rows or str(rows[0][1]).upper() != "MYSQL":
                 return ("OceanBase and OceanSeek Fork require a verified MySQL user tenant.",)
-        inventory, fingerprint = self._inventory()
+        inventory, fingerprint = self._inventory(product)
         if not set(context.objects).issubset(inventory):
             return ("The affected object and dependency scope is not covered by eligible base tables.",)
         return self._acceptance_reasons(
@@ -634,7 +638,7 @@ class ForkBackupProvider:
             )
         return ()
 
-    def _inventory(self) -> tuple[tuple[str, ...], str]:
+    def _inventory(self, product: str) -> tuple[tuple[str, ...], str]:
         tables = self.connection.execute(
             text(
                 "SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA=:schema ORDER BY TABLE_NAME"
@@ -659,7 +663,7 @@ class ForkBackupProvider:
                 if (
                     "information_schema.EVENTS " in query
                     and code in {1109, 1146}
-                    and "seekdb" in self.expected_products
+                    and product == "seekdb"
                     and self.acceptance is not None
                     and self.acceptance.events_not_supported
                 ):

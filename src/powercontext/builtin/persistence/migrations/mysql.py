@@ -977,6 +977,8 @@ class MySQLMigrationRunner:
 def _fork_provider(connection: Connection, identity: BackendIdentity, directory: Path) -> BackupProvider:
     # Engine feature versions are insufficient to claim a verified restoration
     # workflow. An adapter without release acceptance reports unavailable.
+    if identity.product == "sqlite":
+        raise MigrationError("unsupported_backend", "Fork backup requires a seekDB or OceanBase backend.")
     return ForkBackupProvider(
         connection,
         database_name=identity.database_name,

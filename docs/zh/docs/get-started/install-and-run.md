@@ -317,13 +317,13 @@ OceanSeek 使用同一 `oceanbase` kind 和 `mysql+aoceanbase://` URL 格式，�
   `CREATE`、`ALTER`、`INDEX`、`DROP`），以及用于维护身份校验的 `effective_tenant_id()`、
   `oceanbase.GV$OB_PARAMETERS` 和 `oceanbase.DBA_OB_TENANTS` 读取权限。
 - **Fork 备份权限与限制**：`ForkBackupProvider` 识别 OceanSeek `4.6.3+`，并检查 `SHOW GRANTS` 直接权限
-  （`FORK DATABASE` 需 `*.*` 上的 `SELECT` 和 `CREATE`；`FORK TABLE` 需 `*.*` 或 `` `<database>`.* `` 上的
-  `SELECT` 和 `CREATE`）、MySQL 租户模式以及 `BASE TABLE` 对象覆盖。Fork 保留的是同实例快照而非独立容灾，
-  保留对象和后续写入会占用额外空间；在发行版验收证据覆盖目标表结构与升级路径前，自动备份 `--backup auto`
-  保持禁用（返回 `backup_unsupported`）。OceanSeek `4.6.3.0` 上普通表和仅含全文索引的表支持 `FORK TABLE` 与
-  `FORK DATABASE`，但包含 HNSW 向量索引的表执行这两项操作都会报 `1235` 错误（因此启用向量索引的
-  PowerContext 数据库也无法使用整库 Fork）。启用向量的部署在迁移时请使用 `--backup manual`（或在适用时使用
-  `--backup skip`）。
+  （`FORK DATABASE` 需 `*.*` 或 `` `<database>`.* `` 上的 `SELECT` 与 `*.*` 上的 `CREATE`；`FORK TABLE` 需 `*.*` 或
+  `` `<database>`.* `` 上的 `SELECT` 和 `CREATE`）、MySQL 租户模式以及 `BASE TABLE` 对象覆盖。Fork 保留的是同实例快照
+  而非独立容灾，保留对象和后续写入会占用额外空间；在发行版验收证据覆盖目标表结构与升级路径前，自动备份
+  `--backup auto` 保持禁用（需要备份的已填充数据库返回 `backup_unsupported`，空库全新初始化返回 `not_required`）。
+  OceanSeek `4.6.3.0` 上普通表和仅含全文索引的表支持 `FORK TABLE` 与 `FORK DATABASE`，但包含 HNSW 向量索引的表执行
+  这两项操作都会报 `1235` 错误（因此启用向量索引的 PowerContext 数据库也无法使用整库 Fork）。启用向量的部署在迁移时请使用
+  `--backup manual`（或在适用时使用 `--backup skip`）。
 - **完整 Server 部署**：先创建目标数据库，并在启动 `powercontext server run` 前显式运行带
   `--evidence-dir <path>` 和 `--lock-coordination single-host` 的 `powercontext server db-migrate` 命令。
 

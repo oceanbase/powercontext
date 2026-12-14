@@ -150,6 +150,8 @@ class ManagedMaintenanceRunner:
         config = self.connections.config
         if isinstance(config, SQLiteConfig):
             return SQLiteBackupProvider(Path(str(make_url(config.url).database)))
+        if identity.product == "sqlite":
+            raise MigrationError("unsupported_backend", "Fork backup requires a seekDB or OceanBase backend.")
         return ForkBackupProvider(
             connection,
             database_name=identity.database_name,

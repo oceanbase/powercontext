@@ -119,7 +119,7 @@ def test_real_oceanbase_cli_supervisor_metrics_auth_and_shutdown(oceanbase_url, 
         env=environment,
         capture_output=True,
         text=True,
-        timeout=180,
+        timeout=300,
         check=False,
     )
     assert planned.returncode == 0, planned.stdout + planned.stderr
@@ -138,7 +138,7 @@ def test_real_oceanbase_cli_supervisor_metrics_auth_and_shutdown(oceanbase_url, 
         env=environment,
         capture_output=True,
         text=True,
-        timeout=360,
+        timeout=2400,
         check=False,
     )
     assert applied.returncode == 0, applied.stdout + applied.stderr

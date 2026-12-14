@@ -354,6 +354,8 @@ class TopicMemoryRecoveryMigrationRunner:
     def _provider(self, connection: Connection, identity: BackendIdentity) -> BackupProvider:
         if self.database is not None:
             return SQLiteBackupProvider(self.database)
+        if identity.product == "sqlite":
+            raise MigrationError("unsupported_backend", "Fork backup requires a seekDB or OceanBase backend.")
         return ForkBackupProvider(
             connection,
             database_name=identity.database_name,

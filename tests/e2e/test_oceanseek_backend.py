@@ -25,6 +25,7 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -62,9 +63,10 @@ from powercontext.builtin.persistence.oceanbase.atomic_memory_index import Ocean
 from powercontext.builtin.persistence.oceanbase.experience_index import OceanBaseExperienceFTSIndex
 from powercontext.builtin.persistence.oceanbase.topic_memory_index import OceanBaseTopicMemoryFTSIndex
 from powercontext.builtin.records import ArtifactWrite, BaseValueNotFoundError
-from powercontext.builtin.runtime.composition import RelationalContexts, _contexts_lifecycle
+from powercontext.builtin.runtime.composition import _contexts_lifecycle
 from powercontext.builtin.runtime.config import BuiltinConfig, RuntimeConfig
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
+from powercontext.builtin.runtime.relational import RelationalContexts
 from powercontext.client import PowerContextClient
 from powercontext.http import (
     AtomicMemorySearchMode,
@@ -369,12 +371,12 @@ def test_oceanseek_managed_migration_fork_backup_restore_and_exact_revision_read
         "processing_manifest": canonical_processing_manifest(BuiltinConfig()),
         "embedding_enabled": False,
     }
-    evidence_old = tmp_path / "evidence-old"
-    connections_old = MaintenanceConnections(config, evidence_directory=evidence_old, lock_coordination="single-host")
+    evidence_dir = tmp_path / "evidence"
+    connections = MaintenanceConnections(config, evidence_directory=evidence_dir, lock_coordination="single-host")
     old_runner = MySQLMigrationRunner(
-        connections_old,
+        connections,
         old_bundle,
-        evidence_directory=evidence_old,
+        evidence_directory=evidence_dir,
         configuration=configuration,
     )
     old_plan = old_runner.plan(backup_policy="skip")
@@ -386,6 +388,9 @@ def test_oceanseek_managed_migration_fork_backup_restore_and_exact_revision_read
         accept_no_backup=True,
     )
     assert old_applied.revision == "v1_5_0_006"
+    assert old_runner.verify().revision == "v1_5_0_006"
+    pre_upgrade_evidence = tmp_path / "evidence-v1_5_0_006"
+    shutil.copytree(evidence_dir, pre_upgrade_evidence)
 
     scope_id = f"oceanseek-mig-{uuid4().hex}"
 
@@ -412,8 +417,6 @@ def test_oceanseek_managed_migration_fork_backup_restore_and_exact_revision_read
 
     artifact_id = asyncio.run(seed_pre_migration())
 
-    evidence_new = tmp_path / "evidence-new"
-    connections = MaintenanceConnections(config, evidence_directory=evidence_new, lock_coordination="single-host")
     backup_dir = tmp_path / "fork-manifests"
 
     def create_fork_backup(connection, identity, _guard):
@@ -489,11 +492,11 @@ def test_oceanseek_managed_migration_fork_backup_restore_and_exact_revision_read
     upgrade_runner = MySQLMigrationRunner(
         connections,
         current_bundle,
-        evidence_directory=evidence_new,
+        evidence_directory=evidence_dir,
         configuration=configuration,
     )
     upgrade_plan = upgrade_runner.plan(backup_policy="manual")
-    assert upgrade_plan.revisions == ("v1_6_0",)
+    assert upgrade_plan.revisions == current_bundle.pending("v1_5_0_006")
     upgrade_result = upgrade_runner.apply(
         plan_id=upgrade_plan.plan_id,
         accepted=True,
@@ -502,8 +505,10 @@ def test_oceanseek_managed_migration_fork_backup_restore_and_exact_revision_read
         backup_confirmed=True,
         backup_ref=backup_ref.ref_id,
     )
-    assert upgrade_result.revision == "v1_6_0"
-    assert upgrade_runner.verify().state == "ready"
+    assert upgrade_result.revision == current_bundle.head
+    verified_upgrade = upgrade_runner.verify()
+    assert verified_upgrade.state == "ready"
+    assert verified_upgrade.revision == current_bundle.head
 
     async def mutate_post_migration() -> None:
         async with migration_profile(config) as profile:
@@ -561,6 +566,11 @@ def test_oceanseek_managed_migration_fork_backup_restore_and_exact_revision_read
         assert connection.exec_driver_sql("SELECT version_num FROM pc_schema_revision").scalar_one() == "v1_5_0_006"
 
     connections.run(restore_fork_backup, writable=True)
+    shutil.rmtree(evidence_dir)
+    shutil.copytree(pre_upgrade_evidence, evidence_dir)
+    restored_verified = old_runner.verify()
+    assert restored_verified.state == "ready"
+    assert restored_verified.revision == "v1_5_0_006"
 
     async def verify_pre_migration_data() -> None:
         async with migration_profile(config) as profile:
