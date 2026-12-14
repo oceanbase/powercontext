@@ -235,6 +235,7 @@ Codex 为官方维护；其余 Agent 和 Python 框架集成为社区维护；Bu
 
 ## 最新动态
 
+- **2026-12-14 · [v1.6.3](https://powercontext.oceanbase.io/zh/changelog/v1.6.3/)** — 支持按 Scope 定制记忆提取和画像生成的系统提示词，并在调用模型前检查 Token 预算。符合条件的 Chat Completions 请求可通过 Gateway 实时接收流式回复。已有托管数据库需离线迁移。
 - **2026-12-07 · [v1.6.2](https://powercontext.oceanbase.io/zh/changelog/v1.6.2/)** — 引入独立部署的维护者 Agent PC-Mate，将 GitHub 与飞书讨论衔接到仓库工作，并在显式启用后提交 PR。改进 Gateway 召回、Desktop 使用体验和记忆处理可靠性；Server Docker 镜像与 Agent 安装指引默认使用嵌入式 seekDB。
 - **2026-12-01 · [v1.6.1](https://powercontext.oceanbase.io/zh/changelog/v1.6.1/)** — 改进 Atomic Memory 处理，完善 Gateway 对话与集成可靠性，并提供更清晰的处理状态。
 - **2026-11-23 · [v1.6.0](https://powercontext.oceanbase.io/zh/changelog/v1.6.0/)** — 知识库首次发布：导入 Markdown 和图片，混合检索并在 Dashboard 中管理版本化分块。Gateway 推出正式版并提供预编译二进制，记忆提取可复用 Agent 对话的提示词缓存。

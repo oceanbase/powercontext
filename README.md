@@ -237,6 +237,7 @@ maintainer's approval.
 
 ## News
 
+- **2026-12-14 · [v1.6.3](https://powercontext.oceanbase.io/en/changelog/v1.6.3/)** — Customize system prompts for memory extraction and Profile generation per Scope, and check token budgets before model calls. The Gateway can stream eligible Chat Completions replies as they arrive. Existing managed databases require an offline migration.
 - **2026-12-07 · [v1.6.2](https://powercontext.oceanbase.io/en/changelog/v1.6.2/)** — Introduce PC-Mate, an independently deployed maintainer agent that connects GitHub and Feishu discussions to repository work and opens pull requests when explicitly enabled. Improve Gateway recall, Desktop usability, and memory processing reliability; default Server Docker images and Agent installation guidance to embedded seekDB.
 - **2026-12-01 · [v1.6.1](https://powercontext.oceanbase.io/en/changelog/v1.6.1/)** — Improve Atomic Memory processing, improve Gateway conversation and integration reliability, and make processing status clearer.
 - **2026-11-23 · [v1.6.0](https://powercontext.oceanbase.io/en/changelog/v1.6.0/)** — Knowledge bases debut: import Markdown and images, search with hybrid retrieval, and manage revisioned chunks in the Dashboard. The Gateway reaches its stable release with prebuilt binaries, and memory extraction can reuse the prompt cache of the Agent's conversation.

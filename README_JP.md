@@ -235,6 +235,7 @@ supervisor がメッセージの受信と重複排除、会話が静まるまで
 
 ## 最新情報
 
+- **2026-12-14 · [v1.6.3](https://powercontext.oceanbase.io/en/changelog/v1.6.3/)** — Scope ごとに記憶の抽出とプロファイル生成用のシステムプロンプトを設定でき、モデルの呼び出し前にトークン予算を確認できます。Gateway は条件を満たす Chat Completions の応答を受信しながら配信します。既存の管理対象データベースにはオフラインでの移行が必要です。
 - **2026-12-07 · [v1.6.2](https://powercontext.oceanbase.io/en/changelog/v1.6.2/)** — 独立してデプロイするメンテナー Agent「PC-Mate」を導入。GitHub と Feishu の議論をリポジトリの作業につなげ、明示的に有効化すると PR を作成します。Gateway の検索、Desktop の使いやすさ、記憶処理の信頼性を改善し、Server Docker イメージと Agent のインストール手順では組み込み seekDB をデフォルトにしました。
 - **2026-12-01 · [v1.6.1](https://powercontext.oceanbase.io/en/changelog/v1.6.1/)** — Atomic Memory の処理を改善し、Gateway と連携の信頼性、処理状況の可視化を改善。
 - **2026-11-23 · [v1.6.0](https://powercontext.oceanbase.io/en/changelog/v1.6.0/)** — ナレッジベースを初公開。Markdown と画像を取り込み、ハイブリッド検索で探し、Dashboard でバージョン管理されたチャンクを管理できます。Gateway は安定版になりビルド済みバイナリを提供し、記憶の抽出で Agent の会話のプロンプトキャッシュを再利用できます。
