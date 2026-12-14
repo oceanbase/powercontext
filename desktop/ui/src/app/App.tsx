@@ -100,7 +100,11 @@ import {
 } from "./preview-data";
 import { buildServiceAgentWorkspaceModel } from "./service-agent-model";
 import { Button } from "@/components/ui/button";
-import { CreateSpaceDialog, RenameSpaceDialog } from "./SpaceDialogs";
+import {
+  CreateSpaceDialog,
+  RenameSpaceDialog,
+  type PendingCreations,
+} from "./SpaceDialogs";
 export { CreateSpaceDialog, RenameSpaceDialog };
 import {
   canShowStartupGuide,
@@ -291,6 +295,9 @@ export function App() {
     useState<StartupConnectionNotice | null>(null);
   const stateRequest = useRef(0);
   const [dirty, setDirty] = useState(false);
+  // Only unresolved creates survive closing a dialog. Never persist form data to disk.
+  const [pendingCreations] = useState<PendingCreations>(() => new Map());
+  const [scopeOutcomeUnknown, setScopeOutcomeUnknown] = useState(false);
   const [createScopeOpen, setCreateScopeOpen] = useState(false);
   const [renameScopeOpen, setRenameScopeOpen] = useState(false);
   const [deploymentOpen, setDeploymentOpen] = useState(false);
@@ -379,7 +386,10 @@ export function App() {
           ? current
           : { ...current, retryProfile: latest };
       });
-      if (next.active && !previous?.active) setNativeError(null);
+      if (next.active && !previous?.active) {
+        setNativeError(null);
+        setScopeOutcomeUnknown(false);
+      }
       if (!previewMode) {
         if (next.active?.scope) {
           const binding = startupContextFromState(next);
@@ -466,6 +476,15 @@ export function App() {
       return accepted;
     },
     [receiveState, supersedeStartupLoad],
+  );
+  const receiveSpaceState = useCallback(
+    (next: DesktopState, uncertain = false) => {
+      if (!receiveUserState(next) || next.active) return;
+      setCreateScopeOpen(false);
+      setRenameScopeOpen(false);
+      setScopeOutcomeUnknown(uncertain);
+    },
+    [receiveUserState],
   );
   const memorySubmissions = useMemorySubmissions();
   const { confirm, confirmation } = useConfirmation(language);
@@ -1263,6 +1282,16 @@ export function App() {
               }
             />
           )}
+          {scopeOutcomeUnknown && (
+            <PageFeedback
+              kind="warning"
+              title={
+                language === "zh"
+                  ? "空间更改可能已保存。请重新连接原服务，核对空间后再重试。"
+                  : "The space change may have been saved. Reconnect to the original service and check the space before retrying."
+              }
+            />
+          )}
           {nativeError != null &&
             !(
               (page === "home" || page === "memories") &&
@@ -1519,11 +1548,13 @@ export function App() {
       </div>
       {createScopeOpen && (
         <CreateSpaceDialog
+          key={displayedDesktop?.active?.generation}
+          pendingCreations={pendingCreations}
           language={language}
           state={displayedDesktop}
           preview={previewMode}
           onClose={() => setCreateScopeOpen(false)}
-          onState={receiveUserState}
+          onState={receiveSpaceState}
           onCreated={(scope, nextState) => {
             if (nextState) {
               receiveUserState(nextState);
@@ -1554,7 +1585,7 @@ export function App() {
           scope={displayedDesktop.active.scope}
           preview={previewMode}
           onClose={() => setRenameScopeOpen(false)}
-          onState={receiveUserState}
+          onState={receiveSpaceState}
           onUpdated={(scope, nextState) => {
             if (nextState) {
               receiveUserState(nextState);

@@ -234,6 +234,7 @@ test("RenameSpaceDialog handles 409 conflict by refreshing latest version before
       dispatched: true,
     })
     .mockResolvedValueOnce({ scope: finalScope, state: finalState });
+  vi.mocked(desktopApi.state).mockResolvedValueOnce(initialState);
   vi.mocked(desktopApi.selectScope).mockResolvedValueOnce(refreshedState);
 
   const onState = vi.fn();
@@ -657,4 +658,170 @@ test("an expired parent cursor reloads page one, retains the chosen parent and f
   expect(
     vi.mocked(desktopApi.scopes).mock.calls.map(([, , cursor]) => cursor),
   ).toEqual([null, "expired", null, "new"]);
+});
+
+test("replays only the same unresolved submission after reconnecting to the verified service and account", async () => {
+  const user = userEvent.setup();
+  const pending = new Map();
+  const onState = vi.fn();
+  const initial = connectedState();
+  const disconnected = { ...initial, active: null, generation: 3 };
+  vi.mocked(desktopApi.state).mockResolvedValueOnce(disconnected);
+  vi.mocked(desktopApi.createScope)
+    .mockRejectedValueOnce({ code: "stale_context", dispatched: true })
+    .mockResolvedValueOnce({ scope: initial.active!.scope!, state: initial });
+  function open(generation: number, server: string, account: string) {
+    const state = connectedState(undefined, undefined, generation);
+    state.active!.report.connectionIdentity = {
+      value: {
+        server_id: server,
+        authentication: "authenticated",
+        access_mode: "enforced",
+        principal: { type: "user", id: account },
+      },
+      error: null,
+    };
+    return render(
+      <CreateSpaceDialog
+        language="en"
+        state={state}
+        pendingCreations={pending}
+        onState={onState}
+        onCreated={vi.fn()}
+        onClose={vi.fn()}
+        returnFocus={() => null}
+      />,
+    );
+  }
+  const first = open(2, "main", "a");
+  await user.type(screen.getByLabelText("Space name"), "New space");
+  await user.type(screen.getByLabelText("Space description"), "Summary");
+  await user.selectOptions(screen.getByRole("combobox"), "scope-default");
+  await user.click(screen.getByRole("button", { name: "Create space" }));
+  expect(onState).toHaveBeenCalledWith(disconnected, true);
+  expect(screen.getByRole("alert").textContent).toMatch(/may already exist/);
+  const original = vi.mocked(desktopApi.createScope).mock.calls[0];
+  first.unmount();
+  for (const [server, account] of [
+    ["other", "a"],
+    ["main", "b"],
+  ]) {
+    const other = open(4, server, account);
+    expect(screen.getByLabelText<HTMLInputElement>("Space name").value).toBe(
+      "",
+    );
+    other.unmount();
+  }
+  const restored = open(5, "main", "a");
+  const title = screen.getByLabelText<HTMLInputElement>("Space name");
+  expect(title.value).toBe("New space");
+  await user.type(title, " ");
+  await user.click(screen.getByRole("button", { name: "Create space" }));
+  expect(desktopApi.createScope).toHaveBeenLastCalledWith(
+    5,
+    "New space",
+    "Summary",
+    original[3],
+    "scope-default",
+  );
+  restored.unmount();
+  open(6, "main", "a");
+  expect(screen.getByLabelText<HTMLInputElement>("Space name").value).toBe("");
+});
+
+test("distinguishes parents with the same name and submits the chosen ID", async () => {
+  const state = connectedState();
+  const user = userEvent.setup();
+  vi.mocked(desktopApi.scopes).mockResolvedValue({
+    items: ["a", "b"].map((scope_id) => ({
+      ...state.active!.scope!,
+      scope_id,
+      title: "Team",
+    })),
+    next_cursor: null,
+  });
+  vi.mocked(desktopApi.createScope).mockResolvedValueOnce({
+    scope: state.active!.scope!,
+    state,
+  });
+  render(
+    <CreateSpaceDialog
+      language="en"
+      state={state}
+      onClose={vi.fn()}
+      onCreated={vi.fn()}
+      returnFocus={() => null}
+    />,
+  );
+  expect(await screen.findByRole("option", { name: "Team (a)" })).toBeTruthy();
+  await user.selectOptions(
+    screen.getByRole("combobox"),
+    screen.getByRole("option", { name: "Team (b)" }),
+  );
+  await user.type(screen.getByLabelText("Space name"), "Child");
+  await user.type(screen.getByLabelText("Space description"), "Notes");
+  await user.click(screen.getByRole("button", { name: "Create space" }));
+  expect(desktopApi.createScope).toHaveBeenCalledWith(
+    2,
+    "Child",
+    "Notes",
+    expect.any(String),
+    "b",
+  );
+});
+
+test("a parent lookup failure reconciles a disconnected native session", async () => {
+  const state = connectedState();
+  const disconnected = { ...state, active: null, generation: 3 };
+  const onState = vi.fn();
+  vi.mocked(desktopApi.state).mockResolvedValue(disconnected);
+  vi.mocked(desktopApi.scopes).mockRejectedValueOnce({ code: "network" });
+  render(
+    <CreateSpaceDialog
+      language="en"
+      state={state}
+      onState={onState}
+      onClose={vi.fn()}
+      onCreated={vi.fn()}
+      returnFocus={() => null}
+    />,
+  );
+  await waitFor(() => expect(onState).toHaveBeenCalledWith(disconnected));
+});
+
+test("a disconnected rename after dispatch warns the user even after closing the dialog", async () => {
+  const state = connectedState();
+  const user = userEvent.setup();
+  globalThis.localStorage.setItem("desktop-language", "en");
+  vi.mocked(desktopApi.state).mockResolvedValue(state);
+  vi.mocked(desktopApi.scopes).mockResolvedValue({
+    items: [state.active!.scope!],
+    next_cursor: null,
+  });
+  vi.mocked(desktopApi.updateScope).mockRejectedValueOnce({
+    code: "network",
+    dispatched: true,
+  });
+  render(
+    <TooltipProvider>
+      <App />
+    </TooltipProvider>,
+  );
+  await user.click(
+    await screen.findByRole("button", { name: /Default Space/ }),
+  );
+  await user.click(
+    screen.getByRole("menuitem", { name: /Rename current space/i }),
+  );
+  await user.type(screen.getByLabelText("Space name"), " edited");
+  vi.mocked(desktopApi.state).mockResolvedValue({
+    ...state,
+    active: null,
+    generation: 3,
+  });
+  await user.click(screen.getByRole("button", { name: "Save changes" }));
+  expect(
+    await screen.findByText(/space change may have been saved/),
+  ).toBeTruthy();
+  expect(screen.queryByRole("dialog")).toBeNull();
 });

@@ -603,7 +603,12 @@ def apply(connection, schema, configuration, journal, evidence, guard, *, embedd
         evidence.compatibility_processing_counter = pending
         journal.write(evidence)
 
+    def record_markers(pending):
+        evidence.compatibility_processing_markers = pending
+        journal.write(evidence)
+
     revision = schema.bundle.source_revision or schema.bundle.revisions[0]
+    historical._refuse_foreign_markers(connection, evidence.compatibility_processing_markers)
     with recorded_ddl(connection, schema, journal, evidence, guard):
         _resume_rebuild(connection, schema, journal, evidence, guard)
         _normalize_identity(connection, schema, revision, journal, evidence, guard)
@@ -622,6 +627,8 @@ def apply(connection, schema, configuration, journal, evidence, guard, *, embedd
             configuration,
             temporary_counter=evidence.compatibility_processing_counter,
             record_counter=record_counter,
+            temporary_markers=evidence.compatibility_processing_markers,
+            record_markers=record_markers,
         )
         historical.convert_memory(
             connection, schema.bundle, database=_Database(connection, guard), embedding_factory=embedding_factory

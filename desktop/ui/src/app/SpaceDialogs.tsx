@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -43,13 +43,49 @@ import {
   connectionErrorCode,
   operationRestriction,
 } from "./connection-messages";
-import { operationSupported, refreshConnectionState } from "./context";
+import {
+  connectionEndpointKey,
+  operationSupported,
+  refreshConnectionState,
+} from "./context";
 import type { Language } from "./messages";
 import { previewScopes } from "./preview-data";
 
 const NO_PARENT_VALUE = "__none__";
 const MAX_TITLE_LENGTH = 256;
 const MAX_SUMMARY_LENGTH = 2000;
+
+type PendingCreation = {
+  target: string;
+  title: string;
+  summary: string;
+  parent: string;
+  key: string;
+};
+
+export type PendingCreations = Map<string, PendingCreation>;
+
+type SpaceStateHandler = (state: DesktopState, uncertain?: boolean) => void;
+
+function creationTarget(state: DesktopState | null) {
+  const active = state?.active;
+  const profile = state?.profiles.find(
+    (item) => item.id === active?.connectionId,
+  );
+  const identity = active?.report.connectionIdentity?.value;
+  // Never carry a submission across sessions without a verified deployment and identity.
+  if (!profile || !active?.report.compatibilityVerified || !identity?.server_id)
+    return JSON.stringify([active?.connectionId, active?.generation]);
+  return JSON.stringify([
+    profile.id,
+    connectionEndpointKey(profile.endpoint),
+    identity.server_id,
+    identity.authentication,
+    identity.access_mode,
+    identity.principal?.type,
+    identity.principal?.id,
+  ]);
+}
 
 function createIdempotencyKey(): string {
   if (typeof globalThis.crypto?.randomUUID === "function") {
@@ -92,6 +128,7 @@ function isUncertainDispatchedFailure(error: unknown): boolean {
   if (!isDispatchedFailure(error)) return false;
   const code = connectionErrorCode(error);
   return (
+    code === "stale_context" ||
     code === "timeout" ||
     code === "network" ||
     code === "server" ||
@@ -130,15 +167,18 @@ function getCreateTitleError(
   return null;
 }
 
+function uncertainCreationMessage(language: Language) {
+  return language === "zh"
+    ? "空间可能已创建。请先核对。同一服务和账号使用相同内容重试时，会复用原请求标识以避免重复创建。"
+    : "The space may already exist. Check before retrying. Retrying the same details on this service and account reuses the same idempotency key to avoid duplicates.";
+}
+
 function createScopeErrorMessage(error: unknown, language: Language): string {
   const zh = language === "zh";
   const code = connectionErrorCode(error);
 
-  if (isUncertainDispatchedFailure(error)) {
-    return zh
-      ? "请求结果尚不确定，记忆空间可能已在服务端创建。直接重试将复用同一幂等键，不会重复创建。"
-      : "The request outcome is uncertain and the space may already exist on the Server. Retrying now reuses the same idempotency key to avoid duplicates.";
-  }
+  if (isUncertainDispatchedFailure(error))
+    return uncertainCreationMessage(language);
   switch (code) {
     case "forbidden":
       return zh
@@ -205,6 +245,7 @@ function ParentSpaceField({
   activeScope,
   preview,
   generation,
+  onState,
   value,
   onChange,
 }: {
@@ -212,6 +253,7 @@ function ParentSpaceField({
   activeScope?: ScopeDescriptor | null;
   preview: boolean;
   generation?: number;
+  onState?: SpaceStateHandler;
   value: string;
   onChange: (value: string) => void;
 }) {
@@ -247,6 +289,7 @@ function ParentSpaceField({
           setRequest({ cursor: null });
           return;
         }
+        if (onState) void refreshConnectionState(onState);
         setLoadError({ reason: error });
         setLoading(false);
       },
@@ -254,12 +297,18 @@ function ParentSpaceField({
     return () => {
       current = false;
     };
-  }, [generation, request]);
+  }, [generation, request, onState]);
 
   const choices = mergeUniqueScopes(
     preview ? previewScopes(language) : items,
     activeScope,
   );
+  const titles = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const { title } of choices) {
+    if (titles.has(title)) duplicates.add(title);
+    titles.add(title);
+  }
   const selectedOutsidePage =
     value !== NO_PARENT_VALUE &&
     !choices.some((choice) => choice.scope_id === value);
@@ -287,7 +336,9 @@ function ParentSpaceField({
             )}
             {choices.map((candidate) => (
               <SelectItem key={candidate.scope_id} value={candidate.scope_id}>
-                {candidate.title}
+                {duplicates.has(candidate.title)
+                  ? `${candidate.title} (${candidate.scope_id})`
+                  : candidate.title}
               </SelectItem>
             ))}
           </SelectContent>
@@ -328,6 +379,7 @@ export function CreateSpaceDialog({
   state,
   onClose,
   onCreated,
+  pendingCreations,
   onState,
   returnFocus,
   preview,
@@ -335,8 +387,9 @@ export function CreateSpaceDialog({
   language: Language;
   state: DesktopState | null;
   onClose: () => void;
+  pendingCreations?: PendingCreations;
   onCreated: (scope: ScopeDescriptor, nextState?: DesktopState) => void;
-  onState?: (state: DesktopState) => void;
+  onState?: SpaceStateHandler;
   returnFocus: () => HTMLElement | null;
   preview?: boolean;
 }) {
@@ -358,24 +411,25 @@ export function CreateSpaceDialog({
         : "This service does not provide memory-space creation yet"))
     : null;
 
-  const [title, setTitle] = useState("");
-  const [summary, setSummary] = useState("");
-  const [parentScopeId, setParentScopeId] = useState<string>(NO_PARENT_VALUE);
+  const [localPending] = useState<PendingCreations>(() => new Map());
+  const pending = pendingCreations ?? localPending;
+  const target = creationTarget(state);
+  const [recovered] = useState(() =>
+    Array.from(pending.values())
+      .reverse()
+      .find((attempt) => attempt.target === target),
+  );
+  const [title, setTitle] = useState(recovered?.title ?? "");
+  const [summary, setSummary] = useState(recovered?.summary ?? "");
+  const [parentScopeId, setParentScopeId] = useState(
+    recovered?.parent ?? NO_PARENT_VALUE,
+  );
   const [submitted, setSubmitted] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(
+    recovered ? uncertainCreationMessage(language) : null,
+  );
   const [busy, setBusy] = useState(false);
-  const idempotencyKeyRef = useRef<string | null>(null);
-  const previousGeneration = useRef<number | undefined>(active?.generation);
-
   const activeGeneration = active?.generation;
-
-  useEffect(() => {
-    if (previousGeneration.current !== activeGeneration) {
-      previousGeneration.current = activeGeneration;
-      setParentScopeId(NO_PARENT_VALUE);
-      idempotencyKeyRef.current = null;
-    }
-  }, [activeGeneration]);
 
   const normalizedTitle = title.trim();
   const normalizedSummary = summary.trim();
@@ -407,11 +461,6 @@ export function CreateSpaceDialog({
     "Create space",
   );
 
-  function resetSubmissionKey() {
-    idempotencyKeyRef.current = null;
-    setError(null);
-  }
-
   async function create() {
     if (busy) return;
     if (!canCreate) {
@@ -426,6 +475,14 @@ export function CreateSpaceDialog({
       setSubmitted(true);
       return;
     }
+    const request = JSON.stringify([
+      target,
+      normalizedTitle,
+      normalizedSummary,
+      parentScopeId,
+    ]);
+    const previous = pending.get(request);
+    const key = previous?.key ?? createIdempotencyKey();
     setBusy(true);
     setError(null);
     try {
@@ -448,33 +505,31 @@ export function CreateSpaceDialog({
         setError(connectionError({ code: "not_connected" }, language));
         return;
       }
-      if (!idempotencyKeyRef.current) {
-        idempotencyKeyRef.current = createIdempotencyKey();
-      }
       const result = await desktopApi.createScope(
         active.generation,
         normalizedTitle,
         normalizedSummary,
-        idempotencyKeyRef.current,
+        key,
         parentScopeId === NO_PARENT_VALUE ? null : parentScopeId,
       );
-      idempotencyKeyRef.current = null;
+      pending.delete(request);
       onCreated(result.scope, result.state);
     } catch (reason: unknown) {
-      const code = connectionErrorCode(reason);
-      if (code === "conflict" || code === "invalid_input") {
-        idempotencyKeyRef.current = null;
+      const uncertain = isUncertainDispatchedFailure(reason);
+      if (uncertain) {
+        pending.set(request, {
+          target,
+          title: normalizedTitle,
+          summary: normalizedSummary,
+          parent: parentScopeId,
+          key,
+        });
       }
       setError(createScopeErrorMessage(reason, language));
-      if (
-        onState &&
-        (!isDispatchedFailure(reason) ||
-          code === "stale_context" ||
-          code === "unauthorized" ||
-          code === "not_connected")
-      ) {
-        void refreshConnectionState(onState);
-      }
+      if (onState)
+        await refreshConnectionState((next) =>
+          uncertain ? onState(next, true) : onState(next),
+        );
     } finally {
       setBusy(false);
     }
@@ -529,7 +584,7 @@ export function CreateSpaceDialog({
                     }
                     onChange={(event) => {
                       setTitle(event.target.value);
-                      resetSubmissionKey();
+                      setError(null);
                     }}
                   />
                 </FieldLabel>
@@ -555,7 +610,7 @@ export function CreateSpaceDialog({
                     }
                     onChange={(event) => {
                       setSummary(event.target.value);
-                      resetSubmissionKey();
+                      setError(null);
                     }}
                   />
                 </FieldLabel>
@@ -571,10 +626,11 @@ export function CreateSpaceDialog({
                 activeScope={active?.scope}
                 preview={previewScope}
                 generation={canListScopes ? activeGeneration : undefined}
+                onState={onState}
                 value={parentScopeId}
                 onChange={(value) => {
                   setParentScopeId(value);
-                  resetSubmissionKey();
+                  setError(null);
                 }}
               />
             </fieldset>
@@ -614,7 +670,7 @@ export function RenameSpaceDialog({
   scope: ScopeDescriptor;
   onClose: () => void;
   onUpdated: (scope: ScopeDescriptor, nextState?: DesktopState) => void;
-  onState?: (state: DesktopState) => void;
+  onState?: SpaceStateHandler;
   returnFocus: () => HTMLElement | null;
   preview?: boolean;
 }) {
@@ -768,19 +824,13 @@ export function RenameSpaceDialog({
       onUpdated(result.scope, result.state);
     } catch (reason: unknown) {
       const code = connectionErrorCode(reason);
-      if (code === "conflict" || isUncertainDispatchedFailure(reason)) {
-        setNeedsRefresh(true);
-      }
+      const uncertain = isUncertainDispatchedFailure(reason);
+      if (code === "conflict" || uncertain) setNeedsRefresh(true);
       setError(updateScopeErrorMessage(reason, language));
-      if (
-        onState &&
-        (!isDispatchedFailure(reason) ||
-          code === "stale_context" ||
-          code === "unauthorized" ||
-          code === "not_connected")
-      ) {
-        void refreshConnectionState(onState);
-      }
+      if (onState)
+        await refreshConnectionState((next) =>
+          uncertain ? onState(next, true) : onState(next),
+        );
     } finally {
       setBusy(false);
     }

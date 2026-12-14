@@ -1221,18 +1221,13 @@ impl ConnectionManager {
                 .await;
             match response {
                 Ok(scope) => {
-                    if let Err(error) = identity_result {
-                        return Err(ApiFailure {
-                            code: error.code,
-                            request_id: error.request_id,
-                            dispatched: true,
-                        });
-                    }
                     let mut inner = self.lock()?;
-                    if inner.generation != generation {
+                    // The write succeeded. A subsequent identity denial invalidates
+                    // the session, but is not a rejection of the mutation.
+                    if identity_result.is_err() || inner.generation != generation {
                         return Err(ApiFailure {
                             code: SafeError::StaleContext,
-                            request_id: None,
+                            request_id: identity_result.err().and_then(|error| error.request_id),
                             dispatched: true,
                         });
                     }
@@ -1347,18 +1342,13 @@ impl ConnectionManager {
                 .await;
             match response {
                 Ok(scope) => {
-                    if let Err(error) = identity_result {
-                        return Err(ApiFailure {
-                            code: error.code,
-                            request_id: error.request_id,
-                            dispatched: true,
-                        });
-                    }
                     let mut inner = self.lock()?;
-                    if inner.generation != generation {
+                    // The write succeeded. A subsequent identity denial invalidates
+                    // the session, but is not a rejection of the mutation.
+                    if identity_result.is_err() || inner.generation != generation {
                         return Err(ApiFailure {
                             code: SafeError::StaleContext,
-                            request_id: None,
+                            request_id: identity_result.err().and_then(|error| error.request_id),
                             dispatched: true,
                         });
                     }

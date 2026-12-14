@@ -403,6 +403,7 @@ fn bundled_product_qualification_covers_every_desktop_operation() {
 }
 
 struct MutationFixture {
+    deny_after_write: Arc<AtomicBool>,
     endpoint: String,
     mutation_status: Arc<std::sync::atomic::AtomicU16>,
     hold_mutation: Arc<AtomicBool>,
@@ -420,6 +421,8 @@ impl Drop for MutationFixture {
 async fn mutation_fixture() -> MutationFixture {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let deny_after_write = Arc::new(AtomicBool::new(false));
+    let deny = deny_after_write.clone();
     let mutation_status = Arc::new(std::sync::atomic::AtomicU16::new(201));
     let hold_mutation = Arc::new(AtomicBool::new(false));
     let mutation_started = Arc::new(Notify::new());
@@ -435,6 +438,7 @@ async fn mutation_fixture() -> MutationFixture {
     let task = tokio::spawn(async move {
         loop {
             let (mut socket, _) = listener.accept().await.unwrap();
+            let deny = deny.clone();
             let (status_ref, hold_ref, started_ref, release_ref, bodies_ref) = (
                 status_ref.clone(),
                 hold_ref.clone(),
@@ -474,6 +478,11 @@ async fn mutation_fixture() -> MutationFixture {
                 let discovery = common::discovery_document("mutation-fixture").to_string();
                 let (status, body) = if path == "/v1/server-info" {
                     (200, discovery)
+                } else if path == "/v1/connection/identity"
+                    && deny.load(Ordering::Relaxed)
+                    && !bodies_ref.lock().unwrap().is_empty()
+                {
+                    (401, r#"{"error":{"code":"unauthorized"}}"#.to_owned())
                 } else if path == "/v1/connection/identity" {
                     (
                         200,
@@ -554,6 +563,7 @@ async fn mutation_fixture() -> MutationFixture {
         }
     });
     MutationFixture {
+        deny_after_write,
         endpoint,
         mutation_status,
         hold_mutation,
@@ -911,4 +921,42 @@ async fn scope_mutations_reject_connections_without_qualified_operations() {
         .unwrap();
     assert_eq!(update_err.code, SafeError::CompatibilityUnverified);
     assert!(!update_err.dispatched);
+}
+
+#[tokio::test]
+async fn identity_denial_after_success_is_not_a_rejected_scope_write() {
+    for create in [true, false] {
+        let server = mutation_fixture().await;
+        let dir = tempfile::tempdir().unwrap();
+        let manager = manager(&dir);
+        let id = add(&manager, "A", &server.endpoint);
+        let generation = manager.check(&id, true).await.unwrap().generation;
+        server.deny_after_write.store(true, Ordering::Relaxed);
+        let result = if create {
+            manager
+                .create_scope(generation, "New", "Summary", "idem", None, None)
+                .await
+        } else {
+            server.mutation_status.store(200, Ordering::Relaxed);
+            manager
+                .update_scope(
+                    generation,
+                    "scope-existing",
+                    1,
+                    "New",
+                    "Summary",
+                    None,
+                    None,
+                    None,
+                )
+                .await
+        };
+        let error = result.err().unwrap();
+        assert!(error.dispatched);
+        assert_eq!(error.code, SafeError::StaleContext);
+        assert_eq!(server.captured_bodies.lock().unwrap().len(), 1);
+        let state = manager.state().unwrap();
+        assert!(state.active.is_none());
+        assert!(state.generation > generation);
+    }
 }
