@@ -200,7 +200,11 @@ ScopeQueryField = Literal[
 PLUGIN_SCOPE_REFERENCE_KIND = "powercontext.plugin"
 
 
+ScopeGroup = Literal["primary", "project", "independent"]
+
+
 class ScopeDiscovery(_ScopeValue):
+    owner_group: ScopeGroup | None = None
     query: str | None = Field(default=None, max_length=256)
     query_field: ScopeQueryField | None = None
     parent_scope_id: str | None = None

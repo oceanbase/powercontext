@@ -141,11 +141,14 @@ def _reading_fields(path: str, params: dict[str, str]) -> set[str]:
 def reading_return(raw: str | None) -> str | None:
     if not raw:
         return None
+    if raw in {"/dashboard/scopes", "/dashboard/scopes?"}:
+        return "/dashboard/scopes"
     try:
         path, params = _parameters(raw, 16384)
-        if path == "/dashboard/home":
-            if params.keys() - COMMON:
-                return None
+        if (
+            path in {"/dashboard/home", "/dashboard/scopes", "/dashboard/notes", "/dashboard/handoff"}
+            and params.keys() <= COMMON
+        ):
             return path + "?" + urlencode(params)
         if path not in {"/dashboard/profile", "/dashboard/handoff-detail", "/dashboard/notes"}:
             return None

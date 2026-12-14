@@ -228,6 +228,11 @@ async def test_server_run_registers_shared_database_accounts_using_only_an_invit
         )
         assert options.status_code == 200, options.text
         assert options.json()["current"]["scope_id"] == own_scope
+        assert options.json()["current"]["kind"] == "personal"
+        assert options.json()["current"] in options.json()["primary"]
+        home = await second.get("/dashboard/home", headers=_headers(member_token))
+        assert home.status_code == 200, home.text
+        assert f'value="{own_scope}" selected' in home.text
         private_options = await second.get(
             "/dashboard/scope-options",
             params={"current": admin_session.personal_scope_id},
@@ -297,6 +302,46 @@ async def test_server_run_registers_shared_database_accounts_using_only_an_invit
     with pytest.raises(ValueError, match="deployment Bearer token conflicts with an organization account"):
         async with conflicting_app.router.lifespan_context(conflicting_app):
             pass
+
+
+@pytest.mark.anyio
+async def test_dashboard_directory_groups_only_readable_managed_scopes(tmp_path: Path):
+    async with running_server(tmp_path, extra_env={"POWERCONTEXT_SERVER_DASHBOARD_ENABLED": "true"}) as client:
+        admin, _ = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
+        base = "/v1/orgs/example"
+        invitation = await client.post(
+            f"{base}/members/invite",
+            headers=admin,
+            json={"email": "member@example.test", "org_member_kind": "collaborator"},
+        )
+        token = token_urlsafe(32)
+        registration = await _register(client, invitation.json()["invitation_code"], token)
+        personal = registration.json()["personal_scope_id"]
+        headers = _headers(token)
+        (member,) = (await client.get("/v1/my/orgs", headers=headers)).json()
+        identity = (await client.get("/v1/access/me", headers=headers)).json()["principal"]["id"]
+        team = (await client.post(f"{base}/teams", headers=admin, json={"name": "Developers"})).json()
+        project = (await client.post(f"{base}/projects", headers=admin, json={"name": "SDK"})).json()
+        assigned = await client.put(
+            f"{base}/members/{member['id']}/team", headers=admin, json={"team_id": team["team_id"]}
+        )
+        assert assigned.status_code == 204, assigned.text
+        for scope in (team, project):
+            grant = await _grant(client, admin, scope["scope_id"], identity)
+            assert grant.status_code == 201, grant.text
+
+        async def options(group):
+            response = await client.get("/dashboard/scope-options", params={"group": group}, headers=headers)
+            assert response.status_code == 200, response.text
+            return {item["kind"]: item["scope_id"] for item in response.json()["items"]}
+
+        assert await options("primary") == {"personal": personal, "team": team["scope_id"]}
+        assert await options("project") == {"project": project["scope_id"]}
+        assert await options("independent") == {}
+        directory = await client.get("/dashboard/scopes", params={"scope": personal}, headers=headers)
+        assert directory.status_code == 200, directory.text
+        for scope_id in (personal, team["scope_id"], project["scope_id"]):
+            assert directory.text.count(f'data-scope-id="{scope_id}"') == 1
 
 
 @pytest.mark.anyio

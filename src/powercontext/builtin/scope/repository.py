@@ -20,9 +20,10 @@ from collections import defaultdict
 from functools import lru_cache
 from hashlib import sha256
 
-from sqlalchemy import bindparam, delete, false, insert, literal, null, select, true, union_all, update
+from sqlalchemy import bindparam, delete, false, insert, inspect, literal, null, select, true, union_all, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from powercontext.builtin.persistence.scope_ownership import SCOPE_OWNERS
 from powercontext.builtin.persistence.tables import (
     SCOPE_BINDINGS_TABLE,
     SCOPE_CONTEXT_REFERENCES_TABLE,
@@ -57,6 +58,21 @@ def _without_reference_kind(kind: str | None):
         .correlate(SCOPES_TABLE)
         .exists()
     )
+
+
+async def _owner_filter(connection, group):
+    if group is None:
+        return true()
+    # Standalone stores need not install the organization tables.
+    if not await connection.run_sync(lambda sync: inspect(sync).has_table(SCOPE_OWNERS.name)):
+        return true() if group == "independent" else false()
+    owners = select(SCOPE_OWNERS.c.scope_id)
+    if group == "primary":
+        owners = owners.where(SCOPE_OWNERS.c.owner_kind.in_(("personal", "team")))
+    elif group == "project":
+        owners = owners.where(SCOPE_OWNERS.c.owner_kind == "project")
+    managed = SCOPES_TABLE.c.scope_id.in_(owners)
+    return ~managed if group == "independent" else managed
 
 
 def _scope_projection(statement):
@@ -118,12 +134,12 @@ class ScopeRepository:
             return ()
         return await self._load(connection, _scopes_by_id_query(), {"scope_ids": scope_ids})
 
-    async def navigation(self, connection, scope_ids):
+    async def navigation(self, connection, scope_ids, *, exclude_external_reference_kind=None):
         """Read only the names and parent links needed for Scope navigation."""
         rows = (
             await connection.execute(
                 select(SCOPES_TABLE.c.scope_id, SCOPES_TABLE.c.title, SCOPES_TABLE.c.parent_scope_id).where(
-                    SCOPES_TABLE.c.scope_id.in_(scope_ids)
+                    SCOPES_TABLE.c.scope_id.in_(scope_ids), _without_reference_kind(exclude_external_reference_kind)
                 )
             )
         ).mappings()
@@ -169,7 +185,9 @@ class ScopeRepository:
         *,
         after: str,
     ) -> tuple[tuple[ScopeDescriptor, ...], bool]:
-        statement = select(SCOPES_TABLE).where(SCOPES_TABLE.c.scope_id > after)
+        statement = select(SCOPES_TABLE).where(
+            SCOPES_TABLE.c.scope_id > after, await _owner_filter(connection, discovery.owner_group)
+        )
         query = discovery.query
 
         if query is not None and discovery.query_field in {"scope_id", "title", "summary"}:

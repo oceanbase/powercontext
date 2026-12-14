@@ -1352,7 +1352,8 @@ def test_authentication_recovers_without_exposing_credentials(tmp_path: Path) ->
         )
 
 
-def test_sign_in_returns_to_selected_scope(tmp_path: Path) -> None:
+@pytest.mark.parametrize("page", ["home", "notes", "scopes", "handoff"])
+def test_sign_in_returns_to_selected_scope(tmp_path: Path, page: str) -> None:
     token = token_urlsafe(24)
     app = create_server_app(
         settings=ServerSettings(
@@ -1366,7 +1367,7 @@ def test_sign_in_returns_to_selected_scope(tmp_path: Path) -> None:
         client.headers["Authorization"] = f"Bearer {token}"
         scope = create_scope(client, "Embedded login scope")["scope_id"]
         client.headers.pop("Authorization")
-        target = f"/dashboard/home?scope={scope}&lang=en&theme=dark"
+        target = f"/dashboard/{page}?scope={scope}&lang=en&theme=dark"
         login = client.get(target)
         assert login.status_code == 401
         next_field = re.search(r'name="next" value="([^"]+)"', login.text)
@@ -1377,7 +1378,7 @@ def test_sign_in_returns_to_selected_scope(tmp_path: Path) -> None:
             "/dashboard/session", data={"token": token, "next": destination}, headers={"Origin": "http://testserver"}
         )
         assert resumed.status_code == 200
-        assert resumed.url.path == "/dashboard/home"
+        assert resumed.url.path == f"/dashboard/{page}"
         assert resumed.url.query.decode() == urlsplit(target).query
         assert f'value="{scope}" selected' in resumed.text
         assert token not in resumed.text

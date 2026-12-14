@@ -23,10 +23,15 @@ limitations under the License.
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#dashboard-navigation" aria-controls="dashboard-navigation" aria-expanded="false" aria-label="{{ t.navigation }}"><span class="navbar-toggler-icon"></span></button>
     <a class="navbar-brand" href="{{ link('home') }}">{% include 'components/brand.html' %}</a>
     <div class="collapse d-lg-flex flex-column flex-fill w-100" id="dashboard-navigation">
-    <div class="navbar-collapse">
+    <div class="nav-scroll">
     <ul class="navbar-nav w-100" aria-label="{{ t.navigation }}">
-      {% for group, items in [('', ['home']), ('nav_runtime', ['source_records', 'dream_records']), ('nav_content', ['notes', 'topics', 'methods', 'profile']), ('nav_work', ['review', 'handoff']), ('nav_observation', ['usage_resources', 'context-diagnostics', 'runtime', 'observability']), ('nav_configuration', ['prompts'])] %}
-      {% if group %}<li class="nav-section" role="presentation">{{ t[group] }}</li>{% endif %}
+      {% for group, items in [('', ['home']), ('nav_content', ['notes', 'topics', 'methods', 'profile']), ('nav_work', ['review', 'handoff']), ('nav_runtime', ['source_records', 'dream_records']), ('nav_observation', ['usage_resources', 'context-diagnostics', 'runtime', 'observability']), ('nav_configuration', ['prompts'])] %}
+      {% if group %}
+      <li class="nav-group">
+        <details {% if group in ['nav_content','nav_work'] or page in items or parent_page in items or (group == 'nav_runtime' and page == 'processing') or (group == 'nav_observation' and page == 'usage') %}open{% endif %}>
+          <summary>{{ t[group] }}</summary>
+          <ul class="list-unstyled m-0">
+      {% endif %}
       {% for item in items %}
       {% set processing_entry = {'source_records':'sources','dream_records':'dreams'}.get(item) %}
       {% set active = (page == 'processing' and processing_kind == processing_entry) if processing_entry else page == ('usage' if item == 'usage_resources' else item) or parent_page == item %}
@@ -35,18 +40,28 @@ limitations under the License.
         {{ icon(item) }}<span class="nav-link-title">{{ t.processing_dream_tab if item == 'dream_records' else t.processing_sources_title if item == 'source_records' else t[item] }}</span>
       </a></li>
       {% endfor %}
+      {% if group %}</ul></details></li>{% endif %}
       {% endfor %}
-      {% if plugin_pages %}<li class="nav-section" role="presentation">{{ t.nav_plugins }}</li>{% endif %}
+      {% if plugin_pages %}<li class="nav-group"><details {% if plugin_page %}open{% endif %}><summary>{{ t.nav_plugins }}</summary><ul class="list-unstyled m-0">{% endif %}
       {% for item in plugin_pages %}
       {% set active = plugin_page and plugin_page.name == item.name %}
       <li class="nav-item {% if active %}active{% endif %}"><a href="{{ item.path }}?{{ {'scope': scope or '', 'lang': language}|urlencode }}" class="nav-link {% if active %}active{% endif %}" {% if active %}aria-current="page"{% endif %}>
         {{ icon('plugin') }}<span class="nav-link-title">{{ item.title }}</span>
       </a></li>
       {% endfor %}
+      {% if plugin_pages %}</ul></details></li>{% endif %}
     </ul>
     </div>
-    <div class="mt-auto p-3 w-100">{% with preferences_placement='top-start' %}{% include 'components/preferences.html' %}{% endwith %}</div>
+    {% if not record_only %}
+    <section class="scope-hub" aria-label="{{ t.scopes }}">
+      <div class="hub-title">
+        <button type="button" hidden data-fold-pins>{{ t.scope_pinned }} <span></span></button>
+        <a href="{{ scope_directory_url if page != 'scopes' or not scope_navigation else scope_browser_link() }}" data-scope-directory>{{ t.scopes }} <span aria-hidden="true">→</span></a>
+      </div>
+      <div data-scope-pins></div>
+      <button type="button" data-all-pins hidden>{{ t.scope_all_pins }} <span aria-hidden="true">›</span></button>
+    </section>
+    {% endif %}
     </div>
-
   </div>
 </aside>

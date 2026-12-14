@@ -20,15 +20,17 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import urlencode
 from uuid import uuid4
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
-from pydantic import ValidationError
+from pydantic import StringConstraints, ValidationError
 
+from powercontext.builtin.scope.models import ScopeGroup
+from powercontext.server.context import current_principal
 from powercontext.server.dashboard.api import DashboardAPI, ReadError, segment
 from powercontext.server.dashboard.content import RECORDS, load_content, load_profile, load_record, select_note
 from powercontext.server.dashboard.markdown import handoff_markdown, profile_html
@@ -55,7 +57,7 @@ from powercontext.server.dashboard.prompts_editor import (
     submit,
 )
 from powercontext.server.dashboard.review import load_review, load_review_inspection, submit_review
-from powercontext.server.dashboard.scopes import browse_scopes
+from powercontext.server.dashboard.scopes import browse_scopes, scope_storage_key
 from powercontext.server.dashboard.session import login_response, same_origin
 
 ROOT = Path(__file__).parent
@@ -355,6 +357,9 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "record_only": False,
         "parent_scope": None,
         "scope_navigation": None,
+        "scope_storage_key": scope_storage_key(request),
+        "scope_primary": [],
+        "scope_projects": None,
         "errors": {},
         "page_error": None,
         "status": 200,
@@ -470,12 +475,26 @@ async def scope_options(
     query: str = Query(default="", max_length=256),
     cursor: str | None = Query(default=None, min_length=1, max_length=4096),
     current: str | None = Query(default=None, max_length=256),
+    group: ScopeGroup | None = None,
+    shortcut: Annotated[
+        list[Annotated[str, StringConstraints(min_length=1, max_length=256)]] | None, Query(max_length=50)
+    ] = None,
 ) -> JSONResponse:
     """Page the public Scope discovery surface using the browser's dashboard credentials."""
 
     api = DashboardAPI(request)
     try:
-        result = await browse_scopes(api, query=query, cursor=cursor, current=current)
+        result = await browse_scopes(
+            api,
+            query=query,
+            cursor=cursor,
+            current=current,
+            group=group,
+            shortcuts=tuple(shortcut) if shortcut else None,
+        )
+        if not (query or cursor or shortcut or group) and api.builtin is not None:
+            result["primary"] = (await browse_scopes(api, group="primary"))["items"]
+        result["storage_key"] = scope_storage_key(request)
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
     except ReadError as error:
         return JSONResponse(
@@ -700,7 +719,24 @@ async def load_scope_browser(api, request, ctx):
         selection["record_type"] = record_type
     if origin == "methods" and kind in {"experience", "skill", "all"}:
         selection["kind"] = kind
-    source = {"from_page": origin, **{f"from_{key}": value for key, value in selection.items()}}
+    # The return path can only name an installed plugin, never a caller-supplied URL.
+    plugin = next(
+        (item for item in ctx["plugin_pages"] if item["name"] == request.query_params.get("from_plugin")), None
+    )
+    if plugin:
+        origin = plugin["path"].removeprefix("/dashboard/")
+        selection = {"lang": ctx["language"]}
+        source = {"from_plugin": plugin["name"]}
+    else:
+        source = {"from_page": origin, **{f"from_{key}": value for key, value in selection.items()}}
+    directory = api.builtin is not None and not parent and not query
+    if directory:
+        ctx["scope_primary"] = (await browse_scopes(api, group="primary"))["items"]
+        project_cursor = request.query_params.get("project_cursor") or None
+        if project_cursor and len(project_cursor) > 4096:
+            raise ReadError(422, "invalid_request")
+        ctx["scope_projects"] = await browse_scopes(api, group="project", cursor=project_cursor)
+
     ctx.update(
         scope_navigation=await browse_scopes(
             api,
@@ -709,13 +745,17 @@ async def load_scope_browser(api, request, ctx):
             parent=parent,
             current=ctx["scope"],
             roots=not query and parent is None,
+            group="independent" if directory else None,
         ),
         scope_browser_params=source,
         scope_browser_link=partial(ctx["link"], "scopes", cursor=None, **source),
         scope_return_link=partial(ctx["link"], origin, **selection),
+        scope_return_page=origin,
+        scope_selection=selection,
         scope_query=query,
         scope_branch=parent,
     )
+    ctx["scope_descriptor"] = ctx["scope_navigation"]["current"]
 
 
 @router.get("/review/inspect")
@@ -988,12 +1028,29 @@ def _profile_prompt_saved_url(
     return _profile_prompt_url(request, ctx, scope=submission.scope, saved=True, revision=revision)
 
 
+async def _home_scope(api: DashboardAPI) -> str | None:
+    # A member's personal Scope is explicit for this page only. The shared
+    # Server default still requires observer access for non-member sessions.
+    actor = current_principal()
+    if actor is None or actor.type != "user":
+        return None
+    try:
+        session = await api.read("/v1/my/org-session")
+    except ReadError as error:
+        if error.status == 404:
+            return None
+        raise
+    return session["personal_scope_id"]
+
+
 @router.get("/{page}")
 async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- Keep page loading, recovery and final rendering explicit.
     ctx = initial_context(request, page if page in PAGES else "home")
     api = DashboardAPI(request)
     try:
         validate_selection(page, ctx)
+        if page == "home" and ctx["scope"] is None:
+            ctx["scope"] = await _home_scope(api)
         if page == "scopes":
             await load_scope_browser(api, request, ctx)
         elif page == "entry":

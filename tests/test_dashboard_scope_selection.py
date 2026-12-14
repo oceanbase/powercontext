@@ -71,6 +71,37 @@ def _grant(client: TestClient, subject, resource, role):
     return result.json()
 
 
+def test_scope_shortcuts_and_path_search_only_resolve_currently_readable_names(dashboard: TestClient, monkeypatch):
+    parent = create_scope(dashboard, "Confidential")["scope_id"]
+    child = create_scope(dashboard, "Milestone", parent=parent)["scope_id"]
+    reader = {"type": "user", "id": "shortcut-reader"}
+    grant = _grant(dashboard, reader, {"type": "scope", "scope_id": child}, "scope.viewer")
+    path = "/dashboard/scope-options"
+    params = {"shortcut": [parent, child, child]}
+    owner = dashboard.get(path, params=params).json()
+    assert owner["items"][1]["path"] == ["Confidential", "Milestone"]
+    assert dashboard.get(path, params={"query": "Confidential / Milestone"}).json()["items"] == owner["items"][1:]
+
+    with monkeypatch.context() as patch:
+        authenticate_as(patch, dashboard.app, PrincipalRef(**reader))
+        response = dashboard.get(path, params=params)
+        assert response.status_code == 200, response.text
+        assert parent not in response.text and "Confidential" not in response.text
+        assert response.json()["storage_key"] != owner["storage_key"]
+        (item,) = response.json()["items"]
+        assert item["scope_id"] == child
+        assert item["path"] == ["Milestone"] and item["parent_scope_id"] is None
+        assert item["read_only"] and item["kind"] == "independent"
+        assert dashboard.get(path, params={"query": "Confidential / Milestone"}).json()["items"] == []
+        roots = dashboard.get("/dashboard/scopes")
+        assert "Milestone" in roots.text and "Confidential" not in roots.text
+
+    _revoke(dashboard, grant)
+    with monkeypatch.context() as patch:
+        authenticate_as(patch, dashboard.app, PrincipalRef(**reader))
+        assert dashboard.get(path, params=params).json()["items"] == []
+
+
 def test_default_selection_requires_observer_even_with_scope_access(dashboard: TestClient) -> None:
     scope = _select_default(dashboard, "Observed default scope")
     assert dashboard.get("/dashboard/home").status_code == 200

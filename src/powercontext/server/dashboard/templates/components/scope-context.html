@@ -14,19 +14,20 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-{% set form_path = plugin_page.path if plugin_page else '/dashboard/' ~ (parent_page or ('home' if page == 'entry' else page)) %}
-    <form action="{{ form_path }}" method="get" class="scope-form row g-2 align-items-center mb-3"
-          hx-get="{{ form_path }}" hx-trigger="change[target.id === 'scope'], submit" hx-push-url="true">
-      <div class="col-auto"><label for="scope" class="form-label mb-0">{{ t.scope_label }}</label></div>
-      <input type="hidden" name="period" value="{{ period }}">
-      {% if page == 'processing' %}<input type="hidden" name="record_type" value="{{ processing_kind }}">{% endif %}
-      {% if page == 'prompts' and prompt_key %}<input type="hidden" name="prompt_key" value="{{ prompt_key }}">{% endif %}
-      {% if page == 'methods' or parent_page == 'methods' %}<input type="hidden" name="kind" value="{{ page if parent_page else method_kind }}">{% endif %}
-      <div class="col-12 col-sm-5 col-lg-4 col-xl-3">{% include 'components/scope-options.html' %}</div>
-      <div class="col-auto"><a class="btn btn-link p-0" href="{{ link('scopes', from_page=parent_page or page, from_record_type=processing_kind if page == 'processing' else none, from_kind=(page if parent_page else method_kind) if page == 'methods' or parent_page == 'methods' else none) }}">{{ t.scopes }}</a></div>
-      {% if scope_descriptor %}<div class="col-auto"><details class="small">
-        <summary>{{ t.scope_details }}</summary><code>{{ scope }}</code>
-      </details></div>{% endif %}
-      <noscript><button class="btn mt-2" type="submit">{{ t.apply }}</button></noscript>
-      <p class="small mt-2" data-scope-error {% if not errors.get('scopes') %}hidden{% endif %}>{{ t.scope_list_unavailable }}</p>
-    </form>
+{% set form_path = plugin_page.path if plugin_page else '/dashboard/' ~ (scope_return_page if page == 'scopes' else parent_page or ('home' if page == 'entry' else page)) %}
+<form action="{{ form_path }}" method="get" class="scope-form"
+      hx-get="{{ form_path }}" hx-trigger="change[target.id === 'scope'], submit" hx-push-url="true">
+  <label for="scope" class="scope-caption">{{ t.scope_label }}</label>
+  <input type="hidden" name="period" value="{{ period }}">
+  {% if page == 'scopes' %}
+    {% for key, value in scope_selection.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+  {% endif %}
+  {% if page == 'processing' %}<input type="hidden" name="record_type" value="{{ processing_kind }}">{% endif %}
+  {% if page == 'prompts' and prompt_key %}<input type="hidden" name="prompt_key" value="{{ prompt_key }}">{% endif %}
+  {% if page == 'methods' or parent_page == 'methods' %}<input type="hidden" name="kind" value="{{ page if parent_page else method_kind }}">{% endif %}
+  {% include 'components/scope-options.html' %}
+  {% if scope_descriptor %}<button type="button" class="scope-star" hidden data-pin="{{ scope_descriptor.scope_id }}" aria-label="{{ t.scope_pin }}"></button>
+  <details class="scope-id"><summary>{{ t.scope_details }}</summary><code>{{ scope }}</code></details>{% endif %}
+  <noscript><button class="btn" type="submit">{{ t.apply }}</button></noscript>
+  <p class="small" data-scope-error {% if not errors.get('scopes') %}hidden{% endif %}>{{ t.scope_list_unavailable }}</p>
+</form>

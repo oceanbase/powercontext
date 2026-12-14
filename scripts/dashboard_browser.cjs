@@ -72,7 +72,11 @@ async function checkChartTooltip(page, chart) {
 async function clickNavigation(page, selector) {
   const target = page.locator(selector);
   const toggle = page.locator('.navbar-toggler');
-  if (await toggle.isVisible() && !await page.locator('#dashboard-navigation').isVisible()) await toggle.click();
+  if (await target.evaluate(element => !!element.closest('#dashboard-navigation'))) {
+    if (await toggle.isVisible() && !await page.locator('#dashboard-navigation').isVisible()) await toggle.click();
+    const section = target.locator('xpath=ancestor::details[1]');
+    if (await section.count() && !await section.evaluate(element => element.open)) await section.locator('summary').click();
+  }
   await target.click();
 }
 

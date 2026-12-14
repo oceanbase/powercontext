@@ -63,12 +63,9 @@ def test_scope_browser_restarts_pagination_for_branch_navigation(dashboard: Test
     assert re.search(r"<strong>Root \d{2}</strong>", roots.text)
 
 
-@pytest.mark.parametrize("selection", ["mouse", "keyboard"])
-def test_scope_navigation_keeps_picker_closed(dashboard: TestClient, selection: str) -> None:
+@pytest.fixture
+def scope_page(dashboard: TestClient):
     playwright = pytest.importorskip("playwright.sync_api")
-    first = create_scope(dashboard, "Browser scope Alpha")["scope_id"]
-    second = create_scope(dashboard, "Browser scope Beta")["scope_id"]
-
     with playwright.sync_playwright() as runtime:
         try:
             browser = runtime.chromium.launch(channel=os.environ.get("POWERCONTEXT_TEST_BROWSER_CHANNEL"))
@@ -90,31 +87,75 @@ def test_scope_navigation_keeps_picker_closed(dashboard: TestClient, selection: 
             route.fulfill(status=response.status_code, headers=headers, body=response.content)
 
         page.route("http://testserver/**", serve)
-        page.goto(f"http://testserver/dashboard/home?scope={first}")
-        page.locator(".scope-picker .ts-control").click()
-        search = page.locator(".scope-picker .dropdown-input")
-        search.fill("Browser scope Beta")
-        option = page.locator(f'.scope-picker .option[data-value="{second}"]')
-        option.wait_for(state="visible")
-        if selection == "mouse":
-            option.click()
-        else:
-            search.press("ArrowDown")
-            search.press("Enter")
-        page.wait_for_url(f"**scope={second}")
-        page.wait_for_function("document.activeElement === document.querySelector('#main')")
-        page.wait_for_function("document.querySelector('#scope').tomselect.loading === 0")
-        assert page.evaluate("document.querySelector('#scope').tomselect.isOpen") is False
-        assert page.locator("#main").evaluate("element => element === document.activeElement")
-
-        # The replacement picker must still open, search, and close normally.
-        page.locator(".scope-picker .ts-control").click()
-        search.fill("Browser scope Alpha")
-        page.locator(f'.scope-picker .option[data-value="{first}"]').wait_for(state="visible")
-        search.press("Escape")
-        assert page.evaluate("document.querySelector('#scope').tomselect.isOpen") is False
-        assert not errors
+        yield page
         browser.close()
+        assert not errors
+
+
+@pytest.mark.parametrize("selection", ["mouse", "keyboard"])
+def test_scope_navigation_keeps_picker_closed(dashboard: TestClient, selection: str, scope_page) -> None:
+    page = scope_page
+    first = create_scope(dashboard, "Browser scope Alpha")["scope_id"]
+    second = create_scope(dashboard, "Browser scope Beta")["scope_id"]
+
+    page.goto(f"http://testserver/dashboard/home?scope={first}")
+    page.locator(".scope-picker .ts-control").click()
+    search = page.locator(".scope-picker .dropdown-input")
+    search.fill("Browser scope Beta")
+    option = page.locator(f'.scope-picker .option[data-value="{second}"]')
+    option.wait_for(state="visible")
+    if selection == "mouse":
+        option.click()
+    else:
+        search.press("ArrowDown")
+        search.press("Enter")
+    page.wait_for_url(f"**scope={second}")
+    page.wait_for_function("document.activeElement === document.querySelector('#main')")
+    page.wait_for_function("document.querySelector('#scope').tomselect.loading === 0")
+    assert page.evaluate("document.querySelector('#scope').tomselect.isOpen") is False
+    assert page.locator("#main").evaluate("element => element === document.activeElement")
+
+    # The replacement picker must still open, search, and close normally.
+    page.locator(".scope-picker .ts-control").click()
+    search.fill("Browser scope Alpha")
+    page.locator(f'.scope-picker .option[data-value="{first}"]').wait_for(state="visible")
+    search.press("Escape")
+    assert page.evaluate("document.querySelector('#scope').tomselect.isOpen") is False
+
+
+def test_pins_and_inline_branches_preserve_the_selected_scope_and_feature(dashboard: TestClient, scope_page):
+    page = scope_page
+    start = create_scope(dashboard, "Start")["scope_id"]
+    parent = create_scope(dashboard, "Engineering")["scope_id"]
+    child = create_scope(dashboard, "Search", parent=parent)["scope_id"]
+    leaf = create_scope(dashboard, "Ranking", parent=child)["scope_id"]
+    page.goto(f"http://testserver/dashboard/handoff?scope={start}")
+    page.locator(".scope-form [data-pin]").click()
+    page.keyboard.press("Control+k")
+    search = page.locator(".scope-picker .dropdown-input")
+    search.fill("Engineering/Search/Ranking")
+    page.locator(f'.scope-picker .option[data-value="{leaf}"]').wait_for()
+    search.press("Escape")
+    page.locator("[data-scope-directory]").click()
+    page.locator("[data-scope-tree]").wait_for()
+    directory_url = page.url
+    for scope_id in (parent, child, leaf):
+        row = page.locator(f'[data-scope-id="{scope_id}"]')
+        row.locator("[data-pin]").click()
+        if scope_id != leaf:
+            row.locator(".scope-branch").click()
+    assert page.url == directory_url
+    assert page.locator("#scope").input_value() == start
+    assert page.locator("[data-scope-pins] .scope-target").count() == 3
+    page.locator(f'[data-scope-id="{leaf}"] a:not(.scope-branch)').click()
+    page.wait_for_url(re.compile(r"/dashboard/handoff\?.*scope=" + leaf))
+    page.reload()
+    page.locator("[data-all-pins]").click()
+    dialog = page.locator("dialog[open]")
+    assert dialog.locator(".scope-target").count() == 4
+    assert "Engineering" not in page.evaluate("JSON.stringify(localStorage)")
+    dialog.locator(".scope-target", has_text="Start").click()
+    page.wait_for_url(re.compile(r"/dashboard/handoff\?.*scope=" + start))
 
 
 @pytest.mark.parametrize("language", ["zh", "en"])

@@ -1418,6 +1418,7 @@ def test_browser_back_forward_preserves_scope_specific_draft(dashboard: TestClie
 
             # 1. Open Home, follow the Prompts navigation link, expand Profile generation, edit Custom.
             page.goto(f"http://testserver/dashboard/home?scope={scope_a}&lang=en", wait_until="domcontentloaded")
+            page.locator('details:has(a[href*="/dashboard/prompts"]) > summary').click()
             page.locator('a[href*="/dashboard/prompts"]').first.click()
             page.wait_for_url("**/dashboard/prompts**")
             profile_group = page.locator("details.prompt-group", has_text="profile.generate").first
@@ -1681,6 +1682,7 @@ def test_browser_saved_revisit_and_rejected_save_preserve_draft_and_url(dashboar
 
             # 1. Start at Home, follow Prompts link, save revision 1, and verify stripped saved query params.
             page.goto(f"http://testserver/dashboard/home?scope={scope}&lang=en", wait_until="domcontentloaded")
+            page.locator('details:has(a[href*="/dashboard/prompts"]) > summary').click()
             page.locator('a[href*="/dashboard/prompts"]').first.click()
             page.wait_for_url("**/dashboard/prompts**")
             profile_group = page.locator("details.prompt-group", has_text="profile.generate").first

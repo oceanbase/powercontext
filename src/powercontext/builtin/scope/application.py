@@ -21,6 +21,7 @@ import hashlib
 import secrets
 from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import nullcontext
 
 import rfc8785
 from pydantic import JsonValue
@@ -167,13 +168,18 @@ class ScopeApplication:
                 connection, exclude_external_reference_kind=exclude_external_reference_kind
             )
 
-    async def navigation(self, scope_ids, *, readable=None):
+    async def navigation(self, scope_ids, *, readable=None, connection=None, exclude_external_reference_kind=None):
         """Resolve ancestor names without discovering unrelated Scopes or their contents."""
         items = {}
         pending = set(scope_ids)
-        async with self._database.transaction(consistent_snapshot=True) as connection:
+        snapshot = (
+            self._database.transaction(consistent_snapshot=True) if connection is None else nullcontext(connection)
+        )
+        async with snapshot as connection:
             while pending:
-                rows = await self._repository.navigation(connection, tuple(pending))
+                rows = await self._repository.navigation(
+                    connection, tuple(pending), exclude_external_reference_kind=exclude_external_reference_kind
+                )
                 if readable is not None:
                     allowed = await readable(connection, tuple(row["scope_id"] for row in rows))
                     rows = tuple(row for row in rows if row["scope_id"] in allowed)
@@ -220,6 +226,8 @@ class ScopeApplication:
             "limit": discovery.limit,
             "order": "scope_id:asc",
         }
+        if discovery.owner_group is not None:
+            expected["owner_group"] = discovery.owner_group
         # Bind the original query and filters without growing the opaque cursor.
         expected = {"version": 3, "context_digest": hashlib.sha256(rfc8785.dumps(expected)).hexdigest()}
         after = self._cursor_codec.after_text(discovery.cursor, expected)

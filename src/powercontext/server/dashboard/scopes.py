@@ -15,11 +15,13 @@
 """Discover readable dashboard Scopes without exposing inaccessible ancestors."""
 
 from contextlib import nullcontext
+from hashlib import sha256
 from urllib.parse import urlencode
 
 from powercontext.builtin.authz import AccessAction, ResourceRef
 from powercontext.builtin.authz.service import access_control_for_mode
-from powercontext.builtin.scope.models import PLUGIN_SCOPE_REFERENCE_KIND, ScopeDiscovery
+from powercontext.builtin.persistence.scope_ownership import read_scope_owners
+from powercontext.builtin.scope.models import PLUGIN_SCOPE_REFERENCE_KIND, ScopeDiscovery, ScopeGroup
 from powercontext.server.context import current_principal
 from powercontext.server.dashboard.api import DashboardAPI
 from powercontext.server.dashboard.errors import ReadError
@@ -64,8 +66,8 @@ def _branch_path(navigation, branch):
     return tuple(reversed(path))
 
 
-async def _readable_scope_ids(snapshot, actor, ids, audit):
-    checks = tuple((AccessAction.SCOPE_READ, ResourceRef.scope(scope_id)) for scope_id in ids)
+async def _allowed_scope_ids(snapshot, actor, ids, audit, action):
+    checks = tuple((action, ResourceRef.scope(scope_id)) for scope_id in ids)
     decisions = await snapshot.check_batch(actor, checks, context=audit)
     allowed = {scope_id for scope_id, decision in zip(ids, decisions, strict=True) if decision.allowed}
     if actor is None or not snapshot.uses_static_preset(actor):
@@ -73,12 +75,72 @@ async def _readable_scope_ids(snapshot, actor, ids, audit):
     # Preview first-read initialization without writing in the discovery snapshot.
     for scope_id, decision in zip(ids, decisions, strict=True):
         if decision.reason_code in {"no-matching-binding", "no-matching-policy"} and (
-            await snapshot.static_scope_bootstrap_would_grant(
-                actor, AccessAction.SCOPE_READ, ResourceRef.scope(scope_id)
-            )
+            await snapshot.static_scope_bootstrap_would_grant(actor, action, ResourceRef.scope(scope_id))
         ):
             allowed.add(scope_id)
     return allowed
+
+
+def scope_storage_key(request) -> str:
+    actor = current_principal()
+    deployment = getattr(request.app.state.access_control, "deployment_id", "")
+    principal = f"{actor.type}:{actor.id}" if actor else "anonymous"
+    return sha256(f"{deployment}\0{principal}".encode()).hexdigest()
+
+
+async def _describe_scopes(connection, navigation, ids, access, actor, audit):
+    if not navigation:
+        return
+    owners = await read_scope_owners(connection, tuple(navigation))
+    for scope_id, item in navigation.items():
+        item["kind"] = owners[scope_id]["owner_kind"] if scope_id in owners else "independent"
+    shown = tuple(dict.fromkeys(key for key in ids if key in navigation))
+    contributors = (
+        await _allowed_scope_ids(access.for_read(connection), actor, shown, audit, AccessAction.SCOPE_CONTRIBUTE)
+        if access is not None
+        else set(shown)
+    )
+    for scope_id in shown:
+        item = navigation[scope_id]
+        item["read_only"] = scope_id not in contributors
+        item["path"] = [part["title"] for part in _branch_path(navigation, item)]
+
+
+async def _discover(api, actor, readable, navigation_for, *, query, roots, parent, group, cursor):
+    words = query.replace("/", " ").split()
+    search = words[-1] if words else query
+
+    async def visible(connection, scopes):
+        allowed = await readable(connection, tuple(scope.scope_id for scope in scopes))
+        visible_scopes = tuple(scope for scope in scopes if scope.scope_id in allowed)
+        if len(words) > 1 and visible_scopes:
+            names = await navigation_for(tuple(s.scope_id for s in visible_scopes), connection)
+            visible_scopes = tuple(
+                s
+                for s in visible_scopes
+                if s.scope_id in names
+                and all(word.casefold() in names[s.scope_id]["display_title"].casefold() for word in words[:-1])
+            )
+        if not roots:
+            return visible_scopes
+        parents = tuple({scope.parent_scope_id for scope in visible_scopes if scope.parent_scope_id is not None})
+        readable_parents = await readable(connection, parents)
+        return tuple(scope for scope in visible_scopes if scope.parent_scope_id not in readable_parents)
+
+    caller = "anonymous" if actor is None else f"{actor.type}:{actor.id}"
+    return await api.builtin.scopes.discover(
+        ScopeDiscovery(
+            query=search or None,
+            query_field="title" if search else None,
+            parent_scope_id=parent,
+            owner_group=group,
+            exclude_external_reference_kind=PLUGIN_SCOPE_REFERENCE_KIND,
+            cursor=cursor,
+            limit=25,
+        ),
+        caller=f"dashboard:{'roots' if roots else 'all'}:{caller}:{query}",
+        visible=visible,
+    )
 
 
 async def browse_scopes(
@@ -90,11 +152,15 @@ async def browse_scopes(
     parent: str | None = None,
     roots: bool = False,
     summaries: bool = False,
+    group: ScopeGroup | None = None,
+    shortcuts: tuple[str, ...] | None = None,
 ):
     query = query.strip()
     if parent:
         await api.authorize_scope(parent, "dashboard_scope_browser")
     if api.builtin is None:
+        if shortcuts is not None or group in {"primary", "project"}:
+            return {"items": [], "next_cursor": None}
         return await _public_listing(api, query, cursor, parent, summaries)
 
     from powercontext.server.app import _access_audit_context
@@ -106,46 +172,51 @@ async def browse_scopes(
     async def readable(connection, ids):
         if access is None or not ids:
             return set(ids)
-        return await _readable_scope_ids(access.for_read(connection), actor, ids, audit)
+        return await _allowed_scope_ids(access.for_read(connection), actor, ids, audit, AccessAction.SCOPE_READ)
 
-    async def visible(connection, scopes):
-        allowed = await readable(connection, tuple(scope.scope_id for scope in scopes))
-        visible_scopes = tuple(scope for scope in scopes if scope.scope_id in allowed)
-        if not roots:
-            return visible_scopes
-        parents = tuple({scope.parent_scope_id for scope in visible_scopes if scope.parent_scope_id is not None})
-        readable_parents = await readable(connection, parents)
-        return tuple(scope for scope in visible_scopes if scope.parent_scope_id not in readable_parents)
+    # Resolve only contiguous readable paths. Never use a cached title or a
+    # browser-provided parent to label a shortcut or to match an ancestor.
+    async def navigation_for(ids, connection=None):
+        return await api.builtin.scopes.navigation(
+            ids, readable=readable, connection=connection, exclude_external_reference_kind=PLUGIN_SCOPE_REFERENCE_KIND
+        )
 
-    caller = "anonymous" if actor is None else f"{actor.type}:{actor.id}"
     try:
         async with access.defer_decision_audit() if access is not None else nullcontext():
-            page = await api.builtin.scopes.discover(
-                ScopeDiscovery(
-                    query=query or None,
-                    query_field="title" if query else None,
-                    parent_scope_id=parent,
-                    exclude_external_reference_kind=PLUGIN_SCOPE_REFERENCE_KIND,
+            if shortcuts is None:
+                page = await _discover(
+                    api,
+                    actor,
+                    readable,
+                    navigation_for,
+                    query=query,
+                    roots=roots,
+                    parent=parent,
+                    group=group,
                     cursor=cursor,
-                    limit=25,
-                ),
-                caller=f"dashboard:{'roots' if roots else 'all'}:{caller}",
-                visible=visible,
-            )
-            scope_ids = [item.scope_id for item in page.items]
-            scope_ids.extend(value for value in (current, parent) if value)
-            navigation = await api.builtin.scopes.navigation(tuple(scope_ids), readable=readable)
+                )
+                item_ids = [item.scope_id for item in page.items]
+                next_cursor = page.next_cursor
+                summaries_by_id = {item.scope_id: item.summary for item in page.items} if summaries else {}
+            else:
+                item_ids = list(dict.fromkeys(shortcuts))
+                next_cursor = None
+                summaries_by_id = {}
+            ids = [*item_ids, *(value for value in (current, parent) if value)]
+            async with api.builtin.primary_database.transaction(consistent_snapshot=True) as connection:
+                navigation = await navigation_for(tuple(ids), connection)
+                await _describe_scopes(connection, navigation, ids, access, actor, audit)
     except Exception as error:
         raise ReadError.from_exception(error) from error
     selected = navigation.get(current)
     branch = navigation.get(parent)
     return {
         "items": [
-            {**navigation[item.scope_id], **({"summary": item.summary} if summaries else {})}
-            for item in page.items
-            if item.scope_id in navigation
+            {**navigation[scope_id], **({"summary": summaries_by_id[scope_id]} if scope_id in summaries_by_id else {})}
+            for scope_id in item_ids
+            if scope_id in navigation
         ],
-        "next_cursor": page.next_cursor,
+        "next_cursor": next_cursor,
         "current": selected,
         "parent": None if selected is None else navigation.get(selected["parent_scope_id"]),
         "branch": branch,

@@ -21,8 +21,14 @@ limitations under the License.
     me.htmx-request { cursor: progress; }
     me .source-text { white-space: pre-wrap; }
   </style>
+  {% set scope_enabled = not record_only and not page_error and page not in ['runtime', 'observability'] %}
+  {% set scope_directory_url = link('scopes', from_page=parent_page or page, from_plugin=plugin_page.name if plugin_page else none, from_record_type=processing_kind if page == 'processing' else none, from_kind=(page if parent_page else method_kind) if page == 'methods' or parent_page == 'methods' else none) %}
   {% include "components/navigation.html" %}
   <div class="page-wrapper">
+    <div class="dashboard-topbar">
+      {% if scope_enabled %}{% include 'components/scope-context.html' %}{% endif %}
+      {% include 'components/preferences.html' %}
+    </div>
     <div id="request-status" class="htmx-indicator pe-none position-fixed top-0 end-0 m-3 p-2 bg-surface rounded shadow-sm z-3 small" role="status"><span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>{{ t.loading }}</div>
     <main class="page-body" id="main" tabindex="-1" data-title="{{ document_title }}"><div class="container-xl">
       <div id="network-error" class="alert alert-warning" role="alert" hidden>
@@ -34,14 +40,10 @@ limitations under the License.
       {% elif page == 'scopes' %}
         {% include 'components/scope-browser-body.html' %}
       {% elif plugin_page %}
-        {% if not record_only %}{% include 'components/scope-context.html' %}{% endif %}
         {% include 'plugin.html' %}
       {% elif (not scope_descriptor and not record_only and not prompt_draft and page not in ['runtime','observability']) or page == 'entry' %}
-        {% include 'components/scope-context.html' %}
         {% include 'entry.html' %}
       {% else %}
-        {% set scope_in_heading = not record_only and page in ['home', 'notes', 'methods', 'prompts', 'handoff', 'usage', 'context-diagnostics'] %}
-        {% if not record_only and not scope_in_heading and page not in ['runtime', 'observability'] %}{% include 'components/scope-context.html' %}{% endif %}
         {% include page ~ '.html' %}
       {% endif %}
     </div></main>
