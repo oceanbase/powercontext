@@ -51,8 +51,9 @@ ExportTraceServiceRequest = pytest.importorskip(
 
 
 @contextmanager
-def _receiver(timeout=False):
+def _receiver(timeout=False, *, log_events=None):
     received = []
+    logs_received = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):  # noqa: A002 - BaseHTTPRequestHandler signature.
@@ -64,6 +65,21 @@ def _receiver(timeout=False):
                 request = ExportTraceServiceRequest()
                 request.ParseFromString(payload)
                 received.append(request)
+                if log_events is not None:
+                    logs_received.wait(timeout=2)
+                self.send_response(200)
+                self.end_headers()
+            elif self.path == "/v1/logs" and log_events is not None:
+                from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceRequest
+
+                logs = ExportLogsServiceRequest.FromString(payload)
+                log_events.extend(
+                    record.event_name
+                    for resource in logs.resource_logs
+                    for scope in resource.scope_logs
+                    for record in scope.log_records
+                )
+                logs_received.set()
                 self.send_response(200)
                 self.end_headers()
             else:
@@ -177,11 +193,66 @@ def _report_pid(_assignment: ArtifactProcessingWorkAssignment) -> ArtifactProces
     return ArtifactProcessingWorkerCompletion(held_count=os.getpid())
 
 
+def _assignment(i: int) -> ArtifactProcessingWorkAssignment:
+    from powercontext.builtin.persistence.supervision import ArtifactProcessingFence
+
+    return ArtifactProcessingWorkAssignment(
+        binding_name="memory-source-window",
+        scope_id=f"scope-{i}",
+        artifact_family="memory",
+        claimed_request_generation=1,
+        fence=ArtifactProcessingFence(
+            supervisor_group="global",
+            holder_id="owner",
+            supervisor_generation=1,
+            lease_mode="single-process",
+        ),
+        worker_id=f"attempt-{i}",
+    )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux worker reuse")
+@pytest.mark.parametrize("jobs", [2, 8], ids=["idle-shutdown", "rotation"])
+def test_reused_worker_flushes_logs_while_trace_export_is_pending(monkeypatch, jobs):
+    import asyncio
+
+    from powercontext.builtin.runtime.artifact_processing import SpawnArtifactProcessingWorkerLauncher
+    from powercontext.server.logging import WorkerLogging
+    from powercontext.server.settings import ServerLoggingConfig
+    from powercontext.server.worker_tracing import WorkerTracing
+
+    events = []
+    with _receiver(log_events=events) as (endpoint, received):
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", endpoint + "/v1/traces")
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", endpoint + "/v1/logs")
+        monkeypatch.setenv("OTEL_BSP_SCHEDULE_DELAY", "60000")
+        monkeypatch.setenv("OTEL_BLRP_SCHEDULE_DELAY", "60000")
+        launcher = SpawnArtifactProcessingWorkerLauncher(
+            _report_pid,
+            initializer=WorkerLogging(ServerLoggingConfig(otlp_enabled=True)),
+            entrypoint_wrapper=WorkerTracing(TracingConfig(enabled=True)).wrap,
+            reuse=True,
+        )
+
+        async def run():
+            try:
+                for i in range(jobs):
+                    handle = await launcher.start(_assignment(i))
+                    async with asyncio.timeout(_WORKER_LIFECYCLE_TIMEOUT_SECONDS):
+                        await handle.wait()
+            finally:
+                await launcher.drain_idle()
+
+        asyncio.run(run())
+        assert len(_spans(received)) == jobs
+        assert events.count("artifact_processing.worker.started") == jobs
+        assert events.count("artifact_processing.worker.returned") == jobs
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux worker reuse")
 def test_reused_worker_exports_each_assignments_own_trace(monkeypatch):
     import asyncio
 
-    from powercontext.builtin.persistence.supervision import ArtifactProcessingFence
     from powercontext.builtin.runtime.artifact_processing import SpawnArtifactProcessingWorkerLauncher
     from powercontext.server.worker_tracing import WorkerTracing
 
@@ -199,19 +270,7 @@ def test_reused_worker_exports_each_assignments_own_trace(monkeypatch):
         async def run():
             try:
                 for i in range(3):
-                    assignment = ArtifactProcessingWorkAssignment(
-                        binding_name="memory-source-window",
-                        scope_id=f"scope-{i}",
-                        artifact_family="memory",
-                        claimed_request_generation=1,
-                        fence=ArtifactProcessingFence(
-                            supervisor_group="global",
-                            holder_id="owner",
-                            supervisor_generation=1,
-                            lease_mode="single-process",
-                        ),
-                        worker_id=f"attempt-{i}",
-                    )
+                    assignment = _assignment(i)
                     if i < 2:
                         with tracer.start_as_current_span("parent") as span:
                             parents[assignment.scope_id] = span.get_span_context()

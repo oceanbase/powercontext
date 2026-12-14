@@ -352,10 +352,13 @@ class SpawnArtifactProcessingWorkerLauncher:
         if self._entrypoint_wrapper is not None:
             with suppress(Exception):
                 entrypoint = self._entrypoint_wrapper(entrypoint)
-        wrapper = entrypoint if isinstance(entrypoint, ReusableWorkerWrapper) else None
-        reuse = self._reuse and sys.platform == "linux" and (entrypoint is self._entrypoint or wrapper is not None)
-        if reuse and (idle := await self._checkout(assignment, wrapper)) is not None:
-            return idle
+        reuse = self._reuse and sys.platform == "linux"
+        wrapper = None
+        if reuse:
+            wrapper = entrypoint if isinstance(entrypoint, ReusableWorkerWrapper) else None
+            reuse = entrypoint is self._entrypoint or wrapper is not None
+            if reuse and (idle := await self._checkout(assignment, wrapper)) is not None:
+                return idle
         with ExitStack() as launch_resources, ExitStack() as socket_resources:
             initializer = self._initializer
             if isinstance(initializer, WorkerInitializerPreparation):

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
@@ -26,6 +27,7 @@ from typing import Any
 
 from opentelemetry import propagate
 from opentelemetry.trace import SpanKind
+from typing_extensions import override
 
 from powercontext._logging import error_category, log_safely
 from powercontext.builtin.inference.observability import (
@@ -38,6 +40,7 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingBlockedError,
     ArtifactProcessingWorkAssignment,
     ArtifactProcessingWorkerCompletion,
+    ReusableWorkerWrapper,
     WorkerEntrypoint,
 )
 from powercontext.builtin.runtime.worker_observability import WorkerObservability, worker_observability
@@ -63,7 +66,7 @@ class WorkerTracing:
 
 
 @dataclass
-class _TracedWorker:
+class _TracedWorker(ReusableWorkerWrapper):
     entrypoint: WorkerEntrypoint
     config: TracingConfig
     worker_context: dict[str, str]
@@ -73,16 +76,21 @@ class _TracedWorker:
     _reusing: bool = field(default=False, init=False)
     _tracing: ServerTracing | None = field(default=None, init=False)
 
+    @override
     @contextmanager
     def reuse_session(self) -> Iterator[None]:
-        # The global OTel provider can only be installed once per process.
+        # Register before the logging initializer. Exit hooks run in reverse
+        # order, so log shutdown can run while the trace exporter is draining.
+        flush: Thread | None = None
+
+        atexit.register(lambda: _wait_for_trace_shutdown(flush))
         self._reusing = True
         try:
             yield
         finally:
             self._reusing = False
             if self._tracing is not None:
-                _shutdown_tracing(self._tracing)
+                flush = _start_trace_shutdown(self._tracing)
                 self._tracing = None
 
     def __call__(  # noqa: C901 - bootstrap owns tracing and provider-context cleanup.
@@ -154,15 +162,22 @@ class _TracedWorker:
             if span is not None:
                 _finish_worker_span(span, outcome, error)
             if tracing is not None and not self._reusing:
-                _shutdown_tracing(tracing)
+                _wait_for_trace_shutdown(_start_trace_shutdown(tracing))
 
 
-def _shutdown_tracing(tracing: ServerTracing) -> None:
+def _start_trace_shutdown(tracing: ServerTracing) -> Thread | None:
     # BSP/export shutdown is best-effort and cannot hold a child indefinitely.
     with suppress(Exception):
         flush = Thread(target=tracing.shutdown, daemon=True)
         flush.start()
-        flush.join(timeout=1.0)
+        return flush
+    return None
+
+
+def _wait_for_trace_shutdown(flush: Thread | None) -> None:
+    if flush is not None:
+        with suppress(Exception):
+            flush.join(timeout=1.0)
 
 
 def _finish_worker_span(span: Any, outcome: str, error: BaseException | None) -> None:

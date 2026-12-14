@@ -25,6 +25,7 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager, suppress
+from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
@@ -1045,6 +1046,44 @@ def _report_assignment(assignment: ArtifactProcessingWorkAssignment) -> Artifact
     if assignment.scope_id == "wait":
         time.sleep(60)
     return ArtifactProcessingWorkerCompletion(held_count=os.getpid(), hold_codes=(assignment.scope_id,))
+
+
+_child_context: ContextVar[str] = ContextVar("child_context")
+
+
+def _initialize_child_context() -> None:
+    _child_context.set("initialized")
+
+
+class _OneShotWrapper:
+    def __init__(self, entrypoint: WorkerEntrypoint) -> None:
+        self.entrypoint = entrypoint
+
+    @property
+    def worker_context(self) -> str:
+        return _child_context.get()
+
+    def __call__(self, assignment: ArtifactProcessingWorkAssignment) -> ArtifactProcessingWorkerCompletion | None:
+        assert self.worker_context == "initialized"
+        return self.entrypoint(assignment)
+
+
+@pytest.mark.parametrize("reuse", [False, True])
+def test_one_shot_wrapper_only_reads_context_after_child_initialization(reuse) -> None:
+    async def scenario() -> None:
+        launcher = SpawnArtifactProcessingWorkerLauncher(
+            _report_assignment, initializer=_initialize_child_context, entrypoint_wrapper=_OneShotWrapper, reuse=reuse
+        )
+        handle = await launcher.start(_reuse_assignment())
+        try:
+            async with asyncio.timeout(SPAWN_COMPLETION_TIMEOUT_SECONDS):
+                report = await handle.wait()
+            _assert_child_reaped(report.held_count)
+        finally:
+            await handle.terminate()
+            await launcher.drain_idle()
+
+    asyncio.run(scenario())
 
 
 def _reuse_assignment() -> ArtifactProcessingWorkAssignment:

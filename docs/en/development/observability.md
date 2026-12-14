@@ -142,7 +142,7 @@ Model-provider and OTLP-backend claims require their own real execution evidence
 ## Child execution and metric observations
 
 Server composition supplies `WorkerTracing.wrap` through the Runtime's optional `worker_entrypoint_wrapper` port.
-The wrapper captures the current supervisor execution context at each dispatch. On Linux, wrappers implementing
+The wrapper captures the current supervisor execution context at each dispatch. On Linux, wrappers explicitly inheriting from
 `ReusableWorkerWrapper` keep stable configuration in the child and replace `worker_context` on every assignment.
 `WorkerTracing` shares the child provider until retirement. Other wrapping adapters that change the entrypoint
 without opting in still use one process per assignment. Child composition reads
