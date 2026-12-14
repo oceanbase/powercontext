@@ -356,6 +356,7 @@ Worker 将以下访问和数据库错误码传给 Supervisor，不携带 Princip
 ### Worker execution traces
 
 - **W3C 链路传播**：启用 tracing 后，Server 自动组合的 Worker 仅捕获 W3C `traceparent`/`tracestate` 并继承父采样决策，加入对应 Supervisor Trace。
+- **进程复用**：Linux 上启用 `POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE=true` 后，子进程保留追踪提供程序和资源直至退出。每次派发都替换上一任务的追踪上下文，没有父追踪时也会清空旧上下文。多个任务的 Span 可以合并为一批导出。
 - **领域与 Dream Span**：Memory 沿用既有 commit stages，Topic Memory 新增 `topic_memory.prepare` 与 `topic_memory.commit`；显式 Dream 派发（含 Topic Dream）复用同一 child span 与模型埋点。`artifact_processing.worker.execute` 记录子进程结果，业务完成仍以 Supervisor 持久化确认为准。
 - **定时任务与关闭超时**：Scheduled/coalesced 调用使用独立 Supervisor Trace，不继承历史入站请求 ID。子进程导出与关闭最多等待 1 秒；子进程遥测初始化或导出失败不影响业务结果。
 

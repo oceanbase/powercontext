@@ -254,7 +254,7 @@ class MySQLSchema:
                 or any(not isinstance(sql, str) or not sql.strip() for sql in statements)
             ):
                 raise MigrationError("invalid_bundle", "Each MySQL operation requires its exact schema transition.")
-            prefixes = [copy.deepcopy(inventory)]
+            prefixes = [_layout_snapshot(inventory)]
             for change in changes:
                 for name, table in change.items():
                     if table is None:
@@ -269,10 +269,10 @@ class MySQLSchema:
                             if removed:
                                 self._removed_columns.setdefault(name, set()).update(removed)
                         inventory["tables"][name] = table
-                prefixes.append(copy.deepcopy(inventory))
+                prefixes.append(_layout_snapshot(inventory))
             self._statements[revision] = tuple(statements)
             self._prefixes[revision] = prefixes
-            self._schemas[revision] = copy.deepcopy(inventory)
+            self._schemas[revision] = _layout_snapshot(inventory)
 
     def execute(self, connection: Connection, statement: str, configuration: dict[str, Any], *, revision: str) -> None:
         if statement.startswith("@"):
@@ -517,6 +517,12 @@ class MySQLSchema:
                 ).first()
                 if violation is not None:
                     raise MigrationError("data_integrity_error", "Existing rows violate a registered foreign key.")
+
+
+def _layout_snapshot(inventory: dict[str, Any]) -> dict[str, Any]:
+    # Frozen transitions replace entire tables. Keep each prefix's table map
+    # independent, sharing only definitions that are never mutated in place.
+    return {"tables": inventory["tables"].copy(), "views": [], "triggers": []}
 
 
 def _empty_inventory() -> dict[str, Any]:
