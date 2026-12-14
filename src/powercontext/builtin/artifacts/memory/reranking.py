@@ -73,7 +73,10 @@ class MemoryRerankOutput(_StrictModel):
     """Original coarse ranks selected in descending answer utility."""
 
     selected_ranks: tuple[int, ...]
-    none_relevant: bool = False
+    none_relevant: bool = Field(
+        default=False,
+        description="Set to true only with an empty selected_ranks list when no candidate contains relevant evidence.",
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,7 +166,7 @@ class LLMMemoryReranker:
                 usage=result.usage,
                 discarded_rank_count=len(result.output.selected_ranks),
                 used_fallback=True,
-                fallback_reason="contradictory_selection",
+                fallback_reason="invalid_output",
             )
         selected_ranks, discarded_rank_count = _normalize_ranks(
             result.output.selected_ranks,

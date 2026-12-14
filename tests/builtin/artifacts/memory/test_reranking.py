@@ -106,13 +106,14 @@ def test_llm_reranker_abstains_without_fallback_when_none_relevant() -> None:
 
 def test_llm_reranker_falls_back_on_contradictory_none_relevant_with_ranks() -> None:
     async def scenario() -> None:
-        reranker = LLMMemoryReranker(_RecordingGenerator((99,), none_relevant=True))
+        for contradictory_ranks in ((1,), (99,)):
+            reranker = LLMMemoryReranker(_RecordingGenerator(contradictory_ranks, none_relevant=True))
 
-        decision = await reranker.rerank("query", tuple(_hit(rank) for rank in range(1, 4)), 2)
+            decision = await reranker.rerank("query", tuple(_hit(rank) for rank in range(1, 4)), 2)
 
-        assert decision.selected_ranks == (1, 2)
-        assert decision.discarded_rank_count == 1
-        assert decision.used_fallback is True
-        assert decision.fallback_reason == "contradictory_selection"
+            assert decision.selected_ranks == (1, 2)
+            assert decision.discarded_rank_count == 1
+            assert decision.used_fallback is True
+            assert decision.fallback_reason == "invalid_output"
 
     asyncio.run(scenario())
