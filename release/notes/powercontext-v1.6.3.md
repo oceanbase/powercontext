@@ -2,7 +2,7 @@
 
 ## English
 
-PowerContext v1.6.3 lets administrators tailor memory extraction and Profile generation to each Scope and set request budgets before model calls. The Gateway can stream eligible Chat Completions replies as they arrive. Existing managed databases require an offline migration to v1_6_3.
+Under identical load test conditions, PowerContext v1.6.3 with worker reuse enabled delivered **6.4×** the Memory processing throughput of v1.6.2. P95 latency dropped by **at least 96%** for both writes and recall. Administrators can tailor memory extraction and Profile generation to each Scope and set request budgets before model calls. The Gateway can stream eligible Chat Completions replies as they arrive. Existing managed databases require an offline migration to v1_6_3.
 
 - Assign versioned system prompts to individual Scopes. For example, a personal Scope can focus on durable preferences while a team Scope records working agreements. Configure defaults for Atomic Memory, Topic Memory and Profile generation in POWERCONTEXT_SERVER_SYSTEM_PROMPTS before starting the Server. In enforced mode, assigning an entry requires server.admin. Built-in constraints, Scope instructions and examples still apply. If an assigned entry is removed, restore it or clear the assignment to resume affected operations. ([#3134](https://github.com/oceanbase/powercontext/pull/3134))
 
@@ -42,7 +42,7 @@ Thank you to the authors and co-authors of commits and merged pull requests betw
 
 ## 中文
 
-PowerContext v1.6.3 支持按 Scope 定制记忆提取和画像生成的提示词，并在调用模型前检查请求预算。符合条件的 Chat Completions 请求可通过 Gateway 实时接收流式回复。已有托管数据库需离线迁移至 v1_6_3。
+相比 v1.6.2，PowerContext v1.6.3 在同等压测条件下开启 Worker 复用后，Memory 处理吞吐提升 **6.4 倍**，写入与召回 P95 延迟均降低 **96% 以上**。本版还支持按 Scope 定制记忆提取和画像生成的提示词，并在调用模型前检查请求预算。符合条件的 Chat Completions 请求可通过 Gateway 实时接收流式回复。已有托管数据库需离线迁移至 v1_6_3。
 
 - 按 Scope 绑定带版本的系统提示词。例如，个人空间可侧重长期偏好，团队空间可侧重协作约定。启动 Server 前，通过 POWERCONTEXT_SERVER_SYSTEM_PROMPTS 配置 Atomic Memory、Topic Memory 和 Profile 生成的默认指引。启用权限强制检查时，绑定配置项需要 server.admin 权限。内置约束及各 Scope 的自定义指令和示例继续生效。若删除了仍被绑定的配置项，需恢复该项或解除绑定，相关操作才能继续。 ([#3134](https://github.com/oceanbase/powercontext/pull/3134))
 

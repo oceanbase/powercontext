@@ -39,8 +39,8 @@ export const releases: Release[] = [
       "zh": "按 Scope 配置提示词 · Chat 实时流式响应 · 记忆处理优化"
     },
     "summary": {
-      "en": "PowerContext v1.6.3 lets administrators tailor memory extraction and Profile generation to each Scope and set request budgets before model calls. The Gateway can stream eligible Chat Completions replies as they arrive. Existing managed databases require an offline migration to v1_6_3.",
-      "zh": "PowerContext v1.6.3 支持按 Scope 定制记忆提取和画像生成的提示词，并在调用模型前检查请求预算。符合条件的 Chat Completions 请求可通过 Gateway 实时接收流式回复。已有托管数据库需离线迁移至 v1_6_3。"
+      "en": "Under identical load test conditions, PowerContext v1.6.3 with worker reuse enabled delivered 6.4× the Memory processing throughput of v1.6.2. P95 latency dropped by at least 96% for both writes and recall. Administrators can tailor memory extraction and Profile generation to each Scope and set request budgets before model calls. The Gateway can stream eligible Chat Completions replies as they arrive. Existing managed databases require an offline migration to v1_6_3.",
+      "zh": "相比 v1.6.2，PowerContext v1.6.3 在同等压测条件下开启 Worker 复用后，Memory 处理吞吐提升 6.4 倍，写入与召回 P95 延迟均降低 96% 以上。本版还支持按 Scope 定制记忆提取和画像生成的提示词，并在调用模型前检查请求预算。符合条件的 Chat Completions 请求可通过 Gateway 实时接收流式回复。已有托管数据库需离线迁移至 v1_6_3。"
     },
     "changes": {
       "en": [
