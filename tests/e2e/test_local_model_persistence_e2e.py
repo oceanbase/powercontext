@@ -201,6 +201,7 @@ class _RealServerAdapter(FakeAdapter):
         self.process: subprocess.Popen[bytes] | None = None
         self.log_path = tmp_path / "live-server.log"
         self.start_error: str | None = None
+        self.start_log: str | None = None
 
     def _log_tail(self, *, limit: int = 4000) -> str:
         try:
@@ -211,7 +212,8 @@ class _RealServerAdapter(FakeAdapter):
 
     def failure_detail(self) -> str:
         start_error = self.start_error or "<none>"
-        return f"adapter.start_error: {start_error}\nlive-server.log ({self.log_path}):\n{self._log_tail()}"
+        log_tail = self.start_log if self.start_log is not None else self._log_tail()
+        return f"adapter.start_error: {start_error}\nlive-server.log ({self.log_path}):\n{log_tail}"
 
     def start(self, *, reload_definition: bool) -> None:
         self.events.append(f"start:{reload_definition}")
@@ -221,6 +223,7 @@ class _RealServerAdapter(FakeAdapter):
             # A config rollback can start the previous definition during the same apply.
             if self.start_error is None:
                 self.start_error = str(exc)
+                self.start_log = self._log_tail()
             raise
 
     def _start_server(self) -> None:
@@ -247,7 +250,7 @@ class _RealServerAdapter(FakeAdapter):
             while time.monotonic() < deadline:
                 exit_code = self.process.poll()
                 if exit_code is not None:
-                    reason = f"Server exited unexpectedly (exit={exit_code}):\n{self._log_tail()}"
+                    reason = f"Server exited unexpectedly (exit={exit_code})"
                     raise ServiceError(reason)
                 try:
                     if client.get(f"{endpoint}/health/ready").status_code == 200:
@@ -258,7 +261,7 @@ class _RealServerAdapter(FakeAdapter):
                     pass
                 time.sleep(0.1)
         self._terminate_process()
-        reason = f"Server failed readiness timeout ({SERVER_STARTUP_TIMEOUT_SECONDS:g}s):\n{self._log_tail()}"
+        reason = f"Server failed readiness timeout ({SERVER_STARTUP_TIMEOUT_SECONDS:g}s)"
         raise ServiceError(reason)
 
     def stop(self) -> None:
@@ -296,7 +299,9 @@ def _step_failure(step: str, result: dict[str, Any], adapter: _RealServerAdapter
 
 
 def _http_failure(response: httpx.Response, adapter: _RealServerAdapter) -> str:
-    return f"HTTP {response.status_code}:\n{response.text}\nlive-server.log ({adapter.log_path}):\n{adapter._log_tail()}"
+    return (
+        f"HTTP {response.status_code}:\n{response.text}\nlive-server.log ({adapter.log_path}):\n{adapter._log_tail()}"
+    )
 
 
 def _plan_step(
@@ -313,6 +318,7 @@ def _plan_step(
         result = ops.handle(_request("preflight", operation=operation, options=options))
         if result["outcome"] == "succeeded":
             adapter.start_error = None  # The upcoming apply gets its own startup diagnostics.
+            adapter.start_log = None
             return result["plan"]
         code = (result.get("error") or {}).get("code")
         if code != "database_changed_during_admission" or attempt + 1 == attempts:
