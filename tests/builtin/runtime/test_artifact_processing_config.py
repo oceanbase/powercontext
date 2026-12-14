@@ -53,6 +53,15 @@ def test_artifact_processing_configuration_defaults_match_the_rfc() -> None:
     assert InferenceConfig().generation_model_context_window_tokens == 125_000
 
 
+def test_worker_reuse_requires_explicit_runtime_opt_in(monkeypatch) -> None:
+    monkeypatch.delenv("POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE", raising=False)
+    assert ServerSettings().runtime.worker_reuse is False
+
+    monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE", "true")
+    assert ServerSettings().runtime.worker_reuse is True
+    assert RuntimeConfig().worker_reuse is False
+
+
 def test_artifact_processing_configuration_rejects_invalid_bounds() -> None:
     with pytest.raises(ValidationError, match="topic_memory_history_min_candidates"):
         RuntimeConfig(

@@ -56,6 +56,30 @@ For applications, read effective configuration through `GET /v1/scopes/{scope_id
 [Artifact API](artifacts.md) with conditional writes to save revisions. See the [HTTP API](../develop/http-api.md)
 for supported keys, request shapes, and demonstration generation.
 
+## Deployment system prompts
+
+Set this variable in the Server environment before startup. The two entries below can be bound to different Scopes
+for the same operation:
+
+```bash
+export POWERCONTEXT_SERVER_SYSTEM_PROMPTS='{"personal":{"version":1,"keys":{"profile.generate":"Summarize durable preferences evidenced by these sources."}},"group":{"version":1,"keys":{"profile.generate":"Summarize shared working agreements evidenced by these sources."}}}'
+```
+
+Configure named, versioned entries in the Server's `system_prompts` setting. Each entry can supply default guidance for
+Atomic Memory extraction and reconciliation, Topic Memory stages, and Profile generation. Built-in operations use
+Server-owned invariants followed by the selected default guidance. Custom instructions and demonstrations follow that
+base. A configured entry can omit a key to keep that operation's ordinary behavior.
+
+A Server administrator can read the Scope assignment with `GET /v1/scopes/{scope_id}/prompt-assignment`. Send a
+`PUT` to the same path with `{"entry_id":"personal","expected_revision":0}` for the first assignment. Use the returned
+revision for later writes. Set `entry_id` to null to clear the assignment. Both routes require `server.admin` in enforced
+mode. A stale revision returns `409 / system_prompt_assignment_conflict`.
+
+Scope Prompt edits, reviews and rollbacks keep using `powercontext.prompt.v1`. The assignment has its own history.
+If an assigned entry is removed from deployment configuration, covered inference fails before model dispatch with
+`system_prompt_entry_missing`. Restore the entry or clear the assignment to resume inference. The Prompt read view and
+traces expose the effective entry ID and version. Deployment guidance text stays on the Server.
+
 ## Topic Memory content requirements
 
 Topic Memory's built-in stage instructions use version `v2`. Auto and custom generation must produce concrete
