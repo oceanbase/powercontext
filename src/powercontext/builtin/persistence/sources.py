@@ -33,7 +33,7 @@ from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import AliasChoices, AliasGenerator, BaseModel, ConfigDict, JsonValue, TypeAdapter
 from referencing import Registry
 from referencing.exceptions import Unresolvable
-from sqlalchemy import bindparam, func, insert, literal, select, tuple_, update
+from sqlalchemy import and_, bindparam, func, insert, literal, or_, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncTransaction
 
@@ -94,6 +94,7 @@ SOURCE_PROCESSING_BINDINGS = (
     PROFILE_SOURCE_WINDOW_BINDING,
 )
 _SOURCE_LOOKUP_KEYS_PER_STATEMENT = 400  # Two bind values per key, including SQLite's 999-variable builds.
+_BOUND_KEYS_PER_STATEMENT = 300  # Up to three bind values per key across Scopes.
 _VALIDATORS: dict[str, Any] = {}
 
 # These statements retain structure only; every transaction supplies its own
@@ -690,13 +691,28 @@ class SourceRepository:
         for_update: bool = False,
         pre_sharing: bool = False,
     ):
-        """Join accepted material and its immutable binding in the caller's read transaction."""
-        by_ref: dict[tuple[str, str], Mapping[Any, Any]] = {}
-        bindings: dict[tuple[str, str], Mapping[str, Any]] = {}
+        keys = tuple((scope_id, kind, identity) for kind, identity in identities)
+        rows = await SourceRepository.bound_rows(connection, keys, for_update=for_update, pre_sharing=pre_sharing)
+        by_ref = {(kind, identity): row for (_, kind, identity), (row, _) in rows.items()}
+        bindings = {
+            (kind, identity): binding for (_, kind, identity), (_, binding) in rows.items() if binding is not None
+        }
+        return by_ref, bindings
+
+    @staticmethod
+    async def bound_rows(
+        connection: AsyncConnection,
+        keys: Sequence[tuple[str, str, str]],
+        *,
+        for_update: bool = False,
+        pre_sharing: bool = False,
+    ) -> dict[tuple[str, str, str], tuple[Row, Row | None]]:
+        """Join accepted material and its immutable binding by complete Source identity."""
+        result: dict[tuple[str, str, str], tuple[Row, Row | None]] = {}
+        source = SOURCES_TABLE.c
         table = SOURCE_EVIDENCE_BINDINGS_TABLE
         columns = (SOURCES_TABLE,)
         if pre_sharing:
-            source = SOURCES_TABLE.c
             columns = (
                 source.scope_id,
                 source.source_type,
@@ -712,24 +728,29 @@ class SourceRepository:
             & (SOURCES_TABLE.c.source_type == table.c.source_type)
             & (SOURCES_TABLE.c.source_id == table.c.source_id),
         )
-        for offset in range(0, len(identities), _SOURCE_LOOKUP_KEYS_PER_STATEMENT):
+        for offset in range(0, len(keys), _BOUND_KEYS_PER_STATEMENT):
+            # Older SQLite versions scan the entire journal for row-value IN.
+            # Each disjunct here can seek directly on the composite primary key.
+            groups: dict[tuple[str, str], builtins.list[str]] = {}
+            for scope, kind, identity in keys[offset : offset + _BOUND_KEYS_PER_STATEMENT]:
+                groups.setdefault((scope, kind), []).append(identity)
+            predicates = [
+                and_(source.scope_id == scope, source.source_type == kind, source.source_id.in_(ids))
+                for (scope, kind), ids in groups.items()
+            ]
             statement = (
                 select(*columns, *(column.label(f"evidence_{column.name}") for column in table.c))
                 .select_from(joined)
-                .where(
-                    SOURCES_TABLE.c.scope_id == scope_id,
-                    tuple_(SOURCES_TABLE.c.source_type, SOURCES_TABLE.c.source_id).in_(
-                        identities[offset : offset + _SOURCE_LOOKUP_KEYS_PER_STATEMENT]
-                    ),
-                )
+                .where(or_(*predicates))
             )
             rows = (await connection.execute(statement.with_for_update() if for_update else statement)).mappings()
             for row in rows:
-                identity = (row["source_type"], row["source_id"])
-                by_ref[identity] = row
+                key = (row["scope_id"], row["source_type"], row["source_id"])
+                binding = None
                 if row["evidence_source_id"] is not None:
-                    bindings[identity] = {column.name: row[f"evidence_{column.name}"] for column in table.c}
-        return by_ref, bindings
+                    binding = {column.name: row[f"evidence_{column.name}"] for column in table.c}
+                result[key] = row, binding
+        return result
 
     def _historical_material(
         self,

@@ -132,6 +132,34 @@ def test_client_shares_one_origin_and_purges_without_reviving_it(tmp_path: Path)
     asyncio.run(run())
 
 
+def test_mixed_origins_keep_their_own_material_when_source_ids_collide(tmp_path: Path) -> None:
+    with TestClient(_app(tmp_path, enforced=True), headers={"Authorization": "Bearer test-sharing"}) as client:
+
+        def scope(title: str) -> str:
+            request = {"title": title, "summary": "Delivery", "idempotency_key": title, "processing_enabled": False}
+            return client.post("/v1/scopes", json=request).json()["scope_id"]
+
+        target = scope("Receiver")
+        first, second = scope("Chat A"), scope("Chat B")
+        expected = {first: "Garden", second: "Station"}
+        for owner, content in expected.items():
+            payload = {"scope_id": owner, "source_id": "same", "content": content}
+            assert client.post("/v1/sources/content", json=payload).status_code == 202
+            share = f"/v1/scopes/{owner}/sources/content/same/share"
+            result = client.post(share, json={"targets": [{"scope_id": target}]}).json()["results"][0]
+            assert result["status"] == "delivered"
+
+        def visible() -> dict[str, str]:
+            items = client.get(f"/v1/scopes/{target}/sources").json()["items"]
+            assert all(item["origin_ref"]["source_id"] == "same" for item in items)
+            assert len({item["source_id"] for item in items}) == len(items)
+            return {item["origin_scope_id"]: item["content"] for item in items}
+
+        assert visible() == expected
+        assert client.post(f"/v1/scopes/{first}/sources/content/same/purge").status_code == 200
+        assert visible() == {second: "Station"}
+
+
 def test_subscription_revision_replay_and_keyset_pagination(tmp_path: Path) -> None:
     app = _app(tmp_path)
 
@@ -241,6 +269,8 @@ def test_revocation_blocks_existing_references_and_cannot_be_undone_by_a_new_gra
         assert client.post("/v1/sources/content", json={**evidence, "source_id": "two"}).status_code == 202
         again = client.post(f"/v1/scopes/{origin}/sources/content/two/share", json=delivery)
         assert again.json()["results"][0]["status"] == "delivered"
+        visible = client.get(sources).json()["items"]
+        assert [item["origin_ref"]["source_id"] for item in visible] == ["two"]
 
 
 def test_subscription_worker_needs_its_own_permissions_before_advancing(tmp_path: Path) -> None:

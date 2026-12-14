@@ -20,6 +20,7 @@ import base64
 import json
 from collections.abc import Mapping, Sequence
 from hashlib import sha256
+from itertools import groupby
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -121,6 +122,20 @@ def validate_binding(local: Row | None, origin: Row | None) -> None:
         raise invalid_reference()
 
 
+def _reference_batch(
+    scope_id: str, rows: Sequence[Row]
+) -> list[tuple[Row, ReferenceEnvelope, tuple[str, bytes | None]]]:
+    references = []
+    for row in rows:
+        if row["origin_scope_id"] is None:
+            continue
+        if row["scope_id"] != scope_id:
+            raise invalid_reference()
+        envelope = ReferenceEnvelope.read(row)
+        references.append((row, envelope, (row["origin_scope_id"], envelope.grant)))
+    return references
+
+
 async def resolve_origins(
     connection: AsyncConnection,
     scope_id: str,
@@ -132,42 +147,39 @@ async def resolve_origins(
 ) -> dict[str, tuple[ReferenceEnvelope, Row | None, Row | None]]:
     """Validate each distinct grant once per batch. Never traverse a second reference."""
     from powercontext.builtin.persistence.sources import SourceRepository
-    from powercontext.builtin.source_sharing_authority import grant_active
+    from powercontext.builtin.source_sharing_authority import active_grants
 
-    groups: dict[str, dict[str, ReferenceEnvelope]] = {}
-    grants: dict[tuple[str, bytes | None], bool] = {}
+    references = _reference_batch(scope_id, rows)
+    if not references:
+        return {}
+    # Offline projection validation compares immutable bindings in a pinned
+    # maintenance transaction. It never supplies content to a reader.
+    grants = {key for _, _, key in references}
+    if not verify_history:
+        grants = await active_grants(connection, grants, scope_id, for_update=for_update)
+    authorized: dict[tuple[str, str, str], tuple[str, ReferenceEnvelope]] = {}
     result: dict[str, tuple[ReferenceEnvelope, Row | None, Row | None]] = {}
-    for row in rows:
-        if row["origin_scope_id"] is None:
-            continue
-        if row["scope_id"] != scope_id:
-            raise invalid_reference()
-        envelope = ReferenceEnvelope.read(row)
-        origin = row["origin_scope_id"]
-        key = (origin, envelope.grant)
+    for row, envelope, key in references:
         if key not in grants:
-            # Offline projection validation runs in a pinned maintenance transaction.
-            # It only compares immutable bindings, never supplies content to a reader.
-            grants[key] = verify_history or await grant_active(
-                connection, key[1], origin, scope_id, for_update=for_update
-            )
-        if not grants[key]:
             result[row["source_id"]] = envelope, None, None
         else:
-            groups.setdefault(origin, {})[row["origin_source_id"]] = envelope
-    if groups and bindings is None:
-        keys = tuple(("content", row["source_id"]) for row in rows if row["origin_scope_id"] is not None)
-        bindings = await SourceRepository.bindings(connection, scope_id, keys)
-    for origin, group in sorted(groups.items()):
-        records, accepted = await SourceRepository._historical_rows(
-            connection, origin, tuple(("content", key) for key in group), for_update=for_update
-        )
-        for identity, envelope in group.items():
-            local_id = reference_id(origin_key(origin, "content", identity))
-            material = records.get(("content", identity))
+            authorized[(key[0], "content", row["origin_source_id"])] = row["source_id"], envelope
+    if not authorized:
+        return result
+    if bindings is None:
+        refs = tuple(("content", local_id) for local_id, _ in authorized.values())
+        bindings = await SourceRepository.bindings(connection, scope_id, refs)
+
+    keys = sorted(authorized)
+    # A locking recheck must keep the same Scope-by-Scope lock order.
+    batches = (tuple(group) for _, group in groupby(keys, key=lambda k: k[0])) if for_update else (keys,)
+    for batch in batches:
+        records = await SourceRepository.bound_rows(connection, batch, for_update=for_update)
+        for identity in batch:
+            local_id, envelope = authorized[identity]
+            material, binding = records.get(identity, (None, None))
             if material is None or material["origin_scope_id"] is not None or not material["share_frozen"]:
                 raise invalid_reference()
-            binding = accepted.get(("content", identity))
-            validate_binding((bindings or {}).get(("content", local_id)), binding)
+            validate_binding(bindings.get(("content", local_id)), binding)
             result[local_id] = envelope, material, binding
     return result
