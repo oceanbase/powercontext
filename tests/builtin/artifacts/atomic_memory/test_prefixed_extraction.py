@@ -24,6 +24,9 @@ from typing import Any, cast
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from powercontext.builtin.artifacts.atomic_memory.extraction import (
     AtomicMemoryExtractionInput,
@@ -50,6 +53,7 @@ from powercontext.builtin.records import ArtifactWrite
 from powercontext.builtin.runtime import BuiltinConfig, RuntimeConfig, open_builtin_contexts
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import McpConfig, ServerSettings
+from powercontext.server.tracing import ServerTracing
 from tests.e2e.test_atomic_memory_one_pass import BUDGET_100, BUDGET_200, OWNER, SCOPE, _Conversation, _facts, _write
 
 # A turn whose tool output makes resending the transcript cost more than reading the cached prefix.
@@ -499,6 +503,7 @@ def _run_one_pass(
     *,
     input_tokens_limit: int = 24_000,
     prompt_registry: PromptRegistry | None = None,
+    tracing: ServerTracing | None = None,
 ) -> _Conversation:
     """Run ``scenario`` in one-pass mode over a Scope whose gateway turns carry a short prefix."""
 
@@ -526,7 +531,7 @@ def _run_one_pass(
                 prefixed_conversation=GatewayPrefixedConversation(client=client, estimator=character_token_estimator()),
             )
             async with open_builtin_contexts(
-                config, candidate_pipeline=pipeline, prompt_registry=prompt_registry
+                config, candidate_pipeline=pipeline, prompt_registry=prompt_registry, tracing=tracing
             ) as contexts:
                 await contexts.get(SCOPE)
                 await scenario(contexts)
@@ -572,8 +577,25 @@ def test_bound_prompt_reaches_the_prefixed_one_pass_request(tmp_path, caplog) ->
         assert result.current_cursor == 1
         assert result.source_count == 1
 
-    with caplog.at_level(logging.INFO):
-        fallback = _run_one_pass(tmp_path, gateway, scenario, prompt_registry=registry)
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    try:
+        with caplog.at_level(logging.INFO):
+            fallback = _run_one_pass(
+                tmp_path, gateway, scenario, prompt_registry=registry, tracing=ServerTracing(provider)
+            )
+        spans = [span for span in exporter.get_finished_spans() if span.name == "atomic_memory.prefixed_inference"]
+        first, reconcile = spans
+        assert "powercontext.prompt.system_prompt_id" not in (first.attributes or {})
+        metadata = reconcile.attributes or {}
+        assert metadata["powercontext.prompt.key"] == "atomic_memory.reconcile"
+        assert metadata["powercontext.prompt.system_prompt_id"] == "baseline"
+        assert metadata["powercontext.prompt.system_prompt_version"] == 1
+        assert deployment not in reconcile.to_json()
+        assert custom not in reconcile.to_json()
+    finally:
+        provider.shutdown()
     assert not fallback.turns
     assert _prefixed_one_pass_events(caplog) == [("success", None)]
     assert len(gateway.requests) == 2
