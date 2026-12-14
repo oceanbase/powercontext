@@ -9334,6 +9334,34 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "description": "Whether exact evidence can be generated into an inspectable Handoff Draft.",
                     },
                     "search_modes": {"items": {"$ref": "#/components/schemas/MemorySearchMode"}, "type": "array"},
+                    "vector_backfill": {
+                        "$ref": "#/components/schemas/VectorBackfill",
+                        "description": "In-memory "
+                        "historical "
+                        "vector "
+                        "readiness "
+                        "by "
+                        "Artifact "
+                        "family. "
+                        "Absence "
+                        "means "
+                        "this "
+                        "runtime "
+                        "does "
+                        "not "
+                        "report "
+                        "backfill "
+                        "state. "
+                        "This "
+                        "observation "
+                        "does "
+                        "not "
+                        "change "
+                        "Server "
+                        "health "
+                        "readiness.",
+                        "nullable": True,
+                    },
                     "context_versions": {
                         "items": {"$ref": "#/components/schemas/PreparedContextSchema"},
                         "type": "array",
@@ -9350,6 +9378,28 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "search_modes",
                     "context_versions",
                 ],
+            },
+            "VectorBackfill": {
+                "properties": {
+                    "atomic-memory": {"$ref": "#/components/schemas/FamilyVectorBackfill"},
+                    "topic-memory": {"$ref": "#/components/schemas/FamilyVectorBackfill"},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["atomic-memory", "topic-memory"],
+            },
+            "FamilyVectorBackfill": {
+                "properties": {
+                    "status": {"type": "string", "enum": ["absent", "running", "verifying", "failed", "ready"]},
+                    "last_error_code": {
+                        "type": "string",
+                        "description": "Sanitized failure category, present only when status is failed.",
+                        "nullable": True,
+                    },
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["status", "last_error_code"],
             },
             "ExtractionStatus": {
                 "properties": {

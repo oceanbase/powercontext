@@ -211,6 +211,11 @@ def test_spawned_worker_checks_shape_without_business_table_reads(tmp_path, vect
         reads = executor.submit(_observe_admission, config, embedding, error, match).result(timeout=60)
 
     assert "pc_topic_memory_retrieval_shape" in reads
+    # Each vector-enabled invocation needs the current per-family readiness
+    # snapshot. Projection and Artifact tables must still remain untouched.
+    if vector and error is None:
+        assert "pc_vector_backfill_state" in reads
+        reads = reads - {"pc_vector_backfill_state"}
     assert reads <= {
         "pc_schema_revision",
         "pc_server_storage_profile",

@@ -44,6 +44,7 @@ from .mysql_schema import MySQLSchema, mysql_inventory, read_revision
 from .server_baselines import recognize_mysql_server_baseline
 from .sources import MigrationSources
 from .sqlite import verify_release_checksums
+from .vector_enablement import EmbeddingEnablement
 
 BackupPolicy = Literal["auto", "manual", "skip"]
 BackupFactory = Callable[[Connection, BackendIdentity, Path], BackupProvider]
@@ -68,6 +69,7 @@ class _Evidence(BaseModel):
     manual_ref: str | None = None
     backup_history: list[dict[str, Any]] = []
     release_checksums: dict[str, str] = {}
+    embedding_enablement: EmbeddingEnablement | None = None
     compatibility_steps: tuple[str, ...] = ()
     compatibility_checksum: str | None = None
     compatibility_fingerprint: str | None = None
@@ -219,6 +221,7 @@ class MySQLMigrationRunner:
         self.bundle = bundle
         self.sources = MigrationSources(bundle, source_bundles)
         self.embedding_factory = embedding_factory
+        self._vector_target: MigrationBundle | None = None
         self._compatibility_objects: tuple[str, ...] = ()
         self.evidence_directory = evidence_directory.expanduser().resolve()
         self.configuration = json.loads(json.dumps(configuration or {}))
@@ -243,6 +246,29 @@ class MySQLMigrationRunner:
             })
         self.backup_factory = backup_factory or _fork_provider
         self._load_bundle(bundle)
+
+    @property
+    def _domain_configuration(self):
+        if self._vector_target is None:
+            return self.configuration
+        from .vector_enablement import source_configuration
+
+        return source_configuration(self.configuration)
+
+    def _release_checksums_for(self, bundle):
+        hashes = self._history_hashes
+        return {
+            revision: digest({
+                "revision": checksum,
+                "env": hashes["env.py"],
+                "wrapper": {
+                    name: value
+                    for name, value in hashes.items()
+                    if name.startswith(f"versions/{revision}_") or name == f"versions/{revision}.py"
+                },
+            })
+            for revision, checksum in bundle.checksums.items()
+        }
 
     def _load_bundle(self, bundle: MigrationBundle) -> None:
         self.bundle = bundle
@@ -270,6 +296,7 @@ class MySQLMigrationRunner:
             target.write_bytes(content)
         self._validate_history()
         hashes = {name: hashlib.sha256(content).hexdigest() for name, content in resources.items()}
+        self._history_hashes = hashes
         self.checksum = digest({"bundle": bundle.checksum, "mysql_history": hashes})
         self.checksums = {
             revision: digest({
@@ -450,7 +477,12 @@ class MySQLMigrationRunner:
             raise MigrationError("plan_changed", "The database changed before the maintenance lock was acquired.")
         journal = _Journal(self.evidence_directory, identity)
         previous = journal.read()
-        if not initial.revisions and not initial.adopt_baseline and (previous is None or previous.state == "complete"):
+        if (
+            not initial.revisions
+            and not initial.adopt_baseline
+            and self._vector_target is None
+            and (previous is None or previous.state == "complete")
+        ):
             # A completed migration can retain its run receipt after an
             # interrupted connection close. Acknowledgement still requires
             # the lock and full schema/data reinspection, but no new backup.
@@ -483,7 +515,7 @@ class MySQLMigrationRunner:
             journal.write(evidence)
         if not self._initializing(initial.source_revision, evidence):
             self.bundle.domains.preflight(
-                connection, initial.source_revision, backend=identity.product, configuration=self.configuration
+                connection, initial.source_revision, backend=identity.product, configuration=self._domain_configuration
             )
         config = self._config(connection)
         if initial.adopt_baseline:
@@ -501,10 +533,25 @@ class MySQLMigrationRunner:
             evidence.release_checksums[target] = self.checksums[target]
             journal.write(evidence)
             current = target
+        if self._vector_target is not None:
+            from .vector_enablement import NativeVectorEnablement
+
+            transition = evidence.embedding_enablement
+            if transition is None:
+                raise MigrationError("recovery_required", "Vector enablement has no recorded intent.")
+            transition["source_release_checksums"] = dict(evidence.release_checksums)
+            transition["ddl_started"] = True
+            journal.write(evidence)
+            target = self._vector_target
+            NativeVectorEnablement(target, embedded_code=self.configuration.get("embedded_code_enabled", False)).apply(
+                connection, guard
+            )
+            self._vector_target = None
+            self._load_bundle(target)
         self.schema.verify(mysql_inventory(connection), self.bundle.head)
         self.schema.validate_data(connection, self.bundle.head)
         self.bundle.domains.validate(
-            connection, self.bundle.head, backend=identity.product, configuration=self.configuration
+            connection, self.bundle.head, backend=identity.product, configuration=self._domain_configuration
         )
         guard()
         evidence.state = "complete"
@@ -512,6 +559,8 @@ class MySQLMigrationRunner:
         evidence.pending_revision = None
         evidence.adopting = False
         evidence.release_checksums = self.checksums.copy()
+        if evidence.embedding_enablement is not None:
+            evidence.embedding_enablement["completed"] = True
         journal.write(evidence)
         if evidence.backup_state == "pending":
             raise MigrationError("backup_required", "The backup decision has not completed.")
@@ -564,7 +613,7 @@ class MySQLMigrationRunner:
                 raise MigrationError("recovery_required", "The stored intent does not match the schema transition.")
             for statement in recovery.pending_statements:
                 guard()
-                self.schema.execute(connection, statement, self.configuration, revision=revision)
+                self.schema.execute(connection, statement, self._domain_configuration, revision=revision)
                 # DDL may already have committed; rollback cannot undo it.
                 guard()
                 self.schema.recovery(mysql_inventory(connection), source)
@@ -573,12 +622,12 @@ class MySQLMigrationRunner:
                 connection,
                 revision,
                 backend=self.connections.config.kind,
-                configuration=self.configuration,
+                configuration=self._domain_configuration,
                 guard=guard,
             )
             self.schema.validate_data(connection, revision)
             self.bundle.domains.validate(
-                connection, revision, backend=self.connections.config.kind, configuration=self.configuration
+                connection, revision, backend=self.connections.config.kind, configuration=self._domain_configuration
             )
             guard()
 
@@ -631,6 +680,40 @@ class MySQLMigrationRunner:
             embedded_code=self.configuration.get("embedded_code_enabled", False),
         )
         selected.assert_unchanged()
+        self._vector_target = None
+        enablement_ddl = bool(
+            evidence
+            and evidence.embedding_enablement
+            and evidence.embedding_enablement.get("ddl_started")
+            and not evidence.embedding_enablement["completed"]
+        )
+        # An active revision can have committed the profile table's DDL without
+        # its declaration row. Resume that registered revision unless the journal
+        # records a separate enablement transition.
+        if (
+            initialized
+            and connection is not None
+            and selected.readiness_scope == "server"
+            and (evidence is None or evidence.state == "complete" or evidence.embedding_enablement is not None)
+        ):
+            from .vector_enablement import full_text_bundle
+            from .vector_profile import read_embedding_profile
+
+            configured = None if selected.vector_profile is None else selected.vector_profile.profile
+            stored = None
+            declaration = "pc_server_storage_profile" in inventory["tables"]
+            if declaration and not (
+                enablement_ddl
+                and not connection.exec_driver_sql("SELECT 1 FROM pc_server_storage_profile LIMIT 1").first()
+            ):
+                stored = read_embedding_profile(connection)
+            if configured is not None and (stored is None or enablement_ddl):
+                if stored is not None and stored != configured:
+                    raise MigrationError("embedding_profile_mismatch", "Configuration differs from managed storage.")
+                self._vector_target = selected
+                selected = full_text_bundle(selected)
+            elif stored != configured:
+                raise MigrationError("embedding_profile_mismatch", "Configuration differs from managed storage.")
         if selected is not self.bundle:
             self._load_bundle(selected)
         if (
@@ -656,7 +739,18 @@ class MySQLMigrationRunner:
                     "server_migration_unavailable",
                     f"The complete {source.release} Server schema is recognized, but its full upgrade is unavailable.",
                 )
-        if evidence is not None and not evidence.compatibility_complete:
+        if enablement_ddl:
+            from .vector_enablement import NativeVectorEnablement
+
+            if self._vector_target is None or current != self.bundle.head:
+                raise MigrationError(
+                    "recovery_required", "Enablement DDL requires its original target and current schema."
+                )
+            NativeVectorEnablement(
+                self._vector_target, embedded_code=self.configuration.get("embedded_code_enabled", False)
+            ).position(inventory)
+            adopt = False
+        elif evidence is not None and not evidence.compatibility_complete:
             from .mysql_compatibility import validate_resume
 
             validate_resume(inventory, evidence, self.schema)
@@ -694,25 +788,34 @@ class MySQLMigrationRunner:
                 compatibility_steps = steps(connection, self.schema)
         if compatibility_steps:
             self._compatibility_objects = tuple(sorted(inventory["tables"]))
-        if initialized and self.bundle.pending(current) and evidence is None:
+        if initialized and (self.bundle.pending(current) or self._vector_target is not None) and evidence is None:
             raise MigrationError("recovery_required", "The original external maintenance evidence is missing.")
         self._validate_position(evidence, current)
-        if connection is not None and current is not None and not compatibility_steps:
+        if connection is not None and current is not None and not compatibility_steps and not enablement_ddl:
             self.schema.validate_data(connection, current)
             if evidence is None or evidence.pending_revision is None:
                 self.bundle.domains.validate(
-                    connection, current, backend=identity.product, configuration=self.configuration
+                    connection, current, backend=identity.product, configuration=self._domain_configuration
                 )
         domain_steps = self.bundle.domains.pending(current, identity.product)
         # A recognized first-revision DDL prefix may not contain its seed data
         # yet. The revision executor checks each domain step after its registered
         # schema completes, before domain work or that revision's advancement.
-        if connection is not None and not compatibility_steps and not self._initializing(current, evidence):
+        if (
+            connection is not None
+            and not compatibility_steps
+            and not enablement_ddl
+            and not self._initializing(current, evidence)
+        ):
             self.bundle.domains.preflight(
-                connection, current, backend=identity.product, configuration=self.configuration
+                connection, current, backend=identity.product, configuration=self._domain_configuration
             )
         fingerprint = self.schema.fingerprint(inventory)
-        state = "migration_required" if self.bundle.pending(current) or adopt else "ready"
+        state = (
+            "migration_required"
+            if self.bundle.pending(current) or adopt or self._vector_target is not None
+            else "ready"
+        )
         if not initialized and current is None:
             state = "uninitialized"
         if evidence and evidence.state != "complete":
@@ -745,7 +848,8 @@ class MySQLMigrationRunner:
             "configuration_digest": self.configuration_digest,
             "state": state,
             "revisions": self.bundle.pending(current),
-            "domain_steps": tuple(step.id for step in domain_steps),
+            "domain_steps": tuple(step.id for step in domain_steps)
+            + (("embedding_enablement",) if self._vector_target is not None else ()),
             "domain_validators": self.bundle.domains.readiness.get(self.bundle.head, ()),
             "adopt_baseline": adopt,
             "backup_policy": backup_policy,
@@ -787,6 +891,24 @@ class MySQLMigrationRunner:
         self._validate_evidence(evidence)
         self._validate_position(evidence, revision)
 
+    def _validate_release_history(self, evidence: _Evidence) -> None:
+        if evidence.embedding_enablement is not None:
+            from .vector_enablement import full_text_bundle
+
+            transition = evidence.embedding_enablement
+            target = self._vector_target or self.bundle
+            if target.vector_profile is None or transition[
+                "target_profile"
+            ] != target.vector_profile.profile.model_dump(mode="json"):
+                raise MigrationError("embedding_profile_mismatch", "The enablement target differs from configuration.")
+            source_checksums = self._release_checksums_for(full_text_bundle(target))
+            verify_release_checksums(transition["source_release_checksums"], source_checksums)
+            verify_release_checksums(
+                evidence.release_checksums, self.checksums if transition["completed"] else source_checksums
+            )
+        else:
+            verify_release_checksums(evidence.release_checksums, self.checksums)
+
     def _validate_evidence(self, evidence: _Evidence | None) -> None:
         if evidence is None:
             return
@@ -795,7 +917,7 @@ class MySQLMigrationRunner:
 
             if not evidence.compatibility_steps or evidence.compatibility_checksum != checksum():
                 raise MigrationError("recovery_required", "Keep the original historical conversion definitions.")
-        verify_release_checksums(evidence.release_checksums, self.checksums)
+        self._validate_release_history(evidence)
         if evidence.state != "complete" and (
             evidence.bundle_checksum != self.checksum or evidence.configuration_digest != self.configuration_digest
         ):
@@ -916,11 +1038,19 @@ class MySQLMigrationRunner:
                 backup_policy=plan.backup_policy,
                 backup_state="pending",
                 release_checksums=previous.release_checksums.copy() if previous else {},
+                embedding_enablement=previous.embedding_enablement if previous else None,
                 compatibility_steps=plan.compatibility_steps,
                 compatibility_checksum=plan.compatibility_checksum,
                 compatibility_fingerprint=plan.schema_fingerprint if plan.compatibility_steps else None,
                 compatibility_complete=not bool(plan.compatibility_steps),
             )
+        if self._vector_target is not None and evidence.embedding_enablement is None:
+            evidence.embedding_enablement = {
+                "target_profile": self.configuration["embedding_profile"],
+                "source_release_checksums": dict(evidence.release_checksums),
+                "completed": False,
+                "ddl_started": False,
+            }
         journal.write(evidence)
         if evidence.source_revision is None:
             evidence.backup_state = "not_required"

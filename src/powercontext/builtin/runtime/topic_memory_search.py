@@ -40,6 +40,7 @@ from powercontext.builtin.inference import (
     InvalidInferenceOutputError,
 )
 from powercontext.builtin.inference.protocols import embed_query
+from powercontext.builtin.runtime.vector_readiness import VectorNotReadyError, VectorReadiness
 
 logger = logging.getLogger(__name__)
 
@@ -62,11 +63,13 @@ class TopicMemorySearcher:
         embedding_model: EmbeddingModel | None = None,
         observer: Callable[[str, bool], None] | None = None,
         capabilities: TopicMemoryCapabilities | None = None,
+        vector_readiness: VectorReadiness | None = None,
     ) -> None:
         self._search = search
         self._embedding = embedding_model
         self._observer = observer
         self._capabilities = capabilities
+        self._vector_readiness = vector_readiness
 
     async def search(
         self,
@@ -80,6 +83,11 @@ class TopicMemorySearcher:
         if capabilities is None:
             raise topic_search_error(("mode",), "Topic search capabilities are not configured")
         embedding = self._embedding
+        if self._vector_readiness is not None and self._vector_readiness.snapshot.topic_memory.pending:
+            if request.mode in {"vector", "hybrid"}:
+                raise VectorNotReadyError("topic-memory")
+            request = request.model_copy(update={"mode": "text"})
+            embedding = None
         plan = plan_topic_search(request, capabilities, embedding_available=embedding is not None)
         if (
             plan.mode in {"vector", "hybrid"}
@@ -124,6 +132,10 @@ class TopicMemorySearcher:
         allow_embedding: bool = True,
         execution_context: ArtifactSearchExecutionContext | None = None,
     ) -> TopicMemorySearchResult:
+        embedding = self._embedding
+        if self._vector_readiness is not None and self._vector_readiness.snapshot.topic_memory.pending:
+            embedding = None
+            query_embedding = None
         result, fallback = await self._execute(
             scope_id,
             query,
@@ -132,7 +144,7 @@ class TopicMemorySearcher:
             query_embedding=query_embedding,
             embedding_timeout_seconds=embedding_timeout_seconds,
             allow_embedding=allow_embedding,
-            embedding_model=self._embedding,
+            embedding_model=embedding,
             execution_context=execution_context,
         )
         self._observe(result, fallback is not None)

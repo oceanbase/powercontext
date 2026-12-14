@@ -215,7 +215,10 @@ class AtomicMemorySourceWindowProcessor:
         # Scope checks may retain a separate configured audit connection. Flush its
         # decision events after every business transaction in this operation closes.
         async with deferred_decision_audit(selected_context):
-            with self._stage("memory.flush", {"powercontext.memory.flush.source_count": 0}) as span:
+            with (
+                self.application.vector_readiness.capture(),
+                self._stage("memory.flush", {"powercontext.memory.flush.source_count": 0}) as span,
+            ):
                 if self.prompts is not None:
                     keys = ("memory.extract", "atomic_memory.extract", "atomic_memory.reconcile")
                     async with self.prompts.snapshot(scope_id, keys):
@@ -259,6 +262,14 @@ class AtomicMemorySourceWindowProcessor:
             if not transition.actions:
                 if processing is not None:
                     await processing.complete(connection, remaining_work=False)
+                return self._result(state.sequence, state.sequence, high_watermark, 0)
+            if (
+                application.vector_readiness.snapshot.atomic_memory.pending
+                and self.config.related_mode in {"hybrid", "vector"}
+                and not self.config.related_fts_fallback
+            ):
+                if processing is not None:
+                    await processing.complete(connection, remaining_work=True)
                 return self._result(state.sequence, state.sequence, high_watermark, 0)
             action = transition.actions[0]
             window = await self.sources.list_window(connection, scope_id, after=action.after, through=action.through)
@@ -1122,6 +1133,10 @@ class AtomicMemorySourceWindowProcessor:
             return ()
         application = self.application
         mode = self.config.related_mode
+        if application.vector_readiness.snapshot.atomic_memory.pending and (
+            mode == "auto" or self.config.related_fts_fallback
+        ):
+            mode = "fts"
         profile = application.index.capabilities.embedding_profile
         if mode == "auto":
             mode = "fts" if profile is None else "hybrid"

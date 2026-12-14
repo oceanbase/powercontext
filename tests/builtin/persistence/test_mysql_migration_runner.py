@@ -476,7 +476,7 @@ def test_mysql_plugin_cleanup_resumes_without_removing_independent_storage(backe
     assert recovery.state == "recovery_required" and recovery.source_revision == PREVIOUS
     token = (recovery.coordination or {}).get("pending_run_id")
     resumed = _full_server_runner(backend, acknowledge_previous_run=token)
-    assert _apply(resumed, policy="skip").revision == "v1_6_0"
+    assert _apply(resumed, policy="skip").revision == "000"
     assert resumed.verify().state == "ready"
 
     def inspect(connection, _identity, _guard):
@@ -769,7 +769,7 @@ def test_oceanbase_server_upgrade_with_separate_code_cache_preserves_history(
     )
     assert runner.plan(backup_policy="manual").source_revision == "s1300"
     result = _apply(runner, policy="manual")
-    assert result.readiness_scope == "server" and result.revision == "v1_6_0"
+    assert result.readiness_scope == "server" and result.revision == "000"
     assert runner.verify().state == "ready"
     prepare_server_storage(settings)
     assert not _apply(runner, policy="manual").changed
@@ -900,7 +900,7 @@ def test_mysql_registered_processing_mode_switch_preserves_revision_and_history(
             ).scalar_one(),
         )
 
-    assert backend.connections().run(inspect_history) == ("v1_6_0", "dedicated", b'{"history":"unchanged"}')
+    assert backend.connections().run(inspect_history) == ("000", "dedicated", b'{"history":"unchanged"}')
 
     (main_path,) = backend.evidence_directory.glob("*/maintenance.json")
     evidence = json.loads(main_path.read_text())
@@ -910,7 +910,7 @@ def test_mysql_registered_processing_mode_switch_preserves_revision_and_history(
     for inspect in (runner.plan, runner.verify, runner.apply):
         with pytest.raises(MigrationError, match="checksum_conflict"):
             inspect()
-    assert backend.connections().run(inspect_history) == ("v1_6_0", "dedicated", b'{"history":"unchanged"}')
+    assert backend.connections().run(inspect_history) == ("000", "dedicated", b'{"history":"unchanged"}')
     assert {
         path: path.read_bytes() for path in backend.evidence_directory.rglob("maintenance.json")
     } == original_evidence
@@ -977,7 +977,7 @@ def test_mysql_atomic_compatibility_command_uses_shared_server_upgrade(
             ).scalar_one(),
         )
 
-    assert backend.connections().run(inspect_history) == ("v1_6_0", b'{"history":"unchanged"}')
+    assert backend.connections().run(inspect_history) == ("000", b'{"history":"unchanged"}')
 
 
 def test_mysql_registered_projection_repair_preserves_authority_and_revision(backend: _BackendTarget) -> None:
@@ -1045,7 +1045,7 @@ def test_mysql_registered_projection_repair_preserves_authority_and_revision(bac
             ).scalar_one(),
         )
 
-    assert backend.connections().run(inspect_content) == ("v1_6_0", content, "Preserve immutable nebula evidence.")
+    assert backend.connections().run(inspect_content) == ("000", content, "Preserve immutable nebula evidence.")
 
 
 @pytest.mark.parametrize("origin", ("empty", "released"))
@@ -1209,7 +1209,7 @@ def test_mysql_full_server_interruption_preserves_history_and_original_maintenan
     _load_full_server_baseline(backend)
     runner = _full_server_runner(backend)
     original = runner.plan(backup_policy="manual")
-    assert original.source_revision == "s1300" and original.target_revision == "v1_6_0"
+    assert original.source_revision == "s1300" and original.target_revision == "000"
     _interrupt_after_ddl(runner, interruption)
     journals = list(backend.evidence_directory.rglob("maintenance.json"))
     assert len(journals) == 1
@@ -1231,7 +1231,7 @@ def test_mysql_full_server_interruption_preserves_history_and_original_maintenan
 
     result = _apply(resumed, policy="manual")
 
-    assert result.readiness_scope == "server" and result.revision == "v1_6_0"
+    assert result.readiness_scope == "server" and result.revision == "000"
     assert result.backup_state == "user_confirmed"
     assert result.backup_ref == interrupted["manual_ref"]
     assert resumed.verify().state == "ready"
@@ -1311,7 +1311,7 @@ def test_oceanbase_full_server_client_exit_requires_acknowledgement_and_preserve
     # interruption. An arbitrary remote failure cannot be acknowledged blindly.
     resumed = _full_server_runner(backend, acknowledge_previous_run=token)
     result = _apply(resumed, policy="manual")
-    assert result.state == "ready" and result.readiness_scope == "server" and result.revision == "v1_6_0"
+    assert result.state == "ready" and result.readiness_scope == "server" and result.revision == "000"
     assert result.backup_state == "user_confirmed" and result.backup_ref == interrupted["manual_ref"]
     assert resumed.verify().state == "ready"
     completed = json.loads(journals[0].read_text(encoding="utf-8"))
@@ -1528,3 +1528,112 @@ def test_full_server_upgrade_with_renamed_check(backend, interrupted):
     assert _apply(runner, policy="manual").changed
     assert runner.verify().state == "ready"
     assert not _apply(runner, policy="manual").changed
+
+
+def test_native_recovers_interrupted_fresh_vector_initialization(backend: _BackendTarget):
+    from powercontext.builtin.artifacts.memory import EmbeddingProfile
+
+    profile = EmbeddingProfile(profile_id="native-initialization", model="fixture", dimension=3)
+    configuration = {
+        "processing_manifest": canonical_processing_manifest(BuiltinConfig()),
+        "embedding_enabled": True,
+        "embedding_profile": profile.model_dump(mode="json"),
+    }
+
+    def runner(acknowledgement=None):
+        return MySQLMigrationRunner(
+            backend.connections(acknowledge_previous_run=acknowledgement),
+            server_bundle(embedding_profile=profile),
+            evidence_directory=backend.evidence_directory,
+            configuration=configuration,
+        )
+
+    original = runner()
+    _interrupt_after_ddl(original, "CREATE TABLE pc_server_storage_profile", policy="skip")
+    recovery = original.plan(backup_policy="skip")
+    assert recovery.state == "recovery_required"
+    assert "embedding_enablement" not in recovery.domain_steps
+    assert _apply(runner((recovery.coordination or {}).get("pending_run_id")), policy="skip").changed
+    assert runner().verify().state == "ready"
+
+
+def test_native_first_embedding_enablement_at_current_head(backend: _BackendTarget):
+    from powercontext.builtin.artifacts.memory import EmbeddingProfile
+    from powercontext.builtin.persistence.migrations.server_readiness import check_server_schema
+
+    original = _full_server_runner(backend)
+    _apply(original, policy="skip")
+    from fastapi.testclient import TestClient
+
+    from powercontext.builtin.runtime.composition import open_builtin_contexts
+    from powercontext.builtin.scope import ScopeDraft
+    from powercontext.server.factory import create_server_app
+    from powercontext.server.settings import McpConfig
+    from tests.builtin.runtime.test_vector_online_backfill import BlockingEmbedding, wait_ready
+
+    async def seed():
+        async with open_builtin_contexts(BuiltinConfig(database=backend.config)) as contexts:
+            scope = await contexts.scopes.create(
+                ScopeDraft(title="Native backfill", summary="Fixture", idempotency_key="native-backfill")
+            )
+            await contexts.records.create_atomic_memories(
+                scope.scope_id, ({"kind": "fact", "text": "Historical native knowledge"},)
+            )
+            return scope.scope_id
+
+    scope_id = asyncio.run(seed())
+    profile = EmbeddingProfile(profile_id="enablement", model="fixture", dimension=3)
+    target = MySQLMigrationRunner(
+        backend.connections(),
+        server_bundle(embedding_profile=profile),
+        evidence_directory=backend.evidence_directory,
+        configuration={
+            "processing_manifest": canonical_processing_manifest(BuiltinConfig()),
+            "embedding_enabled": True,
+            "embedding_profile": profile.model_dump(mode="json"),
+        },
+    )
+    plan = target.plan(backup_policy="skip")
+    assert plan.revisions == ()
+    assert plan.domain_steps == ("embedding_enablement",)
+    # Exercise recovery after vector DDL has committed but before publication.
+    _interrupt_after_ddl(target, "CREATE VECTOR INDEX", policy="skip")
+    recovery = target.plan(backup_policy="skip")
+    target = MySQLMigrationRunner(
+        backend.connections(acknowledge_previous_run=(recovery.coordination or {}).get("pending_run_id")),
+        server_bundle(embedding_profile=profile),
+        evidence_directory=backend.evidence_directory,
+        configuration=target.configuration,
+    )
+    assert _apply(target, policy="skip").changed
+    # Acknowledgement belongs only to the interrupted run. Subsequent invocations
+    # must not reuse its token after recovery has closed that run.
+    target = MySQLMigrationRunner(
+        backend.connections(),
+        server_bundle(embedding_profile=profile),
+        evidence_directory=backend.evidence_directory,
+        configuration=target.configuration,
+    )
+    assert not _apply(target, policy="skip").changed
+    assert target.verify().state == "ready"
+
+    def verify(connection, _identity, _guard):
+        check_server_schema(connection)
+        assert connection.exec_driver_sql("SELECT count(*) FROM pc_vector_backfill_state").scalar_one() == 0
+        assert connection.exec_driver_sql("SELECT shape FROM pc_topic_memory_retrieval_shape").scalar_one() == "hybrid"
+
+    backend.connections().run(verify)
+
+    model = BlockingEmbedding()
+    model.profile = profile
+    model.release.set()
+    settings = ServerSettings(database=backend.config, mcp=McpConfig(enabled=False))
+    with TestClient(create_server_app(settings=settings, embedding_model=model)) as client:
+        wait_ready(client)
+        assert model.started.is_set()
+        response = client.post(
+            "/v1/memory/search",
+            json={"scope_id": scope_id, "query": "Historical", "mode": "vector"},
+        )
+        assert response.status_code == 200, response.text
+        assert len(response.json()["hits"]) == 1

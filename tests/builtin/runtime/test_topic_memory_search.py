@@ -43,7 +43,7 @@ class Embedding:
         return EmbeddingResult(vectors=((1.0, 0.0),))
 
 
-def _service(*, embedding=None, capabilities=None, calls=None, observer=None):
+def _service(*, embedding=None, capabilities=None, calls=None, observer=None, readiness=None):
     from powercontext.builtin.runtime.topic_memory_search import TopicMemorySearcher
 
     async def search(scope_id, query, /, **kwargs):
@@ -51,7 +51,13 @@ def _service(*, embedding=None, capabilities=None, calls=None, observer=None):
             calls.append(kwargs)
         return TopicMemorySearchResult(mode=kwargs["mode"], artifacts=())
 
-    return TopicMemorySearcher(search=search, embedding_model=embedding, capabilities=capabilities, observer=observer)
+    return TopicMemorySearcher(
+        search=search,
+        embedding_model=embedding,
+        capabilities=capabilities,
+        observer=observer,
+        vector_readiness=readiness,
+    )
 
 
 @pytest.mark.parametrize("mode", ["text", "vector", "hybrid"])
@@ -308,3 +314,32 @@ def test_topic_service_missing_selected_exact_revision_is_a_contract_failure():
     service = TopicMemorySearcher(search=search, capabilities=TopicMemoryCapabilities(fts=True))
     with pytest.raises(ArtifactSearchContractError):
         asyncio.run(service.search("scope", TopicArtifactSearchRequest(query="needle", mode="text")))
+
+
+def test_pending_topic_backfill_ignores_cached_vector_and_resumes_without_model_call():
+    from powercontext.builtin.persistence.vector_backfill import BackfillState
+    from powercontext.builtin.runtime.vector_readiness import VectorNotReadyError, VectorReadiness
+
+    readiness = VectorReadiness(enabled=True)
+    state = BackfillState(family="topic-memory", profile_fingerprint="fixture", status="running")
+    readiness.publish(state)
+    embedding = Embedding()
+    calls = []
+    service = _service(
+        embedding=embedding,
+        capabilities=TopicMemoryCapabilities(fts=True, vector=True, hybrid=True, embedding_profile=embedding.profile),
+        calls=calls,
+        readiness=readiness,
+    )
+    cached = MemoryQueryEmbedding(query_vector=(1.0, 0.0), embedding_profile=embedding.profile)
+    result = asyncio.run(service.search_legacy("scope", "needle", limit=4, query_embedding=cached))
+    assert result.mode == "fts"
+    assert calls[-1].get("query_vector") is None
+    for mode in ("vector", "hybrid"):
+        with pytest.raises(VectorNotReadyError):
+            asyncio.run(service.search("scope", TopicArtifactSearchRequest(query="needle", mode=mode)))
+    readiness.publish(state.model_copy(update={"status": "completed"}))
+    result = asyncio.run(service.search_legacy("scope", "needle", limit=4, query_embedding=cached))
+    assert result.mode == "hybrid"
+    assert calls[-1]["query_vector"] == (1.0, 0.0)
+    assert embedding.calls == 0

@@ -224,7 +224,7 @@ external_skill_registry?: boolean,
 /**
  * Whether exact evidence can be generated into an inspectable Handoff Draft.
  */
-handoff_generation: boolean, search_modes: Array<MemorySearchMode>, context_versions: Array<PreparedContextSchema>, context_protection?: ContextProtectionCapabilities, };
+handoff_generation: boolean, search_modes: Array<MemorySearchMode>, vector_backfill?: VectorBackfill, context_versions: Array<PreparedContextSchema>, context_protection?: ContextProtectionCapabilities, };
 export type Configuration = "configured" | "unconfigured" | "unknown";
 export type ConnectionAuthentication = "disabled" | "authenticated";
 export type ConnectionIdentity = { server_id: string, authentication: ConnectionAuthentication, access_mode: AccessControlMode, principal: AccessPrincipal | null, };
@@ -295,6 +295,12 @@ export type ExtractionStatus = {
  */
 configuration: Configuration, background: ExtractionBackground, observation: ExtractionObservation, };
 export type FamilyCount = { family: string, total: number, };
+export type FamilyVectorBackfill = { status: FamilyVectorBackfillStatus,
+/**
+ * Sanitized failure category, present only when status is failed.
+ */
+last_error_code: string | null, };
+export type FamilyVectorBackfillStatus = "absent" | "running" | "verifying" | "failed" | "ready";
 export type FeatureContract = { version: ContractVersion, operations: Array<string>, };
 export type GetStatsRequest = { selection: ScopeSelection, period?: StatsPeriod,
 /**
@@ -432,3 +438,4 @@ export type Timezone = "UTC";
 export type TokenEstimatorProfile = { estimator_id: string, version: string, };
 export type Type = "user" | "service";
 export type UsageStatistics = { period: ResolvedUsagePeriod, totals: ModelUsageStatistics, by_purpose: Array<ModelUsagePurposeBreakdown>, daily: Array<ModelUsageDay>, };
+export type VectorBackfill = { "atomic-memory": FamilyVectorBackfill, "topic-memory": FamilyVectorBackfill, };

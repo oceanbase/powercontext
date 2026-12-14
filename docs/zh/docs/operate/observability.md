@@ -385,3 +385,11 @@ Topic 处理通过以下无内容诊断码标识可恢复的生成拒绝（不�
 - **Rust Gateway**：模型调用、尝试、用量与 HTTP 框架观测使用独立的[有界证据输出](gateway-evidence.md)，不新增 Python 日志字段。
 
 </details>
+
+`vector_backfill.failed` 表示历史向量补算已因失败停止，包含 `operation=vector_backfill`、
+`unit=stage`、`outcome=failure`、`family` 和脱敏的 `error_code`，不包含模型响应或数据库异常原文。
+可通过 `/v1/capabilities` 查看该 family 的状态；该事件不会主动发送告警，也不改变 `/health/ready`。
+
+`vector_backfill.started` 记录后台执行开始，`vector_backfill.retry` 记录重启后对失败任务的自动重试，
+`vector_backfill.completed` 记录完整性核验结果已提交。这些事件使用相同的 operation、unit 和 family 字段，
+`outcome=success`；开始或重试事件不代表该 family 已就绪。已完成的任务不会重复记录完成事件。

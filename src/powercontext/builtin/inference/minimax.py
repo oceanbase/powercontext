@@ -29,6 +29,8 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
+from copy import copy
+from typing import Self
 from urllib.parse import urlparse
 
 import httpx2
@@ -117,6 +119,15 @@ class MiniMaxEmbeddingModel:
                     observe_http_client(self._client)
                     supported = True
             self._provider_observations.emit("coverage", outcome="available" if supported else "unavailable")
+
+    def _for_backfill(self, batch_size: int) -> Self:
+        """Reuse the protected HTTP client with independent background batching."""
+
+        if batch_size < 1:
+            raise InferenceConfigurationError("embedding-batch-size-positive")
+        adapter = copy(self)
+        adapter._batch_size = batch_size
+        return adapter
 
     async def aclose(self) -> None:
         """Close the underlying HTTP client (registered with the runtime stack)."""

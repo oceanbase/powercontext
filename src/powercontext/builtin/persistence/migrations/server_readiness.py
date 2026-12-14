@@ -99,7 +99,7 @@ def _check_sqlite_startup_history(connection, bundle):
     from .deployment import server_bundle
     from .mysql import require_completed_domain_maintenance
     from .sources import MigrationSources
-    from .sqlite import read_maintenance_evidence, verify_release_checksums, verify_retained_objects
+    from .sqlite import read_maintenance_evidence, verify_retained_objects
 
     filename = next(
         (filename for _, name, filename in connection.exec_driver_sql("PRAGMA database_list") if name == "main"),
@@ -118,7 +118,9 @@ def _check_sqlite_startup_history(connection, bundle):
         bundle = MigrationSources(
             bundle, (server_bundle(embedding_profile=profile, source_release="1.4.0"),)
         ).from_evidence(evidence)
-        verify_release_checksums(evidence["release_checksums"], bundle.checksums)
+        from .vector_enablement import verify_enablement_history
+
+        verify_enablement_history(evidence, bundle)
         verify_retained_objects(sqlite_inventory(connection), bundle.head, bundle=bundle, evidence=evidence)
     require_completed_domain_maintenance(directory, identity)
 
@@ -149,6 +151,8 @@ def prepare_server_storage(settings, *, injected_embedding=False, embedding_prof
                 )
             bundle = check_server_layout(connection)
             stored = bundle.vector_profile.profile if bundle.vector_profile is not None else None
+            if stored is None and profile is not None:
+                raise MigrationError("migration_required", "Prepare vector storage with db-migrate before startup.")
             if stored != profile:
                 raise MigrationError("embedding_profile_mismatch", "Server configuration differs from managed storage.")
             check_server_schema(connection)

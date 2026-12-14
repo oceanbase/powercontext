@@ -8483,12 +8483,39 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/MemorySearchMode"
+        vector_backfill:
+          $ref: "#/components/schemas/VectorBackfill"
+          nullable: true
+          description: >-
+            In-memory historical vector readiness by Artifact family. Absence means this runtime
+            does not report backfill state. This observation does not change Server health readiness.
         context_versions:
           type: array
           items:
             $ref: "#/components/schemas/PreparedContextSchema"
         context_protection:
           $ref: '#/components/schemas/ContextProtectionCapabilities'
+    VectorBackfill:
+      type: object
+      additionalProperties: false
+      required: [atomic-memory, topic-memory]
+      properties:
+        atomic-memory:
+          $ref: "#/components/schemas/FamilyVectorBackfill"
+        topic-memory:
+          $ref: "#/components/schemas/FamilyVectorBackfill"
+    FamilyVectorBackfill:
+      type: object
+      additionalProperties: false
+      required: [status, last_error_code]
+      properties:
+        status:
+          type: string
+          enum: [absent, running, verifying, failed, ready]
+        last_error_code:
+          type: string
+          nullable: true
+          description: Sanitized failure category, present only when status is failed.
     ExtractionStatus:
       type: object
       additionalProperties: false

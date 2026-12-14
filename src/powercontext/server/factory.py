@@ -430,8 +430,15 @@ def create_server_app(  # noqa: C901
 
             def current_capabilities() -> Capabilities:
                 extraction = runtime.extraction_status()
+                from powercontext.http._generated.models import VectorBackfill
+
+                vector_backfill, modes = runtime.vector_capabilities()
                 return capabilities.model_copy(
                     update={
+                        "vector_backfill": None
+                        if vector_backfill is None
+                        else VectorBackfill.model_validate(vector_backfill),
+                        "search_modes": [MemorySearchMode(mode) for mode in modes],
                         "extraction": (
                             None if extraction is None else ExtractionStatus.model_validate(extraction.model_dump())
                         ),
@@ -807,6 +814,8 @@ async def _server_capabilities(
     *,
     target_binding: bool,
 ) -> Capabilities:
+    from powercontext.http._generated.models import VectorBackfill
+
     capabilities = await runtime.capabilities()
     return Capabilities(
         source_types=[CONTENT_SOURCE_NAME],
@@ -835,6 +844,9 @@ async def _server_capabilities(
         external_skill_registry=capabilities.external_skill_registry,
         handoff_generation=capabilities.handoff_generation,
         search_modes=[MemorySearchMode(mode) for mode in capabilities.memory_search_modes],
+        vector_backfill=None
+        if capabilities.vector_backfill is None
+        else VectorBackfill.model_validate(capabilities.vector_backfill),
         context_versions=[PreparedContextSchema(version) for version in capabilities.context_versions],
         context_protection=ContextProtectionCapabilities.model_validate({
             "check_versions": [

@@ -302,6 +302,30 @@ class RuntimeConfig(BaseModel):
     atomic_memory_preview_signing_key_id: str = Field(default="atomic-memory-v1", min_length=1, max_length=128)
     atomic_memory_preview_ttl_seconds: int = Field(default=300, ge=1, le=3600)
     generation_concurrency: int = Field(default=4, ge=1, le=64)
+    vector_backfill_batch_size: int | None = Field(default=None, ge=1, le=1000)
+    vector_backfill_request_max_items: int | None = Field(default=None, ge=1, le=1024)
+    vector_backfill_request_max_tokens: int | None = Field(default=None, ge=1)
+    vector_backfill_concurrency: int | None = Field(default=None, ge=1, le=32)
+    vector_backfill_requests_per_second: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    vector_backfill_commit_max_vectors: int | None = Field(default=None, ge=1, le=1000)
+    vector_backfill_write_pause_ms: int | None = Field(default=None, ge=0, le=10000)
+
+    @field_validator(
+        "vector_backfill_batch_size",
+        "vector_backfill_request_max_items",
+        "vector_backfill_request_max_tokens",
+        "vector_backfill_concurrency",
+        "vector_backfill_requests_per_second",
+        "vector_backfill_commit_max_vectors",
+        "vector_backfill_write_pause_ms",
+        mode="before",
+    )
+    @classmethod
+    def reject_boolean_vector_backfill_controls(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("vector backfill controls must be numbers, not booleans")  # noqa: TRY003, TRY004
+        return value
+
     dream_budget: DreamBudget = Field(default_factory=DreamBudget)
     topic_memory_schedule_seconds: float | None = Field(default=None, gt=0)
     topic_memory_source_window_limit: int = Field(default=10, ge=1)
@@ -956,6 +980,13 @@ class BuiltinConfig(BaseModel):
     @classmethod
     def default_database_to_sqlite(cls, value: Any) -> Any:
         return normalize_database_discriminator(value)
+
+    @model_validator(mode="after")
+    def validate_vector_backfill_limits(self) -> BuiltinConfig:
+        from .vector_backfill_config import resolve_vector_backfill_config
+
+        resolve_vector_backfill_config(self.database.kind, self.runtime, self.inference)
+        return self
 
     @model_validator(mode="after")
     def validate_artifact_processing_role(self) -> BuiltinConfig:

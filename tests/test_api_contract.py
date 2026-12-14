@@ -337,6 +337,7 @@ def test_capabilities_report_semantics_without_runtime_tuning_values() -> None:
         "external_skill_registry",
         "handoff_generation",
         "search_modes",
+        "vector_backfill",
         "context_versions",
         "context_protection",
         "prompts",

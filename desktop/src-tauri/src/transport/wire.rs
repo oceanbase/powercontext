@@ -911,6 +911,9 @@ pub struct Capabilities {
     pub handoff_generation: bool,
     #[serde(rename = "search_modes")]
     pub search_modes: Vec<MemorySearchMode>,
+    #[ts(optional)]
+    #[serde(rename = "vector_backfill", skip_serializing_if = "Option::is_none")]
+    pub vector_backfill: Option<VectorBackfill>,
     #[serde(rename = "context_versions")]
     pub context_versions: Vec<PreparedContextSchema>,
     #[ts(optional)]
@@ -941,6 +944,7 @@ impl Capabilities {
             external_skill_registry: None,
             handoff_generation,
             search_modes,
+            vector_backfill: None,
             context_versions,
             context_protection: None,
         }
@@ -1436,6 +1440,46 @@ impl FamilyCount {
     pub fn new(family: String, total: i64) -> FamilyCount {
         FamilyCount { family, total }
     }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct FamilyVectorBackfill {
+    #[serde(rename = "status")]
+    pub status: FamilyVectorBackfillStatus,
+    /// Sanitized failure category, present only when status is failed.
+    #[ts(type = "string | null")]
+    #[serde(rename = "last_error_code", deserialize_with = "Option::deserialize")]
+    pub last_error_code: Option<String>,
+}
+
+impl FamilyVectorBackfill {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        status: FamilyVectorBackfillStatus,
+        last_error_code: Option<String>,
+    ) -> FamilyVectorBackfill {
+        FamilyVectorBackfill {
+            status,
+            last_error_code,
+        }
+    }
+}
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, TS, Default,
+)]
+pub enum FamilyVectorBackfillStatus {
+    #[serde(rename = "absent")]
+    #[default]
+    Absent,
+    #[serde(rename = "running")]
+    Running,
+    #[serde(rename = "verifying")]
+    Verifying,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "ready")]
+    Ready,
 }
 
 /// FeatureContract : Compatibility version for exactly the listed OpenAPI operation IDs. Adding operations or compatible semantics increments minor; removing, renaming or incompatibly changing a listed operation increments major.
@@ -3084,6 +3128,28 @@ impl UsageStatistics {
     }
 }
 
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct VectorBackfill {
+    #[serde(rename = "atomic-memory")]
+    pub atomic_memory: FamilyVectorBackfill,
+    #[serde(rename = "topic-memory")]
+    pub topic_memory: FamilyVectorBackfill,
+}
+
+impl VectorBackfill {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        atomic_memory: FamilyVectorBackfill,
+        topic_memory: FamilyVectorBackfill,
+    ) -> VectorBackfill {
+        VectorBackfill {
+            atomic_memory,
+            topic_memory,
+        }
+    }
+}
+
 #[rustfmt::skip]
 pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
     vec![
@@ -3133,6 +3199,8 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <ExtractionObservationStatus as ts_rs::TS>::decl(config),
         <ExtractionStatus as ts_rs::TS>::decl(config),
         <FamilyCount as ts_rs::TS>::decl(config),
+        <FamilyVectorBackfill as ts_rs::TS>::decl(config),
+        <FamilyVectorBackfillStatus as ts_rs::TS>::decl(config),
         <FeatureContract as ts_rs::TS>::decl(config),
         <GetStatsRequest as ts_rs::TS>::decl(config),
         <HealthResponse as ts_rs::TS>::decl(config),
@@ -3198,5 +3266,6 @@ pub fn declarations(config: &ts_rs::Config) -> Vec<String> {
         <TokenEstimatorProfile as ts_rs::TS>::decl(config),
         <Type as ts_rs::TS>::decl(config),
         <UsageStatistics as ts_rs::TS>::decl(config),
+        <VectorBackfill as ts_rs::TS>::decl(config),
     ]
 }
