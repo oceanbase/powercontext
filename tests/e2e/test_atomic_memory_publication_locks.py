@@ -22,17 +22,27 @@ import pytest
 from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from powercontext.builtin.artifacts.topic_memory import TOPIC_MEMORY_SOURCE_WINDOW_BINDING
 from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError
+from powercontext.builtin.persistence.sources import SourceRepository
 from powercontext.builtin.persistence.supervision import ArtifactProcessingFence, ArtifactProcessingLeaseRepository
 from powercontext.builtin.persistence.tables import ARTIFACT_PROCESSING_LEASES_TABLE, SOURCE_JOURNAL_HEADS_TABLE
+from powercontext.builtin.persistence.topic_memory import TopicMemoryRepository
 from powercontext.builtin.runtime.atomic_memory_processing import AtomicMemorySourceWindowProcessor
 from powercontext.builtin.runtime.processing_contracts import ArtifactProcessingWorkAssignment
 from powercontext.builtin.runtime.processing_execution import ScopeInvocation
+from powercontext.builtin.runtime.topic_memory_processing import (
+    ArtifactProcessingWaveKind,
+    TopicMemoryAtomicPublisher,
+    TopicMemoryWindowAssignment,
+)
+from powercontext.builtin.sources import BUILTIN_SOURCE_REGISTRY
 from tests.e2e.atomic_memory_migration_backend import MigrationBackend, migration_profile
 
 
 @pytest.mark.parametrize("migration_backend", ["oceanbase"], indirect=True)
-def test_lease_holder_can_lock_journal_while_atomic_publisher_waits(migration_backend: MigrationBackend) -> None:
+@pytest.mark.parametrize("family", ["memory", "topic-memory"])
+def test_lease_holder_can_lock_journal_while_publisher_waits(migration_backend: MigrationBackend, family: str) -> None:
     async def scenario() -> None:
         waiting = asyncio.Event()
 
@@ -56,9 +66,9 @@ def test_lease_holder_can_lock_journal_while_atomic_publisher_waits(migration_ba
             # A stale publisher still has to wait for the lease row before discovering its term ended.
             invocation = ScopeInvocation(
                 ArtifactProcessingWorkAssignment(
-                    binding_name="memory-source-window",
+                    binding_name="memory-source-window" if family == "memory" else TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
                     scope_id="scope",
-                    artifact_family="memory",
+                    artifact_family=family,
                     claimed_request_generation=1,
                     fence=ArtifactProcessingFence(
                         supervisor_group="global", holder_id="previous", supervisor_generation=1, lease_mode="oceanbase"
@@ -70,6 +80,27 @@ def test_lease_holder_can_lock_journal_while_atomic_publisher_waits(migration_ba
 
             async def publish() -> None:
                 with pytest.raises(ArtifactProcessingLeadershipLostError):
+                    if family == "topic-memory":
+                        publisher = TopicMemoryAtomicPublisher(
+                            database,
+                            SourceRepository(BUILTIN_SOURCE_REGISTRY),
+                            TopicMemoryRepository(),
+                            leases=invocation.leases,
+                        )
+                        window = TopicMemoryWindowAssignment(
+                            binding_name=TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
+                            scope_id="scope",
+                            source_after=0,
+                            source_through=1,
+                            wave_target=1,
+                            claimed_flush_generation=1,
+                            cursor_generation=None,
+                            wave_kind=ArtifactProcessingWaveKind.EXPLICIT,
+                            fence=invocation.assignment.fence,
+                            worker_id=invocation.assignment.worker_id,
+                        )
+                        await publisher.publish(window, {}, ())
+                        return
                     async with database.transaction() as connection:
                         await AtomicMemorySourceWindowProcessor._lock_publication(connection, "scope", invocation)
 

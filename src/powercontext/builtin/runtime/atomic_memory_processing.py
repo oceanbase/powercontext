@@ -26,7 +26,7 @@ from functools import partial
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
-from sqlalchemy import func, literal, select, true, tuple_, update
+from sqlalchemy import func, literal, select, true, tuple_
 from sqlalchemy.exc import OperationalError
 
 from powercontext._logging import log_safely
@@ -105,10 +105,10 @@ from powercontext.builtin.persistence.errors import (
     RepositoryNotFoundError,
 )
 from powercontext.builtin.persistence.memory_windows import MemorySourceWindowRepository
+from powercontext.builtin.persistence.processing import lock_source_head
 from powercontext.builtin.persistence.sources import SourceRepository
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_HEADS_TABLE,
-    SOURCE_JOURNAL_HEADS_TABLE,
     SOURCES_TABLE,
 )
 from powercontext.builtin.processing_diagnostics import (
@@ -395,18 +395,12 @@ class AtomicMemorySourceWindowProcessor:
 
     @staticmethod
     async def _lock_publication(connection, scope_id: str, processing: ScopeInvocation | None) -> None:
-        # Match Topic publication: lease -> journal -> intent. Source capture
-        # also takes the journal before intent. Keep the guard below to
-        # revalidate the term after waiting for the journal row.
-        if processing is not None:
-            await processing.leases.require_fence(connection, processing.assignment.fence)
-        await connection.execute(
-            update(SOURCE_JOURNAL_HEADS_TABLE)
-            .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == scope_id)
-            .values(position=SOURCE_JOURNAL_HEADS_TABLE.c.position)
-        )
-        if processing is not None:
-            await processing.guard(connection)
+        if processing is None:
+            await lock_source_head(connection, scope_id)
+            return
+        await processing.leases.lock_source_window(connection, processing.assignment.fence, scope_id)
+        # Revalidate the term after waiting for the journal, then lock the intent.
+        await processing.guard(connection)
 
     async def _publish(
         self,
