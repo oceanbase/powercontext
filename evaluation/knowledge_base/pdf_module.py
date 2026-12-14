@@ -110,6 +110,7 @@ def main() -> int:  # noqa: C901
     git_executable = shutil.which("git")
     if git_executable is None:
         raise RuntimeError("Git required for measurement identity")  # noqa: TRY003
+    peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     report = {
         "status": "PASS",
         "case": args.scale or "frozen-pdf",
@@ -122,7 +123,7 @@ def main() -> int:  # noqa: C901
         "parse_seconds": parse_seconds,
         "recovery_seconds": recovery_seconds,
         "checkpoint_pages": len(restored),
-        "peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
+        "peak_rss_bytes": peak_rss if sys.platform == "darwin" else peak_rss * 1024,
         "runtime": {name: version(name) for name in ("pypdfium2", "rapidocr", "onnxruntime", "numpy")},
         "python": sys.version,
         "code_sha": subprocess.check_output([git_executable, "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),  # noqa: S603

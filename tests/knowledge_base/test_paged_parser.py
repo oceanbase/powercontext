@@ -138,7 +138,8 @@ def test_historical_documents_keep_json_and_result_identity(source_format, locat
         ParsedDocument.model_validate({**json.loads(encoded), "unknown_field": []})
 
 
-def test_session_adapter_closes_and_preserves_failure_facts():
+@pytest.mark.parametrize("method", ["preflight", "parse_document"])
+def test_session_adapter_closes_and_preserves_failure_facts(method):
     from pc_knowledge_base.parser_contract import (
         ContentError,
         FormatCapability,
@@ -187,7 +188,7 @@ def test_session_adapter_closes_and_preserves_failure_facts():
         session_factory=lambda data, limits, pinned, restored: Session(),
     )
     with pytest.raises(ContentError) as caught:
-        adapter.parse_document(b"source")
+        getattr(adapter, method)(b"source")
     assert caught.value.report == failure
     assert closed == [True]
     with pytest.raises(ValueError):

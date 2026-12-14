@@ -270,6 +270,34 @@ def _polygon(regions):
     return ((left, bottom), (right, bottom), (right, top), (left, top))
 
 
+def _reading_columns(regions):
+    ordered = sorted(regions, key=lambda region: region.box[0])
+    columns = [[ordered[0]]]
+    right = ordered[0].box[2]
+    for region in ordered[1:]:
+        if region.box[0] > right:
+            columns.append([])
+        columns[-1].append(region)
+        right = max(right, region.box[2])
+    if len(columns) == 1:
+        return columns
+
+    # Horizontally disjoint regions only share a column order within the same
+    # vertical band. A centered heading above both columns starts its own band.
+    spans = sorted(
+        (min(region.box[1] for region in column), max(region.box[3] for region in column), index)
+        for index, column in enumerate(columns)
+    )
+    bands = []
+    bottom = -math.inf
+    for top, end, index in spans:
+        if top >= bottom:
+            bands.append([])
+        bands[-1].append(index)
+        bottom = max(bottom, end)
+    return [columns[index] for band in bands for index in sorted(band)]
+
+
 def _reading_order(regions):
     """Whitespace cuts handle columns without depending on Python's call stack."""
     pending, result = [regions], []
@@ -278,24 +306,19 @@ def _reading_order(regions):
         if len(regions) < 2:
             result.extend(regions)
             continue
-        # A full-height vertical gutter separates columns before line/paragraph gaps.
-        ordered = sorted(regions, key=lambda r: r.box[0])
-        edge = ordered[0].box[2]
+        columns = _reading_columns(regions)
+        if len(columns) > 1:
+            pending.extend(reversed(columns))
+            continue
+        ordered = sorted(regions, key=lambda r: r.box[1])
+        edge, gaps = ordered[0].box[3], []
         for index, region in enumerate(ordered[1:], 1):
-            if region.box[0] > edge:
-                split = index
-                break
-            edge = max(edge, region.box[2])
-        else:
-            ordered = sorted(regions, key=lambda r: r.box[1])
-            edge, gaps = ordered[0].box[3], []
-            for index, region in enumerate(ordered[1:], 1):
-                if region.box[1] > edge:
-                    gaps.append((region.box[1] - edge, index))
-                edge = max(edge, region.box[3])
-            if not gaps:
-                raise ValueError("Overlapping reading regions")  # noqa: TRY003
-            _, split = max(gaps)
+            if region.box[1] > edge:
+                gaps.append((region.box[1] - edge, index))
+            edge = max(edge, region.box[3])
+        if not gaps:
+            raise ValueError("Overlapping reading regions")  # noqa: TRY003
+        _, split = max(gaps)
         pending.extend((ordered[split:], ordered[:split]))
     return result
 
@@ -829,9 +852,15 @@ class PdfSession:
             facts = self.ocr(image)
         except OcrError as error:
             raise self.fail(error.code, "ocr", page=index) from None
-        from pc_knowledge_base.pdf_coverage import structural_warnings, unique_warnings, visual_warnings
+        from pc_knowledge_base.pdf_coverage import (
+            ocr_text_candidates,
+            structural_warnings,
+            unique_warnings,
+            visual_warnings,
+        )
         from pc_knowledge_base.pdf_fusion import fuse_regions
 
+        facts = ocr_text_candidates(page, geometry, image, facts)
         obligations = visual_warnings(page, geometry, image, facts, native, index, text_pixels=text_pixels)
         del image, text_pixels
 

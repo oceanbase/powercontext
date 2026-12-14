@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Iterable
+from contextlib import closing
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError
 from typing import Annotated, Literal, Protocol
@@ -738,8 +739,12 @@ class ParserAdapter:
             raise ContentError(message)
 
     def preflight(self, data: bytes) -> PreflightCounts:
-        self.check_input_size(data)
-        counts = PreflightCounts() if self.count is None else self.count(data, self.capability.limits)
+        if self.session_factory is not None:
+            with closing(self.open_session(data)) as session:
+                counts = session.preflight()
+        else:
+            self.check_input_size(data)
+            counts = PreflightCounts() if self.count is None else self.count(data, self.capability.limits)
         counts.check(self.capability)
         return counts
 

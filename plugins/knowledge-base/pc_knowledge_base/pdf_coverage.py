@@ -22,6 +22,44 @@ import numpy as np
 from pc_knowledge_base.parser_contract import ParseWarning
 
 
+def ocr_text_candidates(page, geometry, image, facts):
+    """Keep a solid vector that triggered OCR as a graphics coverage obligation."""
+    import pypdfium2.raw as raw
+
+    if not any(fact.state == "recognized" for fact in facts):
+        return facts
+    objects = list(page.get_objects())
+    if not any(obj.type == raw.FPDF_PAGEOBJ_PATH for obj in objects):
+        return facts
+    height, width = image.shape[:2]
+    raster_objects = []
+    for obj in objects:
+        left, bottom, right, top = obj.get_bounds()
+        bounds = geometry.raster_bounds(((left, bottom), (right, top)), width, height)
+        raster_objects.append((obj.type, bounds))
+
+    def covers_solid_path(polygon):
+        xs, ys = zip(*polygon, strict=True)
+        left, top, right, bottom = min(xs), min(ys), max(xs), max(ys)
+        overlaps = (
+            (kind, (x1, y1, x2, y2))
+            for kind, (x1, y1, x2, y2) in raster_objects
+            if left < x2 and right > x1 and top < y2 and bottom > y1
+        )
+        only = next(overlaps, None)
+        # A label or image overlapping the candidate may supply actual text.
+        if only is None or only[0] != raw.FPDF_PAGEOBJ_PATH or next(overlaps, None) is not None:
+            return False
+        x1, y1, x2, y2 = only[1]
+        if not (left <= x1 and top <= y1 and right >= x2 and bottom >= y2):
+            return False
+        # Ignore the one-pixel antialiasing fringe around the painted bounds.
+        interior = image[y1 + 1 : y2 - 1, x1 + 1 : x2 - 1]
+        return bool(interior.size and np.any(interior[0, 0] < 250) and np.all(interior == interior[0, 0]))
+
+    return tuple(fact for fact in facts if fact.state != "recognized" or not covers_solid_path(fact.polygon))
+
+
 def visual_warnings(page, geometry, image, facts, native, index, *, text_pixels=None):
     from pc_knowledge_base.pdf import _requires_visual
 

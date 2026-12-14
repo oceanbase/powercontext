@@ -77,6 +77,16 @@ def test_native_pdf_restores_reading_order_paragraphs_and_source_pages():
     assert all(0 <= v <= 1 for b in document.blocks for p in page_geometry(b).canonical_polygon for v in p)
 
 
+@pytest.mark.parametrize("columns", [1, 2])
+def test_centered_heading_stays_above_body_columns(columns):
+    body = text("Left column", 30, 350)
+    if columns == 2:
+        body += text("Right column", 270, 355)
+    document = parse_pdf(pdf_bytes([body + text("Heading", 180, 450)]))
+    assert [block.text for block in document.blocks] == ["Heading", "Left column", "Right column"][: columns + 1]
+    assert document.coverage.covered == 1
+
+
 @pytest.mark.parametrize("rotation", [0, 90, 180, 270])
 def test_cropped_rotated_userunit_geometry_is_physical_points(rotation):
     builder = PdfBuilder()
@@ -103,6 +113,7 @@ def test_compressed_page_dictionary_preserves_physical_bounds():
 
 def test_actual_page_and_input_boundaries_preserve_observations():
     thousand = pdf_bytes([text("First page", 30, 450), *([""] * 999)])
+    assert ADAPTER.preflight(thousand).pages == 1000
     document = parse_pdf(thousand)
     assert len(document.pages) == document.coverage.covered == document.page_count == 1000
     too_many = pdf_bytes([text("First page", 30, 450), *([""] * 1000)])
@@ -125,6 +136,22 @@ def test_actual_page_and_input_boundaries_preserve_observations():
     assert caught.value.report is not None
     assert caught.value.report.limit_violation is not None
     assert caught.value.report.limit_violation.observed == 50_000_001
+
+
+def test_adapter_preflight_preserves_pdf_input_limit_details():
+    from dataclasses import replace
+
+    source = pdf_bytes([text("Body", 30, 450)])
+    limit = len(source) - 1
+    limits = ADAPTER.capability.limits.model_copy(update={"input_bytes": limit})
+    capability = ADAPTER.capability.model_copy(update={"limits": limits})
+    adapter = replace(ADAPTER, capability=capability)
+    with pytest.raises(ContentError) as caught:
+        adapter.preflight(source)
+    report = caught.value.report
+    assert report is not None and report.code == "pdf_input_limit"
+    assert report.limit_violation is not None
+    assert (report.limit_violation.observed, report.limit_violation.limit) == (len(source), limit)
 
 
 def test_underreported_page_count_cannot_hide_a_page():
@@ -677,8 +704,24 @@ def test_partially_broken_native_object_cannot_override_complete_real_ocr():
     )
     document = parse_pdf(pdf_bytes([text("ABCDE", 30, 450) + "100 200 20 80 re f"], to_unicode=cmap))
     assert [block.text for block in document.blocks] == ["ABCDE"]
-    assert "pdf_native_ocr_conflict" not in {warning.feature for warning in document.pages[0].warnings}
+    features = {warning.feature for warning in document.pages[0].warnings}
+    assert "pdf_native_ocr_conflict" not in features and "pdf_visual_content" in features
     assert read_parsed_document(serialize_parsed_document(document)) == document
+
+
+def test_ocr_candidate_over_solid_vector_keeps_a_graphics_gap(monkeypatch):
+    from pc_knowledge_base.pdf_ocr import OcrRegion, PdfOcr
+
+    def recognize(self, image):
+        height, width = image.shape[:2]
+        polygon = tuple((x * width, y * height) for x, y in ((0.24, 0.43), (0.31, 0.43), (0.31, 0.61), (0.24, 0.61)))
+        return (OcrRegion("_", 0.99, polygon, "recognized"),)
+
+    monkeypatch.setattr(PdfOcr, "__call__", recognize)
+    document = parse_pdf(pdf_bytes([text("Caption", 30, 450) + "100 200 20 80 re f"]))
+    assert [block.text for block in document.blocks] == ["Caption"]
+    assert document.coverage.covered == 0
+    assert {warning.feature for warning in document.pages[0].warnings} == {"pdf_visual_content"}
 
 
 def test_many_native_columns_do_not_depend_on_python_recursion_limit():
