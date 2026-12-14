@@ -50,10 +50,6 @@ To avoid burying Agents inside nested local/remote service accordions or extra t
 
 For independent configurations of the same host, use distinct local labels such as “Codex · Default” and “Codex · Work”. Show the selected configuration before an action. If the target is ambiguous, ask the user to confirm its location and block automatic changes.
 
-These prototypes use sample data and show Phase 2 controls. Usage times illustrate the presentation when reliable evidence exists.
-
-![Services and Agents with a recorded Codex match and MiniMax Code ready for setup](../../assets/rfc-3183/agents.png)
-
 ### 2. Agent cards show what happened with memory
 
 The first two hosts are **Codex and MiniMax Code**. Each card answers two questions first. Has this Agent used memory? What should I do next? When several services are available, the card also names the bound service.
@@ -69,8 +65,6 @@ The first two hosts are **Codex and MiniMax Code**. Each card answers two questi
 Only a successful operation attributable to this Agent and the target service counts as usage evidence. An empty search, existing configuration, an enabled switch, a passing probe or a reachable service cannot establish a memory match or prove the model used a result. Missing evidence leaves prior use unknown. Read-only discovery makes no extra network requests to populate the card.
 
 Phase 1 is read-only. In Phase 2 a separate switch enables or disables a configured plugin while preserving settings. Show only operations allowed by `supported_actions`. **View details** contains host and plugin versions, updates, service settings and health checks. Codex removal affects only PowerContext-managed files and registrations, preserving service data, memories, Spaces and bindings. Users confirm initial loading and remove the plugin inside MiniMax Code. Desktop omits automated removal for that host.
-
-![Enabled plugins with a confirmed match and unconfirmed usage respectively](../../assets/rfc-3183/waiting.png)
 
 ### 3. Layered Health Check and targeted one-click repair
 
@@ -96,8 +90,6 @@ For automatically fixable problems (such as credential URL mismatch, unsafe perm
    - Plugin packages come directly from Desktop's SHA-256-verified bundled/release artifacts rather than requiring local `git` or live GitHub access.
 3. **Post-action restart / new-session reminder**:
    - After install, upgrade, Switch toggle, repair, or service rebind, whenever the host does not hot-reload active chats (`requires_host_restart: true`), Desktop displays a clear reminder (for example, "Enabled. Open a new session or restart Codex for changes to take effect.").
-
-![MiniMax Code installation confirmation with the target service and expandable details](../../assets/rfc-3183/install.png)
 
 ### 5. When management is unavailable
 
