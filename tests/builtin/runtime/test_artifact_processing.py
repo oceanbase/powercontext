@@ -1103,19 +1103,27 @@ def test_reuse_preserves_assignment_identity_and_reaps_idle_children() -> None:
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux reuse experiment")
-@pytest.mark.parametrize("timeout", [False, True])
-def test_failed_acknowledgement_reaps_reused_worker(tmp_path, timeout) -> None:
+@pytest.mark.parametrize(
+    ("fault", "expected_error"),
+    [("missing", "missing_durable_acknowledgement"), ("timeout", "worker_timeout"), ("read", "processing_failed")],
+)
+def test_failed_acknowledgement_reaps_reused_worker(tmp_path, fault, expected_error) -> None:
     async def scenario() -> None:
         config = SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'ack.db'}")
         async with SQLiteProfile.open(config, tables=SHARED_TABLES) as profile:
-            await _request(profile.database, "scope-a")
-            launcher = _CapturingSpawnLauncher(_spawn_success, reuse=True)
+            marker = tmp_path / "flushed"
+            await _request(profile.database, str(marker))
+            launcher = _CapturingSpawnLauncher(_flush_on_exit, reuse=True)
 
             class Supervisor(ArtifactProcessingSupervisor):
                 async def _verify_acknowledgement(self, assignment):
-                    if timeout:
+                    if fault != "missing":
                         async with profile.database.transaction() as connection:
-                            await ArtifactProcessingIntentRepository().acknowledge(connection, "scope-a", BINDING, 1)
+                            await ArtifactProcessingIntentRepository().acknowledge(
+                                connection, assignment.scope_id, BINDING, 1
+                            )
+                        if fault == "read":
+                            raise RuntimeError("synthetic")
                         async with asyncio.timeout(0):
                             await asyncio.Event().wait()
                     await super()._verify_acknowledgement(assignment)
@@ -1132,8 +1140,10 @@ def test_failed_acknowledgement_reaps_reused_worker(tmp_path, timeout) -> None:
                         return supervisor.family_status["topic-memory"]["failed"] == 1
 
                     await _wait_until(failed, timeout_seconds=SPAWN_COMPLETION_TIMEOUT_SECONDS)
+                    assert supervisor.family_status["topic-memory"]["last_error"] == expected_error
                     assert launcher.process_pid is not None
                     _assert_child_reaped(launcher.process_pid)
+                    assert marker.exists()
             finally:
                 await launcher._launcher.drain_idle()
 

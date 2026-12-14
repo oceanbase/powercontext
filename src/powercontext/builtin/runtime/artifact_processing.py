@@ -661,7 +661,16 @@ class _ReusableHandle(_SpawnedWorkerHandle):
         with suppress(TimeoutError):
             async with asyncio.timeout(_SPAWN_SIGTERM_GRACE_SECONDS):
                 await asyncio.shield(self._start_join())
-        await self.terminate()
+        await super().terminate()
+
+    @override
+    async def terminate(self) -> None:
+        # A completed handle still owning the child is awaiting durable
+        # acknowledgement. Preserve its logs if verification is interrupted.
+        if self._completion is not None and not self._closed:
+            await self.retire()
+        else:
+            await super().terminate()
 
     @override
     async def wait(self, *, defer_reuse: bool = False) -> ArtifactProcessingWorkerCompletion:
