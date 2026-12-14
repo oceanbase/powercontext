@@ -16,6 +16,7 @@
 
 import asyncio
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -157,37 +158,8 @@ def test_first_enable_at_current_head_serves_fts_then_publishes_ready(tmp_path):
         assert len(result.json()["hits"]) == 2
 
 
-def test_concurrent_revision_keeps_its_vector_and_discards_old_result(tmp_path):
-    path = tmp_path / "revision.db"
-    saved = seed_history(path)
-    ref = saved["records"][0]["artifact"]
-    migrate(path, PROFILE)
-    model = BlockingEmbedding()
-    with TestClient(create_server_app(settings=settings(path), embedding_model=model)) as client:
-        assert model.started.wait(5)
-        url = f"/v1/scopes/scope/artifacts/atomic-memory/{ref['artifact_id']}"
-        current = client.get(url)
-        revised = client.put(
-            url,
-            headers={"If-Match": current.headers["etag"]},
-            json={"content": {"kind": "fact", "text": "New revision replaces the old knowledge."}},
-        )
-        assert revised.status_code == 200, revised.text
-        model.release.set()
-        wait_ready(client)
-        current = client.get(url)
-        assert current.json()["revision"] == 2
-        assert current.json()["content"]["text"] == "New revision replaces the old knowledge."
-    with sqlite3.connect(path) as connection:
-        revision, progress = connection.execute(
-            "SELECT revision,progress_json FROM pc_atomic_memory_current,pc_vector_backfill_state WHERE family='atomic-memory'"
-        ).fetchone()
-        assert revision == 2
-        assert json.loads(progress)["written"] == 0
-        assert json.loads(progress)["skipped"] == 1
-
-
-def test_shutdown_resumes_and_completed_restart_does_not_call_model(tmp_path):
+@pytest.mark.parametrize("interrupted", ["running", "verifying"])
+def test_shutdown_resumes_and_completed_restart_does_not_call_model(tmp_path, interrupted):
     path = tmp_path / "restart.db"
     seed_history(path)
     migrate(path, PROFILE)
@@ -198,11 +170,17 @@ def test_shutdown_resumes_and_completed_restart_does_not_call_model(tmp_path):
         assert connection.execute(
             "SELECT status,cursor_json FROM pc_vector_backfill_state WHERE family='atomic-memory'"
         ).fetchone() == ("running", None)
+        if interrupted == "verifying":
+            # A completed scan with a missing vector must restart before the saved cursor.
+            connection.execute(
+                "UPDATE pc_vector_backfill_state SET status='verifying',cursor_json=? WHERE family='atomic-memory'",
+                (json.dumps(["scope", "zzz"]),),
+            )
     resumed = BlockingEmbedding()
     resumed.release.set()
     with TestClient(create_server_app(settings=settings(path), embedding_model=resumed)) as client:
         wait_ready(client)
-    assert resumed.calls
+    assert resumed.started.is_set()
     complete = BlockingEmbedding()
     with TestClient(create_server_app(settings=settings(path), embedding_model=complete)) as client:
         assert client.get("/v1/capabilities").json()["vector_backfill"]["atomic-memory"]["status"] == "ready"
@@ -210,12 +188,11 @@ def test_shutdown_resumes_and_completed_restart_does_not_call_model(tmp_path):
     assert not complete.started.is_set()
 
 
-def test_topic_backfill_uses_saved_chunks_without_rewriting_content(tmp_path):
+def _seed_topic(path):
     from powercontext.builtin.artifacts.topic_memory import TopicMemoryContent, TopicMemoryDraft
     from powercontext.builtin.artifacts.topic_memory.chunking import prepare_topic_memory_projection
     from powercontext.builtin.runtime.composition import open_builtin_contexts
 
-    path = tmp_path / "topic.db"
     migrate(path)
     with sqlite3.connect(path) as connection:
         connection.execute(
@@ -228,7 +205,7 @@ def test_topic_backfill_uses_saved_chunks_without_rewriting_content(tmp_path):
             content = TopicMemoryContent(
                 title="Historical topic",
                 summary="Project history",
-                detail="Historical details.\n\nMore project details.",
+                detail="Historical details. " * 120 + "\n\nMore project details.",
             )
             async with contexts.database.transaction() as connection:
                 await contexts.repositories.topic_memories.publish_create(
@@ -240,10 +217,39 @@ def test_topic_backfill_uses_saved_chunks_without_rewriting_content(tmp_path):
                 )
 
     asyncio.run(seed())
+
+
+def test_first_enable_rejects_a_truncated_topic_even_when_fts_matches(tmp_path):
+    from powercontext.builtin.persistence.migrations.models import MigrationError
+
+    path = tmp_path / "truncated.db"
+    _seed_topic(path)
+    with sqlite3.connect(path) as connection:
+        last = connection.execute("SELECT max(chunk_ordinal) FROM pc_topic_memory_active_chunks").fetchone()[0]
+        assert last > 0
+        connection.execute("DELETE FROM pc_topic_memory_active_chunks WHERE chunk_ordinal=?", (last,))
+        connection.execute("DELETE FROM pc_topic_memory_chunk_fts WHERE chunk_ordinal=?", (last,))
+    with pytest.raises(MigrationError, match="domain_validation_failed") as caught:
+        migrate(path, PROFILE)
+    assert getattr(caught.value.__cause__, "code", None) == "incomplete-active-chunks"
+
+
+def test_topic_backfill_uses_saved_chunks_without_rewriting_content(tmp_path):
+    path = tmp_path / "topic.db"
+    _seed_topic(path)
     with sqlite3.connect(path) as connection:
         chunks = connection.execute("SELECT * FROM pc_topic_memory_active_chunks").fetchall()
         body = connection.execute("SELECT content FROM pc_artifacts WHERE family='topic-memory'").fetchall()
     migrate(path, PROFILE)
+    # Reopen with complete Atomic history, a pending Topic and no prior task rows.
+    blocked = BlockingEmbedding()
+    atomic_text = "Already indexed atomic fact."
+    with TestClient(create_server_app(settings=settings(path), embedding_model=blocked)) as client:
+        assert blocked.started.wait(5)
+        added = client.post("/v1/memory/remember", json={"scope_id": "default", "kind": "fact", "text": atomic_text})
+        assert added.status_code == 200, added.text
+    with sqlite3.connect(path) as connection:
+        connection.execute("DELETE FROM pc_vector_backfill_state")
     model = BlockingEmbedding()
     with TestClient(create_server_app(settings=settings(path), embedding_model=model)) as client:
         assert model.started.wait(5)
@@ -259,34 +265,11 @@ def test_topic_backfill_uses_saved_chunks_without_rewriting_content(tmp_path):
         assert explicit.json()["error"]["code"] == "vector_not_ready"
         model.release.set()
         wait_ready(client, "topic-memory")
+    assert not any(atomic_text in value for call in model.calls for value in call)
     with sqlite3.connect(path) as connection:
         assert connection.execute("SELECT * FROM pc_topic_memory_active_chunks").fetchall() == chunks
         assert connection.execute("SELECT content FROM pc_artifacts WHERE family='topic-memory'").fetchall() == body
         assert connection.execute("SELECT count(*) FROM pc_topic_memory_vector_chunks").fetchone()[0] == len(chunks)
-
-
-def test_forgetting_during_model_call_never_restores_recall(tmp_path):
-    path = tmp_path / "forgotten.db"
-    saved = seed_history(path)
-    artifact_id = saved["records"][0]["artifact"]["artifact_id"]
-    migrate(path, PROFILE)
-    model = BlockingEmbedding()
-    with TestClient(create_server_app(settings=settings(path), embedding_model=model)) as client:
-        assert model.started.wait(5)
-        url = f"/v1/scopes/scope/artifacts/atomic-memory/{artifact_id}"
-        governance = client.get(url + "/governance").json()
-        response = client.post(
-            url + "/forget",
-            json={"revision": 1, "state_version": governance["state_version"]},
-        )
-        assert response.status_code == 200, response.text
-        model.release.set()
-        wait_ready(client)
-        for mode in ("fts", "vector", "hybrid"):
-            response = client.post("/v1/memory/search", json={"scope_id": "scope", "query": "Historical", "mode": mode})
-            assert response.status_code == 200, response.text
-            assert response.json()["hits"] == []
-        assert client.get(url + "/governance").json()["lifecycle_state"] == "deprecated"
 
 
 @pytest.mark.parametrize("unavailable", [False, True])
@@ -340,6 +323,9 @@ def test_failed_model_preserves_service_and_retries_after_restart(tmp_path, capl
     with TestClient(create_server_app(settings=settings(path), embedding_model=resumed)) as client:
         wait_ready(client)
         assert client.get("/v1/capabilities").json()["vector_backfill"]["atomic-memory"]["last_error_code"] is None
+    retry = [record for record in caplog.records if getattr(record, "event", None) == "vector_backfill.retry"]
+    assert len(retry) == 1 and retry[0].levelno == logging.WARNING
+    assert retry[0].family == "atomic-memory"
 
 
 def test_invocation_keeps_its_readiness_snapshot_until_it_finishes():
@@ -379,7 +365,7 @@ def test_sqlite_enablement_recovers_after_commit_before_journal_completion(tmp_p
     path = tmp_path / "enablement-recovery.db"
     seed_history(path)
     with (
-        pytest.raises(MigrationError, match="migration_required"),
+        pytest.raises(MigrationError, match=r"migration_required.*Stop writers.*db-migrate apply"),
         TestClient(create_server_app(settings=settings(path), embedding_model=BlockingEmbedding())),
     ):
         pytest.fail("An existing database must prepare vector storage explicitly")

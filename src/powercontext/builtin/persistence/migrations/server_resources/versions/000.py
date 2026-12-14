@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add durable per-family historical vector backfill progress."""
+"""Add processing intent markers and durable vector backfill progress."""
 
 import json
 from pathlib import Path

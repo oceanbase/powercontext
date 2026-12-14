@@ -116,58 +116,50 @@ def test_sigkill_between_write_slices_preserves_cursor_and_avoids_recomputing_co
         vector_backfill_concurrency=concurrency,
         vector_backfill_write_pause_ms=10_000,
     )
-    context = multiprocessing.get_context("spawn")
-    port = _port()
-    process = context.Process(target=_serve, args=(config, port, str(tmp_path / "before.jsonl")))
-    process.start()
-    try:
-        with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=5) as client:
-            _wait_http(client, process)
-            wait_for(
-                lambda: (state := read_progress(path)) is not None and state["progress"]["written"] == 5,
-                timeout=45,
-            )
-            response = client.post(
-                "/v1/memory/search", json={"scope_id": "scope", "query": "Historical pipeline", "mode": "fts"}
-            )
-            assert response.status_code == 200 and response.json()["hits"], response.text
-        process.kill()
-        process.join(timeout=10)
-        assert process.exitcode == -signal.SIGKILL
-    finally:
-        if process.is_alive():
-            process.kill()
-            process.join(timeout=10)
-        process.close()
-    committed = read_progress(path)
-    assert committed["cursor"] == ["scope", records[4][0]]
-    assert committed["vectors"] == committed["progress"]["written"] == 5
-    assert committed["progress"]["processed"] == 5
+    assert_slice_recovery(tmp_path, config, "scope", records, lambda: read_progress(path), timeout=45)
 
-    resumed_calls = tmp_path / "after.jsonl"
-    config = config.model_copy(
-        update={"runtime": config.runtime.model_copy(update={"vector_backfill_write_pause_ms": 0})}
-    )
-    port = _port()
-    process = context.Process(target=_serve, args=(config, port, str(resumed_calls)))
-    process.start()
-    try:
-        with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=5) as client:
-            _wait_http(client, process, ready=True)
-            assert read_progress(path)["status"] == "completed"
-            found = client.post(
-                "/v1/memory/search", json={"scope_id": "scope", "query": "Historical pipeline", "mode": "vector"}
+
+def assert_slice_recovery(tmp_path, config, scope_id, records, progress, *, timeout):
+    # The embedded database cannot be opened by the parent until the Server exits.
+    checkpoint = tmp_path / "committed-slice.json"
+    context = multiprocessing.get_context("spawn")
+    for resumed in (False, True):
+        calls = tmp_path / ("after.jsonl" if resumed else "before.jsonl")
+        port = _port()
+        process = context.Process(target=_serve, args=(config, port, str(calls), None if resumed else str(checkpoint)))
+        process.start()
+        try:
+            with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=5) as client:
+                _wait_http(client, process, ready=resumed, timeout=timeout)
+                if not resumed:
+                    wait_for(checkpoint.exists, timeout=timeout)
+                response = client.post(
+                    "/v1/memory/search",
+                    json={"scope_id": scope_id, "query": "Historical pipeline", "mode": "vector" if resumed else "fts"},
+                )
+                assert response.status_code == 200 and response.json()["hits"], response.text
+            if not resumed:
+                process.kill()
+                process.join(timeout=10)
+                assert process.exitcode == -signal.SIGKILL
+        finally:
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=10)
+            if process.is_alive():
+                process.kill()
+                process.join(timeout=10)
+            process.close()
+
+        state = progress()
+        count = len(records) if resumed else 5
+        assert state["status"] == ("completed" if resumed else "running")
+        assert state["cursor"] == [scope_id, records[count - 1][0]]
+        assert state["vectors"] == state["progress"]["processed"] == state["progress"]["written"] == count
+        if resumed:
+            actual = [item for line in calls.read_text().splitlines() for item in json.loads(line)]
+            assert sorted(actual) == sorted(sha256(("fact\n" + text).encode()).hexdigest() for _, text in records[5:])
+        else:
+            config = config.model_copy(
+                update={"runtime": config.runtime.model_copy(update={"vector_backfill_write_pause_ms": 0})}
             )
-            assert found.status_code == 200 and found.json()["hits"], found.text
-    finally:
-        if process.is_alive():
-            process.terminate()
-            process.join(timeout=10)
-        if process.is_alive():
-            process.kill()
-            process.join(timeout=10)
-        process.close()
-    actual = {item for line in resumed_calls.read_text().splitlines() for item in json.loads(line)}
-    assert actual == {sha256(("fact\n" + text).encode()).hexdigest() for _, text in records[5:]}
-    final = read_progress(path)
-    assert final["vectors"] == final["progress"]["processed"] == final["progress"]["written"] == 20

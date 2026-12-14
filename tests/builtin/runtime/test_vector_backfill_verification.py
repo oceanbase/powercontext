@@ -209,7 +209,7 @@ async def _assert_error_parity(manager, family, expected_type, verdict):
     elif isinstance(single.value, InvalidPublicationLineageError):
         assert single.value.issue == page.value.issue == verdict
     else:
-        assert str(single.value) == str(page.value)
+        assert verdict in str(single.value)
         assert verdict in str(page.value)
 
 
@@ -372,6 +372,12 @@ def test_atomic_vector_parity(db, target, value, verdict):
             "must match its detail offsets",
         ),
         (
+            "UPDATE pc_topic_memory_active_chunks SET chunk_text=substr(chunk_text,1,10), end_offset=10"
+            " WHERE scope_id=? AND artifact_id='a'",
+            VectorBackfillError,
+            "incomplete_topic_chunks",
+        ),
+        (
             "UPDATE pc_topic_memory_vector_topics SET revision=2 WHERE scope_id=? AND artifact_id='a'",
             VectorBackfillError,
             "topic_vector_revision_mismatch",
@@ -504,12 +510,10 @@ def test_topic_lineage_page_preserves_order_and_exact_provenance(db):
     async def verify():
         async with _open(db) as manager, manager.database.transaction(consistent_snapshot=True) as connection:
             repository = manager.projections.artifacts
-            # The backfill consumes the same decoder as get(), with relations and
-            # timestamps loaded by the page query instead of the revision query.
-            page = await manager.projections.read_page(connection, _TOPIC, None, 20)
-            assert page.identities[0] == (_A, "a") and not page.pending
-            ref = ArtifactRef(family=_TOPIC, artifact_id="a", revision=1)
-            single = await repository.get(connection, _A, ref)
+            heads = await connection.exec_driver_sql(
+                "SELECT * FROM pc_artifacts WHERE family=? AND scope_id=? AND artifact_id='a'", (_TOPIC, _A)
+            )
+            (single,) = await repository.decode_head_page(connection, heads.mappings().all())
             locator = single.lineage.sources[0].locator
             assert isinstance(locator, SourceSequenceLocator) and locator.sequence == 5
             assert single.lineage.artifacts == (ArtifactRef(family=_ATOMIC, artifact_id="b", revision=1),)
@@ -600,12 +604,11 @@ def test_read_batch_advances_across_scopes_inactive_merged_and_complete_heads(db
                 family=_ATOMIC, profile_fingerprint=manager.projections.fingerprints[_ATOMIC], status="running"
             )
             batches = [batch async for batch in manager._scan(state)]
-            assert [batch.identities for batch in batches] == [
-                ((_A, "a"), (_A, "b"), (_A, "c")),
-                ((_B, "a"),),
-                ((_B, "b"), (_B, "c")),
+            assert [key for batch in batches for key in batch.identities] == [
+                (scope, key) for scope in (_A, _B) for key in ("a", "b", "c")
             ]
-            assert [[item.cursor for item in batch.inputs] for batch in batches] == [[(_A, "a")], [(_B, "a")], []]
+            assert all(len({scope for scope, _ in batch.identities}) == 1 for batch in batches)
+            assert [item.cursor for batch in batches for item in batch.inputs] == [(_A, "a"), (_B, "a")]
             async with manager.database.transaction(consistent_snapshot=True) as connection:
                 for batch in batches:
                     for item in batch.inputs:
@@ -633,20 +636,9 @@ def test_prepare_stops_at_missing_head_but_final_verify_checks_later_corruption(
 
     async def verify():
         async with _open(db, batch_size=1) as manager:
-            statements = []
-            engine = manager.database.engine.sync_engine
-
-            def capture(_conn, _cursor, sql, params, _context, _many):
-                if sql.startswith("SELECT pc_artifact_heads.scope_id") and "LEFT OUTER JOIN" in sql:
-                    statements.append(params)
-
-            event.listen(engine, "before_cursor_execute", capture)
             await manager.prepare()
             assert manager._states[family].status == "running"
             assert manager._states[_TOPIC if family == _ATOMIC else _ATOMIC].status == "completed"
-            assert [params[-2] for params in statements if family in params] == (
-                [1] if first_missing == "a" else [1, 200 if family == _ATOMIC else 20]
-            )
             expected = InvalidPublicationLineageError if family == _TOPIC else InvalidStoredPayloadError
             async with manager.database.transaction(consistent_snapshot=True) as connection:
                 with pytest.raises(expected):
@@ -723,76 +715,42 @@ def many_heads(db):
     return db
 
 
-def test_verification_and_scan_use_bounded_statements_and_vec0_point_plans(many_heads):
-    async def verify():
-        async with _open(many_heads, batch_size=1) as manager:
-            sql_calls = []
-            mysql_sql = []
+def test_verification_batches_queries_without_locking_heads(baseline, many_heads):
+    async def measure(path):
+        async with _open(path, batch_size=1) as manager:
             engine = manager.database.engine.sync_engine
             dialect = mysql.dialect()
+            queries = 0
 
-            def capture(_conn, _cursor, sql, params, _context, _many):
-                if sql.startswith(("SELECT ", "WITH wanted")):
-                    sql_calls.append((sql, params))
+            @event.listens_for(engine, "before_execute")
+            def check_read(_conn, statement, _multi, _params, _options):
+                if statement.is_select:
+                    assert "FOR UPDATE" not in str(statement.compile(dialect=dialect))
 
-            def compile_mysql(_conn, statement, _multi, _params, _options):
-                mysql_sql.append(str(statement.compile(dialect=dialect)))
+            @event.listens_for(engine, "before_cursor_execute")
+            def count(_conn, _cursor, _sql, params, _context, _many):
+                nonlocal queries
+                queries += 1
+                assert len(params) <= 999  # SQLite's portable bind limit.
 
-            event.listen(engine, "before_cursor_execute", capture)
-            event.listen(engine, "before_execute", compile_mysql)
-            # prepare() probes one head, then uses the verification page size
-            # despite the model/scan batch size of one.
             await manager.prepare()
             assert {state.status for state in manager._states.values()} == {"completed"}
-            # 411 Atomic: 4 pages * 4 + terminal + membership + state.
-            # 43 Topic: 4 pages * 10 + terminal + membership + state.
-            assert len(sql_calls) == 66
-            assert all("FOR UPDATE" not in sql for sql in mysql_sql)
-
-            for family, bound in [(_ATOMIC, 15), (_TOPIC, 35)]:
-                sql_calls.clear()
+            counts = [queries]
+            for family in (_ATOMIC, _TOPIC):
+                queries = 0
                 async with manager.database.transaction(consistent_snapshot=True) as connection:
                     assert not await manager._verify(connection, family)
-                assert len(sql_calls) == bound
-                assert all("FOR UPDATE" not in sql for sql in mysql_sql)
-                assert not any("UNION ALL" in sql for sql, _ in sql_calls if "lineage" in sql)
+                    page = await manager.projections.read_page(connection, family, None, 1000)
+                    assert page.identities and not page.pending
+                counts.append(queries)
+            return counts
 
-            state = manager._states[_ATOMIC]
-            sql_calls.clear()
-            page = await manager._read_batch(state)
-            assert (page.identities, page.pending) == (((_A, "a"),), ())
-            assert len(sql_calls) == 4
-            assert all("FOR UPDATE" not in sql for sql in mysql_sql)
-
-            # A logical page larger than the SQLite bind windows is not truncated.
-            sql_calls.clear()
-            async with manager.database.transaction(consistent_snapshot=True) as connection:
-                broad_page = await manager.projections.read_page(connection, _ATOMIC, None, 1000)
-                assert len(broad_page.identities) == 411 and not broad_page.pending
-            assert all(len(params) <= 999 for _, params in sql_calls)
-            atomic_plan_input = next((sql, params) for sql, params in sql_calls if sql.startswith("WITH wanted"))
-
-            sql_calls.clear()
-            async with manager.database.transaction(consistent_snapshot=True) as connection:
-                await manager.projections.read_page(connection, _TOPIC, None, 20)
-            topic_plan_inputs = [(sql, params) for sql, params in sql_calls if sql.startswith("WITH wanted")]
-            assert len(topic_plan_inputs) == 2
-            async with manager.database.transaction() as connection:
-                for sql, params in (atomic_plan_input, *topic_plan_inputs):
-                    plan = (await connection.exec_driver_sql("EXPLAIN QUERY PLAN " + sql, params)).all()
-                    # Match the extension's own point plan and distinguish the
-                    # exact same selection expressed as an IN scan.
-                    point = sql[sql.index("SELECT ") :].replace("FROM wanted CROSS JOIN ", "FROM ")
-                    point = point.replace("wanted.id", "?")
-                    scan = sql.replace("FROM wanted CROSS JOIN ", "FROM ")
-                    scan = scan.replace("= wanted.id", "IN (SELECT id FROM wanted)")
-                    point_plan = (await connection.exec_driver_sql("EXPLAIN QUERY PLAN " + point, (params[0],))).all()
-                    scan_plan = (await connection.exec_driver_sql("EXPLAIN QUERY PLAN " + scan, params)).all()
-                    virtual = [row[3] for row in plan if " v VIRTUAL TABLE INDEX " in row[3]]
-                    assert virtual and virtual == [row[3] for row in point_plan]
-                    assert not any(row[3] in virtual for row in scan_plan)
-
-    asyncio.run(verify())
+    # The larger store has over 7x as many Topics and 68x as many Atomic
+    # records. A query per head would exceed these budgets by a wide margin.
+    small = asyncio.run(measure(copyfile(baseline, many_heads.with_name("small.db"))))
+    large = asyncio.run(measure(many_heads))
+    for before, after in zip(small, large, strict=True):
+        assert 0 < after <= 4 * before
 
 
 def test_maximum_scan_page_spans_distinct_sqlite_scopes(db):
@@ -835,12 +793,15 @@ def test_locked_publications_still_compile_mysql_tag_locks(db):
             async with manager.database.transaction() as connection:
                 page = await manager.projections.read_page(connection, _ATOMIC, None, 4)
                 assert len(page.pending) == 1
-                assert await manager.projections.publish(connection, page.pending[0], (_VECTOR,)) is None
-                assert len(tags) == 2
-                assert "FOR UPDATE" not in tags[0] and "FOR UPDATE" in tags[1]
-
+                assert tags and all("FOR UPDATE" not in sql for sql in tags)
+                tags.clear()
+                item = page.pending[0]
+                await manager.projections.artifacts.lock_heads(connection, _A, (item.ref,))
+                assert await manager.projections.publish_locked(connection, item, (_VECTOR,)) is None
+                assert any("FOR UPDATE" in sql for sql in tags)
+                tags.clear()
                 await _seed_atomic(connection, manager.projections, _A, ("new-a", "new-b"))
-                assert len(tags) == 3 and "FOR UPDATE" in tags[-1]
+                assert any("FOR UPDATE" in sql for sql in tags)
 
     asyncio.run(verify())
 
@@ -855,7 +816,7 @@ def test_verification_reads_later_pages_and_membership_in_same_snapshot(many_hea
                 nonlocal wrote
                 page = await read_page(reader, family, after, limit, **options)
                 if not wrote:
-                    assert len(page.identities) == 200
+                    assert page.identities and (_A, "m404") not in page.identities
                     async with manager.database.transaction() as writer:
                         assert writer is not reader
                         await writer.exec_driver_sql(

@@ -36,6 +36,7 @@ from powercontext.builtin.artifacts.atomic_memory import AtomicMemory
 from powercontext.builtin.artifacts.memory.canonical import canonical_json
 from powercontext.builtin.artifacts.search import analyze_text
 from powercontext.builtin.artifacts.topic_memory import TopicMemory, TopicMemoryChunk, TopicMemoryProjection
+from powercontext.builtin.artifacts.topic_memory.chunking import chunks_cover_detail
 from powercontext.builtin.persistence.artifact_governance import decode_artifact_governance
 from powercontext.builtin.persistence.artifacts import ArtifactRepository
 from powercontext.builtin.persistence.atomic_memory import _atomic_state
@@ -47,7 +48,6 @@ from powercontext.builtin.persistence.atomic_memory_index import (
     load_atomic_memory_tags,
     load_verification_tags,
 )
-from powercontext.builtin.persistence.errors import RepositoryNotFoundError
 from powercontext.builtin.persistence.tables import (
     ARTIFACT_HEADS_TABLE as HEADS,
 )
@@ -469,7 +469,7 @@ class BackfillProjections:
             raise VectorBackfillError("topic_projection_mismatch")
         if active["title"] != content.title or active["summary"] != content.summary:
             raise VectorBackfillError("topic_projection_mismatch")
-        return TopicMemoryProjection(
+        projection = TopicMemoryProjection(
             content=content,
             chunks=tuple(
                 TopicMemoryChunk(
@@ -483,6 +483,9 @@ class BackfillProjections:
             ),
             topic_searchable_text=analyze_text(f"{content.title}\n{content.summary}"),
         )
+        if not chunks_cover_detail(content.detail, ((c.start_offset, c.end_offset) for c in projection.chunks)):
+            raise VectorBackfillError("incomplete_topic_chunks")
+        return projection
 
     @staticmethod
     def _topic_input(scope_id, ref, generation, projection, complete) -> BackfillInput:
@@ -572,14 +575,10 @@ class BackfillProjections:
             if extra.first() is not None:
                 raise VectorBackfillError("orphan_atomic_vector")
 
-    async def publish(
+    async def publish_locked(
         self, connection, original: BackfillInput, vectors: tuple[tuple[float, ...], ...]
     ) -> SkipReason | None:
         """Return a skip reason when the locked head no longer needs this computation."""
-        try:
-            await self.artifacts.lock_heads(connection, original.scope_id, (original.ref,))
-        except RepositoryNotFoundError:
-            return "ineligible"
         current = await self.read(
             connection,
             cast(VectorFamily, original.ref.family),

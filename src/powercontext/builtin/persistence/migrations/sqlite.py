@@ -227,7 +227,7 @@ class SQLiteMigrationRunner:
         from .connections import BackendIdentity
         from .locking import assert_no_local_migration
         from .mysql import require_completed_domain_maintenance
-        from .vector_profile import read_embedding_profile
+        from .vector_profile import read_embedding_profile, require_matching_embedding_profile
 
         if self.bundle.readiness_scope != "server":
             raise MigrationError("unsupported_target", "Admission requires the complete Server bundle.")
@@ -242,10 +242,7 @@ class SQLiteMigrationRunner:
         with self._connect(read_only=True, snapshot=snapshot) as connection:
             profile = self.bundle.vector_profile.profile if self.bundle.vector_profile is not None else None
             stored = read_embedding_profile(connection)
-            if stored is None and profile is not None:
-                raise MigrationError("migration_required", "Prepare vector storage with db-migrate before startup.")
-            if stored != profile:
-                raise MigrationError("embedding_profile_mismatch", "Configuration differs from managed storage.")
+            require_matching_embedding_profile(stored, profile)
             plan = self._inspect(connection, backup_policy="skip", service=None, shared_database=False)
             if plan.state != "ready":
                 raise MigrationError("migration_required", "Explicit full Server maintenance is required.")
@@ -441,15 +438,15 @@ class SQLiteMigrationRunner:
             )
         ):
             from .vector_enablement import full_text_bundle
-            from .vector_profile import read_embedding_profile
+            from .vector_profile import read_embedding_profile, require_matching_embedding_profile
 
             configured = None if self.bundle.vector_profile is None else self.bundle.vector_profile.profile
             stored = read_embedding_profile(connection)
             if stored is None and configured is not None:
                 self._vector_target = self.bundle
                 self.bundle = full_text_bundle(self.bundle)
-            elif stored != configured:
-                raise MigrationError("embedding_profile_mismatch", "Configuration differs from managed storage.")
+            else:
+                require_matching_embedding_profile(stored, configured)
         fingerprint = digest(
             sqlite_inventory(connection, exclude=_CONTROL_NAMES | frozenset(self.bundle.retained_objects))
         )

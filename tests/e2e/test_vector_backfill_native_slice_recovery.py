@@ -16,11 +16,8 @@
 
 import asyncio
 import json
-import multiprocessing
 import signal
-from hashlib import sha256
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -34,9 +31,8 @@ from powercontext.server.factory import create_server_app
 from powercontext.server.settings import McpConfig, ServerSettings
 from tests.builtin.persistence import test_mysql_migration_runner as native_migrations
 from tests.builtin.persistence.test_mysql_migration_runner import _apply, _full_server_runner
-from tests.builtin.runtime.test_vector_backfill_pipeline import wait_for
 from tests.builtin.runtime.test_vector_online_backfill import PROFILE
-from tests.e2e.test_vector_backfill_slice_recovery import _port, _serve, _wait_http
+from tests.e2e.test_vector_backfill_slice_recovery import assert_slice_recovery
 
 backend = native_migrations.backend
 
@@ -49,7 +45,12 @@ def _progress(backend):
         vectors = connection.exec_driver_sql(
             "SELECT count(*) FROM pc_atomic_memory_current WHERE embedding IS NOT NULL"
         ).scalar_one()
-        return state[0], json.loads(state[1]), json.loads(state[2]), vectors
+        return {
+            "status": state[0],
+            "cursor": json.loads(state[1]),
+            "progress": json.loads(state[2]),
+            "vectors": vectors,
+        }
 
     return backend.connections().run(read)
 
@@ -102,61 +103,4 @@ def test_native_sigkill_between_write_slices_resumes_committed_cursor(backend, t
             )
         }
     )
-    context = multiprocessing.get_context("spawn")
-    checkpoint = tmp_path / "committed-slice.json"
-    port = _port()
-    process = context.Process(
-        target=_serve,
-        args=(config, port, str(tmp_path / "before.jsonl"), str(checkpoint)),
-    )
-    process.start()
-    try:
-        with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=5) as client:
-            _wait_http(client, process, timeout=90)
-            wait_for(checkpoint.exists, timeout=90)
-            response = client.post(
-                "/v1/memory/search", json={"scope_id": scope_id, "query": "Historical pipeline", "mode": "fts"}
-            )
-            assert response.status_code == 200 and response.json()["hits"], response.text
-        process.kill()
-        process.join(timeout=10)
-        assert process.exitcode == -signal.SIGKILL
-    finally:
-        if process.is_alive():
-            process.kill()
-            process.join(timeout=10)
-        process.close()
-    # The embedded engine is opened only after the Server process is dead.
-    status, cursor, progress, vectors = _progress(backend)
-    assert status == "running"
-    assert cursor == [scope_id, records[4][0]]
-    assert progress["processed"] == progress["written"] == vectors == 5
-
-    config = config.model_copy(
-        update={"runtime": config.runtime.model_copy(update={"vector_backfill_write_pause_ms": 0})}
-    )
-    resumed_calls = tmp_path / "after.jsonl"
-    port = _port()
-    process = context.Process(target=_serve, args=(config, port, str(resumed_calls)))
-    process.start()
-    try:
-        with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=5) as client:
-            _wait_http(client, process, ready=True, timeout=90)
-            found = client.post(
-                "/v1/memory/search", json={"scope_id": scope_id, "query": "Historical pipeline", "mode": "vector"}
-            )
-            assert found.status_code == 200 and found.json()["hits"], found.text
-    finally:
-        if process.is_alive():
-            process.terminate()
-            process.join(timeout=10)
-        if process.is_alive():
-            process.kill()
-            process.join(timeout=10)
-        process.close()
-    actual = {item for line in resumed_calls.read_text().splitlines() for item in json.loads(line)}
-    assert actual == {sha256(("fact\n" + text).encode()).hexdigest() for _, text in records[5:]}
-    status, cursor, progress, vectors = _progress(backend)
-    assert status == "completed"
-    assert cursor == [scope_id, records[-1][0]]
-    assert progress["processed"] == progress["written"] == vectors == 20
+    assert_slice_recovery(tmp_path, config, scope_id, records, lambda: _progress(backend), timeout=90)

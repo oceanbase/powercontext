@@ -143,6 +143,7 @@ def prepare_server_storage(settings, *, injected_embedding=False, embedding_prof
         return
     if database.kind == "oceanbase":
         from .connections import MaintenanceConnections
+        from .vector_profile import require_matching_embedding_profile
 
         def verify(connection, identity, guard):
             if connection is None or "pc_schema_revision" not in inspect(connection).get_table_names():
@@ -151,10 +152,7 @@ def prepare_server_storage(settings, *, injected_embedding=False, embedding_prof
                 )
             bundle = check_server_layout(connection)
             stored = bundle.vector_profile.profile if bundle.vector_profile is not None else None
-            if stored is None and profile is not None:
-                raise MigrationError("migration_required", "Prepare vector storage with db-migrate before startup.")
-            if stored != profile:
-                raise MigrationError("embedding_profile_mismatch", "Server configuration differs from managed storage.")
+            require_matching_embedding_profile(stored, profile)
             check_server_schema(connection)
 
         MaintenanceConnections(database).run(verify)

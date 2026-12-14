@@ -76,6 +76,7 @@ class _Evidence(BaseModel):
     compatibility_pending: dict[str, Any] | None = None
     compatibility_rebuild: dict[str, Any] | None = None
     compatibility_processing_counter: bool = False
+    compatibility_processing_markers: tuple[str, ...] = ()
     compatibility_complete: bool = True
 
     @model_validator(mode="after")
@@ -86,6 +87,8 @@ class _Evidence(BaseModel):
             raise ValueError("Historical conversion requires its original definitions and checkpoint")  # noqa: TRY003
         if self.compatibility_processing_counter and self.compatibility_complete:
             raise ValueError("The temporary Processing counter must be removed before adoption")  # noqa: TRY003
+        if self.compatibility_processing_markers and self.compatibility_complete:
+            raise ValueError("The temporary Processing markers must be removed before adoption")  # noqa: TRY003
         if self.compatibility_pending is not None:
             pending = self.compatibility_pending
             if (
@@ -697,7 +700,7 @@ class MySQLMigrationRunner:
             and (evidence is None or evidence.state == "complete" or evidence.embedding_enablement is not None)
         ):
             from .vector_enablement import full_text_bundle
-            from .vector_profile import read_embedding_profile
+            from .vector_profile import read_embedding_profile, require_matching_embedding_profile
 
             configured = None if selected.vector_profile is None else selected.vector_profile.profile
             stored = None
@@ -708,12 +711,12 @@ class MySQLMigrationRunner:
             ):
                 stored = read_embedding_profile(connection)
             if configured is not None and (stored is None or enablement_ddl):
-                if stored is not None and stored != configured:
-                    raise MigrationError("embedding_profile_mismatch", "Configuration differs from managed storage.")
+                if stored is not None:
+                    require_matching_embedding_profile(stored, configured)
                 self._vector_target = selected
                 selected = full_text_bundle(selected)
-            elif stored != configured:
-                raise MigrationError("embedding_profile_mismatch", "Configuration differs from managed storage.")
+            else:
+                require_matching_embedding_profile(stored, configured)
         if selected is not self.bundle:
             self._load_bundle(selected)
         if (

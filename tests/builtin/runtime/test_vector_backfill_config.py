@@ -80,7 +80,8 @@ def test_explicit_settings_override_backend_defaults_independently():
         vector_backfill_commit_max_vectors=3,
         vector_backfill_write_pause_ms=0,
     )
-    resolved = resolve_vector_backfill_config("sqlite", runtime, InferenceConfig())
+    config = BuiltinConfig(runtime=runtime, inference=InferenceConfig(embedding_batch_size=1))
+    resolved = resolve_vector_backfill_config("sqlite", config.runtime, config.inference)
     assert resolved.model_dump() == {
         "concurrency": 4,
         "requests_per_second": 2.5,
@@ -119,13 +120,6 @@ def test_explicit_token_limit_over_model_capacity_rejects_configuration():
             runtime=RuntimeConfig(vector_backfill_request_max_tokens=201),
             inference=InferenceConfig(embedding_input_tokens_per_batch_limit=200),
         )
-
-
-def test_explicit_backfill_items_can_exceed_online_batch_size():
-    config = BuiltinConfig(
-        runtime=RuntimeConfig(vector_backfill_request_max_items=5), inference=InferenceConfig(embedding_batch_size=1)
-    )
-    assert resolve_vector_backfill_config("sqlite", config.runtime, config.inference).request_max_items == 5
 
 
 @pytest.mark.parametrize(
@@ -167,6 +161,25 @@ def test_server_env_overrides_preserve_automatic_controls(monkeypatch):
     assert settings.runtime.vector_backfill_request_max_items is None
 
 
+def _embedding_transport(requests):
+    def handler(request):
+        inputs = json.loads(request.content)["input"]
+        requests.append(inputs)
+        return httpx2.Response(
+            200,
+            json={
+                "data": [
+                    {"index": index, "embedding": [1.0, 0.0], "object": "embedding"} for index in range(len(inputs))
+                ],
+                "object": "list",
+                "model": "test-model",
+                "usage": {"prompt_tokens": len(inputs), "total_tokens": len(inputs)},
+            },
+        )
+
+    return httpx2.MockTransport(handler)
+
+
 @pytest.mark.parametrize("instrumentation_mode", ["none", "embedder", "wrapped_model"])
 def test_backfill_adapter_does_not_split_requests_or_change_online_batching(instrumentation_mode):
     requests = []
@@ -181,27 +194,11 @@ def test_backfill_adapter_does_not_split_requests_or_change_online_batching(inst
         include_model_request_parameters=False,
     )
 
-    def handler(request):
-        body = json.loads(request.content)
-        requests.append(body["input"])
-        return httpx2.Response(
-            200,
-            json={
-                "data": [
-                    {"index": index, "embedding": [1.0, 0.0], "object": "embedding"}
-                    for index in range(len(body["input"]))
-                ],
-                "object": "list",
-                "model": "test-model",
-                "usage": {"prompt_tokens": len(body["input"]), "total_tokens": len(body["input"])},
-            },
-        )
-
     async def report(purpose, operation, usage):
         reports.append((purpose, usage.requests))
 
     async def scenario():
-        async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http_client:
+        async with httpx2.AsyncClient(transport=_embedding_transport(requests)) as http_client:
             sdk = AsyncOpenAI(api_key="test-key", http_client=http_client, max_retries=2)
             model = OpenAIEmbeddingModel("test-model", provider=OpenAIProvider(openai_client=sdk))
             embedder = (
@@ -271,21 +268,8 @@ def test_backfill_adapter_preserves_transport_privacy_checks():
         targets={"embedding": UpstreamProfile(endpoint=endpoint, model="test-model", protocol="openai-embeddings")},
     )
 
-    def handler(request):
-        body = json.loads(request.content)
-        requests.append(body["input"])
-        return httpx2.Response(
-            200,
-            json={
-                "data": [{"index": 0, "embedding": [1.0, 0.0], "object": "embedding"}],
-                "object": "list",
-                "model": "test-model",
-                "usage": {"prompt_tokens": 1, "total_tokens": 1},
-            },
-        )
-
     async def scenario():
-        transport = ProtectedAsyncTransport(protection, transport=httpx2.MockTransport(handler))
+        transport = ProtectedAsyncTransport(protection, transport=_embedding_transport(requests))
         async with httpx2.AsyncClient(transport=transport) as http_client:
             sdk = AsyncOpenAI(
                 api_key="test-key", base_url="https://embedding.invalid/v1", http_client=http_client, max_retries=0
@@ -355,28 +339,12 @@ def test_configured_server_backfill_uses_independent_batching(tmp_path, monkeypa
     migrate(path, profile)
     captured = []
 
-    def handler(request):
-        body = json.loads(request.content)
-        captured.append(body["input"])
-        return httpx2.Response(
-            200,
-            json={
-                "data": [
-                    {"index": index, "embedding": [1.0, 0.0], "object": "embedding"}
-                    for index in range(len(body["input"]))
-                ],
-                "object": "list",
-                "model": "test-model",
-                "usage": {"prompt_tokens": len(body["input"]), "total_tokens": len(body["input"])},
-            },
-        )
-
     def provider_factory(base_url, headers, *, workload, resources):
         def provider(name):
             if name == "test":
                 return _NonOpenAIProvider()
             sdk = AsyncOpenAI(
-                api_key="test-key", http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+                api_key="test-key", http_client=httpx2.AsyncClient(transport=_embedding_transport(captured))
             )
             resources.push_async_callback(sdk.close)
             return OpenAIProvider(openai_client=sdk)

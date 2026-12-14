@@ -38,6 +38,7 @@ from powercontext.builtin.inference.errors import (
     InvalidInferenceOutputError,
 )
 from powercontext.builtin.inference.usage import bind_usage_reporter
+from powercontext.builtin.persistence.errors import RepositoryNotFoundError
 from powercontext.builtin.persistence.vector_backfill import (
     VECTOR_FAMILIES,
     BackfillCursor,
@@ -56,10 +57,10 @@ logger = logging.getLogger(__name__)
 _VERIFY_PAGE_SIZE = {"atomic-memory": 200, "topic-memory": 20}
 
 
-def _log_progress(family, event):
+def _log_progress(family, event, *, level=logging.INFO):
     log_safely(
         logger,
-        logging.INFO,
+        level,
         "Historical vector backfill state changed",
         extra={"event": event, "operation": "vector_backfill", "unit": "stage", "outcome": "success", "family": family},
     )
@@ -152,7 +153,7 @@ class VectorBackfillManager:
                 state = state.model_copy(update={"status": "running", "last_error_code": None})
                 async with self.database.transaction() as connection:
                     await self.repository.save(connection, state)
-                _log_progress(family, "vector_backfill.retry")
+                _log_progress(family, "vector_backfill.retry", level=logging.WARNING)
             self._publish(state)
 
     @asynccontextmanager
@@ -391,34 +392,59 @@ class VectorBackfillManager:
         return state
 
     async def _commit_slice(self, state, identities, values, ineligible):
-        async with self._write_transaction() as connection:
-            written = 0
-            reasons = Counter(state.progress.skip_reasons)
-            for identity in identities:
-                result = values.get(identity)
-                if result is None:
-                    reason = "ineligible" if identity in ineligible else "complete"
-                else:
-                    item, vectors = result
-                    reason = await self.projections.publish(connection, item, vectors)
-                if reason is None:
-                    written += 1
-                else:
-                    reasons[reason] += 1
-            progress = state.progress.model_copy(
-                update={
-                    "processed": state.progress.processed + len(identities),
-                    "written": state.progress.written + written,
-                    "skipped": state.progress.skipped + len(identities) - written,
-                    "skip_reasons": dict(reasons),
-                }
-            )
-            state = state.model_copy(update={"cursor": identities[-1], "progress": progress})
-            await self.repository.save(connection, state)
-        self._publish(state)
+        # A batch never crosses a Scope. Acquire the entire slice in deterministic
+        # order before any projection reads or writes, including on a retry.
+        scope_id = identities[0][0]
+        pending = {key: values[key] for key in identities if key in values}
+        while True:
+            try:
+                async with self._write_transaction() as connection:
+                    if pending:
+                        refs = [item.ref for item, _ in pending.values()]
+                        await self.projections.artifacts.lock_heads(connection, scope_id, refs)
+                    committed = await self._write_locked_slice(connection, state, identities, pending, ineligible)
+                break
+            except RepositoryNotFoundError as error:
+                if error.kind != "artifact-head" or not isinstance(error.identity, tuple):
+                    raise
+                scope, family, artifact_id = error.identity
+                key = (scope, artifact_id)
+                if family != state.family or key not in pending:
+                    raise
+                # The transaction rolled back. Reuse model results for surviving
+                # heads and count the deletion only when the whole slice commits.
+                del pending[key]
+                ineligible = ineligible | {key}
+        self._publish(committed)
         # Both transaction and shared SQLite writer lock have been released.
         if self.config.write_pause_ms:
             await asyncio.sleep(self.config.write_pause_ms / 1000)
+        return committed
+
+    async def _write_locked_slice(self, connection, state, identities, values, ineligible):
+        written = 0
+        reasons = Counter(state.progress.skip_reasons)
+        for identity in identities:
+            result = values.get(identity)
+            if result is None:
+                reason = "ineligible" if identity in ineligible else "complete"
+            else:
+                item, vectors = result
+                reason = await self.projections.publish_locked(connection, item, vectors)
+            if reason is None:
+                written += 1
+            else:
+                reasons[reason] += 1
+        progress = state.progress.model_copy(
+            update={
+                "processed": state.progress.processed + len(identities),
+                "written": state.progress.written + written,
+                "skipped": state.progress.skipped + len(identities) - written,
+                "skip_reasons": dict(reasons),
+            }
+        )
+        state = state.model_copy(update={"cursor": identities[-1], "progress": progress})
+        await self.repository.save(connection, state)
         return state
 
     async def _compute(self, candidates):

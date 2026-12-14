@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Add vector backfill progress through the shared resumable DDL executor."""
+"""Add processing intent markers and durable vector backfill progress."""
 
 from alembic import context
 

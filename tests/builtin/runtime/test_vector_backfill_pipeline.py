@@ -22,6 +22,7 @@ import threading
 import time
 
 import pytest
+import sqlite_vec
 from fastapi.testclient import TestClient
 
 from powercontext.builtin.artifacts.topic_memory import TopicMemoryContent, TopicMemoryDraft
@@ -216,14 +217,17 @@ def test_failed_earlier_job_preserves_committed_prefix_and_cancels_later_request
     assert read_progress(path)["vectors"] == 20
 
 
-def test_parallel_backfill_preserves_new_revision_and_forget_during_model_requests(tmp_path):
+@pytest.mark.parametrize("concurrency", [1, 3])
+def test_backfill_preserves_new_revision_and_forget_during_model_requests(tmp_path, concurrency):
     path = tmp_path / "concurrent-changes.db"
     records = seed_pipeline_history(path, 10)
+    config = pipeline_settings(path, vector_backfill_concurrency=concurrency)
     model = GroupedEmbedding(records)
-    with TestClient(create_server_app(settings=pipeline_settings(path), embedding_model=model)) as client:
+    with TestClient(create_server_app(settings=config, embedding_model=model)) as client:
         try:
             assert model.started[0].wait(5)
-            assert model.started[1].wait(5)
+            if concurrency > 1:
+                assert model.started[1].wait(5)
             revised_id = records[0][0]
             revised_url = f"/v1/scopes/scope/artifacts/atomic-memory/{revised_id}"
             current = client.get(revised_url)
@@ -233,7 +237,7 @@ def test_parallel_backfill_preserves_new_revision_and_forget_during_model_reques
                 json={"content": {"kind": "fact", "text": "Replacement knowledge with a different vector."}},
             )
             assert updated.status_code == 200, updated.text
-            forgotten_id = records[5][0]
+            forgotten_id = records[5 if concurrency > 1 else 1][0]
             forgotten_url = f"/v1/scopes/scope/artifacts/atomic-memory/{forgotten_id}"
             governance = client.get(forgotten_url + "/governance").json()
             forgotten = client.post(
@@ -243,11 +247,17 @@ def test_parallel_backfill_preserves_new_revision_and_forget_during_model_reques
         finally:
             model.release_all()
         wait_ready(client)
-        found = client.post(
-            "/v1/memory/search", json={"scope_id": "scope", "query": "Historical pipeline", "mode": "vector"}
-        )
-        assert found.status_code == 200, found.text
-        assert forgotten_id not in json.dumps(found.json()["hits"])
+        current = client.get(revised_url).json()
+        assert current["revision"] == 2
+        assert current["content"]["text"] == "Replacement knowledge with a different vector."
+        assert client.get(forgotten_url + "/governance").json()["lifecycle_state"] == "deprecated"
+        for mode in ("fts", "vector", "hybrid"):
+            found = client.post(
+                "/v1/memory/search",
+                json={"scope_id": "scope", "query": "Historical pipeline", "mode": mode, "limit": 20},
+            )
+            assert found.status_code == 200 and found.json()["hits"], found.text
+            assert forgotten_id not in json.dumps(found.json()["hits"])
     with sqlite3.connect(path) as connection:
         revision, vector = connection.execute(
             "SELECT revision,embedding FROM pc_atomic_memory_current WHERE artifact_id=?", (revised_id,)
@@ -260,10 +270,34 @@ def test_parallel_backfill_preserves_new_revision_and_forget_during_model_reques
     assert state["progress"]["skip_reasons"] == {"changed": 1, "ineligible": 1}
     resumed = GroupedEmbedding(records)
     resumed.release_all()
-    with TestClient(create_server_app(settings=pipeline_settings(path), embedding_model=resumed)) as client:
+    with TestClient(create_server_app(settings=config, embedding_model=resumed)) as client:
         wait_ready(client)
     assert not any(value in resumed.groups for call in resumed.calls for value in call)
     assert read_progress(path)["progress"] == state["progress"]
+
+
+def test_deleted_heads_do_not_block_survivors_in_the_same_slice(tmp_path):
+    path = tmp_path / "deleted.db"
+    records = seed_pipeline_history(path, 5)
+    model = GroupedEmbedding(records)
+    with TestClient(create_server_app(settings=pipeline_settings(path), embedding_model=model)) as client:
+        try:
+            assert model.started[0].wait(5)
+            with sqlite3.connect(path) as connection:
+                connection.enable_load_extension(True)
+                sqlite_vec.load(connection)
+                connection.enable_load_extension(False)
+                for key, _ in records[1:3]:
+                    connection.execute("DELETE FROM pc_atomic_memory_current WHERE artifact_id=?", (key,))
+                    connection.execute("DELETE FROM pc_artifact_heads WHERE artifact_id=?", (key,))
+        finally:
+            model.release_all()
+        wait_ready(client)
+    state = read_progress(path)
+    assert state["vectors"] == state["progress"]["written"] == 3
+    assert state["progress"]["skip_reasons"] == {"ineligible": 2}
+    assert state["cursor"] == ["scope", records[-1][0]]
+    assert sum(text in model.groups for call in model.calls for text in call) == len(records)
 
 
 def test_model_free_scan_ranges_still_advance_checkpoint_after_concurrent_revisions(tmp_path):
@@ -383,6 +417,34 @@ def test_topic_exceeding_commit_budget_is_not_published_until_all_requests_finis
             connection.execute("SELECT * FROM pc_topic_memory_active_chunks ORDER BY chunk_ordinal").fetchall()
             == chunks
         )
+
+
+def test_topic_revised_during_backfill_keeps_only_its_new_chunk_vectors(tmp_path):
+    from tests.builtin.runtime.test_vector_online_backfill import BlockingEmbedding
+
+    path = tmp_path / "topic-revision.db"
+    seed_pipeline_history(path, 0, topic=True)
+    model = BlockingEmbedding()
+    url = "/v1/scopes/scope/artifacts/topic-memory/topic-history"
+    with TestClient(create_server_app(settings=pipeline_settings(path), embedding_model=model)) as client:
+        try:
+            assert model.started.wait(5)
+            current = client.get(url)
+            revised = client.put(
+                url,
+                headers={"If-Match": current.headers["etag"]},
+                json={"content": {"title": "Revised", "summary": "Update", "detail": "One short replacement."}},
+            )
+            assert revised.status_code == 200, revised.text
+        finally:
+            model.release.set()
+        wait_ready(client, "topic-memory")
+    assert read_progress(path, "topic-memory")["progress"]["skip_reasons"] == {"changed": 1}
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("SELECT revision FROM pc_topic_memory_vector_topics").fetchall() == [(2,)]
+        assert connection.execute("SELECT revision,chunk_ordinal FROM pc_topic_memory_vector_chunks").fetchall() == [
+            (2, 0)
+        ]
 
 
 def test_model_concurrency_limit_is_shared_across_families(tmp_path):
