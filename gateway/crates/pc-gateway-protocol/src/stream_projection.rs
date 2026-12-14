@@ -170,11 +170,14 @@ impl StreamProjection {
         self.omitted = true;
     }
 
-    fn accepts_data(&mut self, name: &str) -> bool {
+    fn accepts_data(&mut self, name: &str, data: impl Read) -> bool {
         if self.done {
             self.invalidate();
         } else if name == "error" {
-            // A named SSE error can carry plain text.
+            // A named error can carry a final JSON usage snapshot or plain text.
+            if let Some(usage) = Self::event_usage(data) {
+                self.usage = Some(usage);
+            }
             self.provider_error();
         } else {
             return true;
@@ -182,10 +185,28 @@ impl StreamProjection {
         false
     }
 
+    /// Read only the usage envelope of one complete SSE event, skipping model output.
+    pub fn event_usage(data: impl Read) -> Option<Value> {
+        #[derive(Deserialize)]
+        struct Response {
+            usage: Option<Value>,
+        }
+        #[derive(Deserialize)]
+        struct Event {
+            usage: Option<Value>,
+            response: Option<Response>,
+        }
+        let event: Event = serde_json::from_reader(data).ok()?;
+        event
+            .usage
+            .filter(Value::is_object)
+            .or_else(|| event.response?.usage.filter(Value::is_object))
+    }
+
     /// Accept one blank-line-terminated SSE event. A later cumulative usage
     /// replaces an earlier value. Never sum snapshots or infer missing usage.
     pub fn event(&mut self, name: &str, data: &[u8]) {
-        if !self.accepts_data(name) {
+        if !self.accepts_data(name, data) {
             return;
         }
         if data == b"[DONE]" {
@@ -310,13 +331,13 @@ impl StreamProjection {
 
     /// Preserve small protocol facts even when the event cannot be retained.
     /// Deserialization skips the large model text and output fields in the reader.
-    pub fn metadata_only(&mut self, name: &str, input: impl Read) {
+    pub fn metadata_only(&mut self, name: &str, mut input: impl Read) {
         self.omitted = true;
         self.chat.clear();
         self.chat_header = Value::Null;
         self.responses = ResponsesProjection::default();
         self.retained = 0;
-        if !self.accepts_data(name) {
+        if !self.accepts_data(name, &mut input) {
             return;
         }
         let Ok(fields) = serde_json::from_reader::<_, EventFacts>(input) else {

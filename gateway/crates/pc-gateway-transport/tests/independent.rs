@@ -13,7 +13,8 @@
 // limitations under the License.
 
 use pc_gateway_transport::{
-    AdmittedSend, LiveOutput, ReqwestTransport, SendOutcome, Transport, TransportObservation,
+    AdmittedSend, LiveOutput, ReqwestTransport, SendIndeterminateReason, SendOutcome, Transport,
+    TransportObservation,
 };
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -114,6 +115,7 @@ async fn giant_event_still_delivers_and_counts_usage_when_retention_is_unavailab
         "chat/completions",
         &wire,
         Some(live),
+        false,
     );
     let read = async {
         let mut body = Vec::new();
@@ -140,6 +142,7 @@ async fn independent_stream(
     path: &str,
     wire: &str,
     live: Option<LiveOutput>,
+    interrupted: bool,
 ) -> (SendOutcome, TransportObservation) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -151,7 +154,7 @@ async fn independent_stream(
         }
         let head = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n",
-            wire.len()
+            wire.len() + usize::from(interrupted)
         );
         socket.write_all(head.as_bytes()).await.unwrap();
         socket.write_all(wire.as_bytes()).await.unwrap();
@@ -218,6 +221,7 @@ async fn explicit_errors_finish_live_delivery_without_completing_the_model_step(
                 path,
                 wire,
                 Some(live),
+                false,
             )
             .await;
             let mut bytes = Vec::new();
@@ -254,6 +258,7 @@ async fn buffered_chat_keeps_the_original_sse_and_projects_one_completion() {
             "chat/completions",
             WIRE,
             None,
+            false,
         )
         .await;
         let SendOutcome::Delivered(raw) = outcome else {
@@ -280,4 +285,40 @@ async fn buffered_chat_keeps_the_original_sse_and_projects_one_completion() {
         drop((raw, observation));
         assert_eq!(budget.available_permits(), kib);
     }
+}
+
+#[tokio::test]
+async fn interrupted_buffered_chat_preserves_only_the_last_complete_usage_event() {
+    let wire = concat!(
+        "\u{feff}data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10}}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":17,\r\n",
+        "data: \"completion_tokens\":5,\"prompt_tokens_details\":{\"cached_tokens\":8}}}\r\n\r\n",
+        "data: {\"usage\":{\"prompt_tokens\":99}}\n"
+    );
+    let (outcome, observation) = independent_stream(
+        ReqwestTransport::default(),
+        "chat/completions",
+        wire,
+        None,
+        true,
+    )
+    .await;
+    assert!(matches!(
+        outcome,
+        SendOutcome::IncompleteResponse {
+            reason: SendIndeterminateReason::LostAfterHandoff,
+            status: 200,
+            ..
+        }
+    ));
+    assert_eq!(
+        observation.stream_usage,
+        Some(json!({
+            "prompt_tokens":17,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":8}
+        }))
+    );
+    assert_eq!(observation.stream_complete, Some(false));
+    assert!(observation.stream_terminal.is_none());
+    assert!(observation.stream_projection.is_none());
 }

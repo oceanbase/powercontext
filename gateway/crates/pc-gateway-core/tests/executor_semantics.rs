@@ -5887,3 +5887,105 @@ async fn independent_capture_resplits_after_refusal_but_never_after_a_possible_c
         }
     }
 }
+
+#[tokio::test]
+async fn independent_capture_retries_only_limit_discovery_and_preserves_order() {
+    use axum::{
+        http::StatusCode,
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::time::Duration;
+    use tokio::{
+        sync::{mpsc, Notify},
+        time::timeout,
+    };
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let resume = Arc::new(Notify::new());
+    let retry = resume.clone();
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let calls = lookups.clone();
+    let limits = get(move || async move {
+        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({})));
+        }
+        retry.notified().await;
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({"source_content_max_chars":512})),
+        )
+    });
+    let capture = post(
+        move |Json(batch): Json<CaptureContentSourcesRequest>| async move {
+            let status = if batch
+                .sources
+                .iter()
+                .any(|s| s.content.chars().count() > 512)
+            {
+                StatusCode::UNPROCESSABLE_ENTITY
+            } else {
+                StatusCode::ACCEPTED
+            };
+            tx.send(batch.sources).unwrap();
+            (status, Json(serde_json::json!({})))
+        },
+    );
+    let app = Router::new()
+        .route("/v1/source-limits", limits)
+        .route("/v1/sources/content/batch", capture);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let core = pc_gateway_core::HttpGateClient::with_token(
+        format!("http://{}", listener.local_addr().unwrap()),
+        None,
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let responses = (0..3).map(|_| chat_final_response("answer")).collect();
+    let (_, renderer, transport, _) = harness(vec![], responses, 1);
+    let executor = Executor::new(core, TransportRef(transport.clone()), NonZeroU32::MIN)
+        .with_independent(true)
+        .with_core_enforcement(false);
+    let renderer = RendererRef(renderer);
+    let run = |id: &str, text: &str| {
+        let mut turn = tool_loop_call(text, 0, false);
+        turn.conversation_id = Some(id.to_owned());
+        turn.inject_context = false;
+        turn.sediment = true;
+        turn.capture_prefix = true;
+        executor.run(request_control(), turn, &renderer, &NoopEvidenceSink)
+    };
+
+    timeout(Duration::from_secs(5), async {
+        assert!(matches!(
+            run("a", &"x".repeat(1500)).await,
+            ManagedOutcome::Released { .. }
+        ));
+        let rejected = rx.recv().await.unwrap();
+        assert_eq!(rejected.len(), 1);
+        for (id, text) in [("a", "next"), ("b", "other")] {
+            assert!(matches!(
+                run(id, text).await,
+                ManagedOutcome::Released { .. }
+            ));
+        }
+        assert!(rx.recv().await.unwrap()[0].content.contains("other"));
+        resume.notify_one();
+        executor.drain_captures().await;
+        let split = rx.recv().await.unwrap();
+        assert!(split.len() > 1 && split.iter().all(|s| s.content.chars().count() <= 512));
+        let prefix = &rejected[0].metadata.as_ref().unwrap()["prefix_handle"];
+        assert!(prefix.is_string());
+        assert_eq!(
+            split.last().unwrap().metadata.as_ref().unwrap()["prefix_handle"],
+            *prefix
+        );
+        assert!(rx.recv().await.unwrap()[0].content.contains("next"));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(executor.capture_stats().accepted, 3);
+        assert_eq!(lookups.load(Ordering::SeqCst), 2);
+        assert_eq!(transport.sends.lock().unwrap().len(), 3);
+    })
+    .await
+    .unwrap();
+    server.abort();
+}

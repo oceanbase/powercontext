@@ -168,7 +168,6 @@ impl Telemetry {
             connection: OnceLock::new(),
             cache_usage: OnceLock::new(),
             connection_failure: Mutex::new(None),
-            omitted_turn: OnceLock::new(),
             admitted: AtomicBool::new(false),
             blocked_by_core: AtomicBool::new(false),
             completed: OnceLock::new(),
@@ -226,7 +225,6 @@ pub(crate) struct ModelCall {
     connection: OnceLock<pc_gateway_core::ExecutionObservation>,
     cache_usage: OnceLock<(Option<u64>, Option<u64>)>,
     connection_failure: Mutex<Option<&'static str>>,
-    pub(crate) omitted_turn: OnceLock<Arc<crate::steering::OmittedTurn>>,
     admitted: AtomicBool,
     blocked_by_core: AtomicBool,
     completed: OnceLock<(&'static str, u32, u64, &'static str)>,
@@ -424,12 +422,6 @@ pub(crate) const TERMINAL_LABELS: [&str; 11] = [
 ];
 
 impl EvidenceSink for ModelCall {
-    fn record_turn_finished(&self) {
-        if let Some(turn) = self.omitted_turn.get() {
-            turn.finish();
-        }
-    }
-
     fn record_protocol_completion(&self, complete: bool) {
         if self.protocol.set(complete).is_ok() {
             let result = if complete { "complete" } else { "incomplete" };

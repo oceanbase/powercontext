@@ -40,11 +40,8 @@ pub trait GateClient: Send + Sync {
 
     /// Optional discovery used only after a deterministic capture-size rejection.
     fn source_limits(&self) -> impl Future<Output = Result<serde_json::Value, GateError>> + Send {
-        async {
-            Err(GateError::GateUnavailable(
-                "source limits unavailable".into(),
-            ))
-        }
+        // An embedded client without discovery has no new limit to advertise.
+        async { Ok(serde_json::json!({})) }
     }
 
     /// PREPARE_CONTEXT：检索并装配注入内容（智力全在 Core；网关只放置）。

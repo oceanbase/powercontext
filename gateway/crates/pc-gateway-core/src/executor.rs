@@ -363,6 +363,22 @@ where
         self
     }
 
+    /// Avoid computing headerless history IDs solely for guidance on the common path.
+    pub fn has_guidance_omissions(&self) -> bool {
+        self.replays.has_omissions()
+    }
+
+    /// Keep optional guidance omitted for the lifetime of the original turn snapshot.
+    pub fn omitted_guidance_anchor(
+        &self,
+        scope: &str,
+        id: &str,
+        request: &CanonicalRequest,
+        exceeds: bool,
+    ) -> Option<u64> {
+        self.replays.omitted_anchor(scope, id, request, exceeds)
+    }
+
     pub fn capture_stats(&self) -> CaptureStats {
         self.captures.snapshot()
     }
@@ -656,7 +672,7 @@ where
                     &call.scope_id,
                     id,
                     anchor,
-                    kind == TurnKind::ToolContinuation,
+                    (kind == TurnKind::ToolContinuation).then_some(&pristine_request),
                 )
             });
         let list_key = renderer.message_list_key();
@@ -1006,7 +1022,7 @@ where
                     && recording.stream_complete() != Some(false);
                 if let Some(branch) = &mut branch {
                     if recording.stream_complete().unwrap_or(state.complete) {
-                        branch.terminal = Some(terminal);
+                        branch.finish(terminal, state.tool);
                     }
                 }
                 if terminal {

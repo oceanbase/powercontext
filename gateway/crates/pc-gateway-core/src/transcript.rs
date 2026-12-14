@@ -23,6 +23,7 @@
 //! 每段都是独立的 Source，整个回合在一个批次中提交。
 
 use crate::capture_coverage::declaration;
+use crate::replay_cache::fingerprint;
 use crate::turn_message::last_user_index;
 use pc_gateway_protocol::{CanonicalMessage, CanonicalRequest, Role, SseFramer};
 use serde::Serialize;
@@ -105,11 +106,56 @@ fn is_responses(list_key: &str) -> bool {
     list_key == pc_gateway_protocol::RESPONSES_LIST_KEY
 }
 
+/// A model step can request several tools in a single reply. Use the last
+/// call in that step as its branch identity, independent of tool result order.
+pub(crate) fn parent_tool(request: &CanonicalRequest) -> Option<u64> {
+    let mut result = None;
+    for message in request.messages.iter().rev() {
+        match message.role {
+            Role::User => break,
+            Role::Assistant => {
+                if let Some(calls) = &message.tool_calls {
+                    return calls.last()?.get("id")?.as_str().map(fingerprint);
+                }
+            }
+            Role::Tool => {
+                if let Some(id) = &message.tool_call_id {
+                    result.get_or_insert_with(|| fingerprint(id));
+                } else if let [item] = message.content.as_slice() {
+                    match classify(item) {
+                        ItemKind::ClientCall => {
+                            return item
+                                .get("call_id")
+                                .or_else(|| item.get("id"))?
+                                .as_str()
+                                .map(fingerprint)
+                        }
+                        ItemKind::CallOutput => {
+                            if let Some(id) = item
+                                .get("call_id")
+                                .or_else(|| item.get("approval_request_id"))
+                                .and_then(Value::as_str)
+                            {
+                                result.get_or_insert_with(|| fingerprint(id));
+                            }
+                        }
+                        ItemKind::Message if item["role"] == "user" => break,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    result
+}
+
 /// Inspect terminal metadata without making another full copy of text, images or tool arguments.
 #[derive(Default)]
 pub(crate) struct ResponseState {
     pub complete: bool,
     pub terminal: bool,
+    pub tool: Option<u64>,
 }
 
 pub(crate) fn response_state(bytes: &[u8], list_key: &str) -> ResponseState {
@@ -124,6 +170,12 @@ pub(crate) fn response_state(bytes: &[u8], list_key: &str) -> ResponseState {
         #[serde(rename = "type")]
         kind: Option<String>,
         role: Option<String>,
+        id: Option<String>,
+        call_id: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Tool {
+        id: Option<String>,
     }
     #[derive(serde::Deserialize)]
     struct Choice {
@@ -132,7 +184,7 @@ pub(crate) fn response_state(bytes: &[u8], list_key: &str) -> ResponseState {
     }
     #[derive(serde::Deserialize)]
     struct Message {
-        tool_calls: Option<Vec<serde::de::IgnoredAny>>,
+        tool_calls: Option<Vec<Tool>>,
         function_call: Option<serde::de::IgnoredAny>,
     }
     let Ok(response) = serde_json::from_slice::<Response>(bytes) else {
@@ -159,7 +211,20 @@ pub(crate) fn response_state(bytes: &[u8], list_key: &str) -> ResponseState {
                         )
                     })
             });
-        ResponseState { complete, terminal }
+        let tool = response.output.as_ref().and_then(|items| {
+            let item = items.iter().rev().find(|item| {
+                classify_type(item.kind.as_deref().unwrap_or("message")) == ItemKind::ClientCall
+            })?;
+            item.call_id
+                .as_deref()
+                .or(item.id.as_deref())
+                .map(fingerprint)
+        });
+        ResponseState {
+            complete,
+            terminal,
+            tool,
+        }
     } else {
         let Some(choice) = response
             .choices
@@ -174,7 +239,16 @@ pub(crate) fn response_state(bytes: &[u8], list_key: &str) -> ResponseState {
             && choice.message.as_ref().is_some_and(|m| {
                 m.function_call.is_none() && m.tool_calls.as_ref().is_none_or(Vec::is_empty)
             });
-        ResponseState { complete, terminal }
+        let tool = choice
+            .message
+            .as_ref()
+            .and_then(|m| m.tool_calls.as_ref()?.last()?.id.as_deref())
+            .map(fingerprint);
+        ResponseState {
+            complete,
+            terminal,
+            tool,
+        }
     }
 }
 

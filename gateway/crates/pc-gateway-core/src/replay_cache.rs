@@ -22,8 +22,9 @@
 use crate::turn_message::last_user_index;
 use pc_gateway_protocol::CanonicalRequest;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, VecDeque};
-use std::hash::Hasher;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Mutex as AsyncMutex;
 type TurnKey = (String, String, u64);
@@ -35,14 +36,34 @@ struct ActiveTurn {
     preparing: Arc<AsyncMutex<()>>,
     calls: usize,
     answered: bool,
-    needs_continuation: bool,
+    forked: bool,
+    pending: HashSet<Option<u64>>,
+    // A client can consume a streamed tool call while its HTTP body is still open.
+    consumed: HashSet<Option<u64>>,
+}
+
+enum BranchCompletion {
+    Answer,
+    Tool(Option<u64>),
 }
 
 pub(crate) struct ReplayBranch<'a> {
     cache: &'a ReplayCache,
     key: TurnKey,
     pub preparing: Arc<AsyncMutex<()>>,
-    pub terminal: Option<bool>,
+    continuing: bool,
+    completed: Option<BranchCompletion>,
+    parent: Option<u64>,
+}
+
+impl ReplayBranch<'_> {
+    pub fn finish(&mut self, terminal: bool, tool: Option<u64>) {
+        self.completed = Some(if terminal {
+            BranchCompletion::Answer
+        } else {
+            BranchCompletion::Tool(tool)
+        });
+    }
 }
 
 impl Drop for ReplayBranch<'_> {
@@ -51,17 +72,43 @@ impl Drop for ReplayBranch<'_> {
         let Some(turn) = active.get_mut(&self.key) else {
             return;
         };
-        match self.terminal {
-            Some(true) => turn.answered = true,
-            Some(false) => turn.needs_continuation = true,
-            None => {} // An interrupted request cannot finish a turn.
+        if let Some(completion) = self.completed.take() {
+            if self.continuing {
+                if !turn.pending.remove(&self.parent) {
+                    // A projection omitted under memory pressure may have no ID.
+                    turn.pending.remove(&None);
+                }
+                if turn.calls > 1 {
+                    turn.consumed.insert(self.parent);
+                }
+            }
+            match completion {
+                BranchCompletion::Answer => turn.answered = true,
+                BranchCompletion::Tool(tool) => {
+                    if !turn.consumed.contains(&tool) {
+                        turn.pending.insert(tool);
+                    }
+                }
+            }
         }
         turn.calls -= 1;
         if turn.calls == 0 {
-            // Keep the registration lock through removal, so a late completion
-            // cannot retire a new snapshot created under the same anchor.
-            if turn.answered && !turn.needs_continuation {
-                self.cache.forget(&self.key.0, &self.key.1, self.key.2);
+            // Persist distinct forks with the bounded snapshot, not in the in-flight map.
+            let (scope, id, anchor) = &self.key;
+            if turn.answered && turn.pending.is_empty() {
+                self.cache.forget(scope, id, *anchor);
+            } else if let Some(entry) = lock(&self.cache.entries)
+                .iter_mut()
+                .find(|e| e.scope_id == *scope && e.conversation_id == *id && e.anchor == *anchor)
+            {
+                // A single linear tool loop does not need ID matching. Some clients
+                // rewrite IDs when rebuilding history. Track identities across HTTP
+                // gaps only once there are distinct outstanding branches.
+                entry.pending = if turn.forked || turn.pending.len() > 1 {
+                    std::mem::take(&mut turn.pending)
+                } else {
+                    HashSet::new()
+                };
             }
             active.remove(&self.key);
         }
@@ -89,12 +136,15 @@ struct Entry {
     /// `None` 表示 Core 返回空上下文：同样复用，不重复检索。
     prepared: Option<PreparedBlock>,
     expires_ms: u64,
+    pending: HashSet<Option<u64>>,
+    omitted_model: Option<u64>,
 }
 
 #[derive(Default)]
 pub(crate) struct ReplayCache {
     active: Mutex<HashMap<TurnKey, ActiveTurn>>,
     entries: Mutex<VecDeque<Entry>>,
+    has_omissions: AtomicBool,
 }
 
 /// 消息锚点：截至最后一条用户消息（含）的原始消息摘要；没有用户消息时为 `None`。
@@ -117,28 +167,85 @@ pub fn message_anchor(request: &CanonicalRequest) -> Option<u64> {
     Some(digest.0.finish())
 }
 
+// Retain fingerprints only. Tool call IDs never enter turn content or evidence.
+pub(crate) fn fingerprint(id: &str) -> u64 {
+    let mut digest = DefaultHasher::new();
+    id.hash(&mut digest);
+    digest.finish()
+}
+
 impl ReplayCache {
+    pub(crate) fn has_omissions(&self) -> bool {
+        self.has_omissions.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn omitted_anchor(
+        &self,
+        scope: &str,
+        id: &str,
+        request: &CanonicalRequest,
+        exceeds: bool,
+    ) -> Option<u64> {
+        let model = fingerprint(&request.model);
+        if !exceeds {
+            let entries = lock(&self.entries);
+            if !entries.iter().any(|e| {
+                e.omitted_model == Some(model) && e.scope_id == scope && e.conversation_id == id
+            }) {
+                self.has_omissions.store(
+                    entries.iter().any(|e| e.omitted_model.is_some()),
+                    Ordering::Release,
+                );
+                return None;
+            }
+        }
+        let anchor = message_anchor(request)?;
+        let mut entries = lock(&self.entries);
+        if exceeds {
+            let entry = Self::entry(&mut entries, scope, id, anchor, None, u64::MAX);
+            entry.omitted_model = Some(model);
+            self.has_omissions.store(true, Ordering::Release);
+            return Some(anchor);
+        }
+        entries
+            .iter()
+            .any(|e| {
+                e.scope_id == scope
+                    && e.conversation_id == id
+                    && e.anchor == anchor
+                    && e.omitted_model == Some(model)
+            })
+            .then_some(anchor)
+    }
+
     pub(crate) fn branch(
         &self,
         scope: &str,
         id: &str,
         anchor: u64,
-        continuing: bool,
+        continuation: Option<&CanonicalRequest>,
     ) -> ReplayBranch<'_> {
+        let parent = continuation.and_then(crate::transcript::parent_tool);
         let key = (scope.to_owned(), id.to_owned(), anchor);
         let mut active = lock(&self.active);
         let turn = active.entry(key.clone()).or_default();
-        if continuing && turn.needs_continuation {
-            // A continuation may arrive while an earlier sibling is still running.
-            turn.needs_continuation = false;
-            turn.answered = false;
+        if turn.calls == 0 {
+            if let Some(entry) = lock(&self.entries)
+                .iter_mut()
+                .find(|e| e.scope_id == scope && e.conversation_id == id && e.anchor == anchor)
+            {
+                turn.pending = std::mem::take(&mut entry.pending);
+                turn.forked = !turn.pending.is_empty();
+            }
         }
         turn.calls += 1;
         ReplayBranch {
             cache: self,
             key,
             preparing: turn.preparing.clone(),
-            terminal: None,
+            continuing: continuation.is_some(),
+            parent,
+            completed: None,
         }
     }
 
@@ -189,11 +296,30 @@ impl ReplayCache {
         prepared: Option<PreparedBlock>,
         expires_ms: u64,
     ) -> Option<PreparedBlock> {
-        let mut entries = lock(&self.entries);
-        if let Some(existing) = entries.iter().find(|e| {
+        Self::entry(
+            &mut lock(&self.entries),
+            scope_id,
+            conversation_id,
+            anchor,
+            prepared,
+            expires_ms,
+        )
+        .prepared
+        .clone()
+    }
+
+    fn entry<'a>(
+        entries: &'a mut VecDeque<Entry>,
+        scope_id: &str,
+        conversation_id: &str,
+        anchor: u64,
+        prepared: Option<PreparedBlock>,
+        expires_ms: u64,
+    ) -> &'a mut Entry {
+        if let Some(index) = entries.iter().position(|e| {
             e.scope_id == scope_id && e.conversation_id == conversation_id && e.anchor == anchor
         }) {
-            return existing.prepared.clone();
+            return &mut entries[index];
         }
         let same_conversation =
             |e: &Entry| e.scope_id == scope_id && e.conversation_id == conversation_id;
@@ -209,10 +335,12 @@ impl ReplayCache {
             scope_id: scope_id.into(),
             conversation_id: conversation_id.into(),
             anchor,
-            prepared: prepared.clone(),
+            prepared,
             expires_ms,
+            pending: HashSet::new(),
+            omitted_model: None,
         });
-        prepared
+        entries.back_mut().expect("an entry was just inserted")
     }
 }
 

@@ -133,6 +133,44 @@ pub(crate) struct EventStream {
 }
 
 impl EventStream {
+    /// The buffered reply has already failed. Reuse its storage to join data
+    /// lines, retaining neither a second body nor a transcript of partial output.
+    pub fn interrupted_usage(body: &mut [u8]) -> Option<serde_json::Value> {
+        let mut start = if body.starts_with(b"\xef\xbb\xbf") {
+            3
+        } else {
+            0
+        };
+        let mut written = 0;
+        let mut latest = None;
+        while let Some(len) = body[start..]
+            .iter()
+            .position(|b| matches!(b, b'\r' | b'\n'))
+        {
+            let end = start + len;
+            if start == end {
+                // EOF and a partial data line never dispatch an event.
+                if let Some(usage) = StreamProjection::event_usage(&body[..written]) {
+                    latest = Some(usage);
+                }
+                written = 0;
+            } else if let Some(data) = body[start..end].strip_prefix(b"data:") {
+                let size = data.strip_prefix(b" ").unwrap_or(data).len();
+                if written != 0 {
+                    body[written] = b'\n';
+                    written += 1;
+                }
+                body.copy_within(end - size..end, written);
+                written += size;
+            }
+            start = end + 1;
+            if body[end] == b'\r' && body.get(start) == Some(&b'\n') {
+                start += 1;
+            }
+        }
+        latest
+    }
+
     pub fn new(budget: Budget) -> Self {
         Self {
             projection: StreamProjection::default(),
@@ -331,6 +369,34 @@ mod tests {
                 assert!(events.projection.completed());
                 assert_eq!(events.projection.terminal(), expected);
                 assert_eq!(events.projection.usage().unwrap()["input_tokens"], 6);
+            }
+        }
+    }
+
+    #[test]
+    fn named_errors_keep_the_latest_usage_and_never_complete_the_turn() {
+        use serde_json::json;
+        let before = json!({"input_tokens":10,"output_tokens":1});
+        let after = json!({"input_tokens":43,"output_tokens":21});
+        for (data, expected) in [
+            (json!({"usage":after}).to_string(), &after),
+            (
+                json!({"type":"error","response":{"usage":after},"message":"x".repeat(512)})
+                    .to_string(),
+                &after,
+            ),
+            ("plain text".into(), &before),
+            ("{\"usage\":".into(), &before),
+        ] {
+            for kib in [0, 16] {
+                let mut events = EventStream::new(Budget::new(Some(Arc::new(Semaphore::new(kib)))));
+                events.push(format!("data: {{\"type\":\"response.in_progress\",\"response\":{{\"usage\":{before}}}}}\n\n").as_bytes());
+                events.push(format!("event: error\ndata: {data}\n\n").as_bytes());
+                assert_eq!(events.projection.usage(), Some(expected));
+                assert!(events.projection.ended());
+                assert!(!events.projection.completed());
+                assert_eq!(events.projection.terminal(), None);
+                assert!(events.into_body().is_none());
             }
         }
     }

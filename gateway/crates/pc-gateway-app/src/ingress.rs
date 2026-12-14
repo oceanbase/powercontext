@@ -771,11 +771,17 @@ async fn ingress_model(
                 // Responses can also wrap bare input in a message.
                 Format::Responses => r#"{"role":"user","content":[]}"#.len(),
             };
-            body.len()
+            let with_guidance = body
+                .len()
                 .saturating_add(canonical.messages.len().saturating_mul(per_message))
                 .saturating_add(text.len().saturating_mul(6))
-                .saturating_add(2048)
-                >= routes.max_body_bytes
+                .saturating_add(2048);
+            with_guidance >= routes.max_body_bytes
+                || numeric_expansion_may_exhaust(
+                    &canonical,
+                    body.len(),
+                    routes.max_body_bytes - with_guidance,
+                )
         })
         && channel
             .renderer
@@ -783,7 +789,7 @@ async fn ingress_model(
             .is_ok_and(|payload| payload.bytes.len() > routes.max_body_bytes);
     let check_omission = independent
         && steering.is_some()
-        && (exceeds_limit || !routes.steering_omissions.is_empty());
+        && (exceeds_limit || routes.executor.has_guidance_omissions());
     // Independent capture also orders headerless turns by their opening history.
     let sediment = state.sediment && !internal;
     let history_id = if conversation.is_none()
@@ -793,25 +799,16 @@ async fn ingress_model(
     } else {
         None
     };
-    let omission = conversation
+    let omitted_anchor = conversation
         .as_deref()
         .or(history_id.as_deref())
         .filter(|_| check_omission)
         .and_then(|id| {
             routes
-                .steering_omissions
-                .for_turn(scope_id, id, &canonical, exceeds_limit)
+                .executor
+                .omitted_guidance_anchor(scope_id, id, &canonical, exceeds_limit)
         });
-    let omitted = exceeds_limit || omission.is_some();
-    // Removing guidance changes the anchor. Keep the original only for
-    // terminal replay cleanup, without re-enabling injection on this call.
-    let omitted_anchor = omission
-        .as_ref()
-        .filter(|_| injection_enabled)
-        .map(|turn| turn.anchor);
-    if let Some(turn) = omission {
-        let _ = telemetry.omitted_turn.set(turn);
-    }
+    let omitted = exceeds_limit || omitted_anchor.is_some();
     if omitted {
         if exceeds_limit {
             tracing::warn!("optional guidance and memory omitted at the model input limit");
@@ -948,6 +945,47 @@ async fn ingress_model(
         )
         .await;
     model_response(outcome, format, client_stream, independent, telemetry)
+}
+
+/// Compact numbers such as `1e15` can become much longer on the wire.
+/// Only the renderer decides whether to actually omit guidance.
+fn numeric_expansion_may_exhaust(
+    request: &CanonicalRequest,
+    input_bytes: usize,
+    mut remaining: usize,
+) -> bool {
+    // serde_json writes a finite f64 in at most 24 bytes. Floating-point
+    // literals take at least three input bytes except -0, which becomes -0.0.
+    // When even 8x the input fits, avoid walking any of the parsed JSON.
+    const MAX_FLOAT_BYTES: usize = "-1.7976931348623157e+308".len();
+    if input_bytes.saturating_mul(MAX_FLOAT_BYTES / 3 - 1) <= remaining {
+        return false;
+    }
+    // Charge only floats, stopping early and skipping entire strings (including images).
+    fn charge(value: &Value, remaining: &mut usize) -> bool {
+        match value {
+            Value::Number(n) if n.is_f64() => {
+                *remaining = remaining.saturating_sub(MAX_FLOAT_BYTES);
+                *remaining == 0
+            }
+            Value::Array(items) => items.iter().any(|v| charge(v, remaining)),
+            Value::Object(fields) => fields.values().any(|v| charge(v, remaining)),
+            _ => false,
+        }
+    }
+    let messages = request.messages.iter().flat_map(|m| {
+        m.content
+            .iter()
+            .chain(m.tool_calls.iter().flatten())
+            .chain(m.extra_fields.values())
+    });
+    messages
+        .chain(&request.tools)
+        .chain(&request.response_format)
+        .chain(&request.tool_choice)
+        .chain(&request.native_cache_fields)
+        .chain(request.passthrough_fields.iter().flat_map(|m| m.values()))
+        .any(|v| charge(v, &mut remaining))
 }
 
 type InvalidRequest = (StatusCode, Json<Value>);
@@ -2379,7 +2417,6 @@ pub(crate) mod tests {
                 max_body_bytes: 1024 * 1024,
                 prefix_extraction: false,
                 budget: None,
-                steering_omissions: Default::default(),
                 degradation_allowed: false,
             }),
             telemetry: Arc::new(crate::telemetry::Telemetry::new(
@@ -2996,7 +3033,6 @@ pub(crate) mod tests {
                 max_body_bytes: 1024 * 1024,
                 prefix_extraction: true,
                 budget: None,
-                steering_omissions: Default::default(),
                 degradation_allowed: false,
             }),
             telemetry: Arc::new(crate::telemetry::Telemetry::new(

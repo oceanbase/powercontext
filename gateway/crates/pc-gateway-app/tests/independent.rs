@@ -92,6 +92,43 @@ impl http_body::Body for Frames {
     }
 }
 
+fn chat_tool(id: &str) -> Value {
+    json!({"role":"assistant","content":null,"tool_calls":[
+        {"id":id,"type":"function","function":{"name":"read","arguments":"{}"}}
+    ]})
+}
+
+async fn chat_provider(State(peer): State<Arc<Peer>>, Json(body): Json<Value>) -> Response {
+    let stream = body["stream"] == true;
+    peer.requests.lock().unwrap().push(body);
+    let tool = peer.next_tool.lock().unwrap().take();
+    let (mut message, finish) = match tool {
+        Some(id) => (chat_tool(id), "tool_calls"),
+        None => (json!({"role":"assistant","content":"done"}), "stop"),
+    };
+    if !stream {
+        return Json(json!({"id":"chat-1","model":"x","choices":[{
+            "index":0, "message":message, "finish_reason":finish
+        }]}))
+        .into_response();
+    }
+    message["tool_calls"][0]["index"] = json!(0);
+    let event = json!({"id":"chat-1","object":"chat.completion.chunk","model":"x",
+        "choices":[{"index":0,"delta":message,"finish_reason":finish}]});
+    let (tx, rx) = mpsc::channel(1);
+    tokio::spawn(async move {
+        tx.send(Bytes::from(format!("data: {event}\n\ndata: [DONE]\n\n")))
+            .await
+            .unwrap();
+        peer.eof.notified().await;
+    });
+    (
+        [(header::CONTENT_TYPE, "text/event-stream")],
+        Body::new(Frames(rx)),
+    )
+        .into_response()
+}
+
 async fn provider(State(peer): State<Arc<Peer>>, Json(body): Json<Value>) -> Response {
     let streaming = body["stream"] == true;
     peer.requests.lock().unwrap().push(body);
@@ -176,15 +213,7 @@ impl Gateway {
         let app = Router::new()
             .route("/v1/capabilities", get(capabilities))
             .route("/responses", post(provider))
-            .route(
-                "/chat",
-                post(|State(s): State<Arc<Peer>>, Json(body): Json<Value>| async move {
-                    s.requests.lock().unwrap().push(body);
-                    Json(json!({"id":"chat-1","model":"x","choices":[{
-                        "index":0, "message":{"role":"assistant","content":"done"}, "finish_reason":"stop"
-                    }]}))
-                }),
-            )
+            .route("/chat", post(chat_provider))
             .route(
                 "/v1/context/prepare",
                 post(|State(s): State<Arc<Peer>>| async move {
@@ -564,21 +593,160 @@ async fn chat_guidance_yields_to_the_rendered_size_of_a_tool_history() {
 }
 
 #[tokio::test]
+async fn guidance_yields_when_rendering_expands_numbers_in_a_tool_schema() {
+    let gw = Gateway::configured(Some(65_536), "direct", "on", "off", false).await;
+    let messages = json!([{"role":"user","content":"q".repeat(55_500)}]);
+    let parameters = json!({"type":"object","properties":{
+        "amount":{"type":"number","enum":["values"]}
+    }});
+    let chat = json!({"model":"x","messages":messages,"tools":[{
+        "type":"function","function":{"name":"lookup","parameters":parameters}
+    }]});
+    let responses = json!({"model":"x","input":messages,"tools":[{
+        "type":"function","name":"lookup","parameters":parameters
+    }]});
+    // Preserve exponent notation on the client wire. Rendering expands these
+    // values by 6,000 bytes, leaving room for the tool but not for guidance.
+    let numbers = (1..=500)
+        .map(|n| format!("{n}e13"))
+        .collect::<Vec<_>>()
+        .join(",");
+    for (route, template) in [("chat/completions", chat), ("responses", responses)] {
+        let compact = template.to_string().replace(r#""values""#, &numbers);
+        let mut expected: Value = serde_json::from_str(&compact).unwrap();
+        for body in [expected.to_string(), compact] {
+            let response = gw
+                .request(route)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200, "{route}");
+        }
+        expected["stream"] = json!(false);
+        let mut sent = gw.peer.requests.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0], expected);
+        assert_eq!(sent[1], expected);
+        sent.clear();
+    }
+}
+
+impl Gateway {
+    async fn chat_step(
+        &self,
+        results: &[(&str, usize)],
+        next: Option<&'static str>,
+        stream: bool,
+    ) -> reqwest::Response {
+        let mut messages = vec![json!({"role":"user","content":"question"})];
+        for (id, size) in results {
+            messages.push(chat_tool(id));
+            messages.push(json!({"role":"tool","tool_call_id":id,"content":"x".repeat(*size)}));
+        }
+        *self.peer.next_tool.lock().unwrap() = next;
+        let mut response = self
+            .request("chat/completions")
+            .header("x-powercontext-conversation-id", "fork")
+            .json(&json!({"model":"x","stream":stream,"messages":messages}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        if stream {
+            // The provider keeps the HTTP body open after the client can act on [DONE].
+            let mut bytes = Vec::new();
+            while !bytes.ends_with(b"data: [DONE]\n\n") {
+                bytes.extend_from_slice(&response.chunk().await.unwrap().unwrap());
+            }
+        }
+        response
+    }
+}
+
+#[tokio::test]
+async fn independent_tool_branches_replay_across_gaps_in_either_order() {
+    for order in [["a", "b"], ["b", "a"]] {
+        let gw = Gateway::configured(Some(4096), "direct", "off", "on", false).await;
+        let parent = gw.chat_step(&[], Some("a"), true).await;
+        gw.chat_step(&[], Some("b"), false).await;
+        gw.peer.eof.notify_one();
+        parent.bytes().await.unwrap();
+        for id in order {
+            gw.chat_step(&[(id, 4)], None, false).await;
+        }
+        gw.chat_step(&[], None, false).await;
+        let requests = gw.peer.requests.lock().unwrap();
+        assert_eq!(requests.len(), 5);
+        for request in &requests[..4] {
+            assert_eq!(request["messages"][0]["content"], "memo-1\n\nquestion");
+        }
+        assert_eq!(requests[4]["messages"][0]["content"], "memo-2\n\nquestion");
+        assert_eq!(gw.peer.prepares.load(Ordering::SeqCst), 2);
+        assert_eq!(gw.peer.checks.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn late_tool_stream_eof_does_not_revive_a_completed_turn() {
+    let gw = Gateway::configured(Some(4096), "direct", "off", "on", false).await;
+    let parent = gw.chat_step(&[], Some("a"), true).await;
+    gw.chat_step(&[("a", 4)], None, false).await;
+    gw.peer.eof.notify_one();
+    parent.bytes().await.unwrap();
+    gw.chat_step(&[], None, false).await;
+    let requests = gw.peer.requests.lock().unwrap();
+    assert_eq!(requests[1]["messages"][0]["content"], "memo-1\n\nquestion");
+    assert_eq!(requests[2]["messages"][0]["content"], "memo-2\n\nquestion");
+}
+
+#[tokio::test]
+async fn a_terminal_sibling_does_not_restore_guidance_on_a_compacted_tool_branch() {
+    for injection in ["on", "off"] {
+        let gw = Gateway::configured(Some(1024), "direct", "on", injection, false).await;
+        gw.chat_step(&[], Some("a"), false).await;
+        let branch = gw.chat_step(&[("a", 640)], Some("b"), true).await;
+        gw.chat_step(&[("a", 640)], None, false).await;
+        gw.peer.eof.notify_one();
+        branch.bytes().await.unwrap();
+        gw.chat_step(&[("a", 4), ("b", 4)], None, false).await;
+        gw.chat_step(&[], None, false).await;
+        let requests = gw.peer.requests.lock().unwrap();
+        for request in &requests[1..4] {
+            assert_eq!(
+                request["messages"][0],
+                json!({"role":"user","content":"question"})
+            );
+        }
+        assert_eq!(requests[4]["messages"][0]["role"], "system");
+        if injection == "on" {
+            assert!(requests[4].to_string().contains("memo-2"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn guidance_omitted_at_a_hard_limit_stays_out_until_the_turn_ends() {
     let gw = Gateway::configured(Some(1024), "direct", "on", "off", false).await;
     *gw.peer.next_tool.lock().unwrap() = Some("two");
-    let step = |size| {
+    let step = |size, call_id| {
         json!({"model":"test-model","stream":false, "input":[
             {"role":"user","content":"question"},
-            {"type":"function_call","name":"read","call_id":"one","arguments":"{}"},
-            {"type":"function_call_output","call_id":"one","output":"x".repeat(size)}
+            {"type":"function_call","name":"read","call_id":call_id,"arguments":"{}"},
+            {"type":"function_call_output","call_id":call_id,"output":"x".repeat(size)}
         ]})
     };
-    for (scope, size) in [("a", 550), ("b", 4), ("a", 4), ("a", 4)] {
+    for (scope, size, call_id) in [
+        ("a", 550, "one"),
+        ("b", 4, "two"),
+        ("a", 4, "two"),
+        ("a", 4, "two"),
+    ] {
         let response = gw
             .request("responses")
             .header("x-powercontext-scope-id", scope)
-            .json(&step(size))
+            .json(&step(size, call_id))
             .send()
             .await
             .unwrap();

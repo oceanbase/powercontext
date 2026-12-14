@@ -61,7 +61,6 @@ struct ModelRoutes {
     executor: Executor<CoreLink, GatewayTransport>,
     max_body_bytes: usize,
     budget: Option<capacity::MemoryBudget>,
-    steering_omissions: steering::Omissions,
     prefix_extraction: bool,
     degradation_allowed: bool,
 }
@@ -534,7 +533,6 @@ async fn main() {
             executor,
             max_body_bytes: model_body_bytes,
             budget,
-            steering_omissions: Default::default(),
             prefix_extraction,
             degradation_allowed: !caps.enforcing,
         }

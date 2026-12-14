@@ -389,6 +389,47 @@ enum CaptureResult {
     Failed,
 }
 
+const INITIAL_RETRY_DELAY: Duration = Duration::from_millis(250);
+
+async fn wait_before_retry(delay: &mut Duration, stats: &Counters) {
+    tokio::time::sleep(*delay).await;
+    stats.update(|s| s.retry += 1);
+    *delay = (*delay * 2).min(Duration::from_secs(10));
+}
+
+/// Keep this turn at the head of its conversation while retrying only the read.
+/// Another conversation may discover the lower deployment limit during backoff.
+async fn confirm_smaller_limit<G: GateClient>(
+    gate: &G,
+    shared_limit: &AtomicUsize,
+    rejected_limit: usize,
+    stats: &Counters,
+) -> bool {
+    let mut delay = INITIAL_RETRY_DELAY;
+    while shared_limit.load(Ordering::Relaxed) >= rejected_limit {
+        match gate.source_limits().await {
+            Ok(limits) => {
+                let Some(chars) = limits
+                    .get("source_content_max_chars")
+                    .and_then(|n| n.as_u64())
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|n| *n > 0 && *n < rejected_limit)
+                else {
+                    return false;
+                };
+                shared_limit.fetch_min(chars, Ordering::Relaxed);
+                return true;
+            }
+            Err(GateError::GateUnavailable(_)) => {}
+            Err(GateError::GateRejected(r))
+                if matches!(r.status, 408 | 429 | 500 | 502 | 503 | 504) => {}
+            Err(_) => return false,
+        }
+        wait_before_retry(&mut delay, stats).await;
+    }
+    true
+}
+
 impl PendingTurn {
     async fn store<G: GateClient>(
         &self,
@@ -446,7 +487,7 @@ impl PendingTurn {
                 tracing::warn!("capture skipped: batch body too large");
                 return CaptureResult::Skipped;
             }
-            let mut delay = Duration::from_millis(250);
+            let mut delay = INITIAL_RETRY_DELAY;
             let mut uncertain = false;
             loop {
                 let Err(failure) = gate.capture_with_delivery(request.clone()).await else {
@@ -458,15 +499,8 @@ impl PendingTurn {
                     GateError::GateRejected(r)
                         if !uncertain && matches!(r.status, 400 | 413 | 422) =>
                     {
-                        let smaller = gate
-                            .source_limits()
-                            .await
-                            .ok()
-                            .and_then(|limits| limits.get("source_content_max_chars")?.as_u64())
-                            .and_then(|n| usize::try_from(n).ok())
-                            .filter(|n| *n > 0 && *n < max_chars);
-                        if let Some(chars) = smaller {
-                            shared_limit.fetch_min(chars, Ordering::Relaxed);
+                        drop(request);
+                        if confirm_smaller_limit(gate, shared_limit, max_chars, stats).await {
                             break;
                         }
                         tracing::warn!(status = r.status, "capture rejected");
@@ -480,9 +514,7 @@ impl PendingTurn {
                     }
                     _ => {
                         // Includes a lost 202. Retry exactly this batch, including the same handle.
-                        tokio::time::sleep(delay).await;
-                        stats.update(|s| s.retry += 1);
-                        delay = (delay * 2).min(Duration::from_secs(10));
+                        wait_before_retry(&mut delay, stats).await;
                     }
                 }
             }

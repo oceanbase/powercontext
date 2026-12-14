@@ -325,11 +325,15 @@ impl Transport for ReqwestTransport {
                 match next_chunk(&mut stream).await {
                     None => break,
                     Some(Err(reason)) => {
+                        if project_sse {
+                            observation.stream_complete = Some(false);
+                            observation.stream_usage = EventStream::interrupted_usage(&mut body);
+                        }
                         return SendOutcome::IncompleteResponse {
                             reason,
                             status,
                             response_first_byte_ms: first_byte,
-                        }
+                        };
                     }
                     Some(Ok(chunk)) => {
                         if !chunk.is_empty() && first_byte.is_none() {
