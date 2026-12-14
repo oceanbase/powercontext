@@ -826,6 +826,11 @@ export function MemoryWorkspaceContent({
   const [searchRetry, setSearchRetry] = useState(0);
   // Responses started before access was denied cannot restore private results.
   const readAccessVersion = useRef(0);
+  const capabilitiesUnavailable =
+    report?.discovery?.operations.list_atomic_memories?.reason ===
+      "capabilities_unavailable" ||
+    report?.discovery?.operations.search_memory?.reason ===
+      "capabilities_unavailable";
   const canList =
     native &&
     !contextBlocked &&
@@ -1569,6 +1574,13 @@ export function MemoryWorkspaceContent({
                     {t.retry}
                   </Button>
                 )
+              }
+            />
+          ) : capabilitiesUnavailable && !contextBlocked && !visible.length ? (
+            <PageFeedback
+              kind="error"
+              title={
+                connectionMessages[language].operation_capabilities_unavailable
               }
             />
           ) : canList && !searchTerm && !inventory ? (

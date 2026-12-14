@@ -575,12 +575,8 @@ class AtomicMemoryManagementWriter:
                     )
                     for artifact_id, content, expected_revision in items
                 ])
-        return tuple([
-            AtomicMemoryManagementPrepared(
-                prepared=await self.application.service.prepare_change(plan), execution_context=context
-            )
-            for plan in plans
-        ])
+        prepared = await self.application.service.prepare_many(plans)
+        return tuple(AtomicMemoryManagementPrepared(prepared=item, execution_context=context) for item in prepared)
 
     async def create(
         self,

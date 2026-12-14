@@ -58,6 +58,7 @@ class ProcessingFailureReason(StrEnum):
     RATE_LIMIT = "rate_limit"
     TIMEOUT = "timeout"
     SCHEMA_INVALID = "schema_invalid"
+    JSON_INVALID = "json_invalid"
     PROVIDER_UNAVAILABLE = "provider_unavailable"
     CONFIGURATION = "configuration"
     INVALID_OUTPUT = "invalid_output"
@@ -72,6 +73,8 @@ _TEXT_LIMITS = {
     "finish_reason": 64,
     "failure_location": 128,
     "cause_exception_type": 128,
+    "validation_rule": 96,
+    "invalid_fields": 512,
 }
 
 
@@ -118,6 +121,8 @@ class ProcessingDiagnostics:
     finish_reason: str | None = None
     failure_location: str | None = None
     cause_exception_type: str | None = None
+    validation_rule: str | None = None
+    invalid_fields: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "stage", _enum(ProcessingStage, self.stage))
@@ -145,6 +150,8 @@ class ProcessingDiagnostics:
             "finish_reason",
             "failure_location",
             "cause_exception_type",
+            "validation_rule",
+            "invalid_fields",
         ):
             value = getattr(self, name)
             if value is not None:
@@ -358,6 +365,39 @@ def safe_log_fields(diagnostics: ProcessingDiagnostics | None) -> dict[str, str 
         return {}
 
 
+MIGRATION_FAILURE_CODES = frozenset({
+    "storage_lock_contention",
+    "storage_connection_unavailable",
+    "database_access_denied",
+    "target_identity_unavailable",
+    "domain_validation_failed",
+    "projection_verification_failed",
+})
+
+
+def safe_error_attribute(error: BaseException, name: str, fallback: str) -> str:
+    """A custom exception's diagnostic properties must not interrupt worker cleanup."""
+    try:
+        value = getattr(error, name, None)
+        return value if isinstance(value, str) and value else fallback
+    except Exception:
+        return fallback
+
+
+def processing_exception_code(error: BaseException) -> str:
+    """Normalize live exceptions to the same allowlist used for worker reports."""
+    from powercontext.builtin.persistence.database import storage_error_code
+    from powercontext.builtin.persistence.migrations.models import MigrationError
+
+    if isinstance(error, MigrationError):
+        code = error.code
+    elif isinstance(error, DBAPIError):
+        code = storage_error_code(error)
+    else:
+        code = safe_error_attribute(error, "error_code", "")
+    return processing_error_code(type(error), code if isinstance(code, str) else "")
+
+
 def processing_error_code(exception_type: type[BaseException] | str, error_code: str = "") -> str:
     """Expose only known categories, never exception messages or custom codes."""
 
@@ -369,6 +409,7 @@ def processing_error_code(exception_type: type[BaseException] | str, error_code:
         "InferenceUnavailableError": "model_unavailable",
         "InvalidInferenceOutputError": "invalid_model_output",
         "AccessDeniedError": "access_denied",
+        "DatabaseAccessError": "database_access_denied",
         "AccessIdentityRequiredError": "access_identity_required",
         "AccessUnavailableError": "access_unavailable",
     }
@@ -378,6 +419,7 @@ def processing_error_code(exception_type: type[BaseException] | str, error_code:
             return known_codes[name]
     if error_code in {
         *known_codes.values(),
+        *MIGRATION_FAILURE_CODES,
         "worker_timeout",
         "worker_crash",
         "invalid_worker_result",
@@ -439,7 +481,7 @@ async def observe_processing_failure(
         with suppress(Exception):
             diagnostics = safe_classify_processing_error(error)
             fields = safe_log_fields(diagnostics)
-            code = processing_error_code(type(error))
+            code = processing_exception_code(error)
             reason = diagnostics.reason if diagnostics is not None else None
             if allow_processing_failure_log(family, operation, code, reason):
                 log_safely(
@@ -677,7 +719,7 @@ def _publication_error_diagnostics(names: set[str]) -> ProcessingDiagnostics | N
 def _prompt_error_diagnostics(code: object) -> ProcessingDiagnostics | None:
     if not isinstance(code, str):
         return None
-    if code == "prompt_customization_unavailable":
+    if code in {"prompt_customization_unavailable", "system_prompt_entry_missing"}:
         return ProcessingDiagnostics(reason=ProcessingFailureReason.CONFIGURATION, failure_location=code)
     if code == "invalid_prompt_demonstrations":
         return ProcessingDiagnostics(
@@ -709,6 +751,7 @@ __all__ = [
     "observe_processing_failure",
     "processing_error_code",
     "safe_classify_processing_error",
+    "safe_error_attribute",
     "safe_log_fields",
     "stage_for_operation",
 ]
