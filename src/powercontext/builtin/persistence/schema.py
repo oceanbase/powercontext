@@ -30,6 +30,7 @@ from powercontext.builtin.persistence.migrations.models import MigrationError
 from powercontext.builtin.persistence.tables import (
     CANDIDATE_VERSIONS_TABLE,
     SCOPES_TABLE,
+    SOURCE_SHARING_COLUMNS,
     SOURCE_SUBSCRIPTIONS_TABLE,
     SOURCES_TABLE,
 )
@@ -70,14 +71,7 @@ async def create_tables(connection: AsyncConnection, tables: Sequence[Table], /)
 
 _SHARING_COLUMNS = {
     SCOPES_TABLE: ("processing_enabled",),
-    SOURCES_TABLE: (
-        "origin_scope_id",
-        "origin_source_type",
-        "origin_source_id",
-        "origin_key",
-        "source_state",
-        "share_frozen",
-    ),
+    SOURCES_TABLE: SOURCE_SHARING_COLUMNS,
     CANDIDATE_VERSIONS_TABLE: ("input_sources",),
     SOURCE_SUBSCRIPTIONS_TABLE: (),
 }

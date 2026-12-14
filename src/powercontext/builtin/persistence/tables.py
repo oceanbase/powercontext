@@ -171,6 +171,15 @@ SCOPE_TABLES = (
 )
 
 
+SOURCE_SHARING_COLUMNS = (
+    "origin_scope_id",
+    "origin_source_type",
+    "origin_source_id",
+    "origin_key",
+    "source_state",
+    "share_frozen",
+)
+
 SOURCES_TABLE = Table(
     "pc_sources",
     SHARED_METADATA,

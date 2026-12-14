@@ -33,7 +33,7 @@ from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import AliasChoices, AliasGenerator, BaseModel, ConfigDict, JsonValue, TypeAdapter
 from referencing import Registry
 from referencing.exceptions import Unresolvable
-from sqlalchemy import bindparam, func, insert, select, tuple_, update
+from sqlalchemy import bindparam, func, insert, literal, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncTransaction
 
@@ -63,6 +63,7 @@ from powercontext.builtin.persistence.source_references import (
 )
 from powercontext.builtin.persistence.tables import (
     SOURCE_JOURNAL_HEADS_TABLE,
+    SOURCE_SHARING_COLUMNS,
     SOURCES_TABLE,
 )
 from powercontext.builtin.sharing_errors import SourceSharingError
@@ -626,7 +627,17 @@ class SourceRepository:
         identities = tuple(dict.fromkeys((ref.source_type, ref.source_id) for ref in refs))
         if not identities:
             return ()
-        by_ref, bindings = await self._historical_rows(connection, scope_id, identities)
+        from powercontext.builtin.persistence.migrations.pinned import pinned_columns
+
+        # Frozen evidence steps also run before the sharing DDL. A partial
+        # layout must still fail, never reinterpret a reference as an original.
+        columns = pinned_columns(connection, SOURCES_TABLE) if verify_history else None
+        by_ref, bindings = await self._historical_rows(
+            connection,
+            scope_id,
+            identities,
+            pre_sharing=columns is not None and columns.isdisjoint(SOURCE_SHARING_COLUMNS),
+        )
         manifests = await SourceDefinitionManifestRepository().evidence_many(
             connection, ((binding["definition_name"], binding["definition_version"]) for binding in bindings.values())
         )
@@ -672,12 +683,29 @@ class SourceRepository:
 
     @staticmethod
     async def _historical_rows(
-        connection: AsyncConnection, scope_id: str, identities: tuple[tuple[str, str], ...], *, for_update: bool = False
+        connection: AsyncConnection,
+        scope_id: str,
+        identities: tuple[tuple[str, str], ...],
+        *,
+        for_update: bool = False,
+        pre_sharing: bool = False,
     ):
         """Join accepted material and its immutable binding in the caller's read transaction."""
         by_ref: dict[tuple[str, str], Mapping[Any, Any]] = {}
         bindings: dict[tuple[str, str], Mapping[str, Any]] = {}
         table = SOURCE_EVIDENCE_BINDINGS_TABLE
+        columns = (SOURCES_TABLE,)
+        if pre_sharing:
+            source = SOURCES_TABLE.c
+            columns = (
+                source.scope_id,
+                source.source_type,
+                source.source_id,
+                source.journal_position,
+                source.payload,
+                literal(None).label("origin_scope_id"),
+                literal("active").label("source_state"),
+            )
         joined = SOURCES_TABLE.outerjoin(
             table,
             (SOURCES_TABLE.c.scope_id == table.c.scope_id)
@@ -686,7 +714,7 @@ class SourceRepository:
         )
         for offset in range(0, len(identities), _SOURCE_LOOKUP_KEYS_PER_STATEMENT):
             statement = (
-                select(SOURCES_TABLE, *(column.label(f"evidence_{column.name}") for column in table.c))
+                select(*columns, *(column.label(f"evidence_{column.name}") for column in table.c))
                 .select_from(joined)
                 .where(
                     SOURCES_TABLE.c.scope_id == scope_id,
