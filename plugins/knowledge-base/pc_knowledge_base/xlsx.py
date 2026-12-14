@@ -212,7 +212,21 @@ def _read_xml(archive: ZipFile, members: dict[str, ZipInfo], name: str, counts: 
             if size > MAX_METADATA_BYTES:
                 raise ContentError("XLSX metadata exceeds its byte limit")  # noqa: TRY003
             chunks.append(chunk)
-    return fromstring(b"".join(chunks))
+    try:
+        return fromstring(b"".join(chunks))
+    except (ContentError, DefusedXmlException):
+        raise
+    except (LookupError, ValueError) as error:
+        raise ContentError("XLSX XML has an unsupported encoding") from error  # noqa: TRY003
+
+
+def _xml_events(stream: _BudgetedStream):
+    try:
+        yield from iterparse(stream, events=("start", "end"))
+    except (ContentError, DefusedXmlException):
+        raise
+    except (LookupError, ValueError) as error:
+        raise ContentError("XLSX XML has an unsupported encoding") from error  # noqa: TRY003
 
 
 def _relationships(archive: ZipFile, members: dict[str, ZipInfo], source: str, counts: _Counts, limit: int):
@@ -299,7 +313,7 @@ def _shared_strings(
         stream = _BudgetedStream(raw, counts, limit)
         root = None
         depth = 0
-        for event, element in iterparse(stream, events=("start", "end")):
+        for event, element in _xml_events(stream):
             if event == "start":
                 depth += 1
                 if depth > MAX_XML_DEPTH:
@@ -401,12 +415,15 @@ def _excel_date(value: str, kind: str, *, epoch_1904: bool) -> str:
         not serial.is_finite()
         or serial >= 3_000_000
         or serial <= -3_000_000
-        or (serial < 0 and (kind != "duration" or not epoch_1904))
+        or (serial < 0 and (kind not in {"duration", "time"} or not epoch_1904))
         or (kind in {"date", "datetime"} and not epoch_1904 and 60 <= serial < 61)
     ):
         raise ContentError("XLSX contains an invalid date value")  # noqa: TRY003
     if kind == "duration":
         return _elapsed_time(serial)
+    if kind == "time" and serial < 0:
+        # A negative clock value has no unambiguous wall-clock rendering; retain its stored number.
+        return value
     try:
         days = int(serial)
         micros = _microseconds(serial - days)
@@ -546,7 +563,7 @@ def _worksheet(  # noqa: C901
     column_spans: dict[int, Span] = {}
     with archive.open(_part(members, name)) as raw:
         stream = _BudgetedStream(raw, counts, expanded_limit)
-        for event, element in iterparse(stream, events=("start", "end")):
+        for event, element in _xml_events(stream):
             if event == "start":
                 parents.append(element.tag)
                 if len(parents) > MAX_XML_DEPTH:
@@ -683,6 +700,14 @@ def parse_workbook(data: bytes, limits: ResourceLimits = LIMITS) -> tuple[Parser
                 expanded += info.file_size
                 if expanded > expanded_limit:
                     raise ContentError("XLSX exceeds the expanded byte limit")  # noqa: TRY003
+            # Verify every payload, including parts ignored by extraction, within the same expansion cap.
+            verified = 0
+            for info in members.values():
+                with archive.open(info) as member:
+                    while chunk := member.read(64 * 1024):
+                        verified += len(chunk)
+                        if verified > expanded_limit:
+                            raise ContentError("XLSX exceeds the expanded byte limit")  # noqa: TRY003
             root_relations = _relationships(archive, members, "", counts, expanded_limit)
             main = next((relation for relation in root_relations.values() if relation[0] == "officeDocument"), None)
             if main is None:
@@ -754,7 +779,7 @@ def parse_workbook(data: bytes, limits: ResourceLimits = LIMITS) -> tuple[Parser
             facts = XlsxFacts(
                 input_bytes=len(data),
                 expanded_bytes=expanded,
-                read_bytes=counts.read_bytes,
+                read_bytes=verified + counts.read_bytes,
                 members=len(infos),
                 sheets=len(sheets),
                 rows=counts.rows,

@@ -529,6 +529,34 @@ def test_1904_workbook_preserves_signed_elapsed_durations_and_other_cells():
         )
 
 
+@pytest.mark.parametrize("format_id", [21, 164])
+def test_1904_negative_clock_formula_cache_keeps_raw_number_and_other_cells(format_id: int):
+    styles = (
+        f'<styleSheet xmlns="{NS}"><numFmts><numFmt numFmtId="164" formatCode="hh:mm:ss"/>'
+        f'</numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="{format_id}"/></cellXfs></styleSheet>'
+    )
+    cells = (
+        _cell("A2", "0.25", kind="n")
+        + _cell("B2", "0.75", kind="n")
+        + '<c r="C2" t="n" s="1"><f>A2-B2</f><v>-0.5</v></c>'
+    )
+    source = _workbook(
+        [_sheet(_row(2, cells))],
+        date1904=True,
+        relations=[("styles", "styles.xml")],
+        extra={"xl/styles.xml": ("spreadsheetml.styles", styles)},
+    )
+    document = ADAPTER.parse_document(source)
+    assert [(block.text, block.locator) for block in document.blocks] == [
+        ("0.25", _span(0, 1, 0)),
+        ("0.75", _span(0, 1, 1)),
+        ("-0.5", _span(0, 1, 2)),
+    ]
+    assert [(warning.feature, warning.locator) for warning in document.coverage.warnings] == [
+        ("formula_not_recalculated", _span(0, 1, 2))
+    ]
+
+
 def test_mixed_conditional_number_format_preserves_numeric_values():
     styles = (
         f'<styleSheet xmlns="{NS}"><numFmts><numFmt numFmtId="164" formatCode="[>=1]0.00;hh:mm"/>'
@@ -678,6 +706,47 @@ def test_empty_or_unreadable_workbook_fails_deterministically():
         ADAPTER.parse_document(b"not a ZIP archive")
     with pytest.raises(ContentError, match="duplicate cell"):
         ADAPTER.parse_document(_workbook([_sheet(_row(1, _cell("A1", "one") + _cell("A1", "two")))]))
+
+
+@pytest.mark.parametrize("part", ["xl/workbook.xml", "xl/worksheets/sheet1.xml"])
+@pytest.mark.parametrize("encoding", ["GBK", "Shift_JIS", "unknown-xlsx-encoding"])
+def test_unsupported_multibyte_xml_encoding_is_content_error(part: str, encoding: str):
+    worksheet = _sheet(_row(1, _cell("A1", "readable")))
+    workbook = (
+        f'<workbook xmlns="{NS}" xmlns:r="{OFFICE}"><sheets>'
+        '<sheet name="Sheet 1" sheetId="1" r:id="rId1"/></sheets></workbook>'
+    )
+    body = workbook if part == "xl/workbook.xml" else worksheet
+    source = _workbook(
+        [worksheet],
+        extra={
+            part: (
+                "spreadsheetml.sheet.main" if part.endswith("workbook.xml") else "spreadsheetml.worksheet",
+                f'<?xml version="1.0" encoding="{encoding}"?>{body}',
+            )
+        },
+    )
+    with pytest.raises(ContentError, match=r"XML.*encoding"):
+        ADAPTER.parse_document(source)
+
+
+def test_corrupt_unused_zip_member_is_rejected():
+    source = _workbook(
+        [_sheet(_row(1, _cell("A1", "readable")))],
+        extra={"xl/theme/theme1.xml": ("spreadsheetml.theme", "<theme>unused</theme>")},
+    )
+    output, facts = parse_workbook(source)
+    assert output.blocks[0].text == "readable"
+    assert facts.expanded_bytes < facts.read_bytes <= 2 * facts.expanded_bytes
+    package = bytearray(source)
+    with ZipFile(io.BytesIO(source)) as archive:
+        info = archive.getinfo("xl/theme/theme1.xml")
+        header = info.header_offset
+        name_length = int.from_bytes(package[header + 26 : header + 28], "little")
+        extra_length = int.from_bytes(package[header + 28 : header + 30], "little")
+        package[header + 30 + name_length + extra_length] ^= 1
+    with pytest.raises(ContentError, match="invalid or unreadable"):
+        ADAPTER.parse_document(bytes(package))
 
 
 def test_encrypted_zip_flag_fails_before_extraction():
