@@ -48,11 +48,11 @@ def test_upgrade_marks_existing_pending_and_dirty_scopes_and_backfill_can_run_ag
             [(scope, sequence, *counters) for sequence, (scope, *counters) in enumerate(ROWS, start=1)],
         )
     upgraded = SQLiteMigrationRunner(database, server_bundle(), configuration=config)
-    assert upgraded.plan().revisions == ("000",)
-    assert apply(upgraded).revision == "000"
+    assert upgraded.plan().revisions == ("v1_6_3",)
+    assert apply(upgraded).revision == "v1_6_3"
     assert upgraded.verify().state == "ready" and not apply(upgraded).changed
 
-    resource = Path(migrations.__file__).parent / "server_resources/schemas/sqlite-000.json"
+    resource = Path(migrations.__file__).parent / "server_resources/schemas/sqlite-v1_6_3.json"
     backfill = next(sql for sql in json.loads(resource.read_text())["statements"] if sql.startswith("UPDATE"))
     with closing(sqlite3.connect(database)) as connection, connection:
         assert connection.execute(MARKERS).fetchall() == EXPECTED
