@@ -106,6 +106,7 @@ powercontext observability down
 ```
 
 - `down` 仅停止参考监控栈容器，不停止业务 Server，也不删除 volume、配置或密码。并发操作冲突由 `operation.lock` 拦截（确认无进程运行后可手动清理残留锁）；端口冲突可在首次初始化时用 `--grafana-port`、`--gateway-port` 调整。模板版本升级不兼容时请使用对应版本处理现有配置。
+- 升级 PowerContext 软件包会保留已有托管部署的配置。要升级 Grafana，先备份部署目录中的 `compose.yaml` 和 Grafana 数据卷，再从新版软件包的 `powercontext/observability/resources/compose.yaml` 中复制 `services.grafana.image` 的完整值（含版本标签和 SHA256 摘要），仅替换部署目录中 `compose.yaml` 的这一项。运行 `powercontext observability up`，在 CLI 输出的 Grafana 地址后加上 `/api/health` 核对版本。
 - **OTLP 日志与本地审计文件**：启用 `POWERCONTEXT_SERVER_LOGGING_OTLP_ENABLED=true` 后，Server 直接通过 OTLP/HTTP 发送白名单允许的结构化日志并保留控制台输出（队列满或 Collector 不可达不影响业务）。可选 JSON 文件按进程独立存放（单文件 10 MiB、保留 3 个备份、启动时清理至最多 64 组共约 2.5 GiB 名义上限，非严格磁盘配额），Collector 不读取该文件，而是由 OTLP 字段白名单统一裁剪自由文本 message、异常栈与路径。
 
 ## 观测已有的模型网关

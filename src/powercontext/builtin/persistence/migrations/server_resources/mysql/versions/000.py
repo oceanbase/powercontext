@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Install the Dream history index through the registered MySQL DDL executor."""
+"""Add the processing intent markers and install the Dream history index through the registered MySQL DDL executor."""
 
 from alembic import context
 

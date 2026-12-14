@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Register the operation-filtered Dream history index."""
+"""Add indexed pending markers to processing intents, derive them from the counters, and register the operation-filtered Dream history index."""
 
 import json
 from pathlib import Path

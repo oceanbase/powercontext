@@ -298,7 +298,18 @@ limitations under the License.
 <summary><strong>{{ t['prompt_group_' ~ group] }}</strong><span class="badge bg-secondary-lt ms-2" data-prompt-count>{{ prompts|length }}</span></summary>
 {% if group == 'topics' %}<p class="text-secondary mt-3">{{ t.prompt_topic_conditional }}</p>{% endif %}
 <div class="record-list">{% for prompt in prompts %}{% set opened = prompt_opened if prompt_opened and prompt.prompt_key == prompt_key else none %}{% set failed = prompt.prompt_key == prompt_key and errors.get('prompt_selected') %}{% set mode = none if failed else (opened.content.mode if opened else prompt.mode) %}
-<article id="prompt-record-{{ prompt.prompt_key|replace('.', '-') }}" data-prompt-search="{{ (t.get(prompt.prompt_key,prompt.prompt_key) ~ ' ' ~ prompt.prompt_key)|lower }}" data-prompt-source="{{ mode }}"><details class="supporting-details prompt-record" {% if prompt.prompt_key == prompt_key %}open{% endif %}><summary><span class="prompt-overview"><span class="record-row-title">{{ t.get(prompt.prompt_key,prompt.prompt_key) }}</span><span class="text-secondary small">{{ t[prompt.prompt_key ~ '_purpose'] }}</span><span class="text-secondary small">{{ t.prompt_revision_unavailable if failed else (t.prompt_custom if mode == 'custom' else t.prompt_builtin_default) }}</span></span></summary>
+{% set bound = prompt.get('system_prompt_id') and not opened and not failed %}
+{% set missing_entry = prompt.get('deployment_entry_missing') and not opened and not failed %}
+{% set source_label = t.prompt_deployment_guidance if bound else t.prompt_builtin_default %}
+<article id="prompt-record-{{ prompt.prompt_key|replace('.', '-') }}" data-prompt-search="{{ (t.get(prompt.prompt_key,prompt.prompt_key) ~ ' ' ~ prompt.prompt_key)|lower }}" data-prompt-source="{{ mode }}"><details class="supporting-details prompt-record" {% if prompt.prompt_key == prompt_key %}open{% endif %}><summary><span class="prompt-overview"><span class="record-row-title">{{ t.get(prompt.prompt_key,prompt.prompt_key) }}</span><span class="text-secondary small">{{ t[prompt.prompt_key ~ '_purpose'] }}</span><span class="text-secondary small">{{ t.prompt_revision_unavailable if failed else (t.prompt_unavailable if missing_entry else (t.prompt_custom if mode == 'custom' else source_label)) }}</span></span></summary>
+{% if missing_entry %}
+<p class="text-warning mt-3">{{ t.prompt_deployment_missing_help }}</p>
+{% elif bound %}
+<p class="text-secondary mt-3">{{ t.prompt_deployment_guidance }} <code>{{ prompt.system_prompt_id }}</code> &middot; {{ prompt.system_prompt_version }}</p>
+<p class="text-secondary small">{{ t.prompt_deployment_custom_help }}</p>
+{% elif not opened and not failed and prompt.status == 'supported' and (prompt.prompt_key == 'profile.generate' or prompt.prompt_key.startswith('topic_memory.')) %}
+<p class="text-secondary small mt-3">{{ t.prompt_unassigned_custom_help }}</p>
+{% endif %}
 {% if prompt.prompt_key == 'profile.generate' %}
 {% set unavailable = prompt.reason == 'injected_component' or (not prompt.effective and not prompt.builtin) %}
 {% if not failed %}<p class="small mt-3">{{ t.prompt_mode }}: {{ t.prompt_custom if mode == 'custom' else t.prompt_auto }}</p>{% endif %}
@@ -309,8 +320,8 @@ limitations under the License.
   <dt class="col-sm-3">{{ t.prompt_saved_revision }}</dt><dd class="col-sm-9">{{ prompt.artifact.revision if prompt.artifact else t.prompt_not_saved }}</dd>
 </dl>
 {% if failed %}{{ read_error(errors.prompt_selected,t.prompt_revision) }}
-{% elif unavailable %}<p class="text-secondary"><strong>{{ t.prompt_unavailable }}.</strong> {{ t.prompt_unavailable_body }}</p>
-{% else %}
+{% elif unavailable and not missing_entry %}<p class="text-secondary"><strong>{{ t.prompt_unavailable }}.</strong> {{ t.prompt_unavailable_body }}</p>
+{% elif not missing_entry %}
 {% set shown = opened.content.instructions if opened else (prompt.effective.instructions if prompt.effective else (prompt.builtin.instructions if prompt.builtin else '')) %}
 <h2 class="section-title">{{ t.prompt_instructions if opened or prompt.effective else t.prompt_builtin_template }}</h2>
 {% if opened and opened.content.mode == 'auto' and not shown %}
@@ -341,7 +352,7 @@ limitations under the License.
 {% if opened %}<a hx-swap="outerHTML show:none" href="{{ link('prompts',prompt_key=prompt.prompt_key,prompt_revision=none,compare=none,rollback_error=none,prompt_saved=none) }}">&larr; {{ t.prompt_return_editor }}</a>{% elif prompt.artifact %}<a hx-swap="outerHTML show:#revision-history:top" href="{{ link('prompts',prompt_key=prompt.prompt_key,prompt_revision=prompt.artifact.revision,fragment='revision-history') }}">{{ t.revision_history }} &rarr;</a>{% endif %}
 {% set ns.feedback_rendered = true %}
 {{ prompt_feedback_alerts() }}
-{% set show_editor = not opened and not failed and not unavailable and (
+{% set show_editor = not opened and not failed and not unavailable and not missing_entry and (
   (profile_prompt_can_admin and (prompt.status == 'supported' or (prompt.artifact and prompt.mode == 'custom')))
   or has_scope_draft
 ) %}

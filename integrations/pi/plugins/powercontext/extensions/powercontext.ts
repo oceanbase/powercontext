@@ -124,8 +124,8 @@ export default function powercontextPi(pi: ExtensionAPI): void {
     }
     const workspaceScope = (cwd: string): Promise<string | undefined> => {
       if (gatewayScope?.cwd !== cwd) {
-        // Without the header the gateway uses its default Scope; the request itself still proceeds. Diagnostics are best
-        // effort and must not affect the request.
+        // An unresolved or unsupported Scope yields undefined, and the request is then marked internal. Diagnostics are
+        // best effort and must not affect the request.
         const scopeId = active.resolveScope(cwd).then(
           (resolved) => {
             if (GATEWAY_SCOPE_ID.test(resolved)) return resolved
@@ -162,11 +162,18 @@ export default function powercontextPi(pi: ExtensionAPI): void {
         toGateway = true
         event.headers[name] = null
       }
+      let unscoped = false
       if (toGateway) {
         const scopeId = await workspaceScope(ctx.cwd)
-        if (scopeId !== undefined) event.headers[SCOPE_HEADER] = scopeId
+        if (scopeId !== undefined) {
+          event.headers[SCOPE_HEADER] = scopeId
+        } else {
+          // Without the header the gateway would prepare and capture the turn in its default Scope, not the
+          // workspace's. An internal request is still checked by Core, but is neither prepared nor captured.
+          unscoped = true
+        }
       }
-      if (summarizing) {
+      if (unscoped || summarizing) {
         event.headers[TURN_HEADER] = 'internal'
         return
       }
