@@ -21,6 +21,7 @@ import base64
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass, field
 from itertools import groupby
 from operator import itemgetter
 from typing import Any
@@ -71,7 +72,7 @@ _SUB = SOURCE_SUBSCRIPTIONS_TABLE
 _SRC = SOURCES_TABLE
 _HEAD = SOURCE_JOURNAL_HEADS_TABLE
 _BATCH_SIZE = 128
-_MAX_CACHED_PAYLOAD_BYTES = 16 * 1024
+_MAX_CACHED_PAYLOAD_BYTES = 2 * 1024 * 1024
 _PAGE_SIZE = 128
 _MAX_ACTIVE_ORIGINS = 4
 _DELIVERY_FAILURES = (
@@ -114,9 +115,6 @@ def _pair(source: str | BindParameter[str], target: str | BindParameter[str]):
 # This map lives for one page of one origin. Only routing decisions depend on
 # the immutable inputs below. Authority, tombstones and bindings are read again
 # in each recipient's transaction.
-_Audiences = dict[tuple[str, bytes, str, str, str], frozenset[str] | None]
-
-
 def _audience(source: ContentSource) -> frozenset[str] | None:
     """None suppresses the message. An empty audience still permits the all rule."""
     if not shareable(source) or source.metadata.get("publish_to_subscribers") is not True:
@@ -125,6 +123,34 @@ def _audience(source: ContentSource) -> frozenset[str] | None:
     if isinstance(related, list) and all(isinstance(s, str) and s.strip() for s in related):
         return frozenset(related)
     return frozenset()
+
+
+@dataclass(slots=True)
+class _AudienceCache:
+    """Reuse verification only for identical bytes and bindings within one origin page."""
+
+    entries: dict[tuple[str, bytes, str, str, str], frozenset[str] | None] = field(default_factory=dict)
+    remaining: int = _MAX_CACHED_PAYLOAD_BYTES
+
+    def resolve(self, sources: SourceRepository, row: Row, binding: Row) -> frozenset[str] | None:
+        payload = stored_bytes(row["payload"], column="payload")
+        key = (
+            row["source_id"],
+            payload,
+            binding["definition_name"],
+            binding["definition_version"],
+            binding["material_digest"],
+        )
+        if key in self.entries:
+            return self.entries[key]
+        value = sources.verified_original(row, binding).value
+        audience = _audience(value) if isinstance(value, ContentSource) else None
+        # A message tagging a large group may use more than an average slot.
+        # Cap aggregate retained payload bytes and the number of entries.
+        if len(self.entries) < _BATCH_SIZE and len(payload) <= self.remaining:
+            self.entries[key] = audience
+            self.remaining -= len(payload)
+        return audience
 
 
 async def _heads(connection: AsyncConnection, *scopes: str) -> dict[str, int]:
@@ -486,7 +512,7 @@ class SourceSharingService:
         checked = 0
         if self._database.engine.dialect.name == "sqlite":
             for group in groups:
-                checked += await self._drain_group(group, {}, stopping)
+                checked += await self._drain_group(group, _AudienceCache(), stopping)
             return checked
         for offset in range(0, len(groups), _MAX_ACTIVE_ORIGINS):
             async with asyncio.TaskGroup() as tasks:
@@ -496,7 +522,7 @@ class SourceSharingService:
                     # waiting for the same recipient's journal lock.
                     start = index % len(group)
                     queue = iter(group[start:] + group[:start])
-                    audiences: _Audiences = {}
+                    audiences = _AudienceCache()
                     runs.append(tasks.create_task(self._drain_group(queue, audiences, stopping)))
                     if len(groups) == 1 and len(group) > 1:
                         # When one origin fills the page, overlap the next
@@ -506,7 +532,7 @@ class SourceSharingService:
         return checked
 
     async def _drain_group(
-        self, pairs: Iterable[tuple[str, str]], audiences: _Audiences, stopping: asyncio.Event | None
+        self, pairs: Iterable[tuple[str, str]], audiences: _AudienceCache, stopping: asyncio.Event | None
     ) -> int:
         checked = 0
         for source, target in pairs:
@@ -541,7 +567,7 @@ class SourceSharingService:
                     .values(blocked_position=sub["distribution_watermark"] + 1, blocked_reason=reason)
                 )
 
-    async def _drain_pair(self, source: str, target: str, audiences: _Audiences, *, probe: bool) -> int:
+    async def _drain_pair(self, source: str, target: str, audiences: _AudienceCache, *, probe: bool) -> int:
         async with self._database.transaction() as connection:
             heads = await _heads(connection, source, target)
             sub = await _first_pending(connection, source, target, heads[source])
@@ -612,7 +638,7 @@ class SourceSharingService:
             return watermark - start
 
     def _candidate(
-        self, row: Row, bindings: Mapping[tuple[str, str], Row], sub: Row, audiences: _Audiences
+        self, row: Row, bindings: Mapping[tuple[str, str], Row], sub: Row, audiences: _AudienceCache
     ) -> tuple[Row, Row] | None:
         if row["origin_scope_id"] is not None:
             ReferenceEnvelope.read(row)
@@ -622,22 +648,7 @@ class SourceSharingService:
         binding = bindings.get(("content", row["source_id"]))
         if binding is None or row["source_state"] != "active":
             raise invalid_reference()
-        payload = stored_bytes(row["payload"], column="payload")
-        key = (
-            row["source_id"],
-            payload,
-            binding["definition_name"],
-            binding["definition_version"],
-            binding["material_digest"],
-        )
-        if key in audiences:
-            audience = audiences[key]
-        else:
-            value = self._sources.verified_original(row, binding).value
-            audience = _audience(value) if isinstance(value, ContentSource) else None
-            # Bound retained payloads independently of the configured Source size.
-            if len(audiences) < _BATCH_SIZE and len(payload) <= _MAX_CACHED_PAYLOAD_BYTES:
-                audiences[key] = audience
+        audience = audiences.resolve(self._sources, row, binding)
         if audience is None or (sub["rule"] != "all" and sub["subject_id"] not in audience):
             return None
         return row, binding
