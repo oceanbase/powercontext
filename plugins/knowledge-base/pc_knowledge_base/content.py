@@ -1157,6 +1157,41 @@ def reconcile_heading_removals(blocks, removed):
         start += len(section)
 
 
+def _continues_fence(blocks, start, edited_text):
+    """Recover the CommonMark context of a heading-like line in a split block."""
+    locator = blocks[start]["locator"]
+    offset = locator.get("block_char_start")
+    if not offset or "line_start" not in locator:
+        return False
+    pieces = []
+    for i in range(start - 1, -1, -1):
+        previous = blocks[i]
+        loc = previous["locator"]
+        if loc.get("line_start") != locator["line_start"] or "block_char_start" not in loc:
+            break
+        # Count overlapping source characters once and omit appended reference definitions.
+        text = previous["text"]
+        if previous.get("manually_modified"):
+            # The original offsets no longer describe the length of an edited slice.
+            overlap = max(0, loc["block_char_end"] - offset)
+            if overlap and text.endswith(blocks[i + 1]["text"][:overlap]):
+                text = text[:-overlap]
+        else:
+            text = text[: min(offset, loc["block_char_end"]) - loc["block_char_start"]]
+        pieces.append(text)
+        offset = loc["block_char_start"]
+        if not offset:
+            break
+    if not pieces:
+        return False
+    prefix = "".join(reversed(pieces))
+    line = prefix.replace("\r\n", "\n").replace("\r", "\n").count("\n")
+    return any(
+        token.type == "fence" and token.map and token.map[0] <= line < token.map[1]
+        for token in _COMMONMARK_MD.parse(prefix + edited_text, {})
+    )
+
+
 def reconcile_heading_edit(blocks, match, edited_text):
     """Update affected section paths after editing a leading Markdown heading."""
     if match["text"] == edited_text:
@@ -1170,6 +1205,8 @@ def reconcile_heading_edit(blocks, match, edited_text):
     if old == new and not (old is None and split_heading):
         return
     start = blocks.index(match)
+    if new and _continues_fence(blocks, start, edited_text):
+        return
     # A continuation can parse as a heading, e.g. a Setext tail left after
     # deleting the first slice. A replacement heading is an insertion there.
     continuation = start and _section_identity(blocks[start - 1]) == _section_identity(match)

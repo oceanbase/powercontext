@@ -275,3 +275,29 @@ def test_replacing_setext_tail_after_removing_its_first_slice_inserts_heading(tm
             assert edge["source_section_key"] == expected[-1]
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fence,overlap,rename", [("```", 40, False), ("~~~~", 0, False), ("```", 40, True)])
+def test_editing_fenced_heading_continuation_keeps_prose_in_original_section(tmp_path, fence, overlap, rename):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, store, ingest):
+            # Align the second slice with the hash, including the default 40-character overlap.
+            prefix = f"# Real\n\n{fence}\n"
+            prefix += "a" * (359 - overlap - len(prefix)) + "\n"
+            code = "# fake\n" + "x" * 32 + "\n" + "b" * 100
+            await ingest("src", "c", "guide.md", f"{prefix}{code}\n{fence}\n\nafter_body", overlap=overlap)
+            title = "Real"
+            if rename:
+                # Earlier edits may move the opening fence beyond the original slice offset.
+                title = "Revised"
+                await edit_chunk(kb, store, new=lambda text: text.replace("Real", title + "\n\n" + "Intro. " * 50))
+            result = await edit_chunk(kb, store, index=1, new=lambda text: text.replace("# fake", "# other"))
+            blocks = await store.blocks("s1", "src", result)
+            assert blocks[1]["text"].startswith("# other")
+            index = await store.doc_index_row("s1", "src", result)
+            assert [s["section_key"] for s in index["outline_json"]] == [f"{title}#0"]
+            hits, _ = await kb.search_with_signals(["s1"], "after_body", "fts", 10)
+            assert hits[0]["heading_path"] == [title]
+            assert hits[0]["section_key"] == f"{title}#0"
+
+    asyncio.run(scenario())
