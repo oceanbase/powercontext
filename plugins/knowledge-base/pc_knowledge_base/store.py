@@ -36,6 +36,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     and_,
+    bindparam,
     case,
     cast,
     event,
@@ -361,7 +362,7 @@ class Store:
             text("CREATE INDEX IF NOT EXISTS kb_doc_index_lexical ON pc_knowledge_base_doc_index(lexical_version)")
         )
 
-    async def _upgrade_lexical_index(self):
+    async def _upgrade_lexical_index(self):  # noqa: C901
         # Versions with an existing doc_index already contain every document-level
         # identifier. Reuse that data and the stored lexical text; no parsing or embedding.
         key = (doc_index.c.scope_id, doc_index.c.document_id, doc_index.c.result_id)
@@ -414,9 +415,22 @@ class Store:
                         text("UPDATE pc_knowledge_base_chunks SET tokens=:tokens WHERE row_id=:id"), updates
                     )
                     if self.backend == "sqlite" and fts_ids is not None:
+                        # A rolling upgrade can insert a legacy posting after the
+                        # initial map was built. Fill only the missing rowids from
+                        # the same transaction before issuing the updates.
+                        missing = [u["id"] for u in updates if u["id"] not in fts_ids]
+                        if missing:
+                            lookup = text("SELECT row_id, rowid FROM kb_fts WHERE row_id IN :ids").bindparams(
+                                bindparam("ids", expanding=True)
+                            )
+                            fts_ids.update(dict((await c.execute(lookup, {"ids": missing})).tuples().all()))
                         await c.execute(
                             text("UPDATE kb_fts SET tokens=:tokens WHERE rowid=:fts_id"),
-                            [{"fts_id": fts_ids[u["id"]], "tokens": u["tokens"]} for u in updates],
+                            [
+                                {"fts_id": fts_ids[u["id"]], "tokens": u["tokens"]}
+                                for u in updates
+                                if u["id"] in fts_ids
+                            ],
                         )
                     else:
                         await c.execute(text("UPDATE kb_search SET tokens=:tokens WHERE row_id=:id"), updates)
