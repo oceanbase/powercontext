@@ -39,7 +39,7 @@ pub(crate) struct Omissions {
 
 pub(crate) struct OmittedTurn {
     session: u64,
-    anchor: u64,
+    pub(crate) anchor: u64,
     finished: AtomicBool,
 }
 

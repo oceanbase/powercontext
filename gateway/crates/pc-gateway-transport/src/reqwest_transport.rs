@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::response::{Budget, EventStream};
+use crate::response::{Budget, EventStream, MemoryPool};
 use crate::sender::{
     AdmittedSend, NotSentReason, RawResponse, SendIndeterminateReason, SendOutcome, Transport,
     TransportObservation,
@@ -21,7 +21,6 @@ use bytes::Bytes;
 use std::future::Future;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::sync::Semaphore;
 
 /// 基于 reqwest 的传输实现：裸 HTTP 直连上游，不经任何厂商 SDK。
 ///
@@ -39,7 +38,7 @@ pub struct ReqwestTransport {
     max_buffer_bytes: Option<usize>,
     independent: bool,
     configured_proxy: bool,
-    response_budget: Option<Arc<Semaphore>>,
+    response_budget: Option<Arc<dyn MemoryPool>>,
     subscription_responses_sse: bool,
     codeassist_chat: bool,
     copilot_chat: bool,
@@ -116,7 +115,7 @@ impl ReqwestTransport {
     }
 
     /// Share the process-wide KiB budget with request intake and rendering.
-    pub fn with_response_budget(mut self, budget: Arc<Semaphore>) -> Self {
+    pub fn with_response_budget(mut self, budget: Arc<dyn MemoryPool>) -> Self {
         self.response_budget = Some(budget);
         self
     }
@@ -244,14 +243,10 @@ impl Transport for ReqwestTransport {
             let mut body = Vec::new();
             let mut first_byte = None;
             let mut stream = resp.bytes_stream();
+            let project_sse = self.independent && status == 200 && sse && !self.codeassist_chat;
             // On a live path raw SSE is passed to the client only once. For
             // non-streaming clients the same projection assembles provider SSE.
-            if self.independent
-                && status == 200
-                && sse
-                && !self.codeassist_chat
-                && (live.is_some() || subscription_stream || !send.stream)
-            {
+            if project_sse && (live.is_some() || subscription_stream || !send.stream) {
                 let mut events = EventStream::new(budget);
                 observation.stream_complete = Some(false);
                 while let Some(chunk) = next_chunk(&mut stream).await {
@@ -271,12 +266,11 @@ impl Transport for ReqwestTransport {
                         observation.response_first_byte_ms = first_byte;
                     }
                     events.push(&chunk);
-                    let ended = events.projection.ended();
                     observation.stream_usage = events.projection.usage().cloned();
                     if let Some(output) = &live {
                         if tokio::time::timeout(
                             self.timeout,
-                            output.forward_observed(&content_type, chunk, ended),
+                            output.forward_observed(&content_type, chunk, Some(&events.projection)),
                         )
                         .await
                         .is_err()
@@ -325,7 +319,7 @@ impl Transport for ReqwestTransport {
                     usage: observation.stream_usage.clone(),
                 });
             }
-            // Managed egress retains exactly the bytes required by before_release.
+            // Retain the original bytes for managed release and buffered Chat delivery.
             let mut overflowed = false;
             loop {
                 match next_chunk(&mut stream).await {
@@ -467,7 +461,21 @@ impl Transport for ReqwestTransport {
             } else {
                 None
             };
-            let usage = extract_usage(&body, &content_type);
+            let usage = if project_sse {
+                // Chat subscriptions can stream without a live output. Reserve
+                // the wire body first so optional capture cannot starve delivery.
+                let mut events = EventStream::new(Budget::new(self.response_budget.clone()));
+                events.push(&body);
+                observation.stream_complete = Some(events.projection.completed());
+                observation.stream_terminal = events.projection.terminal();
+                observation.stream_usage = events.projection.usage().cloned();
+                if events.projection.completed() {
+                    observation.stream_projection = events.into_body();
+                }
+                observation.stream_usage.clone()
+            } else {
+                extract_usage(&body, &content_type)
+            };
             SendOutcome::Delivered(RawResponse {
                 status,
                 body,

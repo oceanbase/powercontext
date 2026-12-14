@@ -16,6 +16,7 @@ use pc_gateway_transport::{
     AdmittedSend, LiveOutput, ReqwestTransport, SendOutcome, Transport, TransportObservation,
 };
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -49,6 +50,9 @@ async fn codex_delivers_content_before_terminal_and_retains_replayable_output_on
         socket.write_all(terminal.as_bytes()).await.unwrap();
     });
     let (live, mut reply) = LiveOutput::channel();
+    let reserved = Arc::new(AtomicBool::new(false));
+    let reservation = reserved.clone();
+    let live = live.with_before_terminal(move || reservation.store(true, Ordering::Release));
     let task = tokio::spawn(async move {
         let mut observation = TransportObservation::default();
         let result = ReqwestTransport::new(Duration::from_secs(5))
@@ -74,8 +78,12 @@ async fn codex_delivers_content_before_terminal_and_retains_replayable_output_on
         bytes.extend_from_slice(&reply.next().await.unwrap());
     }
     assert!(!reply.protocol_end());
+    assert!(!reserved.load(Ordering::Acquire));
     release.send(()).unwrap();
     while let Some(chunk) = reply.next().await {
+        if reply.protocol_end() {
+            assert!(reserved.load(Ordering::Acquire));
+        }
         bytes.extend_from_slice(&chunk);
     }
     assert!(reply.complete() && reply.protocol_end());
@@ -96,37 +104,16 @@ async fn codex_delivers_content_before_terminal_and_retains_replayable_output_on
 
 #[tokio::test]
 async fn giant_event_still_delivers_and_counts_usage_when_retention_is_unavailable() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
     let usage = json!({"prompt_tokens":313185,"completion_tokens":107,"prompt_tokens_details":{"cached_tokens":7936}});
     let data = json!({"choices":[{"index":0,"delta":{"content":"x".repeat(1_048_577)},"finish_reason":"stop"}],"usage":usage});
-    let bytes = format!("data: {data}\r\n\r\ndata: [DONE]\n\n").into_bytes();
-    let len = bytes.len();
-    let peer = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut request = [0; 4096];
-        assert!(socket.read(&mut request).await.unwrap() > 0);
-        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {len}\r\n\r\n").as_bytes()).await.unwrap();
-        socket.write_all(&bytes).await.unwrap();
-        bytes
-    });
+    let wire = format!("data: {data}\r\n\r\ndata: [DONE]\n\n");
     let budget = Arc::new(Semaphore::new(64));
-    let transport = ReqwestTransport::new(Duration::from_secs(5))
-        .with_proxy(None)
-        .with_independent(true)
-        .with_response_budget(budget.clone());
     let (live, mut reply) = LiveOutput::channel();
-    let mut observation = TransportObservation::default();
-    let send = transport.send_observed(
-        AdmittedSend {
-            binding: String::new(),
-            payload: "{}".into(),
-            target_url: format!("http://{addr}/v1/chat/completions"),
-            headers: vec![],
-            stream: true,
-            live: Some(live),
-        },
-        &mut observation,
+    let send = independent_stream(
+        ReqwestTransport::new(Duration::from_secs(5)).with_response_budget(budget.clone()),
+        "chat/completions",
+        &wire,
+        Some(live),
     );
     let read = async {
         let mut body = Vec::new();
@@ -136,14 +123,161 @@ async fn giant_event_still_delivers_and_counts_usage_when_retention_is_unavailab
         assert!(reply.complete());
         body
     };
-    let (SendOutcome::Delivered(raw), body) = tokio::join!(send, read) else {
+    let ((SendOutcome::Delivered(raw), observation), body) = tokio::join!(send, read) else {
         panic!("missing final usage")
     };
-    assert_eq!(body, peer.await.unwrap());
+    assert_eq!(body, wire.as_bytes());
     assert_eq!(raw.usage, Some(usage));
     assert_eq!(observation.stream_complete, Some(true));
     assert_eq!(observation.stream_terminal, Some(true));
     assert_eq!(raw.body.as_ref(), b"{}");
     drop(raw);
     assert_eq!(budget.available_permits(), 64);
+}
+
+async fn independent_stream(
+    transport: ReqwestTransport,
+    path: &str,
+    wire: &str,
+    live: Option<LiveOutput>,
+) -> (SendOutcome, TransportObservation) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let peer = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"{}") {
+            assert!(socket.read_buf(&mut request).await.unwrap() > 0);
+        }
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n",
+            wire.len()
+        );
+        socket.write_all(head.as_bytes()).await.unwrap();
+        socket.write_all(wire.as_bytes()).await.unwrap();
+    };
+    let mut observation = TransportObservation::default();
+    let transport = transport.with_proxy(None).with_independent(true);
+    let send = transport.send_observed(
+        AdmittedSend {
+            binding: String::new(),
+            payload: "{}".into(),
+            target_url: format!("http://{addr}/v1/{path}"),
+            headers: vec![],
+            stream: true,
+            live,
+        },
+        &mut observation,
+    );
+    let (outcome, ()) = tokio::join!(send, peer);
+    (outcome, observation)
+}
+
+#[tokio::test]
+async fn explicit_errors_finish_live_delivery_without_completing_the_model_step() {
+    for (path, wire, ended) in [
+        (
+            "responses",
+            "event: error\ndata: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\"}\n\n",
+            true,
+        ),
+        ("responses", "event: error\ndata: slow down\n\n", true),
+        (
+            "responses",
+            "data: {\"type\":\"error\",\"message\":\"slow down\"}\r\n\r\n",
+            true,
+        ),
+        (
+            "chat/completions",
+            "data: {\"error\":{\"message\":\"slow down\"}}\n\ndata: [DONE]\n\n",
+            true,
+        ),
+        (
+            "chat/completions",
+            concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: {\"error\":{\"message\":\"late error\"}}\n\ndata: [DONE]\n\n",
+            ),
+            true,
+        ),
+        (
+            "responses",
+            "event: error\ndata: {\"type\":\"error\"}\n",
+            false,
+        ),
+        (
+            "chat/completions",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"unfinished\"}}]}\n\n",
+            false,
+        ),
+    ] {
+        for kib in [0, 16] {
+            let (live, mut reply) = LiveOutput::channel();
+            let (outcome, observation) = independent_stream(
+                ReqwestTransport::default().with_response_budget(Arc::new(Semaphore::new(kib))),
+                path,
+                wire,
+                Some(live),
+            )
+            .await;
+            let mut bytes = Vec::new();
+            while let Some(chunk) = reply.next().await {
+                bytes.extend_from_slice(&chunk);
+            }
+            assert_eq!(bytes, wire.as_bytes());
+            assert_eq!(reply.complete(), ended, "{path} {wire}");
+            assert_eq!(reply.protocol_end(), ended);
+            assert_eq!(observation.stream_complete, Some(false));
+            assert_eq!(observation.stream_terminal, None);
+            let SendOutcome::Delivered(raw) = outcome else {
+                panic!("missing streamed reply")
+            };
+            assert_eq!(raw.body.as_ref(), b"{}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn buffered_chat_keeps_the_original_sse_and_projects_one_completion() {
+    const WIRE: &str = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\r\n\r\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\r\n\r\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":2}}\r\n\r\n",
+        "data: [DONE]\r\n\r\n",
+    );
+    for (copilot, kib) in [(false, 16), (true, 16), (false, 1)] {
+        let budget = Arc::new(Semaphore::new(kib));
+        let (outcome, observation) = independent_stream(
+            ReqwestTransport::default()
+                .with_copilot_chat(copilot)
+                .with_response_budget(budget.clone()),
+            "chat/completions",
+            WIRE,
+            None,
+        )
+        .await;
+        let SendOutcome::Delivered(raw) = outcome else {
+            panic!("missing buffered reply")
+        };
+        assert_eq!(raw.body.as_ref(), WIRE.as_bytes());
+        assert_eq!(raw.content_type, "text/event-stream");
+        assert_eq!(
+            raw.usage,
+            Some(json!({"prompt_tokens": 100, "completion_tokens": 2}))
+        );
+        assert_eq!(observation.stream_complete, Some(true));
+        assert_eq!(observation.stream_terminal, Some(true));
+        assert_eq!(observation.stream_usage, raw.usage);
+        if kib == 1 {
+            assert!(observation.stream_projection.is_none());
+        } else {
+            let completion: Value =
+                serde_json::from_slice(observation.stream_projection.as_ref().unwrap()).unwrap();
+            assert_eq!(completion["choices"][0]["message"]["content"], "hello");
+            assert_eq!(completion["choices"][0]["finish_reason"], "stop");
+            assert_eq!(completion.get("usage"), raw.usage.as_ref());
+        }
+        drop((raw, observation));
+        assert_eq!(budget.available_permits(), kib);
+    }
 }

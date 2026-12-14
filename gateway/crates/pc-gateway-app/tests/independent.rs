@@ -49,6 +49,8 @@ struct Peer {
     discoveries: AtomicUsize,
     wait_for_discovery: Option<Notify>,
     checks: AtomicUsize,
+    prepares: AtomicUsize,
+    next_tool: Mutex<Option<&'static str>>,
     requests: Mutex<Vec<Value>>,
     writes: Mutex<Vec<Value>>,
     finish: Notify,
@@ -92,21 +94,16 @@ impl http_body::Body for Frames {
 
 async fn provider(State(peer): State<Arc<Peer>>, Json(body): Json<Value>) -> Response {
     let streaming = body["stream"] == true;
-    let tool_step = body["input"]
-        .as_array()
-        .and_then(|input| input.last())
-        .and_then(|item| item["output"].as_str())
-        .is_some_and(|output| output.len() >= 512);
     peer.requests.lock().unwrap().push(body);
     let completed = json!({
         "id":"response-1","status":"completed","model":"test-model",
         "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"first"}]}],
         "usage":{"input_tokens":2100,"output_tokens":4,"input_tokens_details":{"cached_tokens":2048}}
     });
-    if tool_step {
+    if let Some(id) = peer.next_tool.lock().unwrap().take() {
         return Json(json!({
             "id":"response-1","status":"completed","model":"test-model",
-            "output":[{"type":"function_call","name":"read","call_id":"two","arguments":"{}"}]
+            "output":[{"type":"function_call","name":"read","call_id":id,"arguments":"{}"}]
         }))
         .into_response();
     }
@@ -159,10 +156,16 @@ impl Drop for Gateway {
 
 impl Gateway {
     async fn start(limit: Option<usize>) -> Self {
-        Self::configured(limit, "direct", "off", false).await
+        Self::configured(limit, "direct", "off", "off", false).await
     }
 
-    async fn configured(limit: Option<usize>, proxy: &str, steering: &str, pending: bool) -> Self {
+    async fn configured(
+        limit: Option<usize>,
+        proxy: &str,
+        steering: &str,
+        injection: &str,
+        pending: bool,
+    ) -> Self {
         let peer = Arc::new(Peer {
             wait_for_discovery: pending.then(Notify::new),
             ..Default::default()
@@ -173,6 +176,16 @@ impl Gateway {
         let app = Router::new()
             .route("/v1/capabilities", get(capabilities))
             .route("/responses", post(provider))
+            .route(
+                "/v1/context/prepare",
+                post(|State(s): State<Arc<Peer>>| async move {
+                    let content = format!("memo-{}", s.prepares.fetch_add(1, Ordering::SeqCst) + 1);
+                    Json(json!({
+                        "schema":"powercontext.prepared-context.v1", "status":"ready",
+                        "content":content, "content_bytes":content.len()
+                    }))
+                }),
+            )
             .route(
                 "/v1/sources/content/batch",
                 post(
@@ -201,7 +214,7 @@ impl Gateway {
                 format!("{url}/responses"),
             )
             .env("PC_GATEWAY_EVIDENCE", "off")
-            .env("PC_GATEWAY_INJECTION", "off")
+            .env("PC_GATEWAY_INJECTION", injection)
             .env("PC_GATEWAY_SEDIMENT", "on")
             .env("PC_GATEWAY_STEERING", steering)
             .stdout(Stdio::null());
@@ -369,6 +382,7 @@ async fn recovers_once_streams_before_completion_and_reuses_the_exact_prefix() {
         );
     }
     assert_eq!(gw.peer.checks.load(Ordering::SeqCst), 0);
+    assert_eq!(gw.peer.prepares.load(Ordering::SeqCst), 0);
     assert_eq!(gw.peer.discoveries.load(Ordering::SeqCst), probes);
 }
 
@@ -404,24 +418,7 @@ async fn an_independent_deployment_limit_is_visible_to_both_upload_styles() {
 #[tokio::test]
 async fn closing_at_the_flushed_responses_marker_preserves_capture_and_usage() {
     let gw = Gateway::start(Some(4096)).await;
-    gw.peer.hold_eof.store(true, Ordering::SeqCst);
-    let mut response = gw
-        .request("responses")
-        .json(&json!({"model":"test-model","input":"hello","stream":true}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-    gw.peer.finish.notify_one();
-    let mut body = Vec::new();
-    while !(body.ends_with(b"\n\n")
-        && body
-            .windows(b"response.completed".len())
-            .any(|w| w == b"response.completed"))
-    {
-        body.extend_from_slice(&response.chunk().await.unwrap().unwrap());
-    }
-    drop(response);
+    read_terminal_before_eof(&gw).await;
     // Models may send their HTTP EOF later than the last protocol event.
     // Let the client disconnect first, then complete the upstream response.
     sleep(Duration::from_millis(100)).await;
@@ -487,7 +484,14 @@ async fn an_unreachable_explicit_proxy_names_the_problem_without_exposing_its_ur
         .unwrap()
         .local_addr()
         .unwrap();
-    let gw = Gateway::configured(Some(4096), &format!("http://{address}"), "off", false).await;
+    let gw = Gateway::configured(
+        Some(4096),
+        &format!("http://{address}"),
+        "off",
+        "off",
+        false,
+    )
+    .await;
     let response = gw
         .request("responses")
         .json(&json!({"model":"test-model", "input":"hello", "stream":true}))
@@ -504,7 +508,8 @@ async fn an_unreachable_explicit_proxy_names_the_problem_without_exposing_its_ur
 
 #[tokio::test]
 async fn guidance_omitted_at_a_hard_limit_stays_out_until_the_turn_ends() {
-    let gw = Gateway::configured(Some(1024), "direct", "on", false).await;
+    let gw = Gateway::configured(Some(1024), "direct", "on", "off", false).await;
+    *gw.peer.next_tool.lock().unwrap() = Some("two");
     let step = |size| {
         json!({"model":"test-model","stream":false, "input":[
             {"role":"user","content":"question"},
@@ -531,8 +536,52 @@ async fn guidance_omitted_at_a_hard_limit_stays_out_until_the_turn_ends() {
 }
 
 #[tokio::test]
+async fn terminal_omission_retires_only_the_original_turn_snapshot() {
+    let gw = Gateway::configured(Some(1024), "direct", "on", "on", false).await;
+    // Two conversations ask the same question. Only the first tool result forces
+    // the Gateway to remove guidance and memory from the request.
+    for (conversation, size, next_tool) in [
+        ("large", 0, Some("one")),
+        ("small", 0, Some("one")),
+        ("large", 640, None),
+        ("small", 5, None),
+        ("large", 0, None),
+        ("small", 0, None),
+    ] {
+        *gw.peer.next_tool.lock().unwrap() = next_tool;
+        let mut input = vec![json!({"role":"user","content":"question"})];
+        if size != 0 {
+            input.push(
+                json!({"type":"function_call","name":"read","call_id":"one","arguments":"{}"}),
+            );
+            input.push(
+                json!({"type":"function_call_output","call_id":"one","output":"x".repeat(size)}),
+            );
+        }
+        let response = gw
+            .request("responses")
+            .header("x-powercontext-conversation-id", conversation)
+            .json(&json!({"model":"test-model","stream":false,"input":input}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+    }
+    let requests = gw.peer.requests.lock().unwrap();
+    assert!(requests[0].to_string().contains("memo-1"));
+    assert!(requests[1].to_string().contains("memo-2"));
+    assert_eq!(requests[2]["input"][0]["role"], "user");
+    assert!(!requests[2].to_string().contains("memo-"));
+    assert!(requests[3].to_string().contains("memo-2"));
+    assert!(requests[4].to_string().contains("memo-3"));
+    assert!(requests[5].to_string().contains("memo-4"));
+    assert_eq!(gw.peer.prepares.load(Ordering::SeqCst), 4);
+    assert_eq!(gw.peer.checks.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn a_slow_startup_probe_keeps_the_listener_live_without_a_second_probe() {
-    let gateway = Gateway::configured(Some(4096), "direct", "off", true).await;
+    let gateway = Gateway::configured(Some(4096), "direct", "off", "off", true).await;
     assert!(!gateway.ready().await);
     assert_eq!(
         gateway
@@ -560,4 +609,111 @@ async fn a_slow_startup_probe_keeps_the_listener_live_without_a_second_probe() {
     .unwrap();
     assert_eq!(gateway.peer.discoveries.load(Ordering::SeqCst), 1);
     assert_eq!(gateway.peer.checks.load(Ordering::SeqCst), 0);
+}
+
+async fn read_terminal_before_eof(gw: &Gateway) {
+    gw.peer.hold_eof.store(true, Ordering::SeqCst);
+    let mut response = gw
+        .request("responses")
+        .json(&json!({"model":"test-model","input":"hello","stream":true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    gw.peer.finish.notify_one();
+    let mut body = Vec::new();
+    while !(body.ends_with(b"\n\n")
+        && body
+            .windows(b"response.completed".len())
+            .any(|w| w == b"response.completed"))
+    {
+        body.extend_from_slice(&response.chunk().await.unwrap().unwrap());
+    }
+    drop(response);
+}
+
+async fn wait_for_writes(peer: &Peer, count: usize) {
+    timeout(Duration::from_secs(5), async {
+        while peer.writes.lock().unwrap().len() < count {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_late_upstream_eof_cannot_reverse_two_delivered_turns() {
+    let gw = Gateway::start(Some(4096)).await;
+    read_terminal_before_eof(&gw).await;
+    let second = gw
+        .request("responses")
+        .json(&json!({"model":"test-model", "input":[
+            {"role":"user","content":"hello"},
+            {"role":"assistant","content":"first"},
+            {"role":"user","content":"second question"}
+        ]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(second.status(), 200);
+    assert_eq!(second.json::<Value>().await.unwrap()["status"], "completed");
+    // The second reply is already available, even though Q1 has not reached EOF.
+    assert!(gw.peer.writes.lock().unwrap().is_empty());
+    gw.peer.eof.notify_one();
+    wait_for_writes(&gw.peer, 1).await;
+    gw.peer.accept.notify_one();
+    wait_for_writes(&gw.peer, 2).await;
+    gw.peer.accept.notify_one();
+    let writes = gw.peer.writes.lock().unwrap();
+    let first = &writes[0]["sources"][0]["content"];
+    assert!(first.as_str().unwrap().contains("hello"));
+    assert!(!first.as_str().unwrap().contains("second question"));
+    assert!(writes[1]["sources"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("second question"));
+}
+
+#[tokio::test]
+async fn distinct_headerless_histories_do_not_wait_for_each_others_capture() {
+    for injection in ["on", "off"] {
+        let gw = Gateway::configured(Some(4096), "direct", "off", injection, false).await;
+        let submit = |input: Value| {
+            gw.client
+                .post(format!("{}/gateway/v1/responses", gw.base))
+                .json(&json!({"model":"test-model","input":input}))
+                .send()
+        };
+        let first = json!({"role":"user","content":"first question"});
+        let response = submit(json!([first])).await.unwrap();
+        assert_eq!(response.status(), 200);
+        wait_for_writes(&gw.peer, 1).await;
+        let continuation = submit(json!([
+            first,
+            {"role":"assistant","content":"first"},
+            {"role":"user","content":"follow-up"}
+        ]))
+        .await
+        .unwrap();
+        assert_eq!(continuation.status(), 200);
+        let other = submit(json!([{"role":"user","content":"separate question"}]))
+            .await
+            .unwrap();
+        assert_eq!(other.status(), 200);
+        // The follow-up waits for the first write. The other history can proceed.
+        wait_for_writes(&gw.peer, 2).await;
+        gw.peer.accept.notify_waiters();
+        wait_for_writes(&gw.peer, 3).await;
+        gw.peer.accept.notify_one();
+        let writes = gw.peer.writes.lock().unwrap();
+        for (index, expected) in ["first question", "separate question", "follow-up"]
+            .into_iter()
+            .enumerate()
+        {
+            let source = &writes[index]["sources"][0];
+            assert!(source["content"].as_str().unwrap().contains(expected));
+            assert!(source["metadata"].get("prefix_handle").is_none());
+        }
+    }
 }

@@ -19,17 +19,30 @@ use pc_gateway_protocol::StreamProjection;
 use std::io::{BufReader, Seek, Write};
 use std::sync::Arc;
 use tempfile::{spooled_tempfile, SpooledData, SpooledTempFile};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
+
+/// Request, response and background reservations use the same nonblocking KiB pool.
+/// The host can reclaim expired cache entries without exposing them to the transport.
+pub trait MemoryPool: std::fmt::Debug + Send + Sync {
+    /// Return permits from the same semaphore so incremental reservations can merge.
+    fn try_reserve(self: Arc<Self>, kib: u32) -> Result<OwnedSemaphorePermit, TryAcquireError>;
+}
+
+impl MemoryPool for Semaphore {
+    fn try_reserve(self: Arc<Self>, kib: u32) -> Result<OwnedSemaphorePermit, TryAcquireError> {
+        self.try_acquire_many_owned(kib)
+    }
+}
 
 /// The shared semaphore is measured in KiB. Keep the permits attached to the
 /// bytes until the last clone (including a pending socket write) is dropped.
 pub(crate) struct Budget {
-    pool: Option<Arc<Semaphore>>,
+    pool: Option<Arc<dyn MemoryPool>>,
     permits: Option<OwnedSemaphorePermit>,
 }
 
 impl Budget {
-    pub fn new(pool: Option<Arc<Semaphore>>) -> Self {
+    pub fn new(pool: Option<Arc<dyn MemoryPool>>) -> Self {
         Self {
             pool,
             permits: None,
@@ -49,7 +62,7 @@ impl Budget {
         let Ok(count) = u32::try_from(wanted - held) else {
             return false;
         };
-        let Ok(extra) = pool.clone().try_acquire_many_owned(count) else {
+        let Ok(extra) = pool.clone().try_reserve(count) else {
             return false;
         };
         match &mut self.permits {
@@ -311,7 +324,8 @@ mod tests {
         ] {
             let data = json!({"response":{"status":"completed","output":output,"usage":{"input_tokens":6}}});
             let event = format!("event: response.completed\ndata: {data}\n\n");
-            for budget in [None, Some(Arc::new(Semaphore::new(0)))] {
+            let empty: Arc<dyn MemoryPool> = Arc::new(Semaphore::new(0));
+            for budget in [None, Some(empty)] {
                 let mut events = EventStream::new(Budget::new(budget));
                 events.push(event.as_bytes());
                 assert!(events.projection.completed());

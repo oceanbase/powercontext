@@ -509,7 +509,7 @@ async fn main() {
         }
         let mut transport = transport.with_independent(independent);
         if let Some(budget) = &budget {
-            transport = transport.with_response_budget(budget.permits());
+            transport = transport.with_response_budget(budget.shared.clone());
         }
         let mut executor = Executor::new(
             core_link,
@@ -527,7 +527,7 @@ async fn main() {
         .with_capture_batch_limit(capture_batch)
         .with_context_disambiguation(context_disambiguation && subscription_kind.is_none());
         if let Some(budget) = &budget {
-            executor = executor.with_memory_budget(budget.permits());
+            executor = executor.with_memory_budget(budget.shared.clone());
         }
         tracing::info!(independent, "Core capability discovery complete");
         ModelRoutes {

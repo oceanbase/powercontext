@@ -195,7 +195,10 @@ impl EvidenceSink for AuxiliaryEvidence<'_> {
 }
 
 enum CallPurpose<'a> {
-    Turn { replay_identity: Option<&'a str> },
+    Turn {
+        replay_identity: Option<&'a str>,
+        omitted_anchor: Option<u64>,
+    },
     Disambiguation,
 }
 
@@ -357,9 +360,9 @@ where
         self.independent && !self.require_target_binding && !self.require_privacy_coverage
     }
 
-    pub fn with_memory_budget(mut self, budget: Arc<tokio::sync::Semaphore>) -> Self {
-        self.captures.budget = Some(budget.clone());
-        self.prefixes = Arc::new(PrefixStore::with_budget(budget));
+    pub fn with_memory_budget(mut self, budget: Arc<crate::SharedMemoryBudget>) -> Self {
+        self.prefixes = budget.prefixes.clone();
+        self.captures.budget = Some(budget);
         self
     }
 
@@ -516,8 +519,7 @@ where
             .await
     }
 
-    /// Use a fallback identity for preparation replay when the host supplies no conversation ID.
-    /// Capture and prefix extraction use the host identity in `call`.
+    /// A fallback identity groups preparation and capture, never prefix extraction.
     pub async fn run_with_replay_identity<R: WireRenderer>(
         &self,
         control: RequestControl,
@@ -526,12 +528,29 @@ where
         evidence: &dyn EvidenceSink,
         replay_identity: Option<&str>,
     ) -> ManagedOutcome {
+        self.run_with_turn_replay(control, call, renderer, evidence, replay_identity, None)
+            .await
+    }
+
+    /// Preserve the pre-omission anchor for cleanup only, without preparing or replaying context.
+    pub async fn run_with_turn_replay<R: WireRenderer>(
+        &self,
+        control: RequestControl,
+        call: ManagedCall,
+        renderer: &R,
+        evidence: &dyn EvidenceSink,
+        replay_identity: Option<&str>,
+        omitted_anchor: Option<u64>,
+    ) -> ManagedOutcome {
         self.run_call(
             control,
             call,
             renderer,
             evidence,
-            CallPurpose::Turn { replay_identity },
+            CallPurpose::Turn {
+                replay_identity,
+                omitted_anchor,
+            },
         )
         .await
     }
@@ -601,20 +620,22 @@ where
         let pristine_request = call.request.clone();
         // 回合类型只由原始请求尾部决定；在重放与准备之前判定一次，供证据、计数与召回决策共用。
         let kind = turn_kind(&pristine_request, renderer.message_list_key());
-        let (replay_identity, max_attempts) = match purpose {
-            CallPurpose::Turn { replay_identity } => {
+        let (replay_identity, omitted_anchor, max_attempts) = match purpose {
+            CallPurpose::Turn {
+                replay_identity,
+                omitted_anchor,
+            } => {
                 recording.turn_kind(kind);
                 self.turn_counters.record(kind);
                 tracing::debug!(turn_kind = kind.as_str(), "gateway request turn classified");
-                (replay_identity, self.max_attempts.get())
+                (replay_identity, omitted_anchor, self.max_attempts.get())
             }
-            CallPurpose::Disambiguation => (None, 1),
+            CallPurpose::Disambiguation => (None, None, 1),
         };
 
         let conversation = call.conversation_id.clone();
-        let replay = conversation
-            .as_deref()
-            .or(replay_identity)
+        let identity = conversation.as_deref().or(replay_identity);
+        let replay = identity
             .filter(|_| call.inject_context)
             .and_then(|id| Some((id, message_anchor(&pristine_request)?)));
         let mut refreshed = false;
@@ -807,7 +828,21 @@ where
 
         // P1-4：发送阶段。每次尝试前验有效期；确定性失败后重新走 check 拿新准入。
         // 响应出口只活到发送阶段结束：它销毁后调用方的响应随即结束，放行记录与沉淀在那之后完成。
-        let live = call.live.take().filter(|_| call.request.stream);
+        let capture = (independent && call.sediment && !call.internal)
+            .then(|| self.captures.order(&call, replay_identity));
+        let live = call
+            .live
+            .take()
+            .filter(|_| call.request.stream)
+            .map(|live| {
+                if let Some(order) = capture.clone() {
+                    live.with_before_terminal(move || {
+                        order.reserve();
+                    })
+                } else {
+                    live
+                }
+            });
         if let Some(live) = &live {
             recording.live(live.progress());
         }
@@ -947,7 +982,11 @@ where
         };
         let Some((admission, _)) = managed else {
             if (200..300).contains(&raw.status) {
-                let state = crate::transcript::response_state(&raw.body, list_key);
+                // Buffered subscription streams retain their original SSE for the client.
+                let output = recording
+                    .take_stream_projection()
+                    .unwrap_or_else(|| raw.body.clone());
+                let state = crate::transcript::response_state(&output, list_key);
                 if recording.stream_complete().is_none() {
                     evidence.record_protocol_completion(state.complete);
                 }
@@ -955,14 +994,14 @@ where
                     && recording.stream_complete() != Some(false)
                 {
                     evidence.record_turn_finished();
-                    if let Some((conversation, anchor)) = replay {
+                    if let Some((conversation, anchor)) = replay.or(identity.zip(omitted_anchor)) {
                         self.replays.forget(&call.scope_id, conversation, anchor);
                     }
-                    if call.sediment && !call.internal && !state.terminal {
+                    if capture.is_some() && !state.terminal {
                         // A large response can have a verified terminal event without
                         // a retained transcript. End replay but never persist a fragment.
                         self.captures.skip();
-                    } else if call.sediment && !call.internal {
+                    } else if let Some(order) = capture {
                         let call_id = execution.lifecycle().observation().call_id().to_owned();
                         call.request = pristine_request;
                         // No credentials or model delivery handles in the background queue.
@@ -975,12 +1014,16 @@ where
                             call_id,
                             list_key,
                             sent: payload.bytes,
-                            output: raw.body.clone(),
+                            output,
                             source_tokens: self.source_tokens,
                             batch_size: self.capture_batch,
                         };
-                        self.captures
-                            .submit(pending, self.gate.clone(), self.prefixes.clone());
+                        self.captures.submit(
+                            order,
+                            pending,
+                            self.gate.clone(),
+                            self.prefixes.clone(),
+                        );
                     }
                 }
             }

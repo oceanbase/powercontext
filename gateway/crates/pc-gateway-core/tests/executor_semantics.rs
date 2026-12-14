@@ -5672,3 +5672,67 @@ async fn independent_capture_preserves_turn_order_without_blocking_other_scopes(
     assert!(gate.captured.lock().unwrap()[2].1.contains("beta"));
     assert_eq!(executor.capture_stats().accepted, 3);
 }
+
+#[tokio::test]
+async fn independent_buffered_chat_delivers_the_stream_and_captures_one_turn() {
+    use axum::{http::header::CONTENT_TYPE, routing::post};
+    use pc_gateway_protocol::{GatewayRenderer, SubscriptionRenderer};
+    use pc_gateway_transport::{GatewayTransport, ReqwestTransport};
+
+    const SSE: &str = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"buffered answer\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let app = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(|| async { ([(CONTENT_TYPE, "text/event-stream")], SSE) }),
+        );
+        axum::serve(listener, app).await.unwrap()
+    });
+    let (_, _, _, gate) = harness(vec![], vec![], 1);
+    let transport = GatewayTransport::new(
+        ReqwestTransport::new(std::time::Duration::from_secs(5)).with_proxy(None),
+    )
+    .with_independent(true);
+    let executor = Executor::new(
+        FakeGateRef(gate.clone()),
+        transport,
+        NonZeroU32::new(1).unwrap(),
+    )
+    .with_independent(true)
+    .with_core_enforcement(false);
+    let renderer = SubscriptionRenderer {
+        inner: GatewayRenderer::Chat(Default::default()),
+        subscription: None,
+    };
+    let mut request = call();
+    request.target_url = format!("http://{address}/v1/chat/completions");
+    request.headers.clear();
+    request.sediment = true;
+    request.request.stream = true;
+    let result = executor
+        .run(request_control(), request, &renderer, &NoopEvidenceSink)
+        .await;
+    let ManagedOutcome::Released {
+        status,
+        body,
+        content_type,
+        ..
+    } = result
+    else {
+        panic!("buffered stream was not released: {result:?}");
+    };
+    assert_eq!(status, 200);
+    assert_eq!(content_type, "text/event-stream");
+    assert_eq!(body.as_ref(), SSE.as_bytes());
+    executor.drain_captures().await;
+    assert_eq!(gate.capture_requests.load(Ordering::SeqCst), 1);
+    let captured = gate.captured.lock().unwrap();
+    assert!(captured[0].1.contains("buffered answer"));
+    assert!(!captured[0].1.contains("[DONE]"));
+    server.abort();
+}

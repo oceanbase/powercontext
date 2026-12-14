@@ -19,12 +19,13 @@ use crate::transcript::{turn_transcript_limited, TurnProjection};
 use crate::turn_message::last_user_index;
 use crate::{GateClient, GateError};
 use pc_gateway_protocol::{CanonicalRequest, Role};
+use pc_gateway_transport::MemoryPool;
 use pc_gateway_types::{CaptureContentSource, CaptureContentSourcesRequest};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use tokio::sync::{oneshot, Semaphore};
+use tokio::sync::{Notify, Semaphore};
 
 type Metadata = Vec<(&'static str, serde_json::Value)>;
 
@@ -204,11 +205,19 @@ pub(crate) struct PendingTurn {
 }
 
 const QUEUE_CAPACITY: u32 = 128;
-type Conversation = (String, Option<String>);
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Conversation {
+    Host(String),
+    History(String),
+    Unknown,
+}
+
+type CaptureKey = (String, Conversation);
 
 struct QueueState {
     slots: Arc<Semaphore>,
-    tails: Mutex<HashMap<Conversation, (u64, oneshot::Receiver<()>)>>,
+    turns: Mutex<HashMap<CaptureKey, VecDeque<Arc<Notify>>>>,
     max_chars: AtomicUsize,
     counters: Counters,
 }
@@ -217,9 +226,56 @@ impl Default for QueueState {
     fn default() -> Self {
         Self {
             slots: Arc::new(Semaphore::new(QUEUE_CAPACITY as usize)),
-            tails: Mutex::default(),
+            turns: Mutex::default(),
             max_chars: AtomicUsize::new(200_000),
             counters: Counters::default(),
+        }
+    }
+}
+
+// Reserve a position before a live terminal event becomes visible. Only the
+// background worker waits for its turn, and only after a successful HTTP EOF.
+pub(crate) struct CaptureOrder {
+    state: Arc<QueueState>,
+    key: CaptureKey,
+    ready: OnceLock<Arc<Notify>>,
+}
+
+impl CaptureOrder {
+    pub fn reserve(&self) -> &Arc<Notify> {
+        self.ready.get_or_init(|| {
+            let ready = Arc::new(Notify::new());
+            let mut turns = self.state.turns.lock().unwrap_or_else(|p| p.into_inner());
+            let queue = turns.entry(self.key.clone()).or_default();
+            if queue.is_empty() {
+                ready.notify_one();
+            }
+            queue.push_back(ready.clone());
+            ready
+        })
+    }
+}
+
+impl Drop for CaptureOrder {
+    fn drop(&mut self) {
+        // A cancelled or incomplete stream can leave from the middle of the
+        // queue. Its successors must still wait for any earlier turn.
+        let Some(ready) = self.ready.get() else {
+            return;
+        };
+        let mut turns = self.state.turns.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(queue) = turns.get_mut(&self.key) else {
+            return;
+        };
+        if queue.front().is_some_and(|item| Arc::ptr_eq(item, ready)) {
+            queue.pop_front();
+            if let Some(next) = queue.front() {
+                next.notify_one();
+            } else {
+                turns.remove(&self.key);
+            }
+        } else {
+            queue.retain(|item| !Arc::ptr_eq(item, ready));
         }
     }
 }
@@ -227,7 +283,7 @@ impl Default for QueueState {
 #[derive(Default)]
 pub(crate) struct CaptureQueue {
     state: Arc<QueueState>,
-    pub budget: Option<Arc<Semaphore>>,
+    pub budget: Option<Arc<crate::SharedMemoryBudget>>,
 }
 
 impl CaptureQueue {
@@ -245,8 +301,23 @@ impl CaptureQueue {
         });
     }
 
+    pub fn order(&self, call: &ManagedCall, history_id: Option<&str>) -> Arc<CaptureOrder> {
+        // Derived identities are local to scheduling. They never authorize prefix reuse.
+        let conversation = match (&call.conversation_id, history_id) {
+            (Some(id), _) => Conversation::Host(id.clone()),
+            (_, Some(id)) => Conversation::History(id.to_owned()),
+            _ => Conversation::Unknown,
+        };
+        Arc::new(CaptureOrder {
+            state: self.state.clone(),
+            key: (call.scope_id.clone(), conversation),
+            ready: OnceLock::new(),
+        })
+    }
+
     pub fn submit<G: GateClient + 'static>(
         &self,
+        order: Arc<CaptureOrder>,
         turn: PendingTurn,
         gate: Arc<G>,
         prefixes: Arc<PrefixStore>,
@@ -257,7 +328,7 @@ impl CaptureQueue {
             let units = bytes.saturating_mul(4).div_ceil(1024).max(1);
             let Some(permit) = u32::try_from(units)
                 .ok()
-                .and_then(|units| budget.clone().try_acquire_many_owned(units).ok())
+                .and_then(|units| budget.clone().try_reserve(units).ok())
             else {
                 self.state.counters.update(|s| s.skipped += 1);
                 tracing::warn!("capture skipped: memory budget");
@@ -273,28 +344,13 @@ impl CaptureQueue {
             tracing::warn!("capture skipped: queue full");
             return;
         };
-        // Chain only turns from the same conversation. A lost acknowledgement
-        // or a throttled Scope must not block writes for all other clients.
-        let key = (
-            turn.call.scope_id.clone(),
-            turn.call.conversation_id.clone(),
-        );
-        let (done, tail) = oneshot::channel();
-        let id = state.counters.update(|s| {
-            s.queued += 1;
-            s.queued
-        });
-        let previous = state
-            .tails
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(key.clone(), (id, tail));
+        // Buffered responses first become visible after submission.
+        let ready = order.reserve().clone();
+        state.counters.update(|s| s.queued += 1);
         let submitted = tokio::time::Instant::now();
         tokio::spawn(async move {
             let (_slot, _memory) = (slot, permit);
-            if let Some((_, wait)) = previous {
-                let _ = wait.await;
-            }
+            ready.notified().await;
             state.counters.update(|stats| {
                 stats.started += 1;
                 stats.queue_wait_ms = stats.queue_wait_ms.saturating_add(
@@ -313,11 +369,7 @@ impl CaptureQueue {
                 CaptureResult::Skipped => s.skipped += 1,
                 CaptureResult::Failed => s.failed += 1,
             });
-            let mut tails = state.tails.lock().unwrap_or_else(|p| p.into_inner());
-            if tails.get(&key).is_some_and(|(last, _)| *last == id) {
-                tails.remove(&key);
-            }
-            let _ = done.send(());
+            drop(order);
         });
     }
 

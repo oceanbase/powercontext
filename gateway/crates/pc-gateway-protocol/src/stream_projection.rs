@@ -162,11 +162,30 @@ impl StreamProjection {
         self.invalid = true;
     }
 
+    // The provider supplied a terminal error. Let the client finish reading
+    // the original SSE, but never turn preceding deltas into a model response.
+    fn provider_error(&mut self) {
+        self.ended = true;
+        self.succeeded = false;
+        self.omitted = true;
+    }
+
+    fn accepts_data(&mut self, name: &str) -> bool {
+        if self.done {
+            self.invalidate();
+        } else if name == "error" {
+            // A named SSE error can carry plain text.
+            self.provider_error();
+        } else {
+            return true;
+        }
+        false
+    }
+
     /// Accept one blank-line-terminated SSE event. A later cumulative usage
     /// replaces an earlier value. Never sum snapshots or infer missing usage.
     pub fn event(&mut self, name: &str, data: &[u8]) {
-        if self.done || name == "error" {
-            self.invalidate();
+        if !self.accepts_data(name) {
             return;
         }
         if data == b"[DONE]" {
@@ -188,6 +207,10 @@ impl StreamProjection {
             self.usage = Some(Value::Object(usage.clone()));
         }
         if self.invalid {
+            return;
+        }
+        if value["type"] == "error" || !value["error"].is_null() {
+            self.provider_error();
             return;
         }
         if !value["type"].is_string() && name.starts_with("response.") {
@@ -243,7 +266,7 @@ impl StreamProjection {
             }
         } else if !value["type"].is_null() {
             let kind = value["type"].as_str()?;
-            if self.ended || kind == "error" {
+            if self.ended {
                 return None;
             }
             self.sparse.observe_event(
@@ -296,6 +319,9 @@ impl StreamProjection {
         self.chat_header = Value::Null;
         self.responses = ResponsesProjection::default();
         self.retained = 0;
+        if !self.accepts_data(name) {
+            return;
+        }
         let Ok(fields) = serde_json::from_reader::<_, EventFacts>(input) else {
             self.invalidate();
             return;
@@ -307,8 +333,8 @@ impl StreamProjection {
         {
             self.usage = Some(usage);
         }
-        if self.done || name == "error" {
-            self.invalidate();
+        if fields.kind.as_deref() == Some("error") || fields.error.is_some() {
+            self.provider_error();
         } else if let Some(kind) = fields
             .kind
             .as_deref()
@@ -338,7 +364,6 @@ impl StreamProjection {
                             .is_none_or(|v| v == "completed");
                     self.terminal = if output.present { output } else { self.sparse }.terminal();
                 }
-                "error" => self.invalidate(),
                 _ => {}
             }
         } else {
@@ -389,6 +414,7 @@ impl StreamProjection {
 struct EventFacts {
     #[serde(rename = "type")]
     kind: Option<String>,
+    error: Option<IgnoredAny>,
     choices: Vec<ChoiceFacts>,
     item: ItemFacts,
     usage: Option<Value>,

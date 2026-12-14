@@ -24,10 +24,19 @@ const LIVE_CHUNKS: usize = 16;
 
 /// 独立路由或取得 Core 提前交付许可后，执行器将此出口放进 [`AdmittedSend`]。
 /// 传输器只转发原样交付的 200 SSE 响应；其他响应随 [`SendOutcome`] 整体返回。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LiveOutput {
     chunks: mpsc::Sender<(Bytes, bool)>,
     shared: Arc<LiveShared>,
+    before_terminal: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl std::fmt::Debug for LiveOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveOutput")
+            .field("shared", &self.shared)
+            .finish_non_exhaustive()
+    }
 }
 
 /// [`LiveOutput`] 的接收端。所有出口都销毁后，取完剩余的块即结束；[`LiveResponse::complete`] 区分上游正文
@@ -53,6 +62,7 @@ impl LiveOutput {
             Self {
                 chunks: sender,
                 shared: shared.clone(),
+                before_terminal: None,
             },
             LiveResponse {
                 chunks: receiver,
@@ -60,6 +70,13 @@ impl LiveOutput {
                 protocol_end: false,
             },
         )
+    }
+
+    /// Register ordering work before a successful turn-ending event becomes visible.
+    /// The callback must be nonblocking and may run again for trailing chunks.
+    pub fn with_before_terminal(mut self, callback: impl Fn() + Send + Sync + 'static) -> Self {
+        self.before_terminal = Some(Arc::new(callback));
+        self
     }
 
     /// 不占用出口的观察句柄：出口都销毁后仍能回答是否交出过内容。
@@ -74,13 +91,24 @@ impl LiveOutput {
 
     /// 交出一块响应正文，等到调用方有位置接收。调用方已经不再接收时直接返回，不算传输失败。
     pub async fn forward(&self, content_type: &str, chunk: Bytes) {
-        self.forward_observed(content_type, chunk, false).await;
+        self.forward_observed(content_type, chunk, None).await;
     }
 
-    pub(crate) async fn forward_observed(&self, content_type: &str, chunk: Bytes, end: bool) {
+    pub(crate) async fn forward_observed(
+        &self,
+        content_type: &str,
+        chunk: Bytes,
+        projection: Option<&pc_gateway_protocol::StreamProjection>,
+    ) {
         self.shared
             .content_type
             .get_or_init(|| content_type.to_owned());
+        let end = projection.is_some_and(|stream| stream.ended());
+        if projection.is_some_and(|stream| stream.terminal() == Some(true)) {
+            if let Some(callback) = &self.before_terminal {
+                callback();
+            }
+        }
         let _ = self.chunks.send((chunk, end)).await;
     }
 }
@@ -143,7 +171,7 @@ pub struct AdmittedSend {
     pub live: Option<LiveOutput>,
 }
 
-/// 受管路由保留待检查的原始响应。独立流式路由已经交付原始字节，
+/// 受管路由和缓冲 Chat 流保留原始响应。独立实时流已经交付原始字节，
 /// body 仅携带抽取所需的终态 JSON，无法留存时为空对象。
 #[derive(Debug)]
 pub struct RawResponse {
@@ -223,6 +251,9 @@ pub struct TransportObservation {
     pub stream_terminal: Option<bool>,
     /// Last valid cumulative usage parsed before interruption or EOF.
     pub stream_usage: Option<serde_json::Value>,
+    /// Completed JSON for capture when the buffered SSE itself is still the
+    /// client response. This may contain model output and must never be logged.
+    pub stream_projection: Option<Bytes>,
 }
 
 /// 传输器抽象；实现保证只发送 `AdmittedSend`（类型上无法构造未准入的发送）。

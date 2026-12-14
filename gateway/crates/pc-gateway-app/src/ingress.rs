@@ -776,7 +776,11 @@ async fn ingress_model(
     let check_omission = independent
         && steering.is_some()
         && (exceeds_limit || !routes.steering_omissions.is_empty());
-    let history_id = if (injection_enabled || check_omission) && conversation.is_none() {
+    // Independent capture also orders headerless turns by their opening history.
+    let sediment = state.sediment && !internal;
+    let history_id = if conversation.is_none()
+        && (injection_enabled || check_omission || (independent && sediment))
+    {
         history_conversation_id(&canonical, &format)
     } else {
         None
@@ -791,6 +795,12 @@ async fn ingress_model(
                 .for_turn(scope_id, id, &canonical, exceeds_limit)
         });
     let omitted = exceeds_limit || omission.is_some();
+    // Removing guidance changes the anchor. Keep the original only for
+    // terminal replay cleanup, without re-enabling injection on this call.
+    let omitted_anchor = omission
+        .as_ref()
+        .filter(|_| injection_enabled)
+        .map(|turn| turn.anchor);
     if let Some(turn) = omission {
         let _ = telemetry.omitted_turn.set(turn);
     }
@@ -858,7 +868,7 @@ async fn ingress_model(
         capture_prefix: routes.prefix_extraction && !internal,
         conversation_id: conversation,
         // An internal request is not a turn: it never prepares, replays or captures context.
-        sediment: state.sediment && !internal,
+        sediment,
         internal,
         prepared_contexts: Vec::new(),
     };
@@ -892,12 +902,13 @@ async fn ingress_model(
             };
             let outcome = routes
                 .executor
-                .run_with_replay_identity(
+                .run_with_turn_replay(
                     control,
                     call,
                     &channel.renderer,
                     telemetry.as_ref(),
                     history_id.as_deref(),
+                    omitted_anchor,
                 )
                 .await;
             let _ = finished.send(outcome);
@@ -919,12 +930,13 @@ async fn ingress_model(
     }
     let outcome = routes
         .executor
-        .run_with_replay_identity(
+        .run_with_turn_replay(
             control,
             call,
             &channel.renderer,
             telemetry,
             history_id.as_deref(),
+            omitted_anchor,
         )
         .await;
     model_response(outcome, format, client_stream, independent, telemetry)

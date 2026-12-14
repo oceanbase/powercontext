@@ -101,6 +101,10 @@ impl<'a> CallRecorder<'a> {
         self.transport.stream_complete
     }
 
+    pub(crate) fn take_stream_projection(&mut self) -> Option<bytes::Bytes> {
+        self.transport.stream_projection.take()
+    }
+
     pub(crate) fn stream_terminal(&self) -> Option<bool> {
         self.transport.stream_terminal
     }

@@ -27,5 +27,6 @@ mod sender;
 mod subscription;
 
 pub use reqwest_transport::*;
+pub use response::MemoryPool;
 pub use sender::*;
 pub use subscription::*;

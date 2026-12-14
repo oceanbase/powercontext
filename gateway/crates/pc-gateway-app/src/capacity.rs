@@ -22,6 +22,8 @@ use axum::{
 };
 use bytes::BytesMut;
 use http_body_util::BodyExt;
+use pc_gateway_core::SharedMemoryBudget;
+use pc_gateway_transport::MemoryPool;
 use std::{path::Path, sync::Arc, time::Duration};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -42,7 +44,7 @@ pub(crate) async fn drain_rejected(mut body: Body) {
 
 pub(crate) struct MemoryBudget {
     capacity: usize,
-    permits: Arc<Semaphore>,
+    pub(crate) shared: Arc<SharedMemoryBudget>,
 }
 
 impl MemoryBudget {
@@ -72,14 +74,11 @@ impl MemoryBudget {
         let capacity = (available / 3 / KIB)
             .min(Semaphore::MAX_PERMITS)
             .min(u32::MAX as usize);
+        let permits = Arc::new(Semaphore::new(capacity));
         Self {
             capacity,
-            permits: Arc::new(Semaphore::new(capacity)),
+            shared: Arc::new(SharedMemoryBudget::new(permits)),
         }
-    }
-
-    pub(crate) fn permits(&self) -> Arc<Semaphore> {
-        self.permits.clone()
     }
 
     pub(crate) fn max_input_bytes(&self) -> usize {
@@ -99,8 +98,9 @@ impl MemoryBudget {
             units.saturating_sub(held.as_ref().map_or(0, OwnedSemaphorePermit::num_permits));
         if amount != 0 {
             let extra = self
-                .permits()
-                .try_acquire_many_owned(amount as u32)
+                .shared
+                .clone()
+                .try_reserve(amount as u32)
                 .map_err(|_| CapacityError::Busy)?;
             if let Some(held) = held {
                 held.merge(extra);
@@ -337,7 +337,12 @@ mod tests {
                 .await,
             Err(CapacityError::TooLarge)
         ));
-        assert_eq!(budget.permits.available_permits(), budget.capacity);
+        let _all = budget
+            .shared
+            .clone()
+            .try_reserve(budget.capacity as u32)
+            .unwrap();
+        assert!(budget.shared.try_reserve(1).is_err());
     }
 
     #[test]
