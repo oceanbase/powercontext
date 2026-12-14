@@ -60,6 +60,8 @@ BINDING = "memory-binding"
 RETRY_SECONDS = 3600
 OTHER_WORKER = "worker-of-another-node"
 SUCCESSOR = "worker-of-the-successor"
+# Long enough for a healthy Worker to commit on a loaded machine; only a stuck Worker reaches it.
+STUCK_TIMEOUT_SECONDS = 1
 
 
 class _SharedQueue(InMemoryArtifactProcessingQueue):
@@ -696,7 +698,9 @@ def test_slot_is_freed_once_a_later_termination_confirms_the_exit(tmp_path, pers
             for scope in ("stuck", "healthy"):
                 await _request(database, BINDING, scope)
             launcher = _StuckLauncher(database, None if persistent else 1)
-            binding = ArtifactProcessingBinding(BINDING, "memory", launcher, worker_timeout_seconds=0.05)
+            binding = ArtifactProcessingBinding(
+                BINDING, "memory", launcher, worker_timeout_seconds=STUCK_TIMEOUT_SECONDS
+            )
             intents = _ObservedIntents()
             supervisor = _supervisor(profile, launcher, binding=binding, intents=intents)
             await supervisor.start()
@@ -894,7 +898,9 @@ def test_recovered_worker_is_finalized_once_when_cleanup_overlaps(tmp_path, over
             supervisor = ArtifactProcessingSupervisor(
                 database=database,
                 bindings=(
-                    ArtifactProcessingBinding(BINDING, "memory", launcher, worker_timeout_seconds=0.05),
+                    ArtifactProcessingBinding(
+                        BINDING, "memory", launcher, worker_timeout_seconds=STUCK_TIMEOUT_SECONDS
+                    ),
                     ArtifactProcessingBinding("idle-binding", "profile", _Launcher(database)),
                 ),
                 lease_mode="single-process",
@@ -934,7 +940,9 @@ def test_orphaned_worker_keeps_counting_after_its_binding_is_registered_again(tm
             allow = asyncio.Event()
             launcher = _StuckLauncher(database, allow=allow)
             intents = _ObservedIntents()
-            binding = ArtifactProcessingBinding(BINDING, "memory", launcher, worker_timeout_seconds=0.05)
+            binding = ArtifactProcessingBinding(
+                BINDING, "memory", launcher, worker_timeout_seconds=STUCK_TIMEOUT_SECONDS
+            )
             supervisor = _supervisor(profile, launcher, binding=binding, intents=intents)
             await supervisor.start()
             try:
