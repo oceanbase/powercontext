@@ -256,9 +256,9 @@ export function Directory({ people, lang }: { people: Contributor[]; lang: Langu
   // When the focus changes from outside the deck (a filter, a search, the first visit), go there at once.
   useLayoutEffect(() => {
     const state = deck.current;
-    if (Math.round(state.to) !== index || state.to > count - 1) [state.at, state.to, state.speed] = [index, index, 0];
-    arrange();
-  }, [index, count, found, center, arrange]);
+    if (Math.round(state.to) !== index || state.to > found.length - 1) [state.at, state.to, state.speed] = [index, index, 0];
+  }, [index, found]);
+  useLayoutEffect(arrange, [index, found, center, arrange]);
 
   useLayoutEffect(() => {
     const place = () => {

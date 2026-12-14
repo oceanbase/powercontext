@@ -44,7 +44,7 @@ function run(script, args, env, input) {
 }
 
 test('installed Scope resolver agrees with Hook and keeps binding writes distinct from effective Scope', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'pc-zcode-scope-'))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pc-zcode-scope-')))
   const bindings = new Map()
   const seen = []
   let failResolve = false
@@ -105,8 +105,9 @@ test('installed Scope resolver agrees with Hook and keeps binding writes distinc
     const opaqueScope = ' 项目.alpha / 🚀 '
     const opaque = await scope('resolve', { POWERCONTEXT_ZCODE_SCOPE_ID: opaqueScope })
     assert.equal(opaque.code, 0)
-    assert.equal(opaque.body.scope_id, opaqueScope)
-    assert.equal(seen.at(-1).body.explicit_scope_id, opaqueScope)
+    // The explicit variable is trimmed; a binding keeps the Scope ID exactly as given.
+    assert.equal(opaque.body.scope_id, '项目.alpha / 🚀')
+    assert.equal(seen.at(-1).body.explicit_scope_id, '项目.alpha / 🚀')
     const opaqueBinding = await scope('bind', {}, ['--scope-id', opaqueScope])
     assert.equal(opaqueBinding.code, 0)
     assert.equal(opaqueBinding.body.binding.scope_id, opaqueScope)
