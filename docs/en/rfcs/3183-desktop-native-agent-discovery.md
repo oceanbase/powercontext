@@ -10,9 +10,9 @@ description: "A design proposal for local Agent discovery, version and health ob
 
 # Summary
 
-Desktop manages how Agents connect to PowerContext. Automation initially covers only the supported default configuration directories of Codex and MiniMax Code. Other locations receive a source notice and manual setup guidance. **Services & Agents** and **Home** distinguish enablement from confirmed memory use.
+Desktop manages connections between Agents and PowerContext. Local discovery shows what this computer can configure. Verified Server records show which integrations have used memory. Desktop initially automates only supported default configurations of Codex and MiniMax Code. For custom or undetected environments, **Connect another Agent** provides a prompt to use in the target client.
 
-Desktop calls Python through its pinned Ops bridge. CLI and Ops share configuration resolution and ownership checks. Desktop restricts the results to default locations for automation. `instance_ref` locates a local operation target. `installation_id` identifies an integration installation. Usage attribution requires a service-verified binding.
+CLI and Desktop Ops share target resolution, ownership checks and mutation rules where needed. `instance_ref` locates a local operation target. `installation_id` identifies one installation. Attributing an outcome requires a service-verified binding.
 
 Phase 1 covers offline read-only discovery, versions and isolated verification on demand. Phase 2 adds self-contained installation, upgrades, toggling, repair, service changes and supported removal through `preflight` → approval → `apply`. One-click setup in a default directory requires no additional user toolchain. Host credentials never enter the WebView, command arguments, plans or diagnostic exports. Each phase has independent acceptance criteria and requires no new background service.
 
@@ -36,23 +36,33 @@ This document describes design intent; it does not mean the behavior has shipped
 
 ## How users experience Services & Agents
 
-Opening **Services & Agents** or **Home** starts a read-only background check of local configuration, even with the local Server stopped. **Refresh** rereads configuration and versions. Desktop runs isolated verification only on request or after a change.
+On **Services & Agents** or **Home**, Desktop loads local configuration and available records from the current service independently. Render results as they arrive. Local defaults remain visible offline. **Refresh** updates both sources independently. Isolated verification runs only on request or after a change.
 
 ### 1. Page layout: Compact top Services area + Flat Agent card grid
 
 To avoid burying Agents inside nested local/remote service accordions or extra tabs that add unnecessary clicks, **Services & Agents** adopts a flat two-tier layout:
 
 - **Top compact Services area**: A concise status bar/strip managing local service start/stop, model configuration, and saved remote services.
-- **Agent connections**. Show at most one default card per host. Label it “Default configuration” and show the integration status and next action. List other locations separately under “Other configurations”.
-- **Collapsed not-installed hosts section**: Supported Agents not detected on the machine stay collapsed under a bottom **"View all supported Agents"** disclosure, keeping the primary view uncluttered while letting users discover full host support and official installation guidance.
+- **Agent connections**. Show at most one card labeled “Default configuration” per host. Present hints about other locations separately with **Copy setup prompt**.
+- **Other connections on this service**. For verified integrations that cannot be linked to a local default, show only confirmed outcomes, times and the service name alongside the integration label. Offer no local install or toggle actions. A service record cannot establish that the client runs locally.
 - **Independent Workspace Space Binding entry**: Maps `local project folder -> Memory Space` (`shared:workspace`, effective across all Agents) from a clean, dedicated entry point so it does not crowd individual Agent install/toggle flows.
 - **Honest stopped-Server presentation**: Stopping the local PowerContext Server marks the **service** status as `Stopped`, while Agents bound to that service retain their truthful installed/enabled state with a calm note that the service is stopped — never misreporting a stopped Server as a broken Agent plugin.
 
 **Other configurations**. For example, a local installation record pointing to `~/…/work-profile` produces “Another MiniMax Code configuration was found. Changes to the default configuration do not apply here.” Show the basis, such as “Local installation record”. Name a client only with verified source metadata. If only the directory is known, show “Managing client unknown”. Label unconfirmed records “Last recorded” without implying a current installation or running process.
 
 - When both locations exist, name the default directory, service and impact before approval. Warn when several clients share that default. Block changes and explain why if writes to shared settings cannot be isolated.
-- When only an alternate location is known, show “Default configuration not detected” and “View manual setup”. Do not create a default directory or offer installation, toggling, repair, verification or removal. Guidance remains accessible from the supported list even if no alternate location was found.
-- Ask users to confirm the configuration directory in the client they actually use. Check `CODEX_HOME` in the [Codex guide](../docs/integrations/codex.md) or `--minimax-data-dir` in the [MiniMax Code guide](../docs/integrations/minimax.md). Use a setup method supported by that client, then save and look up a test memory across sessions. Stop if the target is uncertain. Desktop runs no commands, provides no prompt containing credentials and never treats opening instructions as successful setup.
+- When only another location is known, show “Default configuration not detected”. Never create a default root or offer installation, toggling, repair, verification or removal. Keep **Connect another Agent** available even when local discovery returns nothing.
+
+#### Connect another Agent with a prompt
+
+1. Select the host in use and the target service. Lead with the prompt and keep the [Codex guide](../docs/integrations/codex.md) and [MiniMax Code guide](../docs/integrations/minimax.md) available alongside it. Generic guidance for other hosts starts by checking plugin or MCP support and promises no automatic installation.
+2. Preview and copy the full prompt into the client actually in use. Use trusted templates and allowlisted host names only. Omit the service address by default. Include only the previewed normalized base URL on explicit opt-in and warn that loopback refers to the machine running the client. Never copy credentials, local paths, Space identifiers or raw diagnostics. Authorize in a trusted credential interface.
+3. Ask the target Agent to inspect the active host configuration, existing integration, intended service and shared write impact read-only first. `CODEX_HOME`, `--minimax-data-dir`, shell state and the working directory are hints only. Stop and explain what needs confirmation if host evidence is missing, permissions are insufficient, the target is ambiguous or writes cannot be isolated. Only after the user sees and approves the plan may a supported installer revalidate and apply it. A prompt alone cannot guarantee correct targeting.
+4. The user verifies a save and a lookup across sessions. Copying shows only “Copied”. It never invokes Ops, starts installation or marks success. Desktop relies on actual evidence even when an Agent reports a successful install.
+
+Example prompt
+
+> Help the Agent running this session connect to PowerContext. First inspect the active configuration directory, existing connection and target service without writing anything. Do not guess the default directory. Stop and explain if the target is uncertain or changes could affect another configuration. Follow the official guide, list the changes and their impact, and wait for my approval before using supported tools. Never request or print secrets. Explain how to verify a memory save and lookup across sessions.
 
 ### 2. Agent cards show what happened with memory
 
@@ -97,7 +107,7 @@ For automatically fixable problems (such as credential URL mismatch, unsafe perm
 
 ### 5. When management is unavailable
 
-When Ops is missing or fails verification, show “Agent management unavailable”, stop discovery and changes, and offer installation checks and retry. Mark unsupported hosts and platforms explicitly. Guidance for other directories is a permanent help entry. Ops errors and failed default installs never switch to prompt copying or another installation flow.
+When Ops is missing or fails verification, stop local discovery and changes, show “Agent management unavailable” and offer installation checks and retry. Current service records remain independent. **Connect another Agent** is user-initiated. Failed default installation, Ops errors and unsupported platforms never redirect to the prompt or bypass approval.
 
 # Reference-level explanation
 
@@ -118,7 +128,7 @@ Desktop Native Bridge (desktop/src-tauri/src/ops_bridge/ + commands.rs)
   - Holds native-only plan approvals (TTL 600s, SHA-256 plan_id) and OS keychain secrets
         |
         v  Bounded JSONL over stdin/stdout (Ops protocol_version: 2)
-Independent Ops Producer (src/powercontext/ops/ -> src/powercontext/agents/)
+Independent Ops Producer (src/powercontext/ops/)
   - Runs from Desktop's verified pinned Ops bundle (resources/ops)
   - Ships/verifies offline-capable plugin packages and self-contained runtime (no local git/GitHub)
   - Does NOT require an installed local Server (works for connect-only users)
@@ -137,7 +147,7 @@ Independent Ops Producer (src/powercontext/ops/ -> src/powercontext/agents/)
 
 ### 1.1 Shared local instance resolution
 
-`src/powercontext/agents/` is internal to the package. Start by extracting the target resolution and ownership checks needed by both entry points from `cli/system.py`, `cli/minimax.py` and `cli/transport.py`. `powercontext setup`, `powercontext doctor` and `powercontext.ops` consume the same resolution result. Preserve CLI arguments, output and behavior for other hosts. Pass explicit targets into existing installers incrementally so they do not infer them again from process state. This requires no public Python API, global registry, database or launcher. Agent startup, process supervision and service orchestration are outside this RFC.
+For equivalent inputs, `powercontext setup`, `powercontext doctor` and Desktop Ops should agree on the configuration location, ownership and write impact. Reuse existing business logic in `cli/system.py`, `cli/minimax.py` and `cli/transport.py` first. Extract a responsibility only when entry points need the same rule or terminal interaction prevents reuse. For example, shared logic determines whether approval is required. CLI prompts in the terminal and Desktop shows a confirmation dialog. Preserve explicit CLI targets, batch behavior, output and exit codes. No package layout or up-front migration of all hosts is required. Agent startup, process supervision and service orchestration are out of scope.
 
 **Identify the configuration separately from authorizing a change.** `host_id` identifies the host type. Desktop automates only `~/.codex` and `~/.minimax` under the current user’s trusted home, using its platform equivalent on Windows. Deduplicate by filesystem identity. Two clients sharing a default root get one card. A default name alone cannot establish ownership. Block automated changes on redirected roots, symlinks, reparse points, external ownership or uncertain ownership.
 
@@ -166,12 +176,25 @@ Show only the kind and time of a successful save or nonempty lookup when the sou
 | `installation_id` | Identify one PowerContext integration installation | Created on successful setup, invalidated by removal |
 | Conversation ID | Correlate a conversation | One installation can have many conversations |
 
-1. **Creation and storage**. Read-only discovery creates no persistent ID. On approved setup the installer generates a cryptographically random UUIDv4 containing no path, device or user data. Commit it atomically with the installation record. Roll back on failure and reuse the same value for retries of the same operation. Existing installations without IDs remain usable until explicit binding approval. A supported manual client can issue its own ID without Desktop writing to its directory. This namespace is separate from the remote Skill distribution `installation_id`.
+1. **Creation and storage**. Read-only discovery creates no persistent ID. On approved setup the installer generates a cryptographically random UUIDv4 containing no path, device or user data. Commit it atomically with the installation record. Roll back on failure and reuse the same value for retries of the same operation. Existing installations without IDs remain usable until explicit binding approval. For prompt-guided setup, a participating installer generates the ID without Desktop writing to its directory. This namespace is separate from the remote Skill distribution `installation_id`.
 2. **Service verification**. Where supported, an authorized user binds the installation to a service. The service verifies a revocable installation-specific credential or equivalent trusted channel and associates the installation with the current principal, service and binding generation. The ID only correlates activity. It cannot authenticate, grant Space access or replace authorization. Clients sharing one installation can be attributed only to that installation, never to an inferred individual client.
-3. **Recording outcomes**. Prefer results from existing authenticated operations without periodic heartbeats. Participating plugins, MCP clients or hooks act through the verified binding. The Gateway correlates a request only with a trusted source binding and never infers installation identity from a conversation, model name or body. The service confirms a successful save or nonempty lookup and exposes only the latest successful operation kind and time for that binding to authorized Desktop users. No prompts, memory content, paths or secrets are needed for this evidence. Manual installations cannot contribute to a default card or confer local write access.
+3. **Recording outcomes**. Prefer results from existing authenticated operations without periodic heartbeats. Participating plugins, MCP clients or hooks act through the verified binding. The Gateway correlates a request only with a trusted source binding and never infers installation identity from a conversation, model name or body. The service confirms a successful save or nonempty lookup and exposes only the latest successful operation kind and time for that binding to authorized Desktop users. No prompts, memory content, paths or secrets are needed for this evidence. Other installations cannot contribute to a default card or confer local write access.
 4. **Changes and revocation**. Upgrades and temporary disablement preserve the ID. Disabled state takes precedence over history. Service changes end the previous association and start a new binding generation. Revoke on removal and issue a fresh ID on reinstall. If the old service is offline, stop attribution locally immediately and mark remote revocation unconfirmed. Reject expired, duplicate and old-generation events and prevent older events from overwriting newer results. Suspend attribution and require rebinding on detected copies or ambiguous origins.
 
 This is the installation identity design contract. Local functionality in Phases 1 and 2 requires no new network endpoint. When either the host or service lacks verified bindings, retain configuration status and report usage as unconfirmed. Review any new enrollment, revocation and query APIs, storage migrations or Gateway transport changes before implementing them.
+
+### 1.4 Combining local discovery and service records
+
+`agent_discover` reads local defaults and known alternate-location hints without network requests. Desktop uses its separate authenticated Server client to read supported integration records from the current service, with bounded results and pagination on demand. Only bindings visible to the current user are eligible. Loading, errors and refresh state are independent for the two sources.
+
+| Observation | Desktop behavior |
+| --- | --- |
+| Local default only | Show local facts and allowed actions. Leave usage unconfirmed without trusted evidence. |
+| Matching local and service records | Show the latest successful save or nonempty lookup on one card. Preserve current states such as disabled or service stopped. |
+| Service record only | Show a read-only entry under “Other connections on this service”. Infer no local directory and grant no local actions. |
+| Alternate-location hint only | Show the source notice and setup prompt. A hint does not establish a connection. |
+
+Merge only when the service verifies the target service, current principal, `installation_id` and binding generation together. Never guess from `host_id`, name, location hint, address or conversation ID. Clear associations and discard stale responses when the service, account or binding changes. Service outages preserve locally available actions. Label historical data with its time and stale state. When lookup is unsupported, show “Usage unconfirmed”. Plugins need no continuous presence reporting.
 
 ## 2. Qualified host tiers and platform alignment
 
@@ -202,7 +225,7 @@ Adding a Tier B host requires implementing its Tier-1 read-only inspector, verif
 
 `desktop/src-tauri/src/ops_bridge/trust.rs` intentionally runs `env_clear()` and supplies a minimal system `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin` on POSIX; `%SystemRoot%\System32` on Windows). Executing interactive user login shells (`.zshrc`, `.bashrc`, PowerShell profiles) to recover `PATH` is explicitly **forbidden** because user shell profiles can hang, print arbitrary stdout, or execute untrusted code.
 
-Resolve targets as in Section 1.1. Limit binary lookup to trusted system paths, platform application locations and supported adapter locations. A binary location cannot establish the active configuration. If no executable is found, retain the endpoint and state only for a confirmed default configuration, return `config_only_cli_not_found` and disable actions requiring the executable. Other locations always receive guidance only.
+Resolve targets as in Section 1.1. Limit binary lookup to trusted system paths, platform application locations and supported adapter locations. A binary location cannot establish the active configuration. If no executable is found, retain the endpoint and state only for a confirmed default configuration, return `config_only_cli_not_found` and disable actions requiring the executable. Other locations offer only the setup prompt and guides.
 
 ### 3.2 Tier 1: Fast read-only local discovery & dual versions (`agent_discover`)
 
@@ -483,6 +506,7 @@ All commands enforce `authorize_window(window.label())`, run on `tauri::async_ru
   - Clicking **Refresh** invokes `ops_agent_discover({ refresh_host_versions: true })` to refresh installation status, dual versions, and health summaries.
   - `ops_agent_verify` is **never** called on background timers or startup.
   - A failed discovery poll MUST NOT clear the last successful Agent card grid; UI preserves the previous cards and surfaces a non-blocking stale/error indicator.
+  - On page entry, manual refresh or completed setup, refresh service records independently when supported and authorized. Coalesce duplicate in-flight requests and cancel or ignore requests from superseded contexts. Copying a prompt does not trigger refresh.
 
 ## 6. Security, privacy, and credential handoff
 
@@ -518,23 +542,24 @@ All commands enforce `authorize_window(window.label())`, run on `tauri::async_ru
    - Clicking **Install** on the MiniMax Code card runs `MiniMaxInstaller.install` + `configure` using the offline bundled payload.
    - Afterwards, the user toggles PowerContext on/off directly via the card's Switch (`agent_set_enabled`) without reinstalling; because automated uninstall is unavailable for MiniMax Code, the card omits Uninstall and displays clear guidance to manage removal inside MiniMax Code.
 5. **An alternate MiniMax Code configuration**.
-   - A saved installation record points outside the default directory. Desktop shows its source, redacted location and manual guidance only. If the default also exists, its separate card never inherits the other location’s status or usage.
-   - The user connects manually in another client and finds a memory. If the service verifies the installation, only that manual integration receives the result. A host name alone leaves the default card at “Usage unconfirmed”.
+   - An installation record indicates a non-default directory. Desktop shows a redacted location and source. The user previews and copies the prompt, verifies the target in the relevant client and approves setup. Ambiguity stops installation.
+   - A lookup in that client finds a memory. With a verified service binding, the result appears under “Other connections on this service” without changing the default card. A host name alone cannot establish attribution.
 
 ## 8. Implementation phases and acceptance criteria
 
-Both phases deliver local features for default directories and guidance for other locations. Qualify cross-component attribution in Section 1.3 independently by capability. No phase may simulate success in the absence of verified evidence.
+Phase 1 delivers read-only local discovery and service records where supported. Phase 2 adds approved default configuration changes and guided prompts for other environments. Qualify cross-component identity in Section 1.3 independently. Unavailable service capabilities must neither produce simulated results nor block local features.
 
 ### Phase 1 — Read-only discovery, dual versions, manual refresh, and isolated verification
 
 1. **Ops producer (`src/powercontext/ops/`)**:
-   - Share the resolver in Section 1.1 between CLI and Ops first. `ops/agents.py` translates protocol messages. Provide Tier 1 read-only discovery, versions and disabled state plus Tier 2 isolated verification for Codex and MiniMax Code, covering [#3085](https://github.com/oceanbase/powercontext/issues/3085) process cleanup, temporary `CODEX_HOME` and MiniMax snapshots.
+   - Reuse targeting and ownership rules as described in Section 1.1. `ops/agents.py` translates protocol messages. Provide Tier 1 read-only discovery, versions and disabled state plus Tier 2 isolated verification for Codex and MiniMax Code, covering [#3085](https://github.com/oceanbase/powercontext/issues/3085) process cleanup, temporary `CODEX_HOME` and MiniMax snapshots.
    - Extend `protocol.py` and `__main__.py` with `protocol_version: 2` actions `agent_discover` and `agent_verify` without requiring an installed local Server.
 2. **Desktop native bridge (`desktop/src-tauri/`)**:
    - Extend `ops_bridge/` with `agent_discover` / `agent_verify` wire parsers, `agent_endpoint()` URL validation, dedicated read lane, and canonical profile correlation.
    - Expose `ops_agent_discover` and `ops_agent_verify` in `commands.rs` and regenerate `desktop/ui/src/generated/ipc.ts`.
 3. **Desktop UI (`desktop/ui/src/app/`)**:
    - Wire read-only discovery and refresh, removing the release `agents = []` limitation. Lead cards with usage and next steps. Put versions and itemized checks in details. Show an explicit error and disable management when Ops is unavailable.
+   - Read integration records through the native Server client where supported. Merge verified matches per Section 1.4 and display unlinked service records separately.
    - Provide full Simplified Chinese and English localization, WCAG 2.1 AA keyboard/screen-reader accessibility, and non-color-only status indicators.
 4. **Phase 1 acceptance criteria**:
    - Python unit & fixture tests covering all `integration_status` (including `disabled`) / `credential_status` / `binding_scope_kind` states, dual version & `update_available` logic, malformed configs, symlink safety, zero secret leakage, and process-group cleanup on timeout.
@@ -542,6 +567,7 @@ Both phases deliver local features for default directories and guidance for othe
    - Cover default, shared default, alternate only, both locations, stale records and unknown sources. CLI retains explicit targets while Desktop never adopts a custom root. Alternate directories trigger no probes, config reads or writes. Unknown references authorize no operation. Cover distinct base paths on the same origin and loopback aliases.
    - Frontend Vitest tests covering the Plan A card grid, enabled/disabled/stopped/offline/remote-only/needs-repair/update-available/ops-unavailable states, and failed-poll retention.
    - Verify that configuration alone, empty searches, passing probes and ambiguous sources never produce usage claims. Distinguish attributable saves from successful matches, prioritize stopped services and expose no alternate install path when Ops is missing.
+   - Cover independent failures, unsupported lookup, distinct installations of one host, late responses after account changes and pagination. Service-only entries have no local controls.
    - Real-host qualification on at least macOS and Windows with genuinely installed Tier A hosts (explicitly reported separately from mocked tests).
 
 ### Phase 2 — Offline self-contained install, upgrade, Switch toggle, repair, and service/workspace binding
@@ -553,12 +579,14 @@ Both phases deliver local features for default directories and guidance for othe
 3. **Desktop native bridge**: extend `OpsHost` approval store and OS credential handoff (`credentials.rs` -> private fd/file, never renderer/argv/plan), plus durable recovery references.
 4. **Desktop UI**:
    - Offer install and enablement on cards. Put upgrades, Codex removal and MiniMax Code in-host removal guidance in details.
+   - Provide prompt preview and copy from alternate-location notices and **Connect another Agent**, with the integration guides as secondary actions.
    - Implement the single-service fast path and multi-service selector, plan-preview confirmation dialog, explicit `other_service` takeover warning, in-dialog **One-click repair**, and post-action restart/new-session reminders;
    - Add the clean, independent **Workspace Space Binding** entry point calling existing Server `set_scope_binding` + `shared:workspace`.
 5. **Phase 2 acceptance criteria**:
    - Clean-machine verification of offline one-click install and upgrade without `git` or `uv` installed;
    - Test configuration preservation across toggles, atomic rollback on failure, preservation of third-party MCP entries and plugins, stale plan rejection (`plan_stale`) on concurrent edits and absence of secrets in IPC, logs and state files. Exercise installation, verification, toggling, upgrade, repair and rebinding on both real hosts. Verify automated removal for Codex and in-host removal guidance followed by refresh for MiniMax Code.
    - Verify that overrides, shared connection conflicts, root replacement and recovery cannot redirect operations. With only an alternate location, never create a default configuration. Compare other configurations and credentials byte for byte.
+   - Test the entry with no discovery results, exact preview and clipboard equality, opt-in address inclusion and exclusion of credentials and private paths. Copying writes no configuration, issues no ID and marks no success. Separately verify stopping on ambiguity, no writes on refusal and setup in the correct environment after approval. UI tests cannot qualify a real host.
 
 ### Installation identity acceptance
 
@@ -568,13 +596,13 @@ Verify rollback, idempotent retry, preservation on upgrade and disablement, reje
 
 - **Expanded Ops protocol and slightly larger installer size**: Maintaining `protocol_version: 2` alongside `protocol_version: 1` adds schema and parser code in both Python and Rust. Bundling verified static plugin payloads adds a few MiB to the Desktop package, traded for reliable offline installation free of `git`/GitHub failures.
 - **Ops packaging dependency**. Distributions offering Agent management require a verifiable `resources/ops` bundle. Development builds also require a valid Ops binding.
-- **Limited discovery**. Third-party configurations without known records may remain invisible. Always make manual guidance available from the supported list. Never claim complete discovery.
-- **Host differences**. Configuration layouts and plugin mechanisms change. Share adapters and compatibility tests across both entry points and enable actions only for qualified host and platform pairs.
+- **Limited discovery**. Third-party configurations may leave no local record. A prompt can guide verification but cannot ensure the host exposes its active configuration or grants the necessary permissions. Stop on uncertainty and keep the guide available.
+- **Host differences**. Configuration and plugin mechanisms change. Test shared rules for consistency and qualify each host and platform before enabling operations.
 
 # Rationale and alternatives
 
 1. **Keep manual prompt-copy only (`ConnectAgentDialog` as-is)**
-   - *Rejected*: Leaves **Services & Agents** effectively hollow in release builds and forces non-technical users to manually inspect host configs and CLI commands to verify connectivity, contradicting `desktop/PRODUCT.md`.
+   - *Rejected*. Copying alone cannot establish success. Keep prompts for non-default environments and use local discovery and verified service records to show configuration and outcomes independently.
 2. **Implement host config parsers directly in Rust inside `desktop/src-tauri/`**
    - *Rejected*: Duplicates rapidly evolving host config, plugin, and transport-precedence rules already maintained in `src/powercontext/cli/` across 10+ hosts, causing inevitable status drift between Desktop and `powercontext doctor` / `powercontext setup`, and still cannot execute Phase 2 Python-based installers without Ops.
 3. **Keep GitHub `git clone` and block install via preflight checks asking users to install `uv` / `python3`**
@@ -596,6 +624,8 @@ Verify rollback, idempotent retry, preservation on upgrade and disablement, reje
 # Unresolved questions
 
 Which Windows host versions meet the real-host criteria in Section 8? Until qualified, each unsupported host and platform pair returns `unsupported_on_platform`.
+
+Which hosts can reliably carry an installation binding on authenticated operations, and which can show only configuration state? Which trusted sources can support attribution for Gateway-only traffic?
 
 # Future possibilities
 
