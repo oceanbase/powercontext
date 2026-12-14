@@ -66,9 +66,11 @@ export POWERCONTEXT_SERVER_SYSTEM_PROMPTS='{"personal":{"version":1,"keys":{"pro
 ```
 
 Configure named, versioned entries in the Server's `system_prompts` setting. Each entry can supply default guidance for
-Atomic Memory extraction and reconciliation, Topic Memory stages, and Profile generation. Built-in operations use
-Server-owned invariants followed by the selected default guidance. Custom instructions and demonstrations follow that
-base. A configured entry can omit a key to keep that operation's ordinary behavior.
+every registered customizable Prompt key: Atomic Memory extraction and reconciliation, Topic Memory stages, Profile
+generation, Memory extraction and reranking, Experience incubation and generation, Skill generation, and Handoff
+generation. Built-in operations use Server-owned invariants followed by the selected default guidance. Custom
+instructions and demonstrations follow that base. A configured entry can omit a key to keep that operation's ordinary
+behavior.
 
 A Server administrator can read the Scope assignment with `GET /v1/scopes/{scope_id}/prompt-assignment`. Send a
 `PUT` to the same path with `{"entry_id":"personal","expected_revision":0}` for the first assignment. Use the returned

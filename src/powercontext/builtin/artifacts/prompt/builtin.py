@@ -157,6 +157,7 @@ Do not delete, deactivate, reactivate, or invent entry versions. Return empty ca
             default_instructions=memory_extraction_instructions(profile),
             builtin_profile=profile.value,
             noop_field="candidates",
+            deployment_configurable=True,
         ),
         PromptDefinition(
             key="memory.rerank",
@@ -170,6 +171,7 @@ Rerank only the supplied Memory candidates. Return their original ranks, without
 Return at most max_results ranks. Preserve candidate identities.
 """,
             default_instructions=MEMORY_RERANK_INSTRUCTIONS,
+            deployment_configurable=True,
         ),
         PromptDefinition(
             key="experience.incubate",
@@ -184,6 +186,7 @@ Include situation, action, observed outcome, and lesson. Return empty candidates
 """,
             default_instructions=EXPERIENCE_INCUBATION_INSTRUCTIONS,
             noop_field="candidates",
+            deployment_configurable=True,
         ),
         PromptDefinition(
             key="experience.generate",
@@ -198,6 +201,7 @@ Preserve applicability and observed outcome; return proposal=null when there is 
 """,
             default_instructions=EXPERIENCE_GENERATION_INSTRUCTIONS,
             noop_field="proposal",
+            deployment_configurable=True,
         ),
         PromptDefinition(
             key="skill.generate",
@@ -214,6 +218,7 @@ Preserve applicability, failure handling, and validation status. Return proposal
 """,
             default_instructions=SKILL_GENERATION_INSTRUCTIONS,
             noop_field="proposal",
+            deployment_configurable=True,
         ),
         PromptDefinition(
             key="handoff.generate",
@@ -232,6 +237,7 @@ Omit next_action when complete. Record uncertainty as omissions and stay within 
 Do not change the objective or claim the draft is committed.
 """,
             default_instructions=HANDOFF_GENERATION_INSTRUCTIONS,
+            deployment_configurable=True,
         ),
         *_topic_memory_prompt_definitions(),
         PromptDefinition(

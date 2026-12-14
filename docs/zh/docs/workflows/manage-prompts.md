@@ -86,8 +86,9 @@ Dashboard 在 `/dashboard/prompts`（可通过 **Profile → 画像生成提示�
 export POWERCONTEXT_SERVER_SYSTEM_PROMPTS='{"personal":{"version":1,"keys":{"profile.generate":"总结资料中有证据支持的长期偏好。"}},"group":{"version":1,"keys":{"profile.generate":"总结资料中有证据支持的团队协作约定。"}}}'
 ```
 
-在 Server 的 `system_prompts` 设置里配置带名称和版本的条目。条目可以为 Atomic Memory 的提取与协调、
-Topic Memory 的各阶段以及 Profile 生成提供默认指导。内置操作先采用服务端固定约束，再采用选中的默认指导。
+在 Server 的 `system_prompts` 设置里配置带名称和版本的条目。条目可以为所有已注册且可自定义的内置 Prompt key
+提供默认指导，包括 Atomic Memory 的提取与协调、Topic Memory 的各阶段、Profile 生成、Memory 的提取与重排、
+Experience 的孵化与生成、Skill 生成以及 Handoff 生成。内置操作先采用服务端固定约束，再采用选中的默认指导。
 Custom 指令和示例附在其后。条目中省略某个 key 时，该操作沿用原有行为。
 
 Server 管理员可用 `GET /v1/scopes/{scope_id}/prompt-assignment` 读取当前 Scope 的绑定。首次绑定时向同一路径
