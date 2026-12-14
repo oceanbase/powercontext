@@ -264,6 +264,10 @@ def _decode_worker_result(payload: bytearray) -> object:
         return _invalid_worker_result(type(error).__name__)
 
 
+def _worker_crash() -> ArtifactProcessingWorkerFailure:
+    return ArtifactProcessingWorkerFailure("worker_process", "worker_crash", "WorkerProcessExit", "")
+
+
 def _invalid_worker_result(exception_type: str) -> ArtifactProcessingWorkerFailure:
     return ArtifactProcessingWorkerFailure(
         stage="worker_process",
@@ -418,12 +422,12 @@ class SpawnArtifactProcessingWorkerLauncher:
                     await _complete_cleanup(asyncio.create_task(idle.terminate()))
                     raise
                 return idle
-            await _complete_cleanup(asyncio.create_task(idle.terminate()))
+            await _complete_cleanup(asyncio.create_task(idle.retire()), propagate_cancellation=True)
         return None
 
     async def drain_idle(self) -> None:
         while self._idle:
-            await _complete_cleanup(asyncio.create_task(self._idle.pop().terminate()))
+            await _complete_cleanup(asyncio.create_task(self._idle.pop().retire()))
 
 
 async def _cleanup_cancelled_spawn_start(
@@ -511,12 +515,7 @@ class _SpawnedWorkerHandle:
             payload = await self._receive_result(join)
             result = await self._decode_result_after_join(join, payload)
         except EOFError:
-            result = ArtifactProcessingWorkerFailure(
-                stage="worker_process",
-                error_code="worker_crash",
-                exception_type="WorkerProcessExit",
-                traceback="",
-            )
+            result = _worker_crash()
         except _InvalidWorkerResultSize:
             # The body was not drained, so the sender may be blocked in sendall.
             await self.terminate()
@@ -542,18 +541,25 @@ class _SpawnedWorkerHandle:
             )
         return await asyncio.shield(self._decode_future)
 
-    async def _receive_result(self, join: asyncio.Future[None]) -> bytearray:
+    async def _receive_result(self, join: asyncio.Future[None] | None) -> bytearray:
         if self._result_future is None:
             self._result_future = asyncio.create_task(
                 _read_worker_result(self._receiver), name=f"{self._process.name}-result"
             )
         receive = self._result_future
         # Drain while the child is alive, since sending a large frame can block.
-        await asyncio.wait((receive, join), return_when=asyncio.FIRST_COMPLETED)
+        if join is None:
+            # A reusable worker stays alive after reporting. Poll its exit status
+            # independently of descriptors that a descendant may have inherited.
+            while not receive.done() and self._process.is_alive():
+                await asyncio.wait((receive,), timeout=0.1)
+        else:
+            await asyncio.wait((receive, join), return_when=asyncio.FIRST_COMPLETED)
         if not receive.done():
             # The child is gone. Let buffered data finish draining without
             # waiting indefinitely for another writer to close.
-            await asyncio.shield(join)
+            if join is not None:
+                await asyncio.shield(join)
             await asyncio.wait((receive,), timeout=_POST_EXIT_RESULT_DRAIN_SECONDS)
             if not receive.done():
                 receive.cancel()
@@ -622,6 +628,7 @@ class _ReusableHandle(_SpawnedWorkerHandle):
         super().__init__(process, receiver)
         self._idle = idle
         self._key = (assignment.binding_name, assignment.artifact_family, assignment.fence)
+        self._completion: ArtifactProcessingWorkerCompletion | None = None
         self._jobs = jobs
         self._assignment = assignment
 
@@ -639,27 +646,51 @@ class _ReusableHandle(_SpawnedWorkerHandle):
         await loop.sock_sendall(self._receiver, payload)
         self._assignment = assignment
 
+    async def retire(self) -> None:
+        # EOF releases a worker waiting for another assignment. Give normal
+        # interpreter shutdown (including telemetry flush) a bounded head start.
+        with suppress(OSError):
+            self._receiver.shutdown(socket.SHUT_WR)
+        with suppress(TimeoutError):
+            async with asyncio.timeout(_SPAWN_SIGTERM_GRACE_SECONDS):
+                await asyncio.shield(self._start_join())
+        await self.terminate()
+
     @override
-    async def wait(self) -> ArtifactProcessingWorkerCompletion:
+    async def wait(self, *, defer_reuse: bool = False) -> ArtifactProcessingWorkerCompletion:
+        if self._completion is not None:
+            return self._completion
+        if self._closed or self._result_future is not None:
+            raise RuntimeError("worker result unavailable")  # noqa: TRY003
         try:
-            payload = await _read_worker_result(self._receiver)
+            try:
+                payload = await self._receive_result(None)
+            except EOFError as error:
+                raise _WorkerExecutionError(_worker_crash()) from error
+            except _InvalidWorkerResultSize as error:
+                raise _WorkerExecutionError(_invalid_worker_result("WorkerResultSize")) from error
             result = await asyncio.get_running_loop().run_in_executor(self._executor, _decode_worker_result, payload)
-            result = _validated_completion(result)
-        except (EOFError, _InvalidWorkerResultSize) as error:
-            await self.terminate()
-            raise _WorkerExecutionError(_invalid_worker_result(type(error).__name__)) from error
+            completion = _validated_completion(result)
+            if completion.outcome is not ArtifactProcessingWorkerOutcome.SUCCEEDED:
+                await self.terminate()
+            elif self._jobs >= _MAX_JOBS_PER_CHILD:
+                await _complete_cleanup(asyncio.create_task(self.retire()), propagate_cancellation=True)
+            elif not defer_reuse:
+                self.release()
         except BaseException:
             await _complete_cleanup(asyncio.create_task(self.terminate()))
             raise
         else:
-            if self._jobs >= _MAX_JOBS_PER_CHILD or result.outcome is not ArtifactProcessingWorkerOutcome.SUCCEEDED:
-                await self.terminate()
-            else:
-                successor = _ReusableHandle(self._process, self._receiver, self._idle, self._assignment, self._jobs + 1)
-                self._closed = True
-                self._executor.shutdown(wait=False)
-                self._idle.append(successor)
-            return result
+            self._completion = completion
+            return completion
+
+    def release(self) -> None:
+        if self._closed:
+            return
+        successor = _ReusableHandle(self._process, self._receiver, self._idle, self._assignment, self._jobs + 1)
+        self._closed = True
+        self._executor.shutdown(wait=False)
+        self._idle.append(successor)
 
 
 def _validated_completion(result: object) -> ArtifactProcessingWorkerCompletion:
@@ -1749,7 +1780,10 @@ class ArtifactProcessingSupervisor:
                         ) as wait_span,
                         _observe_worker_error(wait_span),
                     ):
-                        completion = await handle.wait()
+                        if isinstance(handle, _ReusableHandle):
+                            completion = await handle.wait(defer_reuse=True)
+                        else:
+                            completion = await handle.wait()
                     model_usage = completion.model_usage
                     provider_observations = completion.provider_observations
                     if completion.outcome is ArtifactProcessingWorkerOutcome.LEADERSHIP_LOST:
@@ -1778,6 +1812,8 @@ class ArtifactProcessingSupervisor:
                             _observe_worker_error(acknowledgement_span),
                         ):
                             await self._verify_acknowledgement(assignment)
+                        if isinstance(handle, _ReusableHandle):
+                            handle.release()
                         log_safely(
                             logger,
                             logging.INFO,
