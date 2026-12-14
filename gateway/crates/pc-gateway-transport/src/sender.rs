@@ -51,6 +51,7 @@ pub struct LiveResponse {
 #[derive(Debug, Default)]
 struct LiveShared {
     content_type: OnceLock<String>,
+    tool: OnceLock<u64>,
     complete: AtomicBool,
 }
 
@@ -104,6 +105,10 @@ impl LiveOutput {
             .content_type
             .get_or_init(|| content_type.to_owned());
         let end = projection.is_some_and(|stream| stream.ended());
+        // Publish the tool identity before the client can submit its result.
+        if let Some(id) = projection.and_then(|stream| stream.tool_fingerprint()) {
+            let _ = self.shared.tool.set(id);
+        }
         if projection.is_some_and(|stream| stream.terminal() == Some(true)) {
             if let Some(callback) = &self.before_terminal {
                 callback();
@@ -118,6 +123,14 @@ impl LiveOutput {
 pub struct LiveProgress(Arc<LiveShared>);
 
 impl LiveProgress {
+    pub fn same_stream(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub fn tool_fingerprint(&self) -> Option<u64> {
+        self.0.tool.get().copied()
+    }
+
     /// 已经有响应正文从出口交给调用方。
     pub fn forwarded(&self) -> bool {
         self.0.content_type.get().is_some()
@@ -241,6 +254,8 @@ pub enum SendIndeterminateReason {
 /// Facts from the actual transport, retained even when its future is cancelled.
 #[derive(Default)]
 pub struct TransportObservation {
+    /// Original Chat choice count, supplied before handoff to avoid reparsing the request body.
+    pub requested_chat_choices: Option<u64>,
     pub request_body_bytes: Option<u64>,
     pub http_status: Option<u16>,
     pub response_first_byte_ms: Option<u64>,
@@ -251,6 +266,8 @@ pub struct TransportObservation {
     /// Whether a completed step ends the user turn. Unknown when terminal
     /// evidence is missing, even if the protocol itself completed.
     pub stream_terminal: Option<bool>,
+    /// In-memory tool identity for replay, including sparse Responses streams.
+    pub stream_tool: Option<u64>,
     /// Last valid cumulative usage parsed before interruption or EOF.
     pub stream_usage: Option<serde_json::Value>,
     /// Completed JSON for capture when the buffered SSE itself is still the

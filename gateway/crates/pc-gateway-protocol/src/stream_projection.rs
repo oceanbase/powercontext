@@ -19,8 +19,16 @@ use crate::responses::ResponsesProjection;
 use serde::de::{IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{hash_map::DefaultHasher, BTreeMap, BTreeSet};
+use std::hash::{Hash, Hasher};
 use std::io::Read;
+
+/// Process-local branch identity. Never retain tool IDs in evidence.
+pub fn tool_fingerprint(id: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    id.hash(&mut hasher);
+    hasher.finish()
+}
 
 #[derive(Default)]
 pub struct StreamProjection {
@@ -36,7 +44,10 @@ pub struct StreamProjection {
     usage: Option<Value>,
     terminal: Option<bool>,
     chat_tool: bool,
+    requested_choices: u64,
+    finished_secondary: BTreeSet<u64>,
     sparse: OutputFacts,
+    tool: Option<(u64, u64)>,
 }
 
 #[derive(Default)]
@@ -64,10 +75,11 @@ fn function_delta(function: &mut Value, delta: &Value) -> Option<()> {
 }
 
 impl ChatChoice {
-    fn push(&mut self, choice: &Value) -> Option<()> {
-        if self.finish.is_some() {
-            return None;
-        }
+    fn push(
+        &mut self,
+        choice: &Value,
+        mut primary_tool: Option<&mut Option<(u64, u64)>>,
+    ) -> Option<()> {
         let delta = &choice["delta"];
         if let Some(part) = delta.get("content").filter(|value| !value.is_null()) {
             self.text.push_str(part.as_str()?);
@@ -75,6 +87,9 @@ impl ChatChoice {
         if let Some(tools) = delta.get("tool_calls").filter(|v| !v.is_null()) {
             for tool in tools.as_array()? {
                 let index = tool.get("index")?.as_u64()?;
+                if let (Some(slot), Some(id)) = (primary_tool.as_deref_mut(), tool["id"].as_str()) {
+                    remember_tool(slot, index, id);
+                }
                 let call = self.tools.entry(index).or_default();
                 for key in ["id", "type"] {
                     if tool[key].is_string() {
@@ -120,6 +135,13 @@ fn valid_finish(reason: &str) -> bool {
 }
 
 impl StreamProjection {
+    /// Fingerprint of the last client tool call in a completed primary choice.
+    pub fn tool_fingerprint(&self) -> Option<u64> {
+        self.tool
+            .filter(|_| self.terminal() == Some(false))
+            .map(|(_, id)| id)
+    }
+
     pub fn retained_bytes(&self) -> usize {
         self.retained
     }
@@ -142,20 +164,48 @@ impl StreamProjection {
         self.terminal.filter(|_| self.completed())
     }
 
-    fn primary_choice(&mut self, reason: Option<&str>, tool: bool) -> Option<()> {
+    /// Track only observed finishes. A client-supplied n must never size an allocation.
+    pub fn expect_chat_choices(&mut self, n: u64) {
+        self.requested_choices = n;
+    }
+
+    fn choice_finished(&self, index: u64) -> bool {
+        if index == 0 {
+            self.terminal.is_some()
+        } else {
+            self.finished_secondary.contains(&index)
+        }
+    }
+
+    fn observe_choice(&mut self, index: u64, reason: Option<&str>, tool: bool) -> Option<()> {
         if self.ended {
             return None;
         }
-        self.chat_tool |= tool;
+        if index == 0 {
+            self.chat_tool |= tool;
+        }
         if let Some(reason) = reason {
             if !valid_finish(reason) {
                 return None;
             }
-            self.ended = true;
-            self.succeeded = true;
-            self.terminal = Some(reason == "stop" && !self.chat_tool);
+            let expected = self.requested_choices.max(1);
+            if index == 0 {
+                self.terminal = Some(reason == "stop" && !self.chat_tool);
+            } else if index < expected {
+                self.finished_secondary.insert(index);
+            }
+            // Only the primary choice supplies the capture, but delivery covers all n.
+            self.ended =
+                self.terminal.is_some() && self.finished_secondary.len() as u64 == expected - 1;
+            self.succeeded = self.ended;
         }
         Some(())
+    }
+
+    fn finish_output(&mut self, output: OutputFacts) {
+        let facts = if output.present { output } else { self.sparse };
+        self.terminal = facts.terminal();
+        self.tool = facts.tool;
     }
 
     pub fn invalidate(&mut self) {
@@ -266,6 +316,18 @@ impl StreamProjection {
             }
             for choice in choices {
                 let index = choice.get("index").map(Value::as_u64).unwrap_or(Some(0))?;
+                if self.choice_finished(index) {
+                    // The final audio expiry can follow finish_reason. No further
+                    // text, tool calls, or audio data are allowed for that choice.
+                    if !choice["finish_reason"].is_null()
+                        || !DeltaFacts::deserialize(&choice["delta"])
+                            .ok()?
+                            .expiry_only()
+                    {
+                        return None;
+                    }
+                    continue;
+                }
                 if !self.chat.contains_key(&index) {
                     self.retained = self
                         .retained
@@ -273,7 +335,7 @@ impl StreamProjection {
                 }
                 let current = self.chat.entry(index).or_default();
                 let before = current.text.len();
-                current.push(choice)?;
+                current.push(choice, (index == 0).then_some(&mut self.tool))?;
                 let tool = !current.tools.is_empty() || !choice["delta"]["function_call"].is_null();
                 let added = if tool || !current.function.is_null() {
                     bytes
@@ -281,9 +343,7 @@ impl StreamProjection {
                     current.text.len() - before
                 };
                 self.retained = self.retained.saturating_add(added);
-                if index == 0 {
-                    self.primary_choice(choice["finish_reason"].as_str(), tool)?;
-                }
+                self.observe_choice(index, choice["finish_reason"].as_str(), tool)?;
             }
         } else if !value["type"].is_null() {
             let kind = value["type"].as_str()?;
@@ -294,6 +354,8 @@ impl StreamProjection {
                 kind,
                 value["item"]["type"].as_str(),
                 value["item"]["role"].as_str(),
+                value["output_index"].as_u64().unwrap_or_default(),
+                item_call_id(&value["item"]),
             );
             match kind {
                 "response.completed" | "response.incomplete" | "response.failed" => {
@@ -306,10 +368,16 @@ impl StreamProjection {
                     // that never supplied an output_item.done. Consult the wire
                     // output before ResponsesProjection fills an empty array.
                     let mut output = OutputFacts::default();
-                    for item in value["response"]["output"].as_array()? {
-                        output.observe(item["type"].as_str(), item["role"].as_str());
+                    for (index, item) in value["response"]["output"].as_array()?.iter().enumerate()
+                    {
+                        output.observe(
+                            item["type"].as_str(),
+                            item["role"].as_str(),
+                            index as u64,
+                            item_call_id(item),
+                        );
                     }
-                    self.terminal = output.terminal(self.sparse);
+                    self.finish_output(output);
                     self.retained = if output.present {
                         bytes
                     } else {
@@ -366,6 +434,8 @@ impl StreamProjection {
                 kind,
                 fields.item.kind.as_deref(),
                 fields.item.role.as_deref(),
+                fields.output_index,
+                fields.item.call_id(),
             );
             match kind {
                 "response.completed" | "response.incomplete" | "response.failed" => {
@@ -380,22 +450,30 @@ impl StreamProjection {
                             .status
                             .as_deref()
                             .is_none_or(|v| v == "completed");
-                    self.terminal = output.terminal(self.sparse);
+                    self.finish_output(output);
                 }
                 _ => {}
             }
         } else {
-            for choice in fields
-                .choices
-                .into_iter()
-                .filter(|choice| choice.index == 0)
-            {
-                let tool = choice.delta.is_some_and(|delta| {
-                    delta.function_call.is_some()
-                        || delta.tool_calls.is_some_and(|tools| !tools.is_empty())
-                });
+            for choice in fields.choices {
+                let delta = choice.delta.unwrap_or_default();
+                if self.choice_finished(choice.index) {
+                    if choice.finish_reason.is_some() || !delta.expiry_only() {
+                        self.invalidate();
+                    }
+                    continue;
+                }
+                let tools = delta.tool_calls.unwrap_or_default();
+                if choice.index == 0 {
+                    for call in &tools {
+                        if let Some(id) = &call.id {
+                            remember_tool(&mut self.tool, call.index, id);
+                        }
+                    }
+                }
+                let tool = delta.function_call.is_some() || !tools.is_empty();
                 if self
-                    .primary_choice(choice.finish_reason.as_deref(), tool)
+                    .observe_choice(choice.index, choice.finish_reason.as_deref(), tool)
                     .is_none()
                 {
                     self.invalidate();
@@ -435,6 +513,7 @@ struct EventFacts {
     error: Option<IgnoredAny>,
     choices: Vec<ChoiceFacts>,
     item: ItemFacts,
+    output_index: u64,
     usage: Option<Value>,
     response: ResponseFacts,
 }
@@ -449,8 +528,42 @@ struct ChoiceFacts {
 
 #[derive(Default, Deserialize)]
 struct DeltaFacts {
-    tool_calls: Option<Vec<IgnoredAny>>,
+    tool_calls: Option<Vec<ToolFacts>>,
     function_call: Option<IgnoredAny>,
+    content: Option<IgnoredAny>,
+    role: Option<IgnoredAny>,
+    refusal: Option<IgnoredAny>,
+    audio: Option<AudioFacts>,
+}
+
+impl DeltaFacts {
+    fn expiry_only(&self) -> bool {
+        self.audio.as_ref().is_some_and(|audio| {
+            audio.expires_at.is_some()
+                && audio.data.is_none()
+                && audio.id.is_none()
+                && audio.transcript.is_none()
+        }) && self.content.is_none()
+            && self.role.is_none()
+            && self.refusal.is_none()
+            && self.tool_calls.is_none()
+            && self.function_call.is_none()
+    }
+}
+
+#[derive(Deserialize)]
+struct AudioFacts {
+    expires_at: Option<u64>,
+    id: Option<IgnoredAny>,
+    data: Option<IgnoredAny>,
+    transcript: Option<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct ToolFacts {
+    #[serde(default)]
+    index: u64,
+    id: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -466,6 +579,25 @@ struct ItemFacts {
     #[serde(rename = "type")]
     kind: Option<String>,
     role: Option<String>,
+    call_id: Option<String>,
+    id: Option<String>,
+}
+
+impl ItemFacts {
+    fn call_id(&self) -> Option<&str> {
+        self.call_id.as_deref().or(self.id.as_deref())
+    }
+}
+
+fn item_call_id(item: &Value) -> Option<&str> {
+    item["call_id"].as_str().or_else(|| item["id"].as_str())
+}
+
+// Match the last call in output order, even if SSE events arrive out of order.
+fn remember_tool(tool: &mut Option<(u64, u64)>, index: u64, id: &str) {
+    if tool.is_none_or(|(last, _)| index >= last) {
+        *tool = Some((index, tool_fingerprint(id)));
+    }
 }
 
 /// Retain only the facts needed for turn completion, even for a large output
@@ -475,11 +607,12 @@ struct OutputFacts {
     present: bool,
     assistant: bool,
     client_tool: bool,
+    tool: Option<(u64, u64)>,
     unknown: bool,
 }
 
 impl OutputFacts {
-    fn observe(&mut self, kind: Option<&str>, role: Option<&str>) {
+    fn observe(&mut self, kind: Option<&str>, role: Option<&str>, index: u64, id: Option<&str>) {
         self.present = true;
         match kind {
             Some("message") | None if role == Some("assistant") => self.assistant = true,
@@ -494,15 +627,27 @@ impl OutputFacts {
             ) => {}
             Some(kind) if kind.ends_with("_call") || kind == "mcp_approval_request" => {
                 self.client_tool = true;
+                if let Some(id) = id {
+                    remember_tool(&mut self.tool, index, id);
+                }
             }
             _ => self.unknown = true,
         }
     }
 
-    fn observe_event(&mut self, event: &str, kind: Option<&str>, role: Option<&str>) {
+    fn observe_event(
+        &mut self,
+        event: &str,
+        kind: Option<&str>,
+        role: Option<&str>,
+        index: u64,
+        id: Option<&str>,
+    ) {
         match event {
-            "response.output_item.done" => self.observe(kind, role),
-            "response.output_item.added" if kind != Some("message") => self.observe(kind, role),
+            "response.output_item.done" => self.observe(kind, role, index, id),
+            "response.output_item.added" if kind != Some("message") => {
+                self.observe(kind, role, index, id)
+            }
             "response.output_text.delta" => self.assistant = true,
             "response.function_call_arguments.delta"
             | "response.function_call_arguments.done"
@@ -512,12 +657,11 @@ impl OutputFacts {
         }
     }
 
-    fn terminal(self, sparse: Self) -> Option<bool> {
-        let facts = if self.present { self } else { sparse };
-        if facts.client_tool {
+    fn terminal(self) -> Option<bool> {
+        if self.client_tool {
             Some(false)
         } else {
-            (facts.assistant && !facts.unknown).then_some(true)
+            (self.assistant && !self.unknown).then_some(true)
         }
     }
 }
@@ -534,8 +678,15 @@ impl<'de> Deserialize<'de> for OutputFacts {
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Self::Value, A::Error> {
                 let mut facts = OutputFacts::default();
+                let mut index = 0;
                 while let Some(item) = items.next_element::<ItemFacts>()? {
-                    facts.observe(item.kind.as_deref(), item.role.as_deref());
+                    facts.observe(
+                        item.kind.as_deref(),
+                        item.role.as_deref(),
+                        index,
+                        item.call_id(),
+                    );
+                    index += 1;
                 }
                 Ok(facts)
             }

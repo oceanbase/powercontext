@@ -1114,19 +1114,25 @@ struct LiveBody {
 struct ChatStreamEnd {
     line: Vec<u8>,
     long_line: bool,
+    skip_lf: bool,
     done: bool,
     other_data: bool,
 }
 
 impl ChatStreamEnd {
-    /// Longer than `data: [DONE]` with a carriage return; a longer line is not the marker.
+    /// Longer than `data: [DONE]`; a longer line is not the marker.
     const LINE: usize = 16;
 
     /// True once a complete event whose data is exactly `[DONE]` has passed.
     fn passed(&mut self, chunk: &[u8]) -> bool {
         let mut passed = false;
         for &byte in chunk {
-            if byte != b'\n' {
+            // CR ends a line immediately. A following LF belongs to that same
+            // delimiter even when it arrives in the next downstream frame.
+            if std::mem::take(&mut self.skip_lf) && byte == b'\n' {
+                continue;
+            }
+            if !matches!(byte, b'\r' | b'\n') {
                 if self.line.len() < Self::LINE {
                     self.line.push(byte);
                 } else {
@@ -1134,7 +1140,8 @@ impl ChatStreamEnd {
                 }
                 continue;
             }
-            let line = self.line.strip_suffix(b"\r").unwrap_or(&self.line);
+            self.skip_lf = byte == b'\r';
+            let line = self.line.as_slice();
             if line.is_empty() && !self.long_line {
                 passed |= self.done && !self.other_data;
                 self.done = false;
@@ -2198,6 +2205,8 @@ pub(crate) mod tests {
             chunks.iter().filter(|chunk| end.passed(chunk)).count() > 0
         };
         assert!(passes(&[b"data: {\"a\":1}\n\ndata: [DONE]\n\n"]));
+        assert!(passes(&[b"data: {\"a\":1}\r\rdata: [DONE]\r", b"\r"]));
+        assert!(passes(&[b"data: {\"a\":1}\r", b"\n\rdata:[DONE]\n\r"]));
         assert!(passes(&[
             b"data: {\"a\":1}\r\n\r\nda",
             b"ta:[DO",
@@ -2208,6 +2217,9 @@ pub(crate) mod tests {
         assert!(passes(&[&long, b"data: [DONE]\n\n"]));
         // The event is not over until its blank line, and `[DONE]` inside other data is content.
         assert!(!passes(&[b"data: [DONE]\n"]));
+        assert!(!passes(&[b"data: [DONE]\r"]));
+        assert!(!passes(&[b"data: [DONE]\r", b"\n"]));
+        assert!(!passes(&[b"data: [DONE]\r", b"\ndata: more\r\r"]));
         assert!(!passes(&[
             b"data: {\"content\":\"\\n\\ndata: [DONE]\\n\\n\"}\n\n"
         ]));

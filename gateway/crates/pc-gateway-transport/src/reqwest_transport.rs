@@ -142,6 +142,31 @@ impl Default for ReqwestTransport {
     }
 }
 
+// Cancellation drops the send future without returning a transport error.
+// Keep the buffered bytes available for usage recovery on every early exit.
+struct BufferedBody<'a> {
+    bytes: Vec<u8>,
+    observation: &'a mut TransportObservation,
+    project_sse: bool,
+}
+
+impl BufferedBody<'_> {
+    fn finish(mut self) -> Vec<u8> {
+        // Successful delivery projects the intact wire body exactly once below.
+        self.project_sse = false;
+        std::mem::take(&mut self.bytes)
+    }
+}
+
+impl Drop for BufferedBody<'_> {
+    fn drop(&mut self) {
+        if self.project_sse {
+            self.observation.stream_complete = Some(false);
+            self.observation.stream_usage = EventStream::interrupted_usage(&mut self.bytes);
+        }
+    }
+}
+
 impl Transport for ReqwestTransport {
     async fn send(&self, send: AdmittedSend) -> SendOutcome {
         self.send_observed(send, &mut TransportObservation::default())
@@ -240,7 +265,6 @@ impl Transport for ReqwestTransport {
                     && (self.independent || !subscription_stream)
             });
             let mut budget = Budget::new(self.response_budget.clone());
-            let mut body = Vec::new();
             let mut first_byte = None;
             let mut stream = resp.bytes_stream();
             let project_sse = self.independent && status == 200 && sse && !self.codeassist_chat;
@@ -248,6 +272,9 @@ impl Transport for ReqwestTransport {
             // non-streaming clients the same projection assembles provider SSE.
             if project_sse && (live.is_some() || subscription_stream || !send.stream) {
                 let mut events = EventStream::new(budget);
+                events
+                    .projection
+                    .expect_chat_choices(observation.requested_chat_choices.unwrap_or(1));
                 observation.stream_complete = Some(false);
                 while let Some(chunk) = next_chunk(&mut stream).await {
                     let chunk = match chunk {
@@ -287,6 +314,7 @@ impl Transport for ReqwestTransport {
                 observation.response_complete_ms = Some(complete_ms);
                 observation.stream_complete = Some(events.projection.completed());
                 observation.stream_terminal = events.projection.terminal();
+                observation.stream_tool = events.projection.tool_fingerprint();
                 let ended = events.projection.ended();
                 let forwarded = live
                     .as_ref()
@@ -320,15 +348,17 @@ impl Transport for ReqwestTransport {
                 });
             }
             // Retain the original bytes for managed release and buffered Chat delivery.
+            let mut buffered = BufferedBody {
+                bytes: Vec::new(),
+                observation,
+                project_sse,
+            };
+            let body = &mut buffered.bytes;
             let mut overflowed = false;
             loop {
                 match next_chunk(&mut stream).await {
                     None => break,
                     Some(Err(reason)) => {
-                        if project_sse {
-                            observation.stream_complete = Some(false);
-                            observation.stream_usage = EventStream::interrupted_usage(&mut body);
-                        }
                         return SendOutcome::IncompleteResponse {
                             reason,
                             status,
@@ -338,7 +368,7 @@ impl Transport for ReqwestTransport {
                     Some(Ok(chunk)) => {
                         if !chunk.is_empty() && first_byte.is_none() {
                             first_byte = Some(start.elapsed().as_millis() as u64);
-                            observation.response_first_byte_ms = first_byte;
+                            buffered.observation.response_first_byte_ms = first_byte;
                         }
                         if !overflowed
                             && (chunk.len() > limit.saturating_sub(body.len())
@@ -356,7 +386,7 @@ impl Transport for ReqwestTransport {
                             }
                             // 调用方已经收到前面的内容：继续交付到上游结束，只是不再缓冲，这次发送仍按超限返回。
                             overflowed = true;
-                            body = Vec::new();
+                            *body = Vec::new();
                         }
                         if !overflowed {
                             body.extend_from_slice(&chunk);
@@ -379,6 +409,7 @@ impl Transport for ReqwestTransport {
                 };
             }
             let complete_ms = start.elapsed().as_millis() as u64;
+            let body = buffered.finish();
             observation.response_complete_ms = Some(complete_ms);
             let upstream_body = budget.body(body);
             let mut upstream_type = content_type.clone();
@@ -469,9 +500,13 @@ impl Transport for ReqwestTransport {
                 // Chat subscriptions can stream without a live output. Reserve
                 // the wire body first so optional capture cannot starve delivery.
                 let mut events = EventStream::new(Budget::new(self.response_budget.clone()));
+                events
+                    .projection
+                    .expect_chat_choices(observation.requested_chat_choices.unwrap_or(1));
                 events.push(&body);
                 observation.stream_complete = Some(events.projection.completed());
                 observation.stream_terminal = events.projection.terminal();
+                observation.stream_tool = events.projection.tool_fingerprint();
                 observation.stream_usage = events.projection.usage().cloned();
                 if events.projection.completed() {
                     observation.stream_projection = events.into_body();

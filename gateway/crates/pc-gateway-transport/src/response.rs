@@ -402,6 +402,90 @@ mod tests {
     }
 
     #[test]
+    fn sparse_tool_replay_uses_the_last_call_in_output_order() {
+        use pc_gateway_protocol::tool_fingerprint;
+        use serde_json::json;
+        for kib in [0, 16] {
+            for explicit in [false, true] {
+                let mut events = EventStream::new(Budget::new(Some(Arc::new(Semaphore::new(kib)))));
+                for (index, id) in [(1, "last"), (0, "first")] {
+                    let event = json!({"type":"response.output_item.added","output_index":index,
+                        "item":{"type":"function_call","id":"item","call_id":id,"name":"run"}});
+                    events.push(format!("data: {event}\n\n").as_bytes());
+                }
+                events.push(b"data: {\"type\":\"response.function_call_arguments.done\",\"output_index\":1,\"arguments\":\"{}\"}\n\n");
+                assert_eq!(events.projection.tool_fingerprint(), None);
+                let output = if explicit {
+                    json!([{"type":"function_call","call_id":"final"}])
+                } else {
+                    json!([])
+                };
+                let end = json!({"type":"response.completed","response":{"status":"completed","output":output}});
+                events.push(format!("data: {end}\n\n").as_bytes());
+                assert_eq!(events.projection.terminal(), Some(false));
+                assert_eq!(
+                    events.projection.tool_fingerprint(),
+                    Some(tool_fingerprint(if explicit { "final" } else { "last" }))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn chat_allows_only_expiry_metadata_after_a_choice_finishes() {
+        use serde_json::json;
+        for kib in [0, 16] {
+            for (delta, valid) in [
+                (json!({"audio":{"expires_at":123}}), true),
+                (json!({"audio":{"expires_at":123, "data":"YQ=="}}), false),
+                (
+                    json!({"audio":{"expires_at":123}, "content":"extra"}),
+                    false,
+                ),
+                (json!({"tool_calls":[{"index":0,"id":"late"}]}), false),
+            ] {
+                let mut events = EventStream::new(Budget::new(Some(Arc::new(Semaphore::new(kib)))));
+                events.push(b"data: {\"choices\":[{\"delta\":{\"audio\":{\"data\":\"YQ==\"}},\"finish_reason\":\"stop\"}]}\n\n");
+                let update = json!({"choices":[{"index":0,"delta":delta,"finish_reason":null}]});
+                events.push(format!("data: {update}\n\n").as_bytes());
+                events.push(
+                    b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":17}}\n\ndata: [DONE]\n\n",
+                );
+                assert_eq!(events.projection.completed(), valid);
+                assert_eq!(
+                    events.projection.usage(),
+                    Some(&json!({"prompt_tokens":17}))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn chat_delivery_requires_distinct_finishes_for_all_requested_choices() {
+        use serde_json::json;
+        for kib in [0, 16] {
+            for (indices, complete) in [
+                (vec![0, 1], true),
+                (vec![1, 0], true),
+                (vec![0], false),
+                (vec![0, 0], false),
+                (vec![0, 2], false),
+            ] {
+                let mut events = EventStream::new(Budget::new(Some(Arc::new(Semaphore::new(kib)))));
+                events.projection.expect_chat_choices(2);
+                for index in indices {
+                    assert!(!events.projection.ended());
+                    let event = json!({"choices":[{"index":index,"delta":{"content":"ok"},"finish_reason":"stop"}]});
+                    events.push(format!("data: {event}\n\n").as_bytes());
+                }
+                events.push(b"data: [DONE]\n\n");
+                assert_eq!(events.projection.completed(), complete);
+                assert_eq!(events.projection.terminal(), complete.then_some(true));
+            }
+        }
+    }
+
+    #[test]
     fn sparse_responses_keep_pending_tools_even_when_text_was_reconstructed() {
         use serde_json::json;
         let added = json!({"type":"response.output_item.added","output_index":1,"item":{"type":"function_call"}});

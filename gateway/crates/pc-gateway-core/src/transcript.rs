@@ -23,9 +23,8 @@
 //! 每段都是独立的 Source，整个回合在一个批次中提交。
 
 use crate::capture_coverage::declaration;
-use crate::replay_cache::fingerprint;
 use crate::turn_message::last_user_index;
-use pc_gateway_protocol::{CanonicalMessage, CanonicalRequest, Role, SseFramer};
+use pc_gateway_protocol::{tool_fingerprint, CanonicalMessage, CanonicalRequest, Role, SseFramer};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -110,17 +109,17 @@ fn is_responses(list_key: &str) -> bool {
 /// call in that step as its branch identity, independent of tool result order.
 pub(crate) fn parent_tool(request: &CanonicalRequest) -> Option<u64> {
     let mut result = None;
-    for message in request.messages.iter().rev() {
+    let prompt = last_user_index(request)?;
+    for message in request.messages[prompt + 1..].iter().rev() {
         match message.role {
-            Role::User => break,
             Role::Assistant => {
                 if let Some(calls) = &message.tool_calls {
-                    return calls.last()?.get("id")?.as_str().map(fingerprint);
+                    return calls.last()?.get("id")?.as_str().map(tool_fingerprint);
                 }
             }
             Role::Tool => {
                 if let Some(id) = &message.tool_call_id {
-                    result.get_or_insert_with(|| fingerprint(id));
+                    result.get_or_insert_with(|| tool_fingerprint(id));
                 } else if let [item] = message.content.as_slice() {
                     match classify(item) {
                         ItemKind::ClientCall => {
@@ -128,7 +127,7 @@ pub(crate) fn parent_tool(request: &CanonicalRequest) -> Option<u64> {
                                 .get("call_id")
                                 .or_else(|| item.get("id"))?
                                 .as_str()
-                                .map(fingerprint)
+                                .map(tool_fingerprint)
                         }
                         ItemKind::CallOutput => {
                             if let Some(id) = item
@@ -136,7 +135,7 @@ pub(crate) fn parent_tool(request: &CanonicalRequest) -> Option<u64> {
                                 .or_else(|| item.get("approval_request_id"))
                                 .and_then(Value::as_str)
                             {
-                                result.get_or_insert_with(|| fingerprint(id));
+                                result.get_or_insert_with(|| tool_fingerprint(id));
                             }
                         }
                         ItemKind::Message if item["role"] == "user" => break,
@@ -218,7 +217,7 @@ pub(crate) fn response_state(bytes: &[u8], list_key: &str) -> ResponseState {
             item.call_id
                 .as_deref()
                 .or(item.id.as_deref())
-                .map(fingerprint)
+                .map(tool_fingerprint)
         });
         ResponseState {
             complete,
@@ -243,7 +242,7 @@ pub(crate) fn response_state(bytes: &[u8], list_key: &str) -> ResponseState {
             .message
             .as_ref()
             .and_then(|m| m.tool_calls.as_ref()?.last()?.id.as_deref())
-            .map(fingerprint);
+            .map(tool_fingerprint);
         ResponseState {
             complete,
             terminal,

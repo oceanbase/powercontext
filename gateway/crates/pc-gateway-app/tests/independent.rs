@@ -51,6 +51,7 @@ struct Peer {
     checks: AtomicUsize,
     prepares: AtomicUsize,
     next_tool: Mutex<Option<&'static str>>,
+    chat_stream: Mutex<Option<&'static str>>,
     requests: Mutex<Vec<Value>>,
     writes: Mutex<Vec<Value>>,
     finish: Notify,
@@ -101,6 +102,9 @@ fn chat_tool(id: &str) -> Value {
 async fn chat_provider(State(peer): State<Arc<Peer>>, Json(body): Json<Value>) -> Response {
     let stream = body["stream"] == true;
     peer.requests.lock().unwrap().push(body);
+    if let Some(stream) = peer.chat_stream.lock().unwrap().take() {
+        return chat_stream(peer.clone(), stream.to_owned());
+    }
     let tool = peer.next_tool.lock().unwrap().take();
     let (mut message, finish) = match tool {
         Some(id) => (chat_tool(id), "tool_calls"),
@@ -115,11 +119,13 @@ async fn chat_provider(State(peer): State<Arc<Peer>>, Json(body): Json<Value>) -
     message["tool_calls"][0]["index"] = json!(0);
     let event = json!({"id":"chat-1","object":"chat.completion.chunk","model":"x",
         "choices":[{"index":0,"delta":message,"finish_reason":finish}]});
+    chat_stream(peer, format!("data: {event}\n\ndata: [DONE]\n\n"))
+}
+
+fn chat_stream(peer: Arc<Peer>, wire: String) -> Response {
     let (tx, rx) = mpsc::channel(1);
     tokio::spawn(async move {
-        tx.send(Bytes::from(format!("data: {event}\n\ndata: [DONE]\n\n")))
-            .await
-            .unwrap();
+        tx.send(Bytes::from(wire)).await.unwrap();
         peer.eof.notified().await;
     });
     (
@@ -689,6 +695,83 @@ async fn independent_tool_branches_replay_across_gaps_in_either_order() {
 }
 
 #[tokio::test]
+async fn a_standalone_host_reminder_does_not_hide_the_completed_tool_branch() {
+    let gw = Gateway::configured(Some(4096), "direct", "off", "on", false).await;
+    let parent = gw.chat_step(&[], Some("a"), true).await;
+    gw.chat_step(&[], Some("b"), false).await;
+    gw.peer.eof.notify_one();
+    parent.bytes().await.unwrap();
+    let reminder = json!({"role":"user","content":"<system-reminder>proceed</system-reminder>"});
+    let with_reminder = gw
+        .request("chat/completions")
+        .header("x-powercontext-conversation-id", "fork")
+        .json(&json!({"model":"x","stream":false,"messages":[
+            {"role":"user","content":"question"}, chat_tool("a"),
+            {"role":"tool","tool_call_id":"a","content":"done"}, reminder
+        ]}))
+        .send();
+    let (a, _) = tokio::join!(with_reminder, gw.chat_step(&[("b", 4)], None, false));
+    assert_eq!(a.unwrap().status(), 200);
+    gw.chat_step(&[], None, false).await;
+    let requests = gw.peer.requests.lock().unwrap();
+    assert!(requests[2..4]
+        .iter()
+        .any(|body| body["messages"][3] == reminder));
+    for request in &requests[..4] {
+        assert_eq!(request["messages"][0]["content"], "memo-1\n\nquestion");
+    }
+    assert_eq!(requests[4]["messages"][0]["content"], "memo-2\n\nquestion");
+    assert_eq!(gw.peer.prepares.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn consumed_tool_streams_do_not_hold_the_next_turn_open_until_http_eof() {
+    for shape in ["single", "siblings", "chain"] {
+        let gw = Gateway::configured(Some(4096), "direct", "off", "on", false).await;
+        let old_parent = gw.chat_step(&[], Some("a"), true).await;
+        let mut child = None;
+        let next = match shape {
+            "chain" => {
+                child = Some(gw.chat_step(&[("a", 4)], Some("b"), true).await);
+                gw.chat_step(&[("a", 4), ("b", 4)], None, false).await;
+                3
+            }
+            "siblings" => {
+                gw.chat_step(&[], Some("b"), false).await;
+                gw.chat_step(&[("a", 4)], None, false).await;
+                gw.chat_step(&[("b", 4)], None, false).await;
+                4
+            }
+            _ => {
+                gw.chat_step(&[("a", 4)], None, false).await;
+                2
+            }
+        };
+        // The old HTTP streams end after a new turn with the same anchor starts.
+        gw.chat_step(&[], Some("next"), false).await;
+        gw.peer.eof.notify_waiters();
+        old_parent.bytes().await.unwrap();
+        if let Some(child) = child {
+            child.bytes().await.unwrap();
+        }
+        gw.chat_step(&[("next", 4)], None, false).await;
+        gw.chat_step(&[], None, false).await;
+        let requests = gw.peer.requests.lock().unwrap();
+        for body in &requests[..next] {
+            assert_eq!(body["messages"][0]["content"], "memo-1\n\nquestion");
+        }
+        for body in &requests[next..next + 2] {
+            assert_eq!(body["messages"][0]["content"], "memo-2\n\nquestion");
+        }
+        assert_eq!(
+            requests[next + 2]["messages"][0]["content"],
+            "memo-3\n\nquestion"
+        );
+        assert_eq!(gw.peer.checks.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
 async fn late_tool_stream_eof_does_not_revive_a_completed_turn() {
     let gw = Gateway::configured(Some(4096), "direct", "off", "on", false).await;
     let parent = gw.chat_step(&[], Some("a"), true).await;
@@ -941,4 +1024,37 @@ async fn distinct_headerless_histories_do_not_wait_for_each_others_capture() {
             assert!(source["metadata"].get("prefix_handle").is_none());
         }
     }
+}
+
+#[tokio::test]
+async fn a_missing_requested_chat_choice_is_incomplete_even_after_done() {
+    let gw = Gateway::start(Some(4096)).await;
+    let stream = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"first\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    for n in [2, 1] {
+        *gw.peer.chat_stream.lock().unwrap() = Some(stream);
+        let mut response = gw.request("chat/completions")
+            .json(&json!({"model":"x", "messages":[{"role":"user","content":"question"}], "stream":true,"n":n}))
+            .send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        let mut body = Vec::new();
+        while body.len() < stream.len() {
+            body.extend_from_slice(&response.chunk().await.unwrap().unwrap());
+        }
+        assert_eq!(body, stream.as_bytes());
+        gw.peer.eof.notify_one();
+        let result = response.chunk().await;
+        if n == 2 {
+            assert!(result.is_err());
+            assert!(gw.peer.writes.lock().unwrap().is_empty());
+        } else {
+            assert!(result.unwrap().is_none());
+        }
+    }
+    let requests = gw.peer.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0]["n"], 2);
+    assert_eq!(requests[1]["n"], 1);
 }

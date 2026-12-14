@@ -448,6 +448,7 @@ where
         &self,
         send: AdmittedSend,
         has_context: bool,
+        requested_chat_choices: Option<u64>,
         execution: &mut Execution,
         recording: &mut CallRecorder<'_>,
     ) -> Result<SendOutcome, ManagedOutcome> {
@@ -469,6 +470,7 @@ where
             }
             recording.set_target(&send.target_url);
             let (attempt, transport_observation) = recording.begin_attempt();
+            transport_observation.requested_chat_choices = requested_chat_choices;
             timer = StageTimer::new(evidence, CallStage::Upstream(attempt));
             execution.model_send(ModelSendState::PossiblySent);
             evidence.record_transport_handoff(attempt, has_context);
@@ -673,6 +675,7 @@ where
                     id,
                     anchor,
                     (kind == TurnKind::ToolContinuation).then_some(&pristine_request),
+                    call.live.as_ref().map(|live| live.progress()),
                 )
             });
         let list_key = renderer.message_list_key();
@@ -905,6 +908,10 @@ where
                     .send_attempt(
                         send,
                         !call.prepared_contexts.is_empty(),
+                        call.request
+                            .passthrough_fields
+                            .as_ref()
+                            .and_then(|fields| fields.get("n")?.as_u64()),
                         execution,
                         recording,
                     )
@@ -1022,7 +1029,7 @@ where
                     && recording.stream_complete() != Some(false);
                 if let Some(branch) = &mut branch {
                     if recording.stream_complete().unwrap_or(state.complete) {
-                        branch.finish(terminal, state.tool);
+                        branch.finish(terminal, recording.stream_tool().or(state.tool));
                     }
                 }
                 if terminal {
@@ -1653,7 +1660,10 @@ where
             headers: call.headers.clone(),
             stream: call.request.stream,
         };
-        let outcome = match self.send_attempt(send, false, execution, recording).await {
+        let outcome = match self
+            .send_attempt(send, false, None, execution, recording)
+            .await
+        {
             Ok(outcome) => outcome,
             Err(stop) => return stop,
         };
@@ -1967,6 +1977,7 @@ mod tests {
             .send_attempt(
                 send("https://first.example/model"),
                 false,
+                None,
                 &mut execution,
                 &mut recording,
             )
@@ -1983,6 +1994,7 @@ mod tests {
             .send_attempt(
                 send("https://unattempted.example/model"),
                 false,
+                None,
                 &mut execution,
                 &mut recording,
             )

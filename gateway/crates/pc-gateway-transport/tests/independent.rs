@@ -322,3 +322,76 @@ async fn interrupted_buffered_chat_preserves_only_the_last_complete_usage_event(
     assert!(observation.stream_terminal.is_none());
     assert!(observation.stream_projection.is_none());
 }
+
+#[tokio::test]
+async fn buffered_chat_keeps_reported_usage_on_cancellation_and_budget_exhaustion() {
+    for cancel in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let budget = Arc::new(Semaphore::new(1));
+        let transport = ReqwestTransport::default()
+            .with_proxy(None)
+            .with_independent(true)
+            .with_response_budget(budget.clone());
+        let mut observation = TransportObservation::default();
+        let send = transport.send_observed(
+            AdmittedSend {
+                binding: String::new(),
+                payload: "{}".into(),
+                target_url: format!("http://{addr}/v1/chat/completions"),
+                headers: vec![],
+                stream: true,
+                live: None,
+            },
+            &mut observation,
+        );
+        let usage = json!({"prompt_tokens":17,"completion_tokens":5});
+        let prefix = format!("data: {{\"choices\":[],\"usage\":{usage}}}\n\n");
+        let tail = format!(": {}\n\ndata: [DONE]\n\n", "x".repeat(2048));
+        let peer = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"{}") {
+                assert!(socket.read_buf(&mut request).await.unwrap() > 0);
+            }
+            let length = prefix.len() + tail.len();
+            let wire = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {length}\r\n\r\n{prefix}"
+            );
+            socket.write_all(wire.as_bytes()).await.unwrap();
+            // Wait until the transport has actually buffered the first event.
+            while budget.available_permits() != 0 {
+                tokio::task::yield_now().await;
+            }
+            socket
+        };
+        let outcome = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::pin!(send);
+            let mut socket = tokio::select! {
+                socket = peer => socket,
+                _ = &mut send => panic!("response ended before the peer sent the tail"),
+            };
+            if cancel {
+                return None;
+            }
+            socket.write_all(tail.as_bytes()).await.unwrap();
+            Some(send.await)
+        })
+        .await
+        .unwrap();
+        if !cancel {
+            assert!(matches!(
+                outcome,
+                Some(SendOutcome::IncompleteResponse {
+                    reason: SendIndeterminateReason::BufferLimitExceeded,
+                    ..
+                })
+            ));
+        }
+        assert_eq!(observation.stream_usage, Some(usage));
+        assert_eq!(observation.stream_complete, Some(false));
+        assert!(observation.stream_projection.is_none());
+        assert!(observation.stream_terminal.is_none());
+        assert_eq!(budget.available_permits(), 1);
+    }
+}

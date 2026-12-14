@@ -21,6 +21,7 @@
 
 use crate::turn_message::last_user_index;
 use pc_gateway_protocol::CanonicalRequest;
+use pc_gateway_transport::LiveProgress;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -35,11 +36,36 @@ type TurnKey = (String, String, u64);
 struct ActiveTurn {
     preparing: Arc<AsyncMutex<()>>,
     calls: usize,
+    streams: Vec<(LiveProgress, Option<u64>)>,
     answered: bool,
     forked: bool,
     pending: HashSet<Option<u64>>,
     // A client can consume a streamed tool call while its HTTP body is still open.
     consumed: HashSet<Option<u64>>,
+}
+
+impl ActiveTurn {
+    fn finished(&mut self) -> bool {
+        if !self.answered || self.calls != self.streams.len() {
+            return false;
+        }
+        // A client can finish several tool steps before the first HTTP EOF.
+        // Walk children before parents. Only a tool consumed by a completed
+        // continuation can release its own parent here.
+        for (stream, parent) in self.streams.iter().rev() {
+            let Some(tool) = stream.tool_fingerprint() else {
+                return false;
+            };
+            if !self.consumed.contains(&Some(tool)) {
+                return false;
+            }
+            if parent.is_some() {
+                self.consumed.insert(*parent);
+                self.pending.remove(parent);
+            }
+        }
+        self.pending.is_empty()
+    }
 }
 
 enum BranchCompletion {
@@ -54,6 +80,7 @@ pub(crate) struct ReplayBranch<'a> {
     continuing: bool,
     completed: Option<BranchCompletion>,
     parent: Option<u64>,
+    stream: Option<LiveProgress>,
 }
 
 impl ReplayBranch<'_> {
@@ -72,6 +99,14 @@ impl Drop for ReplayBranch<'_> {
         let Some(turn) = active.get_mut(&self.key) else {
             return;
         };
+        // A consumed parent may reach HTTP EOF after another turn has already
+        // reused the same anchor. Its old registration no longer owns that key.
+        if !Arc::ptr_eq(&turn.preparing, &self.preparing) {
+            return;
+        }
+        if let Some(stream) = &self.stream {
+            turn.streams.retain(|(s, _)| !s.same_stream(stream));
+        }
         if let Some(completion) = self.completed.take() {
             if self.continuing {
                 if !turn.pending.remove(&self.parent) {
@@ -92,10 +127,11 @@ impl Drop for ReplayBranch<'_> {
             }
         }
         turn.calls -= 1;
-        if turn.calls == 0 {
+        let finished = turn.finished();
+        if turn.calls == 0 || finished {
             // Persist distinct forks with the bounded snapshot, not in the in-flight map.
             let (scope, id, anchor) = &self.key;
-            if turn.answered && turn.pending.is_empty() {
+            if finished {
                 self.cache.forget(scope, id, *anchor);
             } else if let Some(entry) = lock(&self.cache.entries)
                 .iter_mut()
@@ -167,8 +203,7 @@ pub fn message_anchor(request: &CanonicalRequest) -> Option<u64> {
     Some(digest.0.finish())
 }
 
-// Retain fingerprints only. Tool call IDs never enter turn content or evidence.
-pub(crate) fn fingerprint(id: &str) -> u64 {
+fn fingerprint(id: &str) -> u64 {
     let mut digest = DefaultHasher::new();
     id.hash(&mut digest);
     digest.finish()
@@ -224,6 +259,7 @@ impl ReplayCache {
         id: &str,
         anchor: u64,
         continuation: Option<&CanonicalRequest>,
+        stream: Option<LiveProgress>,
     ) -> ReplayBranch<'_> {
         let parent = continuation.and_then(crate::transcript::parent_tool);
         let key = (scope.to_owned(), id.to_owned(), anchor);
@@ -239,7 +275,11 @@ impl ReplayCache {
             }
         }
         turn.calls += 1;
+        if let Some(progress) = &stream {
+            turn.streams.push((progress.clone(), parent));
+        }
         ReplayBranch {
+            stream,
             cache: self,
             key,
             preparing: turn.preparing.clone(),
