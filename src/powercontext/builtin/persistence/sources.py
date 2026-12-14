@@ -32,6 +32,7 @@ from pydantic import AliasChoices, AliasGenerator, BaseModel, ConfigDict, JsonVa
 from referencing import Registry
 from referencing.exceptions import Unresolvable
 from sqlalchemy import bindparam, func, insert, select, tuple_, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncTransaction
 
@@ -97,6 +98,18 @@ _JOURNAL_HEAD_ADVANCE = (
     update(SOURCE_JOURNAL_HEADS_TABLE)
     .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == bindparam("requested_scope_id"))
     .values(position=bindparam("next_position"))
+)
+# One SQLite statement creates the head when absent, reserves the writer slot and
+# returns the current position. Replacing the no-op UPDATE plus SELECT removes one
+# driver round trip from every Source write while the writer lock is held.
+_SQLITE_JOURNAL_HEAD_ACQUIRE = (
+    sqlite_insert(SOURCE_JOURNAL_HEADS_TABLE)
+    .values(scope_id=bindparam("requested_scope_id"), position=0)
+    .on_conflict_do_update(
+        index_elements=[SOURCE_JOURNAL_HEADS_TABLE.c.scope_id],
+        set_={"position": SOURCE_JOURNAL_HEADS_TABLE.c.position},
+    )
+    .returning(SOURCE_JOURNAL_HEADS_TABLE.c.position)
 )
 
 
@@ -1245,29 +1258,30 @@ async def _lock_journal_head(connection: AsyncConnection, scope_id: str) -> int:
     """Create and lock one scope allocator before reading Source identity."""
 
     # SQLite ignores FOR UPDATE, so it must reserve the write transaction before
-    # reading. MySQL/OceanBase acquires the row lock in the current read below.
+    # reading. The upsert both seeds a missing head and starts that write
+    # transaction, returning the position in the same round trip.
     if connection.dialect.name == "sqlite":
-        await connection.execute(
-            update(SOURCE_JOURNAL_HEADS_TABLE)
-            .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == scope_id)
-            .values(position=SOURCE_JOURNAL_HEADS_TABLE.c.position)
+        position = await connection.scalar(
+            _SQLITE_JOURNAL_HEAD_ACQUIRE,
+            {"requested_scope_id": scope_id},
         )
-    position = await connection.scalar(
-        _JOURNAL_HEAD_LOCK,
-        {"requested_scope_id": scope_id},
-    )
-    if position is None:
-        with suppress(IntegrityError):
-            await connection.execute(
-                insert(SOURCE_JOURNAL_HEADS_TABLE).values(
-                    scope_id=scope_id,
-                    position=0,
-                )
-            )
+    else:
         position = await connection.scalar(
             _JOURNAL_HEAD_LOCK,
             {"requested_scope_id": scope_id},
         )
+        if position is None:
+            with suppress(IntegrityError):
+                await connection.execute(
+                    insert(SOURCE_JOURNAL_HEADS_TABLE).values(
+                        scope_id=scope_id,
+                        position=0,
+                    )
+                )
+            position = await connection.scalar(
+                _JOURNAL_HEAD_LOCK,
+                {"requested_scope_id": scope_id},
+            )
     if not isinstance(position, int) or isinstance(position, bool) or position < 0:
         raise InvalidStoredColumnError("journal_position", "a non-negative scope head")
     return position
