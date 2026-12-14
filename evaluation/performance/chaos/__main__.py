@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Run with python -m evaluation.performance.chaos."""
+"""Run native Locust ``.conf`` drills with ``python -m evaluation.performance.chaos``."""
 
 from __future__ import annotations
 
@@ -20,95 +20,84 @@ import argparse
 import os
 import tempfile
 from collections.abc import Sequence
-from dataclasses import fields, replace
 from pathlib import Path
 
-from .oracle import render_suite_report
-from .runner import run_experiment
-from .spec import (
-    DEFAULT_ABLATION_SUITE,
-    FAULT_PROFILES,
-    PRESETS,
-    PROVIDER_MODES,
-    SYNTHETIC_DEPTHS,
-    WORKLOAD_MODES,
-    ExperimentSpec,
+from .locust_config import (
+    PC_OPTIONS,
+    available_locust_configs,
+    register_locust_options,
+    register_locust_override_flags,
+    resolve_locust_config,
 )
+from .runner import run_locust_config
+
+_PC_BY_ATTR = {opt.attr: opt for opt in PC_OPTIONS}
+_LOCUST_ATTRS = ("users", "spawn_rate", "run_time", "tags", "exclude_tags")
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    select = parser.add_mutually_exclusive_group()
-    select.add_argument("--preset", choices=PRESETS, default="control")
-    select.add_argument("--ablation-suite", action="store_true")
-    parser.add_argument("--seed", type=int)
-    parser.add_argument("--workload-mode", choices=WORKLOAD_MODES)
-    for option in ("agents", "scopes-per-agent", "sources-per-scope", "workers", "window-size"):
-        parser.add_argument(f"--{option}", type=int)
     parser.add_argument(
-        "--families",
-        type=lambda value: tuple(family.strip() for family in value.split(",")),
-        help="comma-separated artifact families",
+        "--config",
+        default="chaos-control",
+        help=f"native Locust .conf preset ({', '.join(available_locust_configs())}) or file path",
     )
-    parser.add_argument("--poison-ratio", type=float)
-    parser.add_argument("--provider-mode", choices=PROVIDER_MODES)
-    parser.add_argument("--provider-depth", choices=SYNTHETIC_DEPTHS)
-    parser.add_argument("--cassette-path", type=Path)
-    parser.add_argument("--upstream-url")
-    parser.add_argument("--fault-profile", choices=FAULT_PROFILES)
-    parser.add_argument("--kill-worker", action=argparse.BooleanOptionalAction, default=None)
-    parser.add_argument("--db-latency-ms", type=int)
-    parser.add_argument("--toxiproxy-url")
-    parser.add_argument("--role-mode", choices=("all", "split"))
+    register_locust_override_flags(parser)
+    register_locust_options(parser, suppress_defaults=True)
+    parser.add_argument("--role-mode", choices=("all", "split"), help="override Server deployment role mode")
     parser.add_argument("--database-url", help="disposable OceanBase DB; defaults to CHAOS_DATABASE_URL when set")
-    for option in ("warmup-seconds", "fault-seconds", "drain-timeout-seconds"):
-        parser.add_argument(f"--{option}", type=float)
+    parser.add_argument(
+        "--allow-remote-migrate",
+        action="store_true",
+        help="confirm applying pending db-migrate plans with --backup skip on a disposable remote database",
+    )
+    parser.add_argument("--baseline", type=Path, help="optional baseline summary.json for delta reporting")
     parser.add_argument("--output-dir", type=Path, help="new directory for reports; defaults to a temporary location")
-    parser.add_argument("--corpus-dir", type=Path)
     return parser
 
 
-def _experiment(base: ExperimentSpec, args: argparse.Namespace) -> ExperimentSpec:
-    options = vars(args)
-    axes = {}
-    for name in ("workload", "provider", "fault", "phases"):
-        axis = getattr(base, name)
-        overrides = {}
-        for item in fields(axis):
-            key = f"{name}_{item.name}" if item.name in {"mode", "depth", "profile"} else item.name
-            if (value := options.get(key)) is not None:
-                overrides[item.name] = value
-        axes[name] = replace(axis, **overrides)
-    return replace(
-        base,
-        **axes,
-        role_mode=args.role_mode or base.role_mode,
-        database_url=args.database_url or os.getenv("CHAOS_DATABASE_URL") or base.database_url,
-    )
-
-
-def parse_args(argv: Sequence[str] | None = None) -> tuple[list[ExperimentSpec], Path, bool]:
-    parser = _parser()
-    args = parser.parse_args(argv)
-    bases = DEFAULT_ABLATION_SUITE if args.ablation_suite else (PRESETS[args.preset],)
-    try:
-        experiments = [_experiment(base, args) for base in bases]
-    except ValueError as error:
-        parser.error(str(error))
-    output = args.output_dir or Path(tempfile.mkdtemp(prefix="pc-chaos-")) / "results"
-    return experiments, output, args.ablation_suite
+def _forwarded_locust_args(args: argparse.Namespace) -> list[str]:
+    forwarded: list[str] = []
+    values = vars(args)
+    for attr in _LOCUST_ATTRS:
+        if attr not in values:
+            continue
+        flag = "--" + attr.replace("_", "-")
+        val = values[attr]
+        if isinstance(val, list):
+            forwarded.extend([flag, *map(str, val)])
+        else:
+            forwarded.extend([flag, str(val)])
+    for attr, opt in _PC_BY_ATTR.items():
+        if attr in values:
+            val = values[attr]
+            forwarded.extend([opt.flag, str(val).lower() if opt.kind == "bool" else str(val)])
+    return forwarded
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    experiments, output, suite = parse_args(argv)
-    if suite:
-        output.mkdir(mode=0o700, parents=True, exist_ok=False)
-    summaries = [run_experiment(spec, output / spec.name if suite else output) for spec in experiments]
+    parser = _parser()
+    args = parser.parse_args(argv)
+    try:
+        config_path = resolve_locust_config(args.config)
+    except FileNotFoundError as error:
+        parser.error(str(error))
+    output = args.output_dir or Path(tempfile.mkdtemp(prefix="pc-chaos-")) / "results"
+    try:
+        summary = run_locust_config(
+            config_path,
+            output,
+            database_url=args.database_url or os.getenv("CHAOS_DATABASE_URL"),
+            role_mode=args.role_mode,
+            extra_locust_args=_forwarded_locust_args(args),
+            baseline_path=args.baseline,
+            allow_remote_migrate=args.allow_remote_migrate,
+        )
+    except ValueError as error:
+        parser.error(str(error))
     report = output / "report.md"
-    if suite:
-        report.write_text(render_suite_report(summaries), encoding="utf-8")
     print(report)
-    return int(any(check["status"] == "fail" for summary in summaries for check in summary["invariants"]))
+    return int(any(check["status"] == "fail" for check in summary["invariants"]))
 
 
 if __name__ == "__main__":

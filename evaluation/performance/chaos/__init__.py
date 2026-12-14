@@ -12,19 +12,50 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Black-box workload, provider, fault, and phase configuration for the chaos suite."""
+"""Black-box workload, provider, fault, and probe helpers for native Locust drills."""
 
 import importlib
 import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
+FAMILIES = ("topic-memory", "memory", "experience", "profile")
 POISON_MARKER = "CHAOS_POISON_PILL"
 OUTPUT_CANARY = "CHAOS_MODEL_OUTPUT_CANARY"
 LOCAL_API_KEY = "chaos-local-key"
 DEFAULT_SEED = 42
 DEFAULT_MITMPROXY_SPEC = "mitmproxy==12.3.1"
 DEFAULT_LOCUST_SPEC = "locust==2.47.0"
+
+
+def _integer(name: str, value: int, *, minimum: int | None = None, maximum: int | None = None) -> None:
+    if type(value) is not int or (minimum is not None and value < minimum) or (maximum is not None and value > maximum):
+        raise ValueError(f"invalid integer: {name}")  # noqa: TRY003
+
+
+def _number(name: str, value: float, *, minimum: float = 0, maximum: float = float("inf")) -> None:
+    if type(value) not in (float, int) or not minimum <= value <= maximum or value == float("inf"):
+        raise ValueError(f"invalid number: {name}")  # noqa: TRY003
+
+
+def _text(name: str, value: str) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be nonempty text")  # noqa: TRY003
+
+
+def _optional_path(name: str, value: Path | None) -> None:
+    if value is not None and not isinstance(value, Path):
+        raise ValueError(f"{name} must be a Path")  # noqa: TRY003
+
+
+def _http_url(name: str, value: str) -> None:
+    _text(name, value)
+    url = urlsplit(value)
+    if url.scheme not in ("http", "https") or not url.hostname or url.username is not None or url.query or url.fragment:
+        raise ValueError(f"{name} must be an HTTP(S) base URL without credentials, query, or fragment")  # noqa: TRY003
+
 
 # Shared HTTP plumbing, not shared provider or fault policy. The memory flow
 # lets the pipeline exercise the same hooks without importing mitmproxy.

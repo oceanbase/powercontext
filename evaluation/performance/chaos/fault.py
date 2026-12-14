@@ -24,7 +24,7 @@ from contextlib import suppress
 from dataclasses import dataclass, fields, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 _STANDALONE = not __package__ or __package__ == "__mitmproxy_script__"
 if _STANDALONE:
@@ -36,25 +36,52 @@ from evaluation.performance.chaos import (  # noqa: E402
     _RESPONSES,
     DEFAULT_SEED,
     OUTPUT_CANARY,
+    POISON_MARKER,
     _error_body,
+    _integer,
     _json_payload,
     _MemoryFlow,
     _MemoryRequest,
+    _number,
     _path,
     _respond_json,
+    _text,
 )
-from evaluation.performance.chaos.spec import _HTTPFaultSpec, _integer  # noqa: E402
 
+FAULT_PROFILES = (
+    "none",
+    "output_truncated",
+    "malformed_json",
+    "slow_rt_by_input_size",
+    "burst_429_503",
+    "mixed_poison_pill",
+)
 _MODEL_ENDPOINTS = {_CHAT, _RESPONSES, _EMBEDDINGS}
 _SETTINGS_KEY = "chaos_fault_settings"
 
 
 @dataclass(frozen=True)
-class FaultSettings(_HTTPFaultSpec):
+class FaultSettings:
+    profile: Literal[
+        "none", "output_truncated", "malformed_json", "slow_rt_by_input_size", "burst_429_503", "mixed_poison_pill"
+    ] = "none"
+    truncate_above_bytes: int = 0
+    slow_ms_per_kib: float = 20.0
+    slow_max_ms: float = 1_000.0
+    burst_every: int = 10
+    burst_length: int = 3
+    poison_marker: str = POISON_MARKER
     seed: int = DEFAULT_SEED
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        if self.profile not in FAULT_PROFILES:
+            raise ValueError("unknown fault profile")  # noqa: TRY003
+        _integer("truncate_above_bytes", self.truncate_above_bytes, minimum=0)
+        _number("slow_ms_per_kib", self.slow_ms_per_kib)
+        _number("slow_max_ms", self.slow_max_ms)
+        _integer("burst_every", self.burst_every, minimum=1)
+        _integer("burst_length", self.burst_length, minimum=1, maximum=self.burst_every)
+        _text("poison_marker", self.poison_marker)
         _integer("seed", self.seed)
 
 

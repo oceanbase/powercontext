@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Exercise the public runner configuration and its process and HTTP boundaries."""
+"""Exercise the chaos runner CLI, Server environment, worker kill, drain, and Toxiproxy boundaries."""
 
 from __future__ import annotations
 
@@ -22,7 +22,6 @@ import signal
 import subprocess
 import sys
 import time
-from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -32,7 +31,8 @@ import httpx
 import psutil
 import pytest
 
-from evaluation.performance.chaos.__main__ import parse_args
+from evaluation.performance.chaos.__main__ import _forwarded_locust_args, _parser
+from evaluation.performance.chaos.locust_config import parse_locust_conf, resolve_locust_config
 from evaluation.performance.chaos.provider import CHAT, ProviderAddon, ProviderSettings
 from evaluation.performance.chaos.runner import (
     _kill_one_worker,
@@ -41,31 +41,41 @@ from evaluation.performance.chaos.runner import (
     _toxiproxy,
     server_environment,
 )
-from evaluation.performance.chaos.spec import DEFAULT_ABLATION_SUITE, PRESETS, FaultSpec
 
 
-@pytest.mark.parametrize(
-    "preset,mode,workers", [("scale-topic-60w", "locust", 60), ("replay-regression", "scripted", 2)]
-)
-def test_cli_preset_and_seed_override(tmp_path: Path, preset: str, mode: str, workers: int) -> None:
-    output = tmp_path / "custom"
-    (spec,), directory, suite = parse_args(["--preset", preset, "--seed", "721", "--output-dir", str(output)])
-    assert not suite
-    assert directory == output
-    assert spec.name == preset
-    assert spec.workload.seed == 721
-    assert spec.workload.mode == mode
-    assert spec.workload.workers == workers
-    assert spec.provider.mode == ("replay" if mode == "scripted" else "synthetic")
-    if mode == "locust":
-        assert spec.workload.agents * spec.workload.scopes_per_agent == 200
+def test_cli_parses_config_locust_overrides_and_pc_passthrough() -> None:
+    parser = _parser()
+    args = parser.parse_args([
+        "--config",
+        "scale-full-pipeline",
+        "--users",
+        "16",
+        "--run-time",
+        "30s",
+        "--tags",
+        "prepare-multi",
+        "search-hybrid",
+        "--pc-seed",
+        "721",
+        "--pc-fault-profile=burst_429_503",
+    ])
+    assert args.config == "scale-full-pipeline"
+    assert _forwarded_locust_args(args) == [
+        "--users",
+        "16",
+        "--run-time",
+        "30s",
+        "--tags",
+        "prepare-multi",
+        "search-hybrid",
+        "--pc-seed",
+        "721",
+        "--pc-fault-profile",
+        "burst_429_503",
+    ]
 
-
-def test_ablation_suite_applies_overrides_to_every_preset(tmp_path: Path) -> None:
-    specs, _, suite = parse_args(["--ablation-suite", "--seed", "9", "--output-dir", str(tmp_path / "suite")])
-    assert suite
-    assert [spec.name for spec in specs] == [spec.name for spec in DEFAULT_ABLATION_SUITE]
-    assert {spec.workload.seed for spec in specs} == {9}
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--bogus-flag"])
 
 
 def test_kill_worker_only_signals_spawned_worker_descendant() -> None:
@@ -188,16 +198,14 @@ def test_toxiproxy_adds_and_removes_only_its_own_latency(interrupt: bool) -> Non
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
         thread.start()
         try:
-            spec = replace(
-                PRESETS["control"],
-                database_url="mysql+aiomysql://127.0.0.1:2881/drill",
-                fault=FaultSpec(
-                    db_latency_ms=120,
-                    toxiproxy_url=f"http://127.0.0.1:{server.server_port}",
-                ),
-            )
             try:
-                with _toxiproxy(client, spec) as active:
+                with _toxiproxy(
+                    client,
+                    toxiproxy_url=f"http://127.0.0.1:{server.server_port}",
+                    toxiproxy_name="powercontext",
+                    db_latency_ms=120,
+                    database_url="mysql+aiomysql://127.0.0.1:2881/drill",
+                ) as active:
                     assert active
                     (name,) = toxics.keys() - {"existing"}
                     assert toxics[name] == {
@@ -223,10 +231,13 @@ def test_toxiproxy_adds_and_removes_only_its_own_latency(interrupt: bool) -> Non
 
 
 def test_split_server_environment(tmp_path: Path) -> None:
-    spec = replace(PRESETS["control"], role_mode="split", database_url="mysql+aiomysql://127.0.0.1:2881/drill")
+    parsed = parse_locust_conf(resolve_locust_config("scale-full-pipeline"))
     proxy = "http://127.0.0.1:12345"
-    background = server_environment(spec, tmp_path, role="background", background_port=9187, proxy_url=proxy)
-    api = server_environment(spec, tmp_path, role="api", proxy_url=proxy)
+    dsn = "mysql+aiomysql://127.0.0.1:2881/drill"
+    background = server_environment(
+        parsed, tmp_path, role="background", background_port=9187, proxy_url=proxy, database_url=dsn
+    )
+    api = server_environment(parsed, tmp_path, role="api", proxy_url=proxy, database_url=dsn)
     assert background["POWERCONTEXT_SERVER_METRICS_BACKGROUND_PORT"] == "9187"
     assert "POWERCONTEXT_SERVER_METRICS_BACKGROUND_PORT" not in api
     for role, env in (("api", api), ("background", background)):

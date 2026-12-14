@@ -19,7 +19,6 @@ import base64
 import json
 import math
 import struct
-from dataclasses import replace
 from pathlib import Path
 from time import monotonic
 from typing import Any, Literal
@@ -39,14 +38,6 @@ from evaluation.performance.chaos.provider import (
     ProviderSettings,
     request_key,
 )
-from evaluation.performance.chaos.spec import (
-    DEFAULT_ABLATION_SUITE,
-    PRESETS,
-    ExperimentSpec,
-    FaultSpec,
-    PhaseSpec,
-    WorkloadSpec,
-)
 from powercontext.builtin.artifacts.atomic_memory.extraction import AtomicMemoryExtractionOutput
 from powercontext.builtin.artifacts.atomic_memory.reconciliation import AtomicMemoryReconciliationOutput
 from powercontext.builtin.artifacts.experience.generation import ExperienceGenerationOutput
@@ -64,6 +55,18 @@ from powercontext.builtin.artifacts.topic_memory.generation import (
     TopicMemoryReconcileOutput,
     TopicMemoryReductionOutput,
     TopicMemoryTemporaryOutput,
+)
+from powercontext.builtin.dream.models import (
+    DeriveSkillDreamPlan,
+    DreamPlan,
+    RefineExperienceDreamPlan,
+    RefreshHandoffDreamPlan,
+    ReviseMemoryDreamPlan,
+    ReviseProfileDreamPlan,
+    RevisePromptDreamPlan,
+    ReviseSkillDreamPlan,
+    ReviseTagsDreamPlan,
+    ReviseTopicMemoryDreamPlan,
 )
 
 _MODELS = {
@@ -85,6 +88,16 @@ _MODELS = {
         ProfileGenerationOutput,
         HandoffGenerationOutput,
         MemoryRerankOutput,
+        DreamPlan,
+        RefineExperienceDreamPlan,
+        DeriveSkillDreamPlan,
+        ReviseSkillDreamPlan,
+        ReviseProfileDreamPlan,
+        ReviseMemoryDreamPlan,
+        ReviseTopicMemoryDreamPlan,
+        RefreshHandoffDreamPlan,
+        RevisePromptDreamPlan,
+        ReviseTagsDreamPlan,
     )
 }
 _EVIDENCE_ID = "real-ev-87"
@@ -445,25 +458,71 @@ def test_in_flight_response_uses_the_fault_settings_at_admission(tmp_path: Path)
     asyncio.run(run())
 
 
-def test_preset_dimensions_and_invalid_cross_axis_combinations() -> None:
-    assert [run.name for run in DEFAULT_ABLATION_SUITE] == [
-        "control",
-        "truncation",
-        "slow-input",
-        "poison-pill",
-        "burst-429-503",
-        "kill-worker",
-    ]
-    window1, window10 = PRESETS["scale-window1-60w"], PRESETS["scale-window10-60w"]
-    assert replace(window1.workload, window_size=10) == window10.workload
-    assert window10.workload.agents * window10.workload.scopes_per_agent == 150
-    assert window10.workload.workers == 60 and window10.fault.truncate_above_bytes == 9000
-    assert PRESETS["scale-multi-family-poison"].workload.poison_ratio == 0.3
-    with pytest.raises(ValueError, match="database URL"):
-        ExperimentSpec(role_mode="split")
-    with pytest.raises(ValueError, match="Toxiproxy URL"):
-        ExperimentSpec(fault=FaultSpec(db_latency_ms=50), database_url="mysql://db/test")
-    with pytest.raises(ValueError, match="poison_ratio"):
-        WorkloadSpec(poison_ratio=float("nan"))
-    with pytest.raises(ValueError, match="warmup_seconds"):
-        PhaseSpec(warmup_seconds=0)
+def test_provider_multi_candidate_topic_density_latency_and_one_pass() -> None:
+    async def run() -> None:
+        fault = FaultAddon()
+        provider = ProviderAddon(
+            ProviderSettings(
+                depth="deep",
+                generation_latency_ms=5.0,
+                embedding_latency_ms=5.0,
+                candidates_per_window=3,
+                topics_per_window=2,
+            )
+        )
+        multi_input = {
+            "evidence": [
+                {"evidence_id": f"ev-{i}", "content": f"Observed deployment fact #{i} on 2026-05-0{i}."}
+                for i in range(1, 5)
+            ],
+            "probes": [{"probe_id": f"probe-{i}", "evidence_ids": [f"ev-{i}"]} for i in range(1, 4)],
+        }
+        path, extract_req = _structured(AtomicMemoryExtractionOutput.model_json_schema(), "chat", multi_input)
+        reply = await apply_pipeline(fault, provider, "POST", path, extract_req)
+        assert reply.status == 200
+        extracted = AtomicMemoryExtractionOutput.model_validate_json(_output(reply.body, "chat"))
+        assert len(extracted.candidates) == 3
+
+        path, planner_req = _structured(TopicMemoryPlannerOutput.model_json_schema(), "chat", multi_input)
+        planner_reply = await apply_pipeline(fault, provider, "POST", path, planner_req)
+        planned = TopicMemoryPlannerOutput.model_validate_json(_output(planner_reply.body, "chat"))
+        assert len(planned.items) == 2
+
+        # Concurrent embedding requests record batch size and peak concurrency.
+        embed_a, embed_b = await asyncio.gather(
+            apply_pipeline(fault, provider, "POST", EMBEDDINGS, {"input": ["a", "b", "c"]}),
+            apply_pipeline(fault, provider, "POST", EMBEDDINGS, {"input": ["d", "e"]}),
+        )
+        assert embed_a.status == 200 and embed_b.status == 200
+        stats = provider.stats()
+        assert stats["embed_inputs_total"] == 5
+        assert stats["avg_embed_batch_size"] == 2.5
+        assert stats["peak_embed_concurrency"] >= 2
+
+        # One-pass plain-JSON conversation turns produce valid Step 1 and Step 2 replies.
+        step1_req = {
+            "messages": [
+                {"role": "system", "content": "You curate memory. Step 1 (your first reply): list items."},
+                {"role": "user", "content": json.dumps({"evidence": multi_input["evidence"]})},
+            ]
+        }
+        step1_reply = await apply_pipeline(fault, provider, "POST", CHAT, step1_req)
+        step1_body = json.loads(step1_reply.body["choices"][0]["message"]["content"])
+        assert len(step1_body["items"]) == 3
+
+        step2_req = {
+            "messages": [
+                *step1_req["messages"],
+                {"role": "assistant", "content": json.dumps(step1_body)},
+                {
+                    "role": "user",
+                    "content": json.dumps({"existing_memories": []}) + "\nStep 2: return the final memory operations.",
+                },
+            ]
+        }
+        step2_reply = await apply_pipeline(fault, provider, "POST", CHAT, step2_req)
+        step2_body = json.loads(step2_reply.body["choices"][0]["message"]["content"])
+        assert len(step2_body["operations"]) == 3
+        assert all(op["action"] == "create" and op["evidence_ids"] for op in step2_body["operations"])
+
+    asyncio.run(run())

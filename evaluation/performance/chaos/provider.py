@@ -18,6 +18,7 @@ Record mode requires httpx in the mitmdump environment (for uvx, add
 ``--with httpx``). Only non-streaming OpenAI exchanges are supported.
 """
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -30,10 +31,10 @@ import sys
 import tempfile
 from collections import Counter
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
@@ -51,15 +52,37 @@ from evaluation.performance.chaos import (  # noqa: E402
     DEFAULT_SEED,
     LOCAL_API_KEY,
     _error_body,
+    _http_url,
+    _integer,
     _json_payload,
+    _number,
+    _optional_path,
     _path,
     _respond,
     _respond_json,
 )
-from evaluation.performance.chaos.spec import ProviderSpec, _integer  # noqa: E402
+
+PROVIDER_MODES = ("synthetic", "record", "replay")
+SYNTHETIC_DEPTHS = ("deep", "shallow")
 
 ENDPOINTS = {CHAT, RESPONSES, EMBEDDINGS, MODELS}
 
+_DREAM_NO_CHANGE: dict[str, Any] = {
+    "outcome": "no_change",
+    "reason": "No change needed for the synthetic shallow fixture.",
+}
+_DREAM_SCHEMAS: tuple[str, ...] = (
+    "DreamPlan",
+    "RefineExperienceDreamPlan",
+    "DeriveSkillDreamPlan",
+    "ReviseSkillDreamPlan",
+    "ReviseProfileDreamPlan",
+    "ReviseMemoryDreamPlan",
+    "ReviseTopicMemoryDreamPlan",
+    "RefreshHandoffDreamPlan",
+    "RevisePromptDreamPlan",
+    "ReviseTagsDreamPlan",
+)
 _SHALLOW: dict[str, dict[str, Any]] = {
     "TopicMemoryProbeOutput": {"probes": []},
     "TopicMemoryGlobalOutput": {"ambiguous": True, "proposals": []},
@@ -76,6 +99,7 @@ _SHALLOW: dict[str, dict[str, Any]] = {
         "state": [{"text": "Synthetic handoff state.", "evidence_ids": []}],
         "disposition": "continuable",
     },
+    **dict.fromkeys(_DREAM_SCHEMAS, _DREAM_NO_CHANGE),
 }
 SUPPORTED_SCHEMAS = tuple(
     sorted({
@@ -214,9 +238,13 @@ class Prompt:
             ),
             {},
         )
+        raw_evidence = data.get("evidence")
+        evidence_items = (
+            _objects(raw_evidence.get("evidence")) if isinstance(raw_evidence, dict) else _objects(raw_evidence)
+        )
         return cls(
             data,
-            _objects(data.get("evidence")) or [item for item in objects if "evidence_id" in item],
+            evidence_items or [item for item in objects if "evidence_id" in item],
             _objects(data.get("probes")) or [item for item in objects if "probe_id" in item],
         )
 
@@ -228,9 +256,10 @@ class Prompt:
             raise UngroundedPromptError
         return ids or ["ev_1"]
 
-    def source_text(self) -> str:
+    def source_text(self, index: int = 0) -> str:
         if self.evidence:
-            value = self.evidence[0].get("content")
+            item = self.evidence[index % len(self.evidence)]
+            value = item.get("content") if item.get("content") is not None else item.get("text")
             if isinstance(value, dict):
                 # Keep native timestamp qualifiers if evidence is a structured statement.
                 value = json.dumps(value, ensure_ascii=False)
@@ -239,35 +268,96 @@ class Prompt:
         return "Conversation evidence from the synthetic drill."
 
 
-def _topic_probe(ids: list[str]) -> dict[str, Any]:
-    return {"query": "Conversation notes", "keywords": ["conversation"], "evidence_ids": ids}
+def _topic_probe(ids: list[str], index: int = 0) -> dict[str, Any]:
+    suffix = "" if index == 0 else f" #{index + 1}"
+    return {
+        "query": f"Conversation notes{suffix}",
+        "keywords": [f"conversation{index + 1}" if index else "conversation", f"topic{index + 1}"],
+        "evidence_ids": ids,
+    }
 
 
-def _topic_proposal(prompt: Prompt, ids: list[str]) -> dict[str, Any]:
+def _topic_proposal(prompt: Prompt, ids: list[str], index: int = 0) -> dict[str, Any]:
+    suffix = "" if index == 0 else f" #{index + 1}"
     return {
         "content": {
-            "title": "Conversation notes",
-            "summary": "Notes from the supplied conversation.",
-            "detail": prompt.source_text()[:1_200],
+            "title": f"Conversation notes{suffix}",
+            "summary": f"Notes from the supplied conversation{suffix}.",
+            "detail": prompt.source_text(index)[:1_200],
         },
         "evidence_ids": ids,
     }
 
 
-def _topic_fixture(name: str, prompt: Prompt, *, deep: bool) -> dict[str, Any]:
+def _partition_ids(ids: list[str], groups: int) -> list[list[str]]:
+    count = max(1, min(groups, len(ids)))
+    buckets: list[list[str]] = [[] for _ in range(count)]
+    for idx, item in enumerate(ids):
+        buckets[idx % count].append(item)
+    return [bucket for bucket in buckets if bucket]
+
+
+def _probe_candidate_edges(probes: list[dict[str, Any]], valid: set[str]) -> list[tuple[str, str]]:
+    edges: list[tuple[str, str]] = []
+    seen_cand: dict[str, str] = {}
+    for item in probes:
+        pid = item.get("probe_id")
+        raw_cands = item.get("candidate_ids")
+        if not isinstance(pid, str) or pid not in valid or not isinstance(raw_cands, list):
+            continue
+        for cid in raw_cands:
+            if isinstance(cid, str) and cid:
+                edges.append((pid, seen_cand.setdefault(cid, pid)))
+    return edges
+
+
+def _planner_groups(probes: list[dict[str, Any]], topics_per_window: int) -> list[list[str]]:
+    """Group probes into connected components over shared candidate_ids, capped to topics_per_window."""
+    probe_ids = _ids(probes, "probe_id")
+    if not probe_ids:
+        return []
+    parent = {pid: pid for pid in probe_ids}
+
+    def find(node: str) -> str:
+        while parent[node] != node:
+            parent[node] = parent[parent[node]]
+            node = parent[node]
+        return node
+
+    for left, right in _probe_candidate_edges(probes, set(probe_ids)):
+        parent[find(left)] = find(right)
+    comps: dict[str, list[str]] = {}
+    for pid in probe_ids:
+        comps.setdefault(find(pid), []).append(pid)
+    groups = list(comps.values())
+    if len(groups) <= topics_per_window:
+        return groups
+    merged: list[list[str]] = [[] for _ in range(max(1, topics_per_window))]
+    for idx, comp in enumerate(groups):
+        merged[idx % len(merged)].extend(comp)
+    return [bucket for bucket in merged if bucket]
+
+
+def _topic_fixture(name: str, prompt: Prompt, *, deep: bool, topics_per_window: int = 1) -> dict[str, Any]:
     if name == "TopicMemoryPlannerOutput":
         ids = _ids(prompt.probes, "probe_id")
         if not ids and deep:
             raise UngroundedPromptError
-        return {"items": [{"probe_ids": ids or ["probe_1"], "candidate_id": None}]}
+        if not ids:
+            return {"items": [{"probe_ids": ["probe_1"], "candidate_id": None}]}
+        groups = _planner_groups(prompt.probes, topics_per_window)
+        return {"items": [{"probe_ids": group, "candidate_id": None} for group in groups]}
     ids = prompt.evidence_ids(deep=deep)
     if name == "TopicMemoryProbeOutput":
-        return {"probes": [_topic_probe(ids)]}
+        groups = _partition_ids(ids, topics_per_window)
+        return {"probes": [_topic_probe(group, idx) for idx, group in enumerate(groups)]}
     proposal = _topic_proposal(prompt, ids[:1])
     if name == "TopicMemoryGlobalOutput":
         # A single fresh input exercises the direct path; larger windows and
         # historical matches exercise routed plan/evolve/coordinate stages.
-        return {"ambiguous": len(ids) > 1 or bool(prompt.data.get("historical")), "proposals": [proposal]}
+        groups = _partition_ids(ids, topics_per_window)
+        proposals = [_topic_proposal(prompt, group[:1], idx) for idx, group in enumerate(groups)]
+        return {"ambiguous": len(ids) > 1 or bool(prompt.data.get("historical")), "proposals": proposals}
     if name == "TopicMemoryEvolveOutput":
         history_id = _object(prompt.data.get("historical")).get("candidate_id")
         return {"proposal": {**proposal, "candidate_id": history_id}}
@@ -282,29 +372,229 @@ def _topic_fixture(name: str, prompt: Prompt, *, deep: bool) -> dict[str, Any]:
     if name == "TopicMemoryReconcileOutput" and (proposals := _objects(prompt.data.get("proposals"))):
         # Historical targets and proposal IDs must survive reconciliation unchanged.
         return {"proposals": [item for item in proposals if item.get("candidate_id")] or proposals[:1]}
-    return {"proposals": [proposal]}
+    groups = _partition_ids(ids, topics_per_window)
+    return {"proposals": [_topic_proposal(prompt, group[:1], idx) for idx, group in enumerate(groups)]}
 
 
-def _atomic_fixture(name: str, prompt: Prompt, *, deep: bool) -> dict[str, Any]:
+def _atomic_fixture(name: str, prompt: Prompt, *, deep: bool, candidates_per_window: int = 1) -> dict[str, Any]:
     proposal = _object(prompt.data.get("proposal"))
     compared = [
         item for item in _ids(_objects(prompt.data.get("related")), "item_id") if item != proposal.get("item_id")
     ]
     if name == "AtomicMemoryReconciliationOutput" and (compared or not deep):
         return {"action": "noop", "compared_ids": compared, "reason": "No additional fact to retain."}
-    ids = prompt.evidence_ids(deep=deep)[:1]
-    fact = {"kind": "fact", "description": "Conversation observation", "text": prompt.source_text()}
+    all_ids = prompt.evidence_ids(deep=deep)
+    count = max(1, min(candidates_per_window, len(all_ids)))
     if name == "MemoryExtractionOutput":
-        return {"candidates": [{"intent": "add", "kind": "fact", "text": fact["text"], "evidence_ids": ids}]}
+        return {
+            "candidates": [
+                {
+                    "intent": "add",
+                    "kind": "fact",
+                    "text": prompt.source_text(idx) if idx == 0 else f"{prompt.source_text(idx)} [fact {idx + 1}]",
+                    "evidence_ids": [all_ids[idx]],
+                }
+                for idx in range(count)
+            ]
+        }
     if name == "AtomicMemoryExtractionOutput":
-        return {"candidates": [{**fact, "evidence_ids": ids}]}
+        return {
+            "candidates": [
+                {
+                    "kind": "fact",
+                    "description": f"Conversation observation {idx + 1}" if idx else "Conversation observation",
+                    "text": prompt.source_text(idx) if idx == 0 else f"{prompt.source_text(idx)} [fact {idx + 1}]",
+                    "evidence_ids": [all_ids[idx]],
+                }
+                for idx in range(count)
+            ]
+        }
+    fact = {"kind": "fact", "description": "Conversation observation", "text": prompt.source_text()}
     return {
         "action": "create",
         "compared_ids": [],
         "content": fact,
-        "evidence_ids": ids,
+        "evidence_ids": all_ids[:1],
         "reason": "The supplied evidence supports a new fact.",
     }
+
+
+_DREAM_SKILL: dict[str, Any] = {
+    "name": "chaos-verification",
+    "description": "Verify a synthetic workload result.",
+    "instructions": "Check the result before marking the task complete.",
+    "validation": ["Confirm the result matches the task objective."],
+    "package": None,
+}
+
+
+def _dream_tags_proposal(prompt: Prompt) -> dict[str, Any]:
+    before = [str(tag) for tag in prompt.data.get("before_tags", ()) if isinstance(tag, str)]
+    after = sorted({*before, "dream-verified"})
+    if after == sorted(before):
+        after = [tag for tag in before if tag != "dream-verified"] or ["synthetic"]
+    return {"after_tags": after}
+
+
+def _dream_proposal(name: str, prompt: Prompt, target_id: Any) -> tuple[str, str, dict[str, Any]]:
+    proposals: dict[str, tuple[str, str, dict[str, Any]]] = {
+        "DeriveSkillDreamPlan": ("derive", "Derived skill from evidence.", _DREAM_SKILL),
+        "ReviseSkillDreamPlan": ("correct", "Revised skill from evidence.", _DREAM_SKILL),
+        "ReviseProfileDreamPlan": (
+            "correct",
+            "Updated profile from evidence.",
+            {"content": "# Scope Profile\n\nDream-revised profile summary.\n", "restored_from_revision": None},
+        ),
+        "ReviseMemoryDreamPlan": (
+            "correct",
+            "Corrected memory from independent evidence.",
+            {
+                "kind": "fact",
+                "description": "Dream-revised observation",
+                "text": f"{prompt.source_text()[:400]} [dream-verified]",
+                "creation": None,
+            },
+        ),
+        "ReviseTopicMemoryDreamPlan": (
+            "correct",
+            "Updated topic memory from verified evidence.",
+            {
+                "title": "Conversation notes (dream revised)",
+                "summary": "Updated topic summary from verified evidence.",
+                "detail": prompt.source_text()[:1_200],
+            },
+        ),
+        "RefreshHandoffDreamPlan": (
+            "correct",
+            "Refreshed handoff with grounded evidence.",
+            {
+                "objective": "Continue the synthetic workload cleanly.",
+                "state": [
+                    {
+                        "text": "Conversation evidence is verified.",
+                        "citations": [
+                            {"kind": "source", "source_ref": {"source_type": "content", "source_id": "src-dream"}}
+                        ],
+                    }
+                ],
+                "disposition": "continuable",
+                "generation": None,
+            },
+        ),
+        "RevisePromptDreamPlan": (
+            "correct",
+            "Refined prompt instructions from verified feedback.",
+            {
+                "schema_version": "powercontext.prompt.v1",
+                "mode": "custom",
+                "instructions": "Cite only grounded evidence from the supplied window.",
+                "demonstrations": [],
+            },
+        ),
+        "ReviseTagsDreamPlan": (
+            "correct",
+            "Normalized classification tags from pinned evidence.",
+            _dream_tags_proposal(prompt),
+        ),
+    }
+    if entry := proposals.get(name):
+        return entry
+    return ("refine" if target_id else "create", "Consolidated reusable experience from evidence.", _EXPERIENCE)
+
+
+def _dream_fixture(name: str, prompt: Prompt) -> dict[str, Any]:
+    ids = prompt.evidence_ids(deep=True)
+    target_id = prompt.data.get("target_evidence_id")
+    supporting = [item for item in ids if item != target_id]
+    if target_id and not supporting:
+        return {
+            "outcome": "needs_evidence",
+            "reason": "Only the target artifact was provided without independent supporting evidence.",
+        }
+    intent, reason, proposal = _dream_proposal(name, prompt, target_id)
+    return {
+        "outcome": "proposed",
+        "reason": reason,
+        "intent": intent,
+        "proposal": proposal,
+        "evidence_ids": (supporting or ids)[:1],
+    }
+
+
+def _one_pass_reply(payload: dict[str, Any], *, deep: bool, candidates_per_window: int = 1) -> str | None:
+    """Synthesize plain-JSON conversation turns for atomic_memory one_pass mode."""
+    instructions = "\n".join(_prompts(payload, instructions=True))
+    if (
+        "Step 1 (your first reply)" not in instructions
+        and "Step 2: return the final memory operations." not in "\n".join(_prompts(payload, instructions=False))
+    ):
+        return None
+    user_turns = list(_prompts(payload, instructions=False))
+    last_objs = list(_json_objects(user_turns[-1])) if user_turns else []
+    last_data = last_objs[-1] if last_objs else {}
+    # Extract evidence from the initial turn for grounded citations.
+    first_prompt = (
+        Prompt.parse({"messages": [{"role": "user", "content": user_turns[0]}]}) if user_turns else Prompt({}, [], [])
+    )
+    ev_ids = first_prompt.evidence_ids(deep=False)
+    if "recheck" in last_data:
+        rechecks = _objects(last_data.get("recheck"))
+        ops = [
+            {
+                "id": item.get("id", f"C{idx + 1}"),
+                "action": "create",
+                "target_ids": [],
+                "kind": "fact",
+                "text": str(item.get("text") or first_prompt.source_text(idx)),
+                "description": str(item.get("description") or f"Rechecked observation {idx + 1}"),
+                "evidence_ids": ev_ids[:1],
+                "reason": "Confirmed independent fact during recheck.",
+            }
+            for idx, item in enumerate(rechecks)
+        ]
+        return json.dumps({"operations": ops}, ensure_ascii=False)
+    if "existing_memories" in last_data:
+        if not deep:
+            return json.dumps({"operations": []}, ensure_ascii=False)
+        # Match the number of Step 1 entries from the prior assistant reply if present.
+        messages = _objects(payload.get("messages") or payload.get("input"))
+        step1_count = 1
+        for msg in reversed(messages):
+            if msg.get("role") == "assistant":
+                for obj in _json_objects(_content(msg.get("content"))):
+                    if isinstance(obj.get("items"), list):
+                        step1_count = max(1, len(obj["items"]))
+                        break
+                break
+        ops = [
+            {
+                "action": "create",
+                "target_ids": [],
+                "kind": "fact",
+                "text": (
+                    first_prompt.source_text(idx)
+                    if idx == 0
+                    else f"{first_prompt.source_text(idx)} [one-pass fact {idx + 1}]"
+                ),
+                "description": f"One-pass observation {idx + 1}" if idx else "One-pass observation",
+                "evidence_ids": [ev_ids[idx % len(ev_ids)]],
+                "reason": "New grounded fact from the evidence window.",
+            }
+            for idx in range(step1_count)
+        ]
+        return json.dumps({"operations": ops}, ensure_ascii=False)
+    if not deep:
+        return json.dumps({"items": []}, ensure_ascii=False)
+    count = max(1, min(candidates_per_window, len(ev_ids)))
+    items = [
+        {
+            "memory": f"Observation {idx + 1}",
+            "details": [f"Fact {idx + 1} from evidence"],
+            "query": f"synthetic fact topic {idx + 1}",
+        }
+        for idx in range(count)
+    ]
+    return json.dumps({"items": items}, ensure_ascii=False)
 
 
 _EXPERIENCE = {
@@ -319,13 +609,22 @@ def _rerank_limit(value: Any) -> int:
     return value if type(value) is int and value > 0 else 1
 
 
-def _fixture(name: str, prompt: Prompt, *, deep: bool) -> dict[str, Any]:
+def _fixture(
+    name: str,
+    prompt: Prompt,
+    *,
+    deep: bool,
+    candidates_per_window: int = 1,
+    topics_per_window: int = 1,
+) -> dict[str, Any]:
     if not deep and name in _SHALLOW:
         return _SHALLOW[name]
+    if name in _DREAM_SCHEMAS:
+        return _dream_fixture(name, prompt)
     if name.startswith("TopicMemory"):
-        return _topic_fixture(name, prompt, deep=deep)
+        return _topic_fixture(name, prompt, deep=deep, topics_per_window=topics_per_window)
     if name.startswith("AtomicMemory") or name == "MemoryExtractionOutput":
-        return _atomic_fixture(name, prompt, deep=deep)
+        return _atomic_fixture(name, prompt, deep=deep, candidates_per_window=candidates_per_window)
     if name == "ExperienceIncubationOutput":
         return {"candidates": [{"proposal": _EXPERIENCE, "evidence_ids": prompt.evidence_ids(deep=True)[:1]}]}
     if name == "ExperienceGenerationOutput":
@@ -363,13 +662,29 @@ def generation_content(payload: dict[str, Any], *, response_mode: str = "shallow
     return _generation_content(name, payload, deep=response_mode == "deep")
 
 
-def _generation_content(name: str | None, payload: dict[str, Any], *, deep: bool) -> str:
+def _generation_content(
+    name: str | None,
+    payload: dict[str, Any],
+    *,
+    deep: bool,
+    candidates_per_window: int = 1,
+    topics_per_window: int = 1,
+) -> str:
     if name is None:
-        return "ok"
+        return _one_pass_reply(payload, deep=deep, candidates_per_window=candidates_per_window) or "ok"
     prompt = Prompt.parse(payload)
     if deep and not (name == "ProfileGenerationOutput" and prompt.data.get("sources")):
         prompt.evidence_ids(deep=True)
-    return json.dumps(_fixture(name, prompt, deep=deep), ensure_ascii=False)
+    return json.dumps(
+        _fixture(
+            name,
+            prompt,
+            deep=deep,
+            candidates_per_window=candidates_per_window,
+            topics_per_window=topics_per_window,
+        ),
+        ensure_ascii=False,
+    )
 
 
 def unit_vector(text: str, dimension: int) -> list[float]:
@@ -475,11 +790,33 @@ def _attach_tool_call(body: dict[str, Any], path: str, tool: str, content: str) 
 
 
 @dataclass(frozen=True)
-class ProviderSettings(ProviderSpec):
+class ProviderSettings:
+    mode: Literal["synthetic", "record", "replay"] = "synthetic"
+    depth: Literal["deep", "shallow"] = "deep"
+    cassette_path: Path | None = None
+    upstream_url: str | None = field(default=None, repr=False)
+    embedding_dimension: int = 384
+    generation_latency_ms: float = 0.0
+    embedding_latency_ms: float = 0.0
+    candidates_per_window: int = 1
+    topics_per_window: int = 1
     seed: int = DEFAULT_SEED
 
     def __post_init__(self) -> None:
-        super().__post_init__()
+        if self.mode not in PROVIDER_MODES or self.depth not in SYNTHETIC_DEPTHS:
+            raise ValueError("unknown provider mode or synthetic depth")  # noqa: TRY003
+        _optional_path("cassette_path", self.cassette_path)
+        if self.upstream_url is not None:
+            _http_url("upstream_url", self.upstream_url)
+        if self.mode in ("record", "replay") and self.cassette_path is None:
+            raise ValueError("record and replay require a cassette path")  # noqa: TRY003
+        if self.mode == "record" and self.upstream_url is None:
+            raise ValueError("record requires an upstream URL")  # noqa: TRY003
+        _integer("embedding_dimension", self.embedding_dimension, minimum=1, maximum=8192)
+        _number("generation_latency_ms", self.generation_latency_ms, maximum=60_000)
+        _number("embedding_latency_ms", self.embedding_latency_ms, maximum=60_000)
+        _integer("candidates_per_window", self.candidates_per_window, minimum=1, maximum=32)
+        _integer("topics_per_window", self.topics_per_window, minimum=1, maximum=16)
         _integer("seed", self.seed)
 
 
@@ -747,7 +1084,13 @@ def _synthetic_reply(
     if name is not None and name not in SUPPORTED_SCHEMAS:
         return _error(501, "unsupported_schema")
     try:
-        content = _generation_content(name, payload, deep=settings.depth == "deep")
+        content = _generation_content(
+            name,
+            payload,
+            deep=settings.depth == "deep",
+            candidates_per_window=settings.candidates_per_window,
+            topics_per_window=settings.topics_per_window,
+        )
     except UngroundedPromptError:
         return _error(422, "ungrounded_prompt")
     envelope = responses_body if path == RESPONSES else chat_body
@@ -800,6 +1143,12 @@ class ProviderAddon:
         self.schemas: Counter[str] = Counter()
         self.unsupported_schemas: Counter[str] = Counter()
         self.mode_changes = [self._mode()]
+        self.embed_inputs_total = 0
+        self.embed_batch_sizes: Counter[int] = Counter()
+        self._in_flight_llm = 0
+        self.peak_llm_concurrency = 0
+        self._in_flight_embed = 0
+        self.peak_embed_concurrency = 0
 
     def _open_cassette(self, settings: ProviderSettings) -> _Cassette | None:
         if settings.mode == "synthetic" or settings.cassette_path is None:
@@ -818,6 +1167,8 @@ class ProviderAddon:
         return {"at": datetime.now(UTC).isoformat(), "provider_mode": self.settings.mode, "depth": self.settings.depth}
 
     def stats(self) -> dict[str, Any]:
+        embed_requests = self.requests.get(EMBEDDINGS, 0)
+        singletons = self.embed_batch_sizes.get(1, 0)
         return {
             "requests": dict(self.requests),
             "requests_total": self.requests.total(),
@@ -825,6 +1176,12 @@ class ProviderAddon:
             "statuses": dict(self.statuses),
             "schemas": dict(self.schemas),
             "unsupported_schemas": dict(self.unsupported_schemas),
+            "embed_inputs_total": self.embed_inputs_total,
+            "avg_embed_batch_size": round(self.embed_inputs_total / embed_requests, 2) if embed_requests else 0.0,
+            "embed_singleton_share": round(singletons / embed_requests, 3) if embed_requests else 0.0,
+            "embed_batch_size_histogram": {str(size): count for size, count in sorted(self.embed_batch_sizes.items())},
+            "peak_llm_concurrency": self.peak_llm_concurrency,
+            "peak_embed_concurrency": self.peak_embed_concurrency,
             "cassette_entries": len(self._cassette.entries) if self._cassette is not None else 0,
             "mode_changes": list(self.mode_changes),
         }
@@ -892,26 +1249,63 @@ class ProviderAddon:
                 return _error(500, "cassette_write_failed")
         return Reply(response.status_code, None, "recorded", response.content, content_type)
 
-    async def model_request(
-        self, path: str, payload: dict[str, Any], *, body_bytes: int = 0, headers: Mapping[str, str] | None = None
-    ) -> Reply:
-        settings, cassette = self.settings, self._cassette
+    def _record_request_metadata(self, path: str, payload: dict[str, Any]) -> tuple[str | None, str | None]:
         self.requests[path] += 1
+        if path == EMBEDDINGS:
+            raw_input = payload.get("input", [])
+            batch_len = 1 if isinstance(raw_input, str) else len(raw_input) if isinstance(raw_input, list) else 0
+            self.embed_inputs_total += batch_len
+            if batch_len > 0:
+                self.embed_batch_sizes[batch_len] += 1
         name, tool = _declaration(payload) if path in (CHAT, RESPONSES) else (None, None)
         if name in SUPPORTED_SCHEMAS:
             self.schemas[name] += 1
         elif name is not None:
-            label = name if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}Output", name) else "<unknown>"
+            label = name if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}(?:Output|Plan)", name) else "<unknown>"
             self.unsupported_schemas[label] += 1
-        if payload.get("stream") and settings.mode != "replay":
-            reply = _error(400, "streaming_unsupported")
-        elif settings.mode == "synthetic":
-            reply = _synthetic_reply(path, payload, settings, name=name, tool=tool, body_bytes=body_bytes)
-        else:
-            if cassette is None:
-                msg = "record and replay must have an active cassette"
-                raise RuntimeError(msg)
-            reply = await self._cassette_reply(path, payload, headers or {}, settings, cassette)
+        return name, tool
+
+    def _enter_concurrency(self, path: str) -> None:
+        if path in (CHAT, RESPONSES):
+            self._in_flight_llm += 1
+            self.peak_llm_concurrency = max(self.peak_llm_concurrency, self._in_flight_llm)
+        elif path == EMBEDDINGS:
+            self._in_flight_embed += 1
+            self.peak_embed_concurrency = max(self.peak_embed_concurrency, self._in_flight_embed)
+
+    def _exit_concurrency(self, path: str) -> None:
+        if path in (CHAT, RESPONSES):
+            self._in_flight_llm -= 1
+        elif path == EMBEDDINGS:
+            self._in_flight_embed -= 1
+
+    async def model_request(
+        self, path: str, payload: dict[str, Any], *, body_bytes: int = 0, headers: Mapping[str, str] | None = None
+    ) -> Reply:
+        settings, cassette = self.settings, self._cassette
+        name, tool = self._record_request_metadata(path, payload)
+        self._enter_concurrency(path)
+        try:
+            if payload.get("stream") and settings.mode != "replay":
+                reply = _error(400, "streaming_unsupported")
+            elif settings.mode == "synthetic":
+                delay_ms = (
+                    settings.generation_latency_ms
+                    if path in (CHAT, RESPONSES)
+                    else settings.embedding_latency_ms
+                    if path == EMBEDDINGS
+                    else 0.0
+                )
+                if delay_ms > 0:
+                    await asyncio.sleep(delay_ms / 1000.0)
+                reply = _synthetic_reply(path, payload, settings, name=name, tool=tool, body_bytes=body_bytes)
+            else:
+                if cassette is None:
+                    msg = "record and replay must have an active cassette"
+                    raise RuntimeError(msg)
+                reply = await self._cassette_reply(path, payload, headers or {}, settings, cassette)
+        finally:
+            self._exit_concurrency(path)
         self.outcomes[reply.outcome] += 1
         self.statuses[str(reply.status)] += 1
         return reply
@@ -972,6 +1366,10 @@ def _standalone_addon() -> ProviderAddon:
         cassette_path=Path(path) if path else None,
         upstream_url=os.getenv("CHAOS_UPSTREAM_URL"),
         embedding_dimension=int(os.getenv("CHAOS_EMBEDDING_DIMENSION", "384")),
+        generation_latency_ms=float(os.getenv("CHAOS_GENERATION_LATENCY_MS", "0")),
+        embedding_latency_ms=float(os.getenv("CHAOS_EMBEDDING_LATENCY_MS", "0")),
+        candidates_per_window=int(os.getenv("CHAOS_CANDIDATES_PER_WINDOW", "1")),
+        topics_per_window=int(os.getenv("CHAOS_TOPICS_PER_WINDOW", "1")),
         seed=int(os.getenv("CHAOS_SEED", str(DEFAULT_SEED))),
     )
     return ProviderAddon(settings, upstream_api_key=os.getenv("CHAOS_UPSTREAM_API_KEY"))

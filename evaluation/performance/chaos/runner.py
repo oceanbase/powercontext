@@ -12,13 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Drive a disposable Server through boot, warmup, fault, drain, and freeze over HTTP."""
+"""Orchestrate native Locust ``.conf`` drills against a disposable PowerContext Server."""
 
 from __future__ import annotations
 
-import csv
 import json
-import math
 import os
 import random
 import signal
@@ -28,10 +26,10 @@ import sys
 import time
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
-from dataclasses import asdict, fields
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -39,37 +37,36 @@ import httpx
 import psutil
 
 from . import DEFAULT_LOCUST_SPEC, DEFAULT_MITMPROXY_SPEC, LOCAL_API_KEY
-from .corpus import Corpus, ScopePlan, load_corpus
+from .locust_config import apply_cli_overrides, parse_locust_conf
 from .oracle import (
     Redactor,
     analyze_server_logs,
     evaluate_invariants,
     is_family_drained,
-    render_suite_report,
+    render_report,
+    summarize_backlog_timeline,
     summarize_client_statuses,
+    summarize_flush_windows,
+    summarize_locust_stats,
     summarize_metrics_timeline,
     summarize_readiness,
 )
-from .spec import ExperimentSpec, FaultSpec
-from .workload import (
-    CONTENT,
+from .probes import (
     SCOPES,
     Call,
     ReadinessTracker,
-    Workload,
     append_jsonl,
-    capture_routes,
     metrics_snapshot,
     now,
     observe_processing,
     read_artifacts,
     response_json,
-    source_payload,
 )
+from .seeding import generate_auth_identities, seed_environment
 
 ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
-SYNC_FAMILIES = {"memory", "profile"}
+_DEFAULT_FLUSH_FAMILIES = {"memory", "profile"}
 
 
 class DrillError(RuntimeError):
@@ -124,31 +121,61 @@ def _base_env() -> dict[str, str]:
     } | {"PYTHONPATH": str(ROOT)}
 
 
-def server_environment(
-    spec: ExperimentSpec, directory: Path, *, role: str, proxy_url: str, background_port: int | None = None
-) -> dict[str, str]:
-    database = {"kind": "sqlite", "url": f"sqlite+aiosqlite:///{directory / 'server.db'}"}
-    if spec.database_url:
-        database = {"kind": "oceanbase", "url": spec.database_url}
-    workload = spec.workload
+def _runtime_config(
+    parsed: Mapping[str, Any],
+    *,
+    role: str,
+    schedule_seconds: float | None = 2.0,
+) -> dict[str, Any]:
+    families = list(parsed["families"])
+    workers = int(parsed["pc_workers"])
+    window_size = int(parsed["pc_window_size"])
     runtime: dict[str, Any] = {
         "artifact_processing_role": role,
-        "artifact_processing_families": list(workload.families),
-        "topic_memory_source_window_limit": workload.window_size,
-        "source_window_limit": workload.window_size,
-        **{f"{family}_max_workers": workload.workers for family in ("topic_memory", "memory", "experience", "profile")},
+        "artifact_processing_families": families,
+        "topic_memory_source_window_limit": window_size,
+        "source_window_limit": window_size,
+        **{f"{family}_max_workers": workers for family in ("topic_memory", "memory", "experience", "profile")},
+        "dream_enabled": bool(parsed["pc_dream_enabled"]),
+        "atomic_memory_processing_mode": str(parsed["pc_atomic_mode"]),
     }
-    if "experience" in workload.families:
+    if "experience" in families:
         runtime["experience_schedule_seconds"] = 2.0
+    if schedule_seconds is not None:
+        for family, key in (("topic-memory", "topic_memory_schedule_seconds"), ("memory", "memory_schedule_seconds")):
+            if family in families:
+                runtime[key] = schedule_seconds
+    return runtime
+
+
+def server_environment(
+    parsed: Mapping[str, Any],
+    directory: Path,
+    *,
+    role: str,
+    proxy_url: str,
+    database_url: str | None = None,
+    background_port: int | None = None,
+    schedule_seconds: float | None = 2.0,
+    auth_identities_file: Path | None = None,
+    auth_administrators: Sequence[str] = (),
+) -> dict[str, str]:
+    database = (
+        {"kind": "oceanbase", "url": database_url}
+        if database_url
+        else {"kind": "sqlite", "url": f"sqlite+aiosqlite:///{directory / 'server.db'}"}
+    )
+    runtime = _runtime_config(parsed, role=role, schedule_seconds=schedule_seconds)
     base_url = proxy_url.rstrip("/") + "/v1"
-    dim = spec.provider.embedding_dimension
+    dim = int(parsed["pc_embedding_dimension"])
+    access_mode = str(parsed["pc_auth_mode"])
     env = _base_env() | {
         "POWERCONTEXT_SERVER_DATABASE": json.dumps(database),
         "POWERCONTEXT_SERVER_WORKSPACE": str(directory),
         "POWERCONTEXT_HOME": str(directory / "home"),
         "POWERCONTEXT_SERVER_LOGGING_FORMAT": "json",
         "POWERCONTEXT_SERVER_METRICS_ENABLED": "true",
-        "POWERCONTEXT_SERVER_ACCESS_MODE": "disabled",
+        "POWERCONTEXT_SERVER_ACCESS_MODE": access_mode,
         "POWERCONTEXT_SERVER_MCP_ENABLED": "false",
         "POWERCONTEXT_SERVER_DASHBOARD_ENABLED": "false",
         "POWERCONTEXT_SERVER_TRACING_ENABLED": "false",
@@ -166,35 +193,15 @@ def server_environment(
         "POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_NORMALIZATION": "unit",
         "OPENAI_API_KEY": LOCAL_API_KEY,
     }
+    if access_mode == "enforced" and auth_identities_file is not None:
+        env["POWERCONTEXT_SERVER_AUTH_ENABLED"] = "true"
+        env["POWERCONTEXT_SERVER_AUTH_IDENTITIES_FILE"] = str(auth_identities_file.resolve())
+        if auth_administrators:
+            formatted = [a if ":" in a else f"service:{a}" for a in auth_administrators]
+            env["POWERCONTEXT_SERVER_AUTH_ADMINISTRATORS"] = json.dumps(formatted)
+            env["POWERCONTEXT_SERVER_ACCESS_BACKGROUND_PRINCIPAL_ID"] = auth_administrators[0].split(":", 1)[-1]
     if role == "background" and background_port is not None:
         env["POWERCONTEXT_SERVER_METRICS_BACKGROUND_PORT"] = str(background_port)
-    return env
-
-
-def _has_fault(fault: FaultSpec) -> bool:
-    return fault.profile != "none" or fault.kill_worker or fault.db_latency_ms > 0
-
-
-def _workload_env(spec: ExperimentSpec, directory: Path, targets: Mapping[str, str]) -> dict[str, str]:
-    workload = spec.workload
-    env = _base_env() | {
-        "CHAOS_SEED": str(workload.seed),
-        "CHAOS_RUN_TAG": f"seed{workload.seed}",
-        "CHAOS_PHASE_FILE": str(directory / "phase"),
-        "CHAOS_OUTPUT_DIR": str(directory),
-        "CHAOS_AGENTS": str(workload.agents),
-        "CHAOS_SCOPES_PER_AGENT": str(workload.scopes_per_agent),
-        "CHAOS_SOURCES_PER_SCOPE": str(workload.sources_per_scope),
-        "CHAOS_POISON_RATIO": str(workload.poison_ratio),
-        "CHAOS_POISON_MARKER": workload.poison_marker,
-        "CHAOS_FAMILIES": ",".join(workload.families),
-        "CHAOS_RESERVE_FOR_FAULT": str(int(_has_fault(spec.fault))),
-        "CHAOS_SEED_TASKS": str(int(workload.seed_tasks)),
-    }
-    if background := targets.get("background"):
-        env["CHAOS_BACKGROUND_URL"] = background
-    if workload.corpus_dir is not None:
-        env["CHAOS_CORPUS_DIR"] = str(workload.corpus_dir.resolve())
     return env
 
 
@@ -212,42 +219,121 @@ def _url(port: int) -> str:
     return f"http://127.0.0.1:{port}"
 
 
-def _wait_for(client: httpx.Client, url: str, process: subprocess.Popen[bytes], service: str) -> None:
+def _wait_for(
+    client: httpx.Client,
+    url: str,
+    process: subprocess.Popen[bytes],
+    service: str,
+    *,
+    headers: Mapping[str, str] | None = None,
+) -> None:
     deadline = time.monotonic() + 90
+    req_headers = dict(headers or {})
     while time.monotonic() < deadline and process.poll() is None:
         with suppress(httpx.RequestError):
-            if client.get(url, timeout=0.8).status_code == 200:
+            if client.get(url, timeout=0.8, headers=req_headers).status_code == 200:
                 return
         time.sleep(0.15)
     raise DrillError(f"{service} did not become ready; see its process log")  # noqa: TRY003
 
 
-def _server_command(port: int) -> list[str]:
+def _powercontext_cli() -> list[str]:
     script = Path(sys.executable).with_name("powercontext")
-    command = [str(script)] if script.is_file() else ["uv", "run", "--locked", "powercontext"]
-    return [*command, "server", "run", "--no-env-file", "--host", "127.0.0.1", "--port", str(port)]
+    return [str(script)] if script.is_file() else ["uv", "run", "--locked", "powercontext"]
+
+
+def _server_command(port: int) -> list[str]:
+    return [*_powercontext_cli(), "server", "run", "--no-env-file", "--host", "127.0.0.1", "--port", str(port)]
+
+
+def _extract_plan_id(stdout: str) -> str | None:
+    with suppress(ValueError):
+        decoded = json.loads(stdout)
+        if isinstance(decoded, dict) and decoded.get("plan_id"):
+            return str(decoded["plan_id"])
+    for line in stdout.splitlines():
+        if "plan_id" not in line:
+            continue
+        with suppress(ValueError, KeyError, TypeError):
+            decoded = json.loads(line)
+            if isinstance(decoded, dict) and decoded.get("plan_id"):
+                return str(decoded["plan_id"])
+        if ":" in line:
+            candidate = line.split(":", 1)[1].strip().strip('",')
+            if candidate and candidate.lower() != "none":
+                return candidate
+    return None
+
+
+def _ensure_remote_db_migrated(env: dict[str, str], directory: Path, *, allow_apply: bool = False) -> None:
+    """Check remote DB schema plan and apply migrations only with explicit disposable-DB confirmation."""
+    evidence_dir = directory / "db-migrate-evidence"
+    evidence_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    common = ["--evidence-dir", str(evidence_dir), "--backup", "skip", "--lock-coordination", "single-host"]
+    base_cmd = [*_powercontext_cli(), "server", "db-migrate"]
+    plan_proc = subprocess.run(  # noqa: S603 - local powercontext CLI, no shell
+        [*base_cmd, "plan", *common],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    (directory / "db-migrate-plan.log").write_text(plan_proc.stdout + "\n" + plan_proc.stderr, encoding="utf-8")
+    if plan_proc.returncode != 0:
+        raise DrillError(f"db-migrate plan failed (exit {plan_proc.returncode}); see db-migrate-plan.log")  # noqa: TRY003
+    plan_id = _extract_plan_id(plan_proc.stdout)
+    if not plan_id:
+        return
+    if not allow_apply:
+        raise DrillError(  # noqa: TRY003
+            "Remote database has pending schema migrations; pass --allow-remote-migrate to confirm "
+            "applying migrations with --backup skip on a disposable database."
+        )
+    apply_proc = subprocess.run(  # noqa: S603 - local powercontext CLI, no shell
+        [*base_cmd, "apply", "--yes", *common, "--plan-id", plan_id, "--maintenance-confirmed"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    (directory / "db-migrate-apply.log").write_text(apply_proc.stdout + "\n" + apply_proc.stderr, encoding="utf-8")
+    if apply_proc.returncode != 0:
+        raise DrillError(f"db-migrate apply failed (exit {apply_proc.returncode}); see db-migrate-apply.log")  # noqa: TRY003
 
 
 def _boot(
-    stack: ExitStack, client: httpx.Client, spec: ExperimentSpec, directory: Path
+    stack: ExitStack,
+    client: httpx.Client,
+    parsed: Mapping[str, Any],
+    directory: Path,
+    *,
+    role_mode: str,
+    database_url: str | None = None,
+    auth_bundle: Mapping[str, Any] | None = None,
+    allow_remote_migrate: bool = False,
 ) -> tuple[str, dict[str, str], subprocess.Popen[bytes]]:
     proxy_port = _port()
     proxy = _url(proxy_port)
-    provider = spec.provider
     proxy_env = _base_env() | {
-        "CHAOS_PROVIDER_MODE": provider.mode,
-        "CHAOS_PROVIDER_DEPTH": provider.depth,
-        "CHAOS_EMBED_DIM": str(provider.embedding_dimension),
-        "CHAOS_EMBEDDING_DIMENSION": str(provider.embedding_dimension),
-        "CHAOS_SEED": str(spec.workload.seed),
+        "CHAOS_PROVIDER_MODE": str(parsed["pc_provider_mode"]),
+        "CHAOS_PROVIDER_DEPTH": str(parsed["pc_provider_depth"]),
+        "CHAOS_EMBEDDING_DIMENSION": str(int(parsed["pc_embedding_dimension"])),
+        "CHAOS_GENERATION_LATENCY_MS": str(float(parsed["pc_provider_llm_ms"])),
+        "CHAOS_EMBEDDING_LATENCY_MS": str(float(parsed["pc_provider_embed_ms"])),
+        "CHAOS_CANDIDATES_PER_WINDOW": str(int(parsed["pc_candidates_per_window"])),
+        "CHAOS_TOPICS_PER_WINDOW": str(int(parsed["pc_topics_per_window"])),
+        "CHAOS_SEED": str(int(parsed["pc_seed"])),
         "CHAOS_FAULT_PROFILE": "none",
     }
-    if provider.cassette_path is not None:
-        proxy_env["CHAOS_CASSETTE_PATH"] = str(provider.cassette_path.resolve())
-    if provider.upstream_url is not None:
-        proxy_env["CHAOS_UPSTREAM_URL"] = provider.upstream_url
+    if cassette := str(parsed.get("pc_cassette_path") or "").strip():
+        proxy_env["CHAOS_CASSETTE_PATH"] = str(Path(cassette).resolve())
+    if upstream := str(parsed.get("pc_upstream_url") or "").strip():
+        proxy_env["CHAOS_UPSTREAM_URL"] = upstream
     if key := os.getenv("CHAOS_UPSTREAM_API_KEY"):
         proxy_env["CHAOS_UPSTREAM_API_KEY"] = key
+
     mitmproxy = _spawn(
         stack,
         [
@@ -267,69 +353,43 @@ def _boot(
         proxy_env,
     )
     _wait_for(client, proxy + "/healthz", mitmproxy, "mitmdump")
+
+    env_kwargs: dict[str, Any] = {"database_url": database_url}
+    probe_headers: dict[str, str] | None = None
+    if auth_bundle is not None:
+        env_kwargs["auth_identities_file"] = auth_bundle["identities_path"]
+        env_kwargs["auth_administrators"] = (auth_bundle["admin_principal_id"],)
+        probe_headers = {"Authorization": f"Bearer {auth_bundle['admin_token']}"}
+
+    api_role = "api" if role_mode == "split" else "all"
+    api_env = server_environment(parsed, directory, role=api_role, proxy_url=proxy, **env_kwargs)
+    if database_url:
+        _ensure_remote_db_migrated(api_env, directory, allow_apply=allow_remote_migrate)
+
     api_port = _port()
     targets = {"api": _url(api_port)}
-    api = _spawn(
-        stack,
-        _server_command(api_port),
-        directory / "server-api.log",
-        server_environment(spec, directory, role="api" if spec.role_mode == "split" else "all", proxy_url=proxy),
-    )
-    if spec.role_mode == "all":
-        _wait_for(client, targets["api"] + "/health/ready", api, "Server API")
+    api = _spawn(stack, _server_command(api_port), directory / "server-api.log", api_env)
+    if role_mode == "all":
+        _wait_for(client, targets["api"] + "/health/ready", api, "Server API", headers=probe_headers)
         return proxy, targets, api
+
     # Let the API initialize shared storage before starting the background role.
-    _wait_for(client, targets["api"] + "/health/live", api, "Server API liveness")
+    _wait_for(client, targets["api"] + "/health/live", api, "Server API liveness", headers=probe_headers)
     bg_port = _port()
     targets["background"] = _url(bg_port)
     background = _spawn(
         stack,
         _server_command(bg_port),
         directory / "server-background.log",
-        server_environment(spec, directory, role="background", proxy_url=proxy, background_port=bg_port),
+        server_environment(
+            parsed, directory, role="background", proxy_url=proxy, background_port=bg_port, **env_kwargs
+        ),
     )
-    _wait_for(client, targets["background"] + "/metrics", background, "Server background metrics")
-    _wait_for(client, targets["api"] + "/health/ready", api, "Server API readiness")
+    _wait_for(
+        client, targets["background"] + "/metrics", background, "Server background metrics", headers=probe_headers
+    )
+    _wait_for(client, targets["api"] + "/health/ready", api, "Server API readiness", headers=probe_headers)
     return proxy, targets, background
-
-
-def _start_locust(
-    stack: ExitStack, spec: ExperimentSpec, directory: Path, targets: Mapping[str, str]
-) -> subprocess.Popen[bytes]:
-    phases = spec.phases
-    duration = math.ceil(phases.warmup_seconds + phases.fault_seconds + phases.drain_timeout_seconds)
-    process = _spawn(
-        stack,
-        [
-            *_tool("locust", DEFAULT_LOCUST_SPEC),
-            "-f",
-            str(HERE / "workload.py"),
-            "--headless",
-            "--host",
-            targets["api"],
-            "-u",
-            str(spec.workload.agents + 2),
-            "-r",
-            str(spec.workload.spawn_rate),
-            "--run-time",
-            f"{duration}s",
-            "--stop-timeout",
-            "4",
-            "--exit-code-on-error",
-            "0",
-            "--csv",
-            str(directory / "locust"),
-            "--only-summary",
-        ],
-        directory / "locust.log",
-        _workload_env(spec, directory, targets),
-    )
-    deadline = time.monotonic() + 90
-    while not (directory / "locust.started").is_file():
-        if process.poll() is not None or time.monotonic() >= deadline:
-            raise DrillError("Locust did not start; see its process log")  # noqa: TRY003
-        time.sleep(0.05)
-    return process
 
 
 def _phase(directory: Path, value: str) -> None:
@@ -364,16 +424,22 @@ def _fault_mode(client: httpx.Client, proxy: str, config: dict[str, Any]) -> Non
 
 
 @contextmanager
-def _toxiproxy(client: httpx.Client, spec: ExperimentSpec) -> Iterator[bool]:
-    fault = spec.fault
-    if not (fault.toxiproxy_url and fault.db_latency_ms and spec.database_url):
+def _toxiproxy(
+    client: httpx.Client,
+    *,
+    toxiproxy_url: str | None,
+    toxiproxy_name: str,
+    db_latency_ms: int,
+    database_url: str | None,
+) -> Iterator[bool]:
+    if not (toxiproxy_url and db_latency_ms and database_url):
         yield False
         return
-    proxy = fault.toxiproxy_url.rstrip("/") + "/proxies/" + quote(fault.toxiproxy_name, safe="")
+    proxy = toxiproxy_url.rstrip("/") + "/proxies/" + quote(toxiproxy_name, safe="")
     response = client.get(proxy)
     response.raise_for_status()
     listen_port = str(response_json(response).get("listen", "")).rsplit(":", 1)[-1]
-    if listen_port != str(urlsplit(spec.database_url).port):
+    if listen_port != str(urlsplit(database_url).port):
         raise DrillError("Toxiproxy listen port does not match the disposable database URL")  # noqa: TRY003
     name = "pc-chaos-" + uuid.uuid4().hex[:12]
     collection = proxy + "/toxics"
@@ -385,7 +451,7 @@ def _toxiproxy(client: httpx.Client, spec: ExperimentSpec) -> Iterator[bool]:
                 "type": "latency",
                 "stream": "downstream",
                 "toxicity": 1,
-                "attributes": {"latency": fault.db_latency_ms, "jitter": 0},
+                "attributes": {"latency": db_latency_ms, "jitter": 0},
             },
         ).raise_for_status()
         yield True
@@ -395,7 +461,7 @@ def _toxiproxy(client: httpx.Client, spec: ExperimentSpec) -> Iterator[bool]:
             response.raise_for_status()
 
 
-def _fault_observed(baseline: dict[str, Any], final: dict[str, Any]) -> bool:
+def _fault_observed(baseline: Mapping[str, Any], final: Mapping[str, Any]) -> bool:
     return final.get("delays", {}).get("count", 0) > baseline.get("delays", {}).get("count", 0) or any(
         count > baseline.get("injected", {}).get(name, 0) for name, count in final.get("injected", {}).items()
     )
@@ -416,10 +482,25 @@ def _record_response(directory: Path, response: httpx.Response, name: str, phase
         append_jsonl(directory / "response_leaks.jsonl", row)
 
 
-def _call(client: httpx.Client, api: str, directory: Path, summary: dict[str, Any], redactor: Redactor) -> Call:
+def _call(
+    client: httpx.Client,
+    api: str,
+    directory: Path,
+    summary: dict[str, Any],
+    redactor: Redactor,
+    *,
+    headers: Mapping[str, str] | None = None,
+) -> Call:
+    lock = Lock()
+    default_headers = dict(headers or {})
+
     def call(method: str, path: str, *, name: str, **kwargs: Any) -> httpx.Response:
+        if default_headers:
+            merged = {**default_headers, **kwargs.pop("headers", {})}
+            kwargs["headers"] = merged
         response = _request(client, method, api + path, **kwargs)
-        summary["runner_requests"] += 1
+        with lock:
+            summary["runner_requests"] += 1
         _record_response(directory, response, name, _current_phase(directory), redactor)
         return response
 
@@ -427,10 +508,17 @@ def _call(client: httpx.Client, api: str, directory: Path, summary: dict[str, An
 
 
 def _sample_metrics(
-    client: httpx.Client, targets: Mapping[str, str], directory: Path, phase: str, redactor: Redactor
+    client: httpx.Client,
+    targets: Mapping[str, str],
+    directory: Path,
+    phase: str,
+    redactor: Redactor,
+    *,
+    headers: Mapping[str, str] | None = None,
 ) -> None:
+    req_headers = dict(headers or {})
     for target, url in targets.items():
-        response = _request(client, "GET", url + "/metrics", timeout=0.8)
+        response = _request(client, "GET", url + "/metrics", timeout=0.8, headers=req_headers)
         _record_response(directory, response, f"{target}:/metrics", phase, redactor)
         snapshot = metrics_snapshot(response.text) if response.status_code == 200 else {}
         append_jsonl(
@@ -446,14 +534,21 @@ def _sample_metrics(
 
 
 @contextmanager
-def _observe_health(targets: Mapping[str, str], directory: Path, redactor: Redactor) -> Iterator[None]:
+def _observe_health(
+    targets: Mapping[str, str],
+    directory: Path,
+    redactor: Redactor,
+    *,
+    headers: Mapping[str, str] | None = None,
+) -> Iterator[None]:
     stop = Event()
     errors: list[Exception] = []
+    req_headers = dict(headers or {})
 
     def sample() -> None:
         tracker = ReadinessTracker()
         next_metrics = 0.0
-        with httpx.Client(trust_env=False) as client:
+        with httpx.Client(trust_env=False, headers=req_headers) as client:
             while not stop.is_set():
                 phase = _current_phase(directory)
                 for target, url in targets.items():
@@ -468,7 +563,7 @@ def _observe_health(targets: Mapping[str, str], directory: Path, redactor: Redac
                     if record := tracker.observe(target, response.status_code, payload, phase=phase):
                         append_jsonl(directory / "readiness.jsonl", record)
                 if time.monotonic() >= next_metrics:
-                    _sample_metrics(client, targets, directory, phase, redactor)
+                    _sample_metrics(client, targets, directory, phase, redactor, headers=req_headers)
                     next_metrics = time.monotonic() + 1.0
                 stop.wait(0.2)
 
@@ -492,22 +587,33 @@ def _observe_health(targets: Mapping[str, str], directory: Path, redactor: Redac
 def _probe_scope_status(
     call: Call, scopes: Sequence[dict[str, Any]], families: Sequence[str]
 ) -> dict[str, dict[str, Any]]:
-    return {
-        scope["scope_id"]: {family: observe_processing(call, scope["scope_id"], family) for family in families}
-        for scope in scopes
-        if not scope["poison"]
-    }
+    healthy = [scope for scope in scopes if not scope.get("poison")]
+    if len(healthy) <= 1:
+        return {
+            scope["scope_id"]: {family: observe_processing(call, scope["scope_id"], family) for family in families}
+            for scope in healthy
+        }
+
+    def probe_one(scope: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        scope_id = scope["scope_id"]
+        return scope_id, {family: observe_processing(call, scope_id, family) for family in families}
+
+    with ThreadPoolExecutor(max_workers=min(8, len(healthy))) as pool:
+        return dict(pool.map(probe_one, healthy))
 
 
 def _all_drained(status: Mapping[str, Mapping[str, Any]]) -> bool:
     return bool(status) and all(is_family_drained(sample) for states in status.values() for sample in states.values())
 
 
-def _flush_pending_sync_families(call: Call, status: Mapping[str, Mapping[str, Any]]) -> bool:
+def _flush_pending_families(
+    call: Call, status: Mapping[str, Mapping[str, Any]], *, families_to_flush: set[str] | None = None
+) -> bool:
+    targets = _DEFAULT_FLUSH_FAMILIES if families_to_flush is None else families_to_flush
     flushed = False
     for scope_id, states in status.items():
         for family, sample in states.items():
-            if family in SYNC_FAMILIES and not is_family_drained(sample):
+            if family in targets and not is_family_drained(sample):
                 path = f"/v1/{family}/flush"
                 call("POST", path, name=path, json={"scope_id": scope_id})
                 flushed = True
@@ -515,28 +621,37 @@ def _flush_pending_sync_families(call: Call, status: Mapping[str, Mapping[str, A
 
 
 def _recover_and_drain(
-    call: Call, scopes: Sequence[dict[str, Any]], families: Sequence[str], *, timeout: float, interval: float
+    call: Call,
+    scopes: Sequence[dict[str, Any]],
+    families: Sequence[str],
+    *,
+    timeout: float,
+    interval: float,
+    repeat_flush_families: set[str] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], bool]:
     deadline = time.monotonic() + timeout
+    min_call_window = 0.25 if timeout >= 2.0 else 0.0
 
     def within_deadline(method: str, path: str, **kwargs: Any) -> Any:
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return httpx.Response(0)
+        if remaining <= min_call_window:
+            return httpx.Response(504)
         return call(method, path, timeout=min(4.0, remaining), **kwargs)
 
     start = status = _probe_scope_status(within_deadline, scopes, families)
-    if _flush_pending_sync_families(within_deadline, start):
+    if _flush_pending_families(within_deadline, start, families_to_flush=repeat_flush_families):
         status = _probe_scope_status(within_deadline, scopes, families)
     while True:
         ready = within_deadline("GET", "/health/ready", name="/health/ready").status_code == 200
         if ready and _all_drained(status) and time.monotonic() <= deadline:
             return start, True
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        if remaining <= min_call_window:
             return start, False
+        if repeat_flush_families:
+            _flush_pending_families(within_deadline, status, families_to_flush=repeat_flush_families)
         time.sleep(min(interval, remaining))
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= deadline - min_call_window:
             return start, False
         status = _probe_scope_status(within_deadline, scopes, families)
 
@@ -547,271 +662,464 @@ def _hits(response: httpx.Response) -> int | None:
     return len(items) if response.status_code == 200 and isinstance(items, list) else None
 
 
-def _recapture(call: Call, corpus: Corpus, receipts: Sequence[dict[str, Any]]) -> bool:
-    by_route = {row["path"]: row for row in receipts if row["source"] and row["position"] is not None}
-    for route, row in by_route.items():
-        scope_id, ordinal = row["scope_id"], row["ordinal"]
-        payload = (
-            source_payload(corpus, scope_id, ordinal) if route == CONTENT else corpus.task_outcome(scope_id, ordinal)
+def _git_revision() -> str:
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],  # noqa: S607
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
         )
-        response = call("POST", route, name=route, json=payload)
-        body = response_json(response)
-        if response.status_code != 202 or any(body.get(key) != row[key] for key in ("source", "position")):
-            return False
-    return bool(by_route)
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    return proc.stdout.strip() if proc.returncode == 0 and proc.stdout.strip() else "unknown"
 
 
-def _workload_coverage(
-    plans: Sequence[ScopePlan],
-    families: Sequence[str],
-    scopes: Sequence[dict[str, Any]],
-    receipts: Sequence[dict[str, Any]],
-) -> dict[str, int]:
-    ordinals_by_key = {plan.scope_key: set(plan.source_ordinals) for plan in plans}
-    keys_by_id = {scope["scope_id"]: scope["scope_key"] for scope in scopes if scope["scope_key"] in ordinals_by_key}
-    routes = capture_routes(families)
-    captures = set()
-    for receipt in receipts:
-        scope_key = keys_by_id.get(receipt["scope_id"])
-        if scope_key is None or not receipt["source"] or receipt["position"] is None:
-            continue
-        ordinal, route = receipt["ordinal"], receipt["path"]
-        if ordinal in ordinals_by_key[scope_key] and route in routes:
-            captures.add((scope_key, ordinal, route))
+def _backend_label(database_url: str | None) -> str:
+    if not database_url:
+        return "sqlite"
+    scheme = urlsplit(database_url).scheme.lower()
+    if "oceanbase" in scheme or "mysql" in scheme:
+        return "oceanbase"
+    if "postgres" in scheme:
+        return "postgresql"
+    return scheme or "remote"
+
+
+def _proxy_delta(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:
+    """Compute phase-isolated provider statistics between two cumulative snapshots."""
+
+    def diff_counts(key: str) -> dict[str, int]:
+        a_map = after.get(key) or {}
+        b_map = before.get(key) or {}
+        out: dict[str, int] = {}
+        for k, v in a_map.items():
+            delta = int(v) - int(b_map.get(k, 0))
+            if delta > 0:
+                out[str(k)] = delta
+        return out
+
+    requests = diff_counts("requests")
+    hist = diff_counts("embed_batch_size_histogram")
+    embed_reqs = requests.get("/v1/embeddings", 0)
+    embed_inputs = max(0, int(after.get("embed_inputs_total", 0)) - int(before.get("embed_inputs_total", 0)))
+    singletons = hist.get("1", 0)
     return {
-        "observed_scopes": len(set(keys_by_id.values())),
-        "planned_captures": len(routes) * sum(map(len, ordinals_by_key.values())),
-        "observed_captures": len(captures),
+        "requests": requests,
+        "requests_total": sum(requests.values()),
+        "schemas": diff_counts("schemas"),
+        "embed_inputs_total": embed_inputs,
+        "avg_embed_batch_size": round(embed_inputs / embed_reqs, 2) if embed_reqs else 0.0,
+        "embed_singleton_share": round(singletons / embed_reqs, 3) if embed_reqs else 0.0,
+        "embed_batch_size_histogram": hist,
+    }
+
+
+def _build_scenario(
+    config_path: Path,
+    parsed: Mapping[str, Any],
+    *,
+    effective_role: str,
+    database_url: str | None,
+) -> dict[str, Any]:
+    locust_opts = parsed.get("locust") or {}
+
+    def _as_list(val: Any) -> list[str]:
+        return [str(item) for item in val] if isinstance(val, list) else ([str(val)] if val else [])
+
+    return {
+        "name": config_path.stem,
+        "locust_config": config_path.name,
+        "role_mode": effective_role,
+        "backend": _backend_label(database_url),
+        "git_rev": _git_revision(),
+        "seed": int(parsed["pc_seed"]),
+        "families": list(parsed["families"]),
+        "workers": int(parsed["pc_workers"]),
+        "window_size": int(parsed["pc_window_size"]),
+        "users": int(locust_opts["users"]) if locust_opts.get("users") is not None else None,
+        "spawn_rate": float(locust_opts["spawn-rate"]) if locust_opts.get("spawn-rate") is not None else None,
+        "run_time": str(locust_opts["run-time"]) if locust_opts.get("run-time") is not None else None,
+        "tags": _as_list(locust_opts.get("tags")),
+        "exclude_tags": _as_list(locust_opts.get("exclude-tags")),
+        "drain_timeout_seconds": float(parsed["pc_drain_timeout_seconds"]),
+        "auth_mode": str(parsed["pc_auth_mode"]),
+        "atomic_mode": str(parsed["pc_atomic_mode"]),
+        "flush_mode": str(parsed["pc_flush_mode"]),
+        "dream_enabled": bool(parsed["pc_dream_enabled"]),
+        "provider": {
+            "mode": str(parsed["pc_provider_mode"]),
+            "depth": str(parsed["pc_provider_depth"]),
+            "generation_latency_ms": float(parsed["pc_provider_llm_ms"]),
+            "embedding_latency_ms": float(parsed["pc_provider_embed_ms"]),
+            "candidates_per_window": int(parsed["pc_candidates_per_window"]),
+            "topics_per_window": int(parsed["pc_topics_per_window"]),
+        },
+        "fault": {
+            "profile": str(parsed["pc_fault_profile"]),
+            "kill_worker": bool(parsed["pc_kill_worker"]),
+            "db_latency_ms": int(parsed["pc_db_latency_ms"]),
+        },
     }
 
 
 def _verify_convergence(
     call: Call,
-    spec: ExperimentSpec,
-    corpus: Corpus,
-    scopes: Sequence[dict[str, Any]],
-    captures: Sequence[dict[str, Any]],
-    drain_start: dict[str, Any],
-    ready_and_drained: bool,
+    manifest: Mapping[str, Any],
+    hot_scope_records: list[dict[str, Any]],
+    families: tuple[str, ...],
+    *,
+    before_steady: Mapping[str, Mapping[str, Any]],
+    drain_start: Mapping[str, Mapping[str, Any]],
+    autonomous_drain_snapshot: Mapping[str, Mapping[str, Any]] | None,
+    autonomous_drained: bool | None,
+    drained: bool,
+    seed: int,
+    auth_bundle: Mapping[str, Any] | None,
+    telemetry: Mapping[str, Any],
 ) -> dict[str, Any]:
-    healthy = [scope for scope in scopes if not scope["poison"]]
-    scope_ids = {scope["scope_id"] for scope in healthy}
-    receipts = [row for row in captures if row["scope_id"] in scope_ids]
-    families = spec.workload.families
-    published = tuple(family for family in families if family in {"topic-memory", "memory"})
-    final = _probe_scope_status(call, healthy, families)
+    """Verify final drain, live cursor progression, searchability, and scope isolation."""
+    final = _probe_scope_status(call, hot_scope_records, families)
+    published = tuple(f for f in families if f in {"topic-memory", "memory"})
     by_scope = {
         scope["scope_id"]: {family: _hits(read_artifacts(call, scope, family)) for family in families}
-        for scope in healthy
+        for scope in hot_scope_records
     }
-    isolation = call(
+    iso_resp = call(
         "POST",
         SCOPES,
         name=SCOPES,
         json={
-            "title": "Empty chaos isolation scope",
+            "title": "Empty scale isolation scope",
             "summary": "No sources are captured here.",
-            "idempotency_key": f"chaos-seed{spec.workload.seed}-empty",
+            "idempotency_key": f"pc-scale-seed{seed}-empty",
         },
     )
-    empty_id = response_json(isolation).get("scope_id")
-    empty = {"scope_id": empty_id, "query_hint": healthy[0]["query_hint"] if healthy else "conversation"}
+    empty_id = response_json(iso_resp).get("scope_id")
+    if isinstance(empty_id, str) and auth_bundle is not None:
+        call(
+            "POST",
+            "/v1/access/bindings/create",
+            name="/v1/access/bindings/create",
+            json={
+                "subject": {"type": "service", "id": auth_bundle["admin_principal_id"]},
+                "resource": {"type": "scope", "scope_id": empty_id},
+                "role": "scope.viewer",
+                "idempotency_key": f"pc-scale-seed{seed}-empty-view",
+            },
+        )
+    empty = {"scope_id": empty_id, "query_hint": "conversation"}
     isolated_hits = (
         {family: _hits(read_artifacts(call, empty, family)) for family in families} if isinstance(empty_id, str) else {}
     )
-    return {
-        "scope_count": len(scopes),
-        "healthy_scope_count": len(healthy),
-        "poison_scope_count": len(scopes) - len(healthy),
-        "healthy_captures": len(receipts),
+
+    cursor_advanced = 0
+    for scope in hot_scope_records:
+        sid = scope["scope_id"]
+        advanced = False
+        for family in published:
+            pre_head = (before_steady.get(sid, {}).get(family) or {}).get("source_head")
+            post_cursor = (final.get(sid, {}).get(family) or {}).get("source_cursor")
+            if isinstance(pre_head, int) and isinstance(post_cursor, int) and post_cursor > pre_head:
+                advanced = True
+                break
+        if advanced:
+            cursor_advanced += 1
+
+    live_captured = int(telemetry.get("live_sources_captured", 0))
+    convergence: dict[str, Any] = {
+        "scope_count": manifest["total_scopes"],
+        "healthy_scope_count": len(hot_scope_records),
+        "processing_before_steady": before_steady,
         "processing_at_drain_start": drain_start,
         "processing_final": final,
-        "drained": ready_and_drained and bool(receipts) and _all_drained(final),
+        "drained": drained and _all_drained(final),
+        "cursor_advanced_scopes": cursor_advanced,
+        "live_cursors_advanced": True if live_captured == 0 else cursor_advanced > 0,
         "searchable": bool(by_scope and published)
         and all((counts[family] or 0) > 0 for counts in by_scope.values() for family in published),
         "search_hits": {family: sum(counts[family] or 0 for counts in by_scope.values()) for family in families},
         "search_hits_by_scope": by_scope,
         "isolation_hits": isolated_hits,
         "isolated": bool(isolated_hits) and all(hits == 0 for hits in isolated_hits.values()),
-        "idempotent": _recapture(call, corpus, receipts),
     }
+    if autonomous_drain_snapshot is not None and autonomous_drained is not None:
+        convergence["processing_after_autonomous_drain"] = autonomous_drain_snapshot
+        convergence["autonomous_drained"] = autonomous_drained
+    return convergence
 
 
-def _warmup(
-    client: httpx.Client,
-    proxy: str,
-    targets: Mapping[str, str],
-    directory: Path,
-    caps: Mapping[Path, int],
-    redactor: Redactor,
-) -> dict[str, Any]:
-    provider = _stats(client, proxy, "provider")
-    fault = _stats(client, proxy, "fault")
-    server = analyze_server_logs(list(caps), max_bytes_by_path=caps, redactor=redactor)
-    readiness = summarize_readiness(_rows(directory / "readiness.jsonl"))
-    errors = sum(row["phase"] == "warmup" for row in _rows(directory / "client_http_errors.jsonl"))
-    clean = (
-        provider.get("requests_total", 0) > 0
-        and not provider.get("unsupported_schemas")
-        and not any(int(status) >= 400 and count for status, count in provider.get("statuses", {}).items())
-        and not _fault_observed({}, fault)
-        and fault.get("profile") == "none"
-        and all(readiness.get(target, {}).get("ready") and not readiness[target].get("down") for target in targets)
-        and not (errors or server["db_lock_errors"] or server["worker_crashes"] or server["log_leaks"])
-        and not any(int(status) >= 400 and count for status, count in server["http_statuses"].items())
+def _has_fault(parsed: Mapping[str, Any]) -> bool:
+    return (
+        str(parsed["pc_fault_profile"]) != "none"
+        or bool(parsed["pc_kill_worker"])
+        or int(parsed["pc_db_latency_ms"]) > 0
     )
-    return {"clean": clean, "provider": provider, "fault": fault, "readiness": readiness, "server_logs": server}
 
 
 def _drive(
     stack: ExitStack,
     client: httpx.Client,
-    spec: ExperimentSpec,
+    config_path: Path,
+    parsed: Mapping[str, Any],
     directory: Path,
     paths: Sequence[Path],
     checkpoints: dict[str, dict[Path, int]],
     summary: dict[str, Any],
     redactor: Redactor,
+    *,
+    role_mode: str,
+    database_url: str | None,
+    auth_bundle: Mapping[str, Any] | None,
+    extra_locust_args: Sequence[str],
+    allow_remote_migrate: bool,
 ) -> None:
+    families = tuple(parsed["families"])
+    seed = int(parsed["pc_seed"])
+    admin_headers = {"Authorization": f"Bearer {auth_bundle['admin_token']}"} if auth_bundle is not None else None
+
     _phase(directory, "boot")
-    proxy, targets, worker_parent = _boot(stack, client, spec, directory)
-    call = _call(client, targets["api"], directory, summary, redactor)
-    workload, phases = spec.workload, spec.phases
-    corpus = load_corpus(workload.corpus_dir, seed_tasks=workload.seed_tasks)
-    plans = corpus.plan(
-        workload.seed,
-        agents=workload.agents,
-        scopes_per_agent=workload.scopes_per_agent,
-        sources_per_scope=workload.sources_per_scope,
-        poison_ratio=workload.poison_ratio,
-        run_tag=f"seed{workload.seed}",
+    proxy, targets, worker_parent = _boot(
+        stack,
+        client,
+        parsed,
+        directory,
+        role_mode=role_mode,
+        database_url=database_url,
+        auth_bundle=auth_bundle,
+        allow_remote_migrate=allow_remote_migrate,
     )
-    summary["planned_scopes"] = len(plans)
+    call = _call(client, targets["api"], directory, summary, redactor, headers=admin_headers)
 
-    _phase(directory, "warmup")
+    _phase(directory, "seed")
+    manifest = seed_environment(
+        targets["api"],
+        config=parsed,
+        directory=directory,
+        admin_token=auth_bundle["admin_token"] if auth_bundle else None,
+        admin_principal_id=auth_bundle["admin_principal_id"] if auth_bundle else None,
+        user_principals=auth_bundle["user_principals"] if auth_bundle else (),
+    )
+    summary["seeding"] = {
+        "total_scopes": manifest["total_scopes"],
+        "hot_scopes": [s["scope_id"] for s in manifest["hot_scopes"]],
+        "direct_hot_scope_ids": manifest.get("direct_hot_scope_ids", []),
+        "referenced_hot_scope_ids": manifest.get("referenced_hot_scope_ids", []),
+        "seeded_reference_clean_ids": manifest.get("seeded_reference_clean_ids", []),
+        "clean_scope_ids": manifest["clean_scope_ids"],
+        "total_seeded_memories": manifest["total_seeded_memories"],
+        "authz_bindings_created": manifest["authz_bindings_created"],
+        "auth_mode": manifest["auth_mode"],
+    }
+    hot_scope_records = [
+        {"scope_id": s["scope_id"], "poison": False, "query_hint": "conversation"} for s in manifest["hot_scopes"]
+    ]
+    before_steady = _probe_scope_status(call, hot_scope_records, families)
+    proxy_before_steady = _stats(client, proxy, "provider")
+    fault_before_steady = _stats(client, proxy, "fault")
+
+    fault_active = _has_fault(parsed)
+    checkpoints["pre_fault" if fault_active else "pre_steady"] = _caps(paths)
+    _phase(directory, "fault" if fault_active else "steady")
+
+    fault_profile = str(parsed["pc_fault_profile"])
+    if fault_profile != "none":
+        _fault_mode(client, proxy, {"profile": fault_profile, "seed": seed})
+
+    locust_cmd = [
+        *_tool("locust", DEFAULT_LOCUST_SPEC),
+        "--config",
+        str(config_path),
+        "--headless",
+        "--host",
+        targets["api"],
+        "--exit-code-on-error",
+        "0",
+        "--csv",
+        str(directory / "locust"),
+        "--pc-manifest",
+        str(directory / "seed_manifest.json"),
+        "--pc-output-dir",
+        str(directory),
+        "--pc-phase-file",
+        str(directory / "phase"),
+        "--pc-seed",
+        str(seed),
+        *extra_locust_args,
+    ]
+    if auth_bundle is not None:
+        locust_cmd.extend(["--pc-token-file", str(auth_bundle["tokens_path"])])
+    if bg_url := targets.get("background"):
+        locust_cmd.extend(["--pc-background-url", bg_url])
+
     with ExitStack() as driver:
-        load = None
-        scripted = None
-        if workload.mode == "locust":
-            load = _start_locust(driver, spec, directory, targets)
-        else:
-            driver.enter_context(_observe_health(targets, directory, redactor))
-            scripted = Workload(
-                corpus,
-                plans,
-                families=workload.families,
-                phase=lambda: _current_phase(directory),
-                record_scope=lambda row: append_jsonl(directory / "scopes.jsonl", row),
-                record_capture=lambda row: append_jsonl(directory / "captures.jsonl", row),
-                poison_marker=workload.poison_marker,
-                reserve_for_fault=_has_fault(spec.fault),
-            )
-
-        deadline = time.monotonic() + phases.warmup_seconds
-        if scripted is not None:
-            scripted.run_scripted(call)
-        time.sleep(max(0, deadline - time.monotonic()))
-        checkpoints["warmup"] = _caps(paths)
-        summary["warmup"] = _warmup(client, proxy, targets, directory, checkpoints["warmup"], redactor)
-
-        _phase(directory, "fault")
-        config = {
-            f.name: getattr(spec.fault, f.name)
-            for f in fields(FaultSpec)
-            if f.name not in {"kill_worker", "db_latency_ms", "toxiproxy_url", "toxiproxy_name"}
-        }
-        _fault_mode(client, proxy, config | {"seed": workload.seed})
-        with _toxiproxy(client, spec) as latency:
-            deadline = time.monotonic() + phases.fault_seconds
-            if spec.fault.kill_worker:
-                worker_deadline = time.monotonic() + min(2, phases.fault_seconds / 2)
-                while not _kill_one_worker(worker_parent, workload.seed):
-                    if time.monotonic() >= worker_deadline:
-                        raise DrillError("no spawned Server worker was found during the fault window")  # noqa: TRY003
-                    time.sleep(0.05)
-                summary["workers_killed"] += 1
-            if scripted is not None:
-                scripted.run_scripted(call)
-            time.sleep(max(0, deadline - time.monotonic()))
-            checkpoints["fault"] = _caps(paths)
-            fault = _stats(client, proxy, "fault")
-            summary["fault_checkpoint"] = {"provider": _stats(client, proxy, "provider"), "fault": fault}
+        driver.enter_context(_observe_health(targets, directory, redactor, headers=admin_headers))
+        with _toxiproxy(
+            client,
+            toxiproxy_url=str(parsed.get("pc_toxiproxy_url") or "") or None,
+            toxiproxy_name=str(parsed.get("pc_toxiproxy_name") or "powercontext"),
+            db_latency_ms=int(parsed["pc_db_latency_ms"]),
+            database_url=database_url,
+        ) as latency:
+            locust_proc = _spawn(driver, locust_cmd, directory / "locust.log", _base_env())
+            if parsed["pc_kill_worker"]:
+                while locust_proc.poll() is None:
+                    if _kill_one_worker(worker_parent, seed):
+                        summary["workers_killed"] += 1
+                        break
+                    time.sleep(0.1)
+            locust_proc.wait()
+            summary["locust_exit_code"] = locust_proc.returncode
+            fault_after_steady = _stats(client, proxy, "fault")
             summary["fault_observed"] = (
-                latency or bool(summary["workers_killed"]) or _fault_observed(summary["warmup"]["fault"], fault)
+                latency or bool(summary["workers_killed"]) or _fault_observed(fault_before_steady, fault_after_steady)
             )
-            _fault_mode(client, proxy, {"profile": "none"})
-            _phase(directory, "drain")
-        if load is not None:
-            # Settle in-flight Locust requests before sampling the fixed scope set.
-            driver.close()
-            driver.enter_context(_observe_health(targets, directory, redactor))
-        scopes = list(_rows(directory / "scopes.jsonl"))
-        captures = list(_rows(directory / "captures.jsonl"))
-        summary["workload_coverage"] = _workload_coverage(plans, workload.families, scopes, captures)
-        drain_start, drained = _recover_and_drain(
-            call,
-            scopes,
-            workload.families,
-            timeout=phases.drain_timeout_seconds,
-            interval=phases.drain_poll_interval_seconds,
-        )
-    if load is not None:
-        summary["locust_exit_code"] = load.returncode
-    else:
-        summary["scripted_completed"] = True
+            checkpoints["fault" if fault_active else "steady"] = _caps(paths)
+            if fault_profile != "none":
+                _fault_mode(client, proxy, {"profile": "none"})
+
+        proxy_after_steady = _stats(client, proxy, "provider")
+        summary["proxy_steady"] = _proxy_delta(proxy_before_steady, proxy_after_steady)
+
+        _phase(directory, "drain")
+        drain_timeout = float(parsed["pc_drain_timeout_seconds"])
+        autonomous_snapshot: dict[str, dict[str, Any]] | None = None
+        autonomous_ok: bool | None = None
+        if parsed["pc_flush_mode"] == "never":
+            auto_families = tuple(f for f in families if f != "profile")
+            drain_start, auto_drained = _recover_and_drain(
+                call, hot_scope_records, auto_families, timeout=drain_timeout, interval=1.0, repeat_flush_families=set()
+            )
+            autonomous_snapshot = _probe_scope_status(call, hot_scope_records, families)
+            autonomous_ok = auto_drained and _all_drained({
+                sid: {f: autonomous_snapshot[sid][f] for f in auto_families} for sid in autonomous_snapshot
+            })
+            drained = autonomous_ok
+            if "profile" in families:
+                _, profile_drained = _recover_and_drain(
+                    call,
+                    hot_scope_records,
+                    ("profile",),
+                    timeout=min(drain_timeout, 30.0),
+                    interval=1.0,
+                    repeat_flush_families={"profile"},
+                )
+                drained = autonomous_ok and profile_drained
+        else:
+            drain_start, drained = _recover_and_drain(
+                call,
+                hot_scope_records,
+                families,
+                timeout=drain_timeout,
+                interval=1.0,
+                repeat_flush_families={"topic-memory", "memory", "profile"},
+            )
 
     _phase(directory, "freeze")
     checkpoints["freeze"] = _caps(paths)
-    _sample_metrics(client, targets, directory, "freeze", redactor)
-    summary["convergence"] = _verify_convergence(call, spec, corpus, scopes, captures, drain_start, drained)
-    # Search and isolation verification can make provider calls, so include those in the final stats.
+    _sample_metrics(client, targets, directory, "freeze", redactor, headers=admin_headers)
+    telemetry_path = directory / "locust_telemetry.json"
+    telemetry = json.loads(telemetry_path.read_text(encoding="utf-8")) if telemetry_path.is_file() else {}
+    summary["locust_telemetry"] = telemetry
+    summary["convergence"] = _verify_convergence(
+        call,
+        manifest,
+        hot_scope_records,
+        families,
+        before_steady=before_steady,
+        drain_start=drain_start,
+        autonomous_drain_snapshot=autonomous_snapshot,
+        autonomous_drained=autonomous_ok,
+        drained=drained,
+        seed=seed,
+        auth_bundle=auth_bundle,
+        telemetry=telemetry,
+    )
     summary["proxy"] = _stats(client, proxy, "provider")
     summary["fault"] = _stats(client, proxy, "fault")
 
 
-def _locust_requests(path: Path) -> int:
-    if path.is_file():
-        with path.open(encoding="utf-8", newline="") as stream:
-            for row in csv.DictReader(stream):
-                if row["Name"] == "Aggregated":
-                    return int(row["Request Count"])
-    return 0
-
-
-def run_experiment(spec: ExperimentSpec, directory: Path) -> dict[str, Any]:
-    """Run one drill in a new directory and persist a redacted report and summary."""
+def run_locust_config(
+    config_path: Path,
+    directory: Path,
+    *,
+    database_url: str | None = None,
+    role_mode: str | None = None,
+    extra_locust_args: Sequence[str] = (),
+    overrides: Mapping[str, Any] | None = None,
+    baseline_path: Path | None = None,
+    allow_remote_migrate: bool = False,
+) -> dict[str, Any]:
+    """Orchestrate a native Locust ``.conf`` drill with disposable Server, seeder, proxy, and Oracle."""
+    config_path = config_path.resolve()
     directory = directory.resolve()
+    parsed, normalized_locust_args = apply_cli_overrides(
+        parse_locust_conf(config_path),
+        list(extra_locust_args),
+        explicit_overrides=dict(overrides or {}),
+    )
+    effective_role = role_mode or str(parsed["pc_role_mode"])
+    if effective_role == "split" and not database_url:
+        raise ValueError("split roles require a database URL (pass --database-url or override with --role-mode all)")  # noqa: TRY003
+    if int(parsed["pc_db_latency_ms"]) > 0 and not database_url:
+        raise ValueError("pc-db-latency-ms > 0 requires a database URL")  # noqa: TRY003
+
     directory.mkdir(mode=0o700, parents=True, exist_ok=False)
     paths = [directory / "server-api.log", directory / "server-background.log"]
-    redactor = Redactor((urlsplit(spec.database_url or "").password or "",))
-    scenario = asdict(spec)
-    scenario.pop("database_url")
-    for axis, keys in (
-        ("workload", ("corpus_dir",)),
-        ("provider", ("upstream_url", "cassette_path")),
-        ("fault", ("toxiproxy_url",)),
-    ):
-        for key in keys:
-            scenario[axis].pop(key)
+    secrets = [pw] if (pw := urlsplit(database_url or "").password) else []
+    auth_bundle = (
+        generate_auth_identities(directory, int(parsed["pc_identities"]), int(parsed["pc_seed"]))
+        if parsed["pc_auth_mode"] == "enforced"
+        else None
+    )
+    if auth_bundle is not None:
+        secrets.extend(auth_bundle["secrets"])
+    redactor = Redactor(secrets)
+
+    scenario = _build_scenario(config_path, parsed, effective_role=effective_role, database_url=database_url)
     summary: dict[str, Any] = {
         "scenario": scenario,
-        "seed": spec.workload.seed,
+        "seed": int(parsed["pc_seed"]),
         "workers_killed": 0,
         "fault_observed": False,
         "runner_requests": 0,
-        "scripted_completed": False,
         "locust_exit_code": None,
     }
     checkpoints: dict[str, dict[Path, int]] = {}
     try:
-        with httpx.Client(timeout=4, trust_env=False) as client, ExitStack() as stack:
+        with httpx.Client(timeout=15.0, trust_env=False) as client, ExitStack() as stack:
             try:
-                _drive(stack, client, spec, directory, paths, checkpoints, summary, redactor)
+                _drive(
+                    stack,
+                    client,
+                    config_path,
+                    parsed,
+                    directory,
+                    paths,
+                    checkpoints,
+                    summary,
+                    redactor,
+                    role_mode=effective_role,
+                    database_url=database_url,
+                    auth_bundle=auth_bundle,
+                    extra_locust_args=normalized_locust_args,
+                    allow_remote_migrate=allow_remote_migrate,
+                )
             finally:
                 if "freeze" not in checkpoints:
                     checkpoints["freeze"] = _caps(paths)
-    except (DrillError, httpx.HTTPError, OSError, ValueError, psutil.Error, subprocess.SubprocessError) as error:
-        summary["runner_error"] = str(error) if isinstance(error, DrillError) else type(error).__name__
+    except (
+        DrillError,
+        httpx.HTTPError,
+        OSError,
+        ValueError,
+        RuntimeError,
+        psutil.Error,
+        subprocess.SubprocessError,
+    ) as error:
+        summary["runner_error"] = str(error) if isinstance(error, (DrillError, RuntimeError)) else type(error).__name__
 
     summary["phase_log_bytes"] = {
         phase: {path.name: size for path, size in sizes.items()} for phase, sizes in checkpoints.items()
@@ -825,13 +1133,14 @@ def run_experiment(spec: ExperimentSpec, directory: Path) -> dict[str, Any]:
     summary["readiness"] = summarize_readiness(_rows(directory / "readiness.jsonl"))
     summary["metrics"] = summarize_metrics_timeline(_rows(directory / "metrics_timeline.jsonl"))
     summary["client_http"] = summarize_client_statuses(_rows(directory / "client_http_errors.jsonl"))
+    summary["expected_http"] = summarize_client_statuses(_rows(directory / "expected_http_statuses.jsonl"))
     summary["response_leaks"] = sum(1 for _ in _rows(directory / "response_leaks.jsonl"))
-    summary["locust_requests"] = _locust_requests(directory / "locust_stats.csv")
-    summary["total_requests"] = (
-        summary["locust_requests"] if spec.workload.mode == "locust" else summary["runner_requests"]
-    )
+    summary["locust_stats"] = summarize_locust_stats(directory / "locust_stats.csv")
+    summary["total_requests"] = int((summary["locust_stats"].get("aggregated") or {}).get("requests") or 0)
+    summary["backlog_timeline"] = summarize_backlog_timeline(_rows(directory / "backlog_timeline.jsonl"))
+    summary["flush_windows"] = summarize_flush_windows(_rows(directory / "flush_windows.jsonl"))
     summary["invariants"] = evaluate_invariants(summary)
-    if spec.provider.mode == "replay":
+    if parsed["pc_provider_mode"] == "replay":
         statuses = summary.get("proxy", {}).get("statuses", {})
         misses = statuses.get("424", 0) if statuses else None
         summary["replay_misses"] = misses
@@ -841,6 +1150,9 @@ def run_experiment(spec: ExperimentSpec, directory: Path) -> dict[str, Any]:
             "status": "pass" if misses == 0 else "fail",
         })
     summary = redactor.data(summary)
+    baseline = (
+        json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path and baseline_path.is_file() else None
+    )
     (directory / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    (directory / "report.md").write_text(render_suite_report([summary], redactor=redactor), encoding="utf-8")
+    (directory / "report.md").write_text(render_report(summary, baseline=baseline, redactor=redactor), encoding="utf-8")
     return summary

@@ -1,84 +1,57 @@
 # Chaos and load drills
 
-Black-box load, fault-injection, and replay drills against a real PowerContext Server using only public HTTP endpoints, `/health/ready`, `/metrics`, and structured Server logs. Workloads default to the repository's public LoCoMo corpus and are seeded (`--seed`) for repeatable runs.
+Black-box scale, fault-injection, and replay drills against a real PowerContext Server driven by standard Locust configuration files (`configs/*.conf`) and public HTTP endpoints, `/health/ready`, `/metrics`, and structured Server logs.
 
 ## Quick start
 
 Run from the repository root (requires `uv`, loopback networking, and POSIX process groups; `mitmproxy` and `locust` are launched pinned via `uvx`):
 
 ```bash
-# Baseline control drill (disposable local SQLite Server)
-uv run --locked python -m evaluation.performance.chaos --preset control --seed 42
+# Local SQLite smoke baseline (default --config chaos-control)
+uv run --locked python -m evaluation.performance.chaos
 
-# Full single-fault ablation matrix
-uv run --locked python -m evaluation.performance.chaos --ablation-suite --seed 42
+# Full-pipeline split-role OceanBase drill with baseline comparison
+CHAOS_DATABASE_URL="mysql+aoceanbase://..." \
+uv run --locked python -m evaluation.performance.chaos \
+  --config scale-full-pipeline --allow-remote-migrate --baseline ./baseline/summary.json
 
-# Multi-agent scale preset (40 agents x 5 scopes = 200 scopes, 60 workers)
-uv run --locked python -m evaluation.performance.chaos --preset scale-topic-60w --seed 42
+# Override Locust load or any --pc-* option on the command line
+uv run --locked python -m evaluation.performance.chaos \
+  --config chaos-control --users 12 --run-time 30s --tags prepare-multi search-hybrid \
+  --pc-fault-profile burst_429_503 --pc-seed 42
 ```
 
 Each run writes `summary.json` and `report.md` (pass `--output-dir` to keep artifacts at a chosen path) and exits nonzero if any required invariant fails.
 
-## Design
+## Presets (`configs/*.conf`)
 
-Drills compose four independent axes across a five-phase lifecycle (`boot → warmup → fault → recover & drain → freeze & verify`):
+All presets are standard Locust INI-like `.conf` files paired with the modular `FastHttpUser` classes in `users.py` (`IngestUser`, `PrepareContextUser`, `SearchAndTagUser`, `BackgroundPipelineUser`, `GovernanceAndProbeUser`). PowerContext deployment, seeding, provider, and fault knobs are registered as native `--pc-*` Locust CLI options via `events.init_command_line_parser`.
 
-| Axis | Role |
+| Config | Focus |
 | --- | --- |
-| **Workload** | Drives public REST traffic (`locust` for concurrent multi-agent load, `scripted` for sequential replay) from a deterministic `--seed` plan. |
-| **Provider** | Answers OpenAI-compatible HTTP calls via `synthetic` (`deep` or `shallow`), `record` (proxy + save cassette), or offline `replay` (HTTP 424 on miss). |
-| **Fault** | Injects one failure during the fault window only: provider latency/429-503/truncation/malformed/poison-pill, a spawned worker kill, or DB latency via Toxiproxy. |
-| **Oracle** | Freezes logs and metrics before shutdown and checks three layers: experiment validity (Layer 0), HTTP/readiness/redaction safety (Layer 1), and post-drain convergence, recall, isolation, and idempotency (Layer 2). |
+| `chaos-control.conf` | Lightweight local SQLite smoke baseline (`auth=disabled`, `role=all`) |
+| `scale-full-pipeline.conf` | Full 4-family + Dream + Multi-Bearer Authz (allow/403 deny) + populated direct/multi-scope `prepare_context` + batch ingest + window flushes + multi-candidate/topic latency |
+| `scale-heavy-scope.conf` | Heavy per-scope memories/tags (200 × 4), 120 scopes (6 hot / 114 clean), high Authz binding cardinality, and concurrent tag churn |
+| `scale-sustained-ingest.conf` | Autonomous background scheduling (`pc-flush-mode = never`) for `topic-memory`, `memory`, and `experience` (plus shutdown drain for cron-only `profile`), `one_pass` atomic memory mode, and fixed-window per-family `B(t)` backlog trend |
 
-## Presets
+## Standalone Locust
 
-Ablation presets (run together with `--ablation-suite`):
-
-| Preset | Fault injected (vs `control`) |
-| --- | --- |
-| `control` | None (steady-state baseline) |
-| `truncation` | Truncated model output (`finish_reason=length`) |
-| `slow-input` | Request-size-proportional model latency |
-| `poison-pill` | Truncation on 30% poisoned scopes; healthy scopes stay clean |
-| `burst-429-503` | Deterministic provider 429 / 503 bursts |
-| `kill-worker` | `SIGKILL` one spawned worker child during the fault window |
-
-Scale presets (`--help` lists all axis override flags):
-
-| Preset | Scale (agents × scopes × sources) | Worker cap | Window | Families |
-| --- | --- | ---: | ---: | --- |
-| `scale-topic-60w` | 40 × 5 × 6 | 60 | 10 | `topic-memory` |
-| `scale-window10-60w` | 30 × 5 × 6 | 60 | 10 | `topic-memory`, `memory` |
-| `scale-window1-60w` | 30 × 5 × 6 | 60 | 1 | `topic-memory`, `memory` |
-| `scale-multi-family-poison` | 25 × 5 × 4 | 20 | 4 | All four (30% poisoned) |
-
-## Record and replay
-
-Record real upstream responses once with a fixed `--seed`, stop the upstream, and replay offline against a fresh Server (set `CHAOS_UPSTREAM_API_KEY` if the upstream requires auth):
+Any `.conf` file can also be executed directly against an existing Server (single-process mode; pass `--pc-manifest` / `--pc-token-file` for pre-seeded topology, Dream, or enforced Multi-Bearer servers):
 
 ```bash
-uv run --locked python -m evaluation.performance.chaos \
-  --preset replay-regression --seed 42 --provider-mode record \
-  --upstream-url http://127.0.0.1:8080 --cassette-path ./cassette.jsonl
-
-uv run --locked python -m evaluation.performance.chaos \
-  --preset replay-regression --seed 42 --provider-mode replay \
-  --cassette-path ./cassette.jsonl
+uvx --from locust==2.47.0 locust \
+  --config evaluation/performance/chaos/configs/chaos-control.conf \
+  --host http://127.0.0.1:8000 --tags prepare-multi search-hybrid
 ```
 
-Replay never contacts an upstream and returns HTTP 424 on any miss. Fault profiles compose identically on top of `replay` (for example, adding `--fault-profile burst_429_503`).
+## Fault injection and record/replay
 
-## Split roles and OceanBase
+Pass `--pc-*` overrides (or set them in a `.conf` file):
 
-Point `CHAOS_DATABASE_URL` (or `--database-url`) at a disposable OceanBase database and run with `--role-mode split`:
-
-```bash
-CHAOS_DATABASE_URL="mysql+aoceanbase://..." \
-uv run --locked python -m evaluation.performance.chaos \
-  --preset control --role-mode split --seed 42
-```
-
-To add database latency during the fault window, route the disposable DSN through a Toxiproxy listener named `powercontext` and pass `--toxiproxy-url <api-url> --db-latency-ms <ms>`.
+- **Provider faults**: `--pc-fault-profile {none,output_truncated,malformed_json,slow_rt_by_input_size,burst_429_503,mixed_poison_pill}`
+- **Worker crash**: `--pc-kill-worker true` (`SIGKILL` one spawned Server worker during load)
+- **DB latency**: route `CHAOS_DATABASE_URL` through a Toxiproxy listener and pass `--pc-toxiproxy-url <api-url> --pc-db-latency-ms <ms>`
+- **Record / replay**: `--pc-provider-mode record --pc-upstream-url <url> --pc-cassette-path ./cassette.jsonl` (set `CHAOS_UPSTREAM_API_KEY` if needed), then `--pc-provider-mode replay --pc-cassette-path ./cassette.jsonl` (offline; returns HTTP 424 on miss)
 
 ## Scope
 
