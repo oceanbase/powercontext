@@ -40,6 +40,7 @@ mod metrics;
 mod middleware;
 #[cfg(test)]
 mod mixed_subscription_fixture;
+mod models;
 mod otlp;
 mod proxy;
 mod shutdown;
@@ -65,6 +66,8 @@ pub struct AppState {
     pub evidence: Arc<dyn EvidenceSink>,
     telemetry: Arc<telemetry::Telemetry>,
     pub api_key: Option<String>,
+    /// Explicit OpenAI-compatible upstream for `GET /gateway/v1/models`.
+    pub(crate) models_upstream: Option<models::ModelsUpstream>,
     /// 是否调 prepare 注入上下文（默认关）。
     pub injection: Injection,
     /// Responses 入口是否注入：默认跟随 injection，
@@ -256,11 +259,16 @@ async fn main() {
     let (legacy_default_chat, legacy_default_responses) = legacy_subscription_kind
         .map(pc_gateway_auth::Subscription::default_targets)
         .unwrap_or(("http://127.0.0.1:9000/v1/chat/completions", ""));
-    let legacy_upstream_chat = std::env::var("PC_GATEWAY_UPSTREAM_URL_CHAT")
+    let legacy_explicit_chat = std::env::var("PC_GATEWAY_UPSTREAM_URL_CHAT")
         .or_else(|_| std::env::var("PC_GATEWAY_UPSTREAM_URL"))
-        .unwrap_or_else(|_| legacy_default_chat.into());
-    let legacy_upstream_responses = std::env::var("PC_GATEWAY_UPSTREAM_URL_RESPONSES")
-        .unwrap_or_else(|_| legacy_default_responses.into());
+        .ok();
+    let legacy_explicit_responses = std::env::var("PC_GATEWAY_UPSTREAM_URL_RESPONSES").ok();
+    let legacy_upstream_chat = legacy_explicit_chat
+        .clone()
+        .unwrap_or_else(|| legacy_default_chat.into());
+    let legacy_upstream_responses = legacy_explicit_responses
+        .clone()
+        .unwrap_or_else(|| legacy_default_responses.into());
     if let Some(kind) = legacy_subscription_kind {
         let valid = (!legacy_upstream_responses.is_empty() || !legacy_upstream_chat.is_empty())
             && (legacy_upstream_responses.is_empty()
@@ -422,6 +430,41 @@ async fn main() {
     // Enable Core resolution only after required target binding was confirmed.
     let core_link = core_link.with_target_resolution(target_posture == TargetPosture::Bound);
     let custom_channels = configured_channels.is_some();
+    let upstream_chat_api_key = std::env::var("PC_GATEWAY_UPSTREAM_API_KEY_CHAT")
+        .or_else(|_| std::env::var("PC_GATEWAY_UPSTREAM_API_KEY"))
+        .ok();
+    let upstream_responses_api_key = std::env::var("PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES")
+        .or_else(|_| std::env::var("PC_GATEWAY_UPSTREAM_API_KEY"))
+        .ok();
+    // Discovery has no selected channel. Keep the legacy explicit-upstream
+    // behavior, but never proxy with a legacy credential in named-channel mode.
+    let models_client = {
+        let builder = match &upstream_proxy {
+            Some(Some(proxy)) => reqwest::Client::builder().no_proxy().proxy(proxy.clone()),
+            Some(None) => reqwest::Client::builder().no_proxy(),
+            None => reqwest::Client::builder(),
+        };
+        builder
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .http1_only()
+            .pool_max_idle_per_host(0)
+            .timeout(Duration::from_secs(30))
+            .build()
+            .expect("models HTTP client build")
+    };
+    let models_upstream =
+        (!custom_channels && !target_binding_required && legacy_subscription_kind.is_none())
+            .then(|| {
+                models::ModelsUpstream::new(
+                    legacy_explicit_chat.as_deref(),
+                    legacy_explicit_responses.as_deref(),
+                    upstream_chat_api_key.as_deref().unwrap_or_default(),
+                    upstream_responses_api_key.as_deref().unwrap_or_default(),
+                    models_client,
+                )
+            })
+            .flatten();
     let mut pending: Vec<(ChannelConfig, Option<pc_gateway_auth::SubscriptionAuth>)> = Vec::new();
     match configured_channels {
         Some(configs) => {
@@ -480,12 +523,8 @@ async fn main() {
                 upstream_url_chat: Some(legacy_upstream_chat),
                 upstream_url_responses: Some(legacy_upstream_responses),
                 upstream_api_key: None,
-                upstream_api_key_chat: std::env::var("PC_GATEWAY_UPSTREAM_API_KEY_CHAT")
-                    .or_else(|_| std::env::var("PC_GATEWAY_UPSTREAM_API_KEY"))
-                    .ok(),
-                upstream_api_key_responses: std::env::var("PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES")
-                    .or_else(|_| std::env::var("PC_GATEWAY_UPSTREAM_API_KEY"))
-                    .ok(),
+                upstream_api_key_chat: upstream_chat_api_key,
+                upstream_api_key_responses: upstream_responses_api_key,
                 subscription_credentials: None,
                 models: None,
             };
@@ -633,6 +672,7 @@ async fn main() {
         ),
         evidence,
         api_key,
+        models_upstream,
         injection: injection_mode(
             std::env::var("PC_GATEWAY_INJECTION").ok().as_deref(),
             std::env::var("PC_GATEWAY_CORE_UDS").is_ok(),
@@ -904,6 +944,9 @@ fn router(state: Arc<AppState>, proxy_state: proxy::ProxyState) -> Router {
         )
         .route("/gateway/v1/responses", post(ingress::responses))
         .route("/gateway/v1/extract", post(ingress::extract))
+        .route("/gateway/v1/models", get(models::list))
+        .route("/v1/models", get(models::list))
+        .route("/models", get(models::list))
         .fallback(proxy::fallback)
         .with_state((state, proxy_state))
 }

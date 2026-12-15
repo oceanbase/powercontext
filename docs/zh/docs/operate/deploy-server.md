@@ -75,6 +75,7 @@ powercontext server run --env-file /etc/powercontext/powercontext.env
 > 环境文件可能包含供应商凭据或 Bearer Token，请限制仅运维账号可读。
 
 - **配置模板与参数**：`config init` 生成不含模型的基础配置。完整推理配置见[启用提取与向量搜索](../get-started/configure-models.md)，全量参数见[配置选项](configuration.md)。
+- **OpenBLAS 线程默认值**：`server run` 和启动的 Artifact Worker 默认将 OpenBLAS 限制为单线程；若进程环境或环境文件中显式设置了 `OPENBLAS_NUM_THREADS`（或 `OMP_NUM_THREADS` 等 OpenBLAS 支持的变量），则以显式设置为准。导入 SDK 不会修改宿主进程环境。
 - **模型缺失提示**：未同时配置 generation 与 embedding 模型时，启动或安装输出会提示受影响的制品功能范围。
 
 ## 监听 Unix domain socket
@@ -173,7 +174,7 @@ PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
 
 - `login` 命令同样支持 `copilot` 与 `kimi`，创建 `0600` 权限新文件（拒绝覆盖已有文件，重新授权请换新路径）。HTTP 渠道仅接受受支持的 HTTPS 端点，出错或投递不确定时不会自动重放请求。
 - 各渠道约束：`gemini` 关闭 Gateway 上下文注入；`claude` CLI 仅支持单轮新文本请求且要求非 `enforcing` Core 部署；`codex` 端点不强制输出 Token 上限（若 Core 策略强制要求该上限可能会暂缓请求）。详见 [Gateway OAuth 订阅](https://github.com/oceanbase/powercontext/blob/master/gateway/SUBSCRIPTIONS.md)。
-- **多渠道配置**：一个 Gateway 进程也可同时服务多个 API-key 服务商和订阅渠道。将 `PC_GATEWAY_CHANNELS` 设为 JSON 数组，或将 `PC_GATEWAY_CHANNELS_FILE` 设为 JSON 文件。每一项包含 `id`、可选的 `profile`、endpoint、服务端凭据、可选的 `adapter`（默认 `api_key`，也可为订阅名称）以及可选的 `models` 别名映射。通过 `X-PowerContext-Channel: <id>` 或 `channel/model` 形式的模型 ID 选择渠道；未显式选择时，先使用唯一匹配的别名，再使用 `PC_GATEWAY_DEFAULT_CHANNEL`。多个渠道映射同一模型名，或含斜杠的字面别名与渠道限定模型名指向不同上游时，返回 `ambiguous_model`；请用请求头显式选择渠道。会话标识按命名渠道隔离，同一会话的后续请求应继续使用原渠道。选中渠道的 endpoint、模型转换、adapter、凭据和 Core profile 同时用于两阶段检查与上游发送。旧的 `PC_GATEWAY_SUBSCRIPTION` 配置仍等价于单渠道配置。文档结构和优先级见 [多渠道](https://github.com/oceanbase/powercontext/blob/master/gateway/SUBSCRIPTIONS.md#multiple-channels)。
+- **多渠道配置**：一个 Gateway 进程也可同时服务多个 API-key 服务商和订阅渠道。将 `PC_GATEWAY_CHANNELS` 设为 JSON 数组，或将 `PC_GATEWAY_CHANNELS_FILE` 设为 JSON 文件。每一项包含 `id`、可选的 `profile`、endpoint、服务端凭据、可选的 `adapter`（默认 `api_key`，也可为订阅名称）以及可选的 `models` 别名映射。通过 `X-PowerContext-Channel: <id>` 或 `channel/model` 形式的模型 ID 选择渠道；未显式选择时，先使用唯一匹配的别名，再使用 `PC_GATEWAY_DEFAULT_CHANNEL`。多个渠道映射同一模型名，或含斜杠的字面别名与渠道限定模型名指向不同上游时，返回 `ambiguous_model`；请用请求头显式选择渠道。会话标识按命名渠道隔离，同一会话的后续请求应继续使用原渠道。选中渠道的 endpoint、模型转换、adapter、凭据和 Core profile 同时用于两阶段检查与上游发送。旧的 `PC_GATEWAY_SUBSCRIPTION` 配置仍等价于单渠道配置。命名渠道模式下，`GET /gateway/v1/models` 返回空模型列表，不会查询旧配置指定的上游。文档结构和优先级见 [多渠道](https://github.com/oceanbase/powercontext/blob/master/gateway/SUBSCRIPTIONS.md#multiple-channels)。
 - 请勿在未设置递归隔离边界时，将 Core 内部模型生成流量导回自动召回或采集对话的 Gateway。
 
 ### Gateway 请求 Scope
@@ -226,6 +227,8 @@ PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
 - **插入位置与检查**：Responses 入口插在首条 `developer` 消息后（无则插在首条用户消息前）；Chat 入口追加至首条 `system` 消息（无则插在首条用户消息前）。指令文本作为缓存前缀的一部分经 Core 检查，与上下文注入相互独立。
 
 ### 流式回复
+
+向 `/gateway/v1/responses` 发送后台请求时，请省略 `stream` 或将其设为 `false`。同时设置 `background: true` 和 `stream: true` 时，Gateway 会在联系上游之前返回 HTTP 400。`queued` 或 `in_progress` 状态的响应不会生成已完成回合的 Source。
 
 默认情况下，Gateway 在回复完整且 `before_release` 准许之后才交付。流式客户端要等模型全部生成完，才一次收到整段流。
 

@@ -304,6 +304,7 @@ async fn run_mixed_gateway_fixture(active: usize) {
         .collect();
     let evidence = Arc::new(pc_gateway_evidence::NoopEvidenceSink);
     let state = AppState {
+        models_upstream: None,
         telemetry: Arc::new(crate::telemetry::Telemetry::new(
             evidence.clone(),
             None,

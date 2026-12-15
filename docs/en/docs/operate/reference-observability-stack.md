@@ -179,6 +179,11 @@ after confirming no operation is running. Select free `--grafana-port`/`--gatewa
 status and retry up after fixing the cause. Package upgrades do not silently replace deployed configuration; incompatible
 template versions fail explicitly and require the matching version to manage that deployment.
 
+To upgrade Grafana in an existing CLI-managed stack, back up the deployed `compose.yaml` and the Grafana data volume.
+Copy only the `services.grafana.image` value, including the tag and SHA256 digest, from the new package's
+`powercontext/observability/resources/compose.yaml` into the deployed `compose.yaml`. Run `powercontext observability up`
+and check the version at `/api/health` on the Grafana URL printed by the CLI.
+
 Server-owned JSON files preserve console output and use independent process files. Each file rotates at 10 MiB with
 three backups; startup prunes to at most 64 process file groups (nominally 2.5 GiB; live processes can recreate pruned
 files, so this is not a strict disk quota). Write and OTLP log-export failures do not alter business results. The
