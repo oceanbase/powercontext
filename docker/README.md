@@ -1,4 +1,4 @@
-# PowerContext Server container
+# PowerContext Server and Gateway containers
 
 Build the image from the repository root:
 
@@ -96,6 +96,201 @@ TLS-terminating proxy and enable enforced Access Control with
 `POWERCONTEXT_SERVER_ACCESS_MODE=enforced` and `POWERCONTEXT_SERVER_AUTH_TOKEN=...`; in enforced mode the
 opt-in is no longer required.
 
+## Gateway image
+
+`docker/gateway.Dockerfile` packages the released `pc-gateway` executable on `gcr.io/distroless/cc-debian12`. It does
+not compile Rust, so the image runs the same binary, version string and SHA256 as the Release archive. The image has no
+shell or package manager, runs as UID/GID `10001:10001` like the Server image, listens on `0.0.0.0:8787` and requires
+`PC_GATEWAY_API_KEY` because the listener is not loopback. It has no Docker health check; probe `GET /healthz` from
+outside the container.
+
+Build it from the Linux archives of a published Release. Verification runs the extracted binary, so on a host that is
+not Linux on the same architecture, run it inside a Linux container of the target platform:
+
+```bash
+version=1.6.3
+git fetch https://github.com/oceanbase/powercontext.git tag "powercontext-v${version}"
+commit=$(git rev-parse "powercontext-v${version}^{commit}")
+gh release download "powercontext-v${version}" --repo oceanbase/powercontext --dir dist/gateway-release \
+  --pattern "powercontext-gateway-${version}-*-unknown-linux-gnu.tar.gz*"
+rm -rf dist/gateway-image   # verify --extract-to requires a new directory
+mkdir -p dist/gateway-image
+for pair in amd64:x86_64-unknown-linux-gnu arm64:aarch64-unknown-linux-gnu; do
+  arch=${pair%%:*} target=${pair#*:}
+  docker run --rm --platform "linux/${arch}" --user "$(id -u):$(id -g)" \
+    --volume "$PWD:/src:ro" --volume "$PWD/dist/gateway-image:/out" \
+    python:3.11-slim-bookworm python3 -I /src/scripts/gateway_distribution.py verify \
+    --version "${version}" --commit "${commit}" --target "${target}" \
+    --directory /src/dist/gateway-release --extract-to "/out/${arch}"
+done
+```
+
+`verify` checks the archive checksum, its manifest and the binary's `--version` identity before extracting into
+`dist/gateway-image/<arch>/`. Running the other architecture's container needs QEMU emulation; to build only the host
+architecture, keep one entry in the loop and one `--platform` value below. The repository's `.dockerignore` excludes
+`dist/`, so the extraction directory, not the repository root, is the build context:
+
+```bash
+docker buildx build \
+  --file docker/gateway.Dockerfile \
+  --platform linux/amd64,linux/arm64 \
+  --build-arg "POWERCONTEXT_VERSION=${version}" \
+  --build-arg "POWERCONTEXT_SOURCE_REVISION=${commit}" \
+  --tag "ghcr.io/oceanbase/powercontext-gateway:${version}" \
+  dist/gateway-image
+```
+
+The Dockerfile has no `RUN` step, so both platforms build on one machine without emulation. A multi-platform result
+must be pushed with `--push` or exported with `--output`; for a single platform, add `--load` to use it locally. Check
+the result with `docker run --rm ghcr.io/oceanbase/powercontext-gateway:${version} --version`.
+
+## Run Core and Gateway with Docker Compose
+
+`docker/compose.yaml` runs the Server (Core) and the Gateway as two containers on one host. Core listens only on
+`/run/powercontext/core.sock` and publishes no port. The Gateway publishes the single entry point, serves the
+`/gateway/*` model routes and forwards every other request, including the API, MCP and Dashboard, to Core over that
+socket. Both containers run as `10001:10001` and share the `pc-run` volume, a memory-backed tmpfs owned by that user
+with mode `0700`, which satisfies Core's private-directory check. Data stays in the `pc-data` volume.
+
+Run Compose from the `docker/` directory so it reads `docker/.env` and an optional `docker/compose.override.yaml`.
+`docker/.gitignore` keeps the override file and the default backup directory out of commits.
+
+> **Build the Gateway image first.** Until a registry publishes `powercontext-gateway`, `docker compose up` cannot pull
+> it. Build and tag it locally as described in [Gateway image](#gateway-image) before starting the stack.
+
+
+```bash
+cd docker
+cp .env.example .env
+# Set PC_GATEWAY_API_KEY and the upstream provider in .env.
+docker compose up -d
+curl --fail http://127.0.0.1:8787/healthz
+curl --fail http://127.0.0.1:8787/v1/server-info
+```
+
+The Gateway starts only after Core reports healthy through the socket. The first start initializes embedded seekdb and
+can take several minutes; the Core health check allows up to ten minutes, and `docker compose up -d` waits for it.
+Later starts with existing data are much faster. `/v1/server-info` through the Gateway returns the Core identity, which
+confirms the whole chain.
+
+`.env` only feeds variable substitution. Each service forwards the keys listed in its `environment:` section. A key
+listed without a value takes its value from `.env` or from the shell that runs `docker compose`, and stays unset in the
+container when neither defines it. Gateway provider keys therefore never reach Core. A key set to an empty value is
+passed as an empty string, which the Server treats as a real setting, so give every uncommented key a value.
+To pass other settings, add them in `compose.override.yaml`; give `core` and `migrate` the same Core settings so a
+migration plan is reviewed against the running configuration:
+
+```yaml
+services:
+  core:
+    environment:
+      POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL_SETTINGS: '{"temperature": 0}'
+  migrate:
+    environment:
+      POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL_SETTINGS: '{"temperature": 0}'
+```
+
+The Gateway publishes `127.0.0.1:8787` by default. It forwards Core requests with the client's own credentials, and the
+Gateway key protects only the model routes. Before changing `PC_GATEWAY_BIND` to a non-loopback address, set
+`POWERCONTEXT_SERVER_ACCESS_MODE=enforced` and `POWERCONTEXT_SERVER_AUTH_TOKEN`, give the Gateway a Core credential
+in `PC_GATEWAY_CORE_TOKEN`, and terminate TLS in front of the port. See
+[Gateway authentication boundaries](../docs/en/docs/operate/deploy-server.md#gateway-authentication-boundaries).
+
+### Choose an image registry
+
+Both images use the `PC_IMAGE_REGISTRY` prefix, so one line in `.env` switches the source:
+
+- `ghcr.io/oceanbase`: the default.
+- `docker.io/oceanbase`: also follows the Docker daemon's `registry-mirrors` setting.
+- `quay.io/oceanbase`.
+- A GHCR pull-through mirror you trust, such as `your-ghcr-mirror.example.com/oceanbase`.
+
+Run `docker compose pull` after changing it. The Gateway image must exist under the same prefix and version; until a
+registry provides `powercontext-gateway`, build it as described in [Gateway image](#gateway-image) and tag it with the
+name Compose expects, `${PC_IMAGE_REGISTRY}/powercontext-gateway:${PC_VERSION}`.
+
+### Upgrade and roll back
+
+Core and Gateway upgrade together through `PC_VERSION`. A new Server refuses to start on a database that needs
+migration, so a skipped migration makes Core exit and restart repeatedly while the Gateway waits; it does not modify
+data. Embedded seekdb admits one process at a time, so the maintenance commands below run only after `docker compose
+stop`. The `migrate` service
+belongs to the `maintenance` profile and never starts with a plain `docker compose up`.
+
+The cold backup is written to `PC_BACKUP_DIR` (default `docker/backups`). On Linux, create that directory for the
+container user first, for example `sudo install -d -m 0700 -o 10001 -g 10001 backups`. Keep backups outside a Git
+checkout or out of commits; they contain the full database.
+
+Set `OLD` in the shell to the version being replaced; every command below refuses to run without it:
+
+```bash
+OLD=1.6.3   # set to the version you are replacing
+```
+
+1. Set the new `PC_VERSION` in `.env` and run `docker compose pull`, so the images are available before downtime.
+2. Stop both services. Compose stops the Gateway before Core:
+
+   ```bash
+   docker compose stop
+   ```
+
+3. Make a cold backup of the whole data volume, including `seekdb` and `seekdb.pc-migration-state`:
+
+   ```bash
+   docker compose --profile maintenance run --rm --entrypoint tar migrate \
+     -czf "/backup/pc-data-${OLD:?set OLD to the version being replaced}.tgz" -C /data .
+   docker compose --profile maintenance run --rm --entrypoint tar migrate \
+     -tzf "/backup/pc-data-${OLD:?set OLD to the version being replaced}.tgz" >/dev/null
+   ```
+
+   The second command reads the archive back; continue only if it succeeds.
+
+4. Check the schema with the new image and read `state` from the JSON output:
+
+   ```bash
+   docker compose --profile maintenance run --rm migrate server db-migrate status
+   ```
+
+   `ready` needs no migration; continue with step 6. `migration_required` continues with step 5. For any other state,
+   stop and follow [database migrations](../docs/en/docs/operate/database-migrations.md).
+
+5. Review a plan bound to the manual backup, then apply exactly that plan:
+
+   ```bash
+   docker compose --profile maintenance run --rm migrate server db-migrate plan --backup manual
+   docker compose --profile maintenance run --rm migrate server db-migrate apply --backup manual \
+     --plan-id PLAN_ID --backup-confirmed --maintenance-confirmed --yes \
+     --backup-ref "/backup/pc-data-${OLD:?set OLD to the version being replaced}.tgz"
+   docker compose --profile maintenance run --rm migrate server db-migrate verify
+   ```
+
+   `PLAN_ID` is the `plan_id` printed by `plan`. `--maintenance-confirmed` declares that no other writer uses the
+   volume; the stopped `core` service satisfies this only when nothing else mounts `pc-data`.
+
+6. Start the new version and confirm the chain:
+
+   ```bash
+   docker compose up -d
+   curl --fail http://127.0.0.1:8787/v1/server-info
+   ```
+
+To roll back, stop the services, set `PC_VERSION` back to `OLD`, restore the backup into the data volume and start
+again:
+
+```bash
+docker compose stop
+# Set PC_VERSION back to the value of OLD in .env, then:
+backup="/backup/pc-data-${OLD:?set OLD to the version being replaced}.tgz"
+docker compose --profile maintenance run --rm --entrypoint sh migrate \
+  -c "tar -tzf '${backup}' >/dev/null && find /data -mindepth 1 -delete && tar -xzf '${backup}' -C /data"
+docker compose up -d
+```
+
+The restore clears the data volume only after the archive reads back successfully.
+
+A restored backup discards every write made after it. A migration failure does not restore data automatically; retry
+the reviewed plan or restore the backup as above.
+
 ## Build and publish images
 
 `Build Docker image` remains a manual build-only workflow. It also supplies the reusable native Linux amd64 and
@@ -113,7 +308,8 @@ For version `1.6.2`, the default registry destinations are:
 
 Each version tag selects `linux/amd64` or `linux/arm64` automatically. Explicit `1.6.2-amd64` and `1.6.2-arm64`
 tags are also published. These names describe the publication scheme; availability depends on a successful run.
-The image contains the Server, CLI, embedded SeekDB and optional tracing exporter. It does not bundle the Gateway.
+The image contains the Server, CLI, embedded SeekDB and optional tracing exporter. The Gateway has its own image,
+described in [Gateway image](#gateway-image); these workflows build and publish the Server image only.
 
 After merging the workflows into the default branch:
 
