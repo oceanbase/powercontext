@@ -1,6 +1,6 @@
 ---
 title: "RFC 3292: Experience vector and hybrid search"
-description: "Find an Experience by its problem or its solution. Define recall defaults and how to fill missing vectors while the service is running."
+description: "Add vector and hybrid search to Experience. Users can search for similar problems or solutions and include full-text matches in the ranking."
 ---
 
 - Proposal Name: `experience_vector_search`

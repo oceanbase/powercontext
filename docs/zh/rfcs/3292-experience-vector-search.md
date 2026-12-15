@@ -1,6 +1,6 @@
 ---
 title: "RFC 3292：Experience 向量与混合检索"
-description: "用问题和解决办法分别检索同一条经验，说明默认召回行为，以及如何在服务运行期间补齐历史向量。"
+description: "为 Experience 增加向量检索和混合检索。用户可以按问题或解决办法查找相似经验，也可以结合全文检索结果排序。"
 ---
 
 - Proposal Name: `experience_vector_search`
