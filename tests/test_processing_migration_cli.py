@@ -454,6 +454,29 @@ def test_processing_maintenance_adds_the_claim_columns_to_a_marked_release_datab
     assert _processing_state(config)["marker"] == [("complete", "rfc1515")]
 
 
+@pytest.mark.parametrize("added", [0, 2, 4])
+def test_processing_maintenance_resumes_an_interrupted_claim_column_upgrade(tmp_path, monkeypatch, added):
+    config, runner, command = _marked_release_database(tmp_path, monkeypatch)
+    cli = create_cli([app])
+    with sqlite3.connect(config.url.removeprefix("sqlite+aiosqlite:///")) as connection:
+        # Interrupted after some of the claim columns were added; with all four the physical schema is complete.
+        connection.execute("UPDATE pc_artifact_processing_schema SET phase = 'intent_columns:complete'")
+        for column, definition in _LATER_INTENT_COLUMNS[2 : 2 + added]:
+            connection.execute(f"ALTER TABLE pc_artifact_processing_intents ADD COLUMN {column} {definition}")
+
+    verified = runner.invoke(cli, [*command, "--action", "verify"])
+    assert verified.exit_code == 1
+    assert json.loads(verified.output) == {"ready": False, "issues": ["intent marker backfill is not complete"]}
+    _assert_startup_refused(config)
+
+    applied = runner.invoke(cli, [*command, "--action", "apply", "--maintenance-confirmed"])
+    assert applied.exit_code == 0, applied.output
+    assert json.loads(applied.output) == {"ready": True, "issues": []}
+    assert _markers(config) == _DERIVED_MARKERS
+    assert _processing_state(config)["leases"] == [("global", 2)]
+    assert _processing_state(config)["marker"] == [("complete", "rfc1515")]
+
+
 def test_processing_maintenance_refuses_a_claim_column_no_release_added(tmp_path, monkeypatch):
     config, runner, command = _marked_release_database(tmp_path, monkeypatch)
     cli = create_cli([app])

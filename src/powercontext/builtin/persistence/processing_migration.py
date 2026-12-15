@@ -299,7 +299,11 @@ async def apply_processing_migration(  # noqa: C901 - explicit durable maintenan
             reason="The processing schema of this database is not supported by this release and this migration "
             "does not upgrade it: " + "; ".join(unsupported) + ". Nothing was changed."
         )
-    if add_intent_columns and await _intent_upgrade_pending(connection):
+    marker = await _marker(connection)
+    # A run interrupted after its last ADD COLUMN leaves no column missing, and on a released layout no index
+    # either, so the recorded phase alone says this step is unfinished.
+    resuming = marker is not None and str(marker["phase"]).startswith(_INTENT_COLUMNS_PHASE)
+    if add_intent_columns and (resuming or await _intent_upgrade_pending(connection)):
         marker = await _marker(connection, for_update=True)
         if marker is None:
             raise ProcessingSchemaNotReadyError(reason="An intents table without a migration marker is not supported")
@@ -312,7 +316,6 @@ async def apply_processing_migration(  # noqa: C901 - explicit durable maintenan
         await _upgrade_intent_columns(connection)
         await _phase(connection, phase.removeprefix(_INTENT_COLUMNS_PHASE))
         return ProcessingMigrationProgress(phase=phase.removeprefix(_INTENT_COLUMNS_PHASE))
-    marker = await _marker(connection)
     if marker is None:
         await connection.run_sync(lambda sync: SCHEMA.create(sync, checkfirst=True))
         await connection.execute(
