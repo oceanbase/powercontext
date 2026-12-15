@@ -78,7 +78,7 @@ import {
   operationRestriction,
 } from "./connection-messages";
 import { useConfirmation } from "./useConfirmation";
-import { connectionPrincipal } from "./context";
+import { connectionPrincipal, canAttemptOperation } from "./context";
 import { useMemoryInventory } from "./memory-inventory";
 import type { MemorySubmissions } from "./memory-submissions";
 import { desktopApi } from "../shared/ipc";
@@ -1066,7 +1066,7 @@ export function MemoryWorkspaceContent({
     useState<MemoryState | null>(null);
   const generation = nativeContext?.generation;
   const native = generation !== undefined;
-  const operations = nativeContext?.report.supportedOperations;
+  const report = nativeContext?.report;
   const [contextBlocked, setContextBlocked] = useState(false);
   const [readAccessDenied, setReadAccessDenied] = useState(false);
   // Search errors belong to their query. This is the feedback for a detail read.
@@ -1093,25 +1093,34 @@ export function MemoryWorkspaceContent({
       mountedRef.current = false;
     };
   }, []);
+  const capabilitiesUnavailable =
+    report?.discovery?.operations.list_atomic_memories?.reason ===
+      "capabilities_unavailable" ||
+    report?.discovery?.operations.search_memory?.reason ===
+      "capabilities_unavailable";
   const canList =
-    native && !contextBlocked && operations?.includes("list_atomic_memories");
+    native &&
+    !contextBlocked &&
+    canAttemptOperation(report, "list_atomic_memories");
   const canSearch =
-    !native || (!contextBlocked && operations?.includes("search_memory"));
+    !native ||
+    (!contextBlocked && canAttemptOperation(report, "search_memory"));
   const canRead =
     !native ||
-    (!contextBlocked && operations?.includes("get_artifact_revision"));
+    (!contextBlocked && canAttemptOperation(report, "get_artifact_revision"));
   const canSave =
-    !native || (!contextBlocked && operations?.includes("remember_memory"));
+    !native ||
+    (!contextBlocked && canAttemptOperation(report, "remember_memory"));
   const canEdit =
-    !native || (!contextBlocked && !!operations?.includes("replace_artifact"));
+    !native ||
+    (!contextBlocked && canAttemptOperation(report, "replace_artifact"));
   const canReadState =
     !native ||
-    (!contextBlocked && !!operations?.includes("get_atomic_memory_state"));
+    (!contextBlocked && canAttemptOperation(report, "get_atomic_memory_state"));
   const canForget =
     !native ||
-    (!contextBlocked &&
-      !!operations?.includes("get_atomic_memory_state") &&
-      !!operations?.includes("change_atomic_memory_lifecycle"));
+    (canReadState &&
+      canAttemptOperation(report, "change_atomic_memory_lifecycle"));
   const editRestriction = nativeContext
     ? operationRestriction(nativeContext.report, "replace_artifact", language)
     : null;
@@ -2265,6 +2274,13 @@ export function MemoryWorkspaceContent({
                     {t.retry}
                   </Button>
                 )
+              }
+            />
+          ) : capabilitiesUnavailable && !contextBlocked && !visible.length ? (
+            <PageFeedback
+              kind="error"
+              title={
+                connectionMessages[language].operation_capabilities_unavailable
               }
             />
           ) : canList && !searchTerm && !inventory ? (

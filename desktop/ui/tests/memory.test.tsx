@@ -73,7 +73,6 @@ const connectedState: DesktopState = {
   generation: 1,
   profiles: [],
   reports: [],
-  compatibilityProfiles: [],
   pendingCredentialCleanup: 0,
   lastWrite: null,
   active: {
@@ -856,7 +855,6 @@ test.each([false, true])(
             endpoint,
             authentication: "unauthenticated_loopback",
             caPem: null,
-            compatibility: "v1",
             credentialState: "not_required",
           },
         ],
@@ -1774,87 +1772,124 @@ test("forgets an Atomic Memory after explicit confirmation and handles stale con
   ).toBeNull();
 });
 
-test("renders Chinese edit and forget labels and disables unsupported mutation actions", async () => {
-  const active = fullMutationState.active!;
-  const ref = {
-    family: "atomic-memory",
-    artifact_id: "mem-zh",
-    revision: 1,
-  };
-  vi.spyOn(desktopApi, "search").mockResolvedValue({
-    hits: [
-      {
-        artifact: ref,
-        text: "中文记忆内容",
-        score: 1,
-        matched_by: ["fts"],
+test.each(["change_atomic_memory_lifecycle", "get_atomic_memory_state"])(
+  "allows attempts after observation denial but disables forget with only %s",
+  async (remainingOperation) => {
+    const active = fullMutationState.active!;
+    const attemptable = {
+      status: "attemptable",
+      reason: "discovery_denied",
+    } as const;
+    const restricted: DesktopState = {
+      ...fullMutationState,
+      active: {
+        ...active,
+        report: {
+          ...active.report,
+          anonymousAccess: false,
+          supportedOperations: ["get_connection_identity"],
+          discovery: {
+            status: "denied",
+            server: null,
+            reason: "discovery_denied",
+            error: { code: "forbidden", requestId: null, dispatched: true },
+            operations: {
+              search_memory: attemptable,
+              get_artifact_revision: attemptable,
+              replace_artifact: attemptable,
+              get_atomic_memory_state: attemptable,
+              change_atomic_memory_lifecycle: attemptable,
+            },
+          },
+        },
       },
-    ],
-  });
-  vi.spyOn(desktopApi, "atomicEntry").mockResolvedValue({
-    artifact: ref,
-    kind: "note",
-    text: "中文记忆内容",
-    source_refs: [],
-  });
+    };
+    const ref = {
+      family: "atomic-memory",
+      artifact_id: "mem-zh",
+      revision: 1,
+    };
+    vi.spyOn(desktopApi, "search").mockResolvedValue({
+      hits: [
+        {
+          artifact: ref,
+          text: "中文记忆内容",
+          score: 1,
+          matched_by: ["fts"],
+        },
+      ],
+    });
+    vi.spyOn(desktopApi, "atomicEntry").mockResolvedValue({
+      artifact: ref,
+      kind: "note",
+      text: "中文记忆内容",
+      source_refs: [],
+    });
 
-  const user = userEvent.setup();
-  const { rerender } = render(
-    <TooltipProvider>
-      <MemoryWorkspace state={fullMutationState} language="zh" />
-    </TooltipProvider>,
-  );
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <TooltipProvider>
+        <MemoryWorkspace state={restricted} language="zh" />
+      </TooltipProvider>,
+    );
 
-  await user.type(screen.getByRole("textbox", { name: "搜索记忆" }), "中文");
-  await user.click(
-    await screen.findByRole("button", { name: /中文\s*记忆内容/ }),
-  );
-  const panel = within(
-    await screen.findByRole("complementary", { name: "记忆详情" }),
-  );
-  expect(panel.getByRole("button", { name: "编辑" })).toBeTruthy();
-  expect(panel.getByRole("button", { name: "遗忘" })).toBeTruthy();
+    await user.type(screen.getByRole("textbox", { name: "搜索记忆" }), "中文");
+    await user.click(
+      await screen.findByRole("button", { name: /中文\s*记忆内容/ }),
+    );
+    const panel = within(
+      await screen.findByRole("complementary", { name: "记忆详情" }),
+    );
+    expect(
+      panel.getByRole<HTMLButtonElement>("button", { name: "编辑" }).disabled,
+    ).toBe(false);
+    expect(panel.getByRole("button", { name: "遗忘" })).toBeTruthy();
 
-  await user.click(panel.getByRole("button", { name: "遗忘" }));
-  const alert = within(screen.getByRole("alertdialog"));
-  expect(alert.getByText("遗忘这条记忆？")).toBeTruthy();
-  expect(alert.getByText(/历史版本记录仍会保留/)).toBeTruthy();
-  await user.click(alert.getByRole("button", { name: "取消" }));
+    await user.click(panel.getByRole("button", { name: "遗忘" }));
+    const alert = within(screen.getByRole("alertdialog"));
+    expect(alert.getByText("遗忘这条记忆？")).toBeTruthy();
+    expect(alert.getByText(/历史版本记录仍会保留/)).toBeTruthy();
+    await user.click(alert.getByRole("button", { name: "取消" }));
 
-  // Without replace_artifact / lifecycle capabilities, buttons are disabled with explanation.
-  const readOnlyState: DesktopState = {
-    ...fullMutationState,
-    generation: 2,
-    active: {
-      ...active,
+    // Forget requires both state lookup and lifecycle mutation.
+    const readOnlyState: DesktopState = {
+      ...fullMutationState,
       generation: 2,
-      report: {
-        ...active.report,
-        supportedOperations: ["search_memory", "get_artifact_revision"],
+      active: {
+        ...active,
+        generation: 2,
+        report: {
+          ...active.report,
+          supportedOperations: [
+            "search_memory",
+            "get_artifact_revision",
+            remainingOperation,
+          ],
+        },
       },
-    },
-  };
-  rerender(
-    <TooltipProvider>
-      <MemoryWorkspace state={readOnlyState} language="zh" />
-    </TooltipProvider>,
-  );
-  await user.type(screen.getByRole("textbox", { name: "搜索记忆" }), "中文");
-  await user.click(
-    await screen.findByRole("button", { name: /中文\s*记忆内容/ }),
-  );
-  const readOnlyPanel = within(
-    await screen.findByRole("complementary", { name: "记忆详情" }),
-  );
-  expect(
-    readOnlyPanel.getByRole<HTMLButtonElement>("button", { name: "编辑" })
-      .disabled,
-  ).toBe(true);
-  expect(
-    readOnlyPanel.getByRole<HTMLButtonElement>("button", { name: "遗忘" })
-      .disabled,
-  ).toBe(true);
-});
+    };
+    rerender(
+      <TooltipProvider>
+        <MemoryWorkspace state={readOnlyState} language="zh" />
+      </TooltipProvider>,
+    );
+    await user.type(screen.getByRole("textbox", { name: "搜索记忆" }), "中文");
+    await user.click(
+      await screen.findByRole("button", { name: /中文\s*记忆内容/ }),
+    );
+    const readOnlyPanel = within(
+      await screen.findByRole("complementary", { name: "记忆详情" }),
+    );
+    expect(
+      readOnlyPanel.getByRole<HTMLButtonElement>("button", { name: "编辑" })
+        .disabled,
+    ).toBe(true);
+    expect(
+      readOnlyPanel.getByRole<HTMLButtonElement>("button", { name: "遗忘" })
+        .disabled,
+    ).toBe(true);
+  },
+);
 
 test("blocks duplicate forget on unknown outcome and avoids false success on stale context", async () => {
   const active = fullMutationState.active!;
@@ -2359,5 +2394,59 @@ test.each([false, true])(
       "Tuesday",
       keep ? description : undefined,
     );
+  },
+);
+
+test.each([
+  ["zh", "Server 能力查询失败。请重新检查连接。"],
+  ["en", "Server capabilities could not be read. Check the connection again."],
+] as const)(
+  "explains a temporary capability failure in %s",
+  (language, message) => {
+    const active = connectedState.active!;
+    const unavailable = {
+      status: "unverified",
+      reason: "capabilities_unavailable",
+    } as const;
+    const state: DesktopState = {
+      ...connectedState,
+      active: {
+        ...active,
+        report: {
+          ...active.report,
+          supportedOperations: [
+            "get_scope",
+            "remember_memory",
+            "get_connection_identity",
+          ],
+          capabilities: {
+            value: null,
+            error: {
+              code: "runtime_not_ready",
+              requestId: null,
+              dispatched: true,
+            },
+          },
+          discovery: {
+            status: "supported",
+            server: null,
+            reason: null,
+            error: null,
+            operations: {
+              list_atomic_memories: unavailable,
+              search_memory: unavailable,
+              get_artifact_revision: unavailable,
+            },
+          },
+        },
+      },
+    };
+    render(
+      <TooltipProvider>
+        <MemoryWorkspace state={state} language={language} />
+      </TooltipProvider>,
+    );
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.getByRole<HTMLInputElement>("textbox").disabled).toBe(true);
   },
 );

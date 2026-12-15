@@ -38,7 +38,6 @@ import type {
   WriteRecord,
 } from "../src/generated/ipc";
 import { desktopApi } from "../src/shared/ipc";
-import { contractSha256 } from "../src/generated/operations";
 import { answerConfirmation } from "./confirmation";
 vi.mock("../src/shared/ipc", () => ({
   getFoundationInfo: vi.fn(async () => null),
@@ -48,7 +47,6 @@ vi.mock("../src/shared/ipc", () => ({
       profiles: [],
       reports: [],
       active: null,
-      compatibilityProfiles: [],
       pendingCredentialCleanup: 0,
       lastWrite: null,
     })),
@@ -82,7 +80,6 @@ function connectedMemoryState(): DesktopState {
     endpoint: "https://memory.example.com",
     authentication: "bearer" as const,
     caPem: null,
-    compatibility: null,
     credentialState: "stored" as const,
   };
   const noFact = { value: null, error: null };
@@ -119,7 +116,6 @@ function connectedMemoryState(): DesktopState {
       },
       report,
     },
-    compatibilityProfiles: [],
     pendingCredentialCleanup: 0,
     lastWrite: null,
   };
@@ -838,15 +834,6 @@ test("explains when the connected service does not offer space selection", async
 test("shows connection failure and Retry instead of missing space picker after a refused QuickConnect", async () => {
   globalThis.localStorage.setItem("desktop-language", "en");
   const base = connectedMemoryState();
-  base.compatibilityProfiles = [
-    {
-      id: "qualified",
-      serverCommit: "fixture",
-      contractSha256,
-      artifactSha256: "fixture",
-      operations: [],
-    },
-  ];
   const disconnected = {
     ...base,
     generation: 0,
@@ -1342,64 +1329,6 @@ function deferredState() {
   return { promise, resolve, reject };
 }
 
-function qualifiedMemoryState() {
-  const state = connectedMemoryState();
-  state.profiles[0].compatibility = "qualified";
-  state.compatibilityProfiles = [
-    {
-      id: "qualified",
-      serverCommit: "fixture",
-      contractSha256,
-      artifactSha256: "fixture",
-      operations: [],
-    },
-  ];
-  return state;
-}
-
-test("uses the matching release profile for an unauthenticated loopback connection", async () => {
-  globalThis.localStorage.setItem("desktop-language", "en");
-  const connected = qualifiedMemoryState();
-  vi.mocked(desktopApi.state).mockResolvedValue({
-    ...connected,
-    profiles: [],
-    reports: [],
-    active: null,
-    compatibilityProfiles: [
-      {
-        ...connected.compatibilityProfiles[0],
-        id: "qualified-loopback",
-        contractSha256: "release-contract",
-        loopbackClients: [contractSha256],
-      },
-    ],
-  });
-  vi.mocked(desktopApi.save).mockRejectedValueOnce({ code: "network" });
-  const user = userEvent.setup();
-  render(<App />);
-  await user.click(
-    await screen.findByRole("button", { name: /Connect an existing service/ }),
-  );
-  const dialog = within(
-    screen.getByRole("dialog", { name: "Connect service" }),
-  );
-  expect(
-    dialog.queryByRole("option", { name: "qualified-loopback" }),
-  ).toBeNull();
-  await user.selectOptions(
-    dialog.getByRole("combobox", { name: "Authentication" }),
-    "unauthenticated_loopback",
-  );
-  await user.type(dialog.getByLabelText("Connection name"), "Loopback service");
-  await user.click(dialog.getByRole("button", { name: "Confirm and connect" }));
-  expect(desktopApi.save).toHaveBeenCalledWith(
-    expect.objectContaining({
-      authentication: "unauthenticated_loopback",
-      compatibility: "qualified-loopback",
-    }),
-  );
-});
-
 async function submitQuickConnect(
   user: ReturnType<typeof userEvent.setup>,
   dialog: HTMLElement,
@@ -1407,10 +1336,6 @@ async function submitQuickConnect(
 ) {
   await user.type(within(dialog).getByLabelText("Connection name"), name);
   await user.type(within(dialog).getByLabelText("Credential"), "fixture-token");
-  const profile = within(dialog).queryByRole("combobox", {
-    name: "Verified compatibility profile",
-  });
-  if (profile) await user.selectOptions(profile, "qualified");
   await user.click(
     within(dialog).getByRole("button", { name: "Confirm and connect" }),
   );
@@ -1427,7 +1352,7 @@ test.each([
   "presents the %s result of a pending Quick Connect in the current page",
   async (outcome) => {
     globalThis.localStorage.setItem("desktop-language", "en");
-    const connected = qualifiedMemoryState();
+    const connected = connectedMemoryState();
     const disconnected = {
       ...connected,
       generation: 0,
@@ -1471,6 +1396,20 @@ test.each([
       );
       vi.mocked(desktopApi.selectScope).mockResolvedValueOnce(selected);
     } else if (outcome === "restricted" || outcome === "dismissed") {
+      checked.active.report.supportedOperations = ["get_connection_identity"];
+      checked.active.report.discovery = {
+        status: "denied",
+        reason: "discovery_denied",
+        error: { code: "forbidden", requestId: null, dispatched: true },
+        server: null,
+        operations: {
+          get_scope: { status: "attemptable", reason: "discovery_denied" },
+          get_default_scope: {
+            status: "attemptable",
+            reason: "discovery_denied",
+          },
+        },
+      };
       vi.mocked(desktopApi.check).mockResolvedValueOnce(checked);
       vi.mocked(desktopApi.defaultScope).mockRejectedValueOnce({
         code: "forbidden",
@@ -1500,9 +1439,8 @@ test.each([
             reason: "discovery_denied",
             operations: {
               get_connection_identity: {
-                status: "qualified",
-                reason: "qualified_profile",
-                qualificationId: "qualified",
+                status: "unverified",
+                reason: "discovery_denied",
               },
             },
           },
@@ -1567,7 +1505,7 @@ test.each([
       within(dialog).getByRole("button", { name: "Confirm and connect" }),
     );
     expect(desktopApi.save).toHaveBeenCalledWith(
-      expect.objectContaining({ caPem: null, compatibility: "qualified" }),
+      expect.objectContaining({ caPem: null }),
     );
     expect(
       within(dialog).getByRole<HTMLButtonElement>("button", {
@@ -1661,7 +1599,7 @@ test.each([
   "Quick Connect handles %s selecting its default space (native activation preserved: %s)",
   async (code, activationPreserved) => {
     globalThis.localStorage.setItem("desktop-language", "en");
-    const connected = qualifiedMemoryState();
+    const connected = connectedMemoryState();
     const active = connected.active!;
     const scope = active.scope!;
     active.report.connectionIdentity = {
@@ -1773,7 +1711,7 @@ test.each([
 
 test("Quick Connect keeps a verified list-only service when its default space is missing", async () => {
   globalThis.localStorage.setItem("desktop-language", "en");
-  const connected = qualifiedMemoryState();
+  const connected = connectedMemoryState();
   const active = connected.active!;
   active.report.connectionIdentity = {
     value: {
@@ -1841,15 +1779,6 @@ test("Quick Connect keeps a verified list-only service when its default space is
 test("does not offer space selection when defaultScope clears the native activation", async () => {
   globalThis.localStorage.setItem("desktop-language", "en");
   const connected = connectedMemoryState();
-  connected.compatibilityProfiles = [
-    {
-      id: "qualified",
-      serverCommit: "fixture",
-      contractSha256,
-      artifactSha256: "fixture",
-      operations: [],
-    },
-  ];
   const disconnected = {
     ...connected,
     generation: 0,
@@ -1925,7 +1854,7 @@ test.each(["confirmed", "superseded"] as const)(
   "dismisses Quick Connect with Escape and only switches to a %s result",
   async (result) => {
     globalThis.localStorage.setItem("desktop-language", "en");
-    const original = qualifiedMemoryState();
+    const original = connectedMemoryState();
     original.active!.report.connectionIdentity =
       verifiedStartupState().active!.report.connectionIdentity;
     const other = {
@@ -2050,7 +1979,7 @@ test.each(["retry", "dismiss"] as const)(
   "recovers a dismissed connection failure from the Memories guide (%s)",
   async (action) => {
     globalThis.localStorage.setItem("desktop-language", "en");
-    const initial = qualifiedMemoryState();
+    const initial = connectedMemoryState();
     const caPem =
       action === "dismiss"
         ? "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----"
@@ -2297,15 +2226,6 @@ test.each([
   async ({ tlsReport }) => {
     globalThis.localStorage.setItem("desktop-language", "en");
     const connected = connectedMemoryState();
-    connected.compatibilityProfiles = [
-      {
-        id: "qualified",
-        serverCommit: "fixture",
-        contractSha256,
-        artifactSha256: "fixture",
-        operations: [],
-      },
-    ];
     const disconnected = {
       ...connected,
       generation: 0,
@@ -3030,15 +2950,6 @@ test("clears an invalidation error after reconnecting through Quick Connect", as
   const connected = connectedMemoryState();
   const active = connected.active!;
   active.report.supportedOperations.push("get_stats");
-  connected.compatibilityProfiles = [
-    {
-      id: "qualified",
-      serverCommit: "fixture",
-      contractSha256,
-      artifactSha256: "fixture",
-      operations: [],
-    },
-  ];
   const disconnected = {
     ...connected,
     generation: 2,
@@ -3190,7 +3101,6 @@ test("seamlessly restores the previous space across restart when service identit
 async function restartWithSavedSpace() {
   globalThis.localStorage.setItem("desktop-language", "en");
   const original = verifiedStartupState();
-  original.compatibilityProfiles = qualifiedMemoryState().compatibilityProfiles;
   vi.mocked(desktopApi.state).mockResolvedValueOnce(original);
   const first = render(<App />);
   await screen.findByRole("heading", { name: "Space overview" });
@@ -3297,13 +3207,13 @@ test.each(["success", "failure"])(
 );
 
 test.each([
-  ["forbidden", true, "timeout", "retry"],
-  ["forbidden", true, "forbidden", "confirm"],
-  ["unauthorized", false, "compatibility_unverified", "confirm"],
-  ["forbidden", false, "compatibility_unverified", "confirm"],
+  ["forbidden", "timeout", "retry"],
+  ["forbidden", "forbidden", "confirm"],
+  ["unauthorized", "compatibility_unverified", "confirm"],
+  ["forbidden", "compatibility_unverified", "confirm"],
 ] as const)(
-  "startup with discovery %s, qualified=%s and identity %s offers %s",
-  async (discoveryCode, qualified, identityCode, action) => {
+  "startup with discovery %s, and identity %s offers %s",
+  async (discoveryCode, identityCode, action) => {
     const { original, disconnected } = await restartWithSavedSpace();
     const report = original.active!.report;
     const discovery: DiscoveryResult = {
@@ -3311,15 +3221,7 @@ test.each([
       reason: "discovery_denied",
       server: null,
       error: { code: discoveryCode, dispatched: true, requestId: null },
-      operations: qualified
-        ? {
-            get_connection_identity: {
-              status: "qualified",
-              reason: "qualified_profile",
-              qualificationId: "qualified",
-            },
-          }
-        : {},
+      operations: {},
     };
     vi.mocked(desktopApi.check).mockResolvedValueOnce({
       ...disconnected,
@@ -4631,7 +4533,7 @@ test.each(["deleted", "edited"] as const)(
   "reconciles Quick Connect retryProfile when the saved profile is %s before retry",
   async (mutation) => {
     globalThis.localStorage.setItem("desktop-language", "en");
-    const connected = qualifiedMemoryState();
+    const connected = connectedMemoryState();
     const profile = connected.profiles[0];
     const disconnected = {
       ...connected,

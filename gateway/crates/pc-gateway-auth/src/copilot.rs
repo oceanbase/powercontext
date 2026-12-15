@@ -68,7 +68,7 @@ impl Copilot {
             )],
         };
         let token =
-            authorize_device(&self.oauth, &http, "github.com", &["read:user"], present).await?;
+            authorize_device(&self.oauth, &http, &["github.com"], &["read:user"], present).await?;
         bearer(token.access_token().secret()).map_err(|_| AuthError::Refresh)?;
         data["oauth_token"] = Value::String(token.access_token().secret().clone());
         persist_store(path, &data, false)
