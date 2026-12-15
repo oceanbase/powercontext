@@ -76,6 +76,8 @@ If you edit `.env`, including adding Scope IDs, rerun `powercontext service inst
 
 For development, debugging, or systems without a native user-service manager, use the [foreground Server instructions](#run-the-local-server).
 
+To add the optional knowledge-base plugin to an existing Server, follow [Enable on an existing Server](../workflows/knowledge-base.md#enable-on-an-existing-server). The plugin is copy-installed and is not part of the default installation; that section covers version matching, environment setup, verification, and first retrieval.
+
 ## Install Agent integrations
 
 Install each Agent's CLI first, then add its PowerContext integration. For Codex:
