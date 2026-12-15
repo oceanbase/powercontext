@@ -40,6 +40,8 @@ export class UnavailableError extends ClientError {
   }
 }
 
+export class RequestTimeoutError extends UnavailableError {}
+
 export class InvalidResponseError extends ClientError {
   constructor(readonly path: string, requestId?: string) {
     super(`response from ${path} violated the API schema`, requestId)

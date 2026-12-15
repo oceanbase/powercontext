@@ -908,7 +908,8 @@ def test_code_service_cannot_add_unregistered_tables_to_managed_storage(
 
 def test_mysql_registered_processing_mode_switch_preserves_revision_and_history(backend: _BackendTarget) -> None:
     _load_full_server_baseline(backend)
-    original_revision = _apply(_full_server_runner(backend), policy="manual").revision
+    full = _full_server_runner(backend)
+    _apply(full, policy="manual")
     settings = ServerSettings(
         database=backend.config,
         runtime=RuntimeConfig(artifact_processing_supervisor_mode="dedicated"),
@@ -947,7 +948,7 @@ def test_mysql_registered_processing_mode_switch_preserves_revision_and_history(
             ).scalar_one(),
         )
 
-    assert backend.connections().run(inspect_history) == (original_revision, "dedicated", b'{"history":"unchanged"}')
+    assert backend.connections().run(inspect_history) == (full.bundle.head, "dedicated", b'{"history":"unchanged"}')
 
     (main_path,) = backend.evidence_directory.glob("*/maintenance.json")
     evidence = json.loads(main_path.read_text())
@@ -957,7 +958,7 @@ def test_mysql_registered_processing_mode_switch_preserves_revision_and_history(
     for inspect in (runner.plan, runner.verify, runner.apply):
         with pytest.raises(MigrationError, match="checksum_conflict"):
             inspect()
-    assert backend.connections().run(inspect_history) == (original_revision, "dedicated", b'{"history":"unchanged"}')
+    assert backend.connections().run(inspect_history) == (full.bundle.head, "dedicated", b'{"history":"unchanged"}')
     assert {
         path: path.read_bytes() for path in backend.evidence_directory.rglob("maintenance.json")
     } == original_evidence
@@ -992,6 +993,7 @@ def test_mysql_atomic_compatibility_command_uses_shared_server_upgrade(
     assert inspected.exit_code == 0, inspected.output
     plan = json.loads(inspected.output)
     assert plan["source_revision"] == "s1300" and plan["readiness_scope"] == "server"
+    assert plan["target_revision"] == server_bundle().head
     applied = invoke(
         [
             "--action",
@@ -1282,7 +1284,7 @@ def test_mysql_full_server_interruption_preserves_history_and_original_maintenan
 
     result = _apply(resumed, policy="manual")
 
-    assert result.readiness_scope == "server" and result.revision == resumed.bundle.head
+    assert result.readiness_scope == "server" and result.revision == original.target_revision
     assert result.backup_state == "user_confirmed"
     assert result.backup_ref == interrupted["manual_ref"]
     assert resumed.verify().state == "ready"

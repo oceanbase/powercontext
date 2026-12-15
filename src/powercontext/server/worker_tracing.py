@@ -17,14 +17,17 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import logging
-from contextlib import suppress
-from dataclasses import dataclass
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass, field
 from threading import Thread
 from typing import Any
 
 from opentelemetry import propagate
 from opentelemetry.trace import SpanKind
+from typing_extensions import override
 
 from powercontext._logging import error_category, log_safely
 from powercontext.builtin.inference.observability import (
@@ -37,12 +40,13 @@ from powercontext.builtin.runtime.processing_contracts import (
     ArtifactProcessingBlockedError,
     ArtifactProcessingWorkAssignment,
     ArtifactProcessingWorkerCompletion,
+    ReusableWorkerWrapper,
     WorkerEntrypoint,
 )
 from powercontext.builtin.runtime.worker_observability import WorkerObservability, worker_observability
 from powercontext.server.provider_metrics import record_provider_span
 from powercontext.server.settings import TracingConfig
-from powercontext.server.tracing import configure_server_tracing
+from powercontext.server.tracing import ServerTracing, configure_server_tracing
 
 
 @dataclass(frozen=True)
@@ -61,26 +65,50 @@ class WorkerTracing:
         return _TracedWorker(entrypoint, self.config, carrier, self.target, self.owner_role)
 
 
-@dataclass(frozen=True)
-class _TracedWorker:
+@dataclass
+class _TracedWorker(ReusableWorkerWrapper):
     entrypoint: WorkerEntrypoint
     config: TracingConfig
-    carrier: dict[str, str]
+    worker_context: dict[str, str]
     target: str | None = None
     owner_role: str | None = None
+
+    _reusing: bool = field(default=False, init=False)
+    _tracing: ServerTracing | None = field(default=None, init=False)
+
+    @override
+    @contextmanager
+    def reuse_session(self) -> Iterator[None]:
+        # Register before the logging initializer. Exit hooks run in reverse
+        # order, so log shutdown can run while the trace exporter is draining.
+        flush: Thread | None = None
+
+        atexit.register(lambda: _wait_for_trace_shutdown(flush))
+        self._reusing = True
+        try:
+            yield
+        finally:
+            self._reusing = False
+            if self._tracing is not None:
+                flush = _start_trace_shutdown(self._tracing)
+                self._tracing = None
 
     def __call__(  # noqa: C901 - bootstrap owns tracing and provider-context cleanup.
         self, assignment: ArtifactProcessingWorkAssignment
     ) -> ArtifactProcessingWorkerCompletion | None:
         tracing = span = token = provider_binding = None
         try:
-            tracing = configure_server_tracing(
-                self.config, role="worker", target=self.target, owner_role=self.owner_role
-            )
+            tracing = self._tracing
+            if tracing is None:
+                tracing = configure_server_tracing(
+                    self.config, role="worker", target=self.target, owner_role=self.owner_role
+                )
+                if self._reusing:
+                    self._tracing = tracing
             span = tracing.start_span(
                 "artifact_processing.worker.execute",
                 kind=SpanKind.INTERNAL,
-                context=propagate.extract(self.carrier),
+                context=propagate.extract(self.worker_context),
                 attributes={
                     "powercontext.operation.name": "process_artifact_scope",
                     "powercontext.operation.unit": "background",
@@ -133,12 +161,23 @@ class _TracedWorker:
                 worker_observability.reset(token)
             if span is not None:
                 _finish_worker_span(span, outcome, error)
-            if tracing is not None:
-                # BSP/export shutdown is best-effort and cannot hold a child indefinitely.
-                with suppress(Exception):
-                    flush = Thread(target=tracing.shutdown, daemon=True)
-                    flush.start()
-                    flush.join(timeout=1.0)
+            if tracing is not None and not self._reusing:
+                _wait_for_trace_shutdown(_start_trace_shutdown(tracing))
+
+
+def _start_trace_shutdown(tracing: ServerTracing) -> Thread | None:
+    # BSP/export shutdown is best-effort and cannot hold a child indefinitely.
+    with suppress(Exception):
+        flush = Thread(target=tracing.shutdown, daemon=True)
+        flush.start()
+        return flush
+    return None
+
+
+def _wait_for_trace_shutdown(flush: Thread | None) -> None:
+    if flush is not None:
+        with suppress(Exception):
+            flush.join(timeout=1.0)
 
 
 def _finish_worker_span(span: Any, outcome: str, error: BaseException | None) -> None:
