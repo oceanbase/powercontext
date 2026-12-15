@@ -21,8 +21,10 @@ import copy
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import sys
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, cast
 
@@ -34,6 +36,77 @@ from tests.e2e.gateway_process_fixture import PROVIDER_KEY
 from tests.evaluation.gateway import benchmark
 from tests.evaluation.gateway.benchmark import BenchmarkError, check
 from tests.evaluation.gateway.compare import load_result
+
+
+def run_smoke_process(command: list[str], *, timeout: float) -> None:
+    process = subprocess.Popen(command, start_new_session=True)
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # The fixture starts Core and Gateway in separate sessions. Killing only
+        # the benchmark interpreter leaves both servers orphaned.
+        stop_smoke_process_tree(process)
+        raise
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, command)
+
+
+def stop_smoke_process_tree(process: subprocess.Popen[bytes]) -> None:
+    try:
+        descendants = psutil.Process(process.pid).children(recursive=True)
+    except psutil.NoSuchProcess:
+        descendants = []
+    if os.name == "posix":
+        groups = {process.pid}
+        for child in descendants:
+            with suppress(ProcessLookupError):
+                if child.pid == os.getpgid(child.pid):
+                    groups.add(child.pid)
+        for group in groups:
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(group, signal.SIGTERM)
+    for child in descendants:
+        with suppress(psutil.NoSuchProcess, psutil.AccessDenied):
+            child.terminate()
+    with suppress(ProcessLookupError):
+        process.terminate()
+    _, alive = psutil.wait_procs(descendants, timeout=5)
+    for child in alive:
+        with suppress(psutil.NoSuchProcess, psutil.AccessDenied):
+            child.kill()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+    psutil.wait_procs(alive, timeout=5)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="separate-session child process regression requires POSIX")
+def test_smoke_timeout_reaps_detached_fixture_servers(tmp_path: Path) -> None:
+    pid_file = tmp_path / "server.pid"
+    server = "import time; time.sleep(60)"
+    parent = (
+        "import pathlib, subprocess, sys, time; "
+        f"child = subprocess.Popen([sys.executable, '-c', {server!r}], start_new_session=True); "
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(child.pid)); "
+        "time.sleep(60)"
+    )
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_smoke_process([sys.executable, "-c", parent], timeout=1)
+    assert pid_file.exists(), "the detached fixture server was not started"
+    pid = int(pid_file.read_text())
+    try:
+        assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    finally:
+        if psutil.pid_exists(pid) and psutil.Process(pid).status() != psutil.STATUS_ZOMBIE:
+            psutil.Process(pid).kill()
+
+
+def test_smoke_process_reports_nonzero_exit() -> None:
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        run_smoke_process([sys.executable, "-c", "raise SystemExit(7)"], timeout=5)
+    assert error.value.returncode == 7
 
 
 @pytest.mark.parametrize(
@@ -230,7 +303,7 @@ def test_local_gateway_benchmark_exercises_both_strict_arms(tmp_path: Path) -> N
         pytest.skip("Set PC_GATEWAY_BINARY to a built Rust pc-gateway binary for the local smoke test")
     output = tmp_path / "smoke"
     script = Path(__file__).with_name("benchmark.py")
-    subprocess.run(
+    run_smoke_process(
         [
             sys.executable,
             str(script),
@@ -245,7 +318,6 @@ def test_local_gateway_benchmark_exercises_both_strict_arms(tmp_path: Path) -> N
             "--rounds",
             "1",
         ],
-        check=True,
         timeout=90,
     )
     result = json.loads((output / "result.json").read_text(encoding="utf-8"))
