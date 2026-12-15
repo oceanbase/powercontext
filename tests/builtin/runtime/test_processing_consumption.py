@@ -1113,6 +1113,28 @@ def test_full_queue_does_not_spin_the_scheduling_loop(tmp_path):
     asyncio.run(scenario())
 
 
+def test_ready_counts_each_queued_scope_once_across_scans(tmp_path):
+    async def scenario():
+        async with _profile(tmp_path, "ready-count") as profile:
+            scopes = [f"scope-{number}" for number in range(5)]
+            for scope in scopes:
+                await _request(profile.database, BINDING, scope)
+            launcher = _Launcher(profile.database, gates={scope: asyncio.Event() for scope in scopes})
+            async with _supervisor(profile, launcher, queue_limit=16) as supervisor:
+                # One Scope runs on the only Worker; every scan offers the other four again.
+                await _wait(lambda: len(launcher.assignments) == 1 and supervisor.family_status["memory"]["ready"] == 4)
+                samples = []
+                for _ in range(100):
+                    await asyncio.sleep(0.01)
+                    samples.append(supervisor.family_status["memory"]["ready"])
+                assert set(samples) == {4}
+                for gate in launcher.gates.values():
+                    gate.set()
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == len(scopes))
+
+    asyncio.run(scenario())
+
+
 def test_automatic_check_waits_for_a_free_worker_instead_of_skipping_the_running_scope(tmp_path):
     interval = 3.0
 

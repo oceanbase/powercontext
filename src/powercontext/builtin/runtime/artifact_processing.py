@@ -1405,7 +1405,8 @@ class ArtifactProcessingSupervisor:
             ready.append(QueuedScope(row.scope_id, row.report_generation))
         if ready:
             await self._queue.put(binding.binding_name, ready, now)
-            state.queue_size += len(ready)
+            # A Scope already queued keeps its one message, so count the queue rather than the Scopes offered.
+            state.queue_size = await self._queue.size(binding.binding_name)
             state.consume_pending = True
             self._log_queued(binding, ready)
         if len(rows) < limit or state.requested_after >= upper:
