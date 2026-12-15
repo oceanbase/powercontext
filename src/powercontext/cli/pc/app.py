@@ -32,7 +32,7 @@ HELP_OPTION_NAMES = ("-h", "--help")
 
 # Modules in this package that expose ``register(app: typer.Typer) -> None``, one per line in ``pc --help`` order.
 # Adding a command means adding its module and one line here.
-COMMAND_MODULES = ("status",)
+COMMAND_MODULES = ("status", "link")
 
 
 def version_text() -> str:
