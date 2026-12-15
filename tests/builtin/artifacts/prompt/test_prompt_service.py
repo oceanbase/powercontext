@@ -28,6 +28,7 @@ from pydantic_ai.models.instrumented import InstrumentationSettings, Instrumente
 from powercontext.builtin.artifacts.memory import MemoryExtractionInput, MemoryExtractionOutput
 from powercontext.builtin.artifacts.prompt import Prompt, PromptContent, PromptError, PromptRegistry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
+from powercontext.builtin.artifacts.prompt.models import SystemPromptEntry
 from powercontext.builtin.artifacts.prompt.service import PromptService, current_prompt
 from powercontext.builtin.inference.pydantic_ai import InferenceLimits, PydanticAIStructuredGenerator
 
@@ -236,5 +237,43 @@ def test_injected_component_blocks_existing_custom_head_and_allows_explicit_auto
         async with service.bind("scope", "memory.extract") as selection:
             assert selection is None
             assert current_prompt("memory.extract") is None
+
+    asyncio.run(scenario())
+
+
+def test_assignment_rejects_entries_covering_an_injected_generator() -> None:
+    async def scenario() -> None:
+        writes: list[tuple[str, str | None, int]] = []
+
+        async def read(scope: str, keys: tuple[str, ...]) -> dict[str, Prompt]:
+            return {}
+
+        async def write(scope: str, entry_id: str | None, revision: int) -> None:
+            writes.append((scope, entry_id, revision))
+
+        service = PromptService(
+            PromptRegistry(
+                builtin_prompt_definitions(),
+                supported=frozenset({"atomic_memory.extract"}),
+                injected=frozenset({"profile.generate"}),
+                system_prompts={
+                    "profile": SystemPromptEntry(version=1, keys={"profile.generate": "Profile guidance."}),
+                    "memory": SystemPromptEntry(version=1, keys={"atomic_memory.extract": "Memory guidance."}),
+                    "mixed": SystemPromptEntry(
+                        version=1,
+                        keys={"atomic_memory.extract": "Memory guidance.", "profile.generate": "Profile guidance."},
+                    ),
+                },
+            ),
+            read,
+            assignment_writer=write,
+        )
+        await service.write_assignment("scope", "memory", 0)
+        for entry_id in ("profile", "mixed"):
+            with pytest.raises(PromptError) as rejected:
+                await service.write_assignment("scope", entry_id, 1)
+            assert rejected.value.code == "system_prompt_assignment_injected_component"
+        await service.write_assignment("scope", None, 1)
+        assert writes == [("scope", "memory", 0), ("scope", None, 1)]
 
     asyncio.run(scenario())
