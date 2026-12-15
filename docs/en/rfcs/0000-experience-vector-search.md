@@ -9,11 +9,15 @@ description: "Find an Experience by its problem or its solution. Define recall d
 
 # Summary
 
-A user may remember either the problem or how it was solved. This proposal stores a vector for each part of an Experience.
-One query vector matches both parts. The closer match determines the Experience's single position in the vector ranking.
+This RFC proposes adding vector and hybrid search to Experience so users can find relevant records even when
+their queries use different terms. Users may remember only the problem or only the solution, so each Experience
+stores separate vectors for the two.
+Direct search (Search) and context preparation (Prepare) each use one query vector to match the problem and solution
+separately. Both matches can contribute to the score.
 
-The Experience search API defaults to text. When PowerContext prepares context for a model (Prepare), it automatically
-combines text and vector retrieval once vectors are ready. A managed Server follows
+For backward compatibility, Search still uses text alone when callers omit `mode`. Once vectors are ready,
+Prepare automatically uses hybrid retrieval with the same three rankings as Search in `hybrid` mode.
+A managed Server follows
 [RFC 3196](https://github.com/oceanbase/powercontext/pull/3196) to fill gaps in existing records in the background.
 Users can still search by text and write new Experiences during backfill.
 
@@ -24,8 +28,8 @@ Someone might search for “requests stuck waiting for the database” or “how
 benefit from this record even if they share few terms with it.
 
 Encoding the problem and solution separately lets either part match. Full-text search still finds exact terms such as
-error codes. Each retrieval method ranks its matches, then the two rankings are combined. Whether two vectors find more
-relevant results than one vector for the whole record needs evaluation on both kinds of query.
+error codes. Whether two vectors find more relevant results than one vector for the whole record needs evaluation on
+both kinds of query.
 
 An upgrade must also handle existing records. Waiting for all historical vectors before startup ties downtime to data
 volume and model throughput. Resuming text search and normal writes first moves that computation outside the downtime window.
@@ -45,8 +49,23 @@ Content-Type: application/json
 ```
 
 Search considers only the current approved, `active` version of each Experience in that Scope. With access control
-enabled, callers need `scope.read`. Omitting `mode` or setting it to `text` selects full-text search. Use `vector` for
-semantic search alone or `hybrid` to combine the two rankings. A match in either ranking can qualify.
+enabled, callers need `scope.read`. Omitting `mode` is equivalent to selecting `text`, even when vectors are ready.
+This preserves the ranking rules and meaning of `min_score` for existing callers and avoids new query embedding calls.
+To use vectors, explicitly select `vector` or `hybrid`. The `vector` mode searches problems (`trigger_vector`) and
+solutions (`resolution_vector`) separately. The `hybrid` mode adds the text ranking.
+
+If all you know is the symptom, you can rank by the problem alone. This Search request gives the solution zero
+weight, so only the problem contributes to the score even when both match.
+
+```json
+{
+  "query": "requests stuck waiting for the database",
+  "mode": "vector",
+  "fusion": {"method": "rrf", "params": {"weights": {"resolution_vector": 0}}}
+}
+```
+
+Prepare uses deployment-level fusion weights for both Experience and Topic Memory.
 
 ## When vector retrieval is available
 
@@ -61,10 +80,16 @@ the authorized Scope. Other Artifact families have their own readiness states.
 | `running`, `verifying` or `failed` | HTTP 503, `vector_not_ready` | Text |
 | `ready`, verification passed | Requested mode | Automatic hybrid |
 
-Vector retrieval requires a matching model and index configuration and unit-length vectors. Explicit requests surface
-errors. Prepare skips query embedding for Experience until vectors are ready. It then reuses a compatible query vector
-from the same Prepare call when available. If it needs a new vector, temporary model unavailability, a timeout or an
-exhausted shared wait budget causes a switch to text. Invalid model output and storage failures still surface as errors.
+Vector retrieval requires a matching model and index configuration and unit-length vectors. Explicit requests surface errors.
+
+Until Experience vectors are ready, Prepare uses only text for Experience and skips query embedding for it.
+Once they are ready, searches within the same Prepare call can share a query vector.
+For example, suppose Atomic Memory has already embedded “requests stuck waiting for the database”.
+If Experience uses the same embedding profile, it uses that vector to search both problems and solutions
+without calling the model again.
+
+When Prepare needs to generate a query vector, it falls back to text if the model is temporarily unavailable,
+the call times out or the shared wait budget runs out. Invalid model output and storage failures still surface as errors.
 
 # Reference-level explanation
 
@@ -83,38 +108,47 @@ embedding configuration (`EmbeddingProfile`) that specifies the model, dimension
 The identifier `experience.vector.trigger-resolution.v1` versions the field selection and order so the system can tell
 whether it can reuse stored vectors.
 
-## How two vectors produce one rank
+## How Search and Prepare use the two vectors
 
-A search generates or reuses a single query vector. Suppose its Euclidean distances (L2) to the two vectors for an
-Experience are `0.4` and `1.2`. The smaller distance, `0.4`, determines the rank. Even when both vectors match, the
-Experience occupies one position. Callers see a single `vector` channel.
-
-To account for two vectors per Experience, retrieve extra vector rows and group them by record ID and revision
-`(artifact_id, revision)` within the Scope. For example, to obtain 32 candidate Experiences, retrieve up to 64 vector
-rows and keep the nearest 32 distinct Experiences. These candidates enter scoring. The request's `limit` caps the
-number of final results.
+Search and Prepare use one query vector for two lookups. Each vector channel selects its own candidates, applies
+the similarity threshold and ranks its matches. Hybrid retrieval adds the text ranking. Each `(artifact_id, revision)`
+appears once within the Scope, with a contribution from every matching channel that has positive weight.
 
 ## Similarity and final score
 
 **Similarity determines eligibility for the vector ranking.** For unit vectors, cosine similarity is `1 - L2² / 2`,
-clamped to `[-1, 1]`. The distance `0.4` above gives `0.92`, above the default threshold
+clamped to `[-1, 1]`. For example, Euclidean distances (L2) of `0.4` to the problem and `1.2` to the solution give
+similarities of `0.92` and `0.28`. Only the problem qualifies at the default threshold
 `admission.min_semantic_similarity = 0.3`. Equality also qualifies. Text search evaluates matching terms independently.
 
-**Rank determines the final score.** In `hybrid` mode, reciprocal rank fusion (RRF) weights each Experience's positions
-in the text and vector rankings and normalizes the score to `[0, 1]`. With equal weights, an Experience ranked first
-by vector search and absent from text results scores `0.5`. Ranking first in both yields `1`. In `vector` mode, RRF
-uses one ranking, so first place scores `1`. Apply `min_score` to the final scores, then return up to `limit` results.
+**How Search and Prepare score results.** Vector and hybrid retrieval use reciprocal rank fusion (RRF).
+Search in `vector` mode weights both rankings equally by default. In both hybrid
+Search and hybrid Prepare, text receives `recall_fts_weight` and the two vector rankings split `recall_vector_weight`
+equally. The default ratio is `2:1:1`.
 
-The RRF rank constant defaults to `60`. Hybrid requests that omit `fusion` use the deployment's `recall_fts_weight` and
-`recall_vector_weight`. With explicit `rrf`, channels omitted from `fusion.params.weights` get weight `1`. A match only
-in a zero-weight channel cannot enter the results. See [Fusion algorithms and parameters](../docs/workflows/search-fusion.md).
+For an Experience `x`, `rank_c(x)` is its one-based rank in channel `c`, `w_c` is the channel weight, and `K` is
+the rank constant (default `60`). The numerator counts only channels that matched `x`. The denominator is the score
+for first place in every enabled channel, including channels that returned no matches.
+
+```text
+raw(x)   = Σ w_c / (K + rank_c(x))    over channels matching x
+upper    = Σ w_c / (K + 1)            over all enabled channels
+score(x) = raw(x) / upper
+```
+
+For example, in default hybrid retrieval, an Experience that matches only the problem channel and ranks first
+scores `(1/61) / (4/61) = 0.25`. Ranking first in both vector channels with no text match scores `(2/61) / (4/61) = 0.5`.
+
+Explicit `rrf` in Search replaces the deployment weights. Channels omitted from `fusion.params.weights` get weight `1`.
+A match only in a zero-weight channel cannot enter the results. Search applies `min_score` to scores normalized
+to `[0, 1]`, then returns up to `limit` results.
 
 **How Prepare decides whether to search again.** The optional recall sufficiency gate uses the same rule for
 Experience and Atomic Memory. It considers each Scope separately. If the first Experience in that Scope's ranking
 has an admitted vector match with positive weight, the gate uses the cosine similarities of the admitted vector
-matches in that Scope. For each Experience, `relevance = 1 - d² / 2`, where `d` is the smaller of the two L2 distances.
-Text-only hits and zero-weight vector matches supply no semantic evidence. The gate never uses the RRF score as a
-measure of similarity.
+matches in that Scope. Each Experience's `relevance` is the highest cosine similarity among admitted vector matches
+with positive weight. Matching both channels can raise the RRF score, but the similarities never add up.
+Text-only hits supply no semantic evidence.
 
 ## How vectors track changes to an Experience
 
@@ -124,13 +158,21 @@ version (head), identified by its `revision` number. Only active current version
 
 The unique key in `pc_experience_embeddings` is `(scope_id, artifact_id, channel)`. The `channel` is either `trigger` or
 `resolution`. Each row stores its revision, input text hash, vector, and a fingerprint derived from the model configuration
-and input rule version. The fingerprint detects configuration changes. Updates replace these rows without keeping
-vectors for every historical revision.
+and input rule version. The fingerprint detects configuration changes. The table holds vectors only for active current
+revisions. An edit replaces both rows. A merge removes the input Experiences' vectors in the same transaction.
+Undoing the merge publishes vectors for the restored revisions.
 
 | Database | How it finds nearby vectors |
 | --- | --- |
 | SQLite | Database triggers maintain the `pc_experience_vec` helper table. sqlite-vec performs exact L2 search. |
 | OceanBase and embedded seekDB | Native `VECTOR` columns and HNSW indexes provide approximate L2 search. |
+
+Following [RFC 1803](1803-artifact-search-projections.md), OceanBase and seekDB select nearest neighbors from the
+vector table alone, filtering by Scope, channel, and model profile. Removing inactive vectors at write time keeps
+them from displacing eligible candidates. After fusion, search loads the exact revisions of the selected results in a batch.
+
+SQLite requests one extra candidate per vector channel. If the distances on both sides of a cutoff tie, it computes
+exact distances for that channel in the Scope and orders by distance, then Experience ID, before applying the limit.
 
 With a model configured, approval, direct writes, cross-Scope publication, merges, and restores generate both vectors
 before opening the publication transaction. If generation fails, the previous version remains in place. The transaction
@@ -174,12 +216,19 @@ progress. For `failed`, resolve the cause indicated by `last_error_code` and res
 concurrent backfill by multiple Servers are outside this workflow. Once backfill is marked complete, later damage to
 the index does not trigger a new backfill.
 
+**Unmanaged databases.** There is no online backfill worker. With embeddings enabled, the runtime validates
+Experience alongside Atomic Memory at startup. Each active Experience must have both vectors for its current
+revision and embedding profile. Missing or incompatible vectors in any Scope, or vectors for inactive revisions,
+block startup. This keeps readiness at the database level without a per-Scope cache or per-query scans.
+To move a text-only database to vector search, export the Scopes with the original configuration and
+[restore them into a new database](../docs/operate/portable-archive.md) with embeddings enabled.
+
 # Drawbacks
 
 - Two vectors consume more index space. Synchronous embedding adds latency to writes and archive restores, and a
   model outage can block these operations.
-- Taking the closer match may admit an unrelated problem with a generic solution such as “limit concurrency.”
-  Calibrating the threshold requires real queries.
+- Two vector matches can outrank a stronger match in one channel. A generic solution such as “limit concurrency”
+  can boost an unrelated Experience. Evaluating the weights and similarity threshold requires real queries.
 - Backfill shares model and database resources with live requests. Final verification visits every active Experience.
   A gap in one Scope delays enablement for the database.
 
@@ -187,9 +236,9 @@ the index does not trigger a new backfill.
 
 - **Text only or one vector for the whole record.** Text is inexpensive and suits exact terms. One vector saves index
   space, but a long problem description can overshadow a short remedy. Two vectors let each query match the relevant text.
-- **Fuse the two vector rankings separately.** Independent weights would allow one Experience to earn two vector
-  contributions. Taking the smaller distance keeps public weights tied to lexical and semantic relevance. Matching both
-  views earns no extra credit.
+- **Rank only by the closer vector.** This avoids rewarding a match in both channels but discards the other rank.
+  Sharing three rankings makes it easier to reproduce Prepare's retrieval order with default hybrid Search.
+  Search callers can also adjust each channel's weight independently.
 - **Search a partially populated vector index.** This would return results earlier, but scan order would determine which
   Experiences could match. Using text until verification completes keeps all active records eligible.
 
@@ -206,9 +255,6 @@ progress tracking, rate limits and recovery rules and defines how to publish and
 - Do two vectors improve recall, and is `0.3` the right similarity threshold? Compare text, one vector and two vectors
   on problem and solution queries with the same corpus, model and result limit. Measure recall, irrelevant matches,
   latency and cost. Fixed vectors only test retrieval rules.
-- OceanBase currently checks the active revision with a correlated `EXISTS` before limiting nearest neighbors.
-  [RFC 1803](1803-artifact-search-projections.md) proposes filtering entirely within the search index. Query plans and
-  recall stability still need verification on the target OceanBase version. Embedded seekDB results cannot establish this.
 
 # Future possibilities
 
