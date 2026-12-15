@@ -84,6 +84,7 @@ the file:
 | `POWERCONTEXT_HERMES_SCOPE_ID` | Explicit server-owned Scope ID |
 | `POWERCONTEXT_HERMES_MAX_BYTES` | Maximum prepared-context size, from 512 to 32768 bytes |
 | `POWERCONTEXT_HERMES_TIMEOUT` | HTTP request timeout in seconds |
+| `POWERCONTEXT_HERMES_GENERATION_TIMEOUT` | HTTP request timeout in seconds for operations that run a Server-side model, such as Experience and Skill generation; defaults to `120` |
 | `POWERCONTEXT_HERMES_PROMPT_RECALL` | Prepare and inject context for each prompt and offer `powercontext_prepare_context`; defaults to `true`, and `false` [leaves prompt-time context to the gateway](#leave-prompt-time-context-to-the-gateway) |
 | `POWERCONTEXT_HERMES_CAPTURE_TURNS` | Capture completed turns as Sources |
 | `POWERCONTEXT_HERMES_FLUSH_ON_SESSION_END` | Run Memory extraction at session end |
