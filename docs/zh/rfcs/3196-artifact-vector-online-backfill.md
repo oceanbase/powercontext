@@ -177,7 +177,7 @@ sequenceDiagram
 - **失败记录**：补算发生不可恢复错误（如数据异常、模型配置错误或重试耗尽）时，将对应 family 标为
   `failed`、保留已提交的向量与断点进度，并记录结构化错误日志。补算失败本身不影响读取与全文检索。
 - **修复后重启续跑**：运维排查修复外部故障（如恢复模型额度、修正网络或连接参数，不改变 `EmbeddingProfile`）后重启
-  `pc server`，Backfill Manager 自动从已提交断点恢复执行，无需重算已完成提交的批次。
+  `pc server`，Backfill Manager 自动从已提交断点恢复执行，无需重算已提交分片中的向量。
 
 # Reference-level explanation
 
@@ -278,7 +278,7 @@ Backfill Manager 对每个已注册支持向量的 family 执行以下初始化�
 | `failed`（上次遇到错误停止） | 内存标为未就绪，记录告警日志，并从 `cursor_json` 自动重试恢复（保留已提交向量与进度）；若再次失败则维持 `failed` 并告警 |
 | `profile_fingerprint` 与当前模型不一致 | 视为异常状态，拒绝启动 |
 
-> 若单 Server 进程在模型返回后、数据库提交前崩溃，重启后该批次会被重新计算，可能产生重复模型费用；写回幂等校验确保数据本身安全。
+> 若 Server 在模型返回后崩溃，重启时只需重算尚未提交且仍缺失的向量，可能产生重复模型费用。
 
 ## 4. 扫描、分批限流与并发写回
 
@@ -288,7 +288,7 @@ Backfill Manager 对每个已注册支持向量的 family 执行以下初始化�
 - 每个模型请求仅包含单个 Scope 的输入，沿用该 Scope 的推理隐私检查与用量归属（`model_usage_observer`）。
 - 将同一 Scope 内的多条 Atomic Memory 记录合批。若单个 Topic Memory 超出单次请求上限，则分多次请求，待所有向量校验通过后，将 Topic 及其所有 chunk 向量一起提交。
 - 等待模型期间不持有数据库连接、事务或 head 锁。
-- `cursor_json` 只推进到“此前所有批次均已成功提交”的连续位置；乱序完成或前序批次失败时，绝不越过未完成批次推进游标。跳过须记录原因（revision 变更、不可召回、向量已完整）；模型失败或非法输入不得记为跳过。
+- `cursor_json` 随写回分片按扫描顺序提交。即使模型请求乱序完成，游标也不能越过尚未提交的分片。跳过须记录原因（revision 变更、不可召回、向量已完整）。模型失败或非法输入不得记为跳过。
 
 历史补算使用独立于在线 `embedding_batch_size` 的配置。
 
@@ -302,7 +302,7 @@ Backfill Manager 对每个已注册支持向量的 family 执行以下初始化�
 | `commit_max_vectors` | `5`（SQLite）/ `20`（seekDB、OceanBase） | 每次写回事务提交的最大向量数（超出上限的单个 Topic 仍原子提交） |
 | `write_pause_ms` | `30`（SQLite）/ `10`（seekDB、OceanBase） | 每个写回分片提交后暂停的毫秒数，暂停时不持有锁或事务 |
 
-已完成批次中的每个写回分片均遵循下文的写回协议。
+一个模型批次可以分片写回，后续分片失败不影响已提交的分片。
 
 在 seekDB 和 OceanBase 上，仅当数据库和模型服务均有余量、在线流量可承受更高的尾延迟时，才同时提高并发与请求速率。
 调优这两项时保留默认写回暂停。实测结果和默认配置的选择依据见[第 6 节](#实测结果与默认配置分析)。
@@ -311,14 +311,17 @@ Backfill Manager 对每个已注册支持向量的 family 执行以下初始化�
 
 单 Server 内，在线 API 写入、后台抽取子进程与补算执行器可能并发修改同一个 Artifact。所有写路径统一通过
 `ArtifactRepository.lock_heads()` 锁定同一条 `pc_artifact_heads` 记录（seekDB / OceanBase 使用 `SELECT ... FOR UPDATE`，
-SQLite 使用不改 revision 的 `UPDATE` 取得写锁），并遵守固定加锁顺序；SQLite 下每批写回事务保持足够短以降低写锁争用。
+SQLite 使用不改 revision 的 `UPDATE` 取得写锁），并遵守固定加锁顺序。
 
-单批模型结果返回后的写回步骤：
+SQLite 写回每个分片前，补算执行器会短暂等待已有事务结束，超时后继续尝试。等待期间不占用连接或写锁。
+若获取 head 锁时发生 SQLite 锁冲突，执行器在事务外退避，复用模型结果，最多重试两次。提交结果不明时不重试写入。
 
-1. 开启写事务，锁定本批 head（若某条 head 已被删除导致批量加锁缺失，回滚后排除该项、记录跳过并重试其余项）。
+每个写回分片独立执行以下步骤。
+
+1. 开启写事务，锁定分片内待写回的 head。若有 head 已删除，回滚后排除并记录跳过，再重试其余项。
 2. 在持锁后读取当前 `revision`、生命周期与 `governance_generation`（seekDB / OceanBase 须读取持锁后的最新数据，不能沿用旧快照）。
 3. 若 revision 已变、Artifact 已删除或不再可召回，丢弃该条旧结果并记为跳过，不重新插入正文或全文索引。
-4. 读取当前 projection 核对输入内容（Topic 核对正文与全部 chunks 的摘要及 `policy_version`）；若 revision 未变但内容/chunks 不匹配，回滚整批并将该 family 状态置为 `failed`（数据异常）。
+4. 读取当前 projection 核对输入内容（Topic 核对正文与全部 chunks 的摘要及 `policy_version`）；若 revision 未变但内容/chunks 不匹配，回滚当前分片并将该 family 状态置为 `failed`（数据异常）。
 5. 若当前 revision 已有完整匹配向量则跳过；否则按后端规则原子写入该 revision 的全部向量字段及关联表。
 6. 在同一事务中更新 `pc_vector_backfill_state` 的进度计数与连续游标，提交并释放锁。
 
@@ -360,7 +363,7 @@ Backfill Manager 作为 Server `lifespan` 托管的进程内异步任务运行�
 停服时停止派发新批次；取消模型等待中的批次；已进入写回事务的批次结束为提交或回滚后释放资源，只有已提交进度用于重启恢复。
 
 - **主进程召回路径**：`index.capabilities` 保持启用以支持正常写入；公共搜索、context 准备、多轮召回等所有检索入口在开启读事务前，仅从当前进程内存读取就绪快照决定检索方式（不查状态表），并在该读事务生命周期内保持一致，避免旧事务快照中途切到向量。
-- **后台抽取子进程（`ArtifactProcessingSupervisors`）**：单 Server 下，`ArtifactProcessingSupervisors` 会按窗口派生短生命周期子进程（如 `run_family_worker`、`run_topic_memory_worker`）。每次 Worker 调用启动时获取该次调用使用的就绪快照（若通过 worker spec 传递，须按每次调用更新，不能永久复用 Server 启动时的旧状态）。主进程补算完成后，已经运行的子进程可以继续使用原来的全文检索判断，后续调用获取新状态。
+- **后台抽取子进程（`ArtifactProcessingSupervisors`）** 需要向量召回的 Worker 在每次调用开始时获取最新就绪快照，并保持到本次调用结束。仅校验存储结构的 Worker 不读取补算状态表。
 
 后台处理规则如下，适用于已配置 `EmbeddingProfile`、对应 family 尚未 `ready` 的情况。此时 Atomic Memory 的
 `atomic_memory_related_mode=auto` 按当前向量是否就绪自动选择检索方式（未就绪时走全文检索，与公共自动召回语义一致）；
@@ -394,59 +397,33 @@ Topic Memory 的上述规则仅控制历史候选搜索，不停用 embedding �
 
 ### 实测结果与默认配置分析
 
-#### 测试条件与边界
-
-测试通过 HTTP 访问单个受管 Server，使用 1024 维真实模型 `qwen3.7-text-embedding`。标准数据集包含 512 条 Atomic 记录、
-16 个 Topic 和 166 个 chunk（694 条历史向量）。SQLite 另测了 4-Scope 数据集，以及包含 2,000 条 Atomic 记录、50 个 Topic
-和 540 个 chunk 的规模测试集。OceanBase 使用 4.6.1.0 版本和 2 CPU、6 GiB 的租户。并发在线流量合计 13.5 QPS
-（Atomic FTS 8、Topic FTS 2、Atomic `auto` 2、Atomic `create` 1、Atomic `revise` 0.5），另有 `/v1/capabilities` 轮询。
-共享主机上的实测用于观察各后端内部的在线争用，不用于跨数据库排名，也不构成生产延迟保证。
-
 #### 实测结果
 
-模型服务接受了 20 条输入，耗时约 4.9 s，输入为 21 条时返回 HTTP 400，验证了单次请求最多 20 条的硬上限。
+2026-12-15，在共享主机的 Docker 环境中，单 Server、单 Scope 使用 1024 维模型 `qwen3.7-text-embedding`
+补算 694 条历史向量（512 条 Atomic、16 个 Topic、166 个 chunk）。含 SQLite 专项对照在内，8,832 次业务操作全部成功，
+1,152 次在线写入均通过内容、revision 和向量核对。
 
-表中 `C` 为补算请求并发数，`RPS` 为补算请求发起速率，`commit` 为每个写回分片的向量数上限，`pause` 为提交后暂停时间，
-`items` 为单次模型请求的条数上限。HTTP 至就绪耗时从 HTTP 可用起算，直到两个 family 均报告 `ready`。
-破折号表示此处未列出耗时。除非另有说明，P95 倍数均相对于同轮无补算基线。原生后端的对照数据既有单次结果，也有中位数，
-用于描述实际观察到的取舍，不用于单独归因于某一配置项。
+下表列出默认配置下从 HTTP 可用到两个 family 均就绪的耗时，以及混合负载（40 秒，13.5 QPS）下
+**P95 相对同轮无补算基线的变化**。SQLite 和 seekDB 各测 1 轮，OceanBase 各项取 3 轮中位数。修订含预读。
 
-| 后端 | 补算配置 | HTTP 至就绪耗时 | 在线失败与延迟 |
-| --- | --- | --- | --- |
-| SQLite（`sqlite-vec`） | `C=1, RPS=1, commit=5, pause=30ms, items=10` | 3 轮标准测试为 115.7–132.2 s | 标准、4-Scope 和规模测试均无查询或写入失败。Atomic FTS P50 在标准集从 49 ms 升至 61 ms，在规模集从 77 ms 升至 112 ms。规模测试的分阶段 P95 检查通过 8/8 项，但标准测试未通过全部检查。 |
-| SQLite | `C=1, commit=5, pause=0ms` | — | 无查询或写入失败，但 FTS 和写入 P95 多次超过测试门槛，达到基线的 2.2–3.2×。 |
-| SQLite | `C=2` 或 `C=4`，`commit=5, pause=30ms` | — | 两种配置均在 3 轮中出现 3 次在线写入失败（HTTP 500，`SQLITE_BUSY`）。`revise` P95 达 2.7–7.5 s，单次请求最长耗时 10.35 s。 |
-| SQLite | `C=1, commit=5, pause=30ms, items=20` | 149.9 s，慢于 `items=10` | `running` 阶段在线 P95 达基线的 2.28–2.87×。 |
-| 嵌入式 seekDB | `C=2, RPS=2, commit=20, pause=10ms` | 中位数 50.5 s，串行单次为 158.8 s | 3 轮均无查询或写入失败，向量完整性为 100%。`running` 阶段 P95 分别为 Atomic FTS 2.60–2.89×、`create` 1.78–2.22×、`revise` 1.43–2.88×。 |
-| 嵌入式 seekDB | `C=2, RPS=2` 或 `C=4, RPS=4`，均为 `pause=0ms` | 相比带暂停的 `C=2` 测试无明显提升 | 在线 `running` 阶段 P95 高于 `C=2`、`pause=10ms` 的测试。 |
-| OceanBase | `C=2, RPS=2, commit=20, pause=10ms` | 中位数 49.9 s，串行单次为 160.7 s | `running` 阶段 P95 倍数的中位数分别为 Atomic FTS 1.71×（1.52–2.73×）、Topic FTS 1.62×（1.39–3.31×）、`create` 1.64×、`revise` 1.44×。就绪后的 ANN 超时见下文。 |
-| OceanBase | `C=2, RPS=2, pause=0ms` | 84.6 s，慢于 `pause=10ms` | 在线 `running` 阶段 P95 超过配对的 `pause=10ms` 测试的两倍。 |
-| OceanBase | `C=4, RPS=4, pause=0ms` | 相较带暂停的 `C=2` 测试提升很小 | 写入尾延迟约为带暂停的 `C=2` 测试的两倍。 |
+| 后端 | 就绪耗时（秒） | Atomic FTS | Topic FTS | Atomic 新建 | Atomic 修订 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SQLite | 91.2 | +113.0% | +84.7% | +164.7% | +73.7% |
+| seekDB | 88.0 | +1.7% | +6.4% | +16.2% | +36.8% |
+| OceanBase | 89.2 | +16.9% | +47.2% | +21.2% | +35.0% |
 
-- **分批非锁定核验** 512 条 Atomic 记录的耗时中位数在 seekDB 为 1.44 s，在 OceanBase 为 1.18 s。
-  两个原生后端的 Topic 核验耗时均约为 0.50 s。在另一个包含 2,520 条 Atomic 记录和 50 个 Topic 的 SQLite 数据集上，
-  Atomic 核验执行了 55 条 SQL（约 2.9–4.4 s），Topic 核验执行了 35 条 SQL（约 0.6 s）。
-- **真实模型崩溃恢复** 在三种后端均通过。首个含 5 条向量的分片提交后，以 `SIGKILL` 终止 Server，
-  重启后保留已提交的向量，已提交项的模型重算次数为 0，最终达到 `ready`。
-- **OceanBase 就绪后超时** 发生在 `REPEATABLE READ` 下的并发近似最近邻（ANN）查询。查询在 HNSW 索引自动重建前后
-  遇到内部 `-5627`（`OB_SCHEMA_EAGAIN`）Schema 缓存重试，直至触发 10 s 查询超时（`4012`）。
-  没有重建与查询重叠的基线测试中，363 次查询的失败次数为 0。时间上的关联不能证明重建本身导致了超时。
+即使没有补算，SQLite 写事务等待驱动线程和事件循环时也会持续持锁，可能导致连接池排队，见 [#3276](https://github.com/oceanbase/powercontext/issues/3276)。
+SQLite 专项对照将两组的 `auto` 检索统一为全文检索。新建和修订 P95 分别增加 20.1% 和 3.4%，最慢修订的首条写语句与补算持锁区间没有重叠。
 
-#### 从实测结果推导默认配置
+#### 默认配置的选择依据
 
-三种后端统一默认使用 `concurrency=1`、`requests_per_second=1`，以限制后台补算与在线流量的争用。提高并发会在 SQLite
-上引发写入失败。在 seekDB 和 OceanBase 上，`C=2, RPS=2` 缩短了补算时间，但相较无补算时仍提高了在线尾延迟。
-只有数据库和模型服务均有余量、在线延迟符合部署预算时，才显式启用。实测的 `C=4` 组合没有带来足以抵消在线影响的收益，不推荐使用。
+三种后端均以 `concurrency=1`、`requests_per_second=1` 限制补算与在线请求的资源争用。SQLite 将 `commit_max_vectors` 设为 5，
+提交后暂停 30 毫秒，为在线写入留出获取写锁的机会。seekDB 和 OceanBase 将该上限设为 20，提交后暂停 10 毫秒。
+写回不合并模型批次，因此在默认 `request_max_items=10` 下，这两个后端的普通 Atomic 分片最多写回 10 条。
+本次测试无法判断将上限从 10 提高到 20 是否有收益。
 
-模型请求和数据库写回都需要控制节奏。SQLite 的 `commit_max_vectors=5` 限制单个分片持有写锁时的工作量，
-`write_pause_ms=30` 则让在线写入有机会在分片之间取得写锁。seekDB 和 OceanBase 使用 `commit_max_vectors=20`
-分摊事务开销，使用 `write_pause_ms=10` 在提交之间给在线请求留出处理时间。在所测配置中，非零暂停比连续写回更能保护在线 P95。
-暂停发生在事务之外，单个 Topic 仍原子提交。
-
-扫描分页和模型请求上限独立于在线 `embedding_batch_size`。`batch_size=20` 限制单页读取的 head 数。单次模型请求中，
-`request_max_items=10` 限制输入条数，`request_max_tokens=8192` 限制估算 token 数。将条数设到模型服务上限未能改善 SQLite
-的表现，因此不将服务上限作为吞吐量调优目标。如果模型每次最多接收少于 10 条输入，部署者需显式调低 `request_max_items`。
-模型声明的每批 token 上限会限制 `request_max_tokens` 的自动值，显式配置超过该上限时会被拒绝。
+每页扫描 20 个 head，单次请求最多 10 条输入、估算 8192 个 token。若模型每次最多接收少于 10 条输入，须显式调低
+`request_max_items`。模型声明的每批 token 上限会限制 `request_max_tokens` 的自动值，显式配置超过该上限时会被拒绝。
 
 实现验收时需实测并报告：不同输入长度下模型耗时中位数与 P95、每秒写入向量数、限流/重试次数、补算对在线查询延迟的影响，
 以及最终全量核验的耗时与资源占用。
@@ -480,8 +457,9 @@ Topic Memory 的上述规则仅控制历史候选搜索，不停用 embedding �
 ```
 
 接口复用 `Capabilities.extraction` 的内存动态刷新模式，不查询数据库也不调用模型；实现时同步更新
-`openapi/powercontext.yaml` 与生成代码。持久化状态变更提交成功后再更新对应内存状态，数据库的 `completed` 对外映射为
-`ready`。首期报告阶段状态和失败原因，不承诺完成百分比或剩余时间。
+`openapi/powercontext.yaml` 与生成代码。状态提交后再更新内存，只有已提交的 `completed` 才映射为 `ready`。
+若无法确认 `failed` 已写入数据库，内存仍发布 `failed` 并记录告警，向量召回保持关闭。重启时以数据库中的已提交状态为准。
+首期报告阶段状态和失败原因，不承诺完成百分比或剩余时间。
 
 现有 `search_modes` 来自 Atomic Memory 的检索能力，需要与 `vector_backfill` 从同一次内存快照构造：Atomic Memory
 尚未 `ready` 时只报告可用的 `auto` 和 `fts`，就绪后再报告其支持的向量模式。Topic Memory 已就绪不能使 Atomic Memory
@@ -501,9 +479,9 @@ Topic Memory 的上述规则仅控制历史候选搜索，不停用 embedding �
 | 场景二（升级新增 family） | `db-migrate apply` 复用原 profile 建新 family 结构；启动后已有完整 family 恢复 `ready`（有 `completed` 则免补算扫描，无行则零模型核验后登记），新 family 自动补算 |
 | 老库兼容与空库快路径 | 已有全量向量的库或空库首次启动时，按第 5 节完整核验标准确认无误后直接记 `completed` 并 `ready`，0 次模型调用；非法向量（如不满足归一化的全零向量）不能通过核验 |
 | 异常识别 | 错误 `profile_fingerprint`、维度不符、已有 Topic 历史却缺声明、缺失正文或 chunks 在迁移与启动校验中被严格拦截，不会误走在线补算 |
-| 正常写入与并发写回 | 模型失败不发布缺向量 revision；加锁先后顺序不混写 revision；已 forget/retire 的记录不会重新进入向量召回；已删除 head 不阻塞同批其余项；Topic chunks 变更丢弃旧结果且不重切分 |
-| 核验与断点恢复 | 扫描完必经从 `pc_artifact_heads` 出发的全量核验；提交前后崩溃、乱序完成、失败重启均从连续已提交游标恢复；失败批次不被跳过 |
-| 召回与子进程一致性 | 主进程召回路径零状态表查询；公共自动召回未就绪时走 FTS，显式向量/混合查询返回 503，query embedding 缓存不绕过检查；每次子进程调用获取当前就绪快照，已开始的调用保持原快照 |
+| 正常写入与并发写回 | 模型失败不发布缺向量 revision；加锁先后顺序不混写 revision；已 forget/retire 的记录不会重新进入向量召回；已删除 head 不阻塞同一分片内的其余项；Topic chunks 变更丢弃旧结果且不重切分 |
+| 核验与断点恢复 | 扫描完必经从 `pc_artifact_heads` 出发的全量核验；提交前后崩溃、乱序完成、失败重启均从连续已提交游标恢复；不得跳过失败分片 |
+| 召回与子进程一致性 | 主进程召回路径零状态表查询；公共自动召回未就绪时走 FTS，显式向量/混合查询返回 503，query embedding 缓存不绕过检查；需要向量召回的子进程每次调用获取当前就绪快照，已开始的调用保持原快照 |
 | 后台处理配置 | 逐项覆盖第 5 节后台处理表；Atomic Memory 的 `auto` 与 `fts` 在允许/禁止 FTS 降级下均使用全文检索继续处理，`vector` 和 `hybrid` 分别验证允许与禁止 FTS 降级的情况；暂缓发生在抽取模型调用前，不消耗模型请求预算、不推进 Source，后续调度就绪后恢复，同步触发采用相同规则；Topic 两条历史候选搜索路径使用 FTS，新内容仍带完整向量发布 |
 | 能力暴露与告警 | `/v1/capabilities` 从内存返回两个 family 的 `vector_backfill` 状态，不查库或调用模型；仅 `failed` 返回错误分类，缺少字段不视为 `absent`；Atomic Memory 的 `search_modes` 与同次快照一致，不受 Topic 就绪提前影响；失败触发脱敏告警日志 |
 | 多后端 | SQLite 文件库（sqlite-vec）、真实嵌入式 seekDB、真实 OceanBase 分别验证 DDL、事务、锁等待、映射与回滚 |
@@ -513,7 +491,7 @@ Topic Memory 的上述规则仅控制历史候选搜索，不停用 embedding �
 # 缺点
 
 - 后台补算与在线写入、查询共享模型额度和数据库资源，可能产生资源争用；完整性核验需要扫描目标 family，中断恢复或发现遗漏时可能重复核验。SQLite 写锁和核验读事务对在线请求的影响需通过实测确定。
-- 补算批次在模型返回后、数据库提交前因进程崩溃而中断，重启后该批需重算，可能产生重复模型费用。
+- 进程崩溃后，重算未提交分片中的缺失向量可能产生重复模型费用。
 
 # 相关文档
 

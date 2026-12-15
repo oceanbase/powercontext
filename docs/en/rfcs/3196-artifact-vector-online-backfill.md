@@ -210,7 +210,7 @@ resolving the fault and restarting the Server.
   log is recorded. Backfill failure by itself does not affect reads or full-text search.
 - **Restart resume after recovery**: after resolving external faults (such as restoring provider quota or fixing
   connectivity/connection settings without changing `EmbeddingProfile`) and restarting `pc server`, the Backfill
-  Manager automatically resumes from the last committed checkpoint without recomputing committed batches.
+  Manager automatically resumes from the last committed checkpoint without recomputing vectors in committed slices.
 
 # Reference-level explanation
 
@@ -328,8 +328,8 @@ registered vector-capable family:
 | `failed` (stopped by prior error) | Mark memory unready, log alert, and automatically retry from `cursor_json` (retaining committed vectors and progress); remain `failed` and alert if it fails again |
 | `profile_fingerprint` differs from active profile | Treat as anomalous state and refuse startup |
 
-> If the Server crashes after receiving model output but before database commit, that batch is recomputed on restart and
-> may incur duplicate model billing; writeback idempotency checks keep database state safe.
+> If the Server crashes after a model response, only uncommitted vectors that are still missing need to be
+> recomputed on restart. This may incur duplicate model charges.
 
 ## 4. Scanning, batching, rate limiting, and concurrent writeback
 
@@ -342,9 +342,9 @@ registered vector-capable family:
 - Batch multiple Atomic Memory records from the same Scope. If a Topic Memory exceeds a per-request limit, split its
   inputs across model requests and commit the Topic and all its chunk vectors together after all vectors are validated.
 - Never hold database connections, transactions, or head locks while awaiting embedding model responses.
-- Advance `cursor_json` only to the contiguous frontier where all preceding batches have committed; never advance past
-  failed or pending earlier batches. Record skip reasons (revision changed, ineligible, already complete); model
-  failures and invalid inputs must never be counted as skips.
+- Commit `cursor_json` with each writeback slice in scan order. Even if requests finish out of order, the cursor
+  must never advance past an uncommitted slice. Record skip reasons (revision changed, ineligible, already complete).
+  Model failures and invalid inputs must never be counted as skips.
 
 Historical backfill uses controls independent of the online `embedding_batch_size`.
 
@@ -358,7 +358,8 @@ Historical backfill uses controls independent of the online `embedding_batch_siz
 | `commit_max_vectors` | `5` (SQLite) / `20` (seekDB, OceanBase) | Maximum vectors per writeback transaction (an oversized Topic still commits atomically) |
 | `write_pause_ms` | `30` (SQLite) / `10` (seekDB, OceanBase) | Pause in milliseconds after each committed write slice, outside locks and transactions |
 
-The writeback protocol below applies to each commit slice of a completed batch.
+A model batch can span multiple writeback slices. Each slice commits independently. A later failure leaves
+committed slices intact.
 
 On seekDB and OceanBase, increase concurrency and request rate together only when both the database and model have
 spare capacity and online traffic can tolerate higher tail latency. Keep the default write pause when tuning these
@@ -369,18 +370,23 @@ settings. See [Section 6](#benchmark-observations-and-default-selection) for the
 Within a single Server, live API requests, background extraction workers, and the backfill executor may concurrently
 modify an Artifact. All writers lock the same `pc_artifact_heads` row via `ArtifactRepository.lock_heads()`
 (`SELECT ... FOR UPDATE` on seekDB/OceanBase; no-op revision `UPDATE` write lock on SQLite) in a consistent lock
-order. Keep SQLite writeback transactions short to limit write-lock contention.
+order.
 
-When a batch's model results return:
+Before each SQLite writeback slice, the executor briefly waits for active transactions to finish without holding a
+connection or write lock. It proceeds when the wait expires. If a SQLite lock conflict occurs while acquiring head locks, the executor
+backs off outside the transaction and retries up to twice using the same model results. It never retries a write
+when the commit outcome is uncertain.
 
-1. Start a write transaction and lock the batch's heads (if a head was deleted before locking, roll back, exclude it,
-   record the skip, and retry remaining items).
+Each writeback slice follows these steps.
+
+1. Start a write transaction and lock the heads to be updated in the slice. If a head was deleted, roll back,
+   exclude it, record the skip, and retry the remaining items.
 2. Re-read current `revision`, lifecycle, and `governance_generation` under the lock (seekDB/OceanBase must read fresh
    post-lock data rather than an older snapshot).
 3. If the revision changed, the Artifact was deleted, or it is no longer recall-eligible, discard the stale result and
    record a skip without reinserting content or full-text rows.
 4. Re-read the current projection and verify model inputs (including Topic chunk digest and `policy_version`). If the
-   revision is unchanged yet content/chunks mismatch, roll back and set the family to `failed` (data anomaly).
+   revision is unchanged yet content/chunks mismatch, roll back the current slice and set the family to `failed` (data anomaly).
 5. Skip if the current revision already has complete matching vectors; otherwise atomically write all required vector
    columns/rows for that backend.
 6. Update `pc_vector_backfill_state` progress and contiguous cursor in the same transaction, then commit and release
@@ -438,12 +444,9 @@ for restart recovery.
 - **Main-process recall paths**: `index.capabilities` stays enabled so normal writes continue saving vectors. All
   recall paths (search, context preparation, multi-turn recall) read in-memory readiness once before opening a read
   transaction (never querying state tables) and retain that decision for the duration of the transaction.
-- **Spawned processing workers (`ArtifactProcessingSupervisors`)**: even in a single Server,
-  `ArtifactProcessingSupervisors` spawns short-lived per-window child processes (`run_family_worker`,
-  `run_topic_memory_worker`). Each worker invocation obtains its readiness snapshot at startup (if passed via worker
-  spec, it must be updated per invocation rather than permanently reusing Server-startup state). After the main process
-  finishes backfill, already-running child processes may keep their original full-text decision while subsequent
-  invocations receive the new state.
+- **Spawned processing workers (`ArtifactProcessingSupervisors`)** Workers that need vector recall take a fresh
+  readiness snapshot at the start of each invocation and retain it throughout. Workers that only validate storage
+  layout do not read the backfill state table.
 
 The following background processing rules apply when an `EmbeddingProfile` is configured but the corresponding family
 is not yet `ready`. In this state, Atomic Memory's `atomic_memory_related_mode=auto` selects the search mode based on
@@ -485,71 +488,41 @@ rate limits, retries, database locking, and final verification add overhead.
 
 ### Benchmark observations and default selection
 
-#### Test setup and scope
-
-Tests used a single managed Server over HTTP and the real 1024-dimensional `qwen3.7-text-embedding` model. The
-standard dataset held 512 Atomic records, 16 Topics, and 166 chunks (694 historical vectors). SQLite also had a
-4-Scope test and a scale test with 2,000 Atomic records, 50 Topics, and 540 chunks. OceanBase ran on version 4.6.1.0
-with a 2-CPU, 6 GiB tenant. Concurrent traffic totaled 13.5 QPS (8 Atomic FTS, 2 Topic FTS, 2 Atomic `auto`,
-1 Atomic `create`, and 0.5 Atomic `revise`), plus `/v1/capabilities` polling. Measurements on a shared host describe
-online contention within each backend. They do not rank databases or establish production latency guarantees.
-
 #### Measured results
 
-The model provider accepted 20 items in about 4.9 s and rejected 21 items with HTTP 400, confirming a hard limit of
-20 items per request.
+On 2026-12-15, a single Server with one Scope ran in Docker on a shared host, using the 1024-dimensional
+`qwen3.7-text-embedding` model to backfill 694 vectors (512 Atomic records, 16 Topics, 166 chunks).
+Including the separate SQLite comparison, all 8,832 operations succeeded and all 1,152 online writes
+passed content, revision, and vector checks.
 
-In the table, `C` is backfill request concurrency, `RPS` is the backfill request start rate, `commit` is the vector limit
-per writeback slice, `pause` is the post-commit pause, and `items` is the model request item limit. HTTP-to-ready time
-runs from HTTP availability until both families report `ready`. A dash means the time is not reported here. P95 ratios
-are relative to the same-round baseline without backfill unless otherwise noted. Native-backend comparisons include
-single-run timings as well as medians, so they show observed tradeoffs rather than isolating the effect of each setting.
+The table shows time from HTTP availability until both families were ready with default settings and the
+**change in P95 relative to the paired baseline without backfill** under mixed traffic (40 seconds at 13.5 QPS).
+SQLite and seekDB each had one pair. OceanBase values are per-column medians across three pairs.
+Revisions include the initial read.
 
-| Backend | Backfill settings | HTTP-to-ready time | Online failures and latency |
-| --- | --- | --- | --- |
-| SQLite (`sqlite-vec`) | `C=1, RPS=1, commit=5, pause=30ms, items=10` | 115.7–132.2 s across 3 standard runs | No query or write failures in the standard, 4-Scope, or scale tests. Atomic FTS P50 rose from 49 ms to 61 ms on the standard set and from 77 ms to 112 ms on the scale set. The scale test passed 8/8 phase P95 checks, but not all checks passed on the standard set. |
-| SQLite | `C=1, commit=5, pause=0ms` | — | No query or write failures, but FTS and write P95 repeatedly exceeded the benchmark thresholds, reaching 2.2–3.2× baseline. |
-| SQLite | `C=2` or `C=4`, `commit=5, pause=30ms` | — | Each setting produced 3 online write failures (HTTP 500, `SQLITE_BUSY`) across 3 runs. `revise` P95 reached 2.7–7.5 s, with a maximum request latency of 10.35 s. |
-| SQLite | `C=1, commit=5, pause=30ms, items=20` | 149.9 s, slower than with `items=10` | Online `running` P95 reached 2.28–2.87× baseline. |
-| Embedded seekDB | `C=2, RPS=2, commit=20, pause=10ms` | 50.5 s median versus 158.8 s in a serial run | No query or write failures and 100% vector integrity over 3 runs. `running` P95 ratios were 2.60–2.89× for Atomic FTS, 1.78–2.22× for `create`, and 1.43–2.88× for `revise`. |
-| Embedded seekDB | `C=2, RPS=2` or `C=4, RPS=4`, both with `pause=0ms` | No meaningful improvement over the paced `C=2` run | Higher online `running` P95 than with `pause=10ms` at `C=2`. |
-| OceanBase | `C=2, RPS=2, commit=20, pause=10ms` | 49.9 s median versus 160.7 s in a serial run | Median `running` P95 ratios were 1.71× for Atomic FTS (1.52–2.73×), 1.62× for Topic FTS (1.39–3.31×), 1.64× for `create`, and 1.44× for `revise`. Post-ready ANN timeouts are described below. |
-| OceanBase | `C=2, RPS=2, pause=0ms` | 84.6 s, slower than with `pause=10ms` | Online `running` P95 more than doubled compared with the paired `pause=10ms` run. |
-| OceanBase | `C=4, RPS=4, pause=0ms` | Little improvement over the paced `C=2` run | Write tail latency roughly doubled compared with the paced `C=2` run. |
+| Backend | Time to ready (s) | Atomic FTS | Topic FTS | Atomic create | Atomic revise |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SQLite | 91.2 | +113.0% | +84.7% | +164.7% | +73.7% |
+| seekDB | 88.0 | +1.7% | +6.4% | +16.2% | +36.8% |
+| OceanBase | 89.2 | +16.9% | +47.2% | +21.2% | +35.0% |
 
-- **Batched non-locking verification** took a median of 1.44 s on seekDB and 1.18 s on OceanBase for 512 Atomic
-  records. Topic verification took about 0.50 s on both native backends. On a separate SQLite dataset with 2,520
-  Atomic records and 50 Topics, verification used 55 Atomic SQL statements (about 2.9–4.4 s) and 35 Topic SQL statements
-  (about 0.6 s).
-- **Crash recovery with the real model** passed on all three backends. After a `SIGKILL` following the first committed
-  5-vector slice, restart preserved those vectors, made 0 model recomputations for the committed items, and reached
-  `ready`.
-- **OceanBase post-ready timeouts** affected concurrent approximate nearest-neighbor (ANN) queries under
-  `REPEATABLE READ`. The queries encountered internal `-5627` (`OB_SCHEMA_EAGAIN`) schema-cache retries around
-  automatic HNSW index rebuilds and ended at the 10 s query timeout (`4012`). Baseline runs without rebuilds
-  overlapping the queries recorded 0 failures in 363 queries. The timing shows an association, not proof that the
-  rebuild alone caused the timeouts.
+Even without backfill, SQLite writers can hold the write lock while waiting for the driver thread and event loop,
+leaving requests queued for a connection
+([#3276](https://github.com/oceanbase/powercontext/issues/3276)). In a separate pair using full-text search in place
+of `auto` in both runs, create and revision P95 rose by 20.1% and 3.4%, respectively. The slowest revision's
+first write statement did not overlap a backfill write lock.
 
-#### Default selection derived from measurements
+#### Default selection
 
-The cross-backend default of `concurrency=1` and `requests_per_second=1` limits background contention with online
-traffic. Higher concurrency caused write failures on SQLite. On seekDB and OceanBase, `C=2, RPS=2` shortened
-backfill but still raised online tail latency relative to running without backfill. It is an opt-in setting when the
-database and model have headroom and online latency remains within the deployment's budget. The tested `C=4`
-combinations offer no compelling gain for the added online impact and are not recommended.
+All three backends use `concurrency=1` and `requests_per_second=1` to limit contention with live traffic.
+SQLite sets `commit_max_vectors` to 5 and pauses for 30 ms after commit to let online writers acquire the lock.
+seekDB and OceanBase set the cap to 20 and pause for 10 ms after commit. Writeback never combines model batches,
+so the default `request_max_items=10` limits ordinary Atomic slices on these two backends to 10 vectors. These runs
+did not establish a benefit of a cap of 20 over 10.
 
-Pace database writes as well as model requests. On SQLite, `commit_max_vectors=5` limits how much work a slice does
-under the single-writer lock, while `write_pause_ms=30` gives online writes a chance to acquire it between slices.
-On seekDB and OceanBase, `commit_max_vectors=20` amortizes transaction overhead, and `write_pause_ms=10` leaves time
-for online work between commits. The nonzero pauses protect online P95 better than uninterrupted writeback in the
-tested configurations. Pauses occur outside the transaction, and a Topic still commits atomically.
-
-Keep scan paging and model request limits independent of online `embedding_batch_size`. A `batch_size=20` scan page
-limits the number of heads read at once. Within each model request, `request_max_items=10` bounds the input count and
-`request_max_tokens=8192` bounds the estimated token count. Setting the item count at the provider ceiling did not
-improve SQLite performance, so the ceiling is not a throughput target. If the provider accepts fewer than 10 items per request, operators must
-lower `request_max_items` explicitly. The declared per-batch token limit caps the automatic `request_max_tokens`
-value. Configuration rejects an explicit token limit above that bound.
+Each page scans 20 heads. Each request allows up to 10 inputs and an estimated 8192 tokens. If the model accepts
+fewer than 10 inputs per request, lower `request_max_items` explicitly. The model's declared per-batch token limit
+caps the automatic `request_max_tokens` value. Configuration rejects an explicit value above that limit.
 
 Implementation acceptance must measure and report median/P95 model latency by input length, vectors written per second,
 rate-limit/retry counts, impact on online query latency, and final verification duration and resource cost.
@@ -583,9 +556,11 @@ Example of the relevant response portion:
 ```
 
 Reuse the live in-memory refresh pattern of `Capabilities.extraction`, without querying the database or calling a
-model; update `openapi/powercontext.yaml` and generated models during implementation. Publish persisted state changes
-to memory only after successful commit, mapping database `completed` to public `ready`. Initially report stages and
-failure reasons without promising a completion percentage or remaining-time estimate.
+model. Update `openapi/powercontext.yaml` and generated models during implementation. Publish state changes to
+memory after commit. Only a committed `completed` state maps to `ready`. If persistence of `failed` cannot be
+confirmed, still publish `failed` in memory, log an alert, and keep vector recall disabled. On restart, use the
+committed database state. Initially report stages and failure reasons without promising a completion percentage
+or remaining-time estimate.
 
 The existing `search_modes` field derives from Atomic Memory search capabilities and must use the same in-memory
 snapshot as `vector_backfill`: before Atomic Memory is `ready`, advertise only the available `auto` and `fts` modes;
@@ -607,9 +582,9 @@ structured fields in both locales.
 | Scenario two (upgrade new family) | `db-migrate apply` reuses existing profile for the new family; existing complete families restore `ready` (skipping backfill scan if `completed`, or verifying with 0 model calls if no row exists) while the new family auto-backfills |
 | Existing complete / empty DB fast path | Upgrading an empty DB or a DB whose vectors are already complete writes `completed` after passing Section 5 completeness verification and becomes `ready` with 0 model calls; invalid vectors (such as zero vectors failing unit normalization) are rejected |
 | Anomaly detection | Mismatched `profile_fingerprint`, invalid dimensions, Topic history missing a retrieval-shape declaration, or missing content/chunks fail migration and startup validation rather than triggering backfill |
-| Normal writes and concurrent writeback | Model failures never publish vectorless revisions; both lock orders prevent revision mixing; forgotten/retired records are never re-indexed for recall; deleted heads do not block remaining batch items; Topic chunk changes discard stale results without re-chunking |
-| Verification and restart recovery | Completeness check always runs from `pc_artifact_heads`; crashes before/after commit, out-of-order completion, and post-failure restarts resume from contiguous cursor without skipping failed batches |
-| Recall and worker consistency | Zero state-table queries on main-process recall; public automatic recall uses FTS while unready, and explicit vector/hybrid queries return HTTP 503; query embedding cache cannot bypass readiness; each worker invocation obtains a fresh readiness snapshot while already-started invocations retain their original snapshot |
+| Normal writes and concurrent writeback | Model failures never publish vectorless revisions; both lock orders prevent revision mixing; forgotten/retired records are never re-indexed for recall; deleted heads do not block other items in the same slice; Topic chunk changes discard stale results without re-chunking |
+| Verification and restart recovery | Completeness check always runs from `pc_artifact_heads`; crashes before/after commit, out-of-order completion, and post-failure restarts resume from contiguous cursor without skipping failed slices |
+| Recall and worker consistency | Zero state-table queries on main-process recall; public automatic recall uses FTS while unready, and explicit vector/hybrid queries return HTTP 503; query embedding cache cannot bypass readiness; workers that need vector recall obtain a fresh readiness snapshot per invocation while already-started invocations retain their original snapshot |
 | Background processing configuration | Cover every row in the Section 5 background processing table: test Atomic Memory `auto` and `fts` continuing with FTS under both fallback settings, and `vector` and `hybrid` with FTS fallback allowed and disallowed; deferral occurs before extraction model calls without spending model request budget or advancing Sources, resumes on a later invocation once ready, and applies equally to synchronous processing; both Topic historical candidate search paths use FTS while new content still publishes with complete vectors |
 | Capability reporting and alerting | `/v1/capabilities` returns both families' `vector_backfill` states from memory without database or model calls; only `failed` returns an error category, and a missing field is not treated as `absent`; Atomic Memory `search_modes` matches the same snapshot and is not enabled prematurely by Topic readiness; failures emit redacted alert logs |
 | Backends | Verified separately on file-backed SQLite (`sqlite-vec`), real embedded seekDB, and real OceanBase for DDL, transactions, lock waiting, mappings, and rollbacks |
@@ -622,8 +597,7 @@ Acceptance reports must clearly distinguish mocked models, real models, and real
   contention; completeness verification scans the target family and may re-scan on interruption recovery or when
   missing items are found. The impact of SQLite write locks and verification read transactions on live requests must
   be measured.
-- If a backfill batch is interrupted by a process crash after the model responds but before database commit, that
-  batch is recomputed on restart, potentially incurring duplicate model billing.
+- After a crash, recomputing missing vectors in uncommitted slices may incur duplicate model charges.
 
 # Related documents
 
