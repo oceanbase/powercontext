@@ -21,7 +21,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/core.js
+//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/core.js
 /** A special constant with type `never` */
 const NEVER = Object.freeze({ status: "aborted" });
 function $constructor(name, initializer$2, params) {
@@ -75,7 +75,7 @@ function config(newConfig) {
 }
 
 //#endregion
-//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/util.js
+//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/util.js
 function getEnumValues(entries) {
 	const numericValues = Object.values(entries).filter((v) => typeof v === "number");
 	return Object.entries(entries).filter(([k, _]) => numericValues.indexOf(+k) === -1).map(([_, v]) => v);
@@ -389,7 +389,7 @@ function issue(...args) {
 }
 
 //#endregion
-//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/errors.js
+//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/errors.js
 const initializer$1 = (inst, def) => {
 	inst.name = "$ZodError";
 	Object.defineProperty(inst, "_zod", {
@@ -503,7 +503,7 @@ function prettifyError(error) {
 }
 
 //#endregion
-//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/parse.js
+//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/parse.js
 const _parse = (_Err) => (schema, value, _ctx, _params) => {
 	const ctx = _ctx ? Object.assign(_ctx, { async: false }) : { async: false };
 	const result = schema._zod.run({
@@ -607,7 +607,7 @@ const _safeDecodeAsync = (_Err) => async (schema, value, _ctx) => {
 const safeDecodeAsync$1 = /* @__PURE__ */ _safeDecodeAsync($ZodRealError);
 
 //#endregion
-//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/regexes.js
+//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/regexes.js
 const cuid = /^[cC][^\s-]{8,}$/;
 const cuid2 = /^[0-9a-z]+$/;
 const ulid = /^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{26}$/;
@@ -667,7 +667,7 @@ const lowercase = /^[^A-Z]*$/;
 const uppercase = /^[^a-z]*$/;
 
 //#endregion
-//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/checks.js
+//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/checks.js
 const $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
 	var _a;
 	inst._zod ?? (inst._zod = {});
@@ -1022,7 +1022,7 @@ const $ZodCheckOverwrite = /* @__PURE__ */ $constructor("$ZodCheckOverwrite", (i
 });
 
 //#endregion
-//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/doc.js
+//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/doc.js
 var Doc = class {
 	constructor(args = []) {
 		this.content = [];
@@ -1054,7 +1054,7 @@ var Doc = class {
 };
 
 //#endregion
-//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/versions.js
+//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/versions.js
 const version = {
 	major: 4,
 	minor: 1,
@@ -1062,7 +1062,7 @@ const version = {
 };
 
 //#endregion
-//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/schemas.js
+//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/schemas.js
 const $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
 	var _a;
 	inst ?? (inst = {});
@@ -2150,7 +2150,7 @@ function handleRefineResult(result, payload, input, inst) {
 }
 
 //#endregion
-//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/registries.js
+//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/registries.js
 var $ZodRegistry = class {
 	constructor() {
 		this._map = /* @__PURE__ */ new WeakMap();
@@ -2199,7 +2199,7 @@ function registry() {
 const globalRegistry = /* @__PURE__ */ registry();
 
 //#endregion
-//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/api.js
+//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/api.js
 function _string(Class, params) {
 	return new Class({
 		type: "string",
@@ -2641,7 +2641,7 @@ function _check(fn, params) {
 }
 
 //#endregion
-//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/to-json-schema.js
+//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/to-json-schema.js
 var JSONSchemaGenerator = class {
 	constructor(params) {
 		this.counter = 0;
@@ -3264,7 +3264,7 @@ function isTransforming(_schema, _ctx) {
 }
 
 //#endregion
-//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/classic/iso.js
+//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/classic/iso.js
 const ZodISODateTime = /* @__PURE__ */ $constructor("ZodISODateTime", (inst, def) => {
 	$ZodISODateTime.init(inst, def);
 	ZodStringFormat.init(inst, def);
@@ -3295,7 +3295,7 @@ function duration(params) {
 }
 
 //#endregion
-//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/classic/errors.js
+//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/classic/errors.js
 const initializer = (inst, issues) => {
 	$ZodError.init(inst, issues);
 	inst.name = "ZodError";
@@ -3319,7 +3319,7 @@ const ZodError = $constructor("ZodError", initializer);
 const ZodRealError = $constructor("ZodError", initializer, { Parent: Error });
 
 //#endregion
-//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/classic/parse.js
+//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/classic/parse.js
 const parse = /* @__PURE__ */ _parse(ZodRealError);
 const parseAsync = /* @__PURE__ */ _parseAsync(ZodRealError);
 const safeParse = /* @__PURE__ */ _safeParse(ZodRealError);
@@ -3334,7 +3334,7 @@ const safeEncodeAsync = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
 const safeDecodeAsync = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
 
 //#endregion
-//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/classic/schemas.js
+//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/classic/schemas.js
 const ZodType = /* @__PURE__ */ $constructor("ZodType", (inst, def) => {
 	$ZodType.init(inst, def);
 	inst.def = def;
