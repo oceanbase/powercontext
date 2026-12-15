@@ -79,6 +79,7 @@ In `gateway/crates/pc-gateway-core/src/executor.rs`, when `keep_prefix()` succee
 ### Canonical digest and gateway telemetry rules
 
 - `parent_prefix_digest` and `post_turn_digest` are computed over canonicalized **pristine** (pre-injection) messages—excluding dynamically injected `BEGIN_POWERCONTEXT_*` blocks—so digests reflect client-owned history deterministically across both Responses API (`input`) and Chat Completions (`messages`). For Responses API output items, canonicalization strips transient replay-envelope `id` and `status` fields while preserving semantic IDs (`call_id`) and content so client-echoed assistant items match the prior `post_turn_digest` deterministically (verified live on OpenAI Responses API multi-turn captures).
+- **Epistemic boundary (Conversation Provenance & Prefix-Continuity Verification)**: `prefix_chain` proves wire-level parent-child inclusion across captured turns, window consistency, deterministic detection of `/rewind`, `/fork`, compaction, or interleaved sessions, and exact Source binding. It does **not** prove provider-side KV cache residency or non-eviction; realized KV cache hits are verified independently via provider `cached_tokens` telemetry.
 - **Body-free invariant**: Only truncated SHA-256 hex digests and integer counters are stored in Source metadata; no prompt text, memory text, or credentials enter Sources or evidence.
 - **Portable cache-read telemetry**: In `gateway/crates/pc-gateway-app/src/ingress.rs`, map Chat Completions `usage.prompt_cache_hit_tokens` into `usage.input_tokens_details.cached_tokens` so Core receives accurate cache-read counts across OpenAI-compatible providers.
 
@@ -124,30 +125,34 @@ In `src/powercontext/server/settings.py` (`configure_gateway_memory_processing`)
 1. **Single-step extraction (`GatewayPrefixedExtractor`)**: Refactor `prefix_handle()` and extraction dispatch onto `resolve_prefix_window()` + `GatewayPrefixedWindowClient`.
 2. **Default `one_pass` mode (`GatewayPrefixedConversation` + `one_pass.py`)**: Replace single-turn `PREFIX_EVIDENCE_NOTE` with `build_prefixed_evidence_note(window.turn_count, ...)`, enforce the cost gate over the full `one_pass` initial instruction + continuation budget, and preserve deterministic fallback to standalone `one_pass` / extraction when `resolve_prefix_window()` rejects or `InvalidInferenceOutputError` occurs.
 
-## Closed-Form Cache Cost Model & Comparison Against Existing Paths
+## Dynamic-Prefix Cache Cost Model & Online Routing
 
-Let `P_hit,k` be the cached prefix tokens of turn `k`, `U_k` the uncached new tokens on the prefixed extraction call (turn `k`'s terminal assistant output plus any unaligned tail), `D_i` the standalone Source size of turn `i` (mean `D_bar`), `S` the appended prefixed instruction overhead (inlined JSON Schema + boundary note + source records, ~530–600 tokens), `S_0` the standalone instruction overhead (~150–300 tokens), `α ∈ (0, 1)` the provider cached-read discount ratio (configurable per target profile; default `0.1`), and `k` the coalesced turn count.
+At turn `i` (`i = 1..k`), let `P_hit,i` be the realized cached conversation prefix (growing across turns, e.g., `10k -> 12k -> 15k -> 18k`), `U_i` the uncached suffix of a turn-`i` single-turn prefixed call, `D_i` the standalone Source size of turn `i`, `S_0,eff = α * S_0,hit + S_0,new` the effective instruction cost of stateless extraction (explicitly accounting for static prompt/schema caching where supported), `S` the coalesced prefixed instruction overhead (~530–600 tokens), `U_agg,k` the **complete** uncached suffix billed at full rate in the coalesced request (distinct from turn `k`'s single-turn `U_k`), `α ∈ (0, 1)` the single provider-agnostic cache-read discount ratio (configurable per target profile; default `0.1`), and `k` the coalesced turn count.
 
-### Incremental extraction (`Atomic Memory`, coalescing `k` turns)
+### Comparing all three extraction regimes (`Atomic Memory`)
 
-- **Existing standalone (`k` per-turn calls)**: `C_ind_1(k) = sum_{i=1..k}(S_0 + D_i)`
-- **Existing batched standalone (1 call)**: `C_ind_k(k) = S_0 + sum_{i=1..k} D_i`
-- **Existing single-turn prefixed (`k` calls)**: `C_pre_1(k) = sum_{i=1..k}(S + α * P_hit,i + U_i)`
-- **Proposed coalesced `k`-turn prefixed (1 call)**:
-
-```text
-C_reuse(P_k, k) = S + α * P_hit,k + U_k
-```
-
-**Online routing rule**: Route to `/gateway/v1/extract` if and only if `C_reuse(P_k, k) < C_ind(k)`. Under approximately uniform turn deltas (`D_i ≈ D_bar`), the minimum strictly cost-saving turn span is:
+1. **Stateless standalone extraction (accounting for static prompt caching)**:
+   - Per-turn (`k` calls): `C_stateless_1(k) = sum_{i=1..k}(S_0,eff + D_i)`
+   - Batched (`1` call): `C_stateless_k(k) = S_0,eff + sum_{i=1..k} D_i`
+2. **Existing single-turn prefixed extraction (`k` calls over growing `P_hit,i`)**:
+   - `C_pre_1(k) = sum_{i=1..k}(S + α * P_hit,i + U_i)`
+3. **Proposed coalesced `k`-turn prefixed extraction (`1` call)**:
 
 ```text
-k >= k_min = floor((S + α * P_hit,k + U_k) / (S_0 + D_bar)) + 1
+C_agg(k) = S + α * P_hit,k + U_agg,k
 ```
 
-**Long-prefix behavior**: Note that `α * P_hit,k` grows linearly with session prefix length `P_hit,k`. When a session reaches 50k–100k tokens and the recent `k`-turn delta `sum(D_i)` is small, `C_reuse(P_k, k)` will legitimately exceed `C_ind(k)` even for `k = K_max`. In that regime, the gate **must** reject (`not_cheaper`) and fall back immediately to standalone extraction rather than waiting or forcing an unprofitable cached read.
+**Theoretical special case (fixed prefix `P_0`)**: Under the simplifying assumption that all `k` calls hit a fixed cached prefix `P_0` and each delta `D_i` is uncached, per-turn reuse costs `sum_{i=1..k}(S_0 + α * P_0 + D_i)` vs. coalesced `S + α * P_0 + sum_{i=1..k} D_i`, giving net savings `(k - 1) * (S_0 + α * P_0) - (S - S_0)`. Even when individual calls already receive an `α = 0.1` cache discount, coalescing saves `k - 1` repeated prefix reads and instruction overheads.
 
-> **Remark (Heterogeneous Provider Generalization)**: Providers vary in minimum cache length `P_min`, block alignment granularity `B` (e.g., 64-token blocks on DeepSeek, 128-token blocks on OpenAI), explicit write premium `β`, and cache eviction TTL `τ`. Without changing the routing structure above, replacing `α * P_hit` with the expected effective cost `α * E[P_hit] + (P - E[P_hit]) + (β - 1) * W_new` (with `W_new = 0` for read-only background reuse) generalizes directly to heterogeneous commercial and self-hosted backends.
+**Production online routing rule (direct minimum-cost selection)**: Rather than relying on a fixed-prefix heuristic, the runtime router compares estimated realized end-to-end cost directly from observed `P_hit,k`, uncached suffix `U_agg,k`, static-prompt cost `S_0,eff`, and output/fallback terms under one unified provider-agnostic ledger (`C_total = C_input + C_output + C_retry + C_reconcile`), choosing whichever path is strictly cheaper:
+
+```text
+Route(W_k) = argmin_{path in {stateless, coalesced}} est_C_total(path, W_k)
+```
+
+**Long-prefix behavior**: Because `α * P_hit,k` grows linearly with session prefix length `P_hit,k`, when a session reaches 50k–100k tokens and the recent `k`-turn delta `sum(D_i)` is small, `C_agg(k)` will legitimately exceed `C_stateless_k(k)` even for `k = K_max`. In that regime, the gate **must** reject (`not_cheaper`) and fall back immediately to standalone extraction rather than waiting or forcing an unprofitable cached read.
+
+> **Remark (Heterogeneous Provider Generalization)**: Providers vary in minimum cache length `P_min`, block alignment granularity `B` (e.g., 64-token blocks on DeepSeek, 128-token blocks on OpenAI), explicit write premium `β`, and cache eviction TTL `τ`. Without defining separate per-provider cost functions or changing the routing structure above, replacing `α * P_hit` with the expected effective cost `α * E[P_hit] + (P - E[P_hit]) + (β - 1) * W_new` (with `W_new = 0` for read-only background reuse) generalizes directly across commercial providers.
 
 ## Prototype Feasibility Evidence (Mechanism & Protocol Verification)
 
@@ -189,28 +194,28 @@ We built an isolated prototype (413 Gateway unit tests + 49 pytest cases passing
 Stage 1 (Gateway `prefix_chain` + telemetry) and Stage 2 (Core `prefixed_window.py` + opt-in multi-turn Atomic Memory) may proceed behind an explicit opt-in flag. **Before enabling multi-turn coalesced prefix extraction by default**, the following six evaluation gates must be completed on official provider endpoints (not third-party relays):
 
 1. **Controlled prompt ablation**: Evaluate three arms—`Standalone (stock)`, `Standalone + identical date/anchoring rules`, and `Prefixed (k = 1/2/4)`—so prompt improvements and prefix-reuse path effects are measured independently.
-2. **Pre-specified non-inferiority test (power-sized)**: Fix the maximum tolerable quality drop `Δ` upfront (e.g., `Δ <= 3.0` percentage points at 95% one-sided confidence) and size the evaluation set accordingly (full LoCoMo or stratified 200–300+ questions per target model) rather than treating `p > 0.05` on a small sample as proof of equivalence.
-3. **Coding-session factual recall verification**: Evaluate multi-turn coding sessions with an item-by-item checklist of durable engineering facts (file paths, commands, constraints, root causes, user preferences) to confirm no silent recall loss on the primary coding workload.
-4. **Multi-length long-prefix cost matrix**: Measure at least **10 distinct sessions** across prefix lengths **`10k`, `50k`, and `100k` tokens** with `k ∈ {1, 2, 4}`, reporting:
+2. **Power-analyzed paired non-inferiority test**: Define primary quality metrics (**QA Accuracy** and **Fact F1**) and the statistical unit (**paired identical questions**); estimate sample size from pilot paired variance for a pre-specified margin `Δ` (e.g., `Δ <= 2.5`–`3.0` percentage points, one-sided 95% paired Bootstrap CI lower bound `>= -Δ`), apply multiple-comparison correction (e.g., Holm-Bonferroni) across models/datasets, and report per-category breakdowns (`single-hop`, `multi-hop`, `temporal`, `open-domain`) so aggregate CIs cannot mask single-category regressions.
+3. **Coding-session factual recall & freshness verification**: Evaluate multi-turn coding sessions with an item-by-item checklist of durable engineering facts (file paths, commands, constraints, root causes, user preferences) alongside **Memory Freshness** (fact-to-retrievability latency) and **Extraction Delay** (wait + inference time) across `k ∈ {1, 2, 4, 8}`.
+4. **Multi-length long-prefix paired cost matrix**: Debug on 10 sessions and validate on **30–50 independent trajectories** sliced across prefix lengths **`10k`, `50k`, and `100k` tokens** with `k ∈ {1, 2, 4}` paired on identical trajectories, reporting:
    - Cost-gate admission rate (how often prefixed reuse is actually cheaper at each prefix length),
-   - Realized end-to-end net token/dollar savings (including fallback calls),
-   - Cost-gate inversion rate among approved calls (target: `0%`).
-5. **Dedicated `one_pass` evaluation**: Benchmark `GatewayPrefixedConversation` (`one_pass`, the auto-selected default when gateway prefix extraction is enabled) separately on both net cost and final memory-bank quality (ADD / UPDATE / DELETE fidelity).
+   - Realized end-to-end cost `C_total = C_input + C_output + C_retry + C_reconcile` (including cache writes/reads and fallbacks without double-counting),
+   - Empirical cost-gate inversion rate with its **95% confidence interval** (targeting `0%` empirically rather than assuming it as a theoretical guarantee).
+5. **Dedicated `one_pass` evaluation**: Benchmark `GatewayPrefixedConversation` (`one_pass`, the auto-selected default when gateway prefix extraction is enabled) separately on both full `C_total` and final memory-bank quality (ADD / UPDATE / DELETE fidelity).
 6. **Official cache-telemetry verification**: Confirm realized cache-read counters on official provider endpoints (including Google Gemini `cachedContentTokenCount` and Alibaba DashScope/Qwen where applicable, plus native Anthropic Messages if Gateway adds an Anthropic route).
 
 # Drawbacks
 
 - **Metadata footprint**: Adds 142 bytes of JSON (`prefix_chain`) per gateway-captured Source.
-- **Diminishing trigger rate on very long prefixes with tiny deltas**: At 50k–100k prefix lengths, short incremental windows will frequently hit `not_cheaper` and fall back to standalone extraction; the cost gate avoids inversions, but net savings depend on session delta sizes.
-- **Multi-turn recall risk**: Overly large `k` can dilute extraction recall (as suggested by the reduced memory count on `gpt-6.2-sol`); bounded by default `max_turns = 4`, prompt parity, and mandatory schema-failure fallback.
+- **Diminishing trigger rate on very long prefixes with tiny deltas**: At 50k–100k prefix lengths, short incremental windows will frequently hit `not_cheaper` and fall back to standalone extraction; the cost gate protects against inversions, but net savings depend on session delta sizes.
+- **Recall, output-budget, and memory-freshness tradeoffs**: Larger `k` increases context complexity, output-budget pressure, and write latency (facts from turn 2 may not be retrievable until turn 4 finishes). `max_turns` (default `4`, empirically tuned across `k ∈ {1, 2, 4, 8}`) bounds this Cost–Quality–Freshness tradeoff alongside prompt parity and mandatory schema-failure fallback.
 - **Provider cache TTL sensitivity**: If a queued window waits past a provider's cache TTL, `/gateway/v1/extract` will pay uncached input. Avoiding artificial sleep delays keeps extraction close to turn completion.
 
 # Rationale and alternatives
 
-- **Why cryptographic `prefix_chain` instead of `journal_position`?** `journal_position` cannot detect interleaved concurrent conversations, `/rewind`, `/fork`, or client compaction. `parent_prefix_digest == prev.post_turn_digest` proves verbatim inclusion with zero stored body text.
+- **Why cryptographic `prefix_chain` instead of `journal_position`?** `journal_position` cannot detect interleaved concurrent conversations, `/rewind`, `/fork`, or client compaction. `parent_prefix_digest == prev.post_turn_digest` proves verbatim wire-level inclusion with zero stored body text (while realized provider KV hits remain verified independently via `cached_tokens`).
 - **Why scope this RFC to Atomic Memory (including `one_pass`) and keep Experience / Handoff out of scope?** Existing `Experience` (`experience/incubation.py`) reads `task-outcome` summaries and existing `Handoff` (`handoff/generation.py`) reads `DefaultHandoffEvidenceProjector` projections rather than full raw transcripts. Benchmarking them fairly requires comparing against their actual projected inputs (and measuring whether bypassing summary projection improves quality enough to justify prefix read costs), which belongs in a dedicated follow-up proposal once `prefixed_window.py` is proven on Atomic Memory.
-- **Why default `max_turns = 4` instead of `8`?** Across DeepSeek, OpenAI, and Anthropic probes, `k = 4` is the lowest span that crosses break-even on all three providers while limiting multi-turn recall dilution. Workloads with rapid short tool loops can opt into `max_turns` up to `8`.
-- **Why a closed-form `α` gate without runtime hit-probability parameters in Stage 1?** Keeping the routing contract to a single configurable `α` avoids uncalibrated parameters while staying safe when `P_hit` grows large.
+- **Why default `max_turns = 4` instead of `8`?** `max_turns` is constrained jointly by memory freshness, per-call output budget, and extraction quality rather than acting as a guaranteed recall floor; `4` is the conservative default that crossed break-even across DeepSeek, OpenAI, and Anthropic probes, to be validated empirically across `k ∈ {1, 2, 4, 8}`. Workloads with rapid short tool loops can opt into `max_turns` up to `8`.
+- **Why one unified provider-agnostic cost model (`α`) instead of bespoke per-provider cost functions?** Keeping a single routing contract parameterized by `α` avoids per-provider maintenance drift and uncalibrated parameters while comparing actual observed prefix and suffix sizes directly.
 
 # Prior art
 

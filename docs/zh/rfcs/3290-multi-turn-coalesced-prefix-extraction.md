@@ -79,6 +79,7 @@ PowerContext Gateway（[#2413](https://github.com/oceanbase/powercontext/issues/
 ### 规范化摘要与网关遥测规则
 
 - `parent_prefix_digest` 与 `post_turn_digest` 均基于规范化的**原始（注入前 `pristine`）**消息计算（不含动态注入的 `BEGIN_POWERCONTEXT_*` 块），确保在 Responses API（`input`）与 Chat Completions（`messages`）下确定性反映客户端持有的历史。针对 Responses API 输出项，规范化阶段剥离临时重放信封字段 `id` 与 `status`，同时保留语义标识（如 `call_id`）与正文内容，以确保客户端下一轮回传的助手项确定性匹配上一轮 `post_turn_digest`（已在真实 OpenAI Responses API 多轮实测中验证）。
+- **能力边界（Conversation Provenance & Prefix-Continuity Verification）**：`prefix_chain` 证明捕获记录之间的线格式父子包含关系、窗口一致性、拦截 `/rewind` / `/fork` / 客户端压缩或会话交错，并精确绑定来源记录；它**不能**证明服务商内部未发生缓存驱逐或一定命中了 KV Cache。真实缓存命中率独立由服务商返回的 `cached_tokens` 遥测验证。
 - **无正文不变量**：Source 元数据仅保存截断 SHA-256 十六进制摘要与整数计数，绝不落盘任何提示词、记忆正文或凭据。
 - **可移植缓存命中遥测**：在 `gateway/crates/pc-gateway-app/src/ingress.rs` 中将 Chat Completions 的 `usage.prompt_cache_hit_tokens` 映射至 `usage.input_tokens_details.cached_tokens`，确保 Core 在 OpenAI 兼容服务商上准确观测缓存命中数。
 
@@ -124,30 +125,34 @@ PowerContext Gateway（[#2413](https://github.com/oceanbase/powercontext/issues/
 1. **单步抽取路径（`GatewayPrefixedExtractor`）**：将 `prefix_handle()` 与抽取派发重构至 `resolve_prefix_window()` + `GatewayPrefixedWindowClient`。
 2. **默认 `one_pass` 路径（`GatewayPrefixedConversation` + `one_pass.py`）**：将单回合 `PREFIX_EVIDENCE_NOTE` 替换为参数化 `build_prefixed_evidence_note(window.turn_count, ...)`，覆盖 `one_pass` 初始指令与后续延续的成本门控，并在 `resolve_prefix_window()` 拒绝或触发 `InvalidInferenceOutputError` 时无感回退至常规 `one_pass` / 独立抽取路径。
 
-## 闭式缓存成本模型与现有路径对比
+## 动态前缀缓存成本模型与在线路由
 
-设第 `k` 轮终止时，可复用历史热前缀为 `P_hit,k`，`U_k` 为前缀抽取请求中需全价计算的新增内容（终轮助手输出及未对齐零头），`D_i` 为第 `i` 轮 Source 增量长度（均值 `D_bar`），`S` 为前缀复用追加指令开销（内联 JSON Schema + 边界说明 + Source 记录，约 530–600 tokens），`S_0` 为独立抽取指令开销（约 150–300 tokens），`α ∈ (0, 1)` 为服务商缓存读取折扣率（可按目标配置调整，默认 `0.1`），`k` 为聚合回合数。
+设第 `i` 轮（`i = 1..k`）结束时，对话历史的实际缓存命中前缀为 `P_hit,i`（随回合增长，如 `10k -> 12k -> 15k -> 18k`），单轮前缀抽取未命中缓存的后缀为 `U_i`，第 `i` 轮独立 Source 长度为 `D_i`，无状态独立抽取的有效指令成本为 `S_0,eff = α * S_0,hit + S_0,new`（显式计入静态提示词/Schema 模板缓存），聚合前缀抽取指令开销为 `S`（约 530–600 tokens），聚合请求中全部未命中缓存、需全价计算的新增后缀为 `U_agg,k`（不与最后一轮单独的 `U_k` 混淆），`α ∈ (0, 1)` 为统一的厂商无关缓存读取折扣率（可按目标配置调整，默认 `0.1`），`k` 为聚合回合数。
 
-### 增量抽取（`Atomic Memory`，聚合 `k` 轮）
+### 三类抽取路径对比（`Atomic Memory`）
 
-- **现有逐轮独立抽取（`k` 次）**：`C_ind_1(k) = sum_{i=1..k}(S_0 + D_i)`
-- **现有合并独立抽取（1 次）**：`C_ind_k(k) = S_0 + sum_{i=1..k} D_i`
-- **现有单轮前缀抽取（`k` 次）**：`C_pre_1(k) = sum_{i=1..k}(S + α * P_hit,i + U_i)`
-- **提议聚合 `k` 轮前缀抽取（1 次）**：
-
-```text
-C_reuse(P_k, k) = S + α * P_hit,k + U_k
-```
-
-**在线路由条件**：当且仅当 `C_reuse(P_k, k) < C_ind(k)` 时走 `/gateway/v1/extract`。在常增量近似下（`D_i ≈ D_bar`），最小严格省钱聚合轮数为：
+1. **无状态独立抽取（计入静态提示词模板缓存）**：
+   - 逐轮独立（`k` 次）：`C_stateless_1(k) = sum_{i=1..k}(S_0,eff + D_i)`
+   - 合并独立（1 次）：`C_stateless_k(k) = S_0,eff + sum_{i=1..k} D_i`
+2. **现有单轮前缀抽取（`k` 次，命中递增的 `P_hit,i`）**：
+   - `C_pre_1(k) = sum_{i=1..k}(S + α * P_hit,i + U_i)`
+3. **提议聚合 `k` 轮前缀抽取（1 次）**：
 
 ```text
-k >= k_min = floor((S + α * P_hit,k + U_k) / (S_0 + D_bar)) + 1
+C_agg(k) = S + α * P_hit,k + U_agg,k
 ```
 
-**超长前缀行为说明**：由于 `α * P_hit,k` 随会话前缀长度线性增长，当会话达到 50k–100k tokens 且最近 `k` 轮增量 `sum(D_i)` 较短时，即便在 `k = K_max` 下 `C_reuse(P_k, k)` 也会合法地大于 `C_ind(k)`。此时门控**必须**拒绝（`not_cheaper`）并立刻无感回退独立抽取，而不是等待或强行承担不划算的缓存读取费用。
+**稳定前缀理论特例**：若假设 `k` 次调用均命中同一稳定前缀 `P_0` 且新增增量 `D_i` 均需全价输入，则逐轮复用成本为 `sum_{i=1..k}(S_0 + α * P_0 + D_i)`，聚合成本为 `S + α * P_0 + sum_{i=1..k} D_i`，净聚合收益为 `(k - 1) * (S_0 + α * P_0) - (S - S_0)`。这表明即便单次抽取已享 `α = 0.1` 缓存折扣，聚合仍可消除 `k - 1` 次重复前缀读取与指令开销。
 
-> **Remark（向异构厂商缓存机制的推广）**：不同服务商在最小触发长度 `P_min`、块对齐粒度 `B`（如 DeepSeek 64-token、OpenAI 128-token）、显式写入溢价 `β` 与驱逐窗口 `τ` 上存在差异。不改变上述路由结构，只需将 `α * P_hit` 替换为期望有效项 `α * E[P_hit] + (P - E[P_hit]) + (β - 1) * W_new`（后台只读复用 `W_new = 0`），即可无缝推广至任意商业或自部署后端。
+**真实系统在线路由规则（直接按实际成本选最低）**：真实系统不依赖理想稳定前缀公式，而是在单一厂商无关端到端核算口径（`C_total = C_input + C_output + C_retry + C_reconcile`）下，基于当前窗口实际可观测的 `P_hit,k`、未缓存后缀 `U_agg,k`、静态指令有效成本 `S_0,eff` 与输出/回退预期，直接选择实际成本更低的策略：
+
+```text
+Route(W_k) = argmin_{path in {stateless, coalesced}} est_C_total(path, W_k)
+```
+
+**超长前缀行为说明**：由于 `α * P_hit,k` 随会话前缀长度线性增长，当会话达到 50k–100k tokens 且最近 `k` 轮增量 `sum(D_i)` 较短时，即便在 `k = K_max` 下 `C_agg(k)` 也会合法地大于 `C_stateless_k(k)`。此时门控**必须**拒绝（`not_cheaper`）并立刻无感回退独立抽取，而不是等待或强行承担不划算的缓存读取费用。
+
+> **Remark（向异构厂商缓存机制的无缝推广）**：不同服务商在最小触发长度 `P_min`、块对齐粒度 `B`（如 DeepSeek 64-token、OpenAI 128-token）、显式写入溢价 `β` 与驱逐窗口 `τ` 上存在差异。无需为各厂商另写独立成本函数，也不改变上述统一路由结构，只需将 `α * P_hit` 替换为期望有效项 `α * E[P_hit] + (P - E[P_hit]) + (β - 1) * W_new`（后台只读复用 `W_new = 0`），即可无缝适配不同商业服务商。
 
 ## 原型机制可行性验证（Mechanism & Protocol Feasibility）
 
@@ -189,28 +194,28 @@ k >= k_min = floor((S + α * P_hit,k + U_k) / (S_0 + D_bar)) + 1
 Stage 1（Gateway `prefix_chain` + 遥测）与 Stage 2（Core `prefixed_window.py` + opt-in 多回合 Atomic Memory）可在显式 opt-in 开关下分阶段推进。**在将多回合聚合前缀抽取设为默认开启前**，必须在官方直连模型端点（非第三方中转站）上完成以下六项准出评测：
 
 1. **控制提示词变量的对照消融**：同时评测三组对照——`常规路径（原版提示词）`、`常规路径 + 相同日期/锚定规则`、`前缀路径（k = 1/2/4）`，严格区分路径影响与提示词影响。
-2. **预设容忍度的非劣效性检验（先定阈值再算样本量）**：事先确定允许的最大质量下降容忍度 `Δ`（例如单侧 95% 置信度下 `Δ <= 3.0` 个百分点）并反算样本量（全量 LoCoMo 或每模型分层 200–300+ 题），不再用小样本 `p > 0.05` 作为通过标准。
-3. **真实编码会话事实核对**：加入多轮真实编码会话，围绕应记住的工程事实（文件路径、命令、约束、根因、架构决策）逐条核对召回率与准确率，而非只用闲聊问答代表编码场景。
-4. **多档长前缀成本矩阵**：覆盖至少 **10 条独立会话**，前缀长度横跨 **`10k`、`50k`、`100k` tokens** 与 `k ∈ {1, 2, 4}`，统计：
+2. **配对功效分析的非劣效性检验**：明确主要质量指标（**QA Accuracy** 与 **Fact F1**）和统计单位（**同一问题的配对结果**）；由预实验配对方差与预期差异反算样本量以检验预设容忍度 `Δ`（例如单侧 95% 配对 Bootstrap CI 下界 `>= -Δ`，`Δ <= 2.5`–`3.0` 个百分点）；跨模型/数据集采用多重比较校正（如 Holm-Bonferroni），并**分维度报告 `single-hop` / `multi-hop` / `temporal` / `open-domain` 子类别**，防止总体区间掩盖单类别退化。
+3. **真实编码会话事实核对与时效指标**：加入多轮真实编码会话，围绕应记住的工程事实（文件路径、命令、约束、根因、架构决策）逐条核对召回率与准确率，并同步报告 `k ∈ {1, 2, 4, 8}` 下的 **Memory Freshness**（事实产生到可检索延迟）与 **Extraction Delay**（等待 + 推理耗时）。
+4. **多档长前缀配对成本矩阵**：先在 10 条会话上调试，正式验收扩至 **30–50 条独立轨迹**，每条按 **`10k`、`50k`、`100k` tokens** 切片并在相同轨迹上配对比较 `k ∈ {1, 2, 4}`，统计：
    - 各前缀档位下的成本门控放行率（实际触发前缀复用的比例）；
-   - 包含回退调用在内的端到端真实净节省（tokens / 费用）；
-   - 门控放行项的反噬率（目标：`0%`）。
-5. **单独评测 `one_pass` 默认模式**：对 `GatewayPrefixedConversation`（启用网关前缀抽取后的默认模式）单独进行成本与最终记忆库质量（ADD / UPDATE / DELETE 准确性）评测。
+   - 完整端到端真实成本 `C_total = C_input + C_output + C_retry + C_reconcile`（含缓存写/读与回退费用，不重复计算）；
+   - 门控放行项的**实际反噬率及其 95% 置信区间**（将 `0%` 设为经验目标而非理论必然保证）。
+5. **单独评测 `one_pass` 默认模式**：对 `GatewayPrefixedConversation`（启用网关前缀抽取后的默认模式）单独进行完整 `C_total` 成本与最终记忆库质量（ADD / UPDATE / DELETE 准确性）评测。
 6. **官方端点缓存遥测核验**：在官方直连端点确认真实缓存命中计数（包括 Google Gemini 的 `cachedContentTokenCount`、阿里云百炼 Qwen，以及后续 Gateway 新增原生 Anthropic 路由时的原生 Messages 计数）。
 
 # Drawbacks
 
 - **元数据开销**：每个网关捕获 Source 增加 142 字节 JSON（`prefix_chain`）。
-- **超长前缀 + 短增量下的触发率下降**：当会话前缀达到 50k–100k tokens 而增量较短时，门控会频繁判定 `not_cheaper` 并回退常规抽取；门控保证了不反噬，但实际净省钱幅度取决于真实会话增量分布。
-- **多回合召回稀释风险**：过大的 `k` 可能稀释抽取召回率（如 `gpt-6.2-sol` 探针中抽出条数下降所示）；通过默认 `max_turns = 4`、提示词对齐与强制格式失败回退控制风险。
+- **超长前缀 + 短增量下的触发率下降**：当会话前缀达到 50k–100k tokens 而增量较短时，门控会频繁判定 `not_cheaper` 并回退常规抽取；门控避免了反噬，但实际净省钱幅度取决于真实会话增量分布。
+- **召回、输出预算与记忆新鲜度权衡**：增大 `k` 会同时增加证据复杂度、单次输出预算压力与写入延迟（第 2 轮事实可能要到第 4 轮后才可检索）；`max_turns`（默认 `4`，通过 `k ∈ {1, 2, 4, 8}` 经验标定）配合提示词对齐与格式失败回退共同控制这一 Cost–Quality–Freshness 权衡。
 - **服务商缓存 TTL 敏感性**：若队列积压超过服务商缓存 TTL，`/gateway/v1/extract` 将按非缓存计费；首版不引入人为定时等待，使抽取紧跟回合结束触发。
 
 # Rationale and alternatives
 
-- **为何采用密码学 `prefix_chain` 而非 `journal_position`？** `journal_position` 无法识别并发多会话交错、`/rewind`、`/fork` 或客户端压缩；`parent_prefix_digest == prev.post_turn_digest` 在零正文落盘下精确证明原样包含关系。
+- **为何采用密码学 `prefix_chain` 而非 `journal_position`？** `journal_position` 无法识别并发多会话交错、`/rewind`、`/fork` 或客户端压缩；`parent_prefix_digest == prev.post_turn_digest` 在零正文落盘下精确证明线格式包含关系（而服务商实际 KV 命中独立由 `cached_tokens` 遥测验证）。
 - **为何本 RFC 收敛至 Atomic Memory（含 `one_pass`），并将 Experience / Handoff 移出首版范围？** 现有 `Experience`（`experience/incubation.py`）消费的是 `task-outcome` 摘要，现有 `Handoff`（`handoff/generation.py`）消费的是 `DefaultHandoffEvidenceProjector` 投影结果，而非原始对话全文。公平评估它们是否应改走热前缀，必须以各自的真实输入为基线（并评估绕过摘要投影带来的质量收益是否覆盖前缀读成本），更适合在 `prefixed_window.py` 于 Atomic Memory 验证成熟后另提独立提案。
-- **为何默认 `max_turns = 4` 而非 `8`？** 在 DeepSeek、OpenAI 与 Anthropic 探针中，`k = 4` 是同时跨过三家盈亏平衡线的最小聚合跨度，同时能控制多回合召回稀释；高频短工具循环场景仍可显式配置上限至 `8`。
-- **为何 Stage 1 采用单参数 `α` 闭式门控而不暴露运行时命中概率参数？** 保持路由契约简洁，避免引入未标定的概率参数，同时在 `P_hit` 增大时自动保持零反噬安全。
+- **为何默认 `max_turns = 4` 而非 `8`？** `max_turns` 是受记忆新鲜度、输出预算与抽取质量共同约束的最大窗口而非天然召回底线；`4` 是同时跨过 DeepSeek、OpenAI 与 Anthropic 探针盈亏平衡线的保守默认值，后续将通过 `k ∈ {1, 2, 4, 8}` 实测验证；高频短工具循环场景仍可显式配置上限至 `8`。
+- **为何保持单一厂商无关成本模型（`α`）而不为各厂商分别维护成本函数？** 单一路由契约避免按厂商维护复杂计费分支与未标定参数，同时直接基于实际观测到的前缀与后缀长度择优路由。
 
 # Prior art
 
