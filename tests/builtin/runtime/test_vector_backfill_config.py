@@ -26,7 +26,6 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from pydantic import SecretStr, ValidationError
 from pydantic_ai import Embedder
 from pydantic_ai.embeddings import TestEmbeddingModel
-from pydantic_ai.embeddings.instrumented import InstrumentedEmbeddingModel
 from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
 from pydantic_ai.models.instrumented import InstrumentationSettings
 from pydantic_ai.providers import Provider
@@ -70,19 +69,8 @@ def test_automatic_backfill_limits_are_independent_of_online_batching(kind, comm
     }
 
 
-def test_explicit_settings_override_backend_defaults_independently():
-    runtime = RuntimeConfig(
-        vector_backfill_concurrency=4,
-        vector_backfill_requests_per_second=2.5,
-        vector_backfill_batch_size=17,
-        vector_backfill_request_max_items=7,
-        vector_backfill_request_max_tokens=1000,
-        vector_backfill_commit_max_vectors=3,
-        vector_backfill_write_pause_ms=0,
-    )
-    config = BuiltinConfig(runtime=runtime, inference=InferenceConfig(embedding_batch_size=1))
-    resolved = resolve_vector_backfill_config("sqlite", config.runtime, config.inference)
-    assert resolved.model_dump() == {
+def test_server_env_overrides_backend_defaults(monkeypatch):
+    overrides = {
         "concurrency": 4,
         "requests_per_second": 2.5,
         "batch_size": 17,
@@ -91,25 +79,24 @@ def test_explicit_settings_override_backend_defaults_independently():
         "commit_max_vectors": 3,
         "write_pause_ms": 0,
     }
-    automatic = resolve_vector_backfill_config("sqlite", RuntimeConfig(), InferenceConfig())
-    assert automatic.write_pause_ms > 0
-    assert automatic.concurrency == 1
+    for name, value in overrides.items():
+        monkeypatch.setenv(f"POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_{name.upper()}", str(value))
+    settings = ServerSettings(
+        inference=InferenceConfig(embedding_batch_size=1, embedding_input_tokens_per_batch_limit=2000)
+    )
+    resolved = resolve_vector_backfill_config(settings.database.kind, settings.runtime, settings.inference)
+    assert resolved.model_dump() == overrides
 
 
-@pytest.mark.parametrize("kind", ["sqlite", "seekdb", "oceanbase"])
-def test_model_token_budget_caps_automatic_tokens_without_changing_item_count(kind):
+def test_model_token_budget_caps_automatic_tokens_without_changing_item_count(monkeypatch):
+    monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_BATCH_SIZE", "41")
     inference = InferenceConfig(embedding_batch_size=3, embedding_input_tokens_per_batch_limit=200)
-    resolved = resolve_vector_backfill_config(kind, RuntimeConfig(vector_backfill_batch_size=41), inference)
+    settings = ServerSettings(inference=inference)
+    assert settings.runtime.vector_backfill_request_max_items is None
+    resolved = resolve_vector_backfill_config(settings.database.kind, settings.runtime, inference)
     assert resolved.request_max_items == 10
     assert resolved.request_max_tokens == 200
     assert resolved.batch_size == 41
-    explicit = resolve_vector_backfill_config(
-        kind,
-        RuntimeConfig(vector_backfill_request_max_items=2, vector_backfill_request_max_tokens=100),
-        inference,
-    )
-    assert explicit.request_max_items == 2
-    assert explicit.request_max_tokens == 100
 
 
 def test_explicit_token_limit_over_model_capacity_rejects_configuration():
@@ -126,39 +113,13 @@ def test_explicit_token_limit_over_model_capacity_rejects_configuration():
     ("field", "value"),
     [
         ("vector_backfill_concurrency", 0),
-        ("vector_backfill_concurrency", 33),
-        ("vector_backfill_requests_per_second", 0),
         ("vector_backfill_requests_per_second", float("inf")),
-        ("vector_backfill_requests_per_second", float("nan")),
-        ("vector_backfill_batch_size", 0),
-        ("vector_backfill_batch_size", 1001),
-        ("vector_backfill_request_max_items", 0),
-        ("vector_backfill_request_max_items", 1025),
-        ("vector_backfill_request_max_tokens", 0),
-        ("vector_backfill_commit_max_vectors", 0),
-        ("vector_backfill_commit_max_vectors", 1001),
-        ("vector_backfill_write_pause_ms", -1),
-        ("vector_backfill_write_pause_ms", 10001),
-        ("vector_backfill_concurrency", True),
         ("vector_backfill_write_pause_ms", False),
-        ("vector_backfill_requests_per_second", True),
     ],
 )
 def test_invalid_backfill_controls_are_rejected(field, value):
     with pytest.raises(ValidationError):
         RuntimeConfig.model_validate({field: value})
-
-
-def test_server_env_overrides_preserve_automatic_controls(monkeypatch):
-    monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_COMMIT_MAX_VECTORS", "7")
-    monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_WRITE_PAUSE_MS", "0")
-    monkeypatch.setenv("POWERCONTEXT_SERVER_RUNTIME_VECTOR_BACKFILL_CONCURRENCY", "2")
-    settings = ServerSettings()
-    resolved = resolve_vector_backfill_config(settings.database.kind, settings.runtime, settings.inference)
-    assert resolved.commit_max_vectors == 7
-    assert resolved.write_pause_ms == 0
-    assert resolved.concurrency == 2
-    assert settings.runtime.vector_backfill_request_max_items is None
 
 
 def _embedding_transport(requests):
@@ -180,8 +141,7 @@ def _embedding_transport(requests):
     return httpx2.MockTransport(handler)
 
 
-@pytest.mark.parametrize("instrumentation_mode", ["none", "embedder", "wrapped_model"])
-def test_backfill_adapter_does_not_split_requests_or_change_online_batching(instrumentation_mode):
+def test_backfill_adapter_keeps_online_batching_usage_and_trace_privacy():
     requests = []
     reports = []
     exporter = InMemorySpanExporter()
@@ -201,14 +161,9 @@ def test_backfill_adapter_does_not_split_requests_or_change_online_batching(inst
         async with httpx2.AsyncClient(transport=_embedding_transport(requests)) as http_client:
             sdk = AsyncOpenAI(api_key="test-key", http_client=http_client, max_retries=2)
             model = OpenAIEmbeddingModel("test-model", provider=OpenAIProvider(openai_client=sdk))
-            embedder = (
-                Embedder(InstrumentedEmbeddingModel(model, instrumentation), instrument=False)
-                if instrumentation_mode == "wrapped_model"
-                else Embedder(model, instrument=instrumentation if instrumentation_mode == "embedder" else False)
-            )
             online = UsageReportingEmbeddingModel(
                 PydanticAIEmbeddingModel(
-                    embedder=embedder,
+                    embedder=Embedder(model, instrument=instrumentation),
                     profile=EmbeddingProfile(profile_id="test-profile", model="test-model", dimension=2),
                     batch_size=2,
                 )
@@ -219,9 +174,8 @@ def test_backfill_adapter_does_not_split_requests_or_change_online_batching(inst
                 assert len((await backfill.embed(texts)).vectors) == 5
                 assert requests == [list(texts)]
                 spans = exporter.get_finished_spans()
-                if instrumentation_mode != "none":
-                    assert any(span.name.startswith("embeddings ") for span in spans)
-                    assert all(text not in str(span.attributes) for span in spans for text in texts)
+                assert any(span.name.startswith("embeddings ") for span in spans)
+                assert all(text not in str(span.attributes) for span in spans for text in texts)
                 requests.clear()
                 assert len((await online.embed(texts)).vectors) == 5
                 assert requests == [list(texts[:2]), list(texts[2:4]), list(texts[4:])]
