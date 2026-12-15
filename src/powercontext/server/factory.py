@@ -24,7 +24,7 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext, suppress
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, Request, Response
 from prometheus_client.exposition import choose_encoder
@@ -423,14 +423,7 @@ def create_server_app(  # noqa: C901
             app.state.dashboard_runtime = runtime
             app.state.access_control = active_access_control
             app.state.authentication_provider = configured_authentication
-            capabilities = await _server_capabilities(
-                runtime,
-                # Advertise target resolution only when a bound deployment can
-                # actually exist: access control is enforced and Core-side
-                # target profiles are configured. Gateways key their startup
-                # posture off this token (pure additive, no OpenAPI change).
-                target_binding=(resolved.access.mode == "enforced" and bool(runtime.inference_protection.targets)),
-            )
+            capabilities = await _server_capabilities(runtime, access_mode=resolved.access.mode)
 
             def current_capabilities() -> Capabilities:
                 extraction = runtime.extraction_status()
@@ -826,9 +819,17 @@ def _log_insecure_remote_http_warning() -> None:
 async def _server_capabilities(
     runtime: BuiltinRuntime,
     *,
-    target_binding: bool,
+    access_mode: Literal["disabled", "enforced"],
 ) -> Capabilities:
     capabilities = await runtime.capabilities()
+    check_versions = ["powercontext.context-check.v1"]
+    if access_mode == "enforced" and runtime.inference_protection.targets:
+        check_versions.append("powercontext.context-target.v1")
+    # Even a static bearer can have Scope access revoked. Only a deployment
+    # without per-Scope authorization or inference checks can delegate local
+    # model calls and turn-local replay to a Gateway at startup.
+    if access_mode == "disabled" and runtime.inference_protection.mode == "disabled":
+        check_versions.append("powercontext.gateway-independent.v1")
     return Capabilities(
         source_types=[CONTENT_SOURCE_NAME],
         artifact_families=[
@@ -858,10 +859,7 @@ async def _server_capabilities(
         search_modes=[MemorySearchMode(mode) for mode in capabilities.memory_search_modes],
         context_versions=[PreparedContextSchema(version) for version in capabilities.context_versions],
         context_protection=ContextProtectionCapabilities.model_validate({
-            "check_versions": [
-                "powercontext.context-check.v1",
-                *(["powercontext.context-target.v1"] if target_binding else []),
-            ],
+            "check_versions": check_versions,
             "payload_versions": ["powercontext.model-json-payload.v1"],
             "reuse_versions": list(capabilities.context_reuse_versions),
             "reuse_families": list(capabilities.context_reuse_families),
