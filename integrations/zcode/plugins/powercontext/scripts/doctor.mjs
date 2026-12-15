@@ -74,6 +74,12 @@ try {
     } catch { checks.runtime = { status: 'failed', code: 'runtime_state_unavailable' } }
   } else checks.runtime = { status: 'skipped', code: 'not_observed' }
   checks.mcp_session = { status: 'skipped', code: 'not_observed' }
-} catch { checks.probe = { status: 'failed', code: 'invalid_arguments' } }
+} catch (error) {
+  if (error?.message === 'invalid_settings') {
+    // Every probe and the runtime comparison need the settings, so none of them ran.
+    for (const name of ['server', 'protected_api', 'scope_probe', 'runtime']) checks[name] = { status: 'failed', code: 'invalid_settings' }
+    checks.mcp_session = { status: 'skipped', code: 'not_observed' }
+  } else checks.probe = { status: 'failed', code: 'invalid_arguments' }
+}
 console.log(JSON.stringify({ schema: 'powercontext.zcode.diagnostics.v2', checks }))
 if (Object.values(checks).some(check => check.status === 'failed')) process.exitCode = 1

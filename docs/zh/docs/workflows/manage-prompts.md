@@ -78,6 +78,27 @@ Dashboard 在 `/dashboard/prompts`（可通过 **Profile → 画像生成提示�
 应用可通过 `GET /v1/scopes/{scope_id}/prompts/{prompt_key}` 读取生效配置，再使用带条件写入的
 [Artifact API](artifacts.md)保存版本。支持的 key、请求结构和示例生成见 [HTTP API](../develop/http-api.md)。
 
+## 部署方系统提示词
+
+在 Server 启动前设置以下环境变量。示例中的两个条目可分别绑定到不同 Scope，用于同一个操作：
+
+```bash
+export POWERCONTEXT_SERVER_SYSTEM_PROMPTS='{"personal":{"version":1,"keys":{"profile.generate":"总结资料中有证据支持的长期偏好。"}},"group":{"version":1,"keys":{"profile.generate":"总结资料中有证据支持的团队协作约定。"}}}'
+```
+
+在 Server 的 `system_prompts` 设置里配置带名称和版本的条目。条目可以为 Atomic Memory 的提取与协调、
+Topic Memory 的各阶段以及 Profile 生成提供默认指导。内置操作先采用服务端固定约束，再采用选中的默认指导。
+Custom 指令和示例附在其后。条目中省略某个 key 时，该操作沿用原有行为。
+
+Server 管理员可用 `GET /v1/scopes/{scope_id}/prompt-assignment` 读取当前 Scope 的绑定。首次绑定时向同一路径
+发送 `PUT`，请求体为 `{"entry_id":"personal","expected_revision":0}`。后续修改携带返回的版本，
+将 `entry_id` 置为 null 可清除绑定。在 enforced 模式下，这两个接口都要求 `server.admin`。
+版本过期返回 `409 / system_prompt_assignment_conflict`。
+
+Scope 的 Prompt 编辑、审查和回滚继续使用 `powercontext.prompt.v1`，绑定有自己的历史。
+部署配置移除已绑定的条目时，受覆盖的操作会在调用模型前返回 `system_prompt_entry_missing`。
+恢复条目或清除绑定后即可恢复推理。Prompt 读取视图和追踪只报告实际生效的条目 ID 和版本，部署指导正文保留在 Server。
+
 ## Topic Memory 内容要求
 
 Topic Memory 内置阶段指令使用 `v2`，Auto 和自定义生成均需满足以下契约：

@@ -143,7 +143,8 @@ On completion, `duration_ms` measures the supervisor attempt separately from que
 These are execution diagnostics, not counts of newly published Artifacts.
 
 `error_category` is absent when not applicable. Its vocabulary is `authentication`, `authorization`, `configuration`,
-`rate_limit`, `dependency`, `timeout`, `not_found`, `conflict`, `invalid_request`, `internal`, `cancelled`, and `blocked`.
+`rate_limit`, `dependency`, `unavailable`, `timeout`, `not_found`, `conflict`, `invalid_request`, `internal`, `cancelled`, and `blocked`.
+A database connection failure with code `storage_connection_unavailable` uses category `unavailable`.
 Server spans use the same vocabulary in `powercontext.error.category`; each boundary classifies its own observed result.
 Existing diagnostic codes remain available for more specific investigation.
 Supervisor worker and wait spans preserve the child's bounded failure category across the process boundary.
@@ -495,18 +496,20 @@ or `responses`.
 - `tokens_total` sums known and reconciled usage by completeness at call completion.
   `tokens_missing_total` counts missing usage at that same boundary. For upstream activity, use
   `attempt_tokens_total{direction}` for the token sum and
-  `attempt_token_observations_total{direction,observation}` for coverage. Both update when the attempt reports
-  a complete adapter response (`delivered` or `upstream_error`). Adapter responses can come from a non-HTTP
+  `attempt_token_observations_total{direction,observation}` for coverage. Both update for complete adapter responses
+  (`delivered` or `upstream_error`) and interrupted attempts with valid usage already received. Adapter responses can come from a non-HTTP
   transport. Each direction (`input`, `output`, `cache_read`, `cache_write`) counts a response as
   `known` when the provider reported that value, including an explicit zero. Other complete responses count
   as `missing`.
   Input includes cache reads when reported under the OpenAI contract. Cache writes can remain unknown.
 - `call_duration_ms`, `attempt_duration_ms`, `response_first_byte_ms`, `release_decision_ms`,
   `release_authorized_ms`, `prepare_duration_ms`, and both `check_before_*_duration_ms` are histograms in
-  milliseconds. Their largest finite bucket is 180,000 ms. Response first byte measures from HTTP send start to
-  the first nonempty upstream HTTP body chunk, which can carry protocol metadata. Release milestones are elapsed
+  milliseconds. Their largest finite bucket is 180,000 ms. Response first byte measures from transport start
+  to the first nonempty HTTP body chunk or converted WebSocket event, which can carry protocol metadata. Release milestones are elapsed
   from request-control creation.
-- `request_body_bytes` measures final entity bytes handed to the HTTP client per attempt.
+- `request_body_bytes` measures the final HTTP body or serialized WebSocket model message handed to the
+  transport per attempt. It excludes framing and headers. The [attempt record](gateway-evidence.md) distinguishes
+  a full message from a continuation and a local write from a received model event.
   `response_complete_ms` measures the time from HTTP send start to body EOF. Both histograms are unlabelled.
 - `upstream_events_total` counts attempts numbered two or higher (`retry`), observed HTTP headers
   (`http_response`), and blocked, withheld, expired or Core-rejected calls with zero attempts (`pre_send_block`).
@@ -516,9 +519,26 @@ or `responses`.
   report headers even when the response body is incomplete.
   `cache_responses_total{population}` counts complete adapter responses (`complete`), responses with paired
   known input and cache reads (`paired`), responses with any known cache read (`read_known`), and responses
-  with positive cache reads (`hit`).
+  with positive cache reads (`hit`). Independent SSE streams missing a protocol terminal remain outside these
+  populations and the provider cache populations. Their known token usage still counts.
   `cache_reuse_tokens_total` sums input and cache-read tokens from the same paired responses by `direction`.
   `delivery_events_total` counts observed local delivery milestones by `boundary`.
+- `protocol_responses_total{route,result}` records model completion separately from HTTP completion on independent routes.
+  `delivered_cache_responses_total{population}` counts completed, locally delivered model steps. Use `hit / read_known`
+  for request hit rate and `paired / complete` for usage coverage. For those paired samples,
+  `delivered_cache_tokens_total{direction}` reports `input`, `cache_read` and `uncached`. Divide the summed cache reads
+  by the summed inputs for the token-weighted share. A zero denominator means no data.
+- `provider_tokens_total{purpose,direction}` counts known attempt usage separately for `main`, `internal`, `recall_aux`
+  and `prefix_extract`. `provider_token_observations_total{purpose,direction,observation}` counts `known` and `missing`
+  observations for `input`, `output`, `cache_read` and `cache_write`, including interrupted attempts. Attempts proven
+  unsent are excluded. `provider_cache_responses_total{purpose,population}` and
+  `provider_cache_tokens_total{purpose,direction}` report complete adapter responses by purpose, including upstream
+  errors. They use the same populations and paired token directions as the delivery metrics. Pairing requires known
+  input and cache reads with reads no greater than input. Include ordinary extraction observed at Core when comparing
+  total task costs. Count each prefix call only once.
+- `capture_events_total{event}` reports `queued`, `started`, `retry`, `accepted`, `skipped`, `failed`,
+  `prefix_saved`, `prefix_found` and `prefix_missing`. Finding a handle proves only that the local entry was available.
+  Divide the increase in `capture_queue_wait_ms_total` by the increase in `started` for average queue delay in ms.
 - `context_disambiguation_enabled` reports effective process configuration (1 on, 0 off).
   `main_call_duration_ms{route}` measures completed main pipeline duration in milliseconds, including tool continuations.
   `recall_queries_total{route,path}` counts each eligible user turn once by initial path.
@@ -653,10 +673,27 @@ completion events with available event duration, queue wait, worker identity and
 its trace. Links and logs still require `service_target` to match the Prometheus `instance`. Missing logs or traces remain
 an evidence gap; an ID alone does not establish sampling, export or retention as the cause.
 
-Worker failure codes preserve `access_denied`, `access_identity_required` and `access_unavailable` across the child
-boundary. Denial is classified as `authorization`; missing identity as `authentication`; unavailable authorization as
-`dependency`. They carry no Principal, binding, exception message or credential. Generic failures remain
-`processing_failed`. Per-Scope retry diagnostics in the statistics API are local observations, not durable audit history;
+The worker passes these access and database error codes to the supervisor without a Principal, binding,
+exception message or credential. Unclassified failures use `processing_failed`.
+
+| `error_code` | `error_category` |
+| --- | --- |
+| `access_denied`, `database_access_denied` | `authorization` |
+| `access_identity_required` | `authentication` |
+| `access_unavailable`, `target_identity_unavailable` | `dependency` |
+| `storage_lock_contention` | `conflict` |
+| `storage_connection_unavailable` | `unavailable` |
+| `domain_validation_failed`, `projection_verification_failed` | `internal` |
+
+A failed or lost database connection is `unavailable`. An unavailable authorization service or an unverifiable
+database identity is a `dependency` failure.
+
+For the Memory family, `GET /v1/capabilities` reports the latest observed failure in
+`extraction.observation.last_failure`. Its `code` can be any of the six database error codes above.
+Use `stage` to distinguish worker execution, supervision, lease renewal and Scope discovery.
+A later success does not clear this historical observation.
+
+Per-Scope retry diagnostics in the statistics API are local observations, not durable audit history;
 see [Scope and business dashboards](reference-observability-stack.md#scope-and-business-dashboards).
 
 `last_error_worker_id` identifies the failed execution. Optional `last_error_trace_id` reuses that execution's existing
@@ -681,7 +718,9 @@ missing sample must not be interpreted as zero failures. Do not sum process snap
 ### Worker execution traces and integration coverage
 
 With tracing enabled and `tracing-otlp` installed, Server-composed workers capture only W3C `traceparent`/`tracestate`
-when launched. Each child creates its own provider/resource, joins that supervisor execution, and instruments its real
+at each dispatch. With `POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE=true` on Linux, a child keeps its provider and
+resource until retirement. Each assignment replaces the previous trace context, including when no parent is present.
+Spans can be exported in batches across assignments. Each execution joins its own supervisor trace and instruments its real
 family or Topic Memory model composition. Memory processing includes the existing commit stages; Topic Memory adds
 `topic_memory.prepare` and `topic_memory.commit`. Explicit Dream dispatch — including the Topic Memory dream branch —
 runs under the same child span and shares the same model instrumentation, so instrumented model spans appear for both. The child `artifact_processing.worker.execute` span describes a child

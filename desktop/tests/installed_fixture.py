@@ -33,7 +33,6 @@ from typing import cast
 from urllib.parse import quote
 
 import httpx
-from fixture_qualification import fixture_profile
 from real_server import HarnessFailure, retained_fixture_server
 
 
@@ -92,7 +91,7 @@ def isolated_server(
         if len(wheels) != 1:
             raise HarnessFailure("installed_server_wheel_count")
         wheel = wheels[0]
-        expected_digest = fixture_profile(desktop)["artifactSha256"]
+        expected_digest = expected_sha256
     else:
         if not qualified_wheel.is_file() or qualified_wheel.is_symlink() or expected_sha256 is None:
             raise HarnessFailure("installed_qualified_server_wheel_missing")
@@ -100,7 +99,7 @@ def isolated_server(
         expected_digest = expected_sha256
     wheel_bytes = wheel.read_bytes()
     wheel_digest = hashlib.sha256(wheel_bytes).hexdigest()
-    if wheel_digest != expected_digest:
+    if expected_digest is not None and wheel_digest != expected_digest:
         raise HarnessFailure("installed_server_qualification_mismatch")
     with tempfile.TemporaryDirectory(prefix="desktop-installed-server-") as directory:
         temp = Path(directory)

@@ -149,7 +149,7 @@ openclaw gateway restart
 
 当模型请求经过 PowerContext gateway 时，由 gateway 为每次模型调用准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 会自动采集完成轮次。
 
-Core 在所有隐私模式下都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块（Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`）。经过 gateway 时需关闭插件自身的 `autoRecall` 和 `autoCapture`，并重启 OpenClaw Gateway：
+Core 在所有隐私模式下都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块（Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`）。插件的召回在返回内容时会向该次提示词添加这样的块，因此 Scope 中尚无相关记忆时请求可以通过，召回命中后则会被拒绝。经过 gateway 时需关闭插件自身的 `autoRecall` 和 `autoCapture`，并重启 OpenClaw Gateway：
 
 ```bash
 openclaw config set plugins.entries.memory-powercontext.config.autoRecall false --strict-json

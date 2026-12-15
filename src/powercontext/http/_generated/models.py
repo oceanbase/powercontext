@@ -3995,6 +3995,12 @@ class PromptConfiguration(BaseModel):
     status: Status4
     reason: Annotated[Reason2 | None, Field(...)]
     mode: Mode4
+    system_prompt_id: Annotated[
+        StrictStr | None, Field(description="Deployment entry actually selected for this operation.")
+    ] = None
+    system_prompt_version: Annotated[
+        StrictInt | None, Field(description="Version of the selected deployment entry.", ge=1)
+    ] = None
     artifact: Annotated[ArtifactReference | None, Field(...)]
     artifact_etag: Annotated[
         StrictStr | None,
@@ -4002,6 +4008,22 @@ class PromptConfiguration(BaseModel):
     ]
     effective: Annotated[PromptInstructions | None, Field(...)]
     builtin: Annotated[BuiltinPromptInstructions | None, Field(...)]
+
+
+class DeploymentPromptAssignment(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    entry_id: Annotated[StrictStr | None, Field(pattern="^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")]
+    revision: Annotated[StrictInt, Field(ge=0)]
+
+
+class SetDeploymentPromptAssignment(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    entry_id: Annotated[StrictStr | None, Field(pattern="^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")]
+    expected_revision: Annotated[StrictInt, Field(ge=0)]
 
 
 class GeneratePromptDemonstrationsRequest(BaseModel):
@@ -6335,7 +6357,7 @@ class DreamRun(BaseModel):
     input_manifest: DreamInputManifest | None = None
     usage: DreamUsage | None = None
     budget: DreamBudget | None = None
-    prompt_version: StrictStr = "powercontext.dream.v1.4"
+    prompt_version: StrictStr = "powercontext.dream.v1.5"
     model_config_id: Annotated[StrictStr | None, Field(...)]
     historical_data: Annotated[
         dict[str, Any] | None,
