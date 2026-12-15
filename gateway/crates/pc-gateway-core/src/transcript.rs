@@ -272,7 +272,11 @@ fn chat_final_text(response: &Value) -> Option<String> {
     if chat_has_tool_call(message) {
         return None;
     }
-    Some(content_text(message.get("content")))
+    let mut text = content_text(message.get("content"));
+    if let Some(refusal) = message["refusal"].as_str() {
+        text.push_str(refusal);
+    }
+    Some(text)
 }
 
 fn chat_has_tool_call(message: &Value) -> bool {
@@ -288,6 +292,7 @@ fn chat_stream_final_text(response: &str) -> Option<String> {
     let response = response.strip_prefix('\u{feff}').unwrap_or(response);
     let mut framer = SseFramer::default();
     let mut text = String::new();
+    let mut refusal = String::new();
     let mut finished = false;
     let mut done = false;
     for line in response.split_inclusive('\n') {
@@ -313,10 +318,12 @@ fn chat_stream_final_text(response: &str) -> Option<String> {
                 if finished || chat_has_tool_call(delta) {
                     return None;
                 }
-                match &delta["content"] {
-                    Value::String(part) => text.push_str(part),
-                    Value::Null => {}
-                    _ => return None,
+                for (field, buffer) in [("content", &mut text), ("refusal", &mut refusal)] {
+                    match &delta[field] {
+                        Value::String(part) => buffer.push_str(part),
+                        Value::Null => {}
+                        _ => return None,
+                    }
                 }
                 match &choice["finish_reason"] {
                     Value::Null => {}
@@ -330,6 +337,7 @@ fn chat_stream_final_text(response: &str) -> Option<String> {
             }
         }
     }
+    text.push_str(&refusal);
     finished.then_some(text)
 }
 
