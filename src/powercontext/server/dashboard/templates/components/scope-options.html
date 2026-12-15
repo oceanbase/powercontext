@@ -18,18 +18,6 @@ limitations under the License.
 <option value="{{ item.scope_id }}" {% if scope == item.scope_id %}selected{% endif %}>{{ item.display_title|default(item.title) }}</option>
 {% endmacro %}
 <div class="scope-picker" data-storage-key="{{ scope_storage_key }}">
-<style>
-  me {
-    --bs-body-bg: var(--tblr-body-bg);
-    --bs-body-color: var(--tblr-body-color);
-    --bs-border-color: var(--tblr-border-color);
-    --bs-border-color-translucent: var(--tblr-border-color-translucent);
-    --bs-border-radius: var(--tblr-border-radius);
-    --bs-border-width: var(--tblr-border-width);
-    --bs-secondary-bg: var(--tblr-secondary-bg);
-    --bs-tertiary-bg: var(--tblr-tertiary-bg);
-  }
-</style>
 <select id="scope" name="scope" class="form-select" aria-describedby="scope-switch-hint">
   <option value="" {% if not scope %}selected{% endif %}>{{ t.scope_none }}</option>
   {% if scope_descriptor %}{{ option(scope_descriptor) }}{% endif %}
@@ -37,12 +25,18 @@ limitations under the License.
   <optgroup label="{{ t.parent_scope }}">{{ option(parent_scope) }}</optgroup>
   {% endif %}
 </select>
+<button type="button" data-scope-trigger hidden aria-haspopup="dialog" aria-controls="scope-switcher"
+        aria-keyshortcuts="Control+k Meta+k" title="{{ t.scope_switcher }}">
+  <span class="scope-kind" hidden></span>
+  <strong>{{ scope_descriptor.title if scope_descriptor else t.scope_none }}</strong>
+  <kbd>Ctrl K</kbd>
+</button>
 <p class="small mt-2" data-scope-switch-error role="status" hidden></p>
 <span id="scope-switch-hint" class="visually-hidden">{{ t.scope_switch_hint }}</span>
 <script>
   me().run(component => {
     window.mountScopeNavigation(component, {{ scope_storage_key|tojson }}, {
-      {% for name in ['scope_pinned','scope_recent','scope_pin','scope_unpin','scope_all_pins','scope_pin_limit','scope_pin_error','scope_personal','scope_team','scope_project','scope_independent','scope_read_only','scope_close','scope_find','scope_label','scope_none','scope_switch_failed','scope_no_match','scope_list_unavailable','scope_shortcut','other_scopes','scopes'] %}
+      {% for name in ['scope_pin','scope_unpin','scope_pin_limit','scope_pin_error','scope_personal','scope_team','scope_project','scope_independent','scope_read_only','scope_current','scope_none','scope_switch_failed','scope_no_match','scope_list_unavailable','scope_more','scope_locate','scope_collapse','scope_expand','scope_find_all','parent_scope','loading','retry'] %}
       {{ name }}: {{ t[name]|tojson }},
       {% endfor %}
     });

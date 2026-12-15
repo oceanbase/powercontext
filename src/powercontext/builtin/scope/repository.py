@@ -20,7 +20,21 @@ from collections import defaultdict
 from functools import lru_cache
 from hashlib import sha256
 
-from sqlalchemy import bindparam, delete, false, insert, inspect, literal, null, select, true, union_all, update
+from sqlalchemy import (
+    bindparam,
+    case,
+    delete,
+    false,
+    insert,
+    inspect,
+    literal,
+    null,
+    select,
+    true,
+    tuple_,
+    union_all,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.builtin.persistence.scope_ownership import SCOPE_OWNERS
@@ -33,6 +47,7 @@ from powercontext.builtin.persistence.tables import (
     SCOPES_TABLE,
 )
 from powercontext.builtin.scope.models import (
+    ProjectDiscovery,
     ScopeBinding,
     ScopeBindingKey,
     ScopeDescriptor,
@@ -73,6 +88,49 @@ async def _owner_filter(connection, group):
         owners = owners.where(SCOPE_OWNERS.c.owner_kind == "project")
     managed = SCOPES_TABLE.c.scope_id.in_(owners)
     return ~managed if group == "independent" else managed
+
+
+async def expandable_scopes(connection, parent_ids, readable, *, exclude_external_reference_kind):
+    """Probe child IDs in batches, dropping each parent after its first readable child."""
+    pending = set(parent_ids)
+    if not pending:
+        return set()
+    columns = SCOPES_TABLE.c
+    children = select(columns.scope_id, columns.parent_scope_id).where(
+        await _owner_filter(connection, "independent"),
+        _without_reference_kind(exclude_external_reference_kind),
+    )
+    after = ""
+    while pending:
+        batch = (
+            await connection.execute(
+                children
+                .where(columns.scope_id > after, columns.parent_scope_id.in_(pending))
+                .order_by(columns.scope_id)
+                .limit(100)
+            )
+        ).all()
+        if not batch:
+            break
+        visible = await readable(connection, tuple(row.scope_id for row in batch))
+        pending.difference_update(row.parent_scope_id for row in batch if row.scope_id in visible)
+        after = batch[-1].scope_id
+    return set(parent_ids) - pending
+
+
+def _discovery_window(discovery, after):
+    columns = SCOPES_TABLE.c
+    if not isinstance(discovery, ProjectDiscovery):
+        return columns.scope_id > after, (columns.scope_id,)
+    order = [columns.title, columns.scope_id]
+    if discovery.recent:
+        priority = {item: rank for rank, item in enumerate(discovery.recent)}
+        order.insert(0, case(priority, value=columns.scope_id, else_=len(priority)))
+    if not after:
+        return true(), order
+    # Seek with the database's own collation. Only the stable ID travels in the cursor.
+    position = select(*order).where(columns.scope_id == after).correlate(None).scalar_subquery()
+    return tuple_(*order) > position, order
 
 
 def _scope_projection(statement):
@@ -185,9 +243,8 @@ class ScopeRepository:
         *,
         after: str,
     ) -> tuple[tuple[ScopeDescriptor, ...], bool]:
-        statement = select(SCOPES_TABLE).where(
-            SCOPES_TABLE.c.scope_id > after, await _owner_filter(connection, discovery.owner_group)
-        )
+        window, order = _discovery_window(discovery, after)
+        statement = select(SCOPES_TABLE).where(window, await _owner_filter(connection, discovery.owner_group))
         query = discovery.query
 
         if query is not None and discovery.query_field in {"scope_id", "title", "summary"}:
@@ -222,9 +279,16 @@ class ScopeRepository:
         if len(binding_conditions) > 1:
             statement = statement.where(select(1).where(*binding_conditions).correlate(SCOPES_TABLE).exists())
 
-        scopes = await self._load(
-            connection, _scope_projection(statement.order_by(SCOPES_TABLE.c.scope_id).limit(discovery.limit + 1))
-        )
+        statement = statement.order_by(*order).limit(discovery.limit + 1)
+        return await self._discovery_page(connection, statement, discovery)
+
+    async def _discovery_page(self, connection, statement, discovery):
+        if isinstance(discovery, ProjectDiscovery):
+            # The relationship projection groups rows by ID, so keep the ordered keys separately.
+            ids = tuple(await connection.scalars(statement.with_only_columns(SCOPES_TABLE.c.scope_id)))
+            projects = {scope.scope_id: scope for scope in await self.get_many(connection, ids[: discovery.limit])}
+            return tuple(projects[key] for key in ids if key in projects), len(ids) > discovery.limit
+        scopes = await self._load(connection, _scope_projection(statement))
         return scopes[: discovery.limit], len(scopes) > discovery.limit
 
     async def lock_write_transaction(self, connection: AsyncConnection, /) -> None:

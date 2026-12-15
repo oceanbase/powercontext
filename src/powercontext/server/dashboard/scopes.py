@@ -21,7 +21,8 @@ from urllib.parse import urlencode
 from powercontext.builtin.authz import AccessAction, ResourceRef
 from powercontext.builtin.authz.service import access_control_for_mode
 from powercontext.builtin.persistence.scope_ownership import read_scope_owners
-from powercontext.builtin.scope.models import PLUGIN_SCOPE_REFERENCE_KIND, ScopeDiscovery, ScopeGroup
+from powercontext.builtin.scope.models import PLUGIN_SCOPE_REFERENCE_KIND, ProjectDiscovery, ScopeDiscovery, ScopeGroup
+from powercontext.builtin.scope.repository import expandable_scopes
 from powercontext.server.context import current_principal
 from powercontext.server.dashboard.api import DashboardAPI
 from powercontext.server.dashboard.errors import ReadError
@@ -106,7 +107,7 @@ async def _describe_scopes(connection, navigation, ids, access, actor, audit):
         item["path"] = [part["title"] for part in _branch_path(navigation, item)]
 
 
-async def _discover(api, actor, readable, navigation_for, *, query, roots, parent, group, cursor):
+async def _discover(api, actor, readable, navigation_for, *, query, roots, parent, group, cursor, limit, recent):
     words = query.replace("/", " ").split()
     search = words[-1] if words else query
 
@@ -125,22 +126,49 @@ async def _discover(api, actor, readable, navigation_for, *, query, roots, paren
             return visible_scopes
         parents = tuple({scope.parent_scope_id for scope in visible_scopes if scope.parent_scope_id is not None})
         readable_parents = await readable(connection, parents)
-        return tuple(scope for scope in visible_scopes if scope.parent_scope_id not in readable_parents)
+        # Only independent scopes can be expanded. A managed parent cannot be a tree entry point.
+        managed = await read_scope_owners(connection, tuple(readable_parents)) if readable_parents else {}
+        return tuple(
+            scope
+            for scope in visible_scopes
+            if scope.parent_scope_id not in readable_parents or scope.parent_scope_id in managed
+        )
 
     caller = "anonymous" if actor is None else f"{actor.type}:{actor.id}"
+    discovery = ScopeDiscovery(
+        query=search or None,
+        query_field="title" if search else None,
+        parent_scope_id=parent,
+        owner_group=group,
+        exclude_external_reference_kind=PLUGIN_SCOPE_REFERENCE_KIND,
+        cursor=cursor,
+        limit=limit,
+    )
+    if group == "project":
+        discovery = ProjectDiscovery(**discovery.model_dump(), recent=recent)
     return await api.builtin.scopes.discover(
-        ScopeDiscovery(
-            query=search or None,
-            query_field="title" if search else None,
-            parent_scope_id=parent,
-            owner_group=group,
-            exclude_external_reference_kind=PLUGIN_SCOPE_REFERENCE_KIND,
-            cursor=cursor,
-            limit=25,
-        ),
+        discovery,
         caller=f"dashboard:{'roots' if roots else 'all'}:{caller}:{query}",
         visible=visible,
     )
+
+
+async def _tree_items(connection, navigation, item_ids, readable, parent, locate):
+    if parent and navigation.get(parent, {}).get("kind") != "independent":
+        raise ReadError(404, "not_found")
+    if locate:
+        item_ids = [
+            item["scope_id"]
+            for item in _branch_path(navigation, navigation.get(locate))
+            if item["kind"] == "independent"
+        ]
+    item_ids = [key for key in item_ids if key in navigation]
+    expandable = await expandable_scopes(
+        connection, item_ids, readable, exclude_external_reference_kind=PLUGIN_SCOPE_REFERENCE_KIND
+    )
+    for key in item_ids:
+        navigation[key]["has_children"] = key in expandable
+    return item_ids
 
 
 async def browse_scopes(
@@ -154,12 +182,15 @@ async def browse_scopes(
     summaries: bool = False,
     group: ScopeGroup | None = None,
     shortcuts: tuple[str, ...] | None = None,
+    locate: str | None = None,
+    recent: tuple[str, ...] = (),
+    limit: int = 25,
 ):
     query = query.strip()
     if parent:
         await api.authorize_scope(parent, "dashboard_scope_browser")
     if api.builtin is None:
-        if shortcuts is not None or group in {"primary", "project"}:
+        if shortcuts is not None or locate or group in {"primary", "project"}:
             return {"items": [], "next_cursor": None}
         return await _public_listing(api, query, cursor, parent, summaries)
 
@@ -183,7 +214,7 @@ async def browse_scopes(
 
     try:
         async with access.defer_decision_audit() if access is not None else nullcontext():
-            if shortcuts is None:
+            if shortcuts is None and not locate:
                 page = await _discover(
                     api,
                     actor,
@@ -194,18 +225,24 @@ async def browse_scopes(
                     parent=parent,
                     group=group,
                     cursor=cursor,
+                    limit=limit,
+                    recent=recent,
                 )
                 item_ids = [item.scope_id for item in page.items]
                 next_cursor = page.next_cursor
                 summaries_by_id = {item.scope_id: item.summary for item in page.items} if summaries else {}
             else:
-                item_ids = list(dict.fromkeys(shortcuts))
+                item_ids = [locate] if locate else list(dict.fromkeys(shortcuts or ()))
                 next_cursor = None
                 summaries_by_id = {}
             ids = [*item_ids, *(value for value in (current, parent) if value)]
             async with api.builtin.primary_database.transaction(consistent_snapshot=True) as connection:
                 navigation = await navigation_for(tuple(ids), connection)
-                await _describe_scopes(connection, navigation, ids, access, actor, audit)
+                await _describe_scopes(
+                    connection, navigation, tuple(navigation) if locate else ids, access, actor, audit
+                )
+                if group == "independent" or locate:
+                    item_ids = await _tree_items(connection, navigation, item_ids, readable, parent, locate)
     except Exception as error:
         raise ReadError.from_exception(error) from error
     selected = navigation.get(current)

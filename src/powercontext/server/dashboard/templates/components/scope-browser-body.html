@@ -46,11 +46,12 @@ limitations under the License.
 {% endif %}
 {% macro scope_row(item, expandable=false) %}
 <div class="scope-row" data-scope-id="{{ item.scope_id }}" data-scope-option="{{ item|tojson|forceescape }}">
-  {% if expandable %}
+  {% if expandable and item.has_children|default(true) %}
   <a class="scope-branch" href="{{ scope_browser_link(branch=item.scope_id) }}" aria-expanded="false" aria-label="{{ t.scope_children }}" title="{{ t.scope_children }}">{{ t.scope_children }}</a>
   {% endif %}
   <div class="scope-name"><strong>{{ item.title }}</strong>
     {% if item.path|default([])|length > 1 and scope_query %}<small>{{ item.path[:-1]|join(' / ') }}</small>
+    {% elif expandable and item.path|default([])|length > 1 %}<small class="scope-parent">{{ t.parent_scope }} · {{ item.path[-2] }}</small>
     {% elif item.display_title != item.title and scope_query %}<small>{{ item.display_title }}</small>{% endif %}
   </div>
   {% if item.read_only|default(false) %}<small class="scope-read">{{ t.scope_read_only }}</small>{% endif %}

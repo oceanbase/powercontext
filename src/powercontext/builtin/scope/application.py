@@ -42,6 +42,7 @@ from powercontext.builtin.scope.errors import (
     ScopeVersionConflictError,
 )
 from powercontext.builtin.scope.models import (
+    ProjectDiscovery,
     ScopeBinding,
     ScopeBindingKey,
     ScopeDescriptor,
@@ -228,6 +229,9 @@ class ScopeApplication:
         }
         if discovery.owner_group is not None:
             expected["owner_group"] = discovery.owner_group
+        if isinstance(discovery, ProjectDiscovery):
+            expected["order"] = "recent:asc,title:asc,scope_id:asc"
+            expected["recent"] = list(discovery.recent)
         # Bind the original query and filters without growing the opaque cursor.
         expected = {"version": 3, "context_digest": hashlib.sha256(rfc8785.dumps(expected)).hexdigest()}
         after = self._cursor_codec.after_text(discovery.cursor, expected)

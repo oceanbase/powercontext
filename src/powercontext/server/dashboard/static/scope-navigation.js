@@ -48,7 +48,8 @@ limitations under the License.
     }
     if (!component.isConnected) return;
     const select = component.querySelector('select');
-    if (select.tomselect) return;
+    if (select.hidden) return;
+    select.hidden = true;
     const root = component.closest('#workspace');
     const form = component.closest('form');
     const current = select.value;
@@ -63,260 +64,403 @@ limitations under the License.
     const catalog = new Map();
     const storage = shortcuts('powercontext.scopes.v1.' + key, () => report(t.scope_pin_error));
     const {state} = storage;
-    let navigation;
+    const trigger = component.querySelector('[data-scope-trigger]');
+    const dialog = root.querySelector('#scope-switcher');
+    const find = selector => dialog.querySelector(selector);
+    const input = find('#scope-find');
+    const direct = find('[data-scope-direct]');
+    const status = find('[data-switch-status]');
+    const hits = find('[data-scope-hits]');
+    const panel = find('[data-tree-panel]');
+    const order = find('[data-project-order]');
+    const pager = find('[data-scope-pages]');
+    const sections = [...dialog.querySelectorAll('[data-section]')];
+    const tree = window.mountScopeTree(dialog, {current, t, options, choose, pin, report, star});
+    let navigation, timer, section, projects, active, ready;
+    let version = 0;
+    let history = [];
 
     function report(message) {
-      error.textContent = message;
-      error.hidden = false;
+      const target = dialog.open ? status : error;
+      target.textContent = message;
+      target.hidden = false;
     }
 
     async function options(params) {
-      const response = await fetch('/dashboard/scope-options?' + params, {signal, credentials: 'same-origin'});
+      const response = await fetch('/dashboard/scope-options?' + new URLSearchParams(params), {signal});
       if (!response.ok) throw new Error('Scope discovery failed');
-      const result = await response.json();
-      if (result.storage_key !== key) throw new Error('Dashboard identity changed');
-      return result;
+      const page = await response.json();
+      if (page.storage_key !== key) throw new Error('Dashboard identity changed');
+      if (signal.aborted) throw signal.reason;
+      for (const item of page.items) catalog.set(item.scope_id, item);
+      return page;
     }
 
-    function group(item) {
-      if (state.pins.includes(item.scope_id)) return 'pins';
-      if (state.recent.includes(item.scope_id) && item.scope_id !== current) return 'recent';
-      return item.kind ?? 'other';
+    function title(item) {
+      const path = item.path || [item.title];
+      return path.length > 3 ? '… / ' + path.slice(-2).join(' / ') : path.join(' / ');
     }
 
-    function remember(item) {
-      item.$optgroup = group(item);
-      catalog.set(item.scope_id, item);
-      return item;
-    }
-
-    const groups = {
-      personal: t.scope_personal, team: t.scope_team, pins: t.scope_pinned, recent: t.scope_recent,
-      project: t.scope_project, independent: t.scope_independent, other: t.other_scopes,
-    };
-    const picker = new TomSelect(select, {
-      plugins: ['dropdown_input', 'virtual_scroll'],
-      valueField: 'scope_id', labelField: 'display_title', searchField: ['title', 'display_title'],
-      preload: true, loadThrottle: 250, maxOptions: null, allowEmptyOption: true,
-      optgroups: Object.entries(groups).map(([value, label]) => ({value, label})),
-      optgroupField: '$optgroup', lockOptgroupOrder: true,
-      controlInput: '<input type="text" maxlength="256">',
-      score(query) {
-        // Match the server's path separators even when the input has no spaces.
-        const words = query.replaceAll('/', ' ').trim().split(/\s+/);
-        const score = this.getScoreFunction(words.join(' '));
-        const leaf = words.at(-1).toLowerCase();
-        return item => (item.title || item.display_title || '').toLowerCase().includes(leaf) ? score(item) : 0;
-      },
-      firstUrl(query) { return new URLSearchParams({query, current}).toString(); },
-      async load(query, callback) {
-        const params = this.getUrl(query);
-        if (!params) { callback(); return; }
-        let result;
-        try { result = await options(params); }
-        catch {
-          if (!signal.aborted) failure.hidden = false;
-          callback();
-          return;
-        }
-        if (signal.aborted) return;
-        failure.hidden = true;
-        this.setNextUrl(query, result.next_cursor
-          ? new URLSearchParams({query, current, cursor: result.next_cursor}).toString() : false);
-        for (const primary of result.primary || []) this.addOption(remember(primary));
-        if (result.parent) this.addOption(remember(result.parent));
-        if (result.current) {
-          const item = remember(result.current);
-          if (this.options[current]) this.updateOption(current, item);
-          else this.addOption(item);
-          // An empty value may be a pending explicit switch to the entry page.
-          if (!navigation && !this.getValue()) this.setValue(current, true);
-          if (!state.pins.includes(current) && state.recent[0] !== current) {
-            state.recent = [current, ...state.recent.filter(id => id !== current)].slice(0, 6);
-            storage.save(false);
-          }
-        }
-        callback(result.items.map(remember));
-        paint();
-      },
-      render: {
-        loading_more: () => null, no_more_results: () => null,
-        no_results: (_, escape) => `<div class="no-results">${escape(t.scope_no_match)}</div>`,
-        item(data, escape) {
-          const path = data.path || [data.display_title];
-          const name = path.length > 3 ? '… / ' + path.slice(-2).join(' / ') : path.join(' / ');
-          const kind = data.kind ? `<small>${escape(groups[data.kind])}&nbsp; / &nbsp;</small>` : '';
-          return `<div title="${escape(path.join(' / '))}">${kind}${escape(name)}${data.read_only ? ' · '+escape(t.scope_read_only) : ''}</div>`;
-        },
-        option(data, escape) {
-          const path = data.path?.slice(0, -1).join(' / ');
-          const context = path || (['pins', 'recent'].includes(data.$optgroup) && groups[data.kind]);
-          const label = context ? `<small>${escape(context)}</small>` : '';
-          const read = data.read_only ? `<small>${escape(t.scope_read_only)}</small>` : '';
-          return `<div><span>${escape(data.title || data.display_title)}${label}</span>${read}</div>`;
-        },
-      },
-    });
-    picker.control_input.placeholder = t.scope_find;
-    picker.control.title = t.scope_shortcut;
-    picker.control_input.setAttribute('aria-label', t.scope_find);
-    picker.control.setAttribute('aria-label', t.scope_label);
-    picker.control.setAttribute('aria-keyshortcuts', 'Control+k Meta+k');
-    const footer = button(t.scopes + ' →', 'scope-footer');
-    footer.addEventListener('mousedown', event => event.preventDefault());
-    footer.onclick = () => { picker.close(); directory.click(); };
-    picker.dropdown.append(footer);
-    document.addEventListener('keydown', event => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' &&
-          !document.querySelector('dialog[open], .modal.show') && root.isConnected) {
-        event.preventDefault();
-        if (picker.isOpen) picker.blur();
-        else { picker.focus(); picker.open(); }
+    function choose(id) {
+      dialog.close();
+      if (id === current) return;
+      if (![...select.options].some(option => option.value === id)) {
+        select.add(new Option(title(catalog.get(id)), id));
       }
-    }, {signal});
-
-    function selectItem(item) {
-      if (item.scope_id === current) return;
-      picker.addOption(item);
-      picker.setValue(item.scope_id);
+      select.value = id;
+      select.dispatchEvent(new Event('change', {bubbles: true}));
     }
 
-    const dialog = document.createElement('dialog');
-    dialog.className = 'scope-pins-dialog';
-    dialog.setAttribute('aria-label', t.scope_all_pins);
-    const close = button(t.scope_close, 'btn btn-sm');
-    close.onclick = () => dialog.close();
-    const list = document.createElement('div');
-    dialog.append(list, close);
-    root.append(dialog);
-    more.onclick = () => dialog.showModal();
-    fold.onclick = () => {
-      pins.hidden = !pins.hidden;
-      paint();
-    };
+    function paintStar(node) {
+      const id = node.dataset.pin;
+      const pinned = state.pins.includes(id);
+      node.hidden = !catalog.has(id) && !node.closest('[data-scope-option]');
+      node.setAttribute('aria-pressed', String(pinned));
+      node.title = pinned ? t.scope_unpin : t.scope_pin;
+      node.setAttribute('aria-label', node.title + ' ' + (catalog.get(id)?.title || node.closest('[data-scope-option]')?.querySelector('strong').textContent || ''));
+    }
 
-    function shortcut(item) {
+    function star(item) {
+      const node = button('', 'scope-star');
+      node.dataset.pin = item.scope_id;
+      paintStar(node);
+      return node;
+    }
+
+    function choice(item, mode) {
       const row = document.createElement('div');
-      row.className = 'scope-shortcut';
-      const target = button(item.title, 'scope-target');
-      target.title = item.display_title;
+      const id = item.scope_id;
+      const shortcut = mode === 'sidebar';
+      const primary = mode === 'primary';
+      row.className = shortcut ? 'scope-shortcut' : 'scope-choice';
+      const target = button('', 'scope-target');
       target.dataset.kind = item.kind || 'independent';
-      target.setAttribute('aria-pressed', String(item.scope_id === current));
-      target.onclick = () => { dialog.close(); selectItem(item); };
-      const path = item.path?.slice(0, -1);
-      if (path?.length || item.read_only || groups[item.kind]) {
-        const detail = document.createElement('small');
-        detail.textContent = [path?.length ? path.slice(-2).join(' / ') : groups[item.kind], item.read_only && t.scope_read_only].filter(Boolean).join(' · ');
-        target.append(detail);
+      target.title = (item.path || [item.title]).join(' / ');
+      target.setAttribute('aria-pressed', String(id === current));
+      if (!shortcut) {
+        row.dataset.scopeId = id;
+        target.dataset.choose = id;
       }
-      const remove = button('', 'scope-star');
-      remove.dataset.pin = item.scope_id;
-      row.append(target, remove);
+      target.onclick = () => choose(id);
+      const name = document.createElement('span');
+      name.textContent = item.title;
+      const parent = item.path?.slice(0, -1);
+      const detail = parent?.length ? (shortcut ? parent.slice(-2) : parent).join(' / ') : t['scope_' + item.kind];
+      if (detail && mode !== 'project') {
+        const label = document.createElement('small');
+        label.textContent = detail;
+        if (primary) name.prepend(label);
+        else name.append(label);
+      }
+      target.append(name);
+      if (item.read_only) {
+        const read = document.createElement('small');
+        read.className = 'scope-read';
+        read.textContent = t.scope_read_only;
+        target.append(read);
+      }
+      row.append(target);
+      if (!shortcut && item.kind === 'independent') {
+        const locate = button(t.scope_locate, 'scope-locate');
+        locate.dataset.locate = id;
+        locate.setAttribute('aria-label', t.scope_locate + ' ' + target.title);
+        row.append(locate);
+      }
+      row.append(star(item));
       return row;
     }
 
+    function pinned() {
+      return state.pins.map(id => catalog.get(id)).filter(Boolean);
+    }
+
     function paint() {
-      const items = state.pins.map(id => catalog.get(id)).filter(Boolean);
+      const items = pinned();
       fold.hidden = !items.length;
       fold.setAttribute('aria-expanded', String(!pins.hidden));
       fold.querySelector('span').textContent = items.length;
       more.hidden = pins.hidden || items.length <= 3;
-      pins.replaceChildren(...items.slice(0, 3).map(shortcut));
-      list.replaceChildren(...items.map(shortcut));
-      if (!items.length) dialog.close();
-      for (const star of root.querySelectorAll('[data-pin]')) {
-        const id = star.dataset.pin;
-        const pinned = state.pins.includes(id);
-        star.hidden = !catalog.has(id) && !star.closest('[data-scope-id]');
-        star.setAttribute('aria-pressed', String(pinned));
-        star.title = pinned ? t.scope_unpin : t.scope_pin;
-        star.setAttribute('aria-label', star.title + ' ' + (catalog.get(id)?.title || star.closest('[data-scope-id]')?.querySelector('strong').textContent || ''));
-      }
+      pins.replaceChildren(...items.slice(0, 3).map(item => choice(item, 'sidebar')));
+      root.querySelectorAll('[data-pin]').forEach(paintStar);
+      count('pins', items.length);
     }
 
-    root.addEventListener('click', event => {
-      const star = event.target.closest('[data-pin]');
-      if (!star) return;
-      const id = star.dataset.pin;
+    function pin(id) {
       if (state.pins.includes(id)) state.pins = state.pins.filter(value => value !== id);
       else if (state.pins.length >= 40) { report(t.scope_pin_limit); return; }
       else {
-        if (!catalog.has(id)) {
-          const row = star.closest('[data-scope-id]');
-          remember(JSON.parse(row.dataset.scopeOption));
-        }
         state.pins.unshift(id);
         pins.hidden = false;
       }
       storage.save(true);
-      const item = catalog.get(id);
-      if (item) {
-        remember(item);
-        if (picker.options[id]) picker.updateOption(id, item);
-        else picker.addOption(item);
-      }
       paint();
-    }, {signal});
-
-    async function restore() {
-      const ids = [...new Set([...state.pins, ...state.recent])];
-      if (ids.length) {
-        const params = new URLSearchParams();
-        for (const id of ids) params.append('shortcut', id);
-        const result = await options(params);
-        if (signal.aborted) return;
-        for (const item of result.items) picker.addOption(remember(item));
-        const allowed = new Set(result.items.map(item => item.scope_id));
-        // Preserve changes made while the lookup was in flight.
-        for (const field of ['pins', 'recent']) {
-          state[field] = state[field].filter(id => !ids.includes(id) || allowed.has(id));
-        }
-        storage.save(false);
-        paint();
+      if (dialog.open && section === 'pins' && !input.value.trim()) {
+        if (!pinned().length) setSection();
+        else showPins(Math.min(history.length, Math.floor((pinned().length - 1) / 7)));
       }
     }
-    paint();
-    restore().catch(() => { if (!signal.aborted) failure.hidden = false; });
 
-    // Non-JavaScript clients follow the same authorized, paginated links.
-    root.addEventListener('click', async event => {
-      const link = event.target.closest('a.scope-branch, a[data-project-more], a[data-scope-next]');
-      if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (link.hasAttribute('aria-busy')) return;
-      const branch = link.classList.contains('scope-branch');
-      const existing = link.closest('.scope-row')?.nextElementSibling;
-      if (branch && existing?.classList.contains('scope-children')) {
-        existing.hidden = !existing.hidden;
-        link.setAttribute('aria-expanded', String(!existing.hidden));
-        return;
+    async function restore() {
+      const ids = [...new Set([current, ...state.pins, ...state.recent].filter(Boolean))];
+      if (!ids.length) return;
+      const result = await options(ids.map(id => ['shortcut', id]));
+      const allowed = new Set(result.items.map(item => item.scope_id));
+      for (const field of ['pins', 'recent']) {
+        state[field] = state[field].filter(id => !ids.includes(id) || allowed.has(id));
       }
-      link.setAttribute('aria-busy', 'true');
+      if (allowed.has(current)) {
+        const item = catalog.get(current);
+        trigger.querySelector('strong').textContent = title(item);
+        trigger.title = item.display_title;
+        const kind = trigger.querySelector('.scope-kind');
+        kind.hidden = false;
+        kind.dataset.kind = item.kind;
+        kind.textContent = t['scope_' + item.kind] + (item.read_only ? ' · ' + t.scope_read_only : '');
+        state.recent = [current, ...state.recent.filter(id => id !== current)].slice(0, 6);
+      }
+      storage.save(false);
+      paint();
+    }
+
+    function count(key, length, additional = false) {
+      const tab = find('[data-section="' + key + '"]');
+      tab.hidden = !length;
+      tab.querySelector('span').textContent = length + (additional ? '+' : '');
+    }
+
+    function highlight(target) {
+      active?.parentElement.classList.remove('highlight');
+      active = target;
+      find('[data-scope-announce]').textContent = active?.title || '';
+      active?.parentElement.classList.add('highlight');
+      active?.scrollIntoView({block: 'nearest'});
+    }
+
+    function display(mode) {
+      const searching = mode === 'search';
+      const hierarchy = mode === 'independent';
+      highlight();
+      direct.hidden = searching || !direct.childElementCount;
+      find('[data-scope-results]').hidden = !searching;
+      find('[data-scope-browse]').hidden = searching || !mode;
+      order.hidden = mode !== 'project';
+      find('[data-tree-tools]').hidden = !hierarchy;
+      find('[data-list-keys]').hidden = hierarchy;
+      find('[data-tree-keys]').hidden = !hierarchy;
+      panel.hidden = !hierarchy;
+      hits.hidden = hierarchy;
+      hits.replaceChildren();
+      pager.hidden = true;
+      status.hidden = true;
+      for (const tab of sections) tab.setAttribute('aria-pressed', String(tab.dataset.section === mode));
+    }
+
+    function showPage(page, mode, stack) {
+      display(mode);
+      history = stack;
+      const rows = page.items.map(item => choice(item, mode));
+      hits.replaceChildren(...rows);
+      hits.scrollTop = 0;
+      if (!rows.length && direct.hidden) report(t.scope_no_match);
+      if (mode === 'search') highlight(rows[0]?.querySelector('[data-choose]'));
+      pager.hidden = !history.length && !page.next_cursor;
+      const start = history.length * 7;
+      pager.querySelector('span').textContent = (start + 1) + '–' + (start + rows.length);
+      const prev = find('[data-scope-prev]');
+      const next = find('[data-scope-next]');
+      prev.disabled = !history.length;
+      next.disabled = !page.next_cursor;
+      prev.onclick = () => loadPage(mode, history.slice(0, -1));
+      next.onclick = () => loadPage(mode, [...history, page.next_cursor]);
+    }
+
+    function showPins(index) {
+      const items = pinned();
+      const start = index * 7;
+      showPage({items: items.slice(start, start + 7), next_cursor: items.length > start + 7}, 'pins', Array(index));
+    }
+
+    function projectParams() {
+      const params = new URLSearchParams({group: 'project'});
+      if (order.value === 'recent') {
+        for (const id of state.recent) params.append('recent', id);
+      }
+      return params;
+    }
+
+    async function loadPage(mode, stack = []) {
+      if (mode === 'pins') { showPins(stack.length); return; }
+      const request = ++version;
+      const params = mode === 'project' ? projectParams() : new URLSearchParams({query: input.value.trim()});
+      if (stack.length) params.set('cursor', stack.at(-1));
       try {
-        const response = await fetch(link.href, {headers: {'HX-Request': 'true'}, signal});
-        if (!response.ok) throw new Error('Scope listing failed');
-        const page = new DOMParser().parseFromString(await response.text(), 'text/html');
-        const panel = page.querySelector(link.hasAttribute('data-project-more') ? '[data-scope-projects]' : '[data-scope-tree]');
-        if (!panel || page.querySelector('[data-storage-key]')?.dataset.storageKey !== key) throw new Error('Missing scope list');
-        panel.querySelector('h2')?.remove();
-        if (branch) {
-          const nested = document.createElement('div');
-          nested.className = 'scope-children';
-          nested.append(...panel.children);
-          link.closest('.scope-row').after(nested);
-          link.setAttribute('aria-expanded', 'true');
-          htmx.process(nested);
-        } else {
-          const rows = [...panel.children];
-          link.replaceWith(...rows);
-          rows.forEach(row => htmx.process(row));
-        }
-        paint();
+        const page = await options(params);
+        if (version !== request) return;
+        if (mode === 'project' && !stack.length) projects = page;
+        showPage(page, mode, stack);
       } catch {
-        if (!signal.aborted) failure.hidden = false;
-      } finally { link.removeAttribute('aria-busy'); }
+        if (version === request) report(t.scope_list_unavailable);
+      }
+    }
+
+    function setSection(key) {
+      ++version;
+      clearTimeout(timer);
+      input.value = '';
+      const available = sections.filter(tab => !tab.hidden).map(tab => tab.dataset.section);
+      section = available.includes(key) ? key : available[0];
+      display(section);
+      if (section === 'project') showPage(projects, section, []);
+      else if (section === 'pins') showPins(0);
+      else if (!section && direct.hidden) report(t.scope_no_match);
+      input.focus({preventScroll: true});
+    }
+
+    async function locate(id, focus = true) {
+      const request = ++version;
+      try {
+        await ready;
+        if (request !== version) return;
+        const result = await options({locate: id});
+        if (version !== request) return;
+        if (result.items.at(-1)?.scope_id !== id) { report(t.scope_no_match); return; }
+        setSection('independent');
+        tree.reveal(result.items, focus);
+      } catch {
+        if (version === request) report(t.scope_list_unavailable);
+      }
+    }
+
+    const restored = restore().catch(() => { if (!signal.aborted) failure.hidden = false; });
+
+    async function directoryPage() {
+      await restored;
+      const [primary, first, roots] = await Promise.all([
+        options({group: 'primary'}), options(projectParams()), options({group: 'independent'}),
+      ]);
+      return {primary, first, roots};
+    }
+
+    async function open(requested) {
+      const request = ++version;
+      dialog.showModal();
+      input.value = '';
+      input.focus();
+      direct.replaceChildren();
+      display();
+      report(t.loading);
+      // Typing may supersede the initial view, but locating a search hit still needs the root page.
+      const pending = directoryPage();
+      ready = pending;
+      try {
+        const {primary, first, roots} = await pending;
+        if (pending !== ready) return;
+        projects = first;
+        const initial = catalog.get(current);
+        primary.items.sort((a, b) => a.kind.localeCompare(b.kind));
+        direct.replaceChildren(...primary.items.map(item => choice(item, 'primary')));
+        if (primary.items.some(item => item.kind === 'team')) input.placeholder = t.scope_find_all;
+        count('project', projects.items.length, projects.next_cursor);
+        count('independent', roots.items.length, roots.next_cursor);
+        tree.reset(roots);
+        find('[data-tree-tools] [data-locate]').hidden = initial?.kind !== 'independent';
+        if (request !== version) return;
+        setSection(requested || initial?.kind);
+        if (section === 'independent' && initial?.kind === 'independent') {
+          if (initial.path.length > 1 || !roots.items.some(item => item.scope_id === current)) locate(current, false);
+          else tree.reveal([initial], false);
+        }
+      } catch {
+        if (version === request) report(t.scope_list_unavailable);
+      }
+    }
+
+    trigger.hidden = false;
+    trigger.onclick = () => open();
+    directory.addEventListener('click', event => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      open();
     }, {capture: true, signal});
+    more.onclick = () => open('pins');
+    fold.onclick = () => { pins.hidden = !pins.hidden; paint(); };
+    paint();
+
+    root.addEventListener('click', event => {
+      const toggle = event.target.closest('[data-pin]');
+      if (!toggle) return;
+      event.stopPropagation();
+      const id = toggle.dataset.pin;
+      if (!catalog.has(id)) catalog.set(id, JSON.parse(toggle.closest('[data-scope-option]').dataset.scopeOption));
+      pin(id);
+      toggle.closest('wa-tree-item')?.focus({preventScroll: true});
+    }, {capture: true, signal});
+    dialog.onclick = event => {
+      const target = event.target.closest('button');
+      if (event.target === dialog) {
+        const rect = dialog.getBoundingClientRect();
+        if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+      }
+      if (!target) return;
+      if (target.hasAttribute('data-scope-close')) dialog.close();
+      if (target.dataset.choose === '') choose('');
+      if (target.dataset.section) setSection(target.dataset.section);
+      if (target.dataset.locate) locate(target.dataset.locate);
+      if (target.hasAttribute('data-clear-query')) clearSearch();
+    };
+    dialog.onclose = () => {
+      if (dialog.open) return;
+      ready = null;
+      ++version;
+      clearTimeout(timer);
+      tree.reset({items: []});
+    };
+    order.onchange = () => loadPage('project');
+    async function clearSearch() {
+      const request = ++version;
+      clearTimeout(timer);
+      input.value = '';
+      try {
+        await ready;
+        if (version === request) setSection(section);
+      } catch {
+        if (version === request) report(t.scope_list_unavailable);
+      }
+    }
+    input.oninput = () => {
+      ++version;
+      clearTimeout(timer);
+      if (!input.value.trim()) { clearSearch(); return; }
+      display('search');
+      report(t.loading);
+      timer = setTimeout(() => loadPage('search'), 180);
+    };
+    input.onkeydown = event => {
+      if (event.isComposing) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        dialog.close();
+      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        if (!panel.hidden) { tree.focus(); return; }
+        const buttons = [...dialog.querySelectorAll('.scope-choice [data-choose]')].filter(node => node.offsetWidth);
+        const down = event.key === 'ArrowDown';
+        const index = buttons.indexOf(active);
+        if (buttons.length) highlight(buttons[index < 0 ? (down ? 0 : buttons.length - 1) :
+          (index + (down ? 1 : -1) + buttons.length) % buttons.length]);
+      } else if (event.key === 'Enter' && active) {
+        event.preventDefault();
+        active.click();
+      }
+    };
+    document.addEventListener('keydown', event => {
+      if (event.isComposing || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k') return;
+      if (!dialog.open && document.querySelector('dialog[open], .modal.show')) return;
+      event.preventDefault();
+      if (dialog.open) dialog.close();
+      else open();
+    }, {signal});
 
     form.addEventListener('htmx:beforeRequest', event => {
       navigation = event.detail.xhr;
@@ -326,17 +470,17 @@ limitations under the License.
       const {xhr, failed, requestConfig} = event.detail;
       if (xhr !== navigation || (!failed && xhr.status !== 0 && xhr.status !== 204)) return;
       const requested = requestConfig.parameters.scope || '';
-      if (!component.isConnected || requested === current || picker.getValue() !== requested) return;
-      const title = value => picker.options[value]?.display_title || value || t.scope_none;
-      const labels = {requested: title(requested), current: title(current)};
+      if (!component.isConnected || requested === current || select.value !== requested) return;
+      const label = id => catalog.has(id) ? title(catalog.get(id)) : [...select.options].find(option => option.value === id)?.text || id || t.scope_none;
+      const labels = {requested: label(requested), current: label(current)};
       report(t.scope_switch_failed.replace(/\{(requested|current)\}/g, (_, name) => labels[name]));
-      picker.setValue(current, true);
-    }, {signal});
-    root.addEventListener('htmx:beforeSwap', event => {
-      if (event.detail.shouldSwap && event.detail.target.contains(component)) picker.blur();
+      select.value = current;
     }, {signal});
     component.addEventListener('htmx:beforeCleanupElement', event => {
-      if (event.detail.elt === component) { controller.abort(); picker.destroy(); }
+      if (event.detail.elt === component) {
+        clearTimeout(timer);
+        controller.abort();
+      }
     });
   }
   window.mountScopeNavigation = mount;

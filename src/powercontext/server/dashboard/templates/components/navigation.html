@@ -56,7 +56,7 @@ limitations under the License.
     <section class="scope-hub" aria-label="{{ t.scopes }}">
       <div class="hub-title">
         <button type="button" hidden data-fold-pins>{{ t.scope_pinned }} <span></span></button>
-        <a href="{{ scope_directory_url if page != 'scopes' or not scope_navigation else scope_browser_link() }}" data-scope-directory>{{ t.scopes }} <span aria-hidden="true">→</span></a>
+        <a href="{{ scope_directory_url if page != 'scopes' or not scope_navigation else scope_browser_link() }}" data-scope-directory>{{ t.scope_switcher }} <span aria-hidden="true">→</span></a>
       </div>
       <div data-scope-pins></div>
       <button type="button" data-all-pins hidden>{{ t.scope_all_pins }} <span aria-hidden="true">›</span></button>

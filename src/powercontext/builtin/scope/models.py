@@ -259,6 +259,12 @@ class ScopeDiscovery(_ScopeValue):
         return self
 
 
+class ProjectDiscovery(ScopeDiscovery):
+    """Name-ordered project pages, optionally prefixed with recent projects."""
+
+    recent: tuple[str, ...] = ()
+
+
 class ScopeDescriptorPage(_ScopeValue):
     items: tuple[ScopeDescriptor, ...]
     next_cursor: str | None = None

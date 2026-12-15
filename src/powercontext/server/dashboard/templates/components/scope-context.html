@@ -31,3 +31,50 @@ limitations under the License.
   <noscript><button class="btn" type="submit">{{ t.apply }}</button></noscript>
   <p class="small" data-scope-error {% if not errors.get('scopes') %}hidden{% endif %}>{{ t.scope_list_unavailable }}</p>
 </form>
+<dialog id="scope-switcher" aria-label="{{ t.scope_switcher }}">
+  <div class="scope-lookup">
+    <svg width="22" height="22" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" aria-hidden="true">
+      <circle cx="10.5" cy="10.5" r="7.25"/><path d="M16 16l5 5" stroke-linecap="round"/>
+    </svg>
+    <input id="scope-find" type="search" maxlength="256" autocomplete="off" autofocus
+           aria-label="{{ t.scope_search }}" placeholder="{{ t.scope_find_name }}">
+    <button type="button" data-scope-close aria-label="{{ t.scope_close }}"><kbd>Esc</kbd><span aria-hidden="true">×</span></button>
+  </div>
+  <div data-scope-direct hidden></div>
+  <div class="scope-bar" data-scope-browse hidden>
+    <div role="group" aria-label="{{ t.scopes }}" class="scope-sections">
+      {% for key, name in [('project', t.scope_project), ('independent', t.scope_independent), ('pins', t.scope_pinned)] %}
+      <button type="button" data-section="{{ key }}" hidden>{{ name }} <span></span></button>
+      {% endfor %}
+    </div>
+    <select aria-label="{{ t.scope_order }}" data-project-order hidden>
+      <option value="recent">{{ t.scope_order_recent }}</option>
+      <option value="name">{{ t.scope_order_name }}</option>
+    </select>
+    <div data-tree-tools hidden>
+      <button type="button" data-locate="{{ scope or '' }}" hidden>{{ t.scope_locate_current }}</button>
+      <button type="button" data-fold-tree hidden>{{ t.scope_collapse }}</button>
+    </div>
+  </div>
+  <div class="scope-bar" data-scope-results hidden>
+    <span>{{ t.scope_results }}</span>
+    <button type="button" data-clear-query>{{ t.scope_clear }}</button>
+  </div>
+  <div data-scope-hits></div>
+  <div data-tree-panel hidden>
+    <div class="scope-tree-path" hidden></div>
+    <wa-tree aria-label="{{ t.scope_independent }}" selection="single"></wa-tree>
+  </div>
+  <div data-switch-status role="status" hidden></div>
+  <div class="scope-controls">
+    <span data-list-keys><kbd>↑</kbd><kbd>↓</kbd> {{ t.scope_choose_key }}　<kbd>↵</kbd> {{ t.scope_switch }}</span>
+    <span data-tree-keys hidden><kbd>←</kbd><kbd>→</kbd> {{ t.scope_toggle_key }}　<kbd>↵</kbd> {{ t.scope_switch }}　<kbd>P</kbd> {{ t.scope_pin_key }}</span>
+    {% if scope_descriptor %}<button type="button" data-choose="">{{ t.scope_entry }}</button>{% endif %}
+    <div data-scope-pages hidden>
+      <span></span>
+      <button type="button" data-scope-prev aria-label="{{ t.scope_prev }}">‹</button>
+      <button type="button" data-scope-next aria-label="{{ t.scope_next }}">›</button>
+    </div>
+  </div>
+  <div class="visually-hidden" role="status" data-scope-announce></div>
+</dialog>

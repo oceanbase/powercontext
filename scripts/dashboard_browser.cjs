@@ -81,8 +81,9 @@ async function clickNavigation(page, selector) {
 }
 
 async function chooseScope(page, scope) {
-  await clickNavigation(page, '.scope-picker .ts-control');
-  await page.locator(`.scope-picker [role="option"][data-value="${scope}"]`).click();
+  await clickNavigation(page, '[data-scope-trigger]');
+  await page.locator('#scope-find').fill(scope.title);
+  await page.locator(`#scope-switcher button[data-choose="${scope.scope_id}"]`).click();
 }
 
 async function checkScopePicker(page, base, parent, child) {
@@ -92,21 +93,21 @@ async function checkScopePicker(page, base, parent, child) {
       for (const theme of ['light', 'dark']) {
         await page.setViewportSize({ width, height: 900 });
         await page.goto(`${base}/dashboard/home?scope=${parent.scope_id}&period=30d&lang=${lang}&theme=${theme}`);
-        await clickNavigation(page, '.scope-picker .ts-control');
-        const picker = page.locator('.scope-picker');
-        const input = picker.locator('.dropdown-input');
+        await clickNavigation(page, '[data-scope-trigger]');
+        const picker = page.locator('#scope-switcher');
+        const input = picker.locator('#scope-find');
         const location = page.url();
         await input.fill('no-matching-scope-query');
-        await picker.locator('.no-results').waitFor();
+        await picker.getByText(lang === 'zh' ? '没有匹配的范围' : 'No matching scopes', { exact: true }).waitFor();
         assert.equal(page.url(), location, 'Filtering scopes navigated away');
         await input.press('Escape');
-        assert.equal(await picker.locator('.ts-control').getAttribute('aria-expanded'), 'false');
-        await clickNavigation(page, '.scope-picker .ts-control');
+        await picker.waitFor({ state: 'hidden' });
+        await clickNavigation(page, '[data-scope-trigger]');
         await input.fill(child.title);
-        await picker.locator(`[role="option"].active[data-value="${child.scope_id}"]`).waitFor();
+        await picker.locator(`button[data-choose="${child.scope_id}"]`).waitFor();
         await input.press('Enter');
         await page.waitForURL(url => url.searchParams.get('scope') === child.scope_id);
-        await chooseScope(page, parent.scope_id);
+        await chooseScope(page, parent);
         await page.waitForURL(url => url.searchParams.get('scope') === parent.scope_id);
         assert.equal(new URL(page.url()).searchParams.get('period'), '30d');
       }
@@ -410,14 +411,20 @@ async function main() {
         contentTop ??= main.y;
         assert(Math.abs(main.y - contentTop) < 1, `Content shifted with page length: ${name} at ${width}px`);
         if (name === 'home') {
-          const bounds = await page.locator('#usage, #notes, #methods, #handoff').evaluateAll(items => items.map(item => {
+          const bounds = await page.locator('#home-summary, #home-token-usage, #handoff, #recent-processing, #notes').evaluateAll(items => items.map(item => {
             const rect = item.getBoundingClientRect();
             return { id: item.id, top: rect.top, bottom: rect.bottom };
           }));
           const sections = Object.fromEntries(bounds.map(item => [item.id, item]));
-          assert(sections.usage.bottom <= sections.notes.top);
-          assert(sections.notes.top <= sections.methods.top);
-          assert(sections.methods.bottom <= sections.handoff.top);
+          const usage = sections['home-token-usage'];
+          const processing = sections['recent-processing'];
+          assert(sections['home-summary'].bottom <= usage.top);
+          assert(usage.bottom <= processing.top);
+          if (sections.handoff) {
+            assert(usage.bottom <= sections.handoff.top);
+            assert(sections.handoff.bottom <= processing.top);
+          }
+          assert(processing.bottom <= sections.notes.top);
         }
         if (name === 'notes') {
           assert(await page.locator('.memory-directory').isVisible());
@@ -435,7 +442,7 @@ async function main() {
   assert.equal(await page.locator('#scope').inputValue(), defaultScope);
   const alternative = scopes.find(scope => scope.scope_id !== defaultScope);
   if (alternative) {
-    await chooseScope(page, alternative.scope_id);
+    await chooseScope(page, alternative);
     await page.waitForURL(url => url.searchParams.get('scope') === alternative.scope_id);
     assert.equal((await api('/v1/scopes/default')).scope_id, defaultScope);
   }
@@ -481,7 +488,7 @@ async function main() {
   if (otherScope) {
     for (const route of routes) {
       await page.goto(base + '/dashboard/' + route);
-      await chooseScope(page, otherScope.scope_id);
+      await chooseScope(page, otherScope);
       await page.waitForURL(url => url.searchParams.get('scope') === otherScope.scope_id);
       const selected = new URL(page.url());
       const family = route.split('?')[0];
@@ -555,14 +562,11 @@ async function main() {
         }
       }
       if (route.startsWith('home?') && width >= 1200) {
-        const rows = await page.locator('.note-list .list-group-item').evaluateAll(items => items.map(item => item.getBoundingClientRect().height));
-        if (rows.length) assert(Math.max(...rows) - Math.min(...rows) <= 1, `Home memories have unequal row heights at ${width}px`);
-        const memories = await page.locator('#notes > .card').boundingBox();
-        const methods = page.locator('#methods > .card');
-        if (memories && await methods.count()) {
-          const first = await methods.first().boundingBox();
-          const last = await methods.last().boundingBox();
-          assert(Math.abs(memories.y - first.y) <= 1 && Math.abs(memories.y + memories.height - last.y - last.height) <= 1, `Home card edges do not align at ${width}px`);
+        const panels = await page.locator('.home-view > .home-panel').evaluateAll(items =>
+          items.map(item => item.getBoundingClientRect()).map(({ left, right }) => [left, right]));
+        assert(panels.length >= 3);
+        for (const [left, right] of panels) {
+          assert(Math.abs(left - panels[0][0]) <= 1 && Math.abs(right - panels[0][1]) <= 1, `Home panel edges do not align at ${width}px`);
         }
       }
       const family = route.startsWith('handoff-detail?') ? 'handoff' : route.match(/^(experience|skill)\?/)?.[1];

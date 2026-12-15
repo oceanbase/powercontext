@@ -74,6 +74,7 @@ def _grant(client: TestClient, subject, resource, role):
 def test_scope_shortcuts_and_path_search_only_resolve_currently_readable_names(dashboard: TestClient, monkeypatch):
     parent = create_scope(dashboard, "Confidential")["scope_id"]
     child = create_scope(dashboard, "Milestone", parent=parent)["scope_id"]
+    hidden = create_scope(dashboard, "Internal only", parent=child)["scope_id"]
     reader = {"type": "user", "id": "shortcut-reader"}
     grant = _grant(dashboard, reader, {"type": "scope", "scope_id": child}, "scope.viewer")
     path = "/dashboard/scope-options"
@@ -81,6 +82,12 @@ def test_scope_shortcuts_and_path_search_only_resolve_currently_readable_names(d
     owner = dashboard.get(path, params=params).json()
     assert owner["items"][1]["path"] == ["Confidential", "Milestone"]
     assert dashboard.get(path, params={"query": "Confidential / Milestone"}).json()["items"] == owner["items"][1:]
+
+    branch = {"group": "independent", "branch": parent}
+    (entry,) = dashboard.get(path, params=branch).json()["items"]
+    assert entry["scope_id"] == child and entry["has_children"]
+    trail = dashboard.get(path, params={"locate": child}).json()["items"]
+    assert [item["scope_id"] for item in trail] == [parent, child]
 
     with monkeypatch.context() as patch:
         authenticate_as(patch, dashboard.app, PrincipalRef(**reader))
@@ -93,6 +100,12 @@ def test_scope_shortcuts_and_path_search_only_resolve_currently_readable_names(d
         assert item["path"] == ["Milestone"] and item["parent_scope_id"] is None
         assert item["read_only"] and item["kind"] == "independent"
         assert dashboard.get(path, params={"query": "Confidential / Milestone"}).json()["items"] == []
+        assert dashboard.get(path, params=branch).status_code == 403
+        assert dashboard.get(path, params={"locate": hidden}).json()["items"] == []
+        for lookup in ({"group": "independent"}, {"locate": child}):
+            available = dashboard.get(path, params=lookup)
+            assert available.json()["items"] == [{**item, "has_children": False}]
+            assert parent not in available.text and hidden not in available.text
         roots = dashboard.get("/dashboard/scopes")
         assert "Milestone" in roots.text and "Confidential" not in roots.text
 

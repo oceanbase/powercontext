@@ -33,9 +33,9 @@ Home and collection pages may shorten previews; detail pages preserve the full t
 
 ### Scopes determine what the user is viewing
 
-A scope defines content membership and selects what the user reads. An entry point without an explicit scope uses the Server's configured default. Choosing another scope in the dropdown changes the browsing location, not the default save destination or tool bindings.
+A Scope determines which content the reader sees. An organization member opening the home page without a Scope starts in their personal Scope. The dashboard switcher changes the browsing location. It leaves the default save destination and tool bindings unchanged.
 
-Users need to distinguish scopes with similar names. The selector shows each scope's name and recorded ancestry, using the Server's parent-child relationships. A child collection does not automatically include its parent's content. Explicit references to other scopes during context preparation are also separate from hierarchy.
+Personal, team and project Scopes are managed roots. Only independent Scopes can form a tree. The switcher shows each readable path up to the first inaccessible ancestor. If a parent is inaccessible, the readable child appears at the root of the visible tree. A child collection does not automatically include its parent's content. Explicit references for context preparation are separate from the hierarchy.
 
 Content collections and usage both read the current scope and update when the user switches scopes. Usage for a parent does not automatically include its children. For example, an empty child may have no memories even when its parent has some. That is a valid state; the page must not fill the child with the parent's content.
 

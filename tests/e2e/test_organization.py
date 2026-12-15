@@ -343,6 +343,31 @@ async def test_dashboard_directory_groups_only_readable_managed_scopes(tmp_path:
         for scope_id in (personal, team["scope_id"], project["scope_id"]):
             assert directory.text.count(f'data-scope-id="{scope_id}"') == 1
 
+        # Keep recent projects ahead of the name-ordered set across the page boundary.
+        titles = ["SDK", "Zulu", "Gold", "Delta", "Echo", "Bravo", "Alpha", "Foxtrot", "Charlie"]
+        projects = {"SDK": project["scope_id"]}
+        for title in [*titles[1:], "Hidden"]:
+            added = await client.post(f"{base}/projects", headers=admin, json={"name": title})
+            scope_id = added.json()["scope_id"]
+            if title != "Hidden":
+                assert (await _grant(client, admin, scope_id, identity)).status_code == 201
+                projects[title] = scope_id
+        path = "/dashboard/scope-options"
+        for recent in ([], ["Zulu", "Echo"]):
+            params = {"group": "project", "recent": [projects[title] for title in recent]}
+            first = (await client.get(path, params=params, headers=headers)).json()
+            assert len(first["items"]) == 7
+            cursor = first["next_cursor"]
+            assert cursor
+            second = (await client.get(path, params={**params, "cursor": cursor}, headers=headers)).json()
+            assert second["next_cursor"] is None
+            expected = recent + sorted(set(titles) - set(recent))
+            assert [item["scope_id"] for item in first["items"] + second["items"]] == [
+                projects[name] for name in expected
+            ]
+        mismatch = await client.get(path, params={"group": "project", "cursor": cursor}, headers=headers)
+        assert mismatch.status_code == 400
+
 
 @pytest.mark.anyio
 async def test_server_run_enables_organization_management_with_existing_bearer_auth(tmp_path: Path):

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Exercise scope navigation with the real HTMX and Tom Select scripts.
+"""Exercise scope navigation with the real HTMX and Web Awesome Tree scripts.
 
 Requires the notebooks extra and an installed Playwright Chromium browser.
 POWERCONTEXT_TEST_BROWSER_CHANNEL can select an installed Chrome or Edge instead.
@@ -22,6 +22,7 @@ import os
 import re
 import time
 from html import unescape
+from itertools import pairwise
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -45,6 +46,10 @@ def test_scope_browser_restarts_pagination_for_branch_navigation(dashboard: Test
     more_roots = dashboard.get(href(roots.text, "Next page"))
     assert more_roots.status_code == 200
 
+    branch_match = re.search(r'data-scope-id="([^"]+)"', more_roots.text)
+    assert branch_match and "Browse child scopes</a>" not in more_roots.text
+    create_scope(dashboard, "First child", parent=branch_match.group(1))
+    more_roots = dashboard.get(href(roots.text, "Next page"))
     children_link = href(more_roots.text, "Browse child scopes")
     children = dashboard.get(children_link)
     assert children.status_code == 200
@@ -99,10 +104,10 @@ def test_scope_navigation_keeps_picker_closed(dashboard: TestClient, selection: 
     second = create_scope(dashboard, "Browser scope Beta")["scope_id"]
 
     page.goto(f"http://testserver/dashboard/home?scope={first}")
-    page.locator(".scope-picker .ts-control").click()
-    search = page.locator(".scope-picker .dropdown-input")
+    page.locator("[data-scope-trigger]").click()
+    search = page.locator("#scope-find")
     search.fill("Browser scope Beta")
-    option = page.locator(f'.scope-picker .option[data-value="{second}"]')
+    option = page.locator(f'#scope-switcher button[data-choose="{second}"]')
     option.wait_for(state="visible")
     if selection == "mouse":
         option.click()
@@ -111,16 +116,15 @@ def test_scope_navigation_keeps_picker_closed(dashboard: TestClient, selection: 
         search.press("Enter")
     page.wait_for_url(f"**scope={second}")
     page.wait_for_function("document.activeElement === document.querySelector('#main')")
-    page.wait_for_function("document.querySelector('#scope').tomselect.loading === 0")
-    assert page.evaluate("document.querySelector('#scope').tomselect.isOpen") is False
+    assert page.locator("#scope-switcher").is_hidden()
     assert page.locator("#main").evaluate("element => element === document.activeElement")
 
     # The replacement picker must still open, search, and close normally.
-    page.locator(".scope-picker .ts-control").click()
+    page.locator("[data-scope-trigger]").click()
     search.fill("Browser scope Alpha")
-    page.locator(f'.scope-picker .option[data-value="{first}"]').wait_for(state="visible")
+    page.locator(f'#scope-switcher button[data-choose="{first}"]').wait_for(state="visible")
     search.press("Escape")
-    assert page.evaluate("document.querySelector('#scope').tomselect.isOpen") is False
+    assert page.locator("#scope-switcher").is_hidden()
 
 
 def test_pins_and_inline_branches_preserve_the_selected_scope_and_feature(dashboard: TestClient, scope_page):
@@ -130,32 +134,76 @@ def test_pins_and_inline_branches_preserve_the_selected_scope_and_feature(dashbo
     child = create_scope(dashboard, "Search", parent=parent)["scope_id"]
     leaf = create_scope(dashboard, "Ranking", parent=child)["scope_id"]
     page.goto(f"http://testserver/dashboard/handoff?scope={start}")
+    location = page.url
     page.locator(".scope-form [data-pin]").click()
     page.keyboard.press("Control+k")
-    search = page.locator(".scope-picker .dropdown-input")
+    search = page.locator("#scope-find")
     search.fill("Engineering/Search/Ranking")
-    page.locator(f'.scope-picker .option[data-value="{leaf}"]').wait_for()
-    search.press("Escape")
-    page.locator("[data-scope-directory]").click()
-    page.locator("[data-scope-tree]").wait_for()
-    directory_url = page.url
-    for scope_id in (parent, child, leaf):
-        row = page.locator(f'[data-scope-id="{scope_id}"]')
-        row.locator("[data-pin]").click()
-        if scope_id != leaf:
-            row.locator(".scope-branch").click()
-    assert page.url == directory_url
+    dialog = page.locator("#scope-switcher")
+    dialog.locator(f'[data-locate="{leaf}"]').click()
+    page.wait_for_function("document.activeElement.dataset.scopeId === " + repr(leaf))
+    page.keyboard.press("p")
+    for scope_id in (parent, child):
+        dialog.locator(f'wa-tree-item[data-scope-id="{scope_id}"] > .scope-line [data-pin]').click()
+    assert page.url == location
     assert page.locator("#scope").input_value() == start
     assert page.locator("[data-scope-pins] .scope-target").count() == 3
-    page.locator(f'[data-scope-id="{leaf}"] a:not(.scope-branch)').click()
+    page.keyboard.press("Escape")
+    page.locator("[data-scope-directory]").click()
+    dialog.locator('[data-section="independent"][aria-pressed="true"]').wait_for()
+    assert page.url == location
+    dialog.locator('[data-section="pins"]').click()
+    dialog.locator(f'button[data-choose="{leaf}"]').click()
     page.wait_for_url(re.compile(r"/dashboard/handoff\?.*scope=" + leaf))
     page.reload()
     page.locator("[data-all-pins]").click()
-    dialog = page.locator("dialog[open]")
-    assert dialog.locator(".scope-target").count() == 4
+    dialog.locator('[data-section="pins"][aria-pressed="true"]').wait_for()
+    assert dialog.locator("[data-scope-hits] .scope-target").count() == 4
     assert "Engineering" not in page.evaluate("JSON.stringify(localStorage)")
-    dialog.locator(".scope-target", has_text="Start").click()
+    dialog.locator(f'button[data-choose="{start}"]').click()
     page.wait_for_url(re.compile(r"/dashboard/handoff\?.*scope=" + start))
+
+
+def test_deep_scope_tree_distinguishes_descendants_from_siblings(dashboard: TestClient, scope_page):
+    page = scope_page
+    chain = []
+    for title in ("Engineering", "Search", "Ranking", "Benchmarks", "Offline", "Queries", "Samples", "Results"):
+        scope = create_scope(dashboard, title, parent=chain[-1] if chain else None)
+        chain.append(scope["scope_id"])
+    sibling = create_scope(dashboard, "Online", parent=chain[3])["scope_id"]
+
+    def row(scope_id):
+        return page.locator(f'wa-tree-item[data-scope-id="{scope_id}"]')
+
+    page.goto(f"http://testserver/dashboard/home?scope={chain[0]}&lang=en")
+    page.locator("[data-scope-trigger]").click()
+    for scope_id in chain[:-1]:
+        row(scope_id).press("ArrowRight")
+    row(chain[-1]).wait_for()
+
+    for width in (1100, 390):
+        page.set_viewport_size({"width": width, "height": 880})
+        offsets = [
+            row(key).locator(":scope > .scope-line strong").evaluate("el => el.getBoundingClientRect().x")
+            for key in chain
+        ]
+        assert all(left < right for left, right in pairwise(offsets))
+        assert (
+            row(sibling).locator(":scope > .scope-line strong").evaluate("el => el.getBoundingClientRect().x")
+            == offsets[4]
+        )
+
+    page.set_viewport_size({"width": 320, "height": 880})
+    assert row(chain[-1]).get_by_text("Parent · Samples").is_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    toggle = row(chain[4])
+    toggle.press("ArrowLeft")
+    row(chain[-1]).wait_for(state="hidden")
+    assert all(row(key).is_visible() for key in [*chain[:5], sibling])
+    assert all(row(key).is_hidden() for key in chain[5:])
+    toggle.press("ArrowRight")
+    row(chain[-1]).wait_for()
+    assert all(row(key).is_visible() for key in chain)
 
 
 @pytest.mark.parametrize("language", ["zh", "en"])

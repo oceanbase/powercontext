@@ -476,23 +476,41 @@ async def scope_options(
     cursor: str | None = Query(default=None, min_length=1, max_length=4096),
     current: str | None = Query(default=None, max_length=256),
     group: ScopeGroup | None = None,
+    branch: str | None = Query(default=None, min_length=1, max_length=256),
+    locate: str | None = Query(default=None, min_length=1, max_length=256),
+    recent: Annotated[
+        list[Annotated[str, StringConstraints(min_length=1, max_length=256)]] | None, Query(max_length=6)
+    ] = None,
     shortcut: Annotated[
         list[Annotated[str, StringConstraints(min_length=1, max_length=256)]] | None, Query(max_length=50)
     ] = None,
 ) -> JSONResponse:
     """Page the public Scope discovery surface using the browser's dashboard credentials."""
 
+    if (
+        (branch and (group != "independent" or query or shortcut))
+        or (recent and group != "project")
+        or (locate and (branch or query or cursor or shortcut or group or current))
+    ):
+        return JSONResponse(
+            {"error": {"code": "invalid_request"}}, status_code=422, headers={"Cache-Control": "no-store"}
+        )
     api = DashboardAPI(request)
     try:
         result = await browse_scopes(
             api,
             query=query,
+            parent=branch,
+            roots=group == "independent" and not branch and not query,
+            locate=locate,
+            recent=tuple(dict.fromkeys(recent or ())),
+            limit=7 if query or group == "project" else 25,
             cursor=cursor,
             current=current,
             group=group,
             shortcuts=tuple(shortcut) if shortcut else None,
         )
-        if not (query or cursor or shortcut or group) and api.builtin is not None:
+        if not (query or cursor or shortcut or group or locate) and api.builtin is not None:
             result["primary"] = (await browse_scopes(api, group="primary"))["items"]
         result["storage_key"] = scope_storage_key(request)
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
@@ -745,7 +763,7 @@ async def load_scope_browser(api, request, ctx):
             parent=parent,
             current=ctx["scope"],
             roots=not query and parent is None,
-            group="independent" if directory else None,
+            group="independent" if api.builtin is not None and not query else None,
         ),
         scope_browser_params=source,
         scope_browser_link=partial(ctx["link"], "scopes", cursor=None, **source),
