@@ -1350,7 +1350,7 @@ class ArtifactProcessingSupervisor:
         if not state.unacknowledged:
             state.pending_observed.clear()
 
-    async def _produce(self, state: _FamilyState) -> None:  # noqa: C901 - one bounded request scan round
+    async def _produce(self, state: _FamilyState) -> None:
         """Put the Scopes that may run now. Only the node holding the term produces."""
 
         binding = state.binding
@@ -1364,14 +1364,28 @@ class ArtifactProcessingSupervisor:
                 state.next_discovery_at = loop.time() + _DISCOVERY_PAGE_DELAY_SECONDS
         else:
             state.reconcile_complete = True
-        if (
+        automatic = (
             state.automatic_pending
             or state.scan_in_progress
             or (state.next_schedule_at is not None and loop.time() >= state.next_schedule_at)
-        ) and self._used_workers(state) < binding.max_workers:
-            # Without a free Worker the scan stays due: it would skip the running Scopes and still advance the
-            # checkpoint, so their new input would wait a whole interval. A Worker's exit wakes production.
+        ) and self._used_workers(state) < binding.max_workers
+        # Without a free Worker the scan stays due: it would skip the running Scopes and still advance the
+        # checkpoint, so their new input would wait a whole interval. A Worker's exit wakes production.
+        # After a failed pass the requested Scopes go first, so an automatic scan that keeps failing or timing out
+        # does not hold them up. Otherwise the Scopes the scan admits are put in the same pass.
+        requested_first = state.discovery_consecutive_failures > 0
+        if requested_first:
+            await self._put_requested(state)
+        if automatic:
             await self._discover_automatic(state)
+        if not requested_first:
+            await self._put_requested(state)
+
+    async def _put_requested(self, state: _FamilyState) -> None:
+        """Put the next page of requested Scopes that may run now."""
+
+        binding = state.binding
+        loop = asyncio.get_running_loop()
         state.queue_size = await self._queue.size(binding.binding_name)
         limit = min(self._queue_limit - state.queue_size, _DISCOVERY_PAGE_SIZE)
         if limit <= 0:

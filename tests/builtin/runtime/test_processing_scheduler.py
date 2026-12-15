@@ -1393,6 +1393,41 @@ def test_scope_behind_repeatedly_requested_slow_checks_gets_its_turn(tmp_path, m
     asyncio.run(scenario())
 
 
+def test_explicit_request_runs_while_automatic_discovery_keeps_failing(tmp_path):
+    async def scenario():
+        async with _profile(tmp_path, "automatic-failure") as profile:
+            await _request(profile.database, "memory-binding", "dirty", requested=False)
+            await _request(profile.database, "memory-binding", "requested", dirty=False)
+            filtered = 0
+
+            async def failing_filter(_connection, _scopes):
+                nonlocal filtered
+                filtered += 1
+                raise RuntimeError("automatic filter unavailable")
+
+            launcher = _Launcher(profile.database)
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(
+                    ArtifactProcessingBinding(
+                        "memory-binding",
+                        "memory",
+                        launcher,
+                        automatic_processing_interval=timedelta(days=30),
+                        automatic_scope_filter=failing_filter,
+                    ),
+                ),
+                lease_mode="single-process",
+                scan_interval_seconds=0.01,
+            ) as supervisor:
+                await _wait(lambda: supervisor.family_status["memory"]["completed"] == 1)
+                assert filtered >= 1
+                assert [a.scope_id for a in launcher.assignments] == ["requested"]
+                assert (await _intent(profile.database, "memory-binding", "dirty")).requested_generation == 0
+
+    asyncio.run(scenario())
+
+
 def test_worker_blocked_log_carries_diagnostics(tmp_path, caplog):
     caplog.set_level(logging.WARNING, logger=processing.__name__)
 
