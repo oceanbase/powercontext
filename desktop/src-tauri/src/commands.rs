@@ -450,9 +450,8 @@ pub async fn connect_local_server<R: tauri::Runtime>(
         return Err(SafeError::StaleContext.into());
     }
     let host = ops.inner().clone();
-    let qualifications = manager.state()?.compatibility_profiles;
-    let (endpoint, qualification, version) =
-        tauri::async_runtime::spawn_blocking(move || host.connection_target(&qualifications))
+    let (endpoint, version) =
+        tauri::async_runtime::spawn_blocking(move || host.connection_target())
             .await
             .map_err(|_| SafeError::ProcessFailure)?
             .map_err(|error| match error {
@@ -469,9 +468,7 @@ pub async fn connect_local_server<R: tauri::Runtime>(
                 }
                 _ => SafeError::ProcessFailure,
             })?;
-    manager
-        .connect_local(generation, endpoint, qualification, version)
-        .await
+    manager.connect_local(generation, endpoint, version).await
 }
 
 #[tauri::command]

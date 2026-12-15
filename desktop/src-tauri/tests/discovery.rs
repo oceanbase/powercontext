@@ -48,6 +48,8 @@ struct Fixture {
     manager: ConnectionManager,
     id: String,
     status: Arc<AtomicU16>,
+    identity_status: Arc<AtomicU16>,
+    capabilities: Arc<std::sync::Mutex<(u16, Value)>>,
     scope_status: Arc<AtomicU16>,
     hold_scope: Arc<AtomicBool>,
     change_access_on_exact: Arc<AtomicBool>,
@@ -62,11 +64,19 @@ impl Drop for Fixture {
         self.server.abort();
     }
 }
-async fn fixture(status: u16, document: Value, qualified: bool) -> Fixture {
+async fn fixture(status: u16, document: Value) -> Fixture {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/prefix", listener.local_addr().unwrap());
     let status = Arc::new(AtomicU16::new(status));
     let response_status = status.clone();
+    let identity_status = Arc::new(AtomicU16::new(200));
+    let identity_reply = identity_status.clone();
+    let capabilities = Arc::new(std::sync::Mutex::new((
+        200,
+        json!({"source_types": [], "artifact_families": ["atomic-memory"],
+    "memory_extraction":false,"handoff_generation":false,"search_modes":["fts"],"context_versions":[]}),
+    )));
+    let capabilities_reply = capabilities.clone();
     let scope_status = Arc::new(AtomicU16::new(200));
     let hold_scope = Arc::new(AtomicBool::new(false));
     let change_access_on_exact = Arc::new(AtomicBool::new(false));
@@ -87,6 +97,8 @@ async fn fixture(status: u16, document: Value, qualified: bool) -> Fixture {
             let (mut socket, _) = listener.accept().await.unwrap();
             let document = document.clone();
             let status = response_status.load(Ordering::Relaxed);
+            let identity_code = identity_reply.load(Ordering::Relaxed);
+            let capabilities_reply = capabilities_reply.clone();
             let (scope_status, hold_scope, scope_started, scope_release) = (
                 scope_reply.clone(),
                 scope_hold.clone(),
@@ -129,6 +141,9 @@ async fn fixture(status: u16, document: Value, qualified: bool) -> Fixture {
                     "/prefix/v1/connection/identity" if access_enabled.load(Ordering::Relaxed) => {
                         (503, json!({"error":{"code":"runtime_not_ready"}}))
                     }
+                    "/prefix/v1/connection/identity" if identity_code != 200 => {
+                        (identity_code, json!({}))
+                    }
                     "/prefix/v1/connection/identity" => (
                         200,
                         json!({"server_id":"synthetic-server","authentication":"disabled","access_mode":"disabled","principal":null}),
@@ -138,7 +153,7 @@ async fn fixture(status: u16, document: Value, qualified: bool) -> Fixture {
                         json!({"status":"ready","checks":{"access_mode":if access_enabled.load(Ordering::Relaxed) {"enabled"} else {"disabled"}}}),
                     ),
                     "/prefix/v1/access/me" => (503, json!({"error":{"code":"runtime_not_ready"}})),
-                    "/prefix/v1/capabilities" => (403, json!({})),
+                    "/prefix/v1/capabilities" => capabilities_reply.lock().unwrap().clone(),
                     "/prefix/v1/scopes/default" | "/prefix/v1/scopes/default-exact" => (
                         scope_status.load(Ordering::Relaxed),
                         json!({
@@ -166,18 +181,21 @@ async fn fixture(status: u16, document: Value, qualified: bool) -> Fixture {
         Arc::new(NativeVault),
     )
     .unwrap();
-    let manager = if qualified {
-        common::connection_manager(repository)
-    } else {
-        ConnectionManager::new(repository)
-    };
-    let state = manager.save_profile(serde_json::from_value(json!({"id":null,"revision":null,"name":"Synthetic",
-        "endpoint":endpoint,"authentication":"unauthenticated_loopback","caPem":null,"compatibility":common::PROFILE_ID,
-        "keepCredential":false,"credential":null})).unwrap()).unwrap();
+    let manager = ConnectionManager::new(repository);
+    let state = manager
+        .save_profile(
+            serde_json::from_value(json!({"id":null,"revision":null,"name":"Synthetic",
+        "endpoint":endpoint,"authentication":"unauthenticated_loopback","caPem":null,
+        "keepCredential":false,"credential":null}))
+            .unwrap(),
+        )
+        .unwrap();
     Fixture {
         manager,
         id: state.profiles[0].id.clone(),
         status,
+        identity_status,
+        capabilities,
         scope_status,
         hold_scope,
         change_access_on_exact,
@@ -188,8 +206,8 @@ async fn fixture(status: u16, document: Value, qualified: bool) -> Fixture {
         _directory: directory,
     }
 }
-async fn check(status: u16, document: Value, qualified: bool) -> DiscoveryResult {
-    let fixture = fixture(status, document, qualified).await;
+async fn check(status: u16, document: Value) -> DiscoveryResult {
+    let fixture = fixture(status, document).await;
     let result = fixture.manager.check(&fixture.id, false).await.unwrap();
     assert!(
         result.active.is_none(),
@@ -205,8 +223,8 @@ async fn check(status: u16, document: Value, qualified: bool) -> DiscoveryResult
 }
 
 #[tokio::test]
-async fn qualified_connection_recovers_from_discovery_503_after_explicit_recheck() {
-    let fixture = fixture(200, document(), true).await;
+async fn discovered_connection_recovers_from_discovery_503_after_explicit_recheck() {
+    let fixture = fixture(200, document()).await;
     let state = fixture.manager.check(&fixture.id, true).await.unwrap();
     assert!(state.active.unwrap().report.compatibility_verified);
 
@@ -248,7 +266,7 @@ async fn qualified_connection_recovers_from_discovery_503_after_explicit_recheck
 }
 
 #[tokio::test]
-async fn compatible_minor_additions_and_base_paths_preserve_independent_qualification() {
+async fn compatible_minor_additions_and_base_paths_preserve_discovered_support() {
     let mut value = document();
     value["schema_version"]["minor"] = json!(50);
     value["schema_version"]["future"] = json!(true);
@@ -256,65 +274,166 @@ async fn compatible_minor_additions_and_base_paths_preserve_independent_qualific
     value["new_optional_field"] = json!({"opaque":true});
     value["feature_contracts"]["memory.explicit"]["version"]["minor"] = json!(50);
     value["feature_contracts"]["memory.explicit"]["future"] = json!(true);
-    let result = check(200, value, true).await;
+    let result = check(200, value).await;
     assert_eq!(result.status, DiscoveryStatus::Supported);
     assert_eq!(result.server.unwrap().server_id, "synthetic-server");
     assert_eq!(
         result.operations["remember_memory"].status,
-        CompatibilityStatus::Qualified
-    );
-    assert_eq!(
-        result.operations["get_artifact_revision"].status,
-        CompatibilityStatus::Qualified
-    );
-}
-
-#[tokio::test]
-async fn handshake_success_does_not_create_qualification() {
-    let result = check(200, document(), false).await;
-    assert_eq!(result.status, DiscoveryStatus::Supported);
-    assert_eq!(
-        result.operations["remember_memory"].status,
-        CompatibilityStatus::Unverified
+        CompatibilityStatus::Supported
     );
     assert_eq!(
         result.operations["remember_memory"].reason,
-        CompatibilityReason::QualificationRequired
+        CompatibilityReason::DiscoveredContract
+    );
+    assert_eq!(
+        result.operations["get_artifact_revision"].status,
+        CompatibilityStatus::Supported
     );
 }
 
 #[tokio::test]
-async fn qualification_distinguishes_missing_discovery_from_denied_observation() {
-    let result = check(404, json!({}), true).await;
+async fn discovery_distinguishes_missing_discovery_from_denied_observation() {
+    let result = check(404, json!({})).await;
     assert_eq!(result.status, DiscoveryStatus::Missing);
     assert_eq!(
         result.operations["remember_memory"].status,
-        CompatibilityStatus::Qualified
+        CompatibilityStatus::Unsupported
     );
-    let result = check(404, json!({}), false).await;
     assert_eq!(
-        result.operations["remember_memory"].status,
-        CompatibilityStatus::Unverified
+        result.operations["remember_memory"].reason,
+        CompatibilityReason::DiscoveryMissing
     );
+    assert!(result.supported_operations().is_empty());
     for (code, status) in [
         (0, DiscoveryStatus::Unavailable),
         (401, DiscoveryStatus::Denied),
         (503, DiscoveryStatus::Unavailable),
     ] {
-        let result = check(code, json!({"error":{"code":"runtime_not_ready"}}), true).await;
+        let result = check(code, json!({"error":{"code":"runtime_not_ready"}})).await;
         assert_eq!(result.status, status);
         assert!(result.error.is_some());
         assert!(result.supported_operations().is_empty());
     }
-    let result = check(403, json!({}), true).await;
+    // 403 on server-info with a verified connection identity supports independently authorized operations
+    // while keeping get_server_info itself unverified.
+    let result = check(403, json!({})).await;
     assert_eq!(result.status, DiscoveryStatus::Denied);
     assert_eq!(
+        result.operations["get_server_info"].status,
+        CompatibilityStatus::Unverified
+    );
+    assert_eq!(
+        result.operations["get_server_info"].reason,
+        CompatibilityReason::DiscoveryDenied
+    );
+    assert_eq!(
         result.operations["get_connection_identity"].status,
-        CompatibilityStatus::Qualified
+        CompatibilityStatus::Supported
     );
     assert_eq!(
         result.operations["remember_memory"].status,
-        CompatibilityStatus::Qualified
+        CompatibilityStatus::Attemptable
+    );
+    assert_eq!(
+        result.operations["remember_memory"].reason,
+        CompatibilityReason::DiscoveryDenied
+    );
+    assert_eq!(result.supported_operations(), ["get_connection_identity"]);
+    // 403 on server-info when connection_identity fails stays fail-closed.
+    let denied = fixture(403, json!({})).await;
+    denied.identity_status.store(404, Ordering::Relaxed);
+    let checked = denied.manager.check(&denied.id, true).await.unwrap();
+    let report = &checked.active.as_ref().unwrap().report;
+    assert!(!report.compatibility_verified);
+    assert!(report.supported_operations.is_empty());
+    assert_eq!(
+        report.discovery.as_ref().unwrap().operations["remember_memory"].status,
+        CompatibilityStatus::Unverified
+    );
+}
+
+#[tokio::test]
+async fn capabilities_restrict_artifact_and_search_operations_without_blocking_other_scopes() {
+    let fixture = fixture(200, document()).await;
+    *fixture.capabilities.lock().unwrap() = (
+        200,
+        json!({
+            "source_types": [],
+            "artifact_families": ["other-family"],
+            "memory_extraction": false,
+            "handoff_generation": false,
+            "search_modes": ["vector"],
+            "context_versions": []
+        }),
+    );
+    let state = fixture.manager.check(&fixture.id, true).await.unwrap();
+    let report = &state.active.as_ref().unwrap().report;
+    let discovery = report.discovery.as_ref().unwrap();
+    assert!(report.compatibility_verified);
+    assert_eq!(
+        discovery.operations["get_artifact_revision"].status,
+        CompatibilityStatus::Unsupported
+    );
+    assert_eq!(
+        discovery.operations["search_memory"].status,
+        CompatibilityStatus::Unsupported
+    );
+    assert_eq!(
+        discovery.operations["list_scopes"].status,
+        CompatibilityStatus::Supported
+    );
+    assert!(
+        fixture
+            .manager
+            .scopes(state.generation, "", None)
+            .await
+            .is_ok()
+    );
+
+    for discovery_status in [200, 403] {
+        fixture.status.store(discovery_status, Ordering::Relaxed);
+        *fixture.capabilities.lock().unwrap() =
+            (503, json!({"error":{"code":"runtime_not_ready"}}));
+        let state = fixture.manager.check(&fixture.id, true).await.unwrap();
+        let report = state.active.unwrap().report;
+        assert!(report.compatibility_verified);
+        for operation in [
+            "search_memory",
+            "list_atomic_memories",
+            "get_artifact_revision",
+        ] {
+            assert_eq!(
+                report.discovery.as_ref().unwrap().operations[operation].status,
+                CompatibilityStatus::Unverified
+            );
+            assert!(!report.supported_operations.iter().any(|op| op == operation));
+        }
+        assert_eq!(
+            fixture
+                .manager
+                .search_memory(state.generation, "example")
+                .await
+                .err()
+                .unwrap()
+                .code,
+            SafeError::CompatibilityUnverified
+        );
+    }
+    // Malformed capabilities JSON must fail closed for all operations.
+    *fixture.capabilities.lock().unwrap() = (200, json!({"unexpected": true}));
+    let state = fixture.manager.check(&fixture.id, true).await.unwrap();
+    let report = &state.active.as_ref().unwrap().report;
+    assert!(!report.compatibility_verified);
+    assert!(report.supported_operations.is_empty());
+    assert_eq!(
+        fixture
+            .manager
+            .scopes(state.generation, "", None)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        SafeError::CompatibilityUnverified
     );
 }
 
@@ -332,7 +451,7 @@ async fn incompatible_products_and_required_major_versions_remain_distinct_from_
         } else {
             value[field]["major"] = json!(9);
         }
-        let result = check(200, value, true).await;
+        let result = check(200, value).await;
         assert_eq!(result.status, DiscoveryStatus::Incompatible);
         assert_eq!(result.reason, Some(reason));
         assert!(result.supported_operations().is_empty());
@@ -350,7 +469,7 @@ async fn incompatible_products_and_required_major_versions_remain_distinct_from_
             value
         },
     ] {
-        let result = check(200, value, true).await;
+        let result = check(200, value).await;
         assert_eq!(result.status, DiscoveryStatus::Invalid);
         assert!(result.supported_operations().is_empty());
     }
@@ -379,7 +498,7 @@ async fn optional_feature_and_operation_restrictions_do_not_disable_unrelated_sc
                     json!(["search_memory"])
             }
         }
-        let result = check(200, value, true).await;
+        let result = check(200, value).await;
         assert_eq!(result.status, DiscoveryStatus::Supported);
         assert_eq!(
             result.operations["remember_memory"].status,
@@ -388,14 +507,14 @@ async fn optional_feature_and_operation_restrictions_do_not_disable_unrelated_sc
         assert_eq!(result.operations["remember_memory"].reason, reason);
         assert_eq!(
             result.operations["list_scopes"].status,
-            CompatibilityStatus::Qualified
+            CompatibilityStatus::Supported
         );
     }
 }
 
 #[tokio::test]
 async fn explicit_local_handoff_resolves_the_public_default_scope_and_reuses_its_profile() {
-    let f = fixture(200, document(), true).await;
+    let f = fixture(200, document()).await;
     let endpoint = f.manager.state().unwrap().profiles[0].endpoint.clone();
     f.manager.remove_profile(&f.id, 1).unwrap();
     let before = f.manager.state().unwrap();
@@ -404,7 +523,6 @@ async fn explicit_local_handoff_resolves_the_public_default_scope_and_reuses_its
         .connect_local(
             before.generation,
             endpoint.clone(),
-            common::PROFILE_ID.into(),
             "display-only-version".into(),
         )
         .await
@@ -430,7 +548,6 @@ async fn explicit_local_handoff_resolves_the_public_default_scope_and_reuses_its
         .connect_local(
             selected.generation,
             endpoint.clone(),
-            common::PROFILE_ID.into(),
             "display-only-version".into(),
         )
         .await
@@ -439,12 +556,7 @@ async fn explicit_local_handoff_resolves_the_public_default_scope_and_reuses_its
     assert_eq!(again.active.as_ref().unwrap().connection_id, id);
     assert_eq!(
         f.manager
-            .connect_local(
-                before.generation,
-                endpoint,
-                common::PROFILE_ID.into(),
-                "display-only-version".into()
-            )
+            .connect_local(before.generation, endpoint, "display-only-version".into())
             .await
             .err()
             .unwrap()
@@ -455,15 +567,14 @@ async fn explicit_local_handoff_resolves_the_public_default_scope_and_reuses_its
 }
 
 #[tokio::test]
-async fn local_handoff_cannot_select_a_scope_without_qualified_discovery() {
-    let f = fixture(503, document(), true).await;
+async fn local_handoff_cannot_select_a_scope_without_supported_discovery() {
+    let f = fixture(503, document()).await;
     let before = f.manager.state().unwrap();
     assert_eq!(
         f.manager
             .connect_local(
                 before.generation,
                 before.profiles[0].endpoint.clone(),
-                common::PROFILE_ID.into(),
                 "display-only-version".into()
             )
             .await
@@ -477,14 +588,13 @@ async fn local_handoff_cannot_select_a_scope_without_qualified_discovery() {
 
 #[tokio::test]
 async fn a_different_server_version_cannot_leave_an_activated_local_context() {
-    let f = fixture(200, document(), true).await;
+    let f = fixture(200, document()).await;
     let before = f.manager.state().unwrap();
     assert_eq!(
         f.manager
             .connect_local(
                 before.generation,
                 before.profiles[0].endpoint.clone(),
-                common::PROFILE_ID.into(),
                 "different-resource-version".into()
             )
             .await
@@ -500,14 +610,13 @@ async fn a_different_server_version_cannot_leave_an_activated_local_context() {
 async fn local_handoff_requires_the_complete_basic_memory_operation_set() {
     let mut info = document();
     info["feature_contracts"]["memory.explicit"]["operations"] = json!(["search_memory"]);
-    let f = fixture(200, info, true).await;
+    let f = fixture(200, info).await;
     let before = f.manager.state().unwrap();
     assert_eq!(
         f.manager
             .connect_local(
                 before.generation,
                 before.profiles[0].endpoint.clone(),
-                common::PROFILE_ID.into(),
                 "display-only-version".into()
             )
             .await
@@ -521,7 +630,7 @@ async fn local_handoff_requires_the_complete_basic_memory_operation_set() {
 
 #[tokio::test]
 async fn a_pending_or_failed_default_scope_never_publishes_a_local_activation() {
-    let f = fixture(200, document(), true).await;
+    let f = fixture(200, document()).await;
     f.hold_scope.store(true, Ordering::Relaxed);
     let before = f.manager.state().unwrap();
     let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -529,7 +638,6 @@ async fn a_pending_or_failed_default_scope_never_publishes_a_local_activation() 
             f.manager.connect_local(
                 before.generation,
                 before.profiles[0].endpoint.clone(),
-                common::PROFILE_ID.into(),
                 "display-only-version".into()
             ),
             async {
@@ -551,14 +659,13 @@ async fn a_pending_or_failed_default_scope_never_publishes_a_local_activation() 
 
 #[tokio::test]
 async fn ordinary_refresh_reauthorizes_the_local_default_scope_and_drops_revoked_selection() {
-    let f = fixture(200, document(), true).await;
+    let f = fixture(200, document()).await;
     let before = f.manager.state().unwrap();
     let selected = f
         .manager
         .connect_local(
             before.generation,
             before.profiles[0].endpoint.clone(),
-            common::PROFILE_ID.into(),
             "display-only-version".into(),
         )
         .await
@@ -576,7 +683,7 @@ async fn ordinary_refresh_reauthorizes_the_local_default_scope_and_drops_revoked
 
 #[tokio::test]
 async fn published_local_scope_is_newer_than_pending_activation_snapshots() {
-    let f = fixture(200, document(), true).await;
+    let f = fixture(200, document()).await;
     f.hold_scope.store(true, Ordering::Relaxed);
     let before = f.manager.state().unwrap();
     let (result, pending_generation) =
@@ -585,7 +692,6 @@ async fn published_local_scope_is_newer_than_pending_activation_snapshots() {
                 f.manager.connect_local(
                     before.generation,
                     before.profiles[0].endpoint.clone(),
-                    common::PROFILE_ID.into(),
                     "display-only-version".into()
                 ),
                 async {
@@ -610,7 +716,7 @@ async fn published_local_scope_is_newer_than_pending_activation_snapshots() {
 
 #[tokio::test]
 async fn local_handoff_rejects_identity_changes_during_exact_scope_resolution() {
-    let f = fixture(200, document(), true).await;
+    let f = fixture(200, document()).await;
     f.change_access_on_exact.store(true, Ordering::Relaxed);
     let before = f.manager.state().unwrap();
     let result = f
@@ -618,7 +724,6 @@ async fn local_handoff_rejects_identity_changes_during_exact_scope_resolution() 
         .connect_local(
             before.generation,
             before.profiles[0].endpoint.clone(),
-            common::PROFILE_ID.into(),
             "display-only-version".into(),
         )
         .await;
@@ -628,7 +733,7 @@ async fn local_handoff_rejects_identity_changes_during_exact_scope_resolution() 
 
 #[tokio::test]
 async fn local_handoff_rejects_identity_changes_during_consented_readiness() {
-    let f = fixture(200, document(), true).await;
+    let f = fixture(200, document()).await;
     f.change_access_on_readiness.store(true, Ordering::Relaxed);
     let before = f.manager.state().unwrap();
     let result = f
@@ -636,7 +741,6 @@ async fn local_handoff_rejects_identity_changes_during_consented_readiness() {
         .connect_local(
             before.generation,
             before.profiles[0].endpoint.clone(),
-            common::PROFILE_ID.into(),
             "display-only-version".into(),
         )
         .await;
