@@ -314,6 +314,7 @@ class RuntimeConfig(BaseModel):
     artifact_processing_role: Literal["all", "api", "background"] = "all"
     artifact_processing_supervisor_mode: Literal["global", "dedicated"] = "global"
     artifact_processing_families: tuple[str, ...] | None = None
+    worker_reuse: bool = False
     memory_max_workers: int = Field(default=1, ge=1)
     topic_memory_max_workers: int = Field(default=10, ge=1)
     experience_max_workers: int = Field(default=1, ge=1)

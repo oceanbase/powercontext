@@ -1102,6 +1102,7 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
                 launcher=SpawnArtifactProcessingWorkerLauncher(
                     entrypoint,
                     initializer=worker_initializer,
+                    reuse=config.runtime.worker_reuse,
                     entrypoint_wrapper=worker_entrypoint_wrapper,
                     collect_model_usage=worker_model_usage_observer is not None,
                     collect_provider_observations=worker_provider_observer is not None,

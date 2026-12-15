@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Literal
 
 import pytest
 from pydantic import BaseModel
@@ -27,7 +28,11 @@ from powercontext.builtin.artifacts.experience import (
     ExperienceIncubationInput,
     ExperienceIncubationOutput,
 )
-from powercontext.builtin.artifacts.generation import ArtifactGenerationInput, GenerationEvidence
+from powercontext.builtin.artifacts.generation import (
+    ArtifactGenerationInput,
+    GenerationEvidence,
+    GenerationEvidenceKind,
+)
 from powercontext.builtin.artifacts.handoff import (
     HandoffGenerationEvidenceInput,
     HandoffGenerationInput,
@@ -48,13 +53,13 @@ from powercontext.builtin.artifacts.prompt import (
     SystemPromptEntry,
 )
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
-from powercontext.builtin.artifacts.prompt.models import PromptAssignment, PromptAssignmentContent
+from powercontext.builtin.artifacts.prompt.models import PromptAssignment, PromptAssignmentContent, PromptKey
 from powercontext.builtin.artifacts.prompt.service import PromptService
 from powercontext.builtin.artifacts.skill import SkillGenerationOutput
 from powercontext.builtin.inference.pydantic_ai import PydanticAIStructuredGenerator
 
 ENTRY = "deployment-guidance"
-NEW_KEYS = (
+NEW_KEYS: tuple[PromptKey, ...] = (
     "memory.extract",
     "memory.rerank",
     "experience.incubate",
@@ -65,14 +70,14 @@ NEW_KEYS = (
 CUSTOM = "Scope-owned guidance and examples."
 
 
-def _entry(keys: tuple[str, ...] = NEW_KEYS) -> SystemPromptEntry:
+def _entry(keys: tuple[PromptKey, ...] = NEW_KEYS) -> SystemPromptEntry:
     return SystemPromptEntry(
         version=1,
         keys={key: f"{key} deployment rule." for key in keys},
     )
 
 
-def _registry(keys: tuple[str, ...] = NEW_KEYS) -> PromptRegistry:
+def _registry(keys: tuple[PromptKey, ...] = NEW_KEYS) -> PromptRegistry:
     return PromptRegistry(
         builtin_prompt_definitions(),
         supported=frozenset(keys),
@@ -80,7 +85,7 @@ def _registry(keys: tuple[str, ...] = NEW_KEYS) -> PromptRegistry:
     )
 
 
-def _prompt(mode: str, key: str) -> Prompt:
+def _prompt(mode: Literal["auto", "custom"], key: PromptKey) -> Prompt:
     return Prompt(
         artifact_id=key,
         revision=1,
@@ -124,7 +129,7 @@ def test_all_remaining_builtin_keys_accept_deployment_guidance() -> None:
         assert caught.value.code == "system_prompt_entry_missing"
 
 
-def _inference_case(key: str) -> tuple[type[BaseModel], BaseModel, type[BaseModel], str]:
+def _inference_case(key: PromptKey) -> tuple[type[BaseModel], BaseModel, type[BaseModel], str]:
     if key == "memory.extract":
         return (
             MemoryExtractionInput,
@@ -151,7 +156,9 @@ def _inference_case(key: str) -> tuple[type[BaseModel], BaseModel, type[BaseMode
             '{"candidates":[]}',
         )
     evidence = ArtifactGenerationInput(
-        evidence=(GenerationEvidence(evidence_id="e1", kind="source", content="Observed task outcome."),)
+        evidence=(
+            GenerationEvidence(evidence_id="e1", kind=GenerationEvidenceKind.SOURCE, content="Observed task outcome."),
+        )
     )
     if key == "experience.generate":
         return ArtifactGenerationInput, evidence, ExperienceGenerationOutput, '{"proposal":null}'
@@ -171,7 +178,7 @@ def _inference_case(key: str) -> tuple[type[BaseModel], BaseModel, type[BaseMode
 
 
 @pytest.mark.parametrize("key", NEW_KEYS)
-def test_assigned_guidance_reaches_the_builtin_inference_boundary(key: str) -> None:
+def test_assigned_guidance_reaches_the_constructed_generator_boundary(key: PromptKey) -> None:
     registry = _registry()
     definition = registry.get(key)
     guidance = registry.system_prompts[ENTRY].keys[key]

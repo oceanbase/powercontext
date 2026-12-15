@@ -72,6 +72,11 @@ generation. Built-in operations use Server-owned invariants followed by the sele
 instructions and demonstrations follow that base. A configured entry can omit a key to keep that operation's ordinary
 behavior.
 
+The legacy `memory.extract` key is accepted in an entry, but the standard Server does not wire that generator.
+Assigning the entry does not enable it: the Prompt read view still reports `disabled` /
+`provider_not_configured` without an effective entry ID. The Server’s Atomic Memory processor uses
+`atomic_memory.extract` and `atomic_memory.reconcile`; configure those keys to guide that processing.
+
 A Server administrator can read the Scope assignment with `GET /v1/scopes/{scope_id}/prompt-assignment`. Send a
 `PUT` to the same path with `{"entry_id":"personal","expected_revision":0}` for the first assignment. Use the returned
 revision for later writes. Set `entry_id` to null to clear the assignment. Both routes require `server.admin` in enforced
