@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
@@ -239,14 +240,15 @@ class PrepareDiagnosticsRetention:
                 selected_bytes = sum(int(row.payload_bytes or 0) for row in selected)
                 if dry_run:
                     deleted = len(selected)
+                    deleted_bytes = selected_bytes
                 else:
-                    deleted = await self._delete_rows(connection, table, selected)
+                    deleted, deleted_bytes = await self._delete_rows(connection, table, size, selected)
                     if deleted == 0:
                         # Another sweep removed the rows we selected; do not turn
                         # its progress into a second deletion budget.
                         break
                 state.deleted_rows += deleted
-                state.deleted_bytes += selected_bytes
+                state.deleted_bytes += deleted_bytes
                 state.update_boundary(selected)
                 state.chunks += 1
                 if not dry_run and deleted < len(selected):
@@ -254,15 +256,51 @@ class PrepareDiagnosticsRetention:
                     # the next sweep recomputes the remaining budget.
                     break
 
-    async def _delete_rows(self, connection: AsyncConnection, table, selected: list[Any]) -> int:
+    async def _delete_rows(
+        self,
+        connection: AsyncConnection,
+        table,
+        size,
+        selected: list[Any],
+    ) -> tuple[int, int]:
+        if connection.dialect.name == "sqlite" and sqlite3.sqlite_version_info >= (3, 35, 0):
+            # RETURNING identifies exactly which selected rows this transaction
+            # removed when an overlapping sweep already took part of the batch.
+            by_id = {row.record_id: int(row.payload_bytes or 0) for row in selected}
+            deleted = 0
+            deleted_bytes = 0
+            record_ids = list(by_id)
+            for start in range(0, len(record_ids), _DELETE_PARAMETER_BATCH):
+                ids = record_ids[start : start + _DELETE_PARAMETER_BATCH]
+                result = await connection.execute(
+                    delete(table).where(table.c.record_id.in_(ids)).returning(table.c.record_id)
+                )
+                removed = [str(row[0]) for row in result]
+                deleted += len(removed)
+                deleted_bytes += sum(by_id[record_id] for record_id in removed)
+            return deleted, deleted_bytes
+
+        by_id = {row.record_id: int(row.payload_bytes or 0) for row in selected}
         deleted = 0
-        record_ids = [row.record_id for row in selected]
+        deleted_bytes = 0
+        record_ids = list(by_id)
         for start in range(0, len(record_ids), _DELETE_PARAMETER_BATCH):
-            result = await connection.execute(
-                delete(table).where(table.c.record_id.in_(record_ids[start : start + _DELETE_PARAMETER_BATCH]))
-            )
-            deleted += int(result.rowcount or 0)
-        return deleted
+            ids = record_ids[start : start + _DELETE_PARAMETER_BATCH]
+            present = (
+                await connection.execute(select(table.c.record_id).where(table.c.record_id.in_(ids)).with_for_update())
+            ).scalars()
+            present_ids = [str(record_id) for record_id in present]
+            if not present_ids:
+                continue
+            result = await connection.execute(delete(table).where(table.c.record_id.in_(present_ids)))
+            removed = int(result.rowcount or 0)
+            deleted += removed
+            if removed == len(present_ids):
+                # Locks make all present selected rows this transaction's
+                # deletions; if a backend returned a partial count, do not
+                # attribute another sweep's rows to this report.
+                deleted_bytes += sum(by_id[record_id] for record_id in present_ids)
+        return deleted, deleted_bytes
 
     async def _refill(
         self,
