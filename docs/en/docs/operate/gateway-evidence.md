@@ -139,7 +139,9 @@ The executor also emits one debug-level structured event per decision with a `tu
 the core crate to record it. Per-kind totals are process-local cumulative counters (`Executor::turn_counters()`) that
 cover every classified call, including requests that are not eligible for context injection. The skipped-preparation
 count covers calls eligible for injection with a non-user tail that neither replay nor renew context, and user
-turns where follow-up disambiguation selected no recall. Counters reset on process restart and stay out of metric
+turns where follow-up disambiguation selected no recall. It also covers managed requests without enough space for
+a new preparation. An already prepared or replayed block may still be omitted at admission if the final request is
+too large. The process counter `powercontext_gateway_injected_contexts_total` counts admitted blocks. Counters reset on process restart and stay out of metric
 labels and per-record fields. A call that skips preparation this way
 sets `prepare_skipped` to `true`; a call that prepares or reuses a replay entry keeps it `false`.
 When serving stops, the production host logs one `gateway turn classification totals` event at INFO with the same five

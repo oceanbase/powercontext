@@ -86,6 +86,7 @@ struct FakeGate {
     prepared_seen: Mutex<Vec<Vec<PreparedContextLocation>>>,
     prepare_result: Mutex<Option<Result<PrepareContextResult, GateError>>>,
     prepare_queries: Mutex<Vec<String>>,
+    prepare_limits: Mutex<Vec<u32>>,
     /// 每次 prepare 是否请求了代码证据。
     prepare_include_code: Mutex<Vec<bool>>,
     captured: Mutex<Vec<(String, String)>>,
@@ -155,6 +156,7 @@ impl GateClient for FakeGate {
         request: PrepareContextRequest,
     ) -> impl Future<Output = Result<PrepareContextResult, GateError>> + Send {
         self.prepare_queries.lock().unwrap().push(request.query);
+        self.prepare_limits.lock().unwrap().push(request.max_bytes);
         self.prepare_include_code
             .lock()
             .unwrap()
@@ -417,6 +419,7 @@ fn harness(
         prepare_queue: Mutex::new(VecDeque::new()),
         prepare_holds: Mutex::new(VecDeque::new()),
         prepare_queries: Mutex::new(Vec::new()),
+        prepare_limits: Mutex::new(Vec::new()),
         prepare_include_code: Mutex::new(Vec::new()),
         captured: Mutex::new(Vec::new()),
         captured_metadata: Mutex::new(Vec::new()),
@@ -4880,18 +4883,22 @@ async fn code_evidence_is_requested_only_when_enabled() {
 }
 
 #[tokio::test]
-async fn refreshed_context_cannot_exceed_the_rendered_input_limit() {
+async fn an_oversized_refresh_cannot_bypass_a_required_context() {
     let (executor, renderer, transport, gate) = harness(
         vec![
             refresh_required(),
-            Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
-            Ok(result(CheckPhase::BeforeRelease, CheckDecision::Allow, &[])),
+            Ok(result(
+                CheckPhase::BeforeSend,
+                CheckDecision::Block,
+                &["memory-required"],
+            )),
         ],
-        vec![raw_response()],
+        vec![],
         2,
     );
     let executor = executor.with_input_limit(1024);
-    for snapshot in ["small snapshot".to_string(), "私密\n\"".repeat(1000)] {
+    // The second block fits as UTF-8, but exceeds the wire limit after escaping.
+    for snapshot in ["small snapshot".to_string(), "\\".repeat(600)] {
         gate.prepare_queue
             .lock()
             .unwrap()
@@ -4899,18 +4906,19 @@ async fn refreshed_context_cannot_exceed_the_rendered_input_limit() {
     }
     let control = request_control();
     let observation = control.observation();
+    let c = tool_loop_call("fix the bug", 0, false);
+    let original = renderer.render(&c.request, None).unwrap().bytes;
     let outcome = executor
-        .run(
-            control,
-            tool_loop_call("fix the bug", 0, false),
-            &RendererRef(renderer),
-            &NoopEvidenceSink,
-        )
+        .run(control, c, &RendererRef(renderer), &NoopEvidenceSink)
         .await;
     assert!(matches!(outcome, ManagedOutcome::Blocked { reason_codes }
-        if reason_codes == ["request_payload_too_large"]));
+        if reason_codes == ["memory-required"]));
     assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
-    assert_eq!(gate.seen.lock().unwrap().len(), 1);
+    let checked = sends(&gate);
+    assert_eq!(checked.len(), 2);
+    assert_eq!(checked[0].1.len(), 1);
+    assert!(checked[1].1.is_empty());
+    assert_eq!(checked[1].0.as_bytes(), original);
     assert!(transport.sends.lock().unwrap().is_empty());
     assert_eq!(observation.snapshot().model_send, ModelSendState::NoSend);
     assert_eq!(
@@ -4920,33 +4928,160 @@ async fn refreshed_context_cannot_exceed_the_rendered_input_limit() {
 }
 
 #[tokio::test]
-async fn rendered_capacity_includes_prepared_context_and_replay() {
-    let (executor, renderer, transport, gate) = harness(vec![], vec![], 2);
-    let executor = executor.with_input_limit(256);
-    *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result(&"私密\n\"".repeat(100))));
-    for _ in 0..2 {
-        let control = request_control();
-        let observation = control.observation();
+async fn prepare_budget_reserves_the_rendered_user_request_and_separator() {
+    for (room, expected) in [
+        (511, vec![]),
+        (512, vec![512]),
+        (1400, vec![1400]),
+        (10000, vec![8192]),
+    ] {
+        let (executor, renderer, transport, gate) = harness(allow_runs(1), vec![raw_response()], 2);
+        let c = tool_loop_call("工具\n结果", 0, false);
+        let original = renderer.render(&c.request, None).unwrap().bytes;
+        let executor = executor.with_input_limit(original.len() + 4 + room);
+        *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result("snapshot")));
         let outcome = executor
             .run(
-                control,
-                ManagedCall {
-                    live: None,
-                    degrade_policy: pc_gateway_core::DegradePolicy::Pause,
-                    inject_context: true,
-                    conversation_id: Some("capacity-test".into()),
-                    ..call()
-                },
+                request_control(),
+                c,
+                &RendererRef(renderer),
+                &NoopEvidenceSink,
+            )
+            .await;
+        assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+        assert_eq!(*gate.prepare_limits.lock().unwrap(), expected);
+        let checked = sends(&gate);
+        assert_eq!(checked.len(), 1);
+        assert_eq!(checked[0].1.len(), expected.len());
+        if expected.is_empty() {
+            assert_eq!(checked[0].0.as_bytes(), original);
+        }
+        assert_eq!(transport.sends.lock().unwrap()[0], checked[0].0.as_bytes());
+    }
+}
+
+#[tokio::test]
+async fn an_oversized_replay_preserves_tool_output_and_keeps_the_snapshot_for_other_branches() {
+    let (executor, renderer, transport, gate) =
+        harness(allow_runs(3), (0..3).map(|_| raw_response()).collect(), 2);
+    let executor = executor.with_input_limit(1024);
+    *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result(&"m".repeat(400))));
+    let mut large = tool_loop_call("fix", 1, false);
+    large.request.messages.last_mut().unwrap().content = vec![serde_json::json!("t".repeat(700))];
+    let original = renderer.render(&large.request, None).unwrap().bytes;
+    for c in [
+        tool_loop_call("fix", 0, false),
+        large,
+        tool_loop_call("fix", 1, false),
+    ] {
+        let outcome = executor
+            .run(
+                request_control(),
+                c,
                 &RendererRef(renderer.clone()),
                 &NoopEvidenceSink,
             )
             .await;
-        assert!(matches!(outcome, ManagedOutcome::Blocked { reason_codes }
-            if reason_codes == ["request_payload_too_large"]));
-        assert_eq!(observation.snapshot().model_send, ModelSendState::NoSend);
+        assert!(matches!(outcome, ManagedOutcome::Released { .. }));
     }
-    assert!(transport.sends.lock().unwrap().is_empty());
-    assert!(gate.seen.lock().unwrap().is_empty());
+    let checked = sends(&gate);
+    assert_eq!(checked.len(), 3);
+    assert_eq!(checked[0].1.len(), 1);
+    assert_eq!(checked[2].1.len(), 1);
+    assert_eq!(checked[0].1[0].binding, checked[2].1[0].binding);
+    assert!(checked[1].1.is_empty());
+    assert_eq!(checked[1].0.as_bytes(), original);
+    assert_eq!(transport.sends.lock().unwrap()[1], original);
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn double_escaping_can_omit_memory_but_never_client_bytes() {
+    let (executor, renderer, transport, gate) = harness(allow_runs(1), vec![raw_response()], 2);
+    let executor = executor
+        .with_input_limit(2048)
+        .with_check_request_limit(1024);
+    *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result(&"\\".repeat(300))));
+    let c = tool_loop_call("fix", 0, false);
+    let original = renderer.render(&c.request, None).unwrap().bytes;
+    let outcome = executor
+        .run(
+            request_control(),
+            c,
+            &RendererRef(renderer.clone()),
+            &NoopEvidenceSink,
+        )
+        .await;
+    assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+    let c = tool_loop_call(&"\\".repeat(300), 0, false);
+    let outcome = executor
+        .run(
+            request_control(),
+            c,
+            &RendererRef(renderer),
+            &NoopEvidenceSink,
+        )
+        .await;
+    assert!(
+        matches!(outcome, ManagedOutcome::Blocked { reason_codes } if reason_codes == ["request_payload_too_large"])
+    );
+    let checked = sends(&gate);
+    assert_eq!(checked.len(), 1);
+    assert!(checked[0].1.is_empty());
+    assert_eq!(checked[0].0.as_bytes(), original);
+    assert_eq!(*transport.sends.lock().unwrap(), vec![original]);
+}
+
+#[tokio::test]
+async fn only_an_explicit_optional_window_verdict_allows_a_fresh_admission() {
+    let hint = result(
+        CheckPhase::BeforeSend,
+        CheckDecision::Withhold,
+        &["context_window_exceeded", "optional-context-does-not-fit"],
+    );
+    for (i, mut first) in (0..6).map(|i| (i, hint.clone())) {
+        match i {
+            0 => {
+                first.reason_codes.pop();
+            }
+            1 => first.reason_codes.push("another-policy".into()),
+            2 => first.phase = CheckPhase::BeforeRelease,
+            3 => first.schema = "unknown".into(),
+            4 => first.binding = Some("invalid".into()),
+            _ => {}
+        }
+        let mut checks = vec![Ok(first)];
+        checks.extend(allow_runs(1));
+        let (executor, renderer, transport, gate) = harness(checks, vec![raw_response()], 2);
+        *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result("memory")));
+        let c = tool_loop_call("fix", 0, false);
+        let original = renderer.render(&c.request, None).unwrap().bytes;
+        let outcome = executor
+            .run(
+                request_control(),
+                c,
+                &RendererRef(renderer),
+                &NoopEvidenceSink,
+            )
+            .await;
+        let checked = sends(&gate);
+        assert_eq!(checked[0].1.len(), 1);
+        if i < 5 {
+            assert!(matches!(outcome, ManagedOutcome::Withheld { .. }));
+            assert_eq!(checked.len(), 1);
+            assert!(transport.sends.lock().unwrap().is_empty());
+        } else {
+            assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+            assert_eq!(checked.len(), 2);
+            assert!(checked[1].1.is_empty());
+            assert_eq!(checked[1].0.as_bytes(), original);
+            assert_eq!(*transport.sends.lock().unwrap(), vec![original]);
+            assert_eq!(
+                gate.seen.lock().unwrap()[2],
+                (CheckPhase::BeforeRelease, "binding-1".into())
+            );
+        }
+    }
 }
 
 #[tokio::test]

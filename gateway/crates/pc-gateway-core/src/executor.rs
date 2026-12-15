@@ -40,7 +40,9 @@ use pc_gateway_evidence::{
     AttemptEvidence, CallEvidence, CallStage, ClientRoute, EvidenceSink, PrepareResult,
     RecallQueryPath, RecallRewriteResult, StageTimer, UsageMapping,
 };
-use pc_gateway_protocol::{turn_kind, CanonicalRequest, WireRenderer};
+use pc_gateway_protocol::{
+    turn_kind, CanonicalRequest, RenderError, RenderedPayload, WireRenderer,
+};
 use pc_gateway_transport::{
     AdmittedSend, RawResponse, SendIndeterminateReason, SendOutcome, Transport,
 };
@@ -168,6 +170,8 @@ impl ManagedOutcome {
 
 /// 召回策略：用户回合总是准备；复用证明失效后的重试额外放行一次非用户回合的准备。
 struct RecallPolicy<'a> {
+    // Reuse the original rendering if preparation is skipped or yields no context.
+    original: Option<Result<RenderedPayload, RenderError>>,
     kind: TurnKind,
     reprepare: bool,
     rewritten_query: Option<String>,
@@ -228,6 +232,7 @@ pub struct Executor<G, T> {
     /// 会话内按消息锚点重放的准备结果（RFC 2199）。
     replays: ReplayCache,
     max_input_bytes: usize,
+    check_request_bytes: usize,
     source_tokens: usize,
     capture_batch: Option<usize>,
     require_privacy_coverage: bool,
@@ -338,6 +343,7 @@ where
             handoff: Mutex::new(()),
             replays: ReplayCache::default(),
             max_input_bytes: pc_gateway_types::CONTEXT_CHECK_BODY_LIMIT,
+            check_request_bytes: usize::MAX,
             source_tokens: crate::transcript::MAX_SOURCE_TOKENS,
             capture_batch: Some(128),
             require_privacy_coverage: true,
@@ -486,6 +492,17 @@ where
     pub fn with_input_limit(mut self, limit: usize) -> Self {
         self.max_input_bytes = limit;
         self
+    }
+
+    /// Limit the HTTP body of a Core check, including escaped payload and bindings.
+    pub fn with_check_request_limit(mut self, limit: usize) -> Self {
+        self.check_request_bytes = limit;
+        self
+    }
+
+    fn managed_input_limit(&self) -> usize {
+        self.max_input_bytes
+            .min(pc_gateway_types::CONTEXT_CHECK_INPUT_LIMIT)
     }
 
     /// 一段沉淀 Source 的估算 token 上限，取自 Core 生效的 Atomic Memory 输入上限（见
@@ -672,8 +689,12 @@ where
             (id, anchor)
         });
         let mut refreshed = false;
+        let optional_recall =
+            !independent && call.inject_context && call.prepared_contexts.is_empty();
+        let mut without_recall = false;
         // Core 使已重放的块失效后，本请求需要重新准备一次；`refreshed` 保证每个请求至多刷新一次。
         let mut recall = RecallPolicy {
+            original: None,
             kind,
             reprepare: false,
             rewritten_query: None,
@@ -700,7 +721,12 @@ where
                 return stop;
             }
             let enrich = StageTimer::new(evidence, CallStage::Enrich);
-            if call.inject_context {
+            if without_recall {
+                // A new candidate always starts with the complete client request,
+                // including steering. It still needs its own before_send allow.
+                call.request = pristine_request.clone();
+                call.prepared_contexts.clear();
+            } else if call.inject_context {
                 let _preparing = match &branch {
                     Some(branch) => Some(branch.preparing.lock().await),
                     None => None,
@@ -723,7 +749,16 @@ where
             if let Err(stop) = execution.checkpoint() {
                 return stop;
             }
-            let mut payload = match renderer.render(&call.request, None) {
+            let injected = optional_recall && !call.prepared_contexts.is_empty();
+            let rendered = if call.prepared_contexts.is_empty() {
+                recall
+                    .original
+                    .take()
+                    .unwrap_or_else(|| renderer.render(&call.request, None))
+            } else {
+                renderer.render(&call.request, None)
+            };
+            let mut payload = match rendered {
                 Ok(p) => p,
                 Err(e) => {
                     return ManagedOutcome::Blocked {
@@ -751,11 +786,13 @@ where
             }
             if payload.bytes.len() > self.max_input_bytes
                 || (!independent
-                    && payload.bytes.len() > pc_gateway_types::CONTEXT_CHECK_BODY_LIMIT)
+                    && payload.bytes.len() > pc_gateway_types::CONTEXT_CHECK_INPUT_LIMIT)
             {
-                return ManagedOutcome::Blocked {
-                    reason_codes: vec!["request_payload_too_large".into()],
-                };
+                if injected {
+                    without_recall = true;
+                    continue;
+                }
+                return input_too_large();
             }
             if independent {
                 if call.target_url.is_empty()
@@ -787,6 +824,13 @@ where
                 prepared_contexts: call.prepared_contexts.clone(),
             };
 
+            if !check_fits(&check, self.check_request_bytes) {
+                if injected {
+                    without_recall = true;
+                    continue;
+                }
+                return input_too_large();
+            }
             if let Err(stop) = execution.checkpoint() {
                 return stop;
             }
@@ -800,7 +844,8 @@ where
             }
             let admission = match checked {
                 Err(GateError::GateUnavailable(_))
-                    if !self.require_target_binding
+                    if !without_recall
+                        && !self.require_target_binding
                         && !self.require_privacy_coverage
                         && !call.target_url.is_empty()
                         && call.degrade_policy == DegradePolicy::PassthroughWithoutMemory =>
@@ -832,6 +877,22 @@ where
                         return ManagedOutcome::Blocked {
                             reason_codes: result.reason_codes,
                         };
+                    }
+                    // Only Core can say that this target permits a candidate
+                    // without memory. Do not retry a generic window/policy denial.
+                    CheckDecision::Withhold
+                        if injected
+                            && result.schema == pc_gateway_types::CONTEXT_CHECK_SCHEMA
+                            && result.phase == CheckPhase::BeforeSend
+                            && result.binding.is_none()
+                            && result.target_endpoint.is_none()
+                            && result.target_protocol.is_none()
+                            && !result.early_release
+                            && result.reason_codes
+                                == ["context_window_exceeded", "optional-context-does-not-fit"] =>
+                    {
+                        without_recall = true;
+                        continue;
                     }
                     // 复用证明的依赖已变化（例如 Agent 改了被引用的代码文件）：丢弃该会话的重放，从注入前的
                     // 请求重新准备一次再送检，不把可恢复的过期交给客户端。每个请求最多刷新一次。
@@ -883,6 +944,8 @@ where
             );
             break (payload, Some((admission, model_payload)));
         };
+        // The original rendering is only needed until one candidate is admitted.
+        drop(recall);
 
         // P1-4：发送阶段。每次尝试前验有效期；确定性失败后重新走 check 拿新准入。
         // 响应出口只活到发送阶段结束：它销毁后调用方的响应随即结束，放行记录与沉淀在那之后完成。
@@ -1358,6 +1421,33 @@ where
                 prepared
             }
             None => {
+                // Measure the actual protocol rendering on a cold prepare. A
+                // replay is checked against the current tool output after injection.
+                let mut max_bytes = 8192;
+                if !self.independent() {
+                    let Ok(base) = policy
+                        .original
+                        .get_or_insert_with(|| renderer.render(&call.request, None))
+                    else {
+                        return;
+                    };
+                    // Two escaped newlines separate user text and the block.
+                    // JSON escaping and changes of content shape are checked again
+                    // after injection. Never shorten a byte-bound Core result.
+                    let room = self
+                        .managed_input_limit()
+                        .min(self.check_request_bytes)
+                        .saturating_sub(base.bytes.len())
+                        .saturating_sub(4);
+                    if room < 512 {
+                        policy.record_query(RecallQueryPath::Bypass);
+                        self.turn_counters.record_skipped_prepare();
+                        recording.prepare_skipped();
+                        recording.sink().record_prepare(PrepareResult::Skipped);
+                        return;
+                    }
+                    max_bytes = room.min(max_bytes as usize) as u32;
+                }
                 let Some(original) = last_user_text(&call.request) else {
                     policy.record_query(RecallQueryPath::Bypass);
                     return;
@@ -1400,7 +1490,7 @@ where
                         });
                         let query = policy.rewritten_query.clone().unwrap_or(original);
                         let (mut prepared, expires_at) = match self
-                            .prepare_turn(call, query, rewritten, recording, execution)
+                            .prepare_turn(call, query, max_bytes, rewritten, recording, execution)
                             .await
                         {
                             Some(result) => result,
@@ -1520,6 +1610,7 @@ where
         &self,
         call: &ManagedCall,
         query: String,
+        max_bytes: u32,
         rewritten: bool,
         recording: &mut CallRecorder<'_>,
         execution: &Execution,
@@ -1545,7 +1636,7 @@ where
             .prepare(PrepareContextRequest {
                 scope_id: call.scope_id.clone(),
                 query: bounded_prepare_query(query),
-                max_bytes: 8192,
+                max_bytes,
                 include_reuse: !self.independent(),
                 include_code: call.include_code,
                 // P2 review：限定 memory-only（#2313 reuse 只支持 atomic-memory），
@@ -1716,10 +1807,8 @@ where
                 }
             }
         };
-        if payload.bytes.len() > self.max_input_bytes {
-            return ManagedOutcome::Blocked {
-                reason_codes: vec!["request_payload_too_large".into()],
-            };
+        if payload.bytes.len() > self.managed_input_limit() {
+            return input_too_large();
         }
         let send = AdmittedSend {
             live: None,
@@ -1770,6 +1859,34 @@ where
             }
         }
     }
+}
+
+fn input_too_large() -> ManagedOutcome {
+    ManagedOutcome::Blocked {
+        reason_codes: vec!["request_payload_too_large".into()],
+    }
+}
+
+// The checked JSON is itself a string inside another JSON document. Count
+// exactly what the HTTP and UDS clients serialize without allocating a second body.
+fn check_fits(check: &ContextCheckRequest, limit: usize) -> bool {
+    if limit == usize::MAX {
+        return true;
+    }
+    struct Remaining(usize);
+    impl std::io::Write for Remaining {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(data.len())
+                .ok_or(std::io::ErrorKind::WriteZero)?;
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(Remaining(limit), check).is_ok()
 }
 
 fn restore_protocol_response<R: WireRenderer>(

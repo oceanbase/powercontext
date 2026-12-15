@@ -283,7 +283,18 @@ Core 的保护模式为 `disabled` 时，准许的 `before_send` 带有 `early_r
 - **启动校验**：要求 `check_versions`、`payload_versions`、`reuse_versions`、`reuse_families`、`enforcing` 与 `limits` 字段完整、包含 `v1` 且 `limits.payload_bytes` 为正整数。
 - **恢复与生效时机。** 初次能力发现失败时两个模型入口返回 HTTP 503，后台自动重试。成功后通过重启应用配置变化。以下检查容量和绝对期限适用于受管路由。
 
-- **请求输入上限**：`PC_GATEWAY_MAX_BODY_BYTES` 默认 `16 MiB`（`1 MiB = 1,048,576` 字节）。实际输入上限取该配置、Core 声明的 `payload_bytes` 与当前完整正文解析器 `1 MiB` 硬上限三者的最小值（设为 `0` 时禁用模型输入，返回 HTTP 503 `input_capacity_disabled`）。入口 `Content-Length` 与 chunked 读取超限返回 HTTP `413`；注入上下文与固定指令后最终 UTF-8 JSON 超限返回 HTTP `403 request_payload_too_large` 而不发往上游。
+受管 Chat 和 Responses **默认允许 1 MiB 输入**（1,048,576 字节）。如需调大，请在已有的 `POWERCONTEXT_SERVER_INFERENCE_PROTECTION` JSON 中修改输入上限，保留现有模式、目标和规则。例如，若当前 shell 已导出该配置，可用以下命令将输入上限改为 4 MiB。将修改应用到 Server 环境后，先重启 Server，再重启网关。
+
+```bash
+updated=$(printf '%s' "${POWERCONTEXT_SERVER_INFERENCE_PROTECTION:?}" | jq -ce '.max_payload_bytes = 4194304') &&
+  export POWERCONTEXT_SERVER_INFERENCE_PROTECTION="$updated"
+```
+
+实际输入上限取 Core 声明的 `limits.payload_bytes`、`PC_GATEWAY_MAX_BODY_BYTES`（默认 16 MiB）与 8 MiB 三者中的最小值。网关配置为零时禁用模型输入，返回 HTTP 503 `input_capacity_disabled`。要使用超过 1 MiB 的输入，请同时升级两端。按**完整 UTF-8 JSON** 计算大小，包括历史、工具结果和内联图片的 Base64 字符串。一张 3 MiB 的图片仅编码后就已占 4 MiB，还要计算外层 JSON。强制保护模式的文本与工具检查仍会拒绝不支持的图片内容。模型上下文窗口和上游限制仍然生效。
+
+- **入口检查。** 网关检查 Content-Length 和分块读取的实际字节数。输入过大时返回 HTTP 413。网关启动时向 `/v1/capabilities` 发送 `X-PowerContext-Check-Limits: 1`。支持此能力的 Server 还会按 `http.max_request_body_bytes`（默认 16 MiB）声明 `limits.check_request_bytes`。完整的 `before_send` 请求须满足这一独立限制，包括绑定和 JSON 二次转义。
+- **记忆召回。** 网关先为渲染后的客户端请求和固定指令预留空间，单次准备上限为 8,192 字节，扣除分隔符后不足 512 字节则跳过本次准备。注入或重放后再次核对实际正文和检查请求的大小。若记忆块放不下，网关会移除整个块，将完整原请求重新提交 Core 审核。遇到模型窗口拒绝，仅在 Core 同时明确返回 `context_window_exceeded` 和 `optional-context-does-not-fit` 时才能这样处理。必须提供记忆的目标仍须满足该要求。用户原文、图片和工具输出均不裁剪。若原请求仍超过任一字节上限，发送模型前返回 HTTP 403 `request_payload_too_large`。
+- **内存预算。** 进程在能力发现时按可用内存的三分之一计算预算，并计入可见的 cgroup 限制。受管输入按正文长度的 16 倍加 JSON 结构开销预留内存，分块输入逐步预留。前缀和沉淀任务共用此预算。单个请求超过总预算时返回 HTTP 413 `request_body_too_large`，并发占满预算时返回 HTTP 503 `capacity_busy`。
 - **响应缓冲上限**：固定长度与 chunked/SSE 上游响应默认缓冲上限均为 `1 MiB`（传输层显式配置可进一步收紧；输入 `payload_bytes` 不控制输出额度，且 Core 自身检查上限可能更低；UDS 客户端的 `8 MiB` RPC 上限仅用于内部通信）。响应超限时丢弃响应体，返回 HTTP `400 response_buffer_limit_exceeded`，不释放前缀也不重发。已经按[流式回复](#流式回复)提前转发的回复除外：那种回复会转发到结束，缺少的是沉淀和放行记录。执行记录记为 `Withheld` 与 `PossiblySent`，上游仍可能已计费。较小的完整响应仍须通过 `before_release` 后方可释放。
 - **并发、超时与停机排空**：
   - 透明 Core/MCP 转发继续使用部署正文上限，不占用模型输入额度。

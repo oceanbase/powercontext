@@ -67,12 +67,7 @@ impl GatewayMiddleware for ResourceLimits {
             let models = self.state.models.get();
             let body_limit = if model_route {
                 models.map_or(0, |model| {
-                    model
-                        .budget
-                        .as_ref()
-                        .map_or(model.max_body_bytes, |budget| {
-                            model.max_body_bytes.min(budget.max_input_bytes())
-                        })
+                    model.max_body_bytes.min(model.budget.max_input_bytes())
                 })
             } else {
                 self.fallback_body_bytes
@@ -104,10 +99,7 @@ impl GatewayMiddleware for ResourceLimits {
                     // A client that has already started uploading may see a TCP
                     // reset instead of our 413. Drain without buffering while a
                     // slot is available. Never trigger a 100 Continue here.
-                    if model_route
-                        && models.is_some_and(|model| model.executor.independent())
-                        && !req.headers().contains_key(axum::http::header::EXPECT)
-                    {
+                    if model_route && !req.headers().contains_key(axum::http::header::EXPECT) {
                         if let Ok(_permit) = self.model_concurrent.try_acquire() {
                             crate::capacity::drain_rejected(req.into_body()).await;
                         }

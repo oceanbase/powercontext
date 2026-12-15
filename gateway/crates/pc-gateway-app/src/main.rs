@@ -62,7 +62,7 @@ use std::time::Duration;
 struct ModelRoutes {
     executor: Executor<CoreLink, GatewayTransport>,
     max_body_bytes: usize,
-    budget: Option<capacity::MemoryBudget>,
+    budget: capacity::MemoryBudget,
     prefix_extraction: bool,
     degradation_allowed: bool,
 }
@@ -540,10 +540,11 @@ async fn main() {
     let discovery_link = core_link.clone();
     let configure = move |caps: pc_gateway_types::ContextProtectionCapabilities| {
         let independent = !target_binding_required && caps.supports_independent();
-        let budget = independent.then(capacity::MemoryBudget::detect);
-        let model_body_bytes = match &budget {
-            Some(budget) => configured_limit.unwrap_or_else(|| budget.max_input_bytes()),
-            None => caps.input_payload_limit().unwrap_or(0).min(max_body_bytes),
+        let budget = capacity::MemoryBudget::detect(independent);
+        let model_body_bytes = if independent {
+            configured_limit.unwrap_or_else(|| budget.max_input_bytes())
+        } else {
+            caps.input_payload_limit().unwrap_or(0).min(max_body_bytes)
         };
         let capture_batch = caps
             .limits
@@ -569,10 +570,11 @@ async fn main() {
             }
         }
         let mut transport = transport.with_independent(independent);
-        if let Some(budget) = &budget {
+        // Managed responses keep their fixed before_release ceiling.
+        if independent {
             transport = transport.with_response_budget(budget.shared.clone());
         }
-        let mut executor = Executor::new(
+        let executor = Executor::new(
             core_link,
             transport,
             NonZeroU32::new(max_attempts).unwrap_or(NonZeroU32::MIN),
@@ -582,14 +584,18 @@ async fn main() {
         .with_core_enforcement(caps.enforcing)
         .with_independent(independent)
         .with_input_limit(model_body_bytes)
+        .with_check_request_limit(
+            caps.limits
+                .check_request_bytes
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(usize::MAX),
+        )
+        .with_memory_budget(budget.shared.clone())
         .with_source_token_limit(pc_gateway_core::source_token_limit(
             caps.limits.atomic_memory_input_tokens,
         ))
         .with_capture_batch_limit(capture_batch)
         .with_context_disambiguation(context_disambiguation && subscription_kind.is_none());
-        if let Some(budget) = &budget {
-            executor = executor.with_memory_budget(budget.shared.clone());
-        }
         tracing::info!(independent, "Core capability discovery complete");
         ModelRoutes {
             executor,
