@@ -80,6 +80,8 @@ powercontext capabilities
 
 开发、排障或缺少原生服务管理器时，改用[前台运行](#运行本地-server)。Scope 创建与记忆验收见[快速开始](quickstart.md)。
 
+要在已有 Server 上启用可选的知识库插件，请按[在现有 Server 上启用](../workflows/knowledge-base.md#在现有-server-上启用)操作。插件采用复制安装，不包含在默认安装中；该节涵盖版本匹配、环境准备、加载验证和第一次检索。
+
 ## 安装 Agent 集成
 
 先安装目标 Agent 自身的 CLI，再安装与当前 PowerContext 版本匹配的集成（以 Codex 为例）：
