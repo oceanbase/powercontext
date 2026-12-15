@@ -178,9 +178,11 @@ codex
 
 ## 把提示词时上下文交给 gateway
 
-当 Codex 的模型请求经过 PowerContext gateway 时，由 gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 也会自动采集完成轮次。Codex 会将此前插件注入的上下文保留在 `developer` 消息中随历史重发，gateway 会在请求到达 Core 与模型前自动剔除这些插件块。
+当 Codex 的模型请求经过 PowerContext gateway 时，由 gateway 为每一轮准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 也会自动采集完成轮次。Codex 会将此前插件注入的上下文保留在 `developer` 消息中随历史重发，gateway 在准备模型请求前会自动剔除这些插件块。受管路由保留 Core 检查。启动时由 Core 确认独立执行后，gateway 仅因记忆操作访问 Core，免去逐请求检查。
 
 如果 Codex 直连模型、请求不经过 gateway，请保留插件默认值。使用 ChatGPT 订阅时，可通过 [OAuth 订阅](../operate/deploy-server.md#网关-oauth-订阅)（`PC_GATEWAY_SUBSCRIPTION=codex`）让 gateway 复用 Codex CLI 登录。
+
+使用独立订阅路由时，客户端沿用原有 HTTP 配置。渲染后的历史前缀、上轮输出和请求设置都匹配时，gateway 可以通过上游 WebSocket 只向 Codex 发送新增的工具结果。连接断开后，下一次请求会发送完整历史。模型消息写入后若交付不明，gateway 不会自动重发。详见[网关 OAuth 订阅](../operate/deploy-server.md#网关-oauth-订阅)。
 
 ### 1. 让 Core 运行在非 enforcing 模式
 

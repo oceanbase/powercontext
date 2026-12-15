@@ -1173,6 +1173,58 @@ async fn distinct_headerless_histories_do_not_wait_for_each_others_capture() {
 }
 
 #[tokio::test]
+async fn clean_http_eof_without_a_chat_terminal_keeps_usage_out_of_cache_hit_rates() {
+    let gw = Gateway::start(Some(4096)).await;
+    let wire = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"}}]}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":5,",
+        "\"prompt_tokens_details\":{\"cached_tokens\":40}}}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n"
+    );
+    *gw.peer.chat_stream.lock().unwrap() = Some(wire);
+    let mut response = gw
+        .request("chat/completions")
+        .json(&json!({"model":"x","messages":[{"role":"user","content":"question"}],"stream":true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let mut seen = 0;
+    while seen < wire.len() {
+        seen += response.chunk().await.unwrap().unwrap().len();
+    }
+    gw.peer.eof.notify_one();
+    assert!(response.chunk().await.is_err());
+    let metrics = gw
+        .client
+        .get(format!("{}/gateway/metrics", gw.base))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(metrics.contains(r#"provider_tokens_total{purpose="main",direction="cache_read"} 40"#));
+    for name in [
+        "cache_responses",
+        "delivered_cache_responses",
+        "provider_cache_responses",
+    ] {
+        for population in ["complete", "hit"] {
+            assert!(
+                !metrics.lines().any(|line| {
+                    line.starts_with(&format!("powercontext_gateway_{name}_total{{"))
+                        && line.contains(&format!(r#"population="{population}""#))
+                        && line.ends_with(" 1")
+                }),
+                "{name}: {population}"
+            );
+        }
+    }
+    assert!(gw.peer.writes.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_missing_requested_chat_choice_is_incomplete_even_after_done() {
     let gw = Gateway::start(Some(4096)).await;
     let stream = concat!(

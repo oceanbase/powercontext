@@ -434,6 +434,13 @@ async fn main() {
     if let Some(proxy) = upstream_proxy {
         http_transport = http_transport.with_proxy(proxy);
     }
+    if subscription_kind == Some(pc_gateway_auth::Subscription::Codex) {
+        let enabled = default_on("PC_GATEWAY_CODEX_WEBSOCKET").unwrap_or_else(|reason| {
+            eprintln!("{reason}");
+            std::process::exit(2);
+        });
+        http_transport = http_transport.with_codex_websocket(enabled);
+    }
     let transport = GatewayTransport::new(
         http_transport
             .with_subscription_responses_sse(matches!(

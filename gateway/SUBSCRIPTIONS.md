@@ -66,13 +66,41 @@ Codex's endpoint rejects `max_output_tokens`. The Codex CLI sends none, but othe
 
 The Codex subscription adapter also omits `temperature`, `top_p`, and `prompt_cache_options` before Core checks the final request. The endpoint uses its own sampling and cache defaults. For multi-turn sessions, use `store: false` and send the conversation history, including tool calls and their results, in `input`. The endpoint rejects `previous_response_id`, which refers to stored response state.
 
-The Codex endpoint routes its prompt cache by the `session-id` request header; `prompt_cache_key` in the body does not do this there. The Gateway forwards the request's `session-id` to this endpoint, or the body's `prompt_cache_key` as `session-id` when the request has no such header, and sends the same value on a prefix extraction request, so requests of one session reach the same cache. A request with neither gets few cache hits. The header is not forwarded to other upstreams.
+The Codex subscription receives `session-id` from the client header or, when absent, the request's
+`prompt_cache_key`. Prefix extraction sends the same session value. This helps the provider route related
+requests. It cannot guarantee a cache hit. Other providers do not receive this header.
 
 Memory extraction over the cached prefix is enabled by default on `codex` when Core is confirmed as non-enforcing at startup; `PC_GATEWAY_PREFIX_EXTRACTION=off` disables it. Each extraction request is sent with the credentials in the Codex login at that moment, counts against that account's usage limits, and has no output limit; a request that asks for one is refused with `output_limit_unsupported`, and Core uses normal extraction. See [prefix extraction settings](../docs/en/docs/operate/deploy-server.md#memory-extraction-over-the-cached-prefix).
 
 Gemini maps Chat output limits to `request.generationConfig.maxOutputTokens`. Responses containing thought signatures are withheld; signed tool continuations are unsupported. Plain thought text is retained in the checked result. Claude checks cannot inspect the CLI's internal HTTP calls, retries or token budget, so enforcing Core always withholds this execution path, including after a runtime policy change.
 
 Do not route Core's own generation calls back through a Gateway with automatic recall or capture enabled without a separate recursion boundary. These global features cannot distinguish internal generation from ordinary clients.
+
+## Codex continuation
+
+With `PC_GATEWAY_SUBSCRIPTION=codex`, independent streaming Responses requests automatically try a WebSocket
+from Gateway to the subscription endpoint. Clients keep sending their full HTTP history. A client that supplies
+`previous_response_id` or `conversation` retains control over continuation. Managed routes, internal requests,
+prefix extraction and non-streaming clients keep their existing HTTP path.
+
+- Gateway uses the existing endpoint, proxy and certificate settings. Reuse requires a session or thread ID and
+  the same endpoint, credential, account, Scope, conversation, session, thread and explicit task, where present.
+  Only validated thread and turn identifiers are used from Codex task metadata. The first provider-issued
+  `x-codex-turn-state` for a known task is reused for that task over WebSocket and HTTP. Client routing tokens
+  and workspace metadata are discarded. Without a task ID the Gateway does not store a turn state.
+- Only a completed response on the same live connection can supply `previous_response_id`. The model, tools,
+  generation settings, rendered history (including recall and steering) and ordered provider outputs must
+  match. If any comparison fails, the request includes full history. A matching continuation sends just the
+  new input items alongside the request settings. Memory capture and prefix extraction still use the full
+  logical request. A smaller upload alone says nothing about the provider's cache reads or billable tokens.
+- A body-free upgrade can be tried once more if it received no headers. If the upgrade is unavailable, the
+  Gateway can send the full request over HTTP. A model write that has started is never retried automatically.
+  A quiet socket gets a Ping after 30 seconds. Control traffic does not reset the model deadline. An idle
+  socket with no inbound frame for 30 seconds cannot be borrowed until a reply arrives. A fresh connection
+  starts with full input. In-memory routing and connection state expire automatically and disappear at restart.
+- To keep upstream HTTP on a network that blocks upgrades, set `PC_GATEWAY_CODEX_WEBSOCKET=off`. The default
+  is `on`. The setting only affects Codex. See [attempt evidence](../docs/en/docs/operate/gateway-evidence.md)
+  for the observed protocol, fallback reason, bytes and progress.
 
 ## Compatibility and tests
 

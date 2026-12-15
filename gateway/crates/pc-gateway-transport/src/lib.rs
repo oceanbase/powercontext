@@ -21,6 +21,8 @@
 //! - 未 admission 的字节绝不出网。
 
 mod claude;
+mod codex_delta;
+mod codex_socket;
 mod reqwest_transport;
 mod response;
 mod sender;

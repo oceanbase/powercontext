@@ -183,6 +183,13 @@ Device login also supports `copilot` and `kimi`. It creates a new `0600` file an
 
 Gemini disables Gateway context injection. Claude CLI accepts fresh text-only turns and requires a confirmed non-enforcing Core deployment. Codex can be withheld when Core requires an output token cap its endpoint cannot enforce. See [Gateway OAuth subscriptions](https://github.com/oceanbase/powercontext/blob/master/gateway/SUBSCRIPTIONS.md) for credentials, routes and Core profile settings.
 
+Codex uses an upstream WebSocket by default for eligible independent streaming Responses calls. No client changes
+are needed. The Gateway uses an existing thread or session identity, carries provider routing state within a known
+task and sends a suffix only after matching the complete history. Managed calls and prefix extraction use HTTP.
+If the network rejects an upgrade, the Gateway can use HTTP before sending the model message. Set
+`PC_GATEWAY_CODEX_WEBSOCKET=off` to use HTTP directly. Compare `request_body_bytes` and provider-reported
+cache reads separately in [Gateway evidence](gateway-evidence.md).
+
 Do not route Core's own generation through automatic Gateway recall or capture without a separate recursion boundary.
 
 ### Startup discovery and independent model traffic

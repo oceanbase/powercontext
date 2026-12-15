@@ -673,7 +673,7 @@ async fn ingress_model(
         || (matches!(format, Format::Responses)
             && subscription_kind == Some(pc_gateway_auth::Subscription::Codex));
     let steering = state.steering.as_deref().filter(|_| !internal);
-    let (mut canonical, client_stream) = match parse_request(&body, format, steering) {
+    let (mut canonical, client_stream, metadata) = match parse_request(&body, format, steering) {
         Ok(result) => result,
         Err(error) => return error.into_response(),
     };
@@ -735,7 +735,7 @@ async fn ingress_model(
         )
             .into_response();
     }
-    let Ok(channel) = upstream_channel(
+    let Ok(mut channel) = upstream_channel(
         &state,
         &format,
         // 只有 Codex 订阅端点用到它；其他上游不为它解析请求体。
@@ -749,6 +749,12 @@ async fn ingress_model(
         return subscription_auth_failed();
     };
 
+    if independent && !internal && subscription_kind == Some(pc_gateway_auth::Subscription::Codex) {
+        channel
+            .headers
+            .extend(codex_task_headers(&headers, metadata.as_ref()));
+    }
+    drop(metadata);
     let conversation = if internal {
         None
     } else {
@@ -819,7 +825,7 @@ async fn ingress_model(
         }
         drop(canonical);
         canonical = match parse_request(&body, format, None) {
-            Ok((request, _)) => request,
+            Ok((request, _, _)) => request,
             Err(error) => return error.into_response(),
         };
         if native_stream {
@@ -998,7 +1004,7 @@ fn parse_request(
     body: &[u8],
     format: Format,
     steering: Option<&str>,
-) -> Result<(CanonicalRequest, bool), InvalidRequest> {
+) -> Result<(CanonicalRequest, bool, Option<Value>), InvalidRequest> {
     let invalid = |code: &str, detail: String| {
         (
             StatusCode::BAD_REQUEST,
@@ -1024,7 +1030,7 @@ fn parse_request(
                 crate::steering::insert_chat(&mut canonical.messages, text);
             }
             let stream = canonical.stream;
-            Ok((canonical, stream))
+            Ok((canonical, stream, None))
         }
         Format::Responses => {
             let mut request: OpenAiResponsesRequest = serde_json::from_slice(body)
@@ -1036,8 +1042,9 @@ fn parse_request(
             if let Some(text) = steering {
                 crate::steering::insert(&mut request.input, text);
             }
+            let metadata = request.extra.remove("client_metadata");
             to_canonical_responses(request)
-                .map(|canonical| (canonical, stream))
+                .map(|canonical| (canonical, stream, metadata))
                 .map_err(|e| invalid("unsupported_field", e))
         }
     }
@@ -1649,6 +1656,36 @@ fn history_conversation_id(request: &CanonicalRequest, format: &Format) -> Optio
     Some(format!("history:{route}:{:016x}", digest.0.finish()))
 }
 
+/// Codex supplies these IDs as flat fields, a JSON string, or a compatibility
+/// header. Never copy workspace metadata or client-provided routing tokens.
+fn codex_task_headers(headers: &HeaderMap, metadata: Option<&Value>) -> Vec<(String, String)> {
+    const META: &str = "x-codex-turn-metadata";
+    let nested = metadata
+        .and_then(|m| m.get(META))
+        .and_then(Value::as_str)
+        .or_else(|| headers.get(META)?.to_str().ok())
+        .and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let id = |key: &str| {
+        [metadata, nested.as_ref()]
+            .into_iter()
+            .flatten()
+            .find_map(|m| m.get(key)?.as_str().filter(|s| valid_id(s)))
+    };
+    let thread = header_id(headers, "thread-id").or_else(|| id("thread_id"));
+    let mut out = Vec::new();
+    if let Some(thread) = thread {
+        out.push(("thread-id".to_owned(), thread.to_owned()));
+    }
+    if let Some(turn) = id("turn_id") {
+        let mut task = json!({"turn_id": turn});
+        if let Some(thread) = thread {
+            task["thread_id"] = json!(thread);
+        }
+        out.push((META.to_owned(), task.to_string()));
+    }
+    out
+}
+
 fn header_id<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let value = headers.get(name)?.to_str().ok()?;
     valid_id(value).then_some(value)
@@ -2202,6 +2239,10 @@ fn respond(outcome: ManagedOutcome, protocol: OutputProtocol) -> Response {
 fn _unused(_: Option<Bytes>) {}
 
 #[cfg(test)]
+#[path = "codex_websocket_tests.rs"]
+mod codex_websocket_tests;
+
+#[cfg(test)]
 #[path = "grok_tests.rs"]
 mod grok_tests;
 
@@ -2209,6 +2250,34 @@ mod grok_tests;
 pub(crate) mod tests {
     //! PR #2307 review P2：chat 工具元数据经入口 canonical 化的保真测试。
     use super::*;
+
+    #[test]
+    fn codex_routes_only_by_validated_task_identity() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-codex-turn-state", "untrusted".parse().unwrap());
+        let metadata = serde_json::json!({
+            "x-codex-turn-metadata":r#"{"thread_id":"child","turn_id":"current","cwd":"private"}"#,
+            "x-codex-turn-state":"untrusted"
+        });
+        let routed = codex_task_headers(&headers, Some(&metadata));
+        assert_eq!(routed.len(), 2);
+        assert_eq!(routed[0], ("thread-id".into(), "child".into()));
+        assert_eq!(routed[1].0, "x-codex-turn-metadata");
+        assert_eq!(
+            serde_json::from_str::<Value>(&routed[1].1).unwrap(),
+            serde_json::json!({"thread_id":"child","turn_id":"current"})
+        );
+        headers.insert("thread-id", "a".parse().unwrap());
+        headers.insert(
+            "x-codex-turn-metadata",
+            r#"{"turn_id":"t2"}"#.parse().unwrap(),
+        );
+        let from_header = codex_task_headers(&headers, None);
+        assert_eq!(from_header[0].1, "a");
+        assert!(from_header[1].1.contains("t2"));
+        let invalid = serde_json::json!({"turn_id":"bad\nid"});
+        assert!(codex_task_headers(&HeaderMap::new(), Some(&invalid)).is_empty());
+    }
 
     #[derive(Default)]
     pub(crate) struct Receivers {

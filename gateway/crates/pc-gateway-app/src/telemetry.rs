@@ -74,7 +74,7 @@ impl Telemetry {
 
     fn provider_usage(&self, purpose: &'static str, attempt: &AttemptEvidence) {
         let complete = match attempt.outcome {
-            AttemptOutcome::Delivered | AttemptOutcome::UpstreamError => true,
+            AttemptOutcome::Delivered | AttemptOutcome::UpstreamError => has_terminal(attempt),
             AttemptOutcome::PossiblySent
             | AttemptOutcome::LostAfterHandoff
             | AttemptOutcome::TimeoutAwaitingResponse
@@ -348,6 +348,13 @@ impl Drop for ModelCall {
             );
         }
     }
+}
+
+// An HTTP body may reach EOF without a complete protocol event. Report any
+// known usage, but keep a truncated stream out of both cache populations.
+fn has_terminal(attempt: &AttemptEvidence) -> bool {
+    attempt.transport.and_then(|facts| facts.failure)
+        != Some(pc_gateway_types::TransportFailure::MissingTerminal)
 }
 
 /// HTTP/adapter completion and local protocol delivery have distinct
@@ -795,7 +802,7 @@ impl EvidenceSink for ModelCall {
         let complete = matches!(
             attempt.outcome,
             AttemptOutcome::Delivered | AttemptOutcome::UpstreamError
-        );
+        ) && has_terminal(attempt);
         // A valid usage frame may precede a truncated HTTP body. It still
         // belongs to this attempt, outside the complete-response population.
         if complete || has_reported_usage(&attempt.usage) {

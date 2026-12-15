@@ -17,7 +17,9 @@ use crate::sender::{
     AdmittedSend, NotSentReason, RawResponse, SendIndeterminateReason, SendOutcome, Transport,
     TransportObservation,
 };
+use crate::TransportProgress;
 use bytes::Bytes;
+use pc_gateway_types::{ModelProtocol, TransportFailure, TransportStage};
 use std::future::Future;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -42,6 +44,7 @@ pub struct ReqwestTransport {
     configured_proxy: bool,
     response_budget: Option<Arc<dyn MemoryPool>>,
     subscription_responses_sse: bool,
+    codex: Option<crate::codex_socket::Codex>,
     codeassist_chat: bool,
     copilot_chat: bool,
 }
@@ -60,6 +63,9 @@ impl ReqwestTransport {
             builder = builder.proxy(proxy);
         }
         self.client = Self::from_builder(builder, self.timeout).client;
+        if let Some(codex) = &mut self.codex {
+            codex.reset();
+        }
         self
     }
 
@@ -100,6 +106,7 @@ impl ReqwestTransport {
             configured_proxy: false,
             response_budget: None,
             subscription_responses_sse: false,
+            codex: None,
             codeassist_chat: false,
             copilot_chat: false,
         }
@@ -125,6 +132,75 @@ impl ReqwestTransport {
     pub fn with_subscription_responses_sse(mut self, enabled: bool) -> Self {
         self.subscription_responses_sse = enabled;
         self
+    }
+
+    /// Configure only for the pinned Codex subscription endpoint. HTTP-only
+    /// deployments can still reuse provider routing within the same turn.
+    pub fn with_codex_websocket(mut self, enabled: bool) -> Self {
+        self.codex = Some(crate::codex_socket::Codex::new(enabled));
+        self
+    }
+
+    async fn open_response(
+        &self,
+        mut request: reqwest::Request,
+        bytes: u64,
+        subscription: bool,
+        stream: bool,
+        observation: &mut TransportObservation,
+        progress: &TransportProgress,
+    ) -> Result<reqwest::Response, SendOutcome> {
+        let route = self
+            .codex
+            .as_ref()
+            .filter(|_| self.independent && subscription)
+            .and_then(|codex| codex.route(&mut request, observation.continuation.as_ref()?));
+        if let Some(route) = route.as_ref().filter(|_| stream) {
+            // The only fallthrough is a body-free upgrade failure or ineligible
+            // history. After model handoff all errors are indeterminate.
+            if let Some(response) = route
+                .start(
+                    &self.client,
+                    &request,
+                    observation,
+                    progress,
+                    self.timeout,
+                    self.response_budget.clone(),
+                )
+                .await
+                .map_err(SendOutcome::Indeterminate)?
+            {
+                return Ok(response);
+            }
+        }
+        progress.update(|facts| {
+            facts.protocol = Some(ModelProtocol::Http);
+            facts.stage = TransportStage::AwaitingHeaders;
+        });
+        observation.request_body_bytes = Some(bytes);
+        let response = self.client.execute(request).await.map_err(|err| {
+            if err.is_connect() {
+                progress.fail(TransportFailure::HttpConnect);
+                SendOutcome::NotSent(connect_failure(&err, self.configured_proxy))
+            } else if err.is_builder() {
+                progress.fail(TransportFailure::HttpRequest);
+                SendOutcome::NotSent(NotSentReason::RejectedLocally)
+            } else if err.is_timeout() {
+                progress.fail(TransportFailure::HeaderTimeout);
+                SendOutcome::Indeterminate(SendIndeterminateReason::TimeoutAwaitingResponse)
+            } else {
+                progress.fail(TransportFailure::HttpRequest);
+                SendOutcome::Indeterminate(SendIndeterminateReason::LostAfterHandoff)
+            }
+        })?;
+        observation.http_status = Some(response.status().as_u16());
+        progress.update(|facts| facts.stage = TransportStage::Streaming);
+        if response.status().is_success() {
+            if let Some(route) = route {
+                route.remember(response.headers().get("x-codex-turn-state"));
+            }
+        }
+        Ok(response)
     }
 
     pub fn with_codeassist_chat(mut self, enabled: bool) -> Self {
@@ -219,30 +295,23 @@ impl Transport for ReqwestTransport {
                 return SendOutcome::NotSent(NotSentReason::RejectedLocally);
             };
             let start = Instant::now();
-            observation.request_body_bytes = Some(body_bytes);
-            let resp = match self.client.execute(req).await {
-                Err(e) => {
-                    // NotSent 仅限于「可证明发生在传输之前」的失败：
-                    // - is_connect()：TCP/TLS 握手未完成，body 必然未发出；
-                    // - is_builder()：请求构造阶段，早于一切网络动作。
-                    // 其余（is_request/is_timeout/is_body/is_decode）都无法排除
-                    // body 已完整送达上游的可能——reqwest 的 is_request() 尤其
-                    // 涵盖「对端读完全部 body 后关闭/超时」，按未送达重试会
-                    // 重复计费。一律归 Indeterminate，不重试。
-                    return if e.is_connect() {
-                        SendOutcome::NotSent(connect_failure(&e, self.configured_proxy))
-                    } else if e.is_builder() {
-                        SendOutcome::NotSent(NotSentReason::RejectedLocally)
-                    } else if e.is_timeout() {
-                        SendOutcome::Indeterminate(SendIndeterminateReason::TimeoutAwaitingResponse)
-                    } else {
-                        SendOutcome::Indeterminate(SendIndeterminateReason::LostAfterHandoff)
-                    };
-                }
+            let progress = TransportProgress::new(start);
+            observation.progress = Some(progress.clone());
+            let resp = match self
+                .open_response(
+                    req,
+                    body_bytes,
+                    subscription_stream,
+                    send.stream,
+                    observation,
+                    &progress,
+                )
+                .await
+            {
                 Ok(resp) => resp,
+                Err(outcome) => return outcome,
             };
             let status = resp.status().as_u16();
-            observation.http_status = Some(status);
             let declared_content_type = resp
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
@@ -278,7 +347,7 @@ impl Transport for ReqwestTransport {
                     .projection
                     .expect_chat_choices(observation.requested_chat_choices.unwrap_or(1));
                 observation.stream_complete = Some(false);
-                while let Some(chunk) = next_chunk(&mut stream).await {
+                while let Some(chunk) = next_chunk(&mut stream, &progress, self.timeout).await {
                     let chunk = match chunk {
                         Ok(chunk) if chunk.is_empty() => continue,
                         Ok(chunk) => chunk,
@@ -304,6 +373,7 @@ impl Transport for ReqwestTransport {
                         .await
                         .is_err()
                         {
+                            progress.fail(TransportFailure::ForwardTimeout);
                             return SendOutcome::IncompleteResponse {
                                 reason: SendIndeterminateReason::TimeoutAwaitingResponse,
                                 status,
@@ -318,6 +388,9 @@ impl Transport for ReqwestTransport {
                 observation.stream_terminal = events.projection.terminal();
                 observation.stream_tool = events.projection.tool_fingerprint();
                 let ended = events.projection.ended();
+                if !ended {
+                    progress.fail(TransportFailure::MissingTerminal);
+                }
                 let forwarded = live
                     .as_ref()
                     .is_some_and(|output| output.progress().forwarded());
@@ -358,7 +431,7 @@ impl Transport for ReqwestTransport {
             let body = &mut buffered.bytes;
             let mut overflowed = false;
             loop {
-                match next_chunk(&mut stream).await {
+                match next_chunk(&mut stream, &progress, self.timeout).await {
                     None => break,
                     Some(Err(reason)) => {
                         return SendOutcome::IncompleteResponse {
@@ -523,6 +596,9 @@ impl Transport for ReqwestTransport {
                 observation.stream_terminal = events.projection.terminal();
                 observation.stream_tool = events.projection.tool_fingerprint();
                 observation.stream_usage = events.projection.usage().cloned();
+                if !events.projection.ended() {
+                    progress.fail(TransportFailure::MissingTerminal);
+                }
                 if events.projection.completed() {
                     observation.stream_projection = events.into_body();
                 }
@@ -640,23 +716,31 @@ fn extract_usage(body: &[u8], content_type: &str) -> Option<serde_json::Value> {
     usage
 }
 
-/// 不引入 futures-util 依赖的 next()：用标准库 poll_fn 轮询 Stream。
-async fn next_chunk<S>(stream: &mut S) -> Option<Result<Bytes, SendIndeterminateReason>>
+// Reqwest enforces HTTP inactivity. The upgraded response uses a custom
+// body stream, so also bound the wait for its next model event. WebSocket
+// control frames are consumed below this boundary and cannot extend it.
+async fn next_chunk<S>(
+    stream: &mut S,
+    progress: &TransportProgress,
+    timeout: Duration,
+) -> Option<Result<Bytes, SendIndeterminateReason>>
 where
     S: futures_core::Stream<Item = reqwest::Result<Bytes>> + Unpin,
 {
-    use std::pin::Pin;
-    std::future::poll_fn(|cx| Pin::new(&mut *stream).poll_next(cx))
-        .await
-        .map(|r| {
-            r.map_err(|error| {
-                // Preserve the failure category after headers too, without retaining
-                // or exporting reqwest errors (which can contain URLs/credentials).
-                if error.is_timeout() {
-                    SendIndeterminateReason::TimeoutAwaitingResponse
-                } else {
-                    SendIndeterminateReason::LostAfterHandoff
-                }
-            })
-        })
+    use futures_util::StreamExt;
+    match tokio::time::timeout(timeout, stream.next()).await {
+        Ok(None) => {
+            progress.update(|facts| facts.stage = TransportStage::Complete);
+            None
+        }
+        Ok(Some(Ok(chunk))) => Some(Ok(chunk)),
+        Ok(Some(Err(e))) if !e.is_timeout() => {
+            progress.fail(TransportFailure::HttpBody);
+            Some(Err(SendIndeterminateReason::LostAfterHandoff))
+        }
+        _ => {
+            progress.fail(TransportFailure::IdleTimeout);
+            Some(Err(SendIndeterminateReason::TimeoutAwaitingResponse))
+        }
+    }
 }

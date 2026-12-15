@@ -504,10 +504,12 @@ or `responses`.
   Input includes cache reads when reported under the OpenAI contract. Cache writes can remain unknown.
 - `call_duration_ms`, `attempt_duration_ms`, `response_first_byte_ms`, `release_decision_ms`,
   `release_authorized_ms`, `prepare_duration_ms`, and both `check_before_*_duration_ms` are histograms in
-  milliseconds. Their largest finite bucket is 180,000 ms. Response first byte measures from HTTP send start to
-  the first nonempty upstream HTTP body chunk, which can carry protocol metadata. Release milestones are elapsed
+  milliseconds. Their largest finite bucket is 180,000 ms. Response first byte measures from transport start
+  to the first nonempty HTTP body chunk or converted WebSocket event, which can carry protocol metadata. Release milestones are elapsed
   from request-control creation.
-- `request_body_bytes` measures final entity bytes handed to the HTTP client per attempt.
+- `request_body_bytes` measures the final HTTP body or serialized WebSocket model message handed to the
+  transport per attempt. It excludes framing and headers. The [attempt record](gateway-evidence.md) distinguishes
+  a full message from a continuation and a local write from a received model event.
   `response_complete_ms` measures the time from HTTP send start to body EOF. Both histograms are unlabelled.
 - `upstream_events_total` counts attempts numbered two or higher (`retry`), observed HTTP headers
   (`http_response`), and blocked, withheld, expired or Core-rejected calls with zero attempts (`pre_send_block`).
@@ -517,7 +519,8 @@ or `responses`.
   report headers even when the response body is incomplete.
   `cache_responses_total{population}` counts complete adapter responses (`complete`), responses with paired
   known input and cache reads (`paired`), responses with any known cache read (`read_known`), and responses
-  with positive cache reads (`hit`).
+  with positive cache reads (`hit`). Independent SSE streams missing a protocol terminal remain outside these
+  populations and the provider cache populations. Their known token usage still counts.
   `cache_reuse_tokens_total` sums input and cache-read tokens from the same paired responses by `direction`.
   `delivery_events_total` counts observed local delivery milestones by `boundary`.
 - `protocol_responses_total{route,result}` records model completion separately from HTTP completion on independent routes.

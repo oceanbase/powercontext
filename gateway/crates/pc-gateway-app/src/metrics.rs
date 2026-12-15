@@ -309,7 +309,7 @@ impl Metrics {
             ),
             request_body_bytes: metric!(
                 "request_body_bytes",
-                "Final request body bytes handed to the upstream HTTP client",
+                "Serialized HTTP or WebSocket model request bytes, excluding headers and framing",
                 Histogram::new(
                     (8..=24)
                         .step_by(2)

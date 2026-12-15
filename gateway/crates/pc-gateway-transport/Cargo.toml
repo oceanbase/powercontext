@@ -24,7 +24,11 @@ pc-gateway-types = { workspace = true }
 pc-gateway-protocol = { workspace = true }
 bytes = { workspace = true }
 futures-core = { workspace = true }
-serde_json = { workspace = true }
+futures-util = { workspace = true }
+tokio-tungstenite = { workspace = true }
+sha2 = "0.10"
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 reqwest = { workspace = true }
@@ -36,3 +40,4 @@ libc = "0.2"
 
 [dev-dependencies]
 pc-gateway-evidence = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }

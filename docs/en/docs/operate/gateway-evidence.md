@@ -193,24 +193,43 @@ Each `attempt` contains `attempt`, `outcome`, `started_ms`, `duration_ms`, `upst
 only a confirmed TCP refusal (`connect_refused`) permits an automatic retry. Other connection failures without
 a more specific diagnosis, such as DNS failures and connect timeouts, use `connect_failed`.
 
-A partial-response failure preserves
-its observed status/first-byte timing but keeps completion and usage unknown. `timeout_awaiting_response` covers
-both waiting for response headers and timing out while reading the body, including after a partial body;
-`lost_after_handoff` covers other transport/body failures. Neither permits automatic retry. Once the transport reports delivery,
-usage survives decoding/release failures.
-A response-buffer overflow produces a `withheld` call with `possibly_sent`, one `buffer_limit_exceeded` attempt,
-unknown usage/completion, and any observed status/first-byte timing. It releases no response prefix and does not retry,
-including degraded passthrough; with `early_release`, the reply was forwarded to its end and only the capture and
-release record are missing. This preserves the capacity-limit decision separately from possible billing.
+An interrupted response retains any observed status, first-byte timing and usage from complete events.
+Missing token counts stay unknown. Completion timing is unavailable if the transport did not reach the end.
+`timeout_awaiting_response` covers write, first-event, response-header and read timeouts.
+`lost_after_handoff` covers other transport failures after handoff. Neither permits automatic retry.
+Known usage survives decoding and release failures.
 
-The optional `request_body_bytes` field records the final HTTP entity body offered to the HTTP client after
-enrichment, rendering and provider translation. It excludes HTTP headers and framing. A connection refusal can
-have known size because the HTTP client had the body, even though the provider received zero bytes. If request
-construction fails, the transport never reaches the HTTP client, or the transport is a CLI, the size is unknown.
-A pre-send block has no attempt record. `http_status` is present only when the transport observed real upstream
-HTTP response headers. Transport facts already observed survive cancellation. HTTP completion measures body EOF
-and can be known even if later adapter conversion fails. A CLI attempt can carry its execution duration in
-`response_complete_ms` but has no `http_status` and contributes no HTTP latency sample.
+A response-buffer overflow records one `buffer_limit_exceeded` attempt. Observed status, first-byte timing
+and any usage already recovered from complete events remain available. Buffered delivery withholds the reply
+without retrying, including during degraded passthrough. With `early_release`, forwarding can finish even
+when the gateway cannot retain the reply for capture and the release record. A capacity failure does not
+determine whether the provider charged for the request.
+
+The optional `request_body_bytes` field measures the final HTTP entity or serialized WebSocket model message
+handed to the transport, after rendering. It excludes headers, framing, upgrade requests and control traffic.
+It is known before a write can fail and cannot prove how many bytes the provider received. CLI attempts and
+requests that fail before handoff omit the field. A pre-send block has no attempt record.
+
+Only an observed HTTP model response has `http_status`. A WebSocket upgrade or an error inside a socket does
+not create an HTTP model response. HTTP `response_complete_ms` measures body EOF and survives later adapter
+failures. WebSocket completion measures the end of the converted event stream. A CLI attempt can carry its
+execution duration. Only HTTP model responses contribute to the HTTP completion histogram.
+
+The optional `transport` object retains the last observed progress even on cancellation. All times are elapsed
+milliseconds from transport start, including connection setup.
+
+| Field | Interpretation |
+| --- | --- |
+| `protocol`, `stage` | `http` or `websocket` once selected. Stages are `upgrade`, `writing_request`, `awaiting_first_event`, `awaiting_headers`, `streaming` and `complete`. |
+| `upgrade_attempts`, `fallback` | Count of body-free upgrade attempts and reason for using HTTP when applicable. |
+| `socket_tag`, `reused`, `incremental` | Process-local connection number, whether it was reused and whether this message referenced the preceding response. |
+| `write_completed_ms`, `first_event_ms` | Local WebSocket write completion and first application event. Neither proves successful delivery to the client. |
+| `failure`, `close_code` | First observed failure and standard WebSocket close code, if available. No peer text, payloads or routing values are recorded. |
+| `pings_sent`, `pongs_received` | WebSocket keepalives observed during the active call. They do not advance model progress. |
+
+Transport EOF can coexist with `failure=missing_terminal`. Known usage is still recorded, but a truncated
+independent stream does not contribute a complete response or a cache hit. An interrupted request with unknown
+usage remains unknown.
 In a sampled trace, the `upstream.send` span carries the corresponding `attempt` number.
 
 ### Session fingerprint
@@ -264,8 +283,8 @@ All durations are monotonic milliseconds, truncated to integers. Null means unav
 | Call `duration_ms` | Request-control creation to executor terminal/drop; includes ingress time after control creation |
 | Attempt `started_ms` | Request-control creation to transport handoff |
 | Attempt `duration_ms` | Handoff to transport result or future destruction |
-| `response_first_byte_ms` | Transport send start, **before** awaiting headers, to first nonempty HTTP body chunk |
-| `response_complete_ms` | Same transport origin to complete buffered response; a forwarded reply is buffered too |
+| `response_first_byte_ms` | Transport start to the first nonempty HTTP body chunk or converted WebSocket event |
+| `response_complete_ms` | Transport start to HTTP body EOF or the end of the converted WebSocket stream. CLI attempts can report execution duration. |
 | `upstream_ttft_ms` | Always null: HTTP JSON/SSE bytes do not establish a model's first token |
 | `release_decision_ms` | Request-control creation to before-release check result, including error/refusal |
 | `release_authorized_ms` | Request-control creation to validated, unexpired release after optional capture |

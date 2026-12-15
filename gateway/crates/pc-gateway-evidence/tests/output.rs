@@ -320,3 +320,38 @@ fn operational_fields_preserve_domain_facts_and_do_not_infer_interruption_causes
         assert_eq!(value["evidence"], domain);
     }
 }
+
+#[test]
+fn optional_transport_observations_round_trip_without_changing_the_attempt_outcome() {
+    use serde_json::{json, Value};
+    let legacy = AttemptEvidence {
+        call_id: new_call_id(),
+        outcome: AttemptOutcome::LostAfterHandoff,
+        session_fingerprint: Some(fingerprint("private-thread")),
+        request_body_bytes: Some(5654630),
+        ..Default::default()
+    };
+    let mut row = serde_json::to_value(legacy).unwrap();
+    assert!(row.get("transport").is_none());
+    let decoded: AttemptEvidence = serde_json::from_value(row.clone()).unwrap();
+    assert!(decoded.transport.is_none());
+    row["transport"] = json!({
+        "stage":"awaiting_first_event", "protocol":"websocket", "failure":"peer_close",
+        "upgrade_attempts":0, "socket_tag":u32::MAX, "reused":true, "incremental":false,
+        "write_completed_ms": 10, "pings_sent":2, "pongs_received":1, "close_code":1001,
+        "close_reason":"private-reason"
+    });
+    let decoded: AttemptEvidence = serde_json::from_value(row).unwrap();
+    let output = Output::default();
+    let sink = JsonEvidenceSink::new(output.clone(), NonZeroUsize::new(2).unwrap()).unwrap();
+    sink.record_attempt_evidence(&decoded);
+    until(|| sink.stats().written == 1);
+    let bytes = output.0.lock().unwrap();
+    assert!(bytes.len() <= 4096);
+    let event: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(event["outcome"], "failure");
+    assert_eq!(event["evidence"]["outcome"], "lost_after_handoff");
+    assert_eq!(event["evidence"]["transport"]["failure"], "peer_close");
+    assert_eq!(event["evidence"]["transport"]["socket_tag"], u32::MAX);
+    assert!(!event.to_string().contains("private"));
+}

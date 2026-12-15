@@ -233,9 +233,10 @@ Rust 网关在 `/gateway/metrics` 导出进程级 OpenMetrics，独立运行时�
   缓存写入数量可能未知。
 - `call_duration_ms`、`attempt_duration_ms`、`response_first_byte_ms`、`release_decision_ms`、
   `release_authorized_ms`、`prepare_duration_ms` 和两项 `check_before_*_duration_ms` 均为以毫秒为
-  单位的直方图。最大有限桶为 180,000 毫秒。响应首字节从 HTTP 发送开始计时，到第一个非空的上游 HTTP
-  响应体分块为止，该分块可能承载协议元数据。放行时间从请求控制对象创建时开始计算。
-- `request_body_bytes` 直方图记录每次尝试交给 HTTP 客户端的最终请求体字节数。
+  单位的直方图。最大有限桶为 180,000 毫秒。响应首字节从传输开始计时，到首个非空 HTTP 正文分块或转换后的
+  WebSocket 事件为止，两者都可能承载协议元数据。放行时间从请求控制对象创建时开始计算。
+- `request_body_bytes` 直方图记录每次尝试交给传输层的最终 HTTP 正文或序列化后的 WebSocket 模型消息字节数，
+  不含分帧和请求头。[尝试记录](gateway-evidence.md)区分全量与增量消息，也区分本地写入与实际收到模型事件。
   `response_complete_ms` 直方图记录从 HTTP 发送至正文 EOF 的毫秒数。两者均无标签。
 - `upstream_events_total` 统计编号为 2 或以上的尝试（`retry`）、收到的 HTTP 响应头（`http_response`），以及
   零次尝试即被拦截、暂缓、准入过期或被 Core 拒绝的调用（`pre_send_block`）。
@@ -244,7 +245,8 @@ Rust 网关在 `/gateway/metrics` 导出进程级 OpenMetrics，独立运行时�
   `upstream_http_rate_limited_total{route}` 统计 HTTP 429，属于 `4xx` 的子集。响应体未读完时，
   尝试仍可报告已收到的响应头。
   `cache_responses_total{population}` 统计完整适配器响应（`complete`）、输入与缓存读取均已知的响应
-  （`paired`）、缓存读取已知的响应（`read_known`）以及缓存读取大于零的响应（`hit`）。
+  （`paired`）、缓存读取已知的响应（`read_known`）以及缓存读取大于零的响应（`hit`）。缺少协议终态的独立 SSE 流不进入
+  上述统计和上游缓存统计，已知 Token 用量仍计入总量。
   `cache_reuse_tokens_total` 按 `direction` 汇总同一批配对响应的输入与缓存读取 Token。
   `delivery_events_total` 按 `boundary` 统计观测到的本地交付节点。
 - 独立路由用 `protocol_responses_total{route,result}` 区分模型协议终态与 HTTP 完成。

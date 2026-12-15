@@ -446,6 +446,7 @@ where
         send: AdmittedSend,
         has_context: bool,
         requested_chat_choices: Option<u64>,
+        continuation: Option<pc_gateway_transport::Continuation>,
         execution: &mut Execution,
         recording: &mut CallRecorder<'_>,
     ) -> Result<SendOutcome, ManagedOutcome> {
@@ -468,6 +469,7 @@ where
             recording.set_target(&send.target_url);
             let (attempt, transport_observation) = recording.begin_attempt();
             transport_observation.requested_chat_choices = requested_chat_choices;
+            transport_observation.continuation = continuation;
             timer = StageTimer::new(evidence, CallStage::Upstream(attempt));
             execution.model_send(ModelSendState::PossiblySent);
             evidence.record_transport_handoff(attempt, has_context);
@@ -913,6 +915,14 @@ where
                         send,
                         !call.prepared_contexts.is_empty(),
                         requested_choices,
+                        (independent
+                            && !call.internal
+                            && list_key == "input"
+                            && call.credential_target.is_some())
+                        .then(|| pc_gateway_transport::Continuation {
+                            scope_id: call.scope_id.clone(),
+                            conversation_id: call.conversation_id.clone(),
+                        }),
                         execution,
                         recording,
                     )
@@ -1671,7 +1681,7 @@ where
             stream: call.request.stream,
         };
         let outcome = match self
-            .send_attempt(send, false, None, execution, recording)
+            .send_attempt(send, false, None, None, execution, recording)
             .await
         {
             Ok(outcome) => outcome,
@@ -1993,6 +2003,7 @@ mod tests {
                 send("https://first.example/model"),
                 false,
                 None,
+                None,
                 &mut execution,
                 &mut recording,
             )
@@ -2009,6 +2020,7 @@ mod tests {
             .send_attempt(
                 send("https://unattempted.example/model"),
                 false,
+                None,
                 None,
                 &mut execution,
                 &mut recording,

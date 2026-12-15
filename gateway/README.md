@@ -108,6 +108,12 @@ Model HTTP traffic retains environment proxy support; `PC_GATEWAY_UPSTREAM_PROXY
 
 See [OAuth subscriptions](SUBSCRIPTIONS.md) for login steps, credential renewal, supported routes and protection limits. Gemini disables context injection. Claude CLI requires a confirmed non-enforcing Core deployment. Codex can be withheld when Core requires an output token cap its endpoint cannot enforce.
 
+Streaming Responses on an independent Codex subscription can reuse an upstream WebSocket. Clients keep
+sending ordinary HTTP requests with full history. Only a matching continuation on a live socket sends a
+suffix upstream. The full rendered prefix remains available to memory extraction. Set
+`PC_GATEWAY_CODEX_WEBSOCKET=off` to use HTTP upstream. See [Codex continuation](SUBSCRIPTIONS.md#codex-continuation)
+for identity, recovery and accounting.
+
 ## Layout
 
 | Crate | Responsibility |
