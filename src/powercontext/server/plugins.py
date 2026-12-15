@@ -274,6 +274,7 @@ class PluginManager:
         host_processes_total: int | None = None,
         tag_max_per_artifact: int = MAX_TARGET_TAGS,
         tag_max_query_labels: int = MAX_QUERY_TAG_LABELS,
+        supervisor_options: Callable[[], Mapping[str, Any]] | None = None,
     ) -> None:
         self.database = database
         self.register_merge = register_merge
@@ -285,6 +286,8 @@ class PluginManager:
         self.supervisor = supervisor
         self.security_builder = security_builder
         self.on_supervisor = on_supervisor
+        # Settings for a Supervisor this manager creates; each call returns a new queue.
+        self.supervisor_options = supervisor_options
         self.plugins_dir = None if plugins_dir is None else plugins_dir.expanduser().resolve()
         self.plugins: dict[str, _Plugin] = {}
         self._resources = AsyncExitStack()
@@ -740,6 +743,7 @@ class PluginManager:
                     database=self.database,
                     bindings=(),
                     lease_mode="oceanbase" if isinstance(self.config, OceanBaseConfig) else "single-process",
+                    **(self.supervisor_options() if self.supervisor_options is not None else {}),
                 )
             )
             self.supervisor = ArtifactProcessingSupervisors((controller,))
