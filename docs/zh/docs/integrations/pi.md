@@ -75,7 +75,7 @@ pi
 
 Core 在所有隐私模式下（含非 enforcing 模式）都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块：若开启扩展召回，system prompt 中的该块会导致 Core 返回 HTTP 422、gateway 返回不可重试的 HTTP 400 `gate_rejected`（`reason_codes` 为 `["context-binding-required"]`），该轮在请求发往模型前即失败。
 
-Core 会校验经过 gateway 的所有请求，拒绝非 gateway 注入的 `prepared-context` 块（在所有隐私模式下均返回 HTTP 422，gateway 返回 HTTP 503 `gate_paused`）。经过 gateway 时请关闭扩展自身的提示词召回并配置 gateway 路由；直连模型时保持默认设置。
+经过 gateway 时请关闭扩展自身的提示词召回并配置 gateway 路由；直连模型时保持默认设置。
 
 ### 1. 选择 Core 目标
 
