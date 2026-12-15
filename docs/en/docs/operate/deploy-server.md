@@ -157,7 +157,7 @@ Install a [prebuilt Gateway](install-gateway.md) to use the Rust executable with
 
 ### Gateway authentication boundaries
 
-`PC_GATEWAY_API_KEY` applies only to `/gateway/v1/chat/completions` and `/gateway/v1/responses`. A non-loopback Gateway listener requires a valid, nonempty key; that startup check does not authenticate other routes. In a combined deployment (`PC_GATEWAY_CORE_UDS`), requests forwarded to Core retain the client's credentials. Core API, MCP and Dashboard requests follow Core's existing authentication and access-control rules. The Gateway key does not grant Core API access, and UDS does not replace Core authentication.
+`PC_GATEWAY_API_KEY` protects `/gateway/v1/chat/completions`, `/gateway/v1/responses` and model discovery at `/gateway/v1/models`, `/v1/models` and `/models`. A non-loopback Gateway listener requires a valid, nonempty key; that startup check does not authenticate other routes. In a combined deployment (`PC_GATEWAY_CORE_UDS`), requests forwarded to Core retain the client's credentials. Core API, MCP and Dashboard requests follow Core's existing authentication and access-control rules. The Gateway key does not grant Core API access, and UDS does not replace Core authentication.
 
 Before exposing a combined deployment, set `POWERCONTEXT_SERVER_ACCESS_MODE=enforced` and configure valid Core authentication credentials, as in the UDS example above. Clients of protected Core routes must use Core credentials. `PC_GATEWAY_CORE_TOKEN` authenticates Gateway-initiated Core calls; the reverse proxy does not substitute it for client credentials.
 
@@ -238,6 +238,8 @@ The gateway adds a built-in cost-guidance instruction (S) to every request on th
 On Responses, the text becomes the first content block of the developer message that follows the client's first developer message, which is where Codex places its own `developer_instructions`. Without such a message, the gateway inserts a new developer message after the client's first developer message, or before the first user message when the request has no developer message. On Chat, the gateway appends the guidance to the first system message, or inserts a system message before the first user message. The text is identical on every request, so it stays part of the cached prefix. On managed routes Core checks it as part of the final request like any other request text. It is independent of context injection, capture, and replay.
 
 ### Streamed replies
+
+For a background request on `/gateway/v1/responses`, omit `stream` or set it to `false`. Combining `background: true` with `stream: true` returns HTTP 400 before the Gateway contacts the provider. A `queued` or `in_progress` response creates no completed-turn Source.
 
 Independent routes stream as described above. The remaining rules in this section apply to managed routes.
 
