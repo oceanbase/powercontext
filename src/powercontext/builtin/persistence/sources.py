@@ -23,6 +23,7 @@ from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import cache
 from hashlib import sha256
 from typing import Any, Literal, cast
 
@@ -33,7 +34,7 @@ from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import AliasChoices, AliasGenerator, BaseModel, ConfigDict, JsonValue, TypeAdapter
 from referencing import Registry
 from referencing.exceptions import Unresolvable
-from sqlalchemy import and_, bindparam, func, insert, literal, or_, select, tuple_, update
+from sqlalchemy import Table, and_, bindparam, func, insert, literal, or_, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncTransaction
 
@@ -99,10 +100,6 @@ _VALIDATORS: dict[str, Any] = {}
 
 # These statements retain structure only; every transaction supplies its own
 # Scope, exact identities and allocated position.
-_SOURCE_SELECTION = select(SOURCES_TABLE).where(
-    SOURCES_TABLE.c.scope_id == bindparam("requested_scope_id"),
-    tuple_(SOURCES_TABLE.c.source_type, SOURCES_TABLE.c.source_id).in_(bindparam("source_keys", expanding=True)),
-)
 _JOURNAL_HEAD_LOCK = (
     select(SOURCE_JOURNAL_HEADS_TABLE.c.position)
     .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == bindparam("requested_scope_id"))
@@ -113,6 +110,36 @@ _JOURNAL_HEAD_ADVANCE = (
     .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == bindparam("requested_scope_id"))
     .values(position=bindparam("next_position"))
 )
+
+
+@cache
+def _source_selection(table: Table, single_type: bool):
+    c = table.c
+    keys = bindparam("source_keys", expanding=True)
+    match = (
+        (c.source_type == bindparam("requested_type")) & c.source_id.in_(keys)
+        if single_type
+        else tuple_(c.source_type, c.source_id).in_(keys)
+    )
+    return select(table).where(c.scope_id == bindparam("requested_scope_id"), match)
+
+
+async def _source_batches(
+    connection: AsyncConnection, table: Table, scope_id: str, keys: Sequence[tuple[str, str]]
+) -> AsyncGenerator[Sequence[Row], None]:
+    """Bind the common type once for content deliveries. Mixed batches still match complete identities."""
+
+    for start in range(0, len(keys), _SOURCE_LOOKUP_KEYS_PER_STATEMENT):
+        batch = keys[start : start + _SOURCE_LOOKUP_KEYS_PER_STATEMENT]
+        kind = batch[0][0]
+        single_type = all(key[0] == kind for key in batch)
+        params: dict[str, Any] = {"requested_scope_id": scope_id}
+        if single_type:
+            params.update(requested_type=kind, source_keys=[key[1] for key in batch])
+        else:
+            params["source_keys"] = batch
+        rows = await connection.execute(_source_selection(table, single_type), params)
+        yield rows.mappings().all()
 
 
 def _source_validator(manifest: SourceDefinitionManifest) -> Any:
@@ -384,20 +411,7 @@ class SourceRepository:
     ) -> dict[tuple[str, str], StoredSource]:
         keys = tuple(dict.fromkeys((ref.source_type, ref.source_id) for ref in refs))
         decoded: dict[tuple[str, str], StoredSource] = {}
-        for offset in range(0, len(keys), _SOURCE_LOOKUP_KEYS_PER_STATEMENT):
-            rows = (
-                (
-                    await connection.execute(
-                        _SOURCE_SELECTION,
-                        {
-                            "requested_scope_id": scope_id,
-                            "source_keys": keys[offset : offset + _SOURCE_LOOKUP_KEYS_PER_STATEMENT],
-                        },
-                    )
-                )
-                .mappings()
-                .all()
-            )
+        async for rows in _source_batches(connection, SOURCES_TABLE, scope_id, keys):
             if for_write:
                 for row in rows:
                     if row["origin_scope_id"] is not None or row["source_state"] != "active":
@@ -411,16 +425,9 @@ class SourceRepository:
     async def bindings(
         connection: AsyncConnection, scope_id: str, keys: Sequence[tuple[str, str]]
     ) -> dict[tuple[str, str], Row]:
-        table = SOURCE_EVIDENCE_BINDINGS_TABLE
         result = {}
-        for start in range(0, len(keys), _SOURCE_LOOKUP_KEYS_PER_STATEMENT):
-            batch = keys[start : start + _SOURCE_LOOKUP_KEYS_PER_STATEMENT]
-            rows = await connection.execute(
-                select(table).where(
-                    table.c.scope_id == scope_id, tuple_(table.c.source_type, table.c.source_id).in_(batch)
-                )
-            )
-            for row in rows.mappings():
+        async for rows in _source_batches(connection, SOURCE_EVIDENCE_BINDINGS_TABLE, scope_id, keys):
+            for row in rows:
                 result[(row["source_type"], row["source_id"])] = row
         return result
 
