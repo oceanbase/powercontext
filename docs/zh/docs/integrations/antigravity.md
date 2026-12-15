@@ -80,12 +80,13 @@ agy
 agy -p "…" --settings '{"permissions":{"allow":["mcp(powercontext_powercontext/*)"]}}'
 ```
 
-遇到传输故障或 HTTP 502、503、504 时，`PreToolUse` 可以重试一次只读 Scope 查询。每次查询最多用 3 秒，两次查询使用相同的绑定键和 HTTP 截止时间，总预算最多为 6 秒。
+遇到传输故障或 HTTP 502、503、504 时，`PreToolUse` 可以重试一次只读 Scope 查询。每次查询最多用 3 秒，两次查询使用相同的绑定键和 HTTP 截止时间。
+宿主的超时时间为 8 秒，Hook 为启动和输出预留 2 秒，因此 HTTP 请求和重试前的等待合计最多用 6 秒。
 仅当剩余时间超过 800 毫秒时，Hook 才会等待 300 毫秒。等待结束后，若剩余时间仍超过 500 毫秒，才会重试。
 Hook 不重试绑定写入或 MCP 工具调用。若解析仍然失败，Hook 会拒绝调用。
 
-如果 Server 每次都需要 4 秒才能响应，即使使用默认的 6 秒预算，两次查询也都会超时，Hook 会拒绝调用。
-调低 `POWERCONTEXT_ANTIGRAVITY_HTTP_BUDGET_SECONDS` 可能导致剩余时间不足以重试。
+如果 Server 每次都需要 4 秒才能响应，即使在 `PreToolUse` 的 6 秒 HTTP 时限内，两次查询也都会超时，Hook 会拒绝调用。
+将 `POWERCONTEXT_ANTIGRAVITY_HTTP_BUDGET_SECONDS` 调高到默认值 9 秒以上也无法延长这一时限。调低该值则可能导致剩余时间不足以重试。
 例如，总预算为 3 秒时，如果首次查询在 3 秒后超时，就没有时间进行第二次查询。
 
 Scope 按以下顺序解析：

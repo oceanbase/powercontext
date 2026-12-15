@@ -82,12 +82,13 @@ agy -p "…" --settings '{"permissions":{"allow":["mcp(powercontext_powercontext
 ```
 
 For a transport failure or HTTP 502, 503 or 504, `PreToolUse` can retry the read-only Scope lookup once.
-Each attempt has a timeout of at most 3 s, and both share the same binding keys and HTTP deadline (at most 6 s total).
+Each attempt has a timeout of at most 3 s, and both share the same binding keys and HTTP deadline.
+The Hook reserves 2 s of the 8 s host timeout for startup and output, leaving at most 6 s for HTTP requests and the retry delay.
 The Hook waits 300 ms only if more than 800 ms remain, then retries only if more than 500 ms remain.
 It never retries binding writes or MCP tool calls. If resolution still fails, the Hook denies the call.
 
-If the Server consistently takes 4 s to respond, both attempts time out and the Hook denies the call even with the default 6 s budget.
-Lowering `POWERCONTEXT_ANTIGRAVITY_HTTP_BUDGET_SECONDS` can leave too little time to retry.
+If the Server consistently takes 4 s to respond, both attempts time out and the Hook denies the call even within the 6 s `PreToolUse` HTTP deadline.
+Raising `POWERCONTEXT_ANTIGRAVITY_HTTP_BUDGET_SECONDS` above its 9 s default cannot extend this deadline. Lowering it can leave too little time to retry.
 For example, with a 3 s budget, a first attempt that times out after 3 s leaves no time for a second attempt.
 
 Scope resolution uses this order:
