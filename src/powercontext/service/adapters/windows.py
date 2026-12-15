@@ -179,6 +179,9 @@ class WindowsTaskSchedulerAdapter:
     def render(self, definition: ServiceDefinition) -> bytes:
         return self._render(definition, _TASK_PRIORITY)
 
+    def render_legacy_priority(self, definition: ServiceDefinition) -> bytes:
+        return self._render(definition, _LEGACY_TASK_PRIORITY)
+
     def _render(self, definition: ServiceDefinition, priority: str) -> bytes:
         account, sid = self._user_identity()
         root = ET.Element(_tag("Task"), {"version": "1.3"})

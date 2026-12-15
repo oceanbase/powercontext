@@ -34,7 +34,7 @@ from uuid import UUID, uuid4
 
 from powercontext.env_file import environment_context
 from powercontext.paths import POWERCONTEXT_HOME_ENV, powercontext_data_dir
-from powercontext.service.adapters import NativeServiceAdapter, native_service_adapter
+from powercontext.service.adapters import NativeServiceAdapter, native_service_adapter, switch_targets
 from powercontext.service.adapters.base import atomic_write, definition_state, service_python_executable
 from powercontext.service.environment import (
     ProtectedEnvironmentFileError,
@@ -439,7 +439,7 @@ class ServiceController:
                 "switching",
             }:
                 self._require_support()
-                summary = self._validated_switch(record)
+                summary, _ = self._validated_switch(record)
                 self._adapter.suspend(self.maintenance_path)
                 self._adapter.stop()
                 self._require_stopped(summary.definition)
@@ -536,7 +536,8 @@ class ServiceController:
             target = self.preview_definition(env_file, start_on_login=start_on_login)
             record = self._maintenance_record()
             if record is not None and record.get("phase") == "configuration_switching":
-                previous_target = self._validated_switch(record).target_definition
+                previous, _ = self._validated_switch(record)
+                previous_target = previous.target_definition
                 target = replace(target, data_dir=previous_target.data_dir)
                 if previous_target != target:
                     raise ServiceError("the configuration revision changed; cannot resume the accepted switch")  # noqa: TRY003
@@ -744,8 +745,7 @@ class ServiceController:
             return
         configuration_update = record.get("phase") == "configuration_switching"
         manual_update = record.get("phase") == "manual_switching"
-        summary = self._validated_switch(record)
-        target = self._adapter.render(summary.target_definition)
+        summary, target = self._validated_switch(record)
         if summary.target_definition.env_file is not None:
             identity = summary.target_definition.env_file
             try:
@@ -765,7 +765,7 @@ class ServiceController:
         else:
             self._write_maintenance_record({"phase": "database_ready", "summary": summary.as_dict()})
 
-    def _validated_switch(self, record: dict[str, object]) -> ServiceMaintenanceSummary:
+    def _validated_switch(self, record: dict[str, object]) -> tuple[ServiceMaintenanceSummary, bytes]:
         """Verify old/new definition evidence before recovering or stopping a switch."""
         try:
             payload = record["summary"]
@@ -785,12 +785,19 @@ class ServiceController:
                 originally_running,
                 str(payload["registration_checksum"]),
             )
-            target = self._adapter.render(summary.target_definition)
+            target = next(
+                (
+                    content
+                    for content in switch_targets(self._adapter, summary.target_definition)
+                    if hashlib.sha256(content).hexdigest() == record.get("target_checksum")
+                ),
+                None,
+            )
             if (
                 summary.identifier != self._adapter.identifier
                 or summary.artifact_path != str(self._adapter.artifact_path)
                 or summary.fingerprint != payload.get("fingerprint")
-                or hashlib.sha256(target).hexdigest() != record.get("target_checksum")
+                or target is None
             ):
                 raise ValueError("changed switch intent")  # noqa: TRY003, TRY301
         except (KeyError, TypeError, ValueError) as error:
@@ -809,7 +816,7 @@ class ServiceController:
             )
         ):
             raise ServiceError("the service registration changed outside the pending switch")  # noqa: TRY003
-        return summary
+        return summary, target
 
     def _require_support(self) -> None:
         support, detail = self._adapter.support()

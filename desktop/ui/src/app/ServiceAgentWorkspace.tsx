@@ -647,7 +647,11 @@ export function ServiceAgentWorkspace({
     matchingServices.find(
       ({ profile }) => profile.id === state?.active?.connectionId,
     ) ?? matchingServices[0];
-  const managedProfile = managedService && matchedLocalService?.profile;
+  const managedProfile =
+    managedService?.registration === "not_installed" &&
+    needsServiceRepair(managedService)
+      ? undefined
+      : managedService && matchedLocalService?.profile;
   const savedServices = model.services.filter((service) => {
     if (model.simulated) return service.kind === "remote";
     if (
@@ -2107,9 +2111,9 @@ function ManagedLocalService({
       {panels}
       {(!service ||
         (current &&
-          !needsServiceRepair(service) &&
           (service.registration === "not_installed" ||
-            service.liveness === "live"))) && (
+            (!needsServiceRepair(service) &&
+              service.liveness === "live")))) && (
         <section className="service-accordion-panel local-empty-panel">
           <div className="service-agent-empty">
             {!service && <p>{managed.setupDescription}</p>}

@@ -460,6 +460,27 @@ export function LocalServiceDeploymentDialog({
     }
   }
 
+  function differsFromRequest(previous: {
+    operation: OpsOperation;
+    options: OpsOptions;
+  }) {
+    if (setup) return false;
+    if (previous.operation === "stop") return action.operation === "start";
+    return (
+      previous.operation === "config_apply" &&
+      action.operation === "config_apply" &&
+      previous.options.startOnLogin !== action.options?.startOnLogin
+    );
+  }
+
+  async function prepareRequestedOperation() {
+    if (setup) return;
+    await prepare({
+      operation: action.operation,
+      options: action.options ?? {},
+    });
+  }
+
   async function checkPrevious(
     reference: Recovery["reference"],
     restoreScope = findRestartRecovery(reference.operationId),
@@ -471,6 +492,18 @@ export function LocalServiceDeploymentDialog({
     if (reply.outcome === "succeeded" || reply.error === "operation_missing") {
       clearRestartRecovery(reference.operationId);
       return reply.outcome === "succeeded" ? "succeeded" : "missing";
+    }
+    // A different request gets a fresh approval only after the old attempt is settled.
+    if (
+      differsFromRequest(reference) &&
+      reply.status?.executionState === "finished" &&
+      canResume(reply) &&
+      ["failed", "partial_failure", "cancelled"].includes(reply.outcome) &&
+      reply.status.observation?.components?.maintenance !==
+        "configuration_switching"
+    ) {
+      clearRestartRecovery(reference.operationId);
+      return "settled";
     }
     setPhase({ kind: "recover", recovery: { reference, reply, restoreScope } });
     return "unresolved";
@@ -499,7 +532,8 @@ export function LocalServiceDeploymentDialog({
           ? ["install", "register", "start", "repair"].includes(
               latest.operation,
             )
-          : latest.operation === action.operation)
+          : latest.operation === action.operation ||
+            (latest.operation === "stop" && action.operation === "start"))
           ? { ...latest, operation: latest.operation, options: latest.options }
           : undefined;
       if (reference && !setup) {
@@ -508,16 +542,13 @@ export function LocalServiceDeploymentDialog({
         if (!mounted.current || result === "unresolved") return;
         if (result === "succeeded" && restoreScope) {
           onServiceChanged();
-          await completeOperation(restoreScope);
+          await completeOperation(restoreScope, differsFromRequest(reference));
           return;
         }
       }
       if (!mounted.current) return;
       if (!setup) {
-        await prepare({
-          operation: action.operation,
-          options: action.options ?? {},
-        });
+        await prepareRequestedOperation();
         return;
       }
       const reply = await opsApi.preflight({
@@ -562,10 +593,15 @@ export function LocalServiceDeploymentDialog({
         const result = await checkPrevious(reference, recovery.restoreScope);
         if (!mounted.current || result === "unresolved") return;
         onServiceChanged();
-        if (result === "succeeded" && reference.operation === "repair") {
+        if (result !== "succeeded" && differsFromRequest(reference)) {
+          await prepareRequestedOperation();
+        } else if (result === "succeeded" && reference.operation === "repair") {
           await continueAfterRepair(recovery.restoreScope);
         } else if (result === "succeeded" && !setup) {
-          await completeOperation(recovery.restoreScope);
+          await completeOperation(
+            recovery.restoreScope,
+            differsFromRequest(reference),
+          );
         } else {
           setPhase({ kind: result === "missing" ? "intro" : "connect" });
         }
@@ -575,7 +611,10 @@ export function LocalServiceDeploymentDialog({
     }
   }
 
-  async function completeOperation(restoreScope?: RestoreScope) {
+  async function completeOperation(
+    restoreScope?: RestoreScope,
+    reviewRequested = false,
+  ) {
     let restoreFailed = false;
     if (restoreScope) {
       setPhase({ kind: "restoring" });
@@ -585,7 +624,9 @@ export function LocalServiceDeploymentDialog({
         restoreFailed = true;
       }
     }
-    if (mounted.current) setPhase({ kind: "complete", restoreFailed });
+    if (!mounted.current) return;
+    if (reviewRequested && !restoreFailed) await prepareRequestedOperation();
+    else setPhase({ kind: "complete", restoreFailed });
   }
 
   async function cancelInstallation(target: OpsCancelInput) {
@@ -658,7 +699,11 @@ export function LocalServiceDeploymentDialog({
         clearRestartRecovery(reply.operationId);
         if (plan.operation === "repair")
           await continueAfterRepair(restoreScope);
-        else if (!setup) await completeOperation(restoreScope);
+        else if (!setup)
+          await completeOperation(
+            restoreScope,
+            resume && differsFromRequest(plan),
+          );
         else if (visible.current)
           await verify(
             generation,
@@ -699,8 +744,12 @@ export function LocalServiceDeploymentDialog({
   const plan = phase.kind === "review" ? phase.plan : null;
   const cancelTarget =
     phase.kind === "running" ? phase.cancelTarget : undefined;
-  const operation = plan?.operation ?? (setup ? "install" : action.operation);
-  const title = t.operation[setup ? "install" : action.operation];
+  const previous = phase.kind === "recover" ? phase.recovery.reference : null;
+  const operation =
+    plan?.operation ??
+    previous?.operation ??
+    (setup ? "install" : action.operation);
+  const title = t.operation[setup ? "install" : operation];
   const failureCode = phase.kind === "operation_error" ? phase.code : null;
   const failureHint =
     failureCode === "port_conflict"
@@ -840,6 +889,15 @@ export function LocalServiceDeploymentDialog({
           )}
           {phase.kind === "recover" && (
             <PageFeedback compact kind="error" title={t.recovery}>
+              {previous?.operation === "config_apply" &&
+                previous.options.startOnLogin !== undefined && (
+                  <p>
+                    {t.login}{" "}
+                    <strong>
+                      {previous.options.startOnLogin ? t.enabled : t.disabled}
+                    </strong>
+                  </p>
+                )}
               <p>
                 {phase.recovery.reply.status?.executionState === "unknown"
                   ? t.pending

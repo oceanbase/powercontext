@@ -274,6 +274,37 @@ test("keeps local installation and native process actions separate from a remote
   references.mockRestore();
 });
 
+test("keeps setup reachable after an interrupted first install", async () => {
+  const user = userEvent.setup();
+  vi.spyOn(opsApi, "inspect").mockResolvedValue({
+    outcome: "succeeded",
+    components: {
+      resourceId: "managed-runtime",
+      installationId: "pending-installation",
+      registration: "not_installed",
+      managerOwnership: "not_loaded",
+      configuration: "missing_or_invalid",
+      resources: "missing_executable",
+    },
+  });
+  const setup = vi.fn();
+  render(
+    <ServiceAgentWorkspace
+      state={state}
+      language="en"
+      onState={vi.fn()}
+      onOpenExistingServer={vi.fn()}
+      onDeployLocal={setup}
+      onServiceOperation={vi.fn()}
+    />,
+  );
+  const card = within(screen.getByRole("region", { name: "Local service" }));
+  await card.findByText("Unregistered");
+  expect(card.queryByRole("button", { name: "Repair service" })).toBeNull();
+  await user.click(card.getByRole("button", { name: "Install service" }));
+  expect(setup).toHaveBeenCalledOnce();
+});
+
 test("retries login startup detection on focus after a transient failure", async () => {
   const user = userEvent.setup();
   const inspect = vi.spyOn(opsApi, "inspect").mockResolvedValue({

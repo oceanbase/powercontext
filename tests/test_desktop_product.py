@@ -24,6 +24,7 @@ from pathlib import Path
 import prepare_desktop_product as product
 import pytest
 from desktop_candidate import digest, json_bytes
+from desktop_publication_manifest import Asset, PublicationError, validate_provision
 from prepare_managed_resources import inventory
 
 from tests.test_ops_resources import _archive, _spec
@@ -201,6 +202,19 @@ def test_product_staging_preserves_ops_and_pins_the_download(
     root, _, output = inputs
     provision = json.loads((output / "ops-provision.json").read_bytes())
     assert provision["catalog_sha256"] == digest(output / "server/catalog.json")
+    assets = {
+        "ops_provision": Asset.from_file(output / "ops-provision.json"),
+        "ops_bundle_manifest": Asset.from_file(root / "ops/bundle.json"),
+        "server_catalog": Asset.from_file(output / "server/catalog.json"),
+    }
+    if platform == "windows":
+        assets["ops_archive"] = Asset.from_file(output / "ops.tar.gz")
+    validate_provision(output, f"{platform}-x86_64", assets)
+    if platform == "windows":
+        replacement = tmp_path / "ops.tar.gz"
+        replacement.write_bytes(b"replacement archive")
+        with pytest.raises(PublicationError, match="Ops provision"):
+            validate_provision(output, "windows-x86_64", {**assets, "ops_archive": Asset.from_file(replacement)})
     catalog = json.loads((output / "server/catalog.json").read_bytes())
     assert catalog["resources"][0]["platform"] == platform
     assert catalog["resources"][0]["architecture"] == "x86_64"

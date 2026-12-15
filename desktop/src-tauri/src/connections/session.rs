@@ -465,6 +465,14 @@ impl ConnectionManager {
         }
         self.invalidate(&mut inner)?;
         previous.view.generation = inner.generation;
+        // Identity and scope checks cannot establish readiness after a restart.
+        if recheck_active {
+            previous.view.report.readiness = Fact {
+                value: None,
+                error: None,
+            };
+            previous.view.report.readiness_checked_at = None;
+        }
         inner.reports.insert(
             previous.view.connection_id.clone(),
             previous.view.report.clone(),
