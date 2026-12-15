@@ -338,6 +338,16 @@ async fn discovery_distinguishes_missing_discovery_from_denied_observation() {
         result.operations["remember_memory"].reason,
         CompatibilityReason::DiscoveryDenied
     );
+    for operation in [
+        "replace_artifact",
+        "get_atomic_memory_state",
+        "change_atomic_memory_lifecycle",
+    ] {
+        assert_eq!(
+            result.operations[operation].status,
+            CompatibilityStatus::Attemptable
+        );
+    }
     assert_eq!(result.supported_operations(), ["get_connection_identity"]);
     // 403 on server-info when connection_identity fails stays fail-closed.
     let denied = fixture(403, json!({})).await;
@@ -370,10 +380,18 @@ async fn capabilities_restrict_artifact_and_search_operations_without_blocking_o
     let report = &state.active.as_ref().unwrap().report;
     let discovery = report.discovery.as_ref().unwrap();
     assert!(report.compatibility_verified);
-    assert_eq!(
-        discovery.operations["get_artifact_revision"].status,
-        CompatibilityStatus::Unsupported
-    );
+    for operation in [
+        "get_artifact_revision",
+        "list_atomic_memories",
+        "replace_artifact",
+        "get_atomic_memory_state",
+        "change_atomic_memory_lifecycle",
+    ] {
+        assert_eq!(
+            discovery.operations[operation].status,
+            CompatibilityStatus::Unsupported
+        );
+    }
     assert_eq!(
         discovery.operations["search_memory"].status,
         CompatibilityStatus::Unsupported
@@ -401,6 +419,9 @@ async fn capabilities_restrict_artifact_and_search_operations_without_blocking_o
             "search_memory",
             "list_atomic_memories",
             "get_artifact_revision",
+            "replace_artifact",
+            "get_atomic_memory_state",
+            "change_atomic_memory_lifecycle",
         ] {
             assert_eq!(
                 report.discovery.as_ref().unwrap().operations[operation].status,
