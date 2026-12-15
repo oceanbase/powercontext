@@ -698,6 +698,47 @@ def test_successful_generation_records_reported_cache_usage(
     assert usages[0].input_tokens == 12
 
 
+def _chat_fixture(
+    completion: dict[str, Any], *, stream: bool, first_usage: dict[str, Any] | None = None
+) -> tuple[int, str, bytes]:
+    if not stream:
+        return 200, "application/json", json.dumps(completion).encode()
+    chunk = {key: completion[key] for key in ("id", "created", "model")}
+    chunk["object"] = "chat.completion.chunk"
+    events = [
+        {**chunk, "choices": [{"index": 0, "delta": completion["choices"][0]["message"]}], "usage": first_usage},
+        {**chunk, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        {**chunk, "choices": [], "usage": completion["usage"]},
+    ]
+    payload = ("".join(f"data: {json.dumps(event)}\n\n" for event in events) + "data: [DONE]\n\n").encode()
+    return 200, "text/event-stream", payload
+
+
+async def _generate_direct_chat(
+    endpoint: str | None,
+    *,
+    model_name: str = "openai-chat:test-model",
+    streaming: Literal["disabled", "auto"] = "disabled",
+    protection: InferenceProtectionConfig | None = None,
+) -> InferenceUsage:
+    async with AsyncExitStack() as resources:
+        _, model = await _open_pydantic_ai_model(
+            model_name,
+            base_url=None if endpoint is None else AnyHttpUrl(endpoint.removesuffix("/chat/completions")),
+            headers={},
+            resources=resources,
+            instrumentation=None,
+            streaming=streaming,
+            protection=protection,
+        )
+        generator = PydanticAIStructuredGenerator(
+            model=model, instructions="Return a value.", input_type=Value, output_type=Value
+        )
+        result = await generator.generate(Value(value="clean"))
+    assert result.output.value == "ok"
+    return result.usage
+
+
 @pytest.mark.parametrize("mode", [None, "shadow", "advisory"])
 @pytest.mark.parametrize("streaming", ["disabled", "auto"])
 @pytest.mark.parametrize(
@@ -723,42 +764,88 @@ def test_direct_chat_generation_preserves_reported_cache_usage(
     completion = json.loads(response())
     completion["usage"].pop("prompt_tokens_details")
     completion["usage"].update(cache_fields)
-    if streaming == "auto":
-        chunk = {key: completion[key] for key in ("id", "created", "model")}
-        chunk["object"] = "chat.completion.chunk"
-        events = [
-            {**chunk, "choices": [{"index": 0, "delta": {"role": "assistant", "content": '{"value":"ok"}'}}]},
-            {**chunk, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
-            {**chunk, "choices": [], "usage": completion["usage"]},
-        ]
-        payload = ("".join(f"data: {json.dumps(event)}\n\n" for event in events) + "data: [DONE]\n\n").encode()
-        content_type = "text/event-stream"
-    else:
-        payload = json.dumps(completion).encode()
-        content_type = "application/json"
-
-    async def run(endpoint: str) -> None:
+    with server([_chat_fixture(completion, stream=streaming == "auto")]) as (_, endpoint):
         protection = config(endpoint).model_copy(update={"mode": mode}) if mode is not None else None
-        async with AsyncExitStack() as resources:
-            _, model = await _open_pydantic_ai_model(
-                "openai-chat:test-model",
-                base_url=AnyHttpUrl(endpoint.removesuffix("/chat/completions")),
-                headers={},
-                resources=resources,
-                instrumentation=None,
-                streaming=streaming,
-                protection=protection,
-            )
-            generator = PydanticAIStructuredGenerator(
-                model=model, instructions="Return a value.", input_type=Value, output_type=Value
-            )
-            result = await generator.generate(Value(value="clean"))
-        assert result.output.value == "ok"
-        assert (result.usage.requests, result.usage.input_tokens, result.usage.output_tokens) == (1, 12, 7)
-        assert result.usage.cache_read_tokens == cached_tokens
+        usage = asyncio.run(_generate_direct_chat(endpoint, streaming=streaming, protection=protection))
+    assert (usage.requests, usage.input_tokens, usage.output_tokens, usage.cache_read_tokens) == (
+        1,
+        12,
+        7,
+        cached_tokens,
+    )
 
-    with server([(200, content_type, payload)]) as (_, endpoint):
-        asyncio.run(run(endpoint))
+
+@pytest.mark.parametrize("cached_tokens", [0, 2688])
+def test_native_deepseek_chat_reports_cache_usage(cached_tokens: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    completion = json.loads(response())
+    completion["model"] = "deepseek-chat"
+    completion["usage"] = {
+        "prompt_tokens": 3219,
+        "completion_tokens": 126,
+        "total_tokens": 3345,
+        "prompt_cache_hit_tokens": cached_tokens,
+        "prompt_cache_miss_tokens": 3219 - cached_tokens,
+    }
+
+    async def send(_client: httpx2.AsyncClient, request: httpx2.Request, **_kwargs: Any) -> httpx2.Response:
+        assert str(request.url) == "https://api.deepseek.com/chat/completions"
+        return httpx2.Response(200, json=completion, request=request)
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test")
+    monkeypatch.setattr(httpx2.AsyncClient, "send", send)
+    usage = asyncio.run(_generate_direct_chat(None, model_name="deepseek:deepseek-chat"))
+    assert (usage.requests, usage.input_tokens, usage.output_tokens, usage.cache_read_tokens) == (
+        1,
+        3219,
+        126,
+        cached_tokens,
+    )
+
+
+@pytest.mark.parametrize("last_count", [2688, 3000, 0, None])
+def test_chat_stream_uses_the_last_reported_usage_snapshot(
+    last_count: int | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
+    completion = json.loads(response())
+    completion["usage"].pop("prompt_tokens_details")
+    first_usage = {**completion["usage"], "prompt_cache_hit_tokens": 2688}
+    completion["usage"].update(prompt_tokens=3219, total_tokens=3226)
+    if last_count is not None:
+        completion["usage"]["prompt_cache_hit_tokens"] = last_count
+    fixture = _chat_fixture(completion, stream=True, first_usage=first_usage)
+    with server([fixture]) as (_, endpoint):
+        usage = asyncio.run(_generate_direct_chat(endpoint, streaming="auto"))
+    assert (usage.requests, usage.input_tokens, usage.output_tokens, usage.cache_read_tokens) == (
+        1,
+        3219,
+        7,
+        last_count,
+    )
+
+
+@pytest.mark.parametrize("streaming", ["disabled", "auto"])
+@pytest.mark.parametrize(
+    ("counts", "total"), [((0, None), None), ((8, None), None), ((None, 8), None), ((5, 8), 13), ((0, 0), 0)]
+)
+def test_chat_retries_require_cache_usage_from_every_response(
+    streaming: Literal["disabled", "auto"],
+    counts: tuple[int | None, int | None],
+    total: int | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
+    fixtures = []
+    for content, count in zip(("{}", '{"value":"ok"}'), counts, strict=True):
+        completion = json.loads(response(content))
+        completion["usage"].pop("prompt_tokens_details")
+        if count is not None:
+            completion["usage"]["prompt_cache_hit_tokens"] = count
+        fixtures.append(_chat_fixture(completion, stream=streaming == "auto"))
+    with server(fixtures) as (upstream, endpoint):
+        usage = asyncio.run(_generate_direct_chat(endpoint, streaming=streaming))
+        assert len(upstream.requests) == 2
+    assert (usage.requests, usage.input_tokens, usage.output_tokens, usage.cache_read_tokens) == (2, 24, 14, total)
 
 
 @pytest.mark.parametrize("arguments", ['{"amount":', '{"amount":1,"amount":2}', "[]"])

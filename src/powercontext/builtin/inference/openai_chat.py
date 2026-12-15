@@ -71,6 +71,12 @@ class _ChatStreamedResponse(OpenAIStreamedResponse):
     def _map_usage(self, response: ChatCompletionChunk) -> RequestUsage:
         return _map_chat_usage(response, super()._map_usage)
 
+    @override
+    def _add_usage(self, usage: RequestUsage, *, reported: bool, cumulative: bool = False) -> None:
+        # Chat usage snapshots describe the whole request, including when only the last chunk reports usage.
+        if reported:
+            super()._add_usage(usage, reported=True, cumulative=True)
+
 
 class OpenAIChatUsageModel(OpenAIChatModel):
     @property

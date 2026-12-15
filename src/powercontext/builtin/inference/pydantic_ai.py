@@ -253,6 +253,7 @@ _SAFE_FINISH_REASONS = _TRUNCATED_FINISH_REASONS | {
 @dataclass(slots=True)
 class _GenerationResponseEvidence:
     latest: ProcessingDiagnostics | None = None
+    cache_read_missing: bool = False
 
 
 _response_evidence: ContextVar[_GenerationResponseEvidence | None] = ContextVar(
@@ -314,6 +315,8 @@ class _ResponseDiagnosticsModel(WrapperModel):
         diagnostics = _response_diagnostics(response)
         if evidence is not None:
             evidence.latest = diagnostics
+            if not response.usage.cache_read_tokens and response.usage.details.get("cache_read_tokens") != 0:
+                evidence.cache_read_missing = True
         truncated = diagnostics is not None and diagnostics.reason is ProcessingFailureReason.OUTPUT_TRUNCATED
         if not self._allow_continuations and (response.state != "complete" or truncated):
             raise attach_diagnostics(
@@ -599,7 +602,7 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
                     prior = approved_usage(raw_usage)
                     mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
                 elif isinstance(mapped, (InferencePrivacyError, InferenceBudgetExceededError)) and run_usage.requests:
-                    prior = _generation_usage(run_usage)
+                    prior = _generation_usage(run_usage, cache_read_missing=evidence.cache_read_missing)
                     if isinstance(mapped, InferenceBudgetExceededError):
                         prior = prior.model_copy(update={"requests": mapped.requests_sent})
                     mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
@@ -611,7 +614,11 @@ class PydanticAIStructuredGenerator(Generic[InputT, OutputT]):
                     _enrich_output_failure(mapped, evidence.latest)
                 raise mapped from error
 
-            usage = approved_usage(raw_usage) if raw_usage else _generation_usage(result.usage)
+            usage = (
+                approved_usage(raw_usage)
+                if raw_usage
+                else _generation_usage(result.usage, cache_read_missing=evidence.cache_read_missing)
+            )
             return GenerationResult(output=cast(OutputT, result.output), usage=usage)
 
 
@@ -748,7 +755,7 @@ async def _run_bounded(
                 prior = approved_usage(raw_usage)
                 mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
             elif isinstance(mapped, (InferencePrivacyError, InferenceBudgetExceededError)) and run_usage.requests:
-                prior = _generation_usage(run_usage)
+                prior = _generation_usage(run_usage, cache_read_missing=evidence.cache_read_missing)
                 if isinstance(mapped, InferenceBudgetExceededError):
                     prior = prior.model_copy(update={"requests": mapped.requests_sent})
                 mapped.usage = prior if mapped.usage is None else combine_inference_usage(prior, mapped.usage)
@@ -759,7 +766,12 @@ async def _run_bounded(
             if rejected is None and evidence.latest is not None:
                 _enrich_output_failure(mapped, evidence.latest)
             raise mapped from error
-    return result, approved_usage(raw_usage) if raw_usage else _generation_usage(result.usage)
+    usage = (
+        approved_usage(raw_usage)
+        if raw_usage
+        else _generation_usage(result.usage, cache_read_missing=evidence.cache_read_missing)
+    )
+    return result, usage
 
 
 class PydanticAIEmbeddingModel:
@@ -945,12 +957,16 @@ async def probe_pydantic_ai_model(
         raise mapped from error
 
 
-def _generation_usage(value: RunUsage) -> InferenceUsage:
+def _generation_usage(value: RunUsage, *, cache_read_missing: bool) -> InferenceUsage:
+    # The SDK adds known counts even when some responses omitted the field.
+    cache_read = None
+    if not cache_read_missing:
+        cache_read = value.cache_read_tokens or (0 if value.details.get("cache_read_tokens") == 0 else None)
     return InferenceUsage(
         requests=value.requests,
         input_tokens=value.input_tokens,
         output_tokens=value.output_tokens,
-        cache_read_tokens=value.cache_read_tokens or (0 if value.details.get("cache_read_tokens") == 0 else None),
+        cache_read_tokens=cache_read,
         cache_write_tokens=value.cache_write_tokens or None,
         reasoning_tokens=value.details.get("reasoning_tokens"),
         incomplete=value.input_tokens == 0 and value.output_tokens == 0,
