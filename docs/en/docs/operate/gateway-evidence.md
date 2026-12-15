@@ -128,8 +128,9 @@ their outputs, and MCP approval round trips are tool continuations; assistant me
 tools the provider already completed are assistant-only; a request with no user message and only system/developer
 items is empty. Clients and the gateway's own instruction append system/developer items after the user query, and
 such a tail does not hide that user turn. Classification itself reads no message content and adds no provider or Core
-request. Only a user turn queries Core for context; every other kind reuses the turn's prepared block when a replay
-entry exists and otherwise skips preparation and replay.
+request. A user turn can query Core for context. Other kinds normally reuse the prepared block or skip recall.
+A managed tool continuation with full history can prepare again when a previously admitted nonempty result
+approaches expiry or has expired. See [Gateway context injection](deploy-server.md#gateway-context-injection).
 
 `turn_kind` describes the shape of the request. A request can be both
 `user_turn` and `internal` when a host sends a user-shaped request that is not a turn.
@@ -137,7 +138,7 @@ entry exists and otherwise skips preparation and replay.
 The executor also emits one debug-level structured event per decision with a `turn_kind` field; raise `RUST_LOG` for
 the core crate to record it. Per-kind totals are process-local cumulative counters (`Executor::turn_counters()`) that
 cover every classified call, including requests that are not eligible for context injection. The skipped-preparation
-count covers calls eligible for injection whose tail is not a user turn and have no replay entry, and user
+count covers calls eligible for injection with a non-user tail that neither replay nor renew context, and user
 turns where follow-up disambiguation selected no recall. Counters reset on process restart and stay out of metric
 labels and per-record fields. A call that skips preparation this way
 sets `prepare_skipped` to `true`; a call that prepares or reuses a replay entry keeps it `false`.

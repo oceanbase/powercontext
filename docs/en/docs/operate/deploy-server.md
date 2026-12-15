@@ -209,7 +209,9 @@ Use a Gateway with clients trusted to select the Scopes available to its Core cr
 
 ### Gateway context injection
 
-When the gateway connects to the Core over UDS (`PC_GATEWAY_CORE_UDS`, the combined deployment), it injects prepared context by default into Chat and Responses requests that belong to a conversation. Within a conversation it prepares once per new user message and replays the exact result for the rest of that turn, such as an agent's tool loop.
+When the gateway connects to the Core over UDS (`PC_GATEWAY_CORE_UDS`, the combined deployment), it injects prepared context by default into Chat and Responses requests that belong to a conversation. It prepares context for a new user message and replays the result while valid during a tool loop.
+
+On managed routes, the Gateway appends two newlines and the prepared block to the last text part of the latest user message. Send the original history on each turn. The provider can then reuse the prefix through the original user text even when recall changes. Actual hits depend on the provider. For recall queries over 8,192 Unicode characters, the Gateway keeps the first 4,096 characters, a newline and the last 4,095 characters. The model still receives the full user text.
 
 On managed routes, concurrent user requests in one Gateway process share a single context preparation when the Scope, conversation identity, message history through the last user message and code injection setting match. Each request still has its own Core checks before sending and releasing, and its own model call. If preparation fails, waiting requests proceed without injection and a later request can try again.
 
@@ -228,9 +230,24 @@ When none of these headers supplies an ID, the gateway can identify a full-histo
 
 A request that carries `X-PowerContext-Turn: internal` is not a conversation turn: the gateway does not infer an ID, prepare, inject or replay context, does not add steering guidance, and does not capture the response as a turn. Managed routes still run the before-send check, and the gateway does not forward the header upstream. Only a single, case-insensitive `internal` is accepted; an empty, repeated or other value is rejected with `400 invalid_turn_header` instead of silently treating the request as a turn.
 
-The combined deployment default skips injection if no explicit or inferred ID is available and logs `context injection skipped: no conversation identity`. With `PC_GATEWAY_INJECTION=on`, requests with no ID prepare individually when they have a usable user message. `PC_GATEWAY_INJECTION=off` disables injection and `PC_GATEWAY_INJECTION_RESPONSES=off` disables it for Responses only. Standalone gateways (`PC_GATEWAY_CORE_BASE`) require `PC_GATEWAY_INJECTION=on`. An empty or failed preparation sends the request without injection. Only a user turn queries Core for context; later requests in the same turn reuse the prepared block instead of querying again, and a non-user tail with no replay identity is sent without recall. The gateway classifies every request tail for evidence and logs; see [Gateway call evidence](gateway-evidence.md#turn-classification).
+The combined deployment default skips injection if no explicit or inferred ID is available and logs `context injection skipped: no conversation identity`. With `PC_GATEWAY_INJECTION=on`, requests with no ID prepare individually when they have a usable user message. `PC_GATEWAY_INJECTION=off` disables injection and `PC_GATEWAY_INJECTION_RESPONSES=off` disables it for Responses only. Standalone gateways (`PC_GATEWAY_CORE_BASE`) require `PC_GATEWAY_INJECTION=on`. An empty or failed preparation sends the request without injection. A non-user tail without a matching replay identity skips recall. See [Gateway call evidence](gateway-evidence.md#turn-classification).
+
+**Long tool calls.** Managed replay lasts up to five minutes or until the Core binding expires, whichever comes first. A full-history tool continuation can renew an admitted, nonempty result in its last minute once it is at least a minute old. After expiry, the Gateway can recognize the turn for up to 30 more minutes using only its key and expiry metadata. It prepares again from the last user text, with no expired context, binding or rewritten query. Results can change. Concurrent continuations share preparation and each still goes through both Core checks. Eviction, restart and provider-managed history prevent this recovery.
 
 Set `PC_GATEWAY_INJECTION_CODE=on` to include code evidence from the Scope's code index in the prepared context; it is off by default and requires a configured repository for the Scope. When a replayed value no longer passes the check because a cited source changed (for example, the agent edited a cited file), the gateway discards that conversation's replay and prepares once more for the request instead of returning the withhold.
+
+### Check Gateway cache usage
+
+Send two turns through the same Gateway and run the command with the same `PC_GATEWAY_LISTEN` setting (default `127.0.0.1:8787`). It reads `/gateway/metrics` without a model request or API key. Counts cover the process since startup.
+
+```bash
+pc-gateway cache
+pc-gateway cache --json
+```
+
+- **Local replays** (`local.hit_replay`) include empty preparation results. A replay saves a Core lookup and says nothing about how many tokens the provider reused.
+- **Provider hits** (`provider.hit_rate`) count positive cache reads among complete main responses with known cache reads. Auxiliary calls are excluded.
+- **Cached input** (`provider.token_share`) divides cached tokens by input tokens for responses reporting both. **Usage coverage** (`provider.usage_coverage`) shows what fraction of complete main responses reported both. Missing data or an undefined ratio appears as `unknown` or JSON `null`.
 
 ### Gateway recall for follow-up requests
 
