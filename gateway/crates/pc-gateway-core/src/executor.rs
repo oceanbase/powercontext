@@ -865,6 +865,10 @@ where
                     }
                 },
             };
+            if let (Some((id, anchor)), Some(context)) = (replay, call.prepared_contexts.last()) {
+                self.replays
+                    .admit(&call.scope_id, id, anchor, &context.binding);
+            }
             evidence.record_admission(
                 call.prepared_contexts.len(),
                 call.prepared_contexts
@@ -1287,7 +1291,7 @@ where
         entry
     }
 
-    /// 用户回合准备并注入；非用户回合只复用本轮已准备的块，不发起新的查询。
+    /// 用户回合准备并注入；受管工具续写只在本轮已获准注入且证明即将或已经过期时重新准备。
     /// 有重放会话 ID 时：同一消息锚点（工具续写、重试）精确重放已准备的内容与绑定，不再检索；
     /// 新锚点（新的用户消息）准备一次。没有重放身份时每个用户回合各自准备，不继承任何旧注入，
     /// 因此没有重放身份的工具续写既不准备也不注入。
@@ -1304,15 +1308,25 @@ where
         execution: &Execution,
     ) {
         let mut leader = None;
+        let managed_prepare = !self.independent()
+            && replay.is_some()
+            && (policy.allows_prepare()
+                || (policy.kind == TurnKind::ToolContinuation
+                    && !call.internal
+                    && !references_provider_history(&call.request, renderer.message_list_key())));
         let cached = match replay {
-            Some((id, anchor)) if !self.independent() && policy.allows_prepare() => {
+            Some((id, anchor)) if managed_prepare => {
                 match self
                     .replays
-                    .managed_prepare(&call.scope_id, id, anchor)
+                    .managed_prepare(&call.scope_id, id, anchor, !policy.allows_prepare())
                     .await
                 {
                     ManagedPrepare::Replay(value) => Some(value),
-                    ManagedPrepare::Leader(guard) => {
+                    ManagedPrepare::Miss => None,
+                    ManagedPrepare::Leader(guard, rewrite) => {
+                        if rewrite.is_some() {
+                            policy.rewritten_query = rewrite;
+                        }
                         leader = Some(guard);
                         None
                     }
@@ -1327,7 +1341,7 @@ where
             Some((id, anchor)) => self.replays.get(&call.scope_id, id, anchor, now_ms()),
             None => None,
         };
-        if cached.is_none() && !policy.allows_prepare() {
+        if cached.is_none() && leader.is_none() && !policy.allows_prepare() {
             self.turn_counters.record_skipped_prepare();
             recording.prepare_skipped();
             recording.sink().record_prepare(PrepareResult::Skipped);
@@ -1412,10 +1426,7 @@ where
                             // This does not extend any expiry on a managed reuse binding.
                             u64::MAX
                         } else {
-                            expires_at
-                                .as_deref()
-                                .and_then(parse_rfc3339_ms)
-                                .map_or(now + MAX_REPLAY_MS, |at| at.min(now + MAX_REPLAY_MS))
+                            expires_at.map_or(now + MAX_REPLAY_MS, |at| at.min(now + MAX_REPLAY_MS))
                         };
                         self.replays.put_if_absent(
                             &call.scope_id,
@@ -1512,7 +1523,7 @@ where
         rewritten: bool,
         recording: &mut CallRecorder<'_>,
         execution: &Execution,
-    ) -> Option<(Option<PreparedBlock>, Option<String>)> {
+    ) -> Option<(Option<PreparedBlock>, Option<u64>)> {
         let evidence = recording.sink();
         if execution.checkpoint().is_err() {
             return None;
@@ -1533,7 +1544,7 @@ where
             .gate
             .prepare(PrepareContextRequest {
                 scope_id: call.scope_id.clone(),
-                query,
+                query: bounded_prepare_query(query),
                 max_bytes: 8192,
                 include_reuse: !self.independent(),
                 include_code: call.include_code,
@@ -1574,7 +1585,7 @@ where
                 return None;
             }
         };
-        let expires_at = prepared.expires_at().map(str::to_owned);
+        let expires_at = prepared.expires_at().and_then(parse_rfc3339_ms);
         let block = if self.independent() {
             match &prepared {
                 pc_gateway_types::PrepareContextResult::Plain(context)
@@ -1605,6 +1616,14 @@ where
                 _ => None,
             }
         };
+        if !self.independent() && block.is_some() && expires_at.is_none_or(|at| at <= now_ms()) {
+            evidence.record_prepare(PrepareResult::Failed);
+            if rewritten {
+                evidence.record_rewritten_prepare(PrepareResult::Failed, 0);
+            }
+            recording.prepare_failed();
+            return None;
+        }
         let result = if block.is_some() {
             PrepareResult::Prepared
         } else {
@@ -1633,63 +1652,49 @@ where
                 message.content = vec![serde_json::json!({"type": "input_text", "text": text})];
             }
         }
-        match message.content.as_slice() {
-            [serde_json::Value::String(s)] => {
-                let new_text = format!("{block}\n\n{s}");
-                message.content = vec![serde_json::Value::String(new_text)];
-            }
-            // typed parts：只修改第一个 text 部件注入记忆（不重复注入），
-            // 保留所有非文本部件（image_url 等）——移除非文本部件会让 Core
-            // 看不到不支持的内容（安全缺陷），重复注入会膨胀 payload（审计缺陷）。
-            parts if !parts.is_empty() => {
-                let first_text_idx = parts.iter().position(is_text_part);
-                let Some(text_idx) = first_text_idx else {
+        // On managed routes, keep the user's original text as the stable prefix.
+        // A later turn can reuse that prefix even if it recalls different memory.
+        let append = !self.independent();
+        let mut pointer = format!("/{list_key}/{index}/content");
+        let text = match message.content.as_mut_slice() {
+            [serde_json::Value::String(text)] => text,
+            parts => {
+                // Preserve images, opaque parts and metadata. Never inject twice.
+                let position = if append {
+                    parts.iter().rposition(is_text_part)
+                } else {
+                    parts.iter().position(is_text_part)
+                };
+                let Some(i) = position else {
                     return;
                 };
-                let text = parts[text_idx]
-                    .get("text")
-                    .and_then(|t| t.as_str())
-                    .unwrap_or("");
-                let new_parts: Vec<serde_json::Value> = parts
-                    .iter()
-                    .enumerate()
-                    .map(|(j, p)| {
-                        if j == text_idx {
-                            let mut np = p.clone();
-                            np["text"] = serde_json::json!(format!("{block}\n\n{text}"));
-                            np
-                        } else {
-                            p.clone() // 其余部件（含非第一个 text）原样保留
-                        }
-                    })
-                    .collect();
-                message.content = new_parts;
-                // typed parts 的 prepared_contexts 指针必须指向具体 text 部件
-                // （/messages/{i}/content 是纯字符串形态的指针，数组形态用
-                //  /messages/{i}/content/{j}/text——PC 契约的两种合法形态）。
-                call.prepared_contexts.push(PreparedContextLocation {
-                    binding: binding.to_string(),
-                    location: ModelJsonTextLocation {
-                        schema: pc_gateway_types::MODEL_JSON_TEXT_LOCATION_SCHEMA.to_string(),
-                        pointer: format!("/{list_key}/{index}/content/{text_idx}/text"),
-                        start_byte: 0,
-                        end_byte: block.len() as u64,
-                    },
-                });
-                return;
+                let Some(serde_json::Value::String(text)) = parts[i].get_mut("text") else {
+                    return;
+                };
+                pointer.push_str(&format!("/{i}/text"));
+                text
             }
-            _ => return,
-        }
+        };
+        let start_byte = if append {
+            text.push_str("\n\n");
+            let start = text.len() as u64;
+            text.push_str(block);
+            start
+        } else {
+            *text = format!("{block}\n\n{text}");
+            0
+        };
         call.prepared_contexts.push(PreparedContextLocation {
             binding: binding.to_string(),
             location: ModelJsonTextLocation {
                 schema: pc_gateway_types::MODEL_JSON_TEXT_LOCATION_SCHEMA.to_string(),
-                pointer: format!("/{list_key}/{index}/content"),
-                start_byte: 0,
-                end_byte: block.len() as u64,
+                pointer,
+                start_byte,
+                end_byte: start_byte + block.len() as u64,
             },
         });
     }
+
     /// P1-3：降级直通用 pristine 请求（不含注入）重新渲染再发送。
     async fn degraded_send<R: WireRenderer>(
         &self,
@@ -1939,6 +1944,23 @@ fn classify_gate_error(e: GateError) -> String {
         GateError::Malformed(_) => "malformed_gate_response".into(),
         GateError::GateRejected(rejection) => format!("gate rejected: HTTP {}", rejection.status),
     }
+}
+
+// The Core prepare query is limited to 8192 Unicode characters, independently
+// of its output byte budget. Keep both the task introduction and the question
+// following a long paste. The model request and its replay anchor stay intact.
+fn bounded_prepare_query(mut query: String) -> String {
+    const LIMIT: usize = 8192;
+    const HEAD: usize = LIMIT / 2;
+    const TAIL: usize = LIMIT - HEAD - 1; // one newline between segments
+    if query.len() > LIMIT && query.chars().nth(LIMIT).is_some() {
+        let head = query.char_indices().nth(HEAD);
+        let tail = query.char_indices().rev().nth(TAIL - 1);
+        if let (Some((start, _)), Some((end, _))) = (head, tail) {
+            query.replace_range(start..end, "\n");
+        }
+    }
+    query
 }
 
 fn last_user_text(request: &CanonicalRequest) -> Option<String> {

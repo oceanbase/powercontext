@@ -28,7 +28,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::{watch, Mutex as AsyncMutex};
+use tokio::time::Instant;
 type TurnKey = (String, String, u64);
 
 struct ActiveStream {
@@ -185,6 +187,10 @@ const MAX_ENTRIES: usize = 1024;
 const MAX_ANCHORS_PER_CONVERSATION: usize = 8;
 /// 单个准备结果的最长保留时间；复用绑定更早到期时以绑定为准。
 pub(crate) const MAX_REPLAY_MS: u64 = 5 * 60 * 1000;
+// Preserve only the turn key after expiry, under the same replay entry limits.
+const MAX_RECOVERY_MS: u64 = 30 * 60 * 1000;
+// One Core send-validity interval. Never renew a just-issued short proof.
+const RENEW_MS: u64 = 60 * 1000;
 
 /// 一次准备的结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -201,8 +207,38 @@ struct Entry {
     /// `None` 表示 Core 返回空上下文：同样复用，不重复检索。
     prepared: Option<PreparedBlock>,
     expires_ms: u64,
+    stored_at: Instant,
+    admitted: bool,
     pending: HashSet<Option<u64>>,
     omitted_model: Option<u64>,
+}
+
+impl Entry {
+    fn recovery_marker(&self) -> bool {
+        self.admitted && self.prepared.is_none()
+    }
+
+    fn retain(&mut self, now_ms: u64, now: Instant) -> bool {
+        if self.expires_ms == u64::MAX {
+            return true; // Independent snapshots end with the turn.
+        }
+        let age = now.saturating_duration_since(self.stored_at);
+        if self.expires_ms > now_ms && age < Duration::from_millis(MAX_REPLAY_MS) {
+            return true;
+        }
+        self.prepared = None; // Drop text, binding and any rewritten query together.
+        self.admitted
+            && now_ms < self.expires_ms.saturating_add(MAX_RECOVERY_MS)
+            && age < Duration::from_millis(MAX_REPLAY_MS + MAX_RECOVERY_MS)
+    }
+
+    fn needs_renewal(&self, now_ms: u64) -> bool {
+        let age_ms = self.stored_at.elapsed().as_millis() as u64;
+        self.admitted
+            && age_ms >= RENEW_MS
+            && (self.expires_ms <= now_ms.saturating_add(RENEW_MS)
+                || age_ms >= MAX_REPLAY_MS - RENEW_MS)
+    }
 }
 
 #[derive(Default)]
@@ -215,7 +251,8 @@ pub(crate) struct ReplayCache {
 
 pub(crate) enum ManagedPrepare<'a> {
     Replay(Option<PreparedBlock>),
-    Leader(Preparation<'a>),
+    Leader(Preparation<'a>, Option<String>),
+    Miss,
     Failed,
 }
 
@@ -360,23 +397,42 @@ impl ReplayCache {
         scope: &str,
         id: &str,
         anchor: u64,
+        continuation_only: bool,
     ) -> ManagedPrepare<'_> {
         loop {
             let mut waiting = {
                 let mut pending = lock(&self.preparing);
-                if let Some(hit) = self.get(scope, id, anchor, crate::executor::now_ms()) {
-                    return ManagedPrepare::Replay(hit);
+                let mut entries = lock(&self.entries);
+                let now_ms = crate::executor::now_ms();
+                let mut query = None;
+                match Self::lookup(&mut entries, scope, id, anchor, now_ms) {
+                    Some(entry) if !entry.recovery_marker() => {
+                        if !continuation_only || !entry.needs_renewal(now_ms) {
+                            return ManagedPrepare::Replay(entry.prepared.clone());
+                        }
+                        // Keep the original until a renewal succeeds or it expires.
+                        // Cancellation must not change the next tool's recall query.
+                        query = entry
+                            .prepared
+                            .as_ref()
+                            .and_then(|p| p.rewritten_query.clone());
+                    }
+                    None if continuation_only => return ManagedPrepare::Miss,
+                    _ => {}
                 }
                 let key = (scope.to_owned(), id.to_owned(), anchor);
                 if let Some(signal) = pending.get(&key) {
                     signal.subscribe()
                 } else {
                     pending.insert(key.clone(), watch::Sender::new(()));
-                    return ManagedPrepare::Leader(Preparation {
-                        cache: self,
-                        key,
-                        failed: false,
-                    });
+                    return ManagedPrepare::Leader(
+                        Preparation {
+                            cache: self,
+                            key,
+                            failed: false,
+                        },
+                        query,
+                    );
                 }
             };
             // Success and cancellation both close the channel. Never retain a
@@ -395,14 +451,41 @@ impl ReplayCache {
         anchor: u64,
         now_ms: u64,
     ) -> Option<Option<PreparedBlock>> {
-        let mut entries = lock(&self.entries);
-        entries.retain(|e| e.expires_ms > now_ms);
-        entries
-            .iter()
-            .find(|e| {
-                e.scope_id == scope_id && e.conversation_id == conversation_id && e.anchor == anchor
-            })
-            .map(|e| e.prepared.clone())
+        Self::lookup(
+            &mut lock(&self.entries),
+            scope_id,
+            conversation_id,
+            anchor,
+            now_ms,
+        )
+        .filter(|e| !e.recovery_marker())
+        .map(|e| e.prepared.clone())
+    }
+
+    fn lookup<'a>(
+        entries: &'a mut VecDeque<Entry>,
+        scope_id: &str,
+        conversation_id: &str,
+        anchor: u64,
+        now_ms: u64,
+    ) -> Option<&'a mut Entry> {
+        let now = Instant::now();
+        entries.retain_mut(|e| e.retain(now_ms, now));
+        entries.iter_mut().find(|e| {
+            e.scope_id == scope_id && e.conversation_id == conversation_id && e.anchor == anchor
+        })
+    }
+
+    // Only an actual, admitted injection can make a future tool call eligible.
+    pub(crate) fn admit(&self, scope: &str, id: &str, anchor: u64, binding: &str) {
+        if let Some(entry) = lock(&self.entries).iter_mut().find(|entry| {
+            entry.scope_id == scope && entry.conversation_id == id && entry.anchor == anchor
+        }) {
+            entry.admitted |= entry
+                .prepared
+                .as_ref()
+                .is_some_and(|p| p.binding == binding);
+        }
     }
 
     pub(crate) fn omit(&self, scope: &str, id: &str, anchor: u64) {
@@ -437,8 +520,8 @@ impl ReplayCache {
         });
     }
 
-    /// 写入一个锚点的结果（put-if-absent）：已有同一锚点时保留先写入的值并返回它，保证同一锚点只有
-    /// 一种注入内容。同一会话的不同锚点并存、不互相替换，上一回合迟到完成的准备不会挤掉当前回合。
+    /// 同一锚点保留先写入的值，只有唯一的受管续期请求能替换即将过期的结果或过期标记。
+    /// 同一会话的不同锚点并存，上一回合迟到完成的准备不会挤掉当前回合。
     pub(crate) fn put_if_absent(
         &self,
         scope_id: &str,
@@ -470,7 +553,11 @@ impl ReplayCache {
         if let Some(index) = entries.iter().position(|e| {
             e.scope_id == scope_id && e.conversation_id == conversation_id && e.anchor == anchor
         }) {
-            return &mut entries[index];
+            let current = &entries[index];
+            if !current.recovery_marker() && !current.needs_renewal(crate::executor::now_ms()) {
+                return &mut entries[index];
+            }
+            entries.remove(index);
         }
         let same_conversation =
             |e: &Entry| e.scope_id == scope_id && e.conversation_id == conversation_id;
@@ -488,6 +575,8 @@ impl ReplayCache {
             anchor,
             prepared,
             expires_ms,
+            stored_at: Instant::now(),
+            admitted: false,
             pending: HashSet::new(),
             omitted_model: None,
         });
@@ -526,6 +615,63 @@ mod tests {
             "the oldest entry is evicted"
         );
         assert_eq!(cache.get("s", &format!("c{MAX_ENTRIES}"), 1, 0), Some(None));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expiry_preserves_only_a_bounded_admitted_turn_key() {
+        let cache = ReplayCache::default();
+        let now = crate::executor::now_ms();
+        let mut prepared = block("private").unwrap();
+        prepared.rewritten_query = Some("rewrite".into());
+        cache.put_if_absent("s", "c", 1, Some(prepared), now + 30_000);
+        cache.admit("s", "c", 1, "b");
+        cache.put_if_absent("s", "c", 2, None, now + 30_000);
+        cache.put_if_absent("s", "c", 3, block("unapproved"), now + 30_000);
+        assert!(matches!(
+            cache.managed_prepare("s", "c", 1, true).await,
+            ManagedPrepare::Replay(Some(_))
+        ));
+        assert_eq!(cache.get("s", "c", 1, now + 30_000), None);
+        for anchor in [2, 3] {
+            assert!(matches!(
+                cache.managed_prepare("s", "c", anchor, true).await,
+                ManagedPrepare::Miss
+            ));
+        }
+        assert!(matches!(
+            cache.managed_prepare("s", "c", 1, true).await,
+            ManagedPrepare::Leader(_, None)
+        ));
+        assert_eq!(cache.get("s", "c", 1, now + 30_000 + MAX_RECOVERY_MS), None);
+        assert!(matches!(
+            cache.managed_prepare("s", "c", 1, true).await,
+            ManagedPrepare::Miss
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_renewal_keeps_the_rewrite_only_until_expiry() {
+        let cache = ReplayCache::default();
+        let mut prepared = block("private").unwrap();
+        prepared.rewritten_query = Some("rewrite".into());
+        cache.put_if_absent(
+            "s",
+            "c",
+            1,
+            Some(prepared),
+            crate::executor::now_ms() + MAX_REPLAY_MS,
+        );
+        cache.admit("s", "c", 1, "b");
+        tokio::time::advance(Duration::from_secs(241)).await;
+        for _ in 0..2 {
+            assert!(matches!(cache.managed_prepare("s", "c", 1, true).await,
+                ManagedPrepare::Leader(_, Some(q)) if q == "rewrite"));
+        }
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert!(matches!(
+            cache.managed_prepare("s", "c", 1, true).await,
+            ManagedPrepare::Leader(_, None)
+        ));
     }
 
     #[test]

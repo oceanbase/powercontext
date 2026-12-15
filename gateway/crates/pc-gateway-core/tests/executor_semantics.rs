@@ -1556,24 +1556,11 @@ async fn injects_block_and_declares_exact_location() {
     // 检索词 = 最后一条 user 消息文本
     assert_eq!(gate.prepare_queries.lock().unwrap()[0], "hello");
 
-    // 载荷：标准块位于 user 消息头部
-    let seen = gate.seen.lock().unwrap().clone();
-    let payload = &seen[0].1;
-    let v: serde_json::Value = serde_json::from_str(
-        &format!("{{\"inner\":{payload}}}").replace("\"inner\":{", "\"inner\":"),
-    )
-    .unwrap_or(serde_json::Value::Null);
-    let _ = v;
-    let msg_text = extract_user_text(payload);
-    assert!(
-        msg_text.starts_with("BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1"),
-        "块必须在头部: {msg_text}"
-    );
-    assert!(msg_text.contains("网关必须无策略"));
-    assert!(msg_text.ends_with("hello"));
-
-    // 区间声明：binding 原样、字节长度 = 块的 UTF-8 字节数（中文≠字符数）
-    let declared = gate.prepared_seen.lock().unwrap().clone();
+    let seen = gate.seen.lock().unwrap();
+    let msg_text = extract_user_text(&seen[0].1);
+    let block = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n{\"items\":[{\"content\":\"网关必须无策略\"}]}\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1";
+    assert_eq!(msg_text, format!("hello\n\n{block}"));
+    let declared = gate.prepared_seen.lock().unwrap();
     assert_eq!(declared[0].len(), 1);
     let loc = &declared[0][0];
     assert_eq!(loc.binding, "opaque-binding");
@@ -1582,10 +1569,44 @@ async fn injects_block_and_declares_exact_location() {
         loc.location.schema,
         "powercontext.model-json-text-location.v1"
     );
-    assert_eq!(loc.location.start_byte, 0);
-    let block = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n{\"items\":[{\"content\":\"网关必须无策略\"}]}\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1";
-    assert_eq!(loc.location.end_byte as usize, block.len());
+    assert_eq!(loc.location.start_byte as usize, "hello\n\n".len());
+    assert_eq!(loc.location.end_byte as usize, msg_text.len());
+    assert_eq!(&msg_text[loc.location.start_byte as usize..], block);
     assert_eq!(transport.sends.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn long_user_input_bounds_only_the_recall_query() {
+    let (executor, renderer, transport, gate) =
+        harness(allow_runs(2), vec![raw_response(), raw_response()], 2);
+    gate.prepare_queue.lock().unwrap().extend([
+        Ok(reuse_result("historical data")),
+        Ok(reuse_result("historical data")),
+    ]);
+    let head = "甲".repeat(4096);
+    let tail = "🧪".repeat(4095);
+    let at_limit = format!("{head}X{tail}");
+    let over_limit = format!("{head}XY{tail}");
+    let r = RendererRef(renderer);
+    for prompt in [&at_limit, &over_limit] {
+        let mut c = call();
+        c.inject_context = true;
+        c.request.messages[0].content = vec![serde_json::json!(prompt)];
+        let outcome = executor
+            .run(request_control(), c, &r, &NoopEvidenceSink)
+            .await;
+        assert!(matches!(outcome, ManagedOutcome::Released { .. }));
+        let sent = transport.sends.lock().unwrap();
+        let body = std::str::from_utf8(sent.last().unwrap()).unwrap();
+        assert_eq!(
+            extract_user_text(body),
+            format!("{prompt}\n\nhistorical data")
+        );
+    }
+    assert_eq!(
+        *gate.prepare_queries.lock().unwrap(),
+        [at_limit, format!("{head}\n{tail}")]
+    );
 }
 
 #[tokio::test]
@@ -1644,7 +1665,7 @@ async fn responses_injection_targets_input_text_and_declares_input_pointer() {
     // 声明的指针在送检的 Responses 请求体中指向注入的字节。
     let declared = gate.prepared_seen.lock().unwrap().clone();
     let loc = &declared[0][0].location;
-    assert_eq!(loc.pointer, "/input/1/content/0/text");
+    assert_eq!(loc.pointer, "/input/1/content/1/text");
     let seen = gate.seen.lock().unwrap().clone();
     let body: serde_json::Value = serde_json::from_str(&seen[0].1).unwrap();
     let text = body.pointer(&loc.pointer).and_then(|v| v.as_str()).unwrap();
@@ -1652,9 +1673,9 @@ async fn responses_injection_targets_input_text_and_declares_input_pointer() {
         &text.as_bytes()[loc.start_byte as usize..loc.end_byte as usize],
         block.as_bytes()
     );
-    assert!(text.ends_with("Fix the bug"));
+    assert_eq!(text, format!("in util.py\n\n{block}"));
     // 其他部件与 developer 条目不变。
-    assert_eq!(body["input"][1]["content"][1]["text"], "in util.py");
+    assert_eq!(body["input"][1]["content"][0]["text"], "Fix the bug");
     assert_eq!(body["input"][0]["role"], "developer");
     assert_eq!(transport.sends.lock().unwrap().len(), 1);
 }
@@ -1698,7 +1719,7 @@ async fn responses_string_content_uses_a_supported_location_only_when_injected()
             assert_eq!(loc.pointer, "/input/0/content/0/text");
             assert_eq!(body["input"][0]["content"][0]["type"], "input_text");
             let text = body.pointer(&loc.pointer).unwrap().as_str().unwrap();
-            assert_eq!(text, format!("{block}\n\n{user_text}"));
+            assert_eq!(text, format!("{user_text}\n\n{block}"));
             assert_eq!(
                 &text.as_bytes()[loc.start_byte as usize..loc.end_byte as usize],
                 block.as_bytes()
@@ -2609,7 +2630,6 @@ async fn mixed_content_preserves_non_text_parts_during_injection() {
 
 #[tokio::test]
 async fn multi_text_parts_memory_injected_only_once() {
-    // AlexStocks P2：两个 text 部件 → 记忆块只出现在第一个，不重复。
     let (executor, renderer, transport, gate) = harness(
         vec![
             Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
@@ -2635,13 +2655,22 @@ async fn multi_text_parts_memory_injected_only_once() {
         )
         .await;
 
-    // 上游载荷：记忆块只出现一次（第一个 text 部件），第二个 text 不注入
     let sent = &transport.sends.lock().unwrap()[0];
     let sent_str = String::from_utf8(sent.to_vec()).unwrap();
     let count = sent_str.matches("UNIQUE_MARKER_XYZ").count();
     assert_eq!(count, 1, "记忆块必须只出现一次，实际出现 {count} 次");
-    assert!(sent_str.contains("第一段"));
-    assert!(sent_str.contains("第二段"));
+    let body: serde_json::Value = serde_json::from_str(&sent_str).unwrap();
+    let parts = &body["messages"][0]["content"];
+    assert_eq!(parts[0]["text"], "第一段");
+    assert_eq!(parts[1]["text"], "第二段\n\nUNIQUE_MARKER_XYZ");
+    let declared = gate.prepared_seen.lock().unwrap();
+    let location = &declared[0][0].location;
+    assert_eq!(location.pointer, "/messages/0/content/1/text");
+    assert_eq!(location.start_byte as usize, "第二段\n\n".len());
+    assert_eq!(
+        location.end_byte as usize,
+        "第二段\n\nUNIQUE_MARKER_XYZ".len()
+    );
     assert!(sent_str.contains("image_url"), "非文本部件保留");
 }
 
@@ -2817,7 +2846,7 @@ async fn run_tool_loop(responses: bool) {
             .unwrap()
             .as_str()
             .unwrap();
-        assert!(text.starts_with(block));
+        assert_eq!(text, format!("hello\n\n{block}"));
     }
     // 新的用户消息开始新回合：重新准备一次。
     let c = tool_loop_call("next question", 0, responses);
@@ -3216,6 +3245,134 @@ async fn a_replayed_tool_continuation_is_not_skipped() {
             skipped_prepare: 0,
         }
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn expired_managed_injection_is_reprepared_once_for_concurrent_tools() {
+    let (executor, renderer, transport, gate) =
+        harness(allow_runs(3), (0..3).map(|_| raw_response()).collect(), 2);
+    let mut fresh = reuse_result("fresh-memory");
+    if let PrepareContextResult::WithReuse { reuse, .. } = &mut fresh {
+        reuse.binding = "fresh-proof".into();
+    }
+    gate.prepare_queue
+        .lock()
+        .unwrap()
+        .extend([Ok(reuse_result("old-memory")), Ok(fresh)]);
+    let r = RendererRef(renderer);
+    let run = |step| {
+        executor.run(
+            request_control(),
+            tool_loop_call("hello", step, false),
+            &r,
+            &NoopEvidenceSink,
+        )
+    };
+    assert!(matches!(run(0).await, ManagedOutcome::Released { .. }));
+    tokio::time::advance(std::time::Duration::from_secs(301)).await;
+    let hold = Arc::new(tokio::sync::Notify::new());
+    gate.prepare_holds
+        .lock()
+        .unwrap()
+        .push_back(Some(hold.clone()));
+    let (a, b, _) = tokio::join!(biased; run(1), run(2), async {
+        assert_eq!(*gate.prepare_queries.lock().unwrap(), ["hello", "hello"]);
+        assert_eq!(transport.sends.lock().unwrap().len(), 1);
+        hold.notify_one();
+    });
+    assert!(matches!(a, ManagedOutcome::Released { .. }));
+    assert!(matches!(b, ManagedOutcome::Released { .. }));
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
+    assert_eq!(gate.seen.lock().unwrap().len(), 6);
+    let checked = sends(&gate);
+    assert_eq!(checked.len(), 3);
+    for (body, contexts) in &checked[1..] {
+        assert!(body.contains("fresh-memory") && !body.contains("old-memory"));
+        assert_eq!(contexts[0].binding, "fresh-proof");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_the_original_full_history_tool_turn_can_recover_after_expiry() {
+    let (executor, _, _, gate) =
+        harness(allow_runs(8), (0..8).map(|_| raw_response()).collect(), 2);
+    let mut stale = reuse_result("already-expired");
+    if let PrepareContextResult::WithReuse { reuse, .. } = &mut stale {
+        reuse.expires_at = "2000-01-01T00:00:00Z".into();
+    }
+    gate.prepare_queue.lock().unwrap().extend([
+        Ok(reuse_result("old-memory")),
+        Err(GateError::GateUnavailable("down".into())),
+        Ok(stale),
+        Ok(reuse_result("fresh-memory")),
+    ]);
+    let run = |c| {
+        executor.run(
+            request_control(),
+            c,
+            &pc_gateway_protocol::OpenAiResponsesRenderer,
+            &NoopEvidenceSink,
+        )
+    };
+    assert!(matches!(
+        run(tool_loop_call("hello", 0, true)).await,
+        ManagedOutcome::Released { .. }
+    ));
+    tokio::time::advance(std::time::Duration::from_secs(301)).await;
+    let tool = || tool_loop_call("hello", 1, true);
+    let mut other_scope = tool();
+    other_scope.scope_id = "other".into();
+    let mut other_session = tool();
+    other_session.conversation_id = Some("other".into());
+    let other_anchor = tool_loop_call("another question", 1, true);
+    let mut partial = tool();
+    partial.request.previous_response_id = Some("resp_123".into());
+    for c in [other_scope, other_session, other_anchor, partial] {
+        assert!(matches!(run(c).await, ManagedOutcome::Released { .. }));
+    }
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+    // A failed renewal does not revive the old proof or prevent the next tool trying again.
+    for _ in 0..3 {
+        assert!(matches!(run(tool()).await, ManagedOutcome::Released { .. }));
+    }
+    assert_eq!(
+        *gate.prepare_queries.lock().unwrap(),
+        ["hello", "hello", "hello", "hello"]
+    );
+    let checked = sends(&gate);
+    assert!(checked[1..7]
+        .iter()
+        .all(|(_, contexts)| contexts.is_empty()));
+    assert!(checked[7].0.contains("fresh-memory"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn managed_tools_renew_in_the_last_minute_and_stop_after_the_recovery_window() {
+    let (executor, renderer, _, gate) =
+        harness(allow_runs(5), (0..5).map(|_| raw_response()).collect(), 2);
+    gate.prepare_queue.lock().unwrap().extend([
+        Ok(reuse_result("first-memory")),
+        Ok(reuse_result("second-memory")),
+    ]);
+    let r = RendererRef(renderer);
+    for (step, seconds) in [0, 239, 2, 1, 35 * 60].into_iter().enumerate() {
+        tokio::time::advance(std::time::Duration::from_secs(seconds)).await;
+        let result = executor
+            .run(
+                request_control(),
+                tool_loop_call("hello", step, false),
+                &r,
+                &NoopEvidenceSink,
+            )
+            .await;
+        assert!(matches!(result, ManagedOutcome::Released { .. }));
+    }
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
+    let checked = sends(&gate);
+    assert!(checked[1].0.contains("first-memory"));
+    assert!(checked[2].0.contains("second-memory"));
+    assert!(checked[3].0.contains("second-memory"));
+    assert!(checked[4].1.is_empty());
 }
 
 #[tokio::test]
