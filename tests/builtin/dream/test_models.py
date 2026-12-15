@@ -16,12 +16,14 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from pydantic import ValidationError
 
 from powercontext.artifacts import ArtifactRef
 from powercontext.builtin.catalog_changes.models import TagDreamTarget, TagTarget
-from powercontext.builtin.dream.models import CreateDreamRunRequest
+from powercontext.builtin.dream.models import DREAM_PLAN_TYPES, CreateDreamRunRequest, DreamPlan
 from powercontext.sources import SourceRef
 
 
@@ -152,3 +154,25 @@ def test_revise_tags_has_no_separate_twenty_artifact_limit() -> None:
 
     assert len(request.artifacts) == 21
     assert len(request.sources) == 11
+
+
+def test_each_operation_uses_a_narrow_output_schema() -> None:
+    full_schema = len(json.dumps(DreamPlan.model_json_schema()))
+
+    assert set(DREAM_PLAN_TYPES) == {
+        "refine_experience",
+        "derive_skill",
+        "revise_skill",
+        "revise_profile",
+        "revise_memory",
+        "revise_topic_memory",
+        "refresh_handoff",
+        "revise_prompt",
+        "revise_tags",
+    }
+    for operation, plan_type in DREAM_PLAN_TYPES.items():
+        assert issubclass(plan_type, DreamPlan)
+        assert len(json.dumps(plan_type.model_json_schema())) < full_schema, operation
+
+    revise_profile = json.dumps(DREAM_PLAN_TYPES["revise_profile"].model_json_schema())
+    assert "AtomicMemoryContent" not in revise_profile

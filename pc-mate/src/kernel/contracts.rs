@@ -73,8 +73,9 @@ pub trait Gatekeeper {
     /// Whether the current policy still holds a authority, for example before an ended work_item
     /// resumes.
     fn revalidate(&self, authority: &Authority) -> bool;
-    /// Whether an inferred candidate may be accepted on the rules its assessment matched.
-    fn admits_inferred(&self, rules: &[String]) -> bool;
+    /// Whether an inferred candidate may be accepted on the rules its assessment matched, acting
+    /// in `scope`.
+    fn admits_inferred(&self, rules: &[String], scope: &str) -> bool;
     /// How long an reviewer may take before an judgement is recorded as unavailable.
     fn judgement_timeout(&self) -> Duration;
 }

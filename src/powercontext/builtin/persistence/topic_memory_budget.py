@@ -27,13 +27,13 @@ from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryGe
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import GenerationConflictError
+from powercontext.builtin.persistence.processing import lock_source_head
 from powercontext.builtin.persistence.supervision import (
     ArtifactProcessingFence,
     ArtifactProcessingLeaseRepository,
     database_utc_now,
 )
 from powercontext.builtin.persistence.tables import (
-    SOURCE_JOURNAL_HEADS_TABLE,
     TOPIC_MEMORY_WORK_BLOCKS_TABLE,
     TOPIC_MEMORY_WORK_BUDGETS_TABLE,
 )
@@ -53,9 +53,9 @@ MAX_TOPIC_MEMORY_WORK_TOKENS = 64_000_000
 # measured against the *generated* proposals' secondary candidates, so the next
 # generation can be narrow enough to fit the stage limit. Invalid generated content
 # must leave the Window pending, and a fresh bounded attempt may generate valid content.
-# Such a code is kept on the row for diagnosis but must not end the frontier: the window
-# that hit it is the only way forward for every later Source in the Scope. The ceilings
-# above still bound how many retries it may spend.
+# Such a code is kept on the row for diagnosis until the next attempt begins, but must
+# not end the frontier: the window that hit it is the only way forward for every later
+# Source in the Scope. The ceilings above still bound how many retries it may spend.
 RECOVERABLE_TOPIC_MEMORY_REJECTIONS = frozenset({
     "related_history_limit",
     "invalid_topic_placeholder",
@@ -88,8 +88,9 @@ def exhausted_reason(row: Mapping[Any, Any]) -> str:
     if code and code not in RECOVERABLE_TOPIC_MEMORY_REJECTIONS:
         return code
     if _spent_attempts(row) >= MAX_TOPIC_MEMORY_WORK_ATTEMPTS:
-        # Name the rejection that kept recurring; the ceiling only says how many
-        # attempts were spent on it.
+        # A recoverable code survives only the attempt that recorded it (``begin``
+        # clears it), so it is named only when the final attempt ended with it;
+        # the ceiling only says how many attempts were spent on it.
         return code or "window_attempt_limit"
     if row["requests"] >= MAX_TOPIC_MEMORY_WORK_REQUESTS or row["tokens"] >= MAX_TOPIC_MEMORY_WORK_TOKENS:
         return "window_provider_budget_exceeded"
@@ -172,11 +173,7 @@ async def record_topic_memory_work_failure(
     connection: AsyncConnection, scope_id: str, binding_name: str, error_code: str, *, attempt_id: str | None = None
 ) -> None:
     """Settle a failed attempt after Worker exit without changing its allowance."""
-    await connection.execute(
-        update(SOURCE_JOURNAL_HEADS_TABLE)
-        .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == scope_id)
-        .values(position=SOURCE_JOURNAL_HEADS_TABLE.c.position)
-    )
+    await lock_source_head(connection, scope_id)
     cursor = await SourceCursorRepository().load(connection, scope_id, binding_name, for_update=True)
     row = await load_topic_memory_work_budget(
         connection, scope_id, binding_name, 0 if cursor is None else cursor.cursor.sequence, for_update=True
@@ -246,13 +243,7 @@ class TopicMemoryWorkBudget:
         )
 
     async def _lock(self, connection: AsyncConnection) -> None:
-        await ArtifactProcessingLeaseRepository().require_fence(connection, self.fence)
-        # Same lock order as publication. This also starts SQLite's write txn.
-        await connection.execute(
-            update(SOURCE_JOURNAL_HEADS_TABLE)
-            .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == self.scope_id)
-            .values(position=SOURCE_JOURNAL_HEADS_TABLE.c.position)
-        )
+        await ArtifactProcessingLeaseRepository().lock_source_window(connection, self.fence, self.scope_id)
         cursor = await SourceCursorRepository().load(connection, self.scope_id, self.binding_name, for_update=True)
         if (0 if cursor is None else cursor.cursor.sequence) != self.source_after or (
             None if cursor is None else cursor.generation
@@ -286,6 +277,8 @@ class TopicMemoryWorkBudget:
             elif reason := exhausted_reason(row):
                 await connection.execute(update(table).where(*self._key()).values(failure_code=reason))
             else:
+                # Not exhausted, so any recorded code is recoverable: it described the
+                # previous attempt, and the new attempt must earn its own.
                 await connection.execute(
                     update(table)
                     .where(*self._key())
@@ -293,6 +286,7 @@ class TopicMemoryWorkBudget:
                         attempts=_spent_attempts(row) + 1,
                         attempt_id=self.attempt_id,
                         source_through=max(self.source_through, row["source_through"]),
+                        failure_code="",
                     )
                 )
             if not reason:

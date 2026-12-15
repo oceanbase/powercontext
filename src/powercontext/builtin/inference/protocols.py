@@ -16,9 +16,11 @@
 
 from __future__ import annotations
 
+from collections.abc import MutableMapping
 from typing import TYPE_CHECKING, Protocol, TypeVar, runtime_checkable
 
-from powercontext.builtin.inference.models import EmbeddingResult, GenerationResult
+from powercontext.builtin.inference.errors import InvalidInferenceOutputError
+from powercontext.builtin.inference.models import EmbeddingResult, EmbeddingVector, GenerationResult
 
 if TYPE_CHECKING:
     from powercontext.builtin.artifacts.memory.models import EmbeddingProfile
@@ -63,3 +65,23 @@ async def embed_query(model: EmbeddingModel, texts: tuple[str, ...], /) -> Embed
     if isinstance(model, QueryEmbeddingModel):
         return await model.embed_query(texts)
     return await model.embed(texts)
+
+
+async def embed_unique(
+    model: EmbeddingModel,
+    texts: tuple[str, ...],
+    *,
+    query: bool = False,
+    cache: MutableMapping[str, EmbeddingVector] | None = None,
+) -> EmbeddingResult:
+    """Embed each uncached text once and return vectors in input order."""
+
+    vectors = {} if cache is None else cache
+    missing = tuple(dict.fromkeys(text for text in texts if text not in vectors))
+    if not missing:
+        return EmbeddingResult(vectors=tuple(vectors[text] for text in texts))
+    result = await (embed_query(model, missing) if query else model.embed(missing))
+    if len(result.vectors) != len(missing):
+        raise InvalidInferenceOutputError("embed", "embedding model did not return one vector per input")
+    vectors.update(zip(missing, result.vectors, strict=True))
+    return EmbeddingResult(vectors=tuple(vectors[text] for text in texts), usage=result.usage)

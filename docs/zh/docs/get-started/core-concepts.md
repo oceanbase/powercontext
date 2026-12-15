@@ -5,126 +5,106 @@ description: 了解 PowerContext 如何组织证据、长期上下文、经过�
 
 # 核心概念
 
-PowerContext 使用一组领域值组织项目证据和可复用上下文。Source 保留发生过的事实，带 Revision 的 Artifact 保留经过
-选择的结果，`PreparedContext` 为一次 Agent turn 提供有界视图。每个值都属于某个 scope。
+PowerContext 通过三类核心对象组织项目证据与可复用上下文：Source 保存发生过的原始事实，带 Revision 的 Artifact 保存提炼后的结果，`PreparedContext` 为单轮 Agent 调用提供按字节预算裁剪的临时上下文。所有对象均归属于具体的 Scope。
 
 ## Scope 是隔离边界
 
-每个内容操作都使用 `scope_id`。Scope 选择相互隔离的 Source journal、Memory 生命周期、Candidate inbox、Handoff
-history 和相关 runtime state。Scope ID 是 Server 生成的不透明标识。Integration 解析显式 Scope、持久 binding 或
-Server 默认 Scope；代码库、路径、session 和 Agent identity 只是 binding 输入，不是 Scope ID。
+每次内容操作都需要指定 `scope_id`：
 
-Scope ID 只选择数据，不证明用户身份，不授予工具访问权，也不提供执行授权。
+- **隔离范围**：Scope 隔离各自独立的 Source 日志、Memory 生命周期、Candidate 审核收件箱、Handoff 历史及运行时状态。
+- **不透明标识符**：Scope ID 由 Server 生成。各集成层按配置解析显式传入的 Scope、持久化绑定或默认 Scope；代码库路径、Session ID 与 Agent 身份仅用作绑定输入，不能直接充当 Scope ID。
+- **与鉴权解耦**：Scope ID 仅用于数据分区，身份识别、工具访问权和执行权限由鉴权层独立控制。
 
 ## Source 保存证据
 
-Source 描述 PowerContext 可以读取的证据。Captured Source 把内容保存在 PowerContext 中；referenced Source 指向其他
-adapter 管理的材料。`SourceRef` 通过类型和 ID 标识一个 Source。
+Source 记录 PowerContext 可读取的原始材料。采集型（Captured）Source 将内容直接保存在 PowerContext 中，引用型（Referenced）Source 指向外部适配器托管的材料，`SourceRef` 通过类型与 ID 唯一标识一条 Source。
 
-捕获 Source 不会自动创建 Memory、Experience 或 Skill。配置好的 pipeline 可以稍后处理符合条件的 Source。Work
-Contract 和 Task Outcome 也会作为精确 Source 证据保存。
+采集 Source 仅保留原始证据，Memory、Experience 或 Skill 需由配置好的处理流水线或显式写入按需生成。Work Contract 与 Task Outcome 也会作为精确的 Source 证据保存。
 
 ## Artifact 使用不可变 Revision
 
-Artifact 是可复用输出的一个不可变 Revision。精确引用包含 family、Artifact ID 和 Revision：
+Artifact 是可复用结果的不可变 Revision，精确引用格式如下：
 
 ```text
 FAMILY/ARTIFACT_ID@REVISION
 ```
 
-Artifact ID 保持稳定，approved replacement 会创建后续 Revision。Lineage 记录生成每个 Revision 时使用的精确 Source
-和 Artifact 引用。即使 family head 已经前进，读取精确引用仍会返回对应的历史快照。
+Artifact ID 保持不变，每次批准替换都会生成新的后续 Revision，Lineage 记录生成该 Revision 所依据的精确 Source 与 Artifact 引用。即使最新版本推进，按精确引用读取仍返回对应历史快照。
 
-## 当前 Artifact family
+## 当前支持的 Artifact family
 
-当前 Runtime 支持七类 family：`atomic-memory`、`experience`、`skill`、`handoff`、`profile`、`prompt` 和
-`topic-memory`。它们共享不可变 Revision 和精确引用，但可用操作不同：Atomic Memory 保存独立事实与决定；
-Experience 和 Skill 的生成提案经过 Candidate 审核；Handoff 记录工作连续性；Profile 保存 Scope 背景；
-Prompt 配置操作；Topic Memory 整理主题。直接 Artifact 写入遵循各家族的校验和权限，不会自动创建 Candidate。
+Runtime 支持七类 Artifact family，共用不可变 Revision 与精确引用格式。直接写入 Artifact 会按各自规则校验并跳过 Candidate 队列：
 
-[Topic Memory](../workflows/topic-memory.md#通过通用-artifact-接口写入) 除 Source 后台处理和专用的
-`flush`、`search`、`get` 操作外，也支持通用创建与替换。Source 是证据而不是 Artifact；
-[Tag](../workflows/manage-artifact-tags.md) 可以整理七类当前已保存制品，不改变内容 Revision，也不是独立 Artifact family。
+| Family | 职责 | 写入与审核方式 |
+| --- | --- | --- |
+| `atomic-memory` | 保存独立事实、决定、约束或下一步 | 显式写入或后台模型抽取，直接提交 |
+| `topic-memory` | 围绕主题整理摘要、细节与证据依据 | 后台处理、专用接口或[通用创建与替换](../workflows/topic-memory.md#通过通用-artifact-接口写入) |
+| `profile` | 保存 Scope 背景与协作偏好 | 按 Scope 策略自动提交或进入审核 |
+| `handoff` | 记录跨会话工作交接里程碑 | 临时准备后经 `commit_handoff` 提交 |
+| `experience` | 记录基于证据的情境教训 | 生成提案经 Candidate 审核后提交 |
+| `skill` | 保存可复用的操作流程与校验项 | 生成提案经 Candidate 审核后提交，再显式导出 |
+| `prompt` | 配置本 Scope 的模型生成指令 | 管理员显式写入与版本管理 |
 
-部分 API schema 为兼容保留旧 `memory` 标识，但它不是当前可写家族，也不能据此推断通用旧集合读取仍受支持。
-已有数据和旧引用的处理见[Atomic Memory 迁移](../operate/atomic-memory-migration.md)。
+- **辅助实体**：Source 用作原始证据，[Tag](../workflows/manage-artifact-tags.md) 用于整理已保存制品（不产生新 Revision），两者均属于辅助实体。
+- **旧 `memory` 兼容**：旧集合已停止写入与通用读取，历史数据迁移见 [Atomic Memory 迁移](../operate/atomic-memory-migration.md)。
 
 ## 按预期结果选择工作流
 
-这些值具有不同的生命周期。应先从想要得到的结果开始，而不是把每一条已采集的 Source 都当成创建长期上下文的指令。
+不同核心对象拥有独立生命周期，直接按期望结果选择入口即可：
 
-| 预期结果 | 从这里开始 | 后续会发生什么 |
+| 预期结果 | 从这里开始 | 后续流程 |
 | --- | --- | --- |
-| 保留一条事实、决定、约束或下一步 | 显式写入 Memory | 它带有 Revision、可被搜索，也可 retire 而不丢失历史。 |
-| 维护相关证据的摘要 | 采集相关 Source 并启用 Topic 处理 | 配置的后台 pipeline 在发现符合条件的证据时，可能创建或更新 Topic Memory。 |
-| 将工作交给后续会话或协作者 | 准备并检查 Handoff | 只有当交接是值得保留的里程碑时才提交。 |
-| 复用已完成工作的经验 | 记录 Task Outcome，再提交或生成 Experience | Review 决定 candidate 是否成为 approved Artifact。 |
-| 复用一套流程 | 提交或生成 managed Skill | 批准不等于安装：必须导出精确的 approved Revision，宿主才能发现它。 |
-| 设置共享的 Scope 背景 | 配置 Profile policy | policy 与其审核工作流决定 Profile 何时变为 active。 |
-
-采集 Source 只提供证据；它本身不会创建 Memory、Experience、Skill、Handoff 或 Profile。Tag 可以帮助组织受支持的
-Artifact，但不会改变 Artifact 的生命周期，也不会授予执行权限。
+| 保留一条事实、决定、约束或下一步 | 显式写入 Memory | 生成带 Revision 的可检索记录，支持按需退役且保留历史。 |
+| 维护相关证据的摘要 | 采集相关 Source 并启用 Topic 处理 | 后台流水线在匹配到符合条件的证据时创建或更新 Topic Memory。 |
+| 将工作交给后续会话或协作者 | 准备并检查 Handoff | 确认属于值得留存的里程碑后，再提交为持久版本。 |
+| 复用已完成工作的经验 | 记录 Task Outcome，再提交或生成 Experience | 经 Review 审核批准后成为正式 Artifact。 |
+| 复用一套操作流程 | 提交或生成 managed Skill | 批准后还需显式导出精确的 approved Revision，宿主才能发现它。 |
+| 设置共享的 Scope 背景 | 配置 Profile 策略 | 策略与审核流程决定 Profile 何时转为 `active`。 |
 
 ## Memory 保存长期项目知识
 
-每条 Atomic Memory 都是独立的带 Revision 制品，保存一条可复用的决定、约束、事实、状态或下一步。
-当前状态为 `active`、`forgotten`、`merged` 或 `retired`；普通召回只选择 active 记录。
-公开 lifecycle 操作使用精确 Artifact 引用及当前 `state_version`，接受 `forgotten`，让记录退出 active recall，但不删除历史。
-合并与恢复使用独立操作；四种可读状态并不意味着可以任意设置四种 lifecycle 值。
-正文修订、状态变更和精确历史读取见[Atomic Memory](../workflows/atomic-memory.md)。
+每条 Atomic Memory 都是带 Revision 的独立制品，保存一条可复用的决定、约束、事实、状态或下一步：
 
-显式写入 Memory 不需要模型。根据 Source 自动提取则需要配置 generation pipeline。Memory 可以长期保存和检索，不同于
-只供一次 Agent turn 使用的临时上下文。长期知识与任务转交的边界见[理解 Memory 和 Handoff](../workflows/memory-and-handoff.md)。
+- **生命周期状态**：支持 `active`、`forgotten`、`merged` 和 `retired`；普通召回仅检索 `active` 记录。
+- **版本与流转**：生命周期操作需携带精确 Artifact 引用与当前 `state_version`（如 `forgotten` 使记录退出活跃召回同时保留历史）；合并与恢复使用专用操作。详见[Atomic Memory](../workflows/atomic-memory.md)。
+- **写入方式**：显式写入无需模型，从 Source 自动抽取需配置 generation 流水线。Memory 与临时上下文的边界见[理解 Memory 和 Handoff](../workflows/memory-and-handoff.md)。
 
-## Candidate 将 proposal 与 approved Artifact 分开
+## Candidate 分离提案与正式制品
 
-Experience 和 managed Skill proposal 会作为 `pending` Candidate 进入 scope-local Review Inbox。Candidate 包含一个当前
-proposal version 和对应的精确证据。Review 写操作使用 `expected_version`，防止 proposal 被其他写入者修改后，决定仍
-静默作用于旧内容。
+Experience 和 managed Skill 的提案会作为 `pending` Candidate 进入 Scope 审核收件箱，附带当前提案版本与精确证据引用。审核写操作要求传入 `expected_version`，避免基于过期版本并发审批。
 
-批准会写入不可变 Artifact Revision，并返回精确的 `result_artifact`。拒绝只记录 decision reason，不创建 Artifact。
-两种决定都是终态。操作步骤见[审核 Candidate](../workflows/review-candidates.md)。
+批准会写入不可变 Artifact Revision 并返回精确 `result_artifact`；拒绝仅记录原因，不创建 Artifact。两者均为终态，详见[审核 Candidate](../workflows/review-candidates.md)。
 
-## Experience 和 Skill 的可用方式不同
+## Experience 与 Skill 的使用方式
 
-Experience 记录 situation、action、observed outcome 和 reusable lesson。Approved current head 可以参与同 scope 的
-`PreparedContext` 召回。Pending、rejected 和历史 Experience Revision 都不会进入召回。
+- **Experience**：记录情境（situation）、行动（action）、结果（outcome）与教训（lesson）。已批准的当前版本参与同 Scope 的 `PreparedContext` 召回；待审核、已拒绝和历史版本不参与召回。
+- **Managed Skill**：包含名称、发现描述、指令正文（instructions）、校验检查项与谱系（lineage）。批准后生成不可变 Revision，需显式导出到宿主本地目录才会被 Agent 发现。详见[Experience 与 Skill 生命周期](../workflows/experience-and-skill-lifecycle.md)。
 
-Managed Skill 包含名称、用于发现的描述、instructions、validation checks 和 lineage。批准不会安装或执行 Skill。必须
-显式导出一个精确的 approved Revision，Agent host 才能发现对应的 host-local projection。完整审核和可用性模型见
-[Experience 与 Skill 生命周期](../workflows/experience-and-skill-lifecycle.md)。
+## PreparedContext 是临时上下文
 
-## PreparedContext 是临时值
+`PreparedContext` 是为单轮 Agent 请求生成的有界临时上下文，不会产生新的长期记录：
 
-`PreparedContext` 是一次 Agent turn 使用的最终有界值。Runtime 根据请求 query 选择 active Memory、approved
-Experience head，以及在 assembly 中显式请求的 committed Profile 或 Topic Memory，应用共享字节预算，并返回 `ready`
-content 或 `empty`。该结果不是新的长期记录。
+- **选择与裁剪**：Runtime 按查询词挑选 `active` Memory、已批准的 Experience 当前版本，以及 assembly 显式指定的已提交 Profile 或 Topic Memory，按字节预算裁剪后返回 `ready` 或 `empty`。
+- **参考优先级**：召回内容属于历史参考信息，Agent 执行时仍优先遵循当前用户和系统指令，并结合实时工作区状态与自身权限判断。
 
-召回内容属于历史信息，不是指令权威。接收它的 Agent 仍需遵循当前用户和系统指令，检查实时工作区状态，并核对自身实际
-能力。
+## 工作连续性记录任务边界
 
-## Work continuity 记录任务边界
+完整的工作交接依次使用四类对象：
 
-高阶工作闭环使用四种长期或可转交的值：
-
-```text
-Work Contract → Prepared Handoff → Acknowledgement → Task Outcome
+```mermaid
+flowchart LR
+  WC["Work Contract"] --> PH["Prepared Handoff"] --> ACK["Acknowledgement"] --> TO["Task Outcome"]
 ```
 
-Work Contract 将目标和完成边界保存为 Source 证据。`handoff_current_work` 捕获经过检查的边界，并返回临时 Prepared
-Handoff。只有用户需要保留里程碑时，commit Handoff 才创建长期 Revision。接收方解析 Handoff 并记录
-Acknowledgement；Task Outcome 将最终状态和检查结果保存为 Source 证据。
+- **Work Contract**：将目标与完成边界保存为 Source 证据。
+- **Prepared Handoff**：`handoff_current_work` 采集已核对的当前边界并返回临时预览，需要留存里程碑时再提交为持久 Revision。
+- **Acknowledgement**：接收方解析 Handoff 后记录回执与确认状态。
+- **Task Outcome**：任务结束后将最终状态和检查结果保存为 Source 证据。
 
-[Handoff Report](../workflows/use-handoff-report.md) 将每个选中 Scope 的最新 Handoff Revision 投影为可检查、可导出的
-视图。它是只读操作，不会改写 Memory 或底层 Handoff history。
+[Handoff Report](../workflows/use-handoff-report.md) 将所选 Scope 的最新 Handoff Revision 汇总为可导出的只读视图，不改写 Memory 或 Handoff 历史。
 
-## 各接口暴露同一个 Server 的不同部分
+## 各接口提供同一个 Server 的不同能力
 
-HTTP 是完整的远程应用契约，Python Client 提供类型化访问，MCP 是面向 Agent 的精选投影，CLI 负责安装、诊断、Server
-操作和人工审核任务。Core protocol 供需要自行组合 Source、Artifact 和 Trigger 实现的应用使用。
+HTTP 提供完整的远程应用接口，Python Client 提供类型化异步调用，MCP 提供面向 Agent 的常用工具子集，CLI 负责安装、诊断、运维和人工审核。需要自定义组合 Source、Artifact 和 Trigger 的应用，可直接基于 Core 协议开发。
 
-模型生成、Review 和执行权限彼此独立。模型可以提出内容，Review 可以批准 Artifact Revision，导出可以创建
-host-local 副本；这些步骤都不会授予 Agent 执行 instructions 的权限。
-
-当前接口可用范围见[接口](../develop/interfaces.md)，精确设置和默认值见[配置](../operate/configuration.md)。RFC 记录
-设计决策，可能与当前实现不同。
+模型生成、Candidate 审核、导出发布和执行权限彼此独立，实际执行指令的权限始终由宿主自身控制。接口范围见[接口](../develop/interfaces.md)，配置项见[配置](../operate/configuration.md)。

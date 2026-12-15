@@ -71,7 +71,9 @@ pub fn receive(ctx: &Ctx, trigger: InboundEvent) -> CoreResult<ReceiveResult> {
                 continue;
             };
             // Only a person's message on a thread the work_item owns resumes an ended work_item; a bot
-            // or CI does not, and a work_item a person stopped receives nothing at all.
+            // or CI does not, and a work_item a person stopped receives nothing at all. A finished
+            // work_item is not resumed either: its next message belongs to a new assessment, so a
+            // word of thanks does not produce another answer.
             let followed = thread.context.contains(&work_item_id);
             let resumes = trigger.human
                 && work_item
@@ -79,6 +81,7 @@ pub fn receive(ctx: &Ctx, trigger: InboundEvent) -> CoreResult<ReceiveResult> {
                     .as_ref()
                     .map(|ended| ended.by != crate::kernel::entities::WorkItemEndBy::Human)
                     .unwrap_or(true)
+                && work_item.awaits_answer()
                 && !followed;
             if !work_item.is_live() && !resumes {
                 continue;

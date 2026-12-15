@@ -34,6 +34,7 @@ from powercontext.builtin.authz import (
     BuiltinAuthorizationProvider,
     PrincipalRef,
     ResourceRef,
+    bounded_idempotency_key,
 )
 from powercontext.builtin.authz.composition import open_builtin_access_control, open_casbin_access_control
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
@@ -204,6 +205,22 @@ def test_stable_handle_binding_requires_scope_admin(tmp_path: Path, backend: str
 
             bound = await client.put(path, json=payload)
             assert bound.status_code == 200, bound.text
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("backend", ["builtin", "casbin"])
+def test_deployment_prompt_assignment_requires_server_admin(tmp_path: Path, backend: str) -> None:
+    async def scenario() -> None:
+        async with _server(tmp_path, backend) as (_, client, _):
+            scope = await _scope(client)
+            await _grant(client, scope, "scope-manager", "scope.admin")
+            path = f"/v1/scopes/{scope}/prompt-assignment"
+            payload = {"entry_id": None, "expected_revision": 0}
+            denied = await client.put(path, headers={"Authorization": "Bearer scope-manager"}, json=payload)
+            assert denied.status_code == 403, denied.text
+            allowed = await client.put(path, json=payload)
+            assert allowed.status_code == 200, allowed.text
 
     asyncio.run(scenario())
 
@@ -686,7 +703,7 @@ def test_hints_share_continue_manifest_authority_and_resolve_published_evidence_
     tmp_path, backend
 ):
     async def scenario():
-        async with _server(tmp_path, backend) as (_, client, _):
+        async with _server(tmp_path, backend) as (_, client, access):
             scope_id = await _scope(client)
             revision = await _handoff(client, scope_id)
             await _grant(client, scope_id, "bob", "handoff.viewer", _resource(scope_id, "handoff", "handoff"))
@@ -727,6 +744,13 @@ def test_hints_share_continue_manifest_authority_and_resolve_published_evidence_
             )
             assert publication.status_code == 201, publication.text
             published_revision = publication.json()["target"]["artifact"]
+            published_owner = await access.artifact_owner(
+                ResourceRef.artifact(target_id, family="handoff", artifact_id=published_revision["artifact_id"])
+            )
+            assert published_owner is not None
+            assert published_owner.idempotency_key == bounded_idempotency_key(
+                "handoff-owner", target_id, published_revision["artifact_id"]
+            )
             published_access = await _grant(
                 client,
                 target_id,

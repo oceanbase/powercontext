@@ -47,7 +47,7 @@ from starlette.middleware import Middleware
 from starlette.types import ASGIApp, Lifespan
 from typing_extensions import override
 
-from powercontext._logging import error_category, log_context, log_safely
+from powercontext._logging import current_log_context, error_category, log_context, log_safely
 from powercontext.artifacts import ArtifactAddress, ArtifactLineage, ArtifactRef, StableHandle
 from powercontext.artifacts.search import (
     ArtifactSearchExecutionContext,
@@ -217,6 +217,7 @@ from powercontext.builtin.handoff_report import (
     HandoffReportTooLargeError,
 )
 from powercontext.builtin.inference.errors import (
+    InferenceBudgetExceededError,
     InferencePrivacyError,
     InferenceTimeoutError,
     InferenceUnavailableError,
@@ -548,6 +549,7 @@ from powercontext.http import (
     CreateSubjectSourceRequest,
     CreateSubjectSourceResponse,
     CreateWorkContractRequest,
+    DeploymentPromptAssignment,
     DownloadRemoteSkillPackageRequest,
     DreamRun,
     DreamRunPage,
@@ -681,6 +683,7 @@ from powercontext.http import (
     ServerAccessResource,
     ServerInfo,
     SetDefaultScopeRequest,
+    SetDeploymentPromptAssignment,
     SetScopeBindingRequest,
     SkillArtifact,
     SkillGovernance,
@@ -855,6 +858,7 @@ from powercontext.http._generated.operations import (
     GET_CONNECTION_IDENTITY,
     GET_CONNECTOR_CHECKPOINT,
     GET_DEFAULT_SCOPE,
+    GET_DEPLOYMENT_PROMPT_ASSIGNMENT,
     GET_DREAM_RUN,
     GET_EXPERIENCE,
     GET_HANDOFF_REPORT,
@@ -947,6 +951,7 @@ from powercontext.http._generated.operations import (
     SEARCH_MEMORY,
     SEARCH_TOPIC_MEMORY,
     SET_DEFAULT_SCOPE,
+    SET_DEPLOYMENT_PROMPT_ASSIGNMENT,
     SET_SCOPE_BINDING,
     SUBMIT_SOURCE_OBSERVATION,
     SYNC_SOURCE_RUNNER,
@@ -999,10 +1004,13 @@ from powercontext.sources import SourceDefinitionManifest as RuntimeSourceDefini
 from powercontext.sources import SourceRef
 
 if TYPE_CHECKING:
+    from starlette.datastructures import State
+
     from powercontext.server.metrics import ServerMetrics
     from powercontext.server.tracing import ServerTracing
 
 _SCALAR_JS_URL = "https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.66.1"
+_SECURITY_PROVIDER_READINESS_TIMEOUT_SECONDS = 5
 REPORT_SELECTION_DIGEST_HEADER = "X-PowerContext-Selection-Digest"
 REPORT_DIGEST_HEADER = "X-PowerContext-Report-Digest"
 MAX_HANDOFF_REPORT_BYTES = 10 * 1024 * 1024
@@ -1542,6 +1550,7 @@ def create_app(
     app.state.application = application
     app.state.capability_provider = capability_provider
     app.state.readiness_probe = readiness_probe
+    app.state.builtin_readiness_probe = None
     app.state.access_control = access_control
     app.state.authentication_provider = authentication_provider
     app.state.owner_recovery = None
@@ -1694,7 +1703,9 @@ def create_app(
     _add_route(app, LIST_ARTIFACT_REVISIONS, list_artifact_revisions)
     _add_route(app, GET_ARTIFACT_RENDERING, get_artifact_rendering)
     _add_route(app, GENERATE_PROMPT_DEMONSTRATIONS, generate_prompt_demonstrations)
-    _add_route(app, GET_PROMPT_CONFIGURATION, get_prompt_configuration)
+    _add_route(app, GET_PROMPT_CONFIGURATION, get_prompt_configuration, response_model_exclude_unset=True)
+    _add_route(app, GET_DEPLOYMENT_PROMPT_ASSIGNMENT, get_deployment_prompt_assignment)
+    _add_route(app, SET_DEPLOYMENT_PROMPT_ASSIGNMENT, set_deployment_prompt_assignment)
     _add_route(app, REPLACE_ARTIFACT, replace_artifact)
     _add_route(app, CAPTURE_CONTENT_SOURCE, capture_content_source)
     _add_route(app, CAPTURE_CONTENT_SOURCES, capture_content_sources)
@@ -1826,24 +1837,31 @@ async def get_liveness() -> HealthResponse:
 
 
 async def get_readiness(request: Request) -> JSONResponse:
-    readiness_probe: ReadinessProbe | None = request.app.state.readiness_probe
-    readiness = (
-        await readiness_probe() if readiness_probe is not None else _runtime_readiness(request.app.state.application)
+    state = request.app.state
+    probe: ReadinessProbe | None = state.readiness_probe
+    response = await probe() if probe is not None else _runtime_readiness(state.application)
+    # Only the probe composed for this Server has already checked its security providers.
+    if probe is None or probe is not state.builtin_readiness_probe:
+        response = await server_readiness(response, state)
+    response_status = (
+        status.HTTP_503_SERVICE_UNAVAILABLE if response.status is ReadinessStatus.NOT_READY else status.HTTP_200_OK
     )
-    checks = {**readiness.checks, **await _access_readiness_checks(request)}
-    response_status = status.HTTP_200_OK
-    readiness_status = readiness.status
-    if readiness.status is ReadinessStatus.NOT_READY or any(
-        checks[name] == "not_ready" for name in ("authentication_provider", "access_provider")
-    ):
-        readiness_status = ReadinessStatus.NOT_READY
-        response_status = status.HTTP_503_SERVICE_UNAVAILABLE
-    response = ReadinessResponse(status=readiness_status, checks=checks)
     return JSONResponse(content=response.model_dump(mode="json"), status_code=response_status)
 
 
-async def _access_readiness_checks(request: Request) -> dict[str, str]:
-    return await access_readiness_checks(request.app.state)
+async def server_readiness(runtime: ReadinessResponse, state: State) -> ReadinessResponse:
+    """Include the required Server security providers in this Runtime observation."""
+
+    try:
+        access = await access_readiness_checks(state)
+    except Exception:
+        # The access layer could not be evaluated. Keep the Runtime evidence and withhold traffic.
+        access = {"access_provider": "not_ready"}
+    unavailable = any(access.get(name) == "not_ready" for name in ("authentication_provider", "access_provider"))
+    return ReadinessResponse(
+        status=ReadinessStatus.NOT_READY if unavailable else runtime.status,
+        checks={**runtime.checks, **access},
+    )
 
 
 async def access_readiness_checks(state: Any) -> dict[str, str]:
@@ -1851,11 +1869,14 @@ async def access_readiness_checks(state: Any) -> dict[str, str]:
 
     mode: str = state.access_mode
     access: AccessControlService | None = state.access_control
-    provider = (
-        ("ready" if await access.readiness() else "not_ready")
-        if access is not None
-        else ("not_ready" if mode == "enforced" else "disabled")
-    )
+    if access is None:
+        provider = "not_ready" if mode == "enforced" else "disabled"
+    else:
+        try:
+            async with asyncio.timeout(_SECURITY_PROVIDER_READINESS_TIMEOUT_SECONDS):
+                provider = "ready" if await access.readiness() else "not_ready"
+        except Exception:
+            provider = "not_ready"
     authentication: AuthenticationProvider | None = state.authentication_provider
     if mode == "disabled":
         authentication_status = "disabled"
@@ -1863,7 +1884,8 @@ async def access_readiness_checks(state: Any) -> dict[str, str]:
         authentication_status = "not_ready"
     else:
         try:
-            authentication_status = "ready" if (await authentication.readiness()).ready else "not_ready"
+            async with asyncio.timeout(_SECURITY_PROVIDER_READINESS_TIMEOUT_SECONDS):
+                authentication_status = "ready" if (await authentication.readiness()).ready else "not_ready"
         except Exception:
             authentication_status = "not_ready"
     # This process learns families at startup, on access, or through capabilities discovery.
@@ -2806,7 +2828,9 @@ async def publish_artifact(
                     target.scope_id, family=target.artifact.family, artifact_id=target.artifact.artifact_id
                 ),
                 principal,
-                idempotency_key=f"artifact-publication-owner:{target.artifact.artifact_id}",
+                idempotency_key=bounded_idempotency_key(
+                    f"{target.artifact.family}-owner", target.scope_id, target.artifact.artifact_id
+                ),
                 context=context,
             )
             owner_committed = True
@@ -2824,16 +2848,37 @@ async def publish_artifact(
     )
     await flush_owner_writes()
     if access is None and result.target.artifact.family != "topic-memory":
-        await _establish_created_owner(
-            http_request,
-            ResourceRef.artifact(
-                result.target.scope_id,
-                family=result.target.artifact.family,
-                artifact_id=result.target.artifact.artifact_id,
-            ),
-            idempotency_key=f"artifact-publication-owner:{result.target.artifact.artifact_id}",
-            operation=PUBLISH_ARTIFACT.operation_id,
+        target = result.target
+        resource = ResourceRef.artifact(
+            target.scope_id,
+            family=target.artifact.family,
+            artifact_id=target.artifact.artifact_id,
         )
+        try:
+            await _establish_created_owner(
+                http_request,
+                resource,
+                idempotency_key=bounded_idempotency_key(
+                    f"{target.artifact.family}-owner", target.scope_id, target.artifact.artifact_id
+                ),
+                operation=PUBLISH_ARTIFACT.operation_id,
+            )
+        except AccessConflictError:
+            # Pre-upgrade publications recorded the same owner under artifact-publication-owner:<id>.
+            legacy_key = f"artifact-publication-owner:{target.artifact.artifact_id}"
+            post_commit_access = access_control_for_mode(
+                http_request.app.state.access_control,
+                mode=http_request.app.state.access_mode,
+            )
+            existing = None if post_commit_access is None else await post_commit_access.artifact_owner(resource)
+            if existing is None or existing.owner != _require_principal() or existing.idempotency_key != legacy_key:
+                raise
+            await _establish_created_owner(
+                http_request,
+                resource,
+                idempotency_key=legacy_key,
+                operation=PUBLISH_ARTIFACT.operation_id,
+            )
     elif access is not None and not owner_committed and result.target.artifact.family != "topic-memory":
         target = result.target
         resource = ResourceRef.artifact(
@@ -3459,6 +3504,25 @@ async def list_artifact_revisions(
     )
 
 
+async def get_deployment_prompt_assignment(
+    scope_id: _ScopePathId,
+    application: Annotated[ServerApplication, Depends(_require_application)],
+) -> DeploymentPromptAssignment:
+    entry_id, revision = await application.prompts.for_scope(scope_id).read_assignment()
+    return DeploymentPromptAssignment(entry_id=entry_id, revision=revision)
+
+
+async def set_deployment_prompt_assignment(
+    scope_id: _ScopePathId,
+    request: SetDeploymentPromptAssignment,
+    application: Annotated[ServerApplication, Depends(_require_application)],
+) -> DeploymentPromptAssignment:
+    entry_id, revision = await application.prompts.for_scope(scope_id).write_assignment(
+        request.entry_id, request.expected_revision
+    )
+    return DeploymentPromptAssignment(entry_id=entry_id, revision=revision)
+
+
 async def get_prompt_configuration(
     scope_id: _ScopePathId,
     prompt_key: Annotated[PromptKey, Path()],
@@ -3476,8 +3540,11 @@ async def get_prompt_configuration(
             context=_access_audit_context(GET_PROMPT_CONFIGURATION.operation_id),
         )
     response.headers["Cache-Control"] = "no-store"
+    excluded = {"deployment_entry_missing"}
+    if result.system_prompt_id is None:
+        excluded.update(("system_prompt_id", "system_prompt_version"))
     return PromptConfiguration.model_validate({
-        **result.model_dump(mode="json"),
+        **result.model_dump(mode="json", exclude=excluded),
         "artifact_etag": None if result.artifact is None else _artifact_etag(result.artifact.revision),
     })
 
@@ -4697,6 +4764,15 @@ async def query_code(
     return CodeQueryResponse.model_validate_json(result.model_dump_json(by_alias=True))
 
 
+@asynccontextmanager
+async def _context_decision_audit(access: AccessControlService | None) -> AsyncIterator[None]:
+    if access is None:
+        yield
+        return
+    async with access.defer_decision_audit():
+        yield
+
+
 async def prepare_context(
     request: PrepareContextRequest,
     application: Annotated[ServerApplication, Depends(_require_application)],
@@ -4727,12 +4803,13 @@ async def prepare_context(
                 context=_access_audit_context(PREPARE_CONTEXT.operation_id),
             )
 
-        result = await scoped.prepare(
-            prepared_request,
-            authorize_scopes=authorize_scopes,
-            atomic_context=_atomic_execution_context(http_request, PREPARE_CONTEXT.operation_id),
-            **reuse_arguments,
-        )
+        async with _context_decision_audit(access):
+            result = await scoped.prepare(
+                prepared_request,
+                authorize_scopes=authorize_scopes,
+                atomic_context=_atomic_execution_context(http_request, PREPARE_CONTEXT.operation_id),
+                **reuse_arguments,
+            )
     return mapping.prepare_context_result_response(result)
 
 
@@ -4815,13 +4892,14 @@ async def check_context(
                 context=_access_audit_context(CHECK_CONTEXT.operation_id),
             )
 
-    result = await scoped.check(
-        checked_request,
-        binding_identity=_context_binding_identity(),
-        resolve_target=x_powercontext_resolve_target,
-        atomic_context=_atomic_execution_context(http_request, CHECK_CONTEXT.operation_id),
-        authorize_scopes=authorize_scopes,
-    )
+    async with _context_decision_audit(access):
+        result = await scoped.check(
+            checked_request,
+            binding_identity=_context_binding_identity(),
+            resolve_target=x_powercontext_resolve_target,
+            atomic_context=_atomic_execution_context(http_request, CHECK_CONTEXT.operation_id),
+            authorize_scopes=authorize_scopes,
+        )
     return ContextCheckResult.model_validate_json(result.model_dump_json(by_alias=True, exclude_none=True))
 
 
@@ -7576,6 +7654,8 @@ def _map_service_error(error: Exception) -> tuple[int, str, str, dict[str, Any] 
         )
 
     if isinstance(error, PromptError):
+        if error.code == "system_prompt_assignment_conflict":
+            return 409, error.code, str(error), None
         code = 503 if error.during_inference else 500 if error.code == "invalid_prompt_demonstrations" else 422
         return code, error.code, str(error), None
     if isinstance(error, TagPreconditionError):
@@ -7938,6 +8018,14 @@ def _map_domain_error(error: Exception) -> tuple[int, str, str, dict[str, Any] |
 
 
 def _map_context_inference_error(error: Exception) -> tuple[int, str, str, dict[str, Any] | None] | None:
+    if isinstance(error, InferenceBudgetExceededError):
+        _observe_inference_budget_rejection(error)
+        return (
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "inference_budget_exceeded",
+            "The inference request does not fit the configured budget.",
+            error.details(),
+        )
     if isinstance(error, InferencePrivacyError):
         code = 403 if error.decision == "block" else 503
         return (
@@ -7955,6 +8043,39 @@ def _map_context_inference_error(error: Exception) -> tuple[int, str, str, dict[
     if isinstance(error, InvalidInferenceOutputError):
         return status.HTTP_503_SERVICE_UNAVAILABLE, "invalid_model_output", "Model output failed validation.", None
     return None
+
+
+def _observe_inference_budget_rejection(error: InferenceBudgetExceededError) -> None:
+    """Record one budget rejection with its bounded, content-free facts."""
+
+    # The same exception is classified while building the response and while logging the
+    # request outcome, so one rejection must stay one record.
+    if getattr(error, "_budget_observed", False):
+        return
+    setattr(error, "_budget_observed", True)  # noqa: B010 - one exception must yield one record
+    decision = error.decision
+    log_safely(
+        logger,
+        logging.INFO,
+        "Inference request rejected by budget",
+        extra={
+            "event": "inference.budget.rejected",
+            "outcome": "rejected",
+            "operation": decision.operation,
+            "unit": "inference",
+            "budget_unit": decision.unit,
+            "output_reserve_tokens": decision.output_reserve_tokens,
+            "safety_margin_tokens": decision.safety_margin_tokens,
+            "scope": current_log_context().get("scope"),
+            "stage": decision.stage,
+            "budget_dimension": decision.dimension,
+            "budget_phase": decision.phase,
+            "estimated_value": decision.estimated_value,
+            "limit_value": decision.limit_value,
+            "estimator_id": decision.estimator_id,
+            "estimator_version": decision.estimator_version,
+        },
+    )
 
 
 def _map_artifact_merge_error(error: Exception) -> tuple[int, str, str, dict[str, Any] | None] | None:
@@ -8042,6 +8163,7 @@ def _invalid_request_details(error: Exception) -> dict[str, Any] | None:
         reason = _WORKING_NOTE_EXPIRY_REASONS.get(error.code)
         if reason is not None:
             return {"field": "expires_at", "reason": reason}
+        return {"reason": error.code}
     return None
 
 

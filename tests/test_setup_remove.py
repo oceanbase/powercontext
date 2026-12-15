@@ -67,6 +67,7 @@ def client_config(tmp_path: Path, monkeypatch) -> Path:
     # Windows resolves the home from USERPROFILE and ignores HOME.
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr("powercontext.cli.antigravity.antigravity_home", lambda: tmp_path / "antigravity")
     # Removal consults OpenCode whenever its CLI is on PATH; tests that use OpenCode fake the CLI themselves.
     monkeypatch.setattr("powercontext.cli.opencode.which", lambda _name: None)
     monkeypatch.chdir(tmp_path)
@@ -338,6 +339,63 @@ def test_kimi_remove_keeps_other_registrations(tmp_path: Path, monkeypatch, clie
     assert not (home / "plugins" / "managed" / "powercontext").exists()
     assert "kimi-code" not in _saved_hosts(client_config)
     assert _doctor("kimi-code")["checks"]["plugin"]["detail"] == "not installed"
+
+
+def test_antigravity_remove_undoes_setup_and_keeps_other_plugins(
+    tmp_path: Path, monkeypatch, client_config: Path, server_checks
+) -> None:
+    import os
+
+    from powercontext.cli import antigravity
+    from powercontext.cli.authorization import credential_path
+
+    home = tmp_path / "home" / ".gemini" / "config"
+    monkeypatch.setattr(antigravity, "antigravity_home", lambda: home)
+    monkeypatch.setattr(antigravity, "antigravity_executable", lambda: "agy")
+    monkeypatch.setenv("POWERCONTEXT_ANTIGRAVITY_AUTHORIZATION", "test-token")
+    other_plugin = home / "plugins" / "other-plugin"
+    other_plugin.mkdir(parents=True)
+    (other_plugin / "plugin.json").write_text('{"name": "other"}\n', encoding="utf-8")
+    (home / "config.json").write_text(json.dumps({"theme": "dark"}), encoding="utf-8")
+
+    setup = CliRunner().invoke(create_cli([setup_app]), ["setup", "antigravity", "--source", str(REPOSITORY)])
+    assert setup.exit_code == 0, setup.output
+    assert antigravity.antigravity_plugin_dir().is_dir()
+    assert credential_path("antigravity").is_file()
+    assert "antigravity" in _saved_hosts(client_config)
+
+    for removal in ("removed", "not_set_up"):
+        code, payload = _remove("antigravity")
+        assert code == 0
+        assert payload["hosts"]["antigravity"]["removal"] == removal
+
+    assert not antigravity.antigravity_plugin_dir().exists()
+    assert not credential_path("antigravity").exists()
+    assert "antigravity" not in _saved_hosts(client_config)
+    assert (other_plugin / "plugin.json").is_file()
+    assert json.loads((home / "config.json").read_text(encoding="utf-8")) == {"theme": "dark"}
+    assert _doctor("antigravity")["checks"]["plugin"]["status"] == "failed"
+
+    # Leftover credential + saved connection after `agy plugin uninstall` (or alongside a dev symlink) still clean up.
+    _save_connection(client_config, "antigravity")
+    dev_target = tmp_path / "dev-plugin"
+    dev_target.mkdir()
+    (dev_target / "antigravity_host.py").write_text("# dev\n", encoding="utf-8")
+    has_symlink = False
+    try:
+        antigravity.antigravity_plugin_dir().symlink_to(dev_target, target_is_directory=True)
+        has_symlink = True
+    except OSError:
+        if os.name != "nt":
+            raise
+    code, payload = _remove("antigravity")
+    assert code == 0
+    assert payload["hosts"]["antigravity"]["removal"] == "removed"
+    assert not credential_path("antigravity").exists()
+    assert _saved_hosts(client_config) == {"zcode": {}}
+    if has_symlink:
+        assert antigravity.antigravity_plugin_dir().is_symlink()
+        assert (dev_target / "antigravity_host.py").is_file()
 
 
 def test_zcode_remove_keeps_other_plugin_directories(
@@ -1383,3 +1441,36 @@ def test_remove_rejects_missing_agents_and_setup_options(arguments: list[str], c
     if "--no-capture-prompts" in arguments:
         assert "--no-capture-prompts cannot be combined with --remove" in strip_ansi(result.output)
     assert not client_config.exists()
+
+
+@pytest.mark.parametrize(
+    ("patch", "reported"),
+    [
+        (
+            "- id: llm-pi-ai\n  config:\n    providers:\n      powercontext-gateway:\n        api: openai-responses\n",
+            True,
+        ),
+        (
+            "- id: llm-pi-ai\n  config:\n    providers:\n      other:\n        displayName: powercontext-gateway\n",
+            False,
+        ),
+        (None, False),
+    ],
+)
+def test_dsh_remove_reports_a_gateway_model_route_left_in_the_profile_patch(
+    tmp_path: Path, monkeypatch, client_config: Path, patch: str | None, reported: bool
+) -> None:
+    home = tmp_path / "dsh"
+    _dsh_profiles(monkeypatch, home, {"web": {"powercontext-dsh": tmp_path / "plugin"}})
+    patch_file = home / "profiles" / "web" / "cordis.patch.yml"
+    if patch is not None:
+        patch_file.write_text(patch, encoding="utf-8")
+
+    code, payload = _remove("dsh")
+
+    assert code == 0
+    notes = payload["hosts"]["dsh"]["result"]["notes"]
+    assert any("powercontext-gateway model provider" in note and str(patch_file) in note for note in notes) is reported
+    # Removal reports the route; the user's patch stays as written.
+    if patch is not None:
+        assert patch_file.read_text(encoding="utf-8") == patch

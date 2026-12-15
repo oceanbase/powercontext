@@ -332,8 +332,9 @@ capture, Memory maintenance, work continuity, scope and Handoff Report lookup, E
 read, replace, and publication, plus Candidate Review; the Server's `tools/list` response is the authoritative tool set.
 The six Candidate Review operations use the same validation, `expected_version` concurrency checks, and approval
 transaction over HTTP and MCP.
-Readiness is `ready` with HTTP 200 when all checks pass, `degraded` with HTTP 200 when only configured inference checks
-fail, and `not_ready` with HTTP 503 when the Runtime or database fails. Dependency checks use `ready`, `unavailable`,
+Readiness returns HTTP 200 with `ready` when all checks pass. If the required checks pass, a failed configured inference
+check or a degraded local Artifact Processing Supervisor returns HTTP 200 with `degraded`. An unavailable Runtime,
+database, or enabled authentication or access provider returns HTTP 503 with `not_ready`. Database and inference checks use `ready`, `unavailable`,
 `timeout`, or `misconfigured`; an intentionally unbound Runtime reports `not_ready` for the `runtime` check.
 Skill lifecycle changes, Skill package download or publishing to remote targets, low-level Artifact administration for
 families other than Atomic Memory (creating, listing, tagging, merging, forgetting, restoring, or enumerating

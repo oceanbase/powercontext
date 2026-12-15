@@ -7,7 +7,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
     "info": {
         "title": "PowerContext API",
         "description": "Remote PowerContext transport. Runtime behavior is reported by /v1/capabilities.",
-        "version": "1.6.1",
+        "version": "1.6.3",
     },
     "paths": {
         "/v1/recall/manifest": {
@@ -460,17 +460,64 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             "get": {
                 "tags": ["health"],
                 "summary": "Get deployment readiness",
+                "description": "The Runtime, database, and enabled "
+                "authentication and access providers must be "
+                "ready for API traffic. When these checks "
+                "pass, a failed configured inference check or "
+                "a degraded local Artifact Processing "
+                "Supervisor yields HTTP 200 with status "
+                "degraded. Each artifact_processing.<family> "
+                "check reports local processing details. Among "
+                "the processing checks, only "
+                "artifact_processing_supervisor affects "
+                "readiness. HTTP admission can reject a "
+                "request before readiness is evaluated, "
+                "returning a server_overloaded error without "
+                "readiness checks.",
                 "operationId": "get_readiness",
                 "responses": {
                     "200": {
-                        "description": "Required Server bindings are ready; optional capabilities may be degraded.",
+                        "description": "The Server can accept traffic. The status is ready or degraded.",
                         "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
                         "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReadinessResponse"}}},
                     },
                     "503": {
-                        "description": "Required Server bindings are not ready.",
-                        "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
-                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ReadinessResponse"}}},
+                        "description": "A required check failed "
+                        "(status not_ready), or "
+                        "HTTP admission rejected "
+                        "the request before "
+                        "evaluating readiness "
+                        "(error code "
+                        "server_overloaded).",
+                        "headers": {
+                            "X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"},
+                            "Retry-After": {
+                                "description": "Seconds "
+                                "to "
+                                "wait "
+                                "before "
+                                "retrying "
+                                "when "
+                                "HTTP "
+                                "admission "
+                                "rejects "
+                                "a "
+                                "request "
+                                "at "
+                                "capacity.",
+                                "schema": {"type": "integer", "minimum": 0.0},
+                            },
+                        },
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "oneOf": [
+                                        {"$ref": "#/components/schemas/ReadinessResponse"},
+                                        {"$ref": "#/components/schemas/ErrorResponse"},
+                                    ]
+                                }
+                            }
+                        },
                     },
                 },
                 "security": [],
@@ -3849,7 +3896,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "name": "operation",
                         "in": "query",
                         "required": False,
-                        "schema": {"type": "string", "enum": ["refine_experience", "derive_skill"]},
+                        "schema": {"$ref": "#/components/schemas/DreamOperation"},
                     },
                     {"name": "cursor", "in": "query", "required": False, "schema": {"type": "string"}},
                     {
@@ -3861,6 +3908,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 ],
                 "responses": {
                     "426": {"$ref": "#/components/responses/ClientUpgradeRequired"},
+                    "400": {"$ref": "#/components/responses/BadRequest"},
                     "200": {
                         "description": "The requested Dream state.",
                         "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
@@ -5715,6 +5763,23 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "current "
                 "head. "
                 "Replacing "
+                "merged "
+                "or "
+                "retired "
+                "Atomic "
+                "Memory "
+                "returns "
+                "409 "
+                "invalid_memory_state "
+                "even "
+                "when "
+                "If-Match "
+                "matches "
+                "the "
+                "current "
+                "content "
+                "revision. "
+                "Replacing "
                 "a "
                 "Prompt "
                 "requires "
@@ -5883,6 +5948,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "401": {"$ref": "#/components/responses/Unauthorized"},
                     "403": {"$ref": "#/components/responses/Forbidden"},
                     "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
                     "412": {"$ref": "#/components/responses/PreconditionFailed"},
                     "422": {"$ref": "#/components/responses/InvalidRequest"},
                     "428": {"$ref": "#/components/responses/PreconditionRequired"},
@@ -6439,6 +6505,94 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 },
             }
         },
+        "/v1/scopes/{scope_id}/prompt-assignment": {
+            "get": {
+                "tags": ["prompts"],
+                "summary": "Read the Scope deployment guidance assignment.",
+                "operationId": "get_deployment_prompt_assignment",
+                "x-powercontext-access": {"action": "server.admin", "resource": {"type": "server"}},
+                "parameters": [
+                    {
+                        "name": "scope_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": ".*\\S.*"},
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Current "
+                        "Scope "
+                        "assignment, "
+                        "with "
+                        "revision "
+                        "zero "
+                        "when "
+                        "no "
+                        "assignment "
+                        "has "
+                        "been "
+                        "stored.",
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/DeploymentPromptAssignment"}}
+                        },
+                    },
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "422": {"$ref": "#/components/responses/InvalidRequest"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                    "500": {"$ref": "#/components/responses/InternalError"},
+                },
+            },
+            "put": {
+                "tags": ["prompts"],
+                "summary": "Set or clear the Scope deployment guidance assignment.",
+                "operationId": "set_deployment_prompt_assignment",
+                "x-powercontext-access": {"action": "server.admin", "resource": {"type": "server"}},
+                "parameters": [
+                    {
+                        "name": "scope_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": ".*\\S.*"},
+                    }
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/json": {"schema": {"$ref": "#/components/schemas/SetDeploymentPromptAssignment"}}
+                    },
+                },
+                "responses": {
+                    "200": {
+                        "description": "Current "
+                        "Scope "
+                        "assignment, "
+                        "with "
+                        "revision "
+                        "zero "
+                        "when "
+                        "no "
+                        "assignment "
+                        "has "
+                        "been "
+                        "stored.",
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/DeploymentPromptAssignment"}}
+                        },
+                    },
+                    "401": {"$ref": "#/components/responses/Unauthorized"},
+                    "403": {"$ref": "#/components/responses/Forbidden"},
+                    "404": {"$ref": "#/components/responses/NotFound"},
+                    "409": {"$ref": "#/components/responses/Conflict"},
+                    "422": {"$ref": "#/components/responses/InvalidRequest"},
+                    "503": {"$ref": "#/components/responses/Unavailable"},
+                    "500": {"$ref": "#/components/responses/InternalError"},
+                },
+            },
+        },
         "/v1/scopes/{scope_id}/prompts/{prompt_key}": {
             "get": {
                 "tags": ["prompts"],
@@ -6453,12 +6607,13 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "a revision or "
                 "calling "
                 "inference. Auto "
-                "selects the "
-                "built-in "
-                "instructions "
-                "even when an "
-                "Auto revision "
-                "exists. Disabled "
+                "uses the "
+                "assigned "
+                "deployment "
+                "guidance when "
+                "available for "
+                "this operation. "
+                "Disabled "
                 "built-in "
                 "operations "
                 "remain readable; "
@@ -8376,7 +8531,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "input_manifest": {"$ref": "#/components/schemas/DreamInputManifest", "nullable": True},
                     "usage": {"$ref": "#/components/schemas/DreamUsage"},
                     "budget": {"$ref": "#/components/schemas/DreamBudget"},
-                    "prompt_version": {"type": "string", "default": "powercontext.dream.v1.4"},
+                    "prompt_version": {"type": "string", "default": "powercontext.dream.v1.5"},
                     "model_config_id": {"type": "string", "nullable": True},
                     "historical_data": {
                         "additionalProperties": True,
@@ -12164,6 +12319,47 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "exact "
                         "payload.",
                     },
+                    "early_release": {
+                        "type": "boolean",
+                        "description": "Present "
+                        "and "
+                        "true "
+                        "only "
+                        "on "
+                        "a "
+                        "before_send "
+                        "allow "
+                        "issued "
+                        "while "
+                        "protection "
+                        "is "
+                        "disabled. "
+                        "The "
+                        "executor "
+                        "may "
+                        "forward "
+                        "the "
+                        "response "
+                        "of "
+                        "this "
+                        "request "
+                        "to "
+                        "its "
+                        "caller "
+                        "while "
+                        "it "
+                        "arrives. "
+                        "The "
+                        "completed "
+                        "response "
+                        "still "
+                        "requires "
+                        "before_release "
+                        "with "
+                        "this "
+                        "request's "
+                        "binding.",
+                    },
                     "target_endpoint": {
                         "type": "string",
                         "maxLength": 2048,
@@ -15745,6 +15941,17 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "nullable": True,
                     },
                     "mode": {"type": "string", "enum": ["auto", "custom"]},
+                    "system_prompt_id": {
+                        "type": "string",
+                        "description": "Deployment entry actually selected for this operation.",
+                        "nullable": True,
+                    },
+                    "system_prompt_version": {
+                        "type": "integer",
+                        "minimum": 1.0,
+                        "description": "Version of the selected deployment entry.",
+                        "nullable": True,
+                    },
                     "artifact": {"allOf": [{"$ref": "#/components/schemas/ArtifactReference"}], "nullable": True},
                     "artifact_etag": {
                         "type": "string",
@@ -15784,6 +15991,24 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     "effective",
                     "builtin",
                 ],
+            },
+            "DeploymentPromptAssignment": {
+                "properties": {
+                    "entry_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$", "nullable": True},
+                    "revision": {"type": "integer", "minimum": 0.0},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["entry_id", "revision"],
+            },
+            "SetDeploymentPromptAssignment": {
+                "properties": {
+                    "entry_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$", "nullable": True},
+                    "expected_revision": {"type": "integer", "minimum": 0.0},
+                },
+                "additionalProperties": False,
+                "type": "object",
+                "required": ["entry_id", "expected_revision"],
             },
             "GeneratePromptDemonstrationsRequest": {
                 "properties": {

@@ -76,6 +76,12 @@ def canonical_json(value: object) -> bytes:
     return rfc8785.dumps(_validated_json(value))
 
 
+def canonical_model_json(model: BaseModel) -> bytes:
+    """Canonicalize a validated model's JSON-mode output with its storage aliases."""
+
+    return rfc8785.dumps(cast(JsonValue, _normalize_unicode(model.model_dump(mode="json", by_alias=True))))
+
+
 def normalize_text(value: str) -> str:
     """Normalize and validate one durable entry body."""
 
