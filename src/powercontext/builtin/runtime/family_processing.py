@@ -182,7 +182,9 @@ async def _run_family_worker(
         prompts = (
             _prompt_dream_registry(config)
             if family == "prompt"
-            else _prompt_registry(config.runtime, components.get(family, ()), worker=True)
+            else _prompt_registry(
+                config.runtime, components.get(family, ()), worker=True, system_prompts=config.system_prompts
+            )
         )
         contexts = await resources.enter_async_context(
             open_builtin_contexts(

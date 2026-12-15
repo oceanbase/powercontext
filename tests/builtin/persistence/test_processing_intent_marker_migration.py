@@ -17,9 +17,7 @@
 import json
 import sqlite3
 from contextlib import closing
-from pathlib import Path
 
-from powercontext.builtin.persistence import migrations
 from powercontext.builtin.persistence.migrations.deployment import server_bundle
 from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner
 from tests.builtin.persistence.test_portable_storage_migration import apply, configuration, previous_bundle
@@ -48,11 +46,13 @@ def test_upgrade_marks_existing_pending_and_dirty_scopes_and_backfill_can_run_ag
             [(scope, sequence, *counters) for sequence, (scope, *counters) in enumerate(ROWS, start=1)],
         )
     upgraded = SQLiteMigrationRunner(database, server_bundle(), configuration=config)
-    assert upgraded.plan().revisions == ("000",)
-    assert apply(upgraded).revision == "000"
+    plan = upgraded.plan()
+    assert previous.revisions + plan.revisions == upgraded.bundle.revisions
+    assert apply(upgraded).revision == upgraded.bundle.head
     assert upgraded.verify().state == "ready" and not apply(upgraded).changed
 
-    resource = Path(migrations.__file__).parent / "server_resources/schemas/sqlite-000.json"
+    # The first migration after v1_6_0 owns the backfill even when later revisions follow.
+    resource = upgraded.bundle.snapshot_directory / f"schemas/sqlite-{plan.revisions[0]}.json"
     backfill = next(sql for sql in json.loads(resource.read_text())["statements"] if sql.startswith("UPDATE"))
     with closing(sqlite3.connect(database)) as connection, connection:
         assert connection.execute(MARKERS).fetchall() == EXPECTED

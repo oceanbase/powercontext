@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Install indexed processing markers and the organization and account schema."""
+"""Install the organization and account schema."""
 
 import json
 from pathlib import Path
@@ -20,7 +20,7 @@ from pathlib import Path
 from alembic import op
 
 revision = "000"
-down_revision = "v1_6_0"
+down_revision = "v1_6_3"
 
 
 def upgrade():

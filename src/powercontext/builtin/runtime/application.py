@@ -970,6 +970,22 @@ class ScopedPromptApplication:
     async def read_configuration(self, key: str, /) -> PromptConfiguration:
         return (await self.read_configurations((key,)))[0]
 
+    async def read_assignment(self) -> tuple[str | None, int]:
+        async with self._runtime._scope_operation(self.scope_id):
+            service = self._runtime._prompt_service
+            if service is None:
+                raise PromptError("prompt_customization_unavailable")
+            assignment = await service.read_assignment(self.scope_id)
+            return (None, 0) if assignment is None else (assignment.content.entry_id, assignment.revision)
+
+    async def write_assignment(self, entry_id: str | None, expected_revision: int, /) -> tuple[str | None, int]:
+        async with self._runtime._scope_operation(self.scope_id):
+            service = self._runtime._prompt_service
+            if service is None:
+                raise PromptError("prompt_customization_unavailable")
+            assignment = await service.write_assignment(self.scope_id, entry_id, expected_revision)
+            return (None, 0) if assignment is None else (assignment.content.entry_id, assignment.revision)
+
     async def read_configurations(self, keys: tuple[str, ...], /) -> tuple[PromptConfiguration, ...]:
         async with self._runtime._scope_operation(self.scope_id):
             service = self._runtime._prompt_service

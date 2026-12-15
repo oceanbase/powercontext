@@ -475,6 +475,29 @@ async fn legacy_client_contract_requires_bearer_mode_and_a_valid_principal() {
 }
 
 #[tokio::test]
+async fn published_1_6_1_bearer_browsing_revalidates_deployment_identity() {
+    let fixture = Fixture::with_profile(true, Some("sqlite-pypi-1-6-1-25f300ad-v1")).await;
+    let generation = fixture.select().await;
+    let report = fixture.manager.state().unwrap().active.unwrap().report;
+    assert!(!report.anonymous_access);
+    assert!(
+        report
+            .supported_operations
+            .iter()
+            .any(|op| op == "list_atomic_memories")
+    );
+
+    fixture.replace();
+    let error = fixture
+        .manager
+        .scopes(generation, "", None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, SafeError::StaleContext);
+    fixture.assert_disconnected(generation);
+}
+
+#[tokio::test]
 async fn published_1_6_1_loopback_browsing_requires_deployment_discovery() {
     let fixture = Fixture::with_profile(false, Some("sqlite-pypi-1-6-1-25f300ad-v1")).await;
     fixture.select().await;

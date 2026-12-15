@@ -76,7 +76,7 @@ def test_atomic_alias_upgrades_complete_historical_server_with_shared_plan_and_b
     assert inspected.exit_code == 0, inspected.output
     plan = json.loads(inspected.output)
     assert plan["source_revision"] == "s1300"
-    assert plan["target_revision"] == "000"
+    assert plan["target_revision"] == server_bundle().head
     assert plan["readiness_scope"] == "server"
     assert historical.read_bytes() == original
 

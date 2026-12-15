@@ -80,6 +80,8 @@ powercontext capabilities
 
 开发、排障或缺少原生服务管理器时，改用[前台运行](#运行本地-server)。Scope 创建与记忆验收见[快速开始](quickstart.md)。
 
+要在已有 Server 上启用可选的知识库插件，请按[在现有 Server 上启用](../workflows/knowledge-base.md#在现有-server-上启用)操作。插件采用复制安装，不包含在默认安装中；该节涵盖版本匹配、环境准备、加载验证和第一次检索。
+
 ## 安装 Agent 集成
 
 先安装目标 Agent 自身的 CLI，再安装与当前 PowerContext 版本匹配的集成（以 Codex 为例）：
@@ -98,15 +100,15 @@ powercontext setup codex --ref "powercontext-v$(powercontext --version)"
 
 ## 选择脚本安装版本
 
-不传 `--version` 时默认安装或升级到兼容的最新稳定版（等同于 `--version latest`，排除预发布版）。固定版本时传入版本号，例如安装 PowerContext 1.6.2：
+不传 `--version` 时默认安装或升级到兼容的最新稳定版（等同于 `--version latest`，排除预发布版）。固定版本时传入版本号，例如安装 PowerContext 1.6.3：
 
 ```bash tab="macOS / Linux"
-curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --version 1.6.2
+curl -fsSL https://powercontext.oceanbase.io/install.sh | bash -s -- --version 1.6.3
 ```
 
 ```powershell tab="Windows"
 irm https://powercontext.oceanbase.io/install.ps1 -OutFile install.ps1
-powershell -ExecutionPolicy Bypass -File .\install.ps1 --version 1.6.2
+powershell -ExecutionPolicy Bypass -File .\install.ps1 --version 1.6.3
 ```
 
 也可指定预发布版（如 `1.3.0rc1`）。若所选索引缺少目标版本，安装会中止并保留原有工具；镜像站同步可能有延迟。
@@ -164,11 +166,11 @@ powercontext setup codex --ref "powercontext-v$(powercontext --version)"
 
 ### 选择版本
 
-固定版本时需确保包与 Agent 集成一致。以 PowerContext 1.6.2 为例：Python 包版本为 `1.6.2`，对应 Git tag 为 `powercontext-v1.6.2`：
+固定版本时需确保包与 Agent 集成一致。以 PowerContext 1.6.3 为例：Python 包版本为 `1.6.3`，对应 Git tag 为 `powercontext-v1.6.3`：
 
 ```bash
-uv tool install --force "powercontext[cli,server]==1.6.2"
-powercontext setup codex --ref powercontext-v1.6.2
+uv tool install --force "powercontext[cli,server]==1.6.3"
+powercontext setup codex --ref powercontext-v1.6.3
 ```
 
 宿主支持范围和维护状态见[能力矩阵](../integrations/capabilities.md)。
@@ -181,10 +183,10 @@ powercontext setup codex --ref powercontext-v1.6.2
 uv tool install --upgrade --force "powercontext[cli,server]"
 ```
 
-从源码安装固定版本（以 PowerContext 1.6.2 为例）：
+从源码安装固定版本（以 PowerContext 1.6.3 为例）：
 
 ```bash
-uv tool install --force "powercontext[cli,server] @ git+https://github.com/oceanbase/powercontext.git@powercontext-v1.6.2"
+uv tool install --force "powercontext[cli,server] @ git+https://github.com/oceanbase/powercontext.git@powercontext-v1.6.3"
 ```
 
 - **角色按需选择**：仅连接远程 Server 时安装 `cli` extra 即可使用 `setup`、`doctor` 和远程内容命令；运行本地 Server 或使用 `service` 命令还需 `server` extra。缺少依赖时，CLI 会提示缺失模块。
@@ -240,7 +242,7 @@ powercontext server run --env-file /path/to/powercontext.env
 在提供兼容 `pylibseekdb` wheel 的 Linux 和 macOS 上可使用嵌入式 seekDB（Windows 不支持）。安装时加入 `seekdb` extra：
 
 ```bash
-uv tool install --force "powercontext[cli,server,seekdb]==1.6.2"
+uv tool install --force "powercontext[cli,server,seekdb]==1.6.3"
 ```
 
 从 SQLite 切换时，先移除 `POWERCONTEXT_SERVER_DATABASE_URL`（seekDB 不接受 SQLAlchemy URL），再指定后端启动：
@@ -340,11 +342,11 @@ powercontext capabilities
 - **检查 Dream 与 Candidate 路由**：升级前请先查看 [Dream 协调升级要求](../workflows/review-dream-revisions.md#协调升级)。新版将 `/v1/artifact-candidates/*` 统一替换为 `/v1/candidates/*`，Dream 客户端需升级到契约 2，并在排空未完成任务后执行显式迁移。
 - **同步升级客户端与 CLI**：包含[上下文复用与最终准入](../operate/context-protection.md)的 Server 会在 `/v1/capabilities` 中返回 `context_protection` 字段（关闭保护开关时同样返回），旧版 Python SDK 的 `get_capabilities()` 与 CLI 会因未知字段而失败。升级 Server 时，请同步将连接的 Python SDK 和 CLI 升级到匹配的发布版本或 Git ref。
 
-安装 1.6.2 到独立环境以试用新建部署：
+安装 1.6.3 到独立环境以试用新建部署：
 
 ```bash
 uv venv /path/to/powercontext-preview
-uv pip install --python /path/to/powercontext-preview/bin/python "powercontext[cli,server]==1.6.2"
+uv pip install --python /path/to/powercontext-preview/bin/python "powercontext[cli,server]==1.6.3"
 ```
 
 在独立环境安装其他 Git ref：
@@ -360,7 +362,7 @@ uv pip install --python /path/to/powercontext-preview/bin/python "powercontext[c
 需要在应用中导入异步 Client SDK 时，将其添加到应用自身环境：
 
 ```bash
-uv add "powercontext[client]==1.6.2"
+uv add "powercontext[client]==1.6.3"
 ```
 
 | Extra | 用途 |
