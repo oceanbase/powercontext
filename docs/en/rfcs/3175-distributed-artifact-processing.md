@@ -6,8 +6,8 @@ description: Let several nodes process different Scopes of the same artifact typ
 - Proposal Name: `distributed_artifact_processing`
 - Start Date: 2026-12-07
 - Status: Proposed
-- Amends: dispatch, execution-right validation, backoff, and the discovery query of
-  [RFC 1515: Artifact Processing Supervisor](1515_artifact_processing_supervisor.md)
+- Supersedes: [RFC 1515: Artifact Processing Supervisor](1515_artifact_processing_supervisor.md). Only the passages of
+  RFC 1515 that this RFC cites by section remain in effect.
 - RFC PR: [oceanbase/powercontext#3175](https://github.com/oceanbase/powercontext/pull/3175)
 - Tracking Issue: [#3013](https://github.com/oceanbase/powercontext/issues/3013)
 
@@ -256,8 +256,12 @@ What each condition reads and what it guarantees:
 Whether a Scope is "already in the queue but not yet popped" is not decided by the master node; the deduplication in
 `put` handles it. The master node keeps no record of "recently put" Scopes.
 
-The admission rules of the automatic scan are unchanged (Section 4 of RFC 1515); only the query switches to
-`is_dirty`. The automatic scan's transaction validates the term and locks the scheduling state, and it does not run
+The automatic scan keeps these rules of Section 4 of RFC 1515: the check state on
+`pc_artifact_processing_binding_states`, interval and cron timing with coalesced fires, the short transaction that
+starts a scan and records its upper pending sequence, pagination within that bound, the per-scan admission marker, the
+reuse of an existing unacknowledged request, and completion without waiting for any Worker. Only the query switches to
+`is_dirty`. Worker capacity is not a condition for running a scan: capacity belongs to worker nodes and is applied when
+they pop. The automatic scan's transaction validates the term and locks the scheduling state, and it does not run
 with every scan. The master node keeps the next schedule time of each artifact type in memory and enters the
 transaction only in the following cases, the same on every backend:
 
@@ -373,7 +377,7 @@ it claimed; new requests that arrive while it runs remain unfinished.
 **Success.** In the same transaction that acknowledges `handled_generation`, the processor clears `claim_token`,
 `claim_expires_at`, and `last_report`, increments `report_generation`, and updates the two marker columns. There is no
 intermediate state of "committed but claim not released". After the Worker process exits, the worker node still checks
-the durable acknowledgement as in RFC 1515; a missing acknowledgement is treated as a failure.
+the durable acknowledgement as in Section 6 of RFC 1515; a missing acknowledgement is treated as a failure.
 
 **Failure.** After confirming that the Worker process has exited, the worker node clears the claim and writes
 `last_report` in one short transaction that validates `claim_token`, and increments `report_generation`. If the claim
@@ -392,7 +396,7 @@ no longer belongs to it, it writes nothing.
   so that a defective processor does not spin once per scan interval.
 
 **Progress conflicts.** When a processor finds that the artifact revision or consumption progress it is about to
-modify has been changed by another operation (`CURSOR_CONFLICT` and `HEAD_CONFLICT` in RFC 1515), it abandons the
+modify has been changed by another operation (the existing `CURSOR_CONFLICT` and `HEAD_CONFLICT` outcomes), it abandons the
 result. The worker node only clears the claim and leaves `last_report` untouched; the master node puts the Scope again
 in the next scan. A conflict does not mean recovery from an earlier failure, so the existing failure information is
 kept.
@@ -452,17 +456,19 @@ The backoff policy exists only on the master node, which computes it from `last_
 | `category` | Handling by the master node |
 |---|---|
 | `failure` | Exponential backoff by `failures` from `failed_at`: starting at 30 seconds, capped at 30 minutes, with jitter derived deterministically from the Scope and the failure count |
-| `blocked` | Wait 5 minutes from `blocked_at` as in Section 7 of RFC 1515 and then put the Scope again, so that the worker node holding the claim runs the block check again; put early when `requested_generation` is greater than the report's `request_generation` |
+| `blocked` | Not put until 5 minutes after `blocked_at`; a new request does not shorten the wait. Then the Scope is put again, so that the worker node holding the claim runs the block check again |
 
 - The failure count and failure time are stored on the row, so backoff stays in effect across leadership changes and
   restarts.
-- Retries have no count limit and failed input is not skipped automatically, as in RFC 1515.
+- Retries have no count limit and failed input is not skipped automatically.
 - A block is stored in one place only: `last_report` on the row. A worker node writes it, either from the block check
   before starting (Section 4) or from what the processor finds while running. The master node keeps no block records
   of its own, and nothing needs rechecking after a leadership change.
 - A Scope whose recheck time has arrived enters the queue again. The worker node that claims it runs the block check
-  again; if the Scope is still blocked, the report is rewritten and no Worker process starts. A block is lifted
-  through the disposition defined by the artifact type (for example, the administrator retry of Topic Memory).
+  again; if the Scope is still blocked, the report is rewritten and no Worker process starts. Only a manual
+  disposition defined by the artifact type lifts a block before then (for example, the administrator retry of Topic
+  Memory). The disposition clears `last_report` in its own transaction and advances `report_generation`, so the next
+  scan puts the Scope.
 
 ## 8. Topic Memory
 
