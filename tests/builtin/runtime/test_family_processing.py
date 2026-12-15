@@ -129,7 +129,7 @@ class _HeldMemoryContexts(RelationalContexts):
         )
 
 
-async def prepare(profile, family, *, runtime: RuntimeConfig | None = None):
+async def prepare(profile, family, *, runtime: RuntimeConfig | None = None, source_metadata=None):
     runtime = runtime or RuntimeConfig()
     contexts = RelationalContexts(
         database=profile.database,
@@ -145,7 +145,9 @@ async def prepare(profile, family, *, runtime: RuntimeConfig | None = None):
     scope = (
         await contexts.scopes.create(ScopeDraft(title="Worker", summary="Worker", idempotency_key="worker"))
     ).scope_id
-    await contexts.records.create_source(scope, "content", "Run the configuration tests.")
+    await contexts.records.capture_source(
+        scope, "content", "configuration-tests", "Run the configuration tests.", source_metadata or {}
+    )
     if family == "profile":
         await contexts.profiles.put_policy(scope, generation_enabled=True, expected_version=0)
     async with profile.database.transaction() as connection:
@@ -185,9 +187,12 @@ def test_memory_timeout_retries_shrink_without_acknowledging_or_skipping_input(t
     async def scenario():
         config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'timeout.db'}"))
         async with _open_sqlite(config, tables=BUILTIN_TABLES) as profile:
-            contexts, assignment = await prepare(profile, "memory")
+            metadata = {"origin": "codex", "session_id": "worker-timeout"}
+            contexts, assignment = await prepare(profile, "memory", source_metadata=metadata)
             for index in range(3):
-                await contexts.records.create_source(assignment.scope_id, "content", f"Additional fact {index}")
+                await contexts.records.capture_source(
+                    assignment.scope_id, "content", f"fact-{index}", f"Additional fact {index}", metadata
+                )
             for _ in range(2):
                 with pytest.raises(InferenceTimeoutError):
                     await process_family_invocation(contexts, assignment, config=config)
