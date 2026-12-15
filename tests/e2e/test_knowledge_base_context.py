@@ -16,6 +16,9 @@
 
 import asyncio
 
+import pytest
+from markdown_it import MarkdownIt
+
 from tests.e2e.plugin_server import running_server, wait_for
 from tests.e2e.test_knowledge_base import FIXTURE_EMBEDDING, P, stage_kb_plugin
 
@@ -97,6 +100,9 @@ def test_document_context_keeps_all_matched_chunks_and_current_versions(tmp_path
                 assert "SERVICE_DRAINED" in prepared["content"]
                 for hit in hits:
                     assert hit["chunk_id"] in prepared["content"]
+                assert '"lines"' in prepared["content"]
+                assert '"block_char_start"' in prepared["content"] and '"block_char_end"' in prepared["content"]
+                assert "/doc/main/" not in prepared["content"]
                 assert len(prepared["receipt"]["selected"]) == 1
                 assert not any(item["reason"] == "duplicate" for item in prepared["receipt"]["omitted"])
 
@@ -243,5 +249,110 @@ def test_legacy_empty_manifest_coverage_through_tree_and_exact_retrieval(tmp_pat
             await call("POST", artifact + "/forget", json={"revision": 1, "state_version": governance["state_version"]})
             assert (await call("GET", base + "/tree"))["index_coverage"] == "complete"
             assert await probe() == [{"identifier": "catalog_order", "status": "not_found"}]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("body", "expected", "block", "query"),
+    [
+        (
+            "<p>Restart requires BACKUP_APPROVED.</p><p>Restart the service afterwards.</p>",
+            "Restart requires BACKUP\\_APPROVED.\n\nRestart the service afterwards.",
+            "paragraph",
+            "Restart",
+        ),
+        (
+            "<ul><li>Run:<p>Check backups</p><code>make test</code></li></ul>",
+            "Run:\n\nCheck backups\n\nmake test",
+            "list",
+            "backups",
+        ),
+        (
+            "<table><tr><th>Action</th><th>When</th></tr>"
+            "<tr><td><p>Check backups</p><code>make test</code></td><td>Before restart</td></tr></table>",
+            "Action | When\nCheck backups make test | Before restart",
+            "table",
+            "backups",
+        ),
+    ],
+    ids=["paragraphs", "nested-paragraph-in-list", "nested-paragraph-in-table"],
+)
+def test_html_context_keeps_the_block_kind_without_the_node_path(tmp_path, body, expected, block, query):
+    plugins = tmp_path / "plugins"
+    stage_kb_plugin(plugins / "knowledge-base")
+    entry = plugins / "knowledge-base" / "plugin.py"
+    entry.write_text(
+        entry.read_text()
+        + FIXTURE_EMBEDDING
+        + f"""
+class _CheckedEmbedding(_FixtureEmbedding):
+    async def embed(self, values, query=False):
+        if not query:
+            assert values == ["restart.html | restart\\n" + {expected!r}]
+        return await super().embed(values, query=query)
+_service.Embedding = _CheckedEmbedding
+"""
+    )
+
+    async def scenario():
+        async with running_server(
+            tmp_path, plugins, extra_env={"POWERCONTEXT_KB_DATA_DIR": str(tmp_path / "data")}
+        ) as client:
+
+            async def call(method, path, **kwargs):
+                response = await client.request(method, path, **kwargs)
+                assert response.is_success, response.text
+                return response.json()
+
+            space = await call("GET", P + "/me/default-space")
+            kb = await call(
+                "POST",
+                P + "/knowledge-bases",
+                json={"title": "Html", "space_scope_id": space["space_scope_id"], "idempotency_key": "kb"},
+            )
+            scope = kb["scope_id"]
+            base = P + "/scopes/" + scope
+            receipt = await call(
+                "POST",
+                base + "/uploads",
+                params={"relative_path": "restart.html", "idempotency_key": "restart"},
+                content=f"<html><body><article>{body}</article></body></html>".encode(),
+            )
+            status = await wait_for(
+                lambda: call("GET", base + "/imports/" + receipt["request_id"]),
+                lambda r: r["state"] in {"completed", "failed"},
+                log=tmp_path / "server.log",
+            )
+            assert status["state"] == "completed", status
+
+            path = base + f"/documents/{receipt['document_id']}/revisions/1/chunks"
+            chunks = (await call("GET", path))["items"]
+            assert len(chunks) == 1
+            stored = await call("GET", path + "/" + chunks[0]["chunk_id"])
+            assert stored["text"] == expected
+            assert stored["source_locator"]["block"] == block
+
+            hits = (await call("POST", base + "/retrieve", json={"query": query, "mode": "fts"}))["hits"]
+            assert [hit["text"] for hit in hits] == [expected]
+            assert all(hit["source_locator"]["path"].startswith("/doc/main/") for hit in hits)
+
+            prepared = await call(
+                "POST",
+                "/v1/context/prepare",
+                json={
+                    "scope_id": scope,
+                    "query": query,
+                    "max_bytes": 16000,
+                    "assembly": {"sections": [{"family": "document", "limit": 8, "search": {"mode": "fts"}}]},
+                },
+            )
+            context_blocks = MarkdownIt("commonmark").parse(prepared["content"])
+            assert any(
+                token.type == "code_block" and token.content.endswith(f"\n{expected}\n") for token in context_blocks
+            )
+            assert '"kind":"markup"' in prepared["content"]
+            assert f'"block":"{block}"' in prepared["content"]
+            assert "/doc/main/" not in prepared["content"]
 
     asyncio.run(scenario())

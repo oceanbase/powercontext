@@ -16,9 +16,10 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
-from sqlalchemy import insert, select
+from sqlalchemy import event, insert, select
 from sqlalchemy.exc import IntegrityError
 
 from powercontext.builtin.persistence.errors import (
@@ -32,7 +33,11 @@ from powercontext.builtin.persistence.supervision import (
     ArtifactProcessingBindingStateRepository,
     ArtifactProcessingLeaseRepository,
 )
-from powercontext.builtin.persistence.tables import SHARED_TABLES, SOURCE_JOURNAL_HEADS_TABLE
+from powercontext.builtin.persistence.tables import (
+    ARTIFACT_PROCESSING_INTENTS_TABLE,
+    SHARED_TABLES,
+    SOURCE_JOURNAL_HEADS_TABLE,
+)
 from powercontext.sources import SourceMaterialization
 from tests.builtin.persistence.contract import SOURCE_ADAPTERS, NoteSource
 
@@ -90,6 +95,97 @@ def test_late_requests_and_dirty_survive_partial_and_duplicate_acknowledgement()
             with pytest.raises(InvalidRepositoryArgumentError):
                 await intents.acknowledge(connection, "a", BINDING, 3)
             assert partial.pending_sequence == first.pending_sequence
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("requested_only", "upper_sequence", "index"),
+    [
+        (True, None, "ix_pc_processing_intent_requested"),
+        (False, 10, "ix_pc_processing_intent_dirty"),
+    ],
+)
+def test_sqlite_discovery_scan_reads_through_the_marker_index(
+    requested_only: bool, upper_sequence: int | None, index: str
+) -> None:
+    async def scenario() -> None:
+        intents = ArtifactProcessingIntentRepository()
+        executed: list[tuple[str, Any]] = []
+
+        def record(_connection, _cursor, statement, parameters, _context, _many) -> None:
+            executed.append((statement, parameters))
+
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile,
+            profile.database.transaction() as connection,
+        ):
+            event.listen(connection.sync_connection, "before_cursor_execute", record)
+            await intents.scan(
+                connection,
+                BINDING,
+                after_sequence=1,
+                requested_only=requested_only,
+                dirty_only=not requested_only,
+                upper_sequence=upper_sequence,
+            )
+            event.remove(connection.sync_connection, "before_cursor_execute", record)
+            statement, parameters = executed[-1]
+            plan = (await connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters)).all()
+            assert [index in row[3] for row in plan] == [True], plan
+
+    asyncio.run(scenario())
+
+
+def test_markers_follow_the_counters_through_every_write_and_drive_discovery() -> None:
+    async def scenario() -> None:
+        intents, states = ArtifactProcessingIntentRepository(), ArtifactProcessingBindingStateRepository()
+        table = ARTIFACT_PROCESSING_INTENTS_TABLE
+
+        async def discovered(connection) -> tuple[set[str], set[str], int]:
+            rows = (await connection.execute(select(table))).mappings().all()
+            assert rows
+            for row in rows:
+                assert row["is_requested"] == (row["requested_generation"] > row["handled_generation"]), row
+                assert row["is_dirty"] == (row["dirty_generation"] > row["clean_generation"]), row
+            requested = await intents.scan(connection, BINDING, requested_only=True)
+            dirty = await intents.scan(connection, BINDING, dirty_only=True)
+            pending = (await intents.pending_observation(connection, BINDING)).pending_count
+            return {row.scope_id for row in requested}, {row.scope_id for row in dirty}, pending
+
+        async with (
+            SQLiteProfile.open(SQLiteConfig(), tables=SHARED_TABLES) as profile,
+            profile.database.transaction() as connection,
+        ):
+            # A registered Scope without work is never discovered.
+            await intents.ensure(connection, "registered", BINDING)
+            assert await discovered(connection) == (set(), set(), 0)
+
+            await intents.mark_dirty(connection, "dirty", BINDING)
+            await intents.mark_dirty_many(connection, "batch", (BINDING, "other-binding"), increment=2)
+            assert await discovered(connection) == (set(), {"dirty", "batch"}, 0)
+
+            explicit = await intents.request(connection, "explicit", BINDING)
+            assert await discovered(connection) == ({"explicit"}, {"dirty", "batch"}, 1)
+
+            scan = await states.start_scan(connection, BINDING, datetime(2026, 1, 1, tzinfo=UTC))
+            admitted = await intents.admit(connection, "dirty", BINDING, scan.scan_generation)
+            # A member without unprocessed content is stamped by the scan without becoming pending.
+            await intents.admit(connection, "registered", BINDING, scan.scan_generation)
+            assert await discovered(connection) == ({"explicit", "dirty"}, {"dirty", "batch"}, 2)
+
+            # Acknowledging the invocation alone leaves unseen content dirty.
+            await intents.acknowledge(connection, "dirty", BINDING, admitted.requested_generation)
+            assert await discovered(connection) == ({"explicit"}, {"dirty", "batch"}, 1)
+
+            late = await intents.request(connection, "dirty", BINDING)
+            await intents.mark_dirty(connection, "dirty", BINDING)
+            newer = await intents.request(connection, "dirty", BINDING)
+            await intents.acknowledge(connection, "dirty", BINDING, late.requested_generation, clean_generation=1)
+            assert await discovered(connection) == ({"explicit", "dirty"}, {"dirty", "batch"}, 2)
+            await intents.acknowledge(connection, "dirty", BINDING, newer.requested_generation, clean_generation=2)
+            await intents.acknowledge(connection, "explicit", BINDING, explicit.requested_generation)
+            assert await discovered(connection) == (set(), {"batch"}, 0)
 
     asyncio.run(scenario())
 

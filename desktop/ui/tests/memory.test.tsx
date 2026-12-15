@@ -60,7 +60,6 @@ const connectedState: DesktopState = {
   generation: 1,
   profiles: [],
   reports: [],
-  compatibilityProfiles: [],
   pendingCredentialCleanup: 0,
   lastWrite: null,
   active: {
@@ -843,7 +842,6 @@ test.each([false, true])(
             endpoint,
             authentication: "unauthenticated_loopback",
             caPem: null,
-            compatibility: "v1",
             credentialState: "not_required",
           },
         ],
@@ -1362,3 +1360,57 @@ test("retries an interrupted connection and falls back to space selection when t
     screen.getByText("Use the space picker above to continue."),
   ).toBeTruthy();
 });
+
+test.each([
+  ["zh", "Server 能力查询失败。请重新检查连接。"],
+  ["en", "Server capabilities could not be read. Check the connection again."],
+] as const)(
+  "explains a temporary capability failure in %s",
+  (language, message) => {
+    const active = connectedState.active!;
+    const unavailable = {
+      status: "unverified",
+      reason: "capabilities_unavailable",
+    } as const;
+    const state: DesktopState = {
+      ...connectedState,
+      active: {
+        ...active,
+        report: {
+          ...active.report,
+          supportedOperations: [
+            "get_scope",
+            "remember_memory",
+            "get_connection_identity",
+          ],
+          capabilities: {
+            value: null,
+            error: {
+              code: "runtime_not_ready",
+              requestId: null,
+              dispatched: true,
+            },
+          },
+          discovery: {
+            status: "supported",
+            server: null,
+            reason: null,
+            error: null,
+            operations: {
+              list_atomic_memories: unavailable,
+              search_memory: unavailable,
+              get_artifact_revision: unavailable,
+            },
+          },
+        },
+      },
+    };
+    render(
+      <TooltipProvider>
+        <MemoryWorkspace state={state} language={language} />
+      </TooltipProvider>,
+    );
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.getByRole<HTMLInputElement>("textbox").disabled).toBe(true);
+  },
+);

@@ -32,6 +32,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
 from typing_extensions import override
 
+from powercontext._blas import set_default_openblas_threads
 from powercontext.builtin.authz import PrincipalRef
 from powercontext.builtin.authz.composition import open_builtin_access_control
 from powercontext.builtin.authz.owner_recovery import OwnerRecovery
@@ -43,6 +44,7 @@ from powercontext.builtin.persistence.bootstrap import (
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig, OceanBaseProfile
 from powercontext.builtin.persistence.oceanbase.atomic_memory_index import OceanBaseAtomicMemoryIndex
 from powercontext.builtin.persistence.processing_migration import (
+    ProcessingSchemaNotReadyError,
     apply_processing_migration,
     plan_processing_migration,
     verify_processing_migration,
@@ -281,6 +283,7 @@ async def _processing_maintenance(
         inference=settings.inference,
         handoff_report=settings.handoff_report,
         external_skills=settings.external_skills,
+        system_prompts=settings.system_prompts,
     )
     manifest = canonical_processing_manifest(config)
     database = settings.database
@@ -309,16 +312,22 @@ async def _processing_maintenance(
             async with profile.database.transaction() as connection:
                 plan = await plan_processing_migration(connection, config_manifest=manifest)
             typer.echo(plan.model_dump_json())
-            return True
+            # A schema this migration cannot upgrade is reported by the plan, not first by a failed apply.
+            return not plan.unsupported_schema
         if action == "apply":
             while True:
-                async with profile.database.transaction() as connection:
-                    progress = await apply_processing_migration(
-                        connection,
-                        config_manifest=manifest,
-                        migration_id=migration_id,
-                        batch_size=batch_size,
-                    )
+                try:
+                    async with profile.database.transaction() as connection:
+                        progress = await apply_processing_migration(
+                            connection,
+                            config_manifest=manifest,
+                            migration_id=migration_id,
+                            batch_size=batch_size,
+                        )
+                except ProcessingSchemaNotReadyError as error:
+                    # The step that raised was rolled back; earlier steps stay committed and resumable.
+                    typer.echo(error.reason, err=True)
+                    return False
                 if progress.complete:
                     break
         async with profile.database.transaction() as connection:
@@ -643,6 +652,7 @@ async def _access_ownership_maintenance(
         handoff_report=settings.handoff_report,
         inference=settings.inference,
         external_skills=settings.external_skills,
+        system_prompts=settings.system_prompts,
     )
     async with AsyncExitStack() as resources:
         access = await resources.enter_async_context(
@@ -894,6 +904,8 @@ def run(
 def _run_configured_server(settings: ServerSettings) -> None:
     """Run one already-validated configuration in the current process."""
 
+    set_default_openblas_threads()
+
     from powercontext.server.factory import create_server_app
     from powercontext.server.logging import configure_server_logging, shutdown_server_logging
     from powercontext.server.tracing import configure_server_tracing
@@ -1000,6 +1012,7 @@ async def _run_background_async(settings: ServerSettings, tracing: Any) -> None:
         handoff_report=settings.handoff_report,
         inference=settings.inference,
         external_skills=settings.external_skills,
+        system_prompts=settings.system_prompts,
     )
     from powercontext.builtin.persistence.migrations.server_readiness import prepare_server_storage
 

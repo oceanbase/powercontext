@@ -593,6 +593,30 @@ def test_section_keys_across_identical_headings_and_long_paths(tmp_path):
     asyncio.run(scenario())
 
 
+def test_html_document_matches_preserve_repeated_sections_and_node_paths(tmp_path):
+    async def scenario():
+        async with indexed_library(tmp_path) as (kb, _store, ingest):
+            await ingest(
+                "manual",
+                "a",
+                "guide.html",
+                "<html><body><article><h1>Guide</h1>"
+                "<h2>Status</h2><p>Restart the cluster in maintenance mode.</p>"
+                "<h2>Status</h2><p>Restart the service afterwards.</p></article></body></html>",
+            )
+            hits, _ = await kb.search_with_signals(["s1"], "Restart", "fts", 1, expand_document=True)
+            (hit,) = hits
+            (other,) = hit["document_matches"]
+            assert hit["heading_path"] == other["heading_path"] == ["Guide", "Status"]
+            assert hit["section_key"] != other["section_key"]
+            assert {item["source_locator"]["path"]: item["text"] for item in (hit, other)} == {
+                "/doc/main/head[2]": "Status\n\nRestart the cluster in maintenance mode.",
+                "/doc/main/head[3]": "Status\n\nRestart the service afterwards.",
+            }
+
+    asyncio.run(scenario())
+
+
 def test_document_recall_respects_section_identity_scope_and_revision(tmp_path):
     async def scenario():
         async with indexed_library(tmp_path) as (kb, store, ingest):

@@ -1,6 +1,6 @@
 ---
 title: 知识库插件
-description: 导入 Markdown 和图片，维护文档版本，并跨知识库 Scope 检索。
+description: 导入 Markdown、HTML 和图片，维护文档版本，并跨知识库 Scope 检索。
 ---
 
 # 知识库插件
@@ -9,7 +9,85 @@ description: 导入 Markdown 和图片，维护文档版本，并跨知识库 Sc
 
 `knowledge-base` 插件提供独立的 `document` Artifact family，支持 SQLite、SeekDB 与 OceanBase MySQL 租户，覆盖文档导入、解析、不可变 chunk 管理与混合检索（Dashboard 经 `client.artifacts` 桥接）。
 
-## 安装与启动
+## 第一次检索
+
+本演练使用本地 Dashboard 单身份模式（`POWERCONTEXT_SERVER_ACCESS_MODE=disabled`）和一个 Markdown 文件。上传前请先确认当前版本支持的文件类型：Markdown（`.md`）、HTML（`.html`、`.htm`）以及 PNG、JPEG、WebP 图片；本版本不解析 PDF、Office 和 EPUB 文件。
+
+1. 打开 `/dashboard/plugins/knowledge-base`，选择空间，然后创建或选择一个知识库。本地演练可使用首次访问时自动创建的个人空间。
+2. 创建内容为 `Check the backup timestamp before restarting.` 的 `restart.md` 并上传。浏览器能读取文件时可拖拽上传；使用 Server 目录导入时，路径必须位于 `POWERCONTEXT_KB_IMPORT_ROOTS` 之下。
+3. 等待文档的处理记录显示 `completed`，并出现当前 revision。上传只表示请求已受理；解析、向量化和索引发布由 Worker 完成。
+4. 打开**检索测试**，保持目标知识库选中，选择**全文检索**（`fts`），搜索 `backup timestamp`。
+5. 命中项显示匹配段落、所属知识库、文档 revision 和原文来源路径（`restart.md`）。点击**定位分块**，在阅读器中打开该版本，查看分块序号（例如 `#1`）和原文行号范围。如需原始 `chunk_id`，请使用[带认证的 HTTP 示例](#访问入口与权限边界)。全文查询不调用向量模型，文档处理、混合检索和向量检索则需要调用。检索结果是匹配段落，不是生成式回答。
+
+## 在现有 Server 上启用
+
+插件采用复制安装：只安装 Python extra 不会启用插件。Server 与 Worker 必须使用相同的 Python 环境、插件文件和本地文件系统。
+
+1. 确认正在运行的版本。将 `SERVER_URL` 设为现有 Server 的地址，后续步骤沿用该地址。
+
+   ```bash
+   SERVER_URL=http://127.0.0.1:8000
+   ```
+
+   启用强制鉴权时，将 shell 中的 `POWERCONTEXT_TOKEN` 设为该部署中具有 `server.observe` 权限的 Bearer token：
+
+   ```bash
+   curl --fail -H "Authorization: Bearer $POWERCONTEXT_TOKEN" "$SERVER_URL/v1/server-info"
+   ```
+
+   如果 `POWERCONTEXT_SERVER_ACCESS_MODE=disabled`，省略认证请求头：
+
+   ```bash
+   curl --fail "$SERVER_URL/v1/server-info"
+   ```
+
+2. 将 shell 中的 `SERVER_VERSION` 设为上述响应中的 `package_version`（例如 `SERVER_VERSION=1.6.2`）。本地 CLI 的版本可能不同。请使用匹配的发布 tag，并将同一版本的软件包和 extra 安装到 Server 与 Worker 实际使用的环境：
+
+   ```bash
+   git clone --depth 1 --branch "powercontext-v${SERVER_VERSION}" https://github.com/oceanbase/powercontext.git
+   cd powercontext
+   uv pip install "powercontext[server,knowledge-base]==${SERVER_VERSION}" --python /path/to/server/python
+   ```
+
+   若使用 `uv tool` 安装，可改为在原工具环境中重装同一版本并加入 extra：
+
+   ```bash
+   uv tool install --force "powercontext[cli,server,knowledge-base]==${SERVER_VERSION}"
+   ```
+
+   插件 README（[v1.6.2 示例](https://github.com/oceanbase/powercontext/blob/powercontext-v1.6.2/plugins/knowledge-base/README.md)）也列出了依赖与目录安装步骤。
+
+3. 把插件内容（保留目录名 `knowledge-base`）复制到 Server 配置的插件目录：
+
+   ```bash
+   export POWERCONTEXT_SERVER_PLUGINS_DIR=/srv/powercontext/plugins
+   mkdir -p "$POWERCONTEXT_SERVER_PLUGINS_DIR/knowledge-base"
+   cp -R plugins/knowledge-base/. "$POWERCONTEXT_SERVER_PLUGINS_DIR/knowledge-base/"
+   ```
+
+   如果原实例已配置插件目录，请沿用原目录。复制目录中的内容，避免重复执行时生成 `knowledge-base/knowledge-base/`。
+
+4. 为知识库准备一个持久化的本地目录，例如：
+
+   ```bash
+   export POWERCONTEXT_KB_DATA_DIR=/srv/powercontext/kb-data
+   mkdir -p "$POWERCONTEXT_KB_DATA_DIR"
+   ```
+
+   在 Server 与 Worker 的环境文件或服务定义中，将 `POWERCONTEXT_KB_DATA_DIR` 设为同一个绝对路径，并将 `POWERCONTEXT_SERVER_PLUGINS_DIR` 设为第 3 步的插件目录。所有进程都要能写入该数据目录，且目录在重启后仍须保留，其中保存上传快照和向量模型缓存。若插件已有数据，请沿用原有数据目录。使用容器时，将同一个持久化本地目录挂载到两端的同一路径。重启原有 Server 和所有 Worker，让环境变量生效。在终端执行 `export` 或等待插件重新扫描，都不会更新正在运行的进程环境。
+
+5. 在原 Server 地址检查插件是否被发现，并验证插件接口实际可用。使用部署的管理员 token；若未启用鉴权，可省略认证请求头。
+
+   ```bash
+   curl --fail -H "Authorization: Bearer $ADMIN_TOKEN" "$SERVER_URL/v1/plugins"
+   curl --fail -H "Authorization: Bearer $ADMIN_TOKEN" "$SERVER_URL/v1/plugins/knowledge-base/api/me/default-space"
+   ```
+
+   确认 `knowledge-base` 已加载且没有 `last_check_failure`，并确认第二个请求返回 HTTP 200 及 `space_scope_id`。列表显示已加载，不代表插件已完成初始化。如果插件接口返回 HTTP 503 `plugin_unavailable`，请检查实际服务环境中的共享目录配置与权限。
+
+   如需验证文档处理，在支持 Dashboard 的部署中按[第一次检索](#第一次检索)在同一 Server 上操作。等待 Worker 发布 `restart.md` 后，确认全文检索 `backup timestamp` 能返回示例段落，并标明原文来源为 `restart.md`。若 Dashboard 已关闭，在示例文档发布后，使用[带认证的 HTTP 示例](#访问入口与权限边界)请求同一 Server，核对命中内容与来源。无需 Dashboard 即可[通过 HTTP 上传示例文件](#导入与处理)。
+
+## 本地演示安装与启动
 
 仅安装插件不会升级 Server：目标 Server 须已包含框架契约 [RFC #2659](https://github.com/oceanbase/powercontext/pull/2659) 与实现 [#2660](https://github.com/oceanbase/powercontext/pull/2660)，本插件不携带 core／框架补丁。
 
@@ -34,7 +112,9 @@ uv run --no-sync powercontext server run --host 127.0.0.1 --port 8765
 > [!TIP]
 > 首次向量调用会下载固定版本的公开模型；离线部署前请提前准备本地模型缓存。
 
-### 访问入口与权限边界
+## 访问入口与权限边界
+
+本地 Dashboard 演练使用单身份部署：`POWERCONTEXT_SERVER_DASHBOARD_ENABLED=true`、`POWERCONTEXT_SERVER_ACCESS_MODE=disabled`，无需登录或逐用户授权。开启强制认证后，所有静态 Server token 持有者共享同一管理员身份；Dashboard 不提供多用户 RBAC、账户或邀请。注入 Authentication Provider 或 AccessControlService 的部署必须关闭 Dashboard。共享 token 与多成员访问限制见[部署 Server](../operate/deploy-server.md#启用鉴权)。
 
 登录后访问 `/dashboard/plugins/knowledge-base`，通过插件顶部导航选择空间和知识库。宿主 Scope 选择器默认不列出插件 Scope；可通过 `?scope=<知识库-scope-id>` 直达指定知识库（不改变默认空间），遇到无权访问的 Scope 时可切回默认空间选择。
 
@@ -48,12 +128,24 @@ uv run --no-sync powercontext server run --host 127.0.0.1 --port 8765
 
 插件页面无法访问会话凭据；Dashboard 桥接仅转发已声明的插件路由及本插件 family 操作，并保留调用者身份与版本前置条件。重放已接受的请求时，沿用原先固定的版本基准和回执。
 
+对某个知识库拥有 Scope `read` 权限的调用者，可在不切换默认空间的情况下直接检索。将 `SERVER_URL` 设为目标 Server 地址，未设置时使用下方的本机地址：
+
+```bash
+curl --fail \
+  -H "Authorization: Bearer $POWERCONTEXT_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data '{"query":"backup timestamp","mode":"fts","limit":5}' \
+  "${SERVER_URL:-http://127.0.0.1:8000}/v1/plugins/knowledge-base/api/scopes/$KNOWLEDGE_BASE_SCOPE_ID/retrieve"
+```
+
+每个 `hits` 项包含 `text`、`chunk_id`、`heading_path`、`locator` 和 `source`；`scope_id` 与 `document` 标识知识库和精确 revision。对 Markdown 命中，`locator` 给出原文行号范围，`source` 是来源引用而非文件名。要核对文件名，请调用 `GET /v1/plugins/knowledge-base/api/scopes/{scope_id}/documents`，用命中的 `document.artifact_id` 匹配文档项的 `ref.artifact_id`，再查看该项的 `content.relative_path`（本演练中为 `restart.md`）。`ACCESS_MODE=disabled` 时可省略 `Authorization` 请求头。
+
 ### 数据库后端与导入限制
 
 - **SeekDB / OceanBase**：SeekDB 需额外安装 `--extra seekdb`；OceanBase 按 Server 部署指南准备 MySQL 用户租户。插件在相同后端／账号下使用独立数据库 `powercontext_plugin_knowledge_base`（核心表不增字段）；账号无建库权限时管理员可预建，启动报错会提示准确库名。
 - **SQLite**：自动使用框架管理的插件存储目录中的独立数据库文件。
 - **本地目录白名单**：`POWERCONTEXT_KB_IMPORT_ROOTS` 按系统路径分隔符指定允许导入的本地目录；留空时禁用 Server 目录导入，仍允许浏览器上传。Server 与 Worker 必须共享本地文件系统。
-- **规模上限与边界**：单文件上限 16 MiB，图片上限 2,500 万像素，每批上限 100 个明确路径，单文档默认上限 2,000 个 chunk（可通过 `max_chunks_per_doc` 配置为 100–20,000）。当前支持本地目录导入与浏览器上传，暂不支持远端对象存储、PDF／Office 解析、文档恢复、永久清理及生成式问答。
+- **规模上限与边界**：单文件上限 16 MiB，图片上限 2,500 万像素，每批上限 100 个明确路径，单文档默认上限 2,000 个 chunk（可通过 `max_chunks_per_doc` 配置为 100–20,000）。当前支持本地目录导入与浏览器上传，暂不支持远端对象存储、PDF／Office／EPUB 解析、文档恢复、永久清理及生成式问答。
 
 ## 空间、创建与重试
 
@@ -85,9 +177,23 @@ uv run --no-sync powercontext server run --host 127.0.0.1 --port 8765
 
 Dashboard 支持选择／拖拽上传，以及明确指定 Server 目录文件。文档、检索测试和设置共用内容区，宿主导航保持不变。
 
-- **Markdown 与图片解析**：Markdown 保留内嵌图片引用，HTML 块（含表格）在 chunk 中保留原始内容与出处行号。独立导入的 PNG／JPEG／WebP 图片使用 RapidOCR 与 ONNX Runtime，生成带原始文字框、阅读顺序与置信度的 Markdown 文本块。
-- **切块规则**：两条路径均按标题组织和合并块，再按句子／行与长度切分（默认上限 360 字符、重叠 40 字符）；向量化前校验完整输入的 tokenizer 长度。
-- **上传容错**：上传前浏览器无法读取文件时会提示重选；已发送但未获明确回执的上传标记为“结果待确认”。在当前窗口重试会沿用原字节与幂等键，仅重试待确认项。
+Markdown 内图片保留引用；
+独立导入的 PNG／JPEG／WebP 图片使用 RapidOCR 和 ONNX Runtime，生成带原始文字框、阅读顺序、置信度的 Markdown 文本块。
+HTML 由 trafilatura 抽取正文并清理导航、广告和页脚，按标题、段落、列表、表格、代码和引用生成结构化块，
+并保留每个块所映射到的正文节点路径。
+HTML 块在 `locator` 旁发布 `source_locator`：`kind` 为 `markup`，`path` 是该块映射到的正文节点，`block` 表示块的类型；
+`block`、`language`、`rows`、`columns` 仅在该 chunk 仍对应单个节点时描述整块，合并后不再成立时会被清空。
+
+`block_char_start`、`block_char_end` 是合并后、切分前的渲染块文本中的零基、左闭右开偏移。对于长正文块，`rendered_block[start:end]` 就是 chunk 文本。长代码块切分后，偏移选中其中的代码正文；每个返回片段会补齐自己的起止围栏，并将围栏计入 `max_chars`。这些新增围栏不计入定位区间。偏移不指向原始 HTML，也不用于切片接口返回的 chunk 字符串。
+
+节点路径可重放，因为解析结果与记录的
+`parser_profile` 绑定，该 profile 概括了 trafilatura 版本、抽取输出设置和映射实现；任一项变化都需要显式重新处理，文档才会重新发布。
+Prepared Context 只携带块类型。Markdown 保留指向存档文件的 `line_start`、`line_end`，Prepared Context 会把它们投影为
+有界的 `source_locator`。
+Markdown 与 HTML 都按标题组织和合并块，OCR 文本按阅读顺序排列。切分在配置的长度内优先选择句子和行边界；HTML 还会为每个代码片段保留完整围栏，并确保正文切分边界不截断 Markdown 转义。默认最大 360 字符、重叠 40 字符；向量化前检查完整输入的 tokenizer 长度。
+Markdown 中的 HTML 块（包括 HTML 表格）在 chunk 中保留原始内容和出处行号。
+
+上传前浏览器无法读取文件时会提示重选；已发送但未获明确回执的上传标记为“结果待确认”。在当前窗口重试会沿用原字节与幂等键，仅重试待确认项。
 
 ### 提交导入请求
 
@@ -202,6 +308,15 @@ Content-Type: application/octet-stream
 - **目录安全与租户隔离**：本地目录导入通过目录描述符逐级打开路径，防止校验后目录或文件被替换为符号链接。SQL 插件库按插件名命名而不按核心库名隔离，同一 SQL 租户内的独立部署须隔离插件库与账号。
 
 </details>
+
+## 故障排查
+
+| 现象 | 首先检查 |
+| --- | --- |
+| Dashboard 中没有该插件 | 确认 knowledge-base extra 安装在 Server/Worker 实际使用的 Python 环境，`POWERCONTEXT_SERVER_PLUGINS_DIR` 指向包含 `knowledge-base/plugin.py` 的父目录，且 Server 版本包含上述框架契约。调用 `GET /v1/plugins` 查看 `last_check_failure`；新目录通常两个 60 秒扫描周期内加载，修改环境变量后需重启。 |
+| 用户无法创建知识库 | 创建知识库和修改处理配置需要 `server.admin`。单身份 Dashboard 的静态 token 即管理员；多用户部署需通过其访问控制提供方授予 `server.admin`，或以具备权限的主体创建。 |
+| Server 目录导入被拒绝 | 路径必须位于 `POWERCONTEXT_KB_IMPORT_ROOTS` 的某个根目录下（该变量为空或未设置时禁用目录导入），Server 与 Worker 必须看到同一本地文件系统，文件不能经符号链接或 `..` 访问，且请求不超过 100 个文件和 16 MiB 限制；目录导入禁用时改用浏览器上传。 |
+| 上传文件后没有检索结果 | 先检查所选知识库和文档处理状态。所选 Scope 必须包含该文件，处理须达到 `completed` 并发布 revision；已遗忘或处理失败的文档不参与检索。用全文检索查询 `backup timestamp`；若全文查询为空，查看处理错误并重试导入。 |
 
 ## 验证
 
