@@ -1377,7 +1377,9 @@ def test_scope_behind_repeatedly_requested_slow_checks_gets_its_turn(tmp_path, m
             async with ArtifactProcessingSupervisor(
                 database=profile.database,
                 bindings=(
-                    ArtifactProcessingBinding("topic-binding", "topic-memory", launcher, max_workers=3, work_block=check),
+                    ArtifactProcessingBinding(
+                        "topic-binding", "topic-memory", launcher, max_workers=3, work_block=check
+                    ),
                 ),
                 lease_mode="single-process",
                 scan_interval_seconds=0.01,
@@ -1403,7 +1405,7 @@ def test_explicit_request_runs_while_automatic_discovery_keeps_failing(tmp_path)
             async def failing_filter(_connection, _scopes):
                 nonlocal filtered
                 filtered += 1
-                raise RuntimeError("automatic filter unavailable")
+                raise RuntimeError
 
             launcher = _Launcher(profile.database)
             async with ArtifactProcessingSupervisor(
