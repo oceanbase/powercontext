@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from sqlalchemy import MetaData, UniqueConstraint, event, insert, select, update
+from sqlalchemy import MetaData, String, UniqueConstraint, event, insert, select, update
 
 from powercontext.builtin.artifacts.skill import capture_skill_directory
 from powercontext.builtin.persistence.database import AsyncDatabase
@@ -226,11 +226,9 @@ def test_batch_matching_retains_database_collation_semantics(tmp_path: Path) -> 
             async with target.database.transaction() as connection:
                 # Compatibility checks must respect the existing target's SQL
                 # equality, even if its identity spelling differs from the archive.
-                await connection.exec_driver_sql(
-                    "CREATE TABLE pc_sources (scope_id TEXT, source_type TEXT, source_id TEXT COLLATE NOCASE, "
-                    "payload BLOB, journal_position INTEGER, PRIMARY KEY(scope_id, source_type, source_id), "
-                    "UNIQUE(scope_id, journal_position))"
-                )
+                sources = SOURCES_TABLE.to_metadata(MetaData())
+                sources.c.source_id.type = String(collation="NOCASE")
+                await connection.run_sync(sources.create)
                 row = _source_row(1)
                 row.update(source_id="SOURCE-00001", journal_position=10)
                 await connection.execute(insert(SOURCES_TABLE), row)
