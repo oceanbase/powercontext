@@ -1353,6 +1353,46 @@ def test_admission_quantum_exhaustion_does_not_charge_a_healthy_scope(tmp_path, 
     asyncio.run(scenario())
 
 
+def test_scope_behind_repeatedly_requested_slow_checks_gets_its_turn(tmp_path, monkeypatch):
+    # The two checks before the healthy Scope use up the shared allowance of every pass.
+    monkeypatch.setattr(processing, "_DISCOVERY_TIMEOUT_SECONDS", 0.3)
+
+    async def scenario():
+        async with _profile(tmp_path, "admission-tail") as profile:
+            for scope in ("slow-a", "slow-b", "healthy"):
+                await _request(profile.database, "topic-binding", scope)
+            checked: list[str] = []
+
+            async def check(connection, scope, binding):
+                checked.append(scope)
+                if scope == "healthy":
+                    return None
+                # Each slow Scope is requested again while its check runs, so every scan finds it before the
+                # healthy one.
+                await ArtifactProcessingIntentRepository().request(connection, scope, binding)
+                await asyncio.sleep(0.2)
+                return ArtifactProcessingBlock("0", "topic_memory", "window_attempt_limit")
+
+            launcher = _Launcher(profile.database)
+            async with ArtifactProcessingSupervisor(
+                database=profile.database,
+                bindings=(
+                    ArtifactProcessingBinding("topic-binding", "topic-memory", launcher, max_workers=3, work_block=check),
+                ),
+                lease_mode="single-process",
+                scan_interval_seconds=0.01,
+                blocked_check_seconds=60,
+                retry_jitter=lambda *_: 1,
+            ) as supervisor:
+                await _wait(lambda: supervisor.family_status["topic-memory"]["completed"] == 1)
+                assert [a.scope_id for a in launcher.assignments] == ["healthy"]
+                assert (await _intent(profile.database, "topic-binding", "healthy")).handled_generation == 1
+                # The healthy Scope ran after the first pass that could not reach it.
+                assert checked[:3] == ["slow-a", "slow-b", "healthy"]
+
+    asyncio.run(scenario())
+
+
 def test_worker_blocked_log_carries_diagnostics(tmp_path, caplog):
     caplog.set_level(logging.WARNING, logger=processing.__name__)
 

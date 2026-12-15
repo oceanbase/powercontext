@@ -1560,10 +1560,16 @@ class ArtifactProcessingSupervisor:
         # Claims and block checks of one pass share this allowance, so slow checks yield to the other
         # Families. It only decides whether the next message is started; each check keeps its own timeout.
         deadline = loop.time() + _DISCOVERY_TIMEOUT_SECONDS
-        for item in items:
+        for index, item in enumerate(items):
             if loop.time() >= deadline:
-                # The remaining messages are dropped; the next scan puts their Scopes again.
-                break
+                # Return the rest ahead of the next scan's messages, so a Scope behind slow checks gets its turn
+                # even while the Scopes before it are requested again. Each keeps the time it was first put.
+                for rest in items[index:]:
+                    await self._queue.put(binding.binding_name, (rest,), cast(datetime, rest.put_at))
+                state.queue_size = await self._queue.size(binding.binding_name)
+                state.consume_pending = True
+                self._wake.set()
+                return
             if self._runs_locally(state, item.scope_id):
                 # A Worker of this node has not exited yet, even if it already ended its claim. Drop the message;
                 # the scan that its exit wakes puts the Scope again.
