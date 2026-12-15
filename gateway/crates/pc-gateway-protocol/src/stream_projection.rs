@@ -46,6 +46,9 @@ pub struct StreamProjection {
     chat_tool: bool,
     requested_choices: u64,
     finished_secondary: BTreeSet<u64>,
+    // Choice index -> last call in tool order. Keep this even when the
+    // response is too large to retain for capture.
+    secondary_tools: BTreeMap<u64, Option<(u64, u64)>>,
     sparse: OutputFacts,
     tool: Option<(u64, u64)>,
 }
@@ -87,7 +90,7 @@ impl ChatChoice {
     fn push(
         &mut self,
         choice: &Value,
-        mut primary_tool: Option<&mut Option<(u64, u64)>>,
+        mut last_tool: Option<&mut Option<(u64, u64)>>,
     ) -> Option<()> {
         let delta = &choice["delta"];
         if let Some(part) = delta.get("content").filter(|value| !value.is_null()) {
@@ -111,7 +114,7 @@ impl ChatChoice {
         if let Some(tools) = delta.get("tool_calls").filter(|v| !v.is_null()) {
             for tool in tools.as_array()? {
                 let index = tool.get("index")?.as_u64()?;
-                if let (Some(slot), Some(id)) = (primary_tool.as_deref_mut(), tool["id"].as_str()) {
+                if let (Some(slot), Some(id)) = (last_tool.as_deref_mut(), tool["id"].as_str()) {
                     remember_tool(slot, index, id);
                 }
                 let call = self.tools.entry(index).or_default();
@@ -176,6 +179,25 @@ impl StreamProjection {
             .map(|(_, id)| id)
     }
 
+    /// Each Chat choice can be continued separately. A tool without a
+    /// provider ID uses the same anonymous branch as a single-choice reply.
+    pub fn replay_tools(&self) -> Vec<Option<u64>> {
+        if !self.completed() {
+            return Vec::new();
+        }
+        let mut tools = Vec::new();
+        let primary = self.tool_fingerprint();
+        if self.chat_tool || primary.is_some() {
+            tools.push(primary);
+        }
+        tools.extend(
+            self.secondary_tools
+                .values()
+                .map(|tool| tool.map(|(_, id)| id)),
+        );
+        tools
+    }
+
     pub fn retained_bytes(&self) -> usize {
         self.retained
     }
@@ -192,8 +214,8 @@ impl StreamProjection {
         self.ended() && self.succeeded
     }
 
-    /// A successful model step can still require the client to run a tool.
-    /// A missing or unrecognized output is not evidence that the turn ended.
+    /// Whether the primary answer is final for capture. Other choices can
+    /// still require the client to run a tool (see `replay_tools`).
     pub fn terminal(&self) -> Option<bool> {
         self.terminal.filter(|_| self.completed())
     }
@@ -215,14 +237,18 @@ impl StreamProjection {
         if self.ended {
             return None;
         }
-        if index == 0 {
-            self.chat_tool |= tool;
+        let expected = self.requested_choices.max(1);
+        if tool || matches!(reason, Some("tool_calls" | "function_call")) {
+            if index == 0 {
+                self.chat_tool = true;
+            } else if index < expected {
+                self.secondary_tools.entry(index).or_default();
+            }
         }
         if let Some(reason) = reason {
             if !valid_finish(reason) {
                 return None;
             }
-            let expected = self.requested_choices.max(1);
             if index == 0 {
                 self.terminal = Some(reason == "stop" && !self.chat_tool);
             } else if index < expected {
@@ -367,17 +393,26 @@ impl StreamProjection {
                         .retained
                         .saturating_add(std::mem::size_of::<ChatChoice>());
                 }
+                let delta = &choice["delta"];
+                let tool = delta["tool_calls"]
+                    .as_array()
+                    .is_some_and(|calls| !calls.is_empty())
+                    || !delta["function_call"].is_null();
+                self.observe_choice(index, choice["finish_reason"].as_str(), tool)?;
+                let last_tool = if index == 0 {
+                    Some(&mut self.tool)
+                } else {
+                    self.secondary_tools.get_mut(&index)
+                };
                 let current = self.chat.entry(index).or_default();
                 let before = current.text_bytes();
-                current.push(choice, (index == 0).then_some(&mut self.tool))?;
-                let tool = !current.tools.is_empty() || !choice["delta"]["function_call"].is_null();
-                let added = if tool || !current.function.is_null() {
+                current.push(choice, last_tool)?;
+                let added = if tool || !current.tools.is_empty() || !current.function.is_null() {
                     bytes
                 } else {
                     current.text_bytes() - before
                 };
                 self.retained = self.retained.saturating_add(added);
-                self.observe_choice(index, choice["finish_reason"].as_str(), tool)?;
             }
         } else if !value["type"].is_null() {
             let kind = value["type"].as_str()?;
@@ -498,19 +533,25 @@ impl StreamProjection {
                     continue;
                 }
                 let tools = delta.tool_calls.unwrap_or_default();
-                if choice.index == 0 {
-                    for call in &tools {
-                        if let Some(id) = &call.id {
-                            remember_tool(&mut self.tool, call.index, id);
-                        }
-                    }
-                }
                 let tool = delta.function_call.is_some() || !tools.is_empty();
                 if self
                     .observe_choice(choice.index, choice.finish_reason.as_deref(), tool)
                     .is_none()
                 {
                     self.invalidate();
+                    return;
+                }
+                let last_tool = if choice.index == 0 {
+                    Some(&mut self.tool)
+                } else {
+                    self.secondary_tools.get_mut(&choice.index)
+                };
+                if let Some(slot) = last_tool {
+                    for call in tools {
+                        if let Some(id) = call.id {
+                            remember_tool(slot, call.index, &id);
+                        }
+                    }
                 }
             }
         }

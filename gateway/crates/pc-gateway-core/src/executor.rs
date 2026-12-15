@@ -1049,7 +1049,8 @@ where
                     && recording.stream_complete() != Some(false);
                 if let Some(branch) = &mut branch {
                     if recording.stream_complete().unwrap_or(state.complete) {
-                        branch.finish(terminal, recording.stream_tool().or(state.tool));
+                        let tools = recording.take_stream_tools();
+                        branch.finish(terminal, if tools.is_empty() { state.tools } else { tools });
                     }
                 }
                 if terminal {

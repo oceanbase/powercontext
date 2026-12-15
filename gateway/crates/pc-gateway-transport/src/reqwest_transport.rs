@@ -386,7 +386,7 @@ impl Transport for ReqwestTransport {
                 observation.response_complete_ms = Some(complete_ms);
                 observation.stream_complete = Some(events.projection.completed());
                 observation.stream_terminal = events.projection.terminal();
-                observation.stream_tool = events.projection.tool_fingerprint();
+                observation.stream_tools = events.projection.replay_tools();
                 let ended = events.projection.ended();
                 if !ended {
                     progress.fail(TransportFailure::MissingTerminal);
@@ -594,7 +594,7 @@ impl Transport for ReqwestTransport {
                 events.push(&body);
                 observation.stream_complete = Some(events.projection.completed());
                 observation.stream_terminal = events.projection.terminal();
-                observation.stream_tool = events.projection.tool_fingerprint();
+                observation.stream_tools = events.projection.replay_tools();
                 observation.stream_usage = events.projection.usage().cloned();
                 if !events.projection.ended() {
                     progress.fail(TransportFailure::MissingTerminal);

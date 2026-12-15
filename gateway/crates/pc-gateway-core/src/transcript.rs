@@ -156,7 +156,7 @@ pub(crate) fn parent_tool(request: &CanonicalRequest) -> Option<u64> {
 pub(crate) struct ResponseState {
     pub complete: bool,
     pub terminal: bool,
-    pub tool: Option<u64>,
+    pub tools: Vec<Option<u64>>,
 }
 
 pub(crate) fn requested_chat_choices(request: &CanonicalRequest) -> Option<u64> {
@@ -182,15 +182,16 @@ impl<M> ChatChoice<M> {
 
 /// Sort only the parsed choices, never the provider's wire response. The
 /// requested count is untrusted and must not determine allocation size.
-fn primary_choice<M>(mut choices: Vec<ChatChoice<M>>, expected: u64) -> Option<ChatChoice<M>> {
+fn ordered_choices<M>(
+    mut choices: Vec<ChatChoice<M>>,
+    expected: u64,
+) -> Option<Vec<ChatChoice<M>>> {
     if choices.len() as u64 != expected.max(1) {
         return None;
     }
     if choices.len() == 1 {
         // Some compatible providers omit the index when only one answer exists.
-        return choices
-            .pop()
-            .filter(|choice| choice.index.unwrap_or(0) == 0);
+        return (choices[0].index.unwrap_or(0) == 0).then_some(choices);
     }
     choices.sort_unstable_by_key(|choice| choice.index);
     for (index, choice) in choices.iter().enumerate() {
@@ -198,7 +199,7 @@ fn primary_choice<M>(mut choices: Vec<ChatChoice<M>>, expected: u64) -> Option<C
             return None;
         }
     }
-    choices.into_iter().next()
+    Some(choices)
 }
 
 pub(crate) fn response_state(bytes: &[u8], list_key: &str, expected: u64) -> ResponseState {
@@ -261,29 +262,44 @@ pub(crate) fn response_state(bytes: &[u8], list_key: &str, expected: u64) -> Res
         ResponseState {
             complete,
             terminal,
-            tool,
+            tools: tool.map_or_else(Vec::new, |id| vec![Some(id)]),
         }
     } else {
-        let Some(choice) = response
+        let Some(choices) = response
             .choices
-            .and_then(|choices| primary_choice(choices, expected))
+            .and_then(|choices| ordered_choices(choices, expected))
         else {
             return ResponseState::default();
         };
-        let complete = choice.complete();
-        let terminal = choice.finish_reason.as_deref() == Some("stop")
-            && choice.message.as_ref().is_some_and(|m| {
+        let primary = &choices[0];
+        let complete = primary.complete();
+        let terminal = primary.finish_reason.as_deref() == Some("stop")
+            && primary.message.as_ref().is_some_and(|m| {
                 m.function_call.is_none() && m.tool_calls.as_ref().is_none_or(Vec::is_empty)
             });
-        let tool = choice
-            .message
-            .as_ref()
-            .and_then(|m| m.tool_calls.as_ref()?.last()?.id.as_deref())
-            .map(tool_fingerprint);
+        // Match parent_tool: one branch per choice, keyed by its last call.
+        let mut tools = Vec::new();
+        for choice in choices {
+            if let Some(message) = choice.message {
+                let last = message.tool_calls.as_ref().and_then(|calls| calls.last());
+                if last.is_some()
+                    || message.function_call.is_some()
+                    || matches!(
+                        choice.finish_reason.as_deref(),
+                        Some("tool_calls" | "function_call")
+                    )
+                {
+                    tools.push(
+                        last.and_then(|call| call.id.as_deref())
+                            .map(tool_fingerprint),
+                    );
+                }
+            }
+        }
         ResponseState {
             complete,
             terminal,
-            tool,
+            tools,
         }
     }
 }
@@ -489,14 +505,15 @@ fn fit(mut entry: Value, budget: usize, char_budget: usize) -> Option<Vec<Value>
     (!pieces.is_empty()).then_some(pieces)
 }
 
-/// Only the primary answer ends a Chat turn, regardless of wire order.
+/// Only the primary answer supplies the Chat transcript, regardless of wire order.
 fn chat_final_text(response: &[u8], expected: u64) -> Option<String> {
     #[derive(serde::Deserialize)]
     struct Chat {
         choices: Vec<ChatChoice<Value>>,
     }
     let chat = serde_json::from_slice::<Chat>(response).ok()?;
-    let choice = primary_choice(chat.choices, expected)?;
+    let choices = ordered_choices(chat.choices, expected)?;
+    let choice = choices.first()?;
     let message = choice.message.as_ref()?;
     if !message.is_object()
         || choice

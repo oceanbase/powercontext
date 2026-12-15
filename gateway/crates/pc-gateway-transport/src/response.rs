@@ -506,6 +506,34 @@ mod tests {
     }
 
     #[test]
+    fn chat_replay_tracks_the_last_call_per_choice_even_without_a_capture_copy() {
+        use pc_gateway_protocol::tool_fingerprint;
+        use serde_json::json;
+        for kib in [0, 16] {
+            let mut events = EventStream::new(Budget::new(Some(Arc::new(Semaphore::new(kib)))));
+            events.projection.expect_chat_choices(3);
+            for (choice, index, id) in [(2, 1, "last"), (1, 0, "only"), (2, 0, "first")] {
+                let delta = json!({"choices":[{"index":choice,"delta":{"tool_calls":[{"index":index,"id":id}]}}]});
+                events.push(format!("data: {delta}\n\n").as_bytes());
+            }
+            for (index, reason) in [(0, "stop"), (2, "tool_calls"), (1, "tool_calls")] {
+                assert!(events.projection.replay_tools().is_empty());
+                let end = json!({"choices":[{"index":index,"delta":{},"finish_reason":reason}]});
+                events.push(format!("data: {end}\n\n").as_bytes());
+            }
+            assert_eq!(events.projection.terminal(), Some(true));
+            assert_eq!(
+                events.projection.replay_tools(),
+                [
+                    Some(tool_fingerprint("only")),
+                    Some(tool_fingerprint("last"))
+                ]
+            );
+            assert_eq!(events.into_body().is_some(), kib > 0);
+        }
+    }
+
+    #[test]
     fn sparse_responses_keep_pending_tools_even_when_text_was_reconstructed() {
         use serde_json::json;
         let added = json!({"type":"response.output_item.added","output_index":1,"item":{"type":"function_call"}});

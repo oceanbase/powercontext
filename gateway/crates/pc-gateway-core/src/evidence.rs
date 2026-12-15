@@ -105,8 +105,8 @@ impl<'a> CallRecorder<'a> {
         self.transport.stream_projection.take()
     }
 
-    pub(crate) fn stream_tool(&self) -> Option<u64> {
-        self.transport.stream_tool
+    pub(crate) fn take_stream_tools(&mut self) -> Vec<Option<u64>> {
+        std::mem::take(&mut self.transport.stream_tools)
     }
 
     pub(crate) fn stream_terminal(&self) -> Option<bool> {

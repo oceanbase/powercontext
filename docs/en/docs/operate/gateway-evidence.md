@@ -175,15 +175,20 @@ evidence preserves the owner's terminal and sending facts; destruction without a
 The drop-time `interruption` field reports `cancellation_requested` if the shared cancellation signal was set,
 otherwise `deadline_elapsed` if the host deadline has elapsed, otherwise `future_dropped`. This field describes
 observations at destruction; the shared execution terminal identifies a confirmed stop cause. Evidence adds no
-cancellation authority or timer. Cancellation during transport remains `possibly_sent`, with unknown usage,
-never `not_sent`.
+cancellation authority or timer. Cancellation during transport leaves the send state at `possibly_sent`.
+The gateway retains usage from complete events received before the interruption. Missing counts stay unknown.
 
-`early_release` is true when the gateway, with Core's permission, forwarded the reply to the client while it arrived
-(see [Streamed replies](deploy-server.md#streamed-replies)). For such a call, `terminal`, `release_decision_ms` and
-`release_authorized_ms` describe the release record and capture made after the client had the reply, not a gate
-before delivery: a terminal other than `release_authorized` means the turn was not captured, not that the reply was
-withheld from the client. `delivery` records show what was handed to the framework. The field is false for every
-call that was released only when complete.
+`early_release=true` means the gateway started forwarding the reply as it arrived
+(see [Streamed replies](deploy-server.md#streamed-replies)). Buffered delivery sets it to `false`.
+Check the `delivery` records to see how far the HTTP response progressed.
+
+- On a managed route, Core can permit early forwarding. The subsequent `before_release` check and optional
+  capture run after forwarding starts. A terminal other than `release_authorized` means capture did not
+  complete. The client may already have received output.
+- On an independent route, the gateway skips the per-request `before_release` check. A live stream can report
+  `early_release=true` and `terminal=release_authorized` with both `release_decision_ms` and
+  `release_authorized_ms` set to `null`. This terminal records the execution outcome. Delivery can still be
+  interrupted, and background capture can finish separately.
 
 Each `attempt` contains `attempt`, `outcome`, `started_ms`, `duration_ms`, `upstream_status`, normalized `usage`,
 `response_first_byte_ms`, and `response_complete_ms`. Outcomes are `possibly_sent` (interrupted pending send),
@@ -194,7 +199,10 @@ only a confirmed TCP refusal (`connect_refused`) permits an automatic retry. Oth
 a more specific diagnosis, such as DNS failures and connect timeouts, use `connect_failed`.
 
 An interrupted response retains any observed status, first-byte timing and usage from complete events.
-Missing token counts stay unknown. Completion timing is unavailable if the transport did not reach the end.
+For example, if the last complete usage event reports 17 input tokens, 5 output tokens and 0 cache-read
+tokens, both the call and attempt retain `17`, `5` and `0` even if the stream ends before the final answer.
+An explicit zero is a known count. An omitted counter stays unknown. Completion timing is unavailable if the
+transport did not reach the end.
 `timeout_awaiting_response` covers write, first-event, response-header and read timeouts.
 `lost_after_handoff` covers other transport failures after handoff. Neither permits automatic retry.
 Known usage survives decoding and release failures.
@@ -286,8 +294,8 @@ All durations are monotonic milliseconds, truncated to integers. Null means unav
 | `response_first_byte_ms` | Transport start to the first nonempty HTTP body chunk or converted WebSocket event |
 | `response_complete_ms` | Transport start to HTTP body EOF or the end of the converted WebSocket stream. CLI attempts can report execution duration. |
 | `upstream_ttft_ms` | Always null: HTTP JSON/SSE bytes do not establish a model's first token |
-| `release_decision_ms` | Request-control creation to before-release check result, including error/refusal |
-| `release_authorized_ms` | Request-control creation to validated, unexpired release after optional capture |
+| `release_decision_ms` | Request-control creation to the `before_release` result, including error/refusal. Independent routes report `null`. |
+| `release_authorized_ms` | Request-control creation to validated, unexpired release after optional capture. Independent routes report `null`. |
 | Delivery `elapsed_ms` | Request-control creation to the named framework observation |
 
 The executor handoff and the transport's own send start are separate origins. Their exact offset is not recorded;
@@ -296,8 +304,9 @@ The executor handoff and the transport's own send start are separate origins. Th
 A `delivery` record reports `framework_handoff` when the released/degraded body is placed in the HTTP response,
 `first_body_frame` when the framework first polls a nonempty data frame, `first_model_content` when it polls
 the frame containing the first encoded byte of recognized model output, `body_completed` when the wrapped body
-reports completion, or `body_dropped` if dropped before observed completion. Strict release authorization precedes
-framework handoff and both first-frame/content observations; with `early_release` it follows them. A degraded response has no release authorization timestamp.
+reports completion, or `body_dropped` if dropped before observed completion. On managed routes, strict release
+authorization precedes framework handoff and both first-frame and first-content observations. With early
+forwarding, the release check runs later. Independent and degraded responses have no release authorization timestamp.
 
 The content boundary recognizes nonempty assistant text, refusal strings, and function-call names/arguments in
 OpenAI Chat/Responses JSON and their supported SSE output, including Responses replay. It skips role-only, usage,

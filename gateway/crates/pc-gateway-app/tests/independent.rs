@@ -728,15 +728,20 @@ impl Gateway {
             messages.push(json!({"role":"tool","tool_call_id":id,"content":"x".repeat(*size)}));
         }
         *self.peer.next_tool.lock().unwrap() = next;
+        self.send_chat(json!({"model":"x","stream":stream,"messages":messages}))
+            .await
+    }
+
+    async fn send_chat(&self, body: Value) -> reqwest::Response {
         let mut response = self
             .request("chat/completions")
             .header("x-powercontext-conversation-id", "fork")
-            .json(&json!({"model":"x","stream":stream,"messages":messages}))
+            .json(&body)
             .send()
             .await
             .unwrap();
         assert_eq!(response.status(), 200);
-        if stream {
+        if body["stream"] == true {
             // The provider keeps the HTTP body open after the client can act on [DONE].
             let mut bytes = Vec::new();
             while !bytes.ends_with(b"data: [DONE]\n\n") {
@@ -744,6 +749,77 @@ impl Gateway {
             }
         }
         response
+    }
+}
+
+#[tokio::test]
+async fn a_secondary_chat_tool_replays_the_prefix_without_changing_primary_capture() {
+    for (sse, stream) in [(true, true), (false, true), (false, false)] {
+        let gw = Gateway::configured(Some(4096), "direct", "off", "on", false).await;
+        if sse {
+            *gw.peer.chat_stream.lock().unwrap() = Some(concat!(
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"primary\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: {\"choices\":[{\"index\":1,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"b\",\"type\":\"function\",",
+                "\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}}]}\n\n",
+                "data: {\"choices\":[{\"index\":1,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"
+            ));
+            gw.peer.eof.notify_one();
+        } else {
+            *gw.peer.chat_json.lock().unwrap() = Some(json!({"choices":[
+                {"index":1,"message":chat_tool("b"),"finish_reason":"tool_calls"},
+                {"index":0,"message":{"role":"assistant","content":"primary"},"finish_reason":"stop"}
+            ]}));
+        }
+        let response = gw
+            .send_chat(json!({"model":"x","stream":stream,"n":2,
+            "messages":[{"role":"user","content":"question"}]}))
+            .await;
+        response.bytes().await.unwrap();
+        wait_for_writes(&gw.peer, 1).await;
+        gw.peer.accept.notify_one();
+        gw.chat_step(&[("b", 4)], None, false).await;
+        gw.chat_step(&[], None, false).await;
+        let requests = gw.peer.requests.lock().unwrap();
+        assert_eq!(requests[0]["messages"][0]["content"], "memo-1\n\nquestion");
+        assert_eq!(requests[1]["messages"][0], requests[0]["messages"][0]);
+        assert_eq!(requests[2]["messages"][0]["content"], "memo-2\n\nquestion");
+        assert_eq!(gw.peer.prepares.load(Ordering::SeqCst), 2);
+        assert_eq!(gw.peer.checks.load(Ordering::SeqCst), 0);
+        let writes = gw.peer.writes.lock().unwrap();
+        let source = &writes[0]["sources"][0];
+        let transcript: Value = serde_json::from_str(source["content"].as_str().unwrap()).unwrap();
+        assert_eq!(transcript["assistant"], "primary");
+        assert!(source["metadata"].get("prefix_handle").is_none());
+    }
+}
+
+#[tokio::test]
+async fn each_tool_choice_can_finish_while_the_parent_stream_is_still_open() {
+    for order in [["a", "b"], ["b", "a"]] {
+        let gw = Gateway::configured(Some(4096), "direct", "off", "on", false).await;
+        *gw.peer.chat_stream.lock().unwrap() = Some(concat!(
+            "data: {\"choices\":[",
+            "{\"index\":1,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"b\"}]},\"finish_reason\":\"tool_calls\"},",
+            "{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\"}]},\"finish_reason\":\"tool_calls\"}",
+            "]}\n\ndata: [DONE]\n\n"
+        ));
+        let parent = gw
+            .send_chat(json!({"model":"x","stream":true,"n":2,
+            "messages":[{"role":"user","content":"question"}]}))
+            .await;
+        for id in order {
+            gw.chat_step(&[(id, 4)], None, false).await;
+        }
+        gw.chat_step(&[], None, false).await;
+        gw.peer.eof.notify_one();
+        parent.bytes().await.unwrap();
+        let requests = gw.peer.requests.lock().unwrap();
+        for request in &requests[..3] {
+            assert_eq!(request["messages"][0]["content"], "memo-1\n\nquestion");
+        }
+        assert_eq!(requests[3]["messages"][0]["content"], "memo-2\n\nquestion");
+        assert_eq!(gw.peer.prepares.load(Ordering::SeqCst), 2);
+        assert_eq!(gw.peer.checks.load(Ordering::SeqCst), 0);
     }
 }
 

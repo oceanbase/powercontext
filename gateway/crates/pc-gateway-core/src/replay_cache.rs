@@ -67,15 +67,16 @@ impl ActiveTurn {
         // Walk children before parents. Only a tool consumed by a completed
         // continuation can release its own parent here.
         for stream in self.streams.iter().rev() {
-            if stream.delivered_answer() {
-                self.answered = true;
-            } else if !stream
-                .progress
-                .tool_fingerprint()
-                .is_some_and(|tool| self.consumed.contains(&Some(tool)))
+            // Tool identities are published before the primary terminal flag.
+            // Even a delivered answer cannot retire a sibling tool choice.
+            let answered = stream.delivered_answer();
+            let tools = stream.progress.replay_tools();
+            if (!answered && tools.is_empty())
+                || tools.iter().any(|tool| !self.consumed.contains(tool))
             {
                 return false;
             }
+            self.answered |= answered;
             if stream.parent.is_some() {
                 self.consumed.insert(stream.parent);
                 self.pending.remove(&stream.parent);
@@ -87,7 +88,7 @@ impl ActiveTurn {
 
 enum BranchCompletion {
     Answer,
-    Tool(Option<u64>),
+    Tools(Vec<Option<u64>>),
 }
 
 pub(crate) struct ReplayBranch<'a> {
@@ -101,11 +102,14 @@ pub(crate) struct ReplayBranch<'a> {
 }
 
 impl ReplayBranch<'_> {
-    pub fn finish(&mut self, terminal: bool, tool: Option<u64>) {
-        self.completed = Some(if terminal {
+    pub fn finish(&mut self, terminal: bool, mut tools: Vec<Option<u64>>) {
+        self.completed = Some(if terminal && tools.is_empty() {
             BranchCompletion::Answer
         } else {
-            BranchCompletion::Tool(tool)
+            if tools.is_empty() {
+                tools.push(None);
+            }
+            BranchCompletion::Tools(tools)
         });
     }
 }
@@ -130,7 +134,7 @@ impl Drop for ReplayBranch<'_> {
             // turn. It still prevents capture of an incomplete HTTP response.
             let stream = turn.streams.remove(index);
             if self.completed.is_none() && stream.delivered_answer() {
-                self.completed = Some(BranchCompletion::Answer);
+                self.finish(true, stream.progress.replay_tools().to_vec());
             }
         }
         if let Some(completion) = self.completed.take() {
@@ -145,10 +149,12 @@ impl Drop for ReplayBranch<'_> {
             }
             match completion {
                 BranchCompletion::Answer => turn.answered = true,
-                BranchCompletion::Tool(tool) => {
-                    if !turn.consumed.contains(&tool) {
-                        turn.pending.insert(tool);
-                    }
+                BranchCompletion::Tools(tools) => {
+                    turn.pending.extend(
+                        tools
+                            .into_iter()
+                            .filter(|tool| !turn.consumed.contains(tool)),
+                    );
                 }
             }
         }

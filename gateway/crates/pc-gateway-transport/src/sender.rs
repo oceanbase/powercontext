@@ -53,7 +53,7 @@ pub struct LiveResponse {
 #[derive(Debug, Default)]
 struct LiveShared {
     content_type: OnceLock<String>,
-    tool: OnceLock<u64>,
+    tools: OnceLock<Vec<Option<u64>>>,
     terminal_answer: AtomicBool,
     complete: AtomicBool,
 }
@@ -108,9 +108,9 @@ impl LiveOutput {
             .content_type
             .get_or_init(|| content_type.to_owned());
         let end = projection.is_some_and(|stream| stream.ended());
-        // Publish the tool identity before the client can submit its result.
-        if let Some(id) = projection.and_then(|stream| stream.tool_fingerprint()) {
-            let _ = self.shared.tool.set(id);
+        // Publish every continuable choice before the client can submit a result.
+        if let Some(stream) = projection.filter(|stream| stream.completed()) {
+            self.shared.tools.get_or_init(|| stream.replay_tools());
         }
         // A later error or malformed event can invalidate an earlier stop.
         let terminal_answer = projection.is_some_and(|stream| stream.terminal() == Some(true));
@@ -135,8 +135,8 @@ impl LiveProgress {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
-    pub fn tool_fingerprint(&self) -> Option<u64> {
-        self.0.tool.get().copied()
+    pub fn replay_tools(&self) -> &[Option<u64>] {
+        self.0.tools.get().map_or(&[], Vec::as_slice)
     }
 
     /// The provider ended the turn. Local delivery still requires a successful flush.
@@ -341,11 +341,10 @@ pub struct TransportObservation {
     pub anthropic_usage: Option<serde_json::Value>,
     /// Protocol completion, independent of downstream delivery and capture.
     pub stream_complete: Option<bool>,
-    /// Whether a completed step ends the user turn. Unknown when terminal
-    /// evidence is missing, even if the protocol itself completed.
+    /// Whether the primary answer is final for capture.
     pub stream_terminal: Option<bool>,
-    /// In-memory tool identity for replay, including sparse Responses streams.
-    pub stream_tool: Option<u64>,
+    /// In-memory branch identities for replay, including sparse Responses streams.
+    pub stream_tools: Vec<Option<u64>>,
     /// Last valid cumulative usage parsed before interruption or EOF.
     pub stream_usage: Option<serde_json::Value>,
     /// Completed JSON for capture when the buffered SSE itself is still the
