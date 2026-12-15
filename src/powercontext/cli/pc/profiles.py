@@ -40,7 +40,7 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from enum import Enum
@@ -184,6 +184,56 @@ def update_document(content: str, updates: Mapping[str, str | None], metadata: M
     return result
 
 
+class LockBusyError(ProfileError):
+    """Another ``pc`` (or service) operation holds the lock."""
+
+
+@contextmanager
+def exclusive_lock(path: Path, *, timeout: float = 10.0, busy: str | None = None) -> Iterator[None]:
+    """Hold an exclusive lock on ``path`` (created ``0600``); ``timeout=0`` fails at once when it is taken.
+
+    For the locks around whole operations (``pc-up.lock``, the Gateway service lock); ``state.json`` and
+    ``revisions/`` use :func:`state_lock`.
+    """
+
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    descriptor = os.open(
+        path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o600
+    )
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                _lock_once(descriptor)
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise LockBusyError(busy or "another pc operation is still running; try again") from None
+                time.sleep(0.05)
+            else:
+                break
+        try:
+            yield
+        finally:
+            _release(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def update_state(change: Callable[[dict[str, object]], None]) -> dict[str, object]:
+    """Apply ``change`` to ``state.json`` under :func:`state_lock` and write it back as a private file."""
+
+    with state_lock():
+        state = paths.read_state()
+        change(state)
+        state["version"] = 1
+        ensure_private_config_dir()
+        try:
+            write_protected_file(paths.state_path(), (json.dumps(state, indent=2, sort_keys=True) + "\n").encode())
+        except (OSError, ProtectedEnvironmentFileError) as error:
+            raise ProfileError(f"cannot write {paths.state_path()}: {error}") from error
+    return state
+
+
 @contextmanager
 def state_lock(*, timeout: float = LOCK_TIMEOUT) -> Iterator[None]:
     """Hold the exclusive ``.state.lock`` of the configuration directory; nested use in one process is free.
@@ -256,7 +306,7 @@ def commit(
             raise ProfileConflictError(
                 "the settings were changed by another pc command while this one ran; nothing was saved, run it again"
             )
-        revision = publish(kind, content)
+        revision = _publish(kind, content)
         activate(kind, revision)
         prune(kind, keep)
     return revision
@@ -484,6 +534,7 @@ __all__ = [
     "FORBIDDEN_NAMES",
     "MANAGED_BEGIN",
     "MANAGED_END",
+    "LockBusyError",
     "Profile",
     "ProfileConflictError",
     "ProfileDamagedError",
@@ -492,10 +543,12 @@ __all__ = [
     "commit",
     "current_version",
     "ensure_private_config_dir",
+    "exclusive_lock",
     "load_profile",
     "managed_metadata",
     "prune",
     "publish",
     "state_lock",
     "update_document",
+    "update_state",
 ]

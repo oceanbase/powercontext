@@ -240,7 +240,7 @@ def test_fresh_machine_is_not_installed_and_exits_zero(manager: FakeServiceManag
 def test_json_report_keeps_a_stable_shape(manager: FakeServiceManager) -> None:
     _, report = _status()
 
-    assert set(report) == {"schema_version", "ok", "install", "core", "gateway", "paths", "notices"}
+    assert set(report) == {"schema_version", "ok", "install", "core", "gateway", "components", "paths", "notices"}
     assert report["schema_version"] == 1
     # The Core block keeps the `powercontext service status --json` field names.
     assert set(report["core"]) == {
@@ -269,6 +269,7 @@ def test_json_report_keeps_a_stable_shape(manager: FakeServiceManager) -> None:
         "model_ready",
         "core_base",
         "target_binding",
+        "service",
         "recovery_action",
         "detail",
     }
@@ -687,3 +688,57 @@ def test_a_pointer_to_a_missing_revision_is_reported_with_the_newest_backup(
     assert any("gateway-fedcba9876543210.env" in notice and "missing" in notice for notice in report["notices"])
     _text_code, text = _text()
     assert str(backup) in text
+
+
+def test_a_fresh_server_install_is_pointed_at_pc_up(manager: FakeServiceManager) -> None:
+    code, report = _status()
+    _, text = _text()
+
+    assert code == 0
+    assert report["core"]["recovery_action"] == "run `pc up` to install and start Core and the Gateway"
+    assert "powercontext service install" not in text
+
+
+def test_a_configured_gateway_that_is_not_running_is_pointed_at_pc_up(
+    manager: FakeServiceManager, tmp_path: Path
+) -> None:
+    _gateway_env(tmp_path, "PC_GATEWAY_UPSTREAM_URL_CHAT=https://api.example.com/v1/chat/completions\n")
+
+    code, report = _status()
+
+    assert code == 1
+    assert report["gateway"]["recovery_action"] == "the Gateway is configured but not running; run `pc up`"
+
+
+def test_settings_the_registered_gateway_service_does_not_use_yet_ask_for_pc_up(
+    manager: FakeServiceManager, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+
+    from powercontext.cli.pc import gateway_service, profiles
+    from powercontext.service.environment import read_protected_file
+
+    adapter = gateway_service.SystemdGatewayAdapter(config_home=tmp_path / "systemd-home")
+    monkeypatch.setattr(adapter, "support", lambda: (True, "test"))
+    monkeypatch.setattr(adapter, "state", lambda: gateway_service.ManagerState.ACTIVE)
+    monkeypatch.setattr(gateway_service, "native_gateway_adapter", lambda: adapter)
+    running = profiles.commit("gateway", "PC_GATEWAY_LISTEN=127.0.0.1:18791\n")
+    binary = tmp_path / "pc-gateway"
+    binary.write_bytes(b"binary")
+    definition = gateway_service.GatewayDefinition(
+        python_executable=sys.executable,
+        binary=str(binary),
+        binary_sha256=hashlib.sha256(b"binary").hexdigest(),
+        version="1.2.3",
+        env_file=read_protected_file(running).identity,
+        log_dir=str(tmp_path / "logs"),
+    )
+    adapter.artifact_path.parent.mkdir(parents=True)
+    adapter.artifact_path.write_bytes(adapter.render(definition))
+    # `pc gateway` then moves the settings on without `pc up`.
+    profiles.commit("gateway", "PC_GATEWAY_LISTEN=127.0.0.1:18792\n")
+
+    _code, report = _status()
+
+    assert report["gateway"]["service"]["env_file"] == str(running)
+    assert "still uses the previous ones; run `pc up`" in report["gateway"]["recovery_action"]

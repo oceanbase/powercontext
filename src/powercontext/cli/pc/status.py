@@ -43,7 +43,7 @@ import typer
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
-from powercontext.cli.pc import endpoints, paths
+from powercontext.cli.pc import endpoints, gateway_service, paths
 from powercontext.env_file import EnvironmentFileError
 
 if TYPE_CHECKING:
@@ -62,6 +62,9 @@ _CLIENT_ONLY_NOTICE = (
     "install `powercontext[cli,server]` to run Core on this machine"
 )
 _CLIENT_ONLY_RECOVERY = "install `powercontext[cli,server]` to manage the Core service from this machine"
+# `pc up` installs, starts and reconnects both components; advice never sends `pc` users to the lower-level commands.
+_INSTALL_RECOVERY = "run `pc up` to install and start Core and the Gateway"
+_START_RECOVERY = "Core is stopped; run `pc up` to start it"
 _DESKTOP_RECOVERY = "Core is managed by PowerContext Desktop; start it or change it in Desktop"
 _DESKTOP_CONFLICT_RECOVERY = (
     "Core is managed by PowerContext Desktop and its registration looks inconsistent; resolve it in Desktop"
@@ -168,6 +171,8 @@ class GatewayReport:
     target_binding: Mapping[str, str] | None = None
     recovery_action: str | None = None
     detail: str | None = None
+    # The registration made by `pc up`, read without touching the service manager beyond a status query.
+    service: Mapping[str, object] | None = None
 
     @property
     def problem(self) -> ExitCode:
@@ -187,6 +192,7 @@ class GatewayReport:
             "model_ready": self.model_ready,
             "core_base": self.core_base,
             "target_binding": dict(self.target_binding) if self.target_binding is not None else None,
+            "service": dict(self.service) if self.service is not None else None,
             "recovery_action": self.recovery_action,
             "detail": self.detail,
         }
@@ -200,6 +206,8 @@ class StatusReport:
     notices: tuple[str, ...]
     # Set when state.json is damaged or names a revision that is gone: settings were lost, not never written.
     state_recovery: str | None = None
+    # What `pc up` last set up: the database and the optional components it enabled.
+    components: Mapping[str, object] | None = None
 
     @property
     def exit_code(self) -> ExitCode:
@@ -213,6 +221,7 @@ class StatusReport:
             "install": "client-only" if self.client_only else "full",
             "core": self.core.as_json(),
             "gateway": self.gateway.as_json(),
+            "components": dict(self.components) if self.components is not None else None,
             "paths": {
                 "config_dir": str(paths.config_dir()),
                 "core_env": str(paths.core_env_path()),
@@ -237,6 +246,15 @@ def collect_status(environ: Mapping[str, str] | None = None) -> StatusReport:
             core = replace(core, recovery_action=_CLIENT_ONLY_RECOVERY)
     elif (core.service or {}).get("support") == "unsupported":
         notices.append("this platform has no supported service manager; Core can only run in the foreground here")
+    elif core.managed_by is CoreOwner.NOT_INSTALLED and core.state is not CoreState.CONFLICT:
+        core = replace(core, recovery_action=_INSTALL_RECOVERY)
+    elif (
+        core.managed_by is CoreOwner.CLI
+        and core.state is CoreState.STOPPED
+        and core.recovery_action is not None
+        and "powercontext service start" in core.recovery_action
+    ):
+        core = replace(core, recovery_action=_START_RECOVERY)
     gateway = _inspect_gateway(paths.gateway_env_path(), environment, notices)
     if (
         gateway.core_base is not None
@@ -245,7 +263,7 @@ def collect_status(environ: Mapping[str, str] | None = None) -> StatusReport:
     ):
         notices.append(
             f"the Gateway connects to Core at {gateway.core_base}, but Core is at {core.endpoint.url}; "
-            f"update {endpoints.GATEWAY_CORE_BASE_ENV} in {paths.gateway_env_path()}"
+            "run `pc up` to reconnect it"
         )
     state_recovery = None
     problems = paths.state_problems()
@@ -256,8 +274,37 @@ def collect_status(environ: Mapping[str, str] | None = None) -> StatusReport:
             f" (the newest backup on disk is {backup})" if backup is not None else ""
         )
     return StatusReport(
-        client_only=client_only, core=core, gateway=gateway, notices=tuple(notices), state_recovery=state_recovery
+        client_only=client_only,
+        core=core,
+        gateway=gateway,
+        notices=tuple(notices),
+        state_recovery=state_recovery,
+        components=_components(),
     )
+
+
+def _components() -> Mapping[str, object] | None:
+    recorded = paths.read_state().get("up")
+    if not isinstance(recorded, dict):
+        return None
+    database = recorded.get("database")
+    enabled = recorded.get("components")
+    gateway = recorded.get("gateway")
+    return {
+        "database": database if isinstance(database, str) else None,
+        "enabled": sorted(item for item in enabled if isinstance(item, str)) if isinstance(enabled, list) else [],
+        "gateway": isinstance(gateway, dict) and gateway.get("enabled") is True,
+    }
+
+
+def _gateway_service() -> Mapping[str, object] | None:
+    try:
+        registration = gateway_service.GatewayService().inspect()
+    except Exception:  # Status reports what it can; a broken service manager must not hide the rest.
+        return None
+    if registration.state is gateway_service.RegistrationState.UNSUPPORTED:
+        return None
+    return registration.as_json()
 
 
 def _server_role_installed() -> bool:
@@ -283,7 +330,12 @@ def _server_role_installed() -> bool:
 
 
 def _inspect_core() -> tuple[CoreReport, bool]:
-    """Classify Core and report whether the service controller could be imported.
+    report, available, _definition = inspect_core()
+    return report, available
+
+
+def inspect_core() -> tuple[CoreReport, bool, ServiceDefinition | None]:
+    """Classify Core, report whether the service controller could be imported, and return its registration.
 
     A registration made by another install or by Desktop is still read when this install only has the client role.
     """
@@ -291,14 +343,14 @@ def _inspect_core() -> tuple[CoreReport, bool]:
     try:
         from powercontext.service import probe
     except ImportError:
-        return _core_without_probes(), False
+        return _core_without_probes(), False, None
     probe_server = _tolerant(probe.probe_server)
     probe_readiness = _tolerant(probe.probe_readiness)
     try:
         from powercontext.service.adapters import native_service_adapter
         from powercontext.service.controller import ServiceController
     except ImportError:
-        return _unmanaged_core(probe_server, probe_readiness, service=None, recovery=None), False
+        return _unmanaged_core(probe_server, probe_readiness, service=None, recovery=None), False, None
 
     observed: list[ProbeResult] = []
 
@@ -324,6 +376,7 @@ def _inspect_core() -> tuple[CoreReport, bool]:
                 detail=f"cannot inspect the Core service: {type(error).__name__}",
             ),
             True,
+            None,
         )
     return (
         _classify_core(
@@ -334,6 +387,7 @@ def _inspect_core() -> tuple[CoreReport, bool]:
             probe_readiness=probe_readiness,
         ),
         True,
+        definition,
     )
 
 
@@ -383,7 +437,7 @@ def _classify_core(
             detail=status.detail,
         )
 
-    desktop = _desktop_managed(definition)
+    desktop = desktop_managed(definition)
     conflicting_listener = probe is not None and probe.state is ProbeState.CONFLICT
     if (
         status.manager_ownership in {ManagerOwnershipState.FOREIGN, ManagerOwnershipState.UNKNOWN}
@@ -476,7 +530,9 @@ def _core_without_probes() -> CoreReport:
     )
 
 
-def _desktop_managed(definition: ServiceDefinition) -> bool:
+def desktop_managed(definition: ServiceDefinition) -> bool:
+    """Whether PowerContext Desktop installed this Core registration (its isolated runtime or its programs folder)."""
+
     if definition.isolated_runtime:
         return True
     parts = Path(definition.python_executable).parts
@@ -522,11 +578,31 @@ def _inspect_gateway(env_path: Path, environ: Mapping[str, str], notices: list[s
     if state is GatewayState.NOT_RUNNING and not configured:
         state = GatewayState.NOT_CONFIGURED
     elif state is GatewayState.NOT_RUNNING:
-        recovery = "the Gateway is configured but not running; check its logs and start it"
+        recovery = "the Gateway is configured but not running; run `pc up`"
     elif state is GatewayState.CONFLICT:
         recovery = f"another program is using {endpoint.url}; stop it or move the Gateway to another port"
     elif not model_ready:
         recovery = "the Gateway is waiting for Core; model routing starts once Core is ready"
+    service = _gateway_service()
+    if service is not None and service["registration"] == gateway_service.RegistrationState.FOREIGN.value:
+        notices.append(f"the Gateway service file was not written by pc: {service['detail']}")
+    elif (
+        service is not None
+        and service["registration"] == gateway_service.RegistrationState.INSTALLED.value
+        and state is GatewayState.NOT_RUNNING
+    ):
+        recovery = "the Gateway service is stopped; run `pc up` to start it"
+    if (
+        service is not None
+        and service["registration"] == gateway_service.RegistrationState.INSTALLED.value
+        and isinstance(service.get("env_file"), str)
+        and Path(str(service["env_file"])) != Path(os.path.abspath(env_path))
+    ):
+        # `pc gateway` changed the settings after `pc up` registered the service; the service still runs the old ones.
+        recovery = (
+            "the Gateway settings were updated but the running Gateway service still uses the previous ones; "
+            + ("run `pc up` to apply them")
+        )
     return GatewayReport(
         state=state,
         configured=configured,
@@ -536,6 +612,7 @@ def _inspect_gateway(env_path: Path, environ: Mapping[str, str], notices: list[s
         target_binding=binding,
         recovery_action=recovery,
         detail=detail,
+        service=service,
     )
 
 
@@ -602,6 +679,17 @@ def render_text(report: StatusReport) -> str:
         value, source = gateway.target_binding["value"], gateway.target_binding["source"]
         origin = f"environment variable {TARGET_BINDING_ENV}" if source == "env" else str(paths.gateway_env_path())
         lines.append(f"          binding  {value} (from {origin})")
+    service = gateway.service
+    if service is not None and service["registration"] != gateway_service.RegistrationState.NOT_INSTALLED.value:
+        version = f"  pc-gateway {service['version']}" if service.get("version") else ""
+        lines.append(f"          service  {service['registration']}  {service['manager']}{version}")
+        if service.get("log_location"):
+            lines.append(f"          logs     {service['log_location']}")
+    components = report.components
+    if components is not None:
+        listed = components.get("enabled")
+        enabled = ", ".join(str(item) for item in listed) if isinstance(listed, list) and listed else "-"
+        lines.append(f"parts     database: {components.get('database') or 'unknown'}  optional: {enabled}")
     lines.append(f"config    {paths.config_dir()}")
     lines.append(f"data      {paths.data_dir()}")
     lines.extend(f"note      {notice}" for notice in report.notices)
@@ -665,6 +753,8 @@ __all__ = [
     "Readiness",
     "StatusReport",
     "collect_status",
+    "desktop_managed",
+    "inspect_core",
     "probe_gateway",
     "register",
     "render_text",
