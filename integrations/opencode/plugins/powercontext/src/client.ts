@@ -20,6 +20,7 @@ import {
   PLUGIN_USER_AGENT,
   REQUEST_ID_HEADER,
   ServerResponseError,
+  RequestTimeoutError,
   UnavailableError,
   UnknownOperationError,
 } from './errors.ts'
@@ -191,8 +192,10 @@ export class PowerContextClient {
     if (!(id in OPERATIONS)) throw new UnknownOperationError(id)
     const spec = OPERATIONS[id as OperationId]
     const prepared = prepareRequest(spec, payload)
+    const timeoutSignal = createTimeoutSignal(this.options.requestTimeoutMs)
+    const requestSignal = signal ? combineSignals([timeoutSignal, signal]) : timeoutSignal
     try {
-      const response = await this.fetchImpl(this.url(prepared), this.init(spec, prepared, signal))
+      const response = await this.fetchImpl(this.url(prepared), this.init(spec, prepared, requestSignal))
       const success = (response.status >= 200 && response.status < 300)
         || hasStatus(spec.successStatuses as readonly number[], response.status)
       if (isRedirect(response.status) && !success) throw new InvalidResponseError(spec.path)
@@ -223,6 +226,9 @@ export class PowerContextClient {
       if (error instanceof ServerResponseError || error instanceof InvalidResponseError || error instanceof UnknownOperationError) {
         throw error
       }
+      if (timeoutSignal.aborted && requestSignal.reason === timeoutSignal.reason) {
+        throw new RequestTimeoutError(prepared.path, error)
+      }
       throw new UnavailableError(prepared.path, error)
     }
   }
@@ -239,9 +245,7 @@ export class PowerContextClient {
       ...request.headers,
     }
     if (this.options.authorization) headers.Authorization = this.options.authorization
-    const signals = [createTimeoutSignal(this.options.requestTimeoutMs)]
-    if (signal) signals.push(signal)
-    const init: RequestInit = { method: spec.method, headers, redirect: 'manual', signal: combineSignals(signals) }
+    const init: RequestInit = { method: spec.method, headers, redirect: 'manual', signal }
     if (spec.location === 'body') {
       headers['Content-Type'] = 'application/json'
       init.body = JSON.stringify(request.body ?? {})
