@@ -218,7 +218,14 @@ SOURCE_SUBSCRIPTIONS_TABLE = Table(
     Column("conflict_count", BigInteger, nullable=False, server_default="0"),
     Column("last_conflict_position", BigInteger),
     Column("last_conflict_reason", String(128)),
-    Index("ix_pc_sources_subscriptions_scan", "needs_scan", "source_scope_id", "target_scope_id", "revision"),
+    Index(
+        "ix_pc_sources_subscriptions_scan",
+        "needs_scan",
+        "source_scope_id",
+        "target_scope_id",
+        "revision",
+        "distribution_watermark",
+    ),
     CheckConstraint("target_scope_id <> source_scope_id", name="ck_pc_sources_subscriptions_not_self"),
     CheckConstraint("revision > 0 AND conflict_count >= 0", name="ck_pc_sources_subscriptions_counts"),
     CheckConstraint(

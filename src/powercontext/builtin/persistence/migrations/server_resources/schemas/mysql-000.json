@@ -14,7 +14,7 @@
         "CREATE INDEX ix_pc_sources_origin ON pc_sources (origin_key)",
         "CREATE UNIQUE INDEX uq_pc_sources_scope_origin ON pc_sources (scope_id, origin_key)",
         "CREATE TABLE pc_sources_subscriptions (\n\ttarget_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tsource_scope_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\trevision BIGINT NOT NULL, \n\trule VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, \n\tsubject_id VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tpurpose VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tauthority MEDIUMBLOB, \n\tstart_after BIGINT NOT NULL, \n\tstop_after BIGINT, \n\tdistribution_watermark BIGINT NOT NULL, \n\tneeds_scan BOOL NOT NULL DEFAULT '1', \n\tblocked_position BIGINT, \n\tblocked_reason VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tconflict_count BIGINT NOT NULL DEFAULT '0', \n\tlast_conflict_position BIGINT, \n\tlast_conflict_reason VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, \n\tPRIMARY KEY (target_scope_id, source_scope_id, revision), \n\tCONSTRAINT ck_pc_sources_subscriptions_not_self CHECK (target_scope_id <> source_scope_id), \n\tCONSTRAINT ck_pc_sources_subscriptions_counts CHECK (revision > 0 AND conflict_count >= 0), \n\tCONSTRAINT ck_pc_sources_subscriptions_interval CHECK (start_after >= 0 AND distribution_watermark >= start_after AND (stop_after IS NULL OR distribution_watermark <= stop_after)), \n\tCONSTRAINT ck_pc_sources_subscriptions_rule CHECK (rule IN ('all', 'related', 'stopped') AND (rule <> 'related' OR subject_id IS NOT NULL) AND (rule <> 'stopped' OR (stop_after IS NOT NULL AND stop_after = start_after)))\n)",
-        "CREATE INDEX ix_pc_sources_subscriptions_scan ON pc_sources_subscriptions (needs_scan, source_scope_id, target_scope_id, revision)"
+        "CREATE INDEX ix_pc_sources_subscriptions_scan ON pc_sources_subscriptions (needs_scan, source_scope_id, target_scope_id, revision, distribution_watermark)"
       ],
       "changes": [
         {
@@ -2631,6 +2631,11 @@
                   ],
                   [
                     "revision",
+                    null,
+                    "asc"
+                  ],
+                  [
+                    "distribution_watermark",
                     null,
                     "asc"
                   ]

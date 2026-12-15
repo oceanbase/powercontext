@@ -494,7 +494,9 @@ class SourceSharingService:
             select(source, target)
             .distinct()
             .select_from(_SUB.join(_HEAD, _HEAD.c.scope_id == source))
-            .where(_pending(_HEAD.c.position))
+            # Closed intervals stay in the index's active range only while they have
+            # a backlog. Recheck the exact cutoff and grant under lock in _drain_pair.
+            .where(_SUB.c.needs_scan == true(), _SUB.c.distribution_watermark < _HEAD.c.position)
             .order_by(source, target)
             .limit(_PAGE_SIZE + 1)
         )
