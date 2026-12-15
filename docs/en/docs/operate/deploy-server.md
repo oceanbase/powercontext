@@ -211,6 +211,8 @@ Use a Gateway with clients trusted to select the Scopes available to its Core cr
 
 When the gateway connects to the Core over UDS (`PC_GATEWAY_CORE_UDS`, the combined deployment), it injects prepared context by default into Chat and Responses requests that belong to a conversation. Within a conversation it prepares once per new user message and replays the exact result for the rest of that turn, such as an agent's tool loop.
 
+On managed routes, concurrent user requests in one Gateway process share a single context preparation when the Scope, conversation identity, message history through the last user message and code injection setting match. Each request still has its own Core checks before sending and releasing, and its own model call. If preparation fails, waiting requests proceed without injection and a later request can try again.
+
 The gateway identifies the conversation from the first of these request headers with a valid value:
 
 | Header | Sent by | Conversation |

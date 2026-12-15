@@ -3255,68 +3255,173 @@ async fn an_assistant_only_tail_reuses_the_turn_block() {
     assert!(sent.iter().all(|(_, declared)| declared.len() == 1));
 }
 
-#[tokio::test]
-async fn concurrent_requests_of_a_turn_commit_one_prepared_value() {
-    let block = "BEGIN_POWERCONTEXT_PREPARED_CONTEXT_V1\n{\"items\":[]}\nEND_POWERCONTEXT_PREPARED_CONTEXT_V1";
-    let (executor, renderer, _transport, gate) =
+#[tokio::test(start_paused = true)]
+async fn concurrent_managed_requests_share_only_the_preparation() {
+    let (executor, renderer, transport, gate) =
         harness(allow_runs(3), (0..3).map(|_| raw_response()).collect(), 2);
-    // 两个并发请求都错过缓存并同时准备：第一个得到块，第二个得到空结果。
-    *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result(block)));
-    *gate.prepare_barrier.lock().unwrap() = Some(Arc::new(tokio::sync::Barrier::new(2)));
-    let r = RendererRef(renderer.clone());
-    let (a, b) = tokio::join!(
+    *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result("memory-snapshot")));
+    let hold = Arc::new(tokio::sync::Notify::new());
+    gate.prepare_holds
+        .lock()
+        .unwrap()
+        .push_back(Some(hold.clone()));
+    let r = RendererRef(renderer);
+    let run = || {
         executor.run(
-            request_control(),
-            tool_loop_call("hello", 0, false),
-            &r,
-            &NoopEvidenceSink
-        ),
-        executor.run(
-            request_control(),
-            tool_loop_call("hello", 0, false),
-            &r,
-            &NoopEvidenceSink
-        ),
-    );
-    assert!(matches!(a, ManagedOutcome::Released { .. }));
-    assert!(matches!(b, ManagedOutcome::Released { .. }));
-    assert_eq!(
-        gate.prepare_queries.lock().unwrap().len(),
-        2,
-        "both requests prepared concurrently"
-    );
-    *gate.prepare_barrier.lock().unwrap() = None;
-
-    // 稍后的同一用户回合重试重放已提交的那一份。
-    executor
-        .run(
             request_control(),
             tool_loop_call("hello", 0, false),
             &r,
             &NoopEvidenceSink,
         )
-        .await;
-    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
-    let injected = |(body, declared): &(String, Vec<PreparedContextLocation>)| {
-        declared.first().map(|d| {
-            let body: serde_json::Value = serde_json::from_str(body).unwrap();
-            let text = body
-                .pointer(&d.location.pointer)
-                .unwrap()
-                .as_str()
-                .unwrap()
-                .to_owned();
-            (
-                d.binding.clone(),
-                text[..d.location.end_byte as usize].to_owned(),
-            )
-        })
     };
+    let (a, b, _) = tokio::join!(biased; run(), run(), async {
+        assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+        assert!(sends(&gate).is_empty());
+        hold.notify_one();
+    });
+    assert!(matches!(a, ManagedOutcome::Released { .. }));
+    assert!(matches!(b, ManagedOutcome::Released { .. }));
+    assert!(matches!(run().await, ManagedOutcome::Released { .. }));
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+    assert_eq!(transport.sends.lock().unwrap().len(), 3);
+    assert_eq!(gate.seen.lock().unwrap().len(), 6);
     let sent = sends(&gate);
     assert_eq!(sent.len(), 3);
-    // 三个请求注入同一个值（同为同一个块，或同为不注入）。
-    assert_eq!(injected(&sent[0]), injected(&sent[1]));
-    assert_eq!(injected(&sent[1]), injected(&sent[2]));
+    assert!(sent[0].0.contains("memory-snapshot"));
+    assert_eq!(sent[0].1.len(), 1);
+    let sent = serde_json::to_value(&sent).unwrap();
+    assert_eq!(sent[0], sent[1]);
+    assert_eq!(sent[1], sent[2]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn managed_concurrent_calls_with_different_recall_options_prepare_independently() {
+    let (executor, renderer, _, gate) =
+        harness(allow_runs(2), vec![raw_response(), raw_response()], 2);
+    *gate.prepare_barrier.lock().unwrap() = Some(Arc::new(tokio::sync::Barrier::new(2)));
+    gate.prepare_queue.lock().unwrap().extend([
+        Ok(reuse_result("first-snapshot")),
+        Ok(reuse_result("second-snapshot")),
+    ]);
+    let r = RendererRef(renderer);
+    let run = |include_code| {
+        let mut c = tool_loop_call("hello", 0, false);
+        c.include_code = include_code;
+        executor.run(request_control(), c, &r, &NoopEvidenceSink)
+    };
+    let (a, b) = tokio::join!(biased; run(true), run(false));
+    assert!(matches!(a, ManagedOutcome::Released { .. }));
+    assert!(matches!(b, ManagedOutcome::Released { .. }));
+    assert_eq!(*gate.prepare_include_code.lock().unwrap(), [true, false]);
+    let sent = sends(&gate);
+    assert!(sent.iter().any(|(body, _)| body.contains("first-snapshot")));
+    assert!(sent
+        .iter()
+        .any(|(body, _)| body.contains("second-snapshot")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn uncached_tool_continuation_does_not_wait_for_managed_preparation() {
+    let (executor, renderer, _, gate) =
+        harness(allow_runs(2), vec![raw_response(), raw_response()], 2);
+    *gate.prepare_result.lock().unwrap() = Some(Ok(reuse_result("memory-snapshot")));
+    let hold = Arc::new(tokio::sync::Notify::new());
+    gate.prepare_holds
+        .lock()
+        .unwrap()
+        .push_back(Some(hold.clone()));
+    let r = RendererRef(renderer);
+    let run = |step| {
+        executor.run(
+            request_control(),
+            tool_loop_call("hello", step, false),
+            &r,
+            &NoopEvidenceSink,
+        )
+    };
+    let (user, tool) = tokio::join!(biased; run(0), async {
+        let outcome = run(1).await;
+        hold.notify_one();
+        outcome
+    });
+    assert!(matches!(user, ManagedOutcome::Released { .. }));
+    assert!(matches!(tool, ManagedOutcome::Released { .. }));
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+    let sent = sends(&gate);
+    assert!(sent[0].1.is_empty());
+    assert!(sent[1].0.contains("memory-snapshot"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn managed_prepare_failure_is_shared_only_with_current_waiters() {
+    let (executor, renderer, _, gate) =
+        harness(allow_runs(3), (0..3).map(|_| raw_response()).collect(), 2);
+    gate.prepare_queue.lock().unwrap().extend([
+        Err(GateError::GateUnavailable("down".into())),
+        Ok(reuse_result("retry-snapshot")),
+    ]);
+    let hold = Arc::new(tokio::sync::Notify::new());
+    gate.prepare_holds
+        .lock()
+        .unwrap()
+        .push_back(Some(hold.clone()));
+    let r = RendererRef(renderer);
+    let run = || {
+        executor.run(
+            request_control(),
+            tool_loop_call("hello", 0, false),
+            &r,
+            &NoopEvidenceSink,
+        )
+    };
+    let (a, b, _) = tokio::join!(biased; run(), run(), async { hold.notify_one(); });
+    assert!(matches!(a, ManagedOutcome::Released { .. }));
+    assert!(matches!(b, ManagedOutcome::Released { .. }));
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+    assert!(sends(&gate).iter().all(|(_, contexts)| contexts.is_empty()));
+    assert!(matches!(run().await, ManagedOutcome::Released { .. }));
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
+    assert!(sends(&gate)[2].0.contains("retry-snapshot"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelled_managed_preparation_allows_a_waiter_to_take_over() {
+    let (executor, renderer, _, gate) = harness(allow_runs(1), vec![raw_response()], 2);
+    gate.prepare_holds
+        .lock()
+        .unwrap()
+        .push_back(Some(Arc::new(tokio::sync::Notify::new())));
+    gate.prepare_queue.lock().unwrap().extend([
+        Ok(reuse_result("cancelled-snapshot")),
+        Ok(reuse_result("retry-snapshot")),
+    ]);
+    let r = RendererRef(renderer);
+    let run = |control| {
+        executor.run(
+            control,
+            tool_loop_call("hello", 0, false),
+            &r,
+            &NoopEvidenceSink,
+        )
+    };
+    let first = request_control();
+    let stop = first.cancellation();
+    let (a, b, _) = tokio::join!(biased; run(first), run(request_control()), async {
+        assert_eq!(gate.prepare_queries.lock().unwrap().len(), 1);
+        stop.cancel();
+    });
+    assert!(matches!(
+        a,
+        ManagedOutcome::Stopped {
+            reason: LifecycleStopReason::RequestCancelled,
+            ..
+        }
+    ));
+    assert!(matches!(b, ManagedOutcome::Released { .. }));
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
+    let sent = sends(&gate);
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].0.contains("retry-snapshot"));
 }
 
 #[tokio::test]
@@ -4511,6 +4616,51 @@ async fn a_stale_reuse_proof_drops_the_replay_and_prepares_once_more() {
     assert!(checked[1].contains("memory-snapshot-1"));
     assert!(checked[2].contains("memory-snapshot-2") && !checked[2].contains("memory-snapshot-1"));
     assert!(checked[3].contains("memory-snapshot-2"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_refresh_verdict_reuses_the_siblings_renewed_binding() {
+    let mut verdicts = vec![refresh_required(), refresh_required()];
+    verdicts.extend(allow_runs(2));
+    let (executor, renderer, transport, gate) =
+        harness(verdicts, vec![raw_response(), raw_response()], 2);
+    let mut renewed = reuse_result("fresh-memory");
+    if let PrepareContextResult::WithReuse { reuse, .. } = &mut renewed {
+        reuse.binding = "renewed-binding".into();
+    }
+    gate.prepare_queue
+        .lock()
+        .unwrap()
+        .extend([Ok(reuse_result("stale-memory")), Ok(renewed)]);
+    let hold = Arc::new(tokio::sync::Notify::new());
+    gate.check_holds
+        .lock()
+        .unwrap()
+        .push_back(Some(hold.clone()));
+    let r = RendererRef(renderer);
+    let run = || {
+        executor.run(
+            request_control(),
+            tool_loop_call("hello", 0, false),
+            &r,
+            &NoopEvidenceSink,
+        )
+    };
+    let (a, b) = tokio::join!(biased; run(), async {
+        let outcome = run().await;
+        hold.notify_one();
+        outcome
+    });
+    assert!(matches!(a, ManagedOutcome::Released { .. }));
+    assert!(matches!(b, ManagedOutcome::Released { .. }));
+    assert_eq!(gate.prepare_queries.lock().unwrap().len(), 2);
+    assert_eq!(transport.sends.lock().unwrap().len(), 2);
+    let checked = sends(&gate);
+    assert_eq!(checked.len(), 4);
+    for (body, contexts) in &checked[2..] {
+        assert!(body.contains("fresh-memory"));
+        assert_eq!(contexts[0].binding, "renewed-binding");
+    }
 }
 
 #[tokio::test]

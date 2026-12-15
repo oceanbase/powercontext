@@ -28,7 +28,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{watch, Mutex as AsyncMutex};
 type TurnKey = (String, String, u64);
 
 struct ActiveStream {
@@ -166,7 +166,7 @@ impl Drop for ReplayBranch<'_> {
             // Persist distinct forks with the bounded snapshot, not in the in-flight map.
             let (scope, id, anchor) = &self.key;
             if finished {
-                self.cache.forget(scope, id, *anchor);
+                self.cache.forget(scope, id, *anchor, None);
             } else if !turn.pending.is_empty() && (turn.forked || turn.pending.len() > 1) {
                 // Guidance-only turns have no prepared entry until the first
                 // omission. Save just the fork IDs across gaps in that case.
@@ -208,8 +208,36 @@ struct Entry {
 #[derive(Default)]
 pub(crate) struct ReplayCache {
     active: Mutex<HashMap<TurnKey, ActiveTurn>>,
+    preparing: Mutex<HashMap<TurnKey, watch::Sender<()>>>,
     entries: Mutex<VecDeque<Entry>>,
     has_omissions: AtomicBool,
+}
+
+pub(crate) enum ManagedPrepare<'a> {
+    Replay(Option<PreparedBlock>),
+    Leader(Preparation<'a>),
+    Failed,
+}
+
+/// Only the owner of a cold prepare holds this guard. Dropping it on cancellation
+/// also wakes waiters, which recheck the cache and can take over preparation.
+pub(crate) struct Preparation<'a> {
+    cache: &'a ReplayCache,
+    key: TurnKey,
+    pub failed: bool,
+}
+
+impl Drop for Preparation<'_> {
+    fn drop(&mut self) {
+        let signal = lock(&self.cache.preparing).remove(&self.key);
+        if self.failed {
+            // Share a completed failure only with calls already waiting. A later
+            // request can try again without a negative cache entry.
+            if let Some(signal) = signal {
+                let _ = signal.send(());
+            }
+        }
+    }
 }
 
 /// 消息锚点：截至最后一条用户消息（含）的原始消息摘要；没有用户消息时为 `None`。
@@ -232,7 +260,7 @@ pub fn message_anchor(request: &CanonicalRequest) -> Option<u64> {
     Some(digest.0.finish())
 }
 
-fn fingerprint(id: &str) -> u64 {
+pub(crate) fn fingerprint(id: impl Hash) -> u64 {
     let mut digest = DefaultHasher::new();
     id.hash(&mut digest);
     digest.finish()
@@ -244,7 +272,7 @@ impl ReplayCache {
     fn retire_delivered(&self, active: &mut HashMap<TurnKey, ActiveTurn>, key: &TurnKey) {
         if active.get_mut(key).is_some_and(ActiveTurn::finished) {
             active.remove(key);
-            self.forget(&key.0, &key.1, key.2);
+            self.forget(&key.0, &key.1, key.2, None);
         }
     }
 
@@ -327,6 +355,38 @@ impl ReplayCache {
         }
     }
 
+    pub(crate) async fn managed_prepare(
+        &self,
+        scope: &str,
+        id: &str,
+        anchor: u64,
+    ) -> ManagedPrepare<'_> {
+        loop {
+            let mut waiting = {
+                let mut pending = lock(&self.preparing);
+                if let Some(hit) = self.get(scope, id, anchor, crate::executor::now_ms()) {
+                    return ManagedPrepare::Replay(hit);
+                }
+                let key = (scope.to_owned(), id.to_owned(), anchor);
+                if let Some(signal) = pending.get(&key) {
+                    signal.subscribe()
+                } else {
+                    pending.insert(key.clone(), watch::Sender::new(()));
+                    return ManagedPrepare::Leader(Preparation {
+                        cache: self,
+                        key,
+                        failed: false,
+                    });
+                }
+            };
+            // Success and cancellation both close the channel. Never retain a
+            // snapshot here: expiry and refresh still govern the replay lookup.
+            if waiting.changed().await.is_ok() {
+                return ManagedPrepare::Failed;
+            }
+        }
+    }
+
     /// 同一会话、同一锚点、未过期的结果：`Some(None)` 表示已知为空，`None` 表示需要准备。
     pub(crate) fn get(
         &self,
@@ -357,10 +417,23 @@ impl ReplayCache {
         lock(&self.entries).retain(|e| e.scope_id != scope);
     }
 
-    /// 丢弃一个锚点的结果，例如它的复用证明已不能通过 check；下一次请求重新准备。
-    pub(crate) fn forget(&self, scope_id: &str, conversation_id: &str, anchor: u64) {
+    // A delayed refresh verdict must not evict a sibling's newer binding.
+    pub(crate) fn forget(
+        &self,
+        scope_id: &str,
+        conversation_id: &str,
+        anchor: u64,
+        rejected_binding: Option<&str>,
+    ) {
         lock(&self.entries).retain(|e| {
-            !(e.scope_id == scope_id && e.conversation_id == conversation_id && e.anchor == anchor)
+            e.scope_id != scope_id
+                || e.conversation_id != conversation_id
+                || e.anchor != anchor
+                || rejected_binding.is_some_and(|binding| {
+                    e.prepared
+                        .as_ref()
+                        .is_none_or(|block| block.binding != binding)
+                })
         });
     }
 

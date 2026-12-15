@@ -25,7 +25,9 @@ use crate::disambiguation::{
 use crate::evidence::CallRecorder;
 use crate::lifecycle::Execution;
 use crate::prefix_store::{PrefixEntry, PrefixStore};
-use crate::replay_cache::{message_anchor, PreparedBlock, ReplayCache, MAX_REPLAY_MS};
+use crate::replay_cache::{
+    fingerprint, message_anchor, ManagedPrepare, PreparedBlock, ReplayCache, MAX_REPLAY_MS,
+};
 use crate::transcript::turn_transcript;
 use crate::turn::{TurnCounterSnapshot, TurnCounters};
 use crate::turn_message::{is_text_part, last_user_index, text_part};
@@ -658,7 +660,17 @@ where
             };
             Some((id, anchor))
         });
-        let replay = turn.filter(|_| call.inject_context);
+        let independent = self.independent();
+        let replay = turn.filter(|_| call.inject_context).map(|(id, anchor)| {
+            // A Core identity is fixed per executor. Partition managed preparation
+            // by the remaining recall option and explicit vs fallback identity.
+            let anchor = if independent {
+                anchor
+            } else {
+                fingerprint((anchor, call.include_code, conversation.is_some()))
+            };
+            (id, anchor)
+        });
         let mut refreshed = false;
         // Core 使已重放的块失效后，本请求需要重新准备一次；`refreshed` 保证每个请求至多刷新一次。
         let mut recall = RecallPolicy {
@@ -671,7 +683,6 @@ where
                 && !call.internal)
                 .then_some(evidence),
         };
-        let independent = self.independent();
         let mut branch = turn.filter(|_| independent).map(|(id, anchor)| {
             self.replays.branch(
                 &call.scope_id,
@@ -835,8 +846,15 @@ where
                         refreshed = true;
                         recall.reprepare = true;
                         evidence.record_context_refresh();
-                        if let Some((conversation, anchor)) = replay {
-                            self.replays.forget(&call.scope_id, conversation, anchor);
+                        if let (Some((conversation, anchor)), Some(context)) =
+                            (replay, call.prepared_contexts.last())
+                        {
+                            self.replays.forget(
+                                &call.scope_id,
+                                conversation,
+                                anchor,
+                                Some(&context.binding),
+                            );
                         }
                         call.request = pristine_request.clone();
                         call.prepared_contexts.clear();
@@ -1285,10 +1303,30 @@ where
         recording: &mut CallRecorder<'_>,
         execution: &Execution,
     ) {
-        let cached = replay.and_then(|(conversation, anchor)| {
-            self.replays
-                .get(&call.scope_id, conversation, anchor, now_ms())
-        });
+        let mut leader = None;
+        let cached = match replay {
+            Some((id, anchor)) if !self.independent() && policy.allows_prepare() => {
+                match self
+                    .replays
+                    .managed_prepare(&call.scope_id, id, anchor)
+                    .await
+                {
+                    ManagedPrepare::Replay(value) => Some(value),
+                    ManagedPrepare::Leader(guard) => {
+                        leader = Some(guard);
+                        None
+                    }
+                    ManagedPrepare::Failed => {
+                        policy.record_query(RecallQueryPath::Bypass);
+                        recording.prepare_failed();
+                        recording.sink().record_prepare(PrepareResult::Failed);
+                        return;
+                    }
+                }
+            }
+            Some((id, anchor)) => self.replays.get(&call.scope_id, id, anchor, now_ms()),
+            None => None,
+        };
         if cached.is_none() && !policy.allows_prepare() {
             self.turn_counters.record_skipped_prepare();
             recording.prepare_skipped();
@@ -1353,7 +1391,12 @@ where
                         {
                             Some(result) => result,
                             None if self.independent() => (None, None),
-                            None => return,
+                            None => {
+                                if let Some(guard) = &mut leader {
+                                    guard.failed = execution.checkpoint().is_ok();
+                                }
+                                return;
+                            }
                         };
                         if let Some(block) = &mut prepared {
                             block.rewritten_query = policy.rewritten_query.clone();
