@@ -833,6 +833,8 @@ class _RunningWorker:
     unreaped: ArtifactProcessingWorkerHandle | None = None
     # What that attempt ended with, settled once its exit is confirmed.
     outcome: BaseException | None = None
+    # An orphan that still holds its claim, ended once its exit is confirmed.
+    holds_claim: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -2301,6 +2303,7 @@ class ArtifactProcessingSupervisor:
                         # The Worker could still commit. Its slot stays until its exit is confirmed.
                         state.unreleased[scope] = running.assignment
                         continue
+                    running.holds_claim = not revoke_unconfirmed
                     self._orphans.append(state.running.pop(scope))
                     continue
                 released = isinstance(failed, ArtifactProcessingClaimLostError) or await self._release(
@@ -2333,6 +2336,11 @@ class ArtifactProcessingSupervisor:
                 self._log_failure(None, orphan.assignment, error, "worker_termination")
                 continue
             self._orphans.remove(orphan)
+            state = self._families.get(orphan.assignment.binding_name)
+            if orphan.holds_claim and state is not None:
+                # Its exit is confirmed, so another node may take the Scope at once. Without a report: the
+                # attempt was stopped, not failed. A successor's claim is left alone.
+                await self._release(state, orphan.assignment)
             log_safely(
                 logger,
                 logging.INFO,

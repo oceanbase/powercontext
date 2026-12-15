@@ -731,6 +731,27 @@ def test_slot_is_freed_once_a_later_termination_confirms_the_exit(tmp_path, pers
     asyncio.run(scenario())
 
 
+def test_shutdown_ends_the_claim_once_a_retried_termination_confirms_the_exit(tmp_path):
+    async def scenario():
+        async with _profile(tmp_path, "shutdown-termination") as profile:
+            database = profile.database
+            await _request(database, BINDING, "stuck")
+            launcher = _StuckLauncher(database, 1)
+            supervisor = _supervisor(profile, launcher)
+            await supervisor.start()
+            try:
+                await _wait(lambda: len(launcher.assignments) == 1)
+            finally:
+                await supervisor.close()
+            assert launcher.terminations == 2
+            # Another node may take the Scope at once. The attempt was stopped, so nothing is reported.
+            row = await _schedule(database, BINDING, "stuck")
+            assert row.claim_token is None and row.report is None
+            assert row.handled_generation == 0
+
+    asyncio.run(scenario())
+
+
 def test_scan_bookkeeping_stays_bounded_with_a_large_backlog(tmp_path):
     backlog = processing._PENDING_OBSERVATION_LIMIT + 200
 
