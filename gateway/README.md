@@ -8,12 +8,14 @@ The Gateway is a stable optional component in PowerContext 1.6.0. Its opt-in pre
 
 The Gateway serves `/gateway/v1/chat/completions` and `/gateway/v1/responses`. It checks the final request with Core before sending it, then buffers the response and checks it before releasing content. Clients requesting a stream receive buffered replay after approval, rather than live token delivery. Upstream error statuses are preserved.
 
+`GET /gateway/v1/models` provides OpenAI-compatible model discovery for connectivity probes and client setup; `/v1/models` and `/models` are aliases. When a Chat or Responses upstream is explicitly configured for an API-key upstream, the Gateway proxies the provider's `/models` with that provider credential and preserves its status, body and Content-Type. Otherwise, including required target-binding and subscription deployments, it returns a minimal `{"object":"list","data":[]}` response. The route requires the Gateway API key when one is configured.
+
 Requests with uncertain delivery are not automatically resent. When Core is unreachable, the default is to pause model traffic. `PC_GATEWAY_DEGRADE=passthrough` allows marked passthrough only in deployments where Core protection permits it.
 
 The default upstream uses the same API format as the client. [Subscription adapters](SUBSCRIPTIONS.md) provide channel-specific conversions. The Gateway does not serve the Anthropic Messages API.
 
 Blocked calls return HTTP 403. Withheld calls return HTTP 400 unless the executor marks them retryable, in which case they return HTTP 409. Currently, only a nonempty reason list containing exclusively `context-refresh-required` is retryable. Admission expiry also returns HTTP 409. A retry after upstream generation may spend provider quota again.
-A Core check rejection with HTTP 400 or 422, its error envelope and a request-level reason code returns HTTP 400 with `{"decision":"gate_rejected","code":...,"reason_codes":[...]}` and is not retryable. Authentication failures (401/403), timeouts (408), throttling (429), conflicts (409), capacity rejections (413), a rejected body that stalls past 2 seconds or exceeds 8 KiB (status-only), 5xx, an unreachable Core and a malformed verdict stay on the retryable HTTP 503 `gate_paused` path.
+A Core check rejection with HTTP 400 or 422, its error envelope and a request-level reason code returns HTTP 400 with `{"decision":"gate_rejected","code":...,"reason_codes":[...]}` and is not retryable. Authentication failures (401/403), timeouts (408), throttling (429), conflicts (409), capacity rejections (413), a rejected body that stalls past 2 seconds or exceeds 8 KiB (status-only), 5xx, an unreachable Core and a malformed verdict stay on the retryable HTTP 503 `gate_paused` path. A 401/403 carrying Core's envelope still records its status and code in the call's `core_*` fields and emits one log line.
 
 ## Observability
 

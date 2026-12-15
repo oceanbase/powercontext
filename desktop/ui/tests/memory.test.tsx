@@ -1406,16 +1406,33 @@ test("edits a loaded Atomic Memory, protects unsaved drafts, and syncs list and 
     artifact_id: "mem-edit",
     revision: 3,
   };
-  vi.spyOn(desktopApi, "search").mockResolvedValue({
-    hits: [
-      {
-        artifact: original,
-        text: "Original memory wording",
-        score: 1,
-        matched_by: ["fts"],
-      },
-    ],
-  });
+  vi.spyOn(desktopApi, "search")
+    .mockResolvedValueOnce({
+      hits: [
+        {
+          artifact: original,
+          text: "Original memory wording",
+          score: 1,
+          matched_by: ["fts"],
+        },
+      ],
+    })
+    .mockResolvedValue({
+      hits: [
+        {
+          artifact: updated,
+          text: "Corrected memory wording",
+          score: 1,
+          matched_by: ["fts"],
+        },
+        {
+          artifact: { ...updated, artifact_id: "mem-related" },
+          text: "Related memory wording",
+          score: 0.8,
+          matched_by: ["fts"],
+        },
+      ],
+    });
   const atomicEntry = vi
     .spyOn(desktopApi, "atomicEntry")
     .mockResolvedValueOnce({
@@ -1465,7 +1482,7 @@ test("edits a loaded Atomic Memory, protects unsaved drafts, and syncs list and 
 
   await user.type(
     screen.getByRole("textbox", { name: "Search memories" }),
-    "Original",
+    "wording",
   );
   await user.click(
     await screen.findByRole("button", { name: "Original memory wording" }),
@@ -1505,14 +1522,19 @@ test("edits a loaded Atomic Memory, protects unsaved drafts, and syncs list and 
   expect(await screen.findByText("Memory updated")).toBeTruthy();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(onDraftChange).toHaveBeenLastCalledWith(false);
+  // Only the refreshed search includes the related hit.
+  await screen.findByRole("button", { name: "Related memory wording" });
   expect(
-    screen.getByRole("button", { name: "Corrected memory wording" }),
+    await screen.findByRole("button", { name: "Corrected memory wording" }),
   ).toBeTruthy();
-  expect(panel.getByText("Corrected memory wording")).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: "Original memory wording" }),
+  ).toBeNull();
+  expect(await panel.findByText("Corrected memory wording")).toBeTruthy();
   // Detail cache is updated directly without a redundant atomicEntry fetch.
   expect(atomicEntry).toHaveBeenCalledTimes(1);
   await user.click(panel.getByRole("button", { name: "Revision details" }));
-  expect(panel.getByText("3")).toBeTruthy();
+  expect(await panel.findByText("3")).toBeTruthy();
 });
 
 test("offers reload latest on 409/412 edit conflict and surfaces 403 permission denials", async () => {
