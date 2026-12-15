@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000: 面向热路径制品家族的多回合聚合前缀抽取"
+title: "RFC 3290: 面向热路径制品家族的多回合聚合前缀抽取"
 description: "定义连续多回合窗口边界、可验证来源链绑定、极简闭式缓存成本路由，以及面向热路径制品家族的量化验收指标。"
 ---
 
 - Proposal Name: `multi_turn_coalesced_prefix_extraction`
 - Start Date: 2026-12-15
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3290](https://github.com/oceanbase/powercontext/pull/3290)
 - Tracking Issue: [oceanbase/powercontext#3177](https://github.com/oceanbase/powercontext/issues/3177)
 
 # Summary

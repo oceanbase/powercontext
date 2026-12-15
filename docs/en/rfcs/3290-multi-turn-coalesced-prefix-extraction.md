@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000: Multi-turn coalesced prefix extraction across hot-path artifact families"
+title: "RFC 3290: Multi-turn coalesced prefix extraction across hot-path artifact families"
 description: "Define contiguous multi-turn window boundaries, verifiable source-chain bindings, closed-form cache-cost routing, and quantitative acceptance metrics for hot-path artifact families."
 ---
 
 - Proposal Name: `multi_turn_coalesced_prefix_extraction`
 - Start Date: 2026-12-15
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3290](https://github.com/oceanbase/powercontext/pull/3290)
 - Tracking Issue: [oceanbase/powercontext#3177](https://github.com/oceanbase/powercontext/issues/3177)
 
 # Summary
