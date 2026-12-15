@@ -1,6 +1,6 @@
 ---
-title: "RFC 3290: Multi-turn coalesced prefix extraction across hot-path artifact families"
-description: "Define contiguous multi-turn window boundaries, verifiable source-chain bindings, closed-form cache-cost routing, and quantitative acceptance metrics for hot-path artifact families."
+title: "RFC 3290: Multi-turn coalesced prefix extraction for gateway-captured sessions"
+description: "Define contiguous multi-turn window boundaries, verifiable source-chain bindings, closed-form cache-cost routing, default one_pass coverage, and pre-rollout acceptance criteria."
 ---
 
 - Proposal Name: `multi_turn_coalesced_prefix_extraction`
@@ -10,7 +10,7 @@ description: "Define contiguous multi-turn window boundaries, verifiable source-
 
 # Summary
 
-This RFC generalizes PowerContext's gateway prefixed extraction from single-turn Atomic Memory windows ([#2413](https://github.com/oceanbase/powercontext/issues/2413), `_one_turn`) into a **verifiable, artifact-agnostic multi-turn coalesced prefix-reuse primitive** focused on three hot-path artifact families: **Atomic Memory**, **Experience**, and **Handoff**. It defines: (1) exact window admission rules and a body-free cryptographic prefix-inclusion chain (`prefix_chain`) binding consecutive gateway-captured Sources to the latest turn's `PrefixEntry`; (2) parameterized `k`-turn positive-anchored evidence boundaries with injected-block exclusion and mandatory schema-failure fallback; (3) a closed-form cache-cost comparison and routing gate against existing extraction paths; and (4) quantitative acceptance metrics and cross-provider verification results.
+This RFC generalizes PowerContext's gateway prefixed extraction from single-turn Atomic Memory windows ([#2413](https://github.com/oceanbase/powercontext/issues/2413), `_one_turn`) into a **verifiable, artifact-agnostic multi-turn coalesced prefix-reuse primitive** (`prefixed_window.py`), initially scoped to **Atomic Memory** (covering both `GatewayPrefixedExtractor` and the auto-selected `one_pass` mode via `GatewayPrefixedConversation`). It defines: (1) exact window admission rules (`1 <= k <= K_max`, default `K_max = 4`) and a body-free cryptographic prefix-inclusion chain (`prefix_chain`) binding consecutive gateway-captured Sources to the latest turn's `PrefixEntry`; (2) parameterized `k`-turn evidence boundaries with injected-block exclusion and mandatory schema-failure fallback; (3) a closed-form cache-cost routing gate against existing extraction paths; and (4) prototype feasibility evidence separated clearly from the full pre-rollout evaluation plan required before enabling multi-turn reuse by default.
 
 This document is a design proposal; it does not mean the behavior has shipped.
 
@@ -18,14 +18,12 @@ This document is a design proposal; it does not mean the behavior has shipped.
 
 PowerContext Gateway ([#2413](https://github.com/oceanbase/powercontext/issues/2413)) retains each terminal turn's wire request, terminal output, `prepared_contexts` bindings, and upstream `session-id` in an in-memory `PrefixStore`, exposing `/gateway/v1/extract` so Core can append an extraction instruction and read the conversation from the provider's prompt cache.
 
-In production and empirical testing, the current single-turn Atomic Memory path has four concrete gaps:
+In production and prototype testing, the current single-turn Atomic Memory path has four concrete gaps:
 
 1. **Single-turn window restriction (`_one_turn`)**: `prefix_handle()` rejects any window with 2+ consecutive turns from the same conversation, falling back to uncached extraction even though the final turn's `PrefixEntry` already contains all earlier turns in the window.
-2. **Short single-turn cost inversion**: Because Schema Inlining and evidence boundary instructions add ~530–600 uncached tokens to `/gateway/v1/extract`, single-turn (`k = 1`) prefix reuse on short deltas frequently triggers `not_cheaper` fallbacks—and causes up to **29.5× cost inversion** if forced. Coalescing `k` consecutive turns amortizes fixed instruction and cached-prefix read costs once across all `k` turns.
-3. **Missed reuse on whole-task hot-path artifacts**: `/gateway/v1/extract` and `PrefixStore` are already artifact-agnostic, yet **Experience** (end-of-task distillation) and **Handoff** (end-of-session rollover checkpointing) still pay 1.0× uncached prefill over the same warm trajectory that Atomic Memory just used.
-4. **Missing cross-turn provenance verification and stock guard under-extraction**:
-   - Current `gateway_turn` metadata lacks a verifiable prefix inclusion chain, so concurrent conversations in the same Scope, client `/rewind`, `/fork`, or context compaction could silently misbind `evidence_id` citations across turns.
-   - Testing on 50 factual QA cases shows that the stock exclusion-only `PREFIX_EVIDENCE_NOTE` drops 10 percentage points of accuracy relative to standalone extraction (46.0% vs. 56.0%) due to unresolved relative dates and conservative under-extraction.
+2. **Short single-turn cost inversion**: Because Schema Inlining and evidence boundary instructions add ~530–600 uncached tokens to `/gateway/v1/extract`, single-turn (`k = 1`) prefix reuse on short deltas frequently triggers `not_cheaper` fallbacks—and causes severe cost inversion if forced. Coalescing `k` consecutive turns amortizes fixed instruction and cached-prefix read costs once across all `k` turns (within the regime where `C_reuse(k) < C_ind(k)`).
+3. **Missing cross-turn provenance verification**: Current `gateway_turn` metadata lacks a verifiable prefix inclusion chain, so concurrent conversations in the same Scope, client `/rewind`, `/fork`, or context compaction could silently misbind `evidence_id` citations across turns.
+4. **Missing portable cache telemetry & schema-failure fallback**: Chat Completions providers that report `usage.prompt_cache_hit_tokens` are not yet mapped into `usage.input_tokens_details.cached_tokens`, and schema-inlined extraction calls need consistent fallback to standalone extraction on `InvalidInferenceOutputError`.
 
 # Guide-level explanation
 
@@ -33,24 +31,24 @@ In production and empirical testing, the current single-turn Atomic Memory path 
 
 | Category | Status in this RFC | Rationale |
 | --- | --- | --- |
-| **Gateway `prefix_chain` + Chat cache-hit mapping** | **In scope (Stage 1 PR)** | Minimal, backward-compatible metadata (142 B/Source) + portable `cached_tokens` telemetry. |
-| **Core shared primitive (`prefixed_window.py`) + Atomic Memory (`1 <= k <= K_max`, incl. `one_pass`)** | **In scope (Stage 2 PR)** | Unblocks naturally queued multi-turn windows and fixes stock guard under-extraction. |
-| **Experience & Handoff hot-path integration (`1-Write, N-Read`)** | **In scope (Stage 3 PR)** | Whole-task / end-of-session spans naturally sit deep in the net-savings regime (~73%–84% savings). |
-| **Topic Memory** | **Out of scope (follow-up PR)** | Shared primitive remains interface-compatible, but Topic Memory's Probe / Work-Planner / Temporary-Topic state machine should be wired separately for single-pass Global Evolver windows only. |
+| **Gateway `prefix_chain` + Chat cache-hit mapping** | **In scope (Stage 1 PR)** | Minimal, backward-compatible metadata (142 B/Source), Responses API replay-envelope canonicalization, and portable `cached_tokens` telemetry. |
+| **Core shared primitive (`prefixed_window.py`) + Atomic Memory (`1 <= k <= K_max`, including `one_pass`)** | **In scope (Stage 2 PR, opt-in)** | Unblocks naturally queued multi-turn windows for both single-step extraction and the default `one_pass` mode (`ServerSettings.configure_gateway_memory_processing()`), gated behind opt-in rollout until pre-rollout evaluation passes. |
+| **Experience & Handoff** | **Out of scope (future work)** | Existing implementations do **not** resend raw conversation transcripts: `experience/incubation.py` consumes `kind == "task-outcome"` summary Sources and `handoff/generation.py` consumes `DefaultHandoffEvidenceProjector`-projected evidence bounded by `max_bytes`. Any future prefix-reuse proposal for them must benchmark against those real inputs rather than a raw-transcript baseline. |
+| **Topic Memory** | **Out of scope (follow-up PR)** | Shared primitive remains interface-compatible, but Topic Memory's Probe / Work-Planner / Temporary-Topic state machine should be evaluated separately for single-pass Global Evolver windows only. |
 | **Profile & Dreaming** | **Explicitly excluded (cold path)** | Scheduled daily / cross-session offline batches operate on cold or multi-session data; always use normal offline paths. |
-| **Worker idle-timer coalescing & adaptive TTL calibration** | **Out of scope (future work)** | First release consumes naturally queued consecutive turns and task-end windows without adding worker sleep/timer complexity or uncalibrated probability parameters. |
+| **Worker idle-timer coalescing & adaptive TTL calibration** | **Out of scope (future work)** | First release consumes naturally queued consecutive turns without adding worker sleep/timer complexity or uncalibrated probability parameters. |
 
 ## Core concepts
 
-- **Contiguous Prefix Window (`W_k`)**: An ordered sequence of `k` consecutive gateway-captured turns (`1 <= k <= K_max`) belonging to the same Scope, target profile, and linear wire prefix, with an active `prefix_handle` on turn `k`.
+- **Contiguous Prefix Window (`W_k`)**: An ordered sequence of `k` consecutive gateway-captured turns (`1 <= k <= K_max`, default `K_max = 4`) belonging to the same Scope, target profile, and linear wire prefix, with an active `prefix_handle` on turn `k`.
 - **Prefix Inclusion Chain (`prefix_chain`)**: Body-free metadata written by Gateway (`conversation_digest`, `parent_prefix_digest`, `post_turn_digest`, `user_turn_count`) that proves turn `j - 1` appears verbatim before turn `j` in the wire history.
-- **Shared-Prefix Fan-Out (`1-Write, N-Read`)**: Because `PrefixStore::get` is non-destructive within TTL, Atomic Memory, Experience, and Handoff can reuse the same terminal `prefix_handle` without resending the full transcript uncached.
+- **Dynamic `k` Selection (No Forced Waiting)**: `k` is not a fixed wait count. Core takes `k = min(k_avail, K_max)` from the naturally queued contiguous chain and routes to `/gateway/v1/extract` if and only if the closed-form cost gate confirms `C_reuse(k) < C_ind(k)`; otherwise it falls back immediately (`not_cheaper`). Larger backlogs (e.g., 10 consecutive turns) are processed in bounded chunks of at most `K_max` turns rather than stuffed into one oversized extraction call.
 
 ## Walkthrough example
 
 1. A user finishes 4 consecutive turns (`T1` through `T4`) in one conversation. Gateway captures each turn with matching `conversation_digest` and chained digests (`T2.parent == T1.post`, ..., `T4.parent == T3.post`), placing `prefix_handle` and token counts on `T4`'s final Source part.
-2. Core's `resolve_prefix_window()` verifies the 4-turn chain in microseconds, checks the closed-form cost inequality, and sends one `/gateway/v1/extract` call anchored to the **last 4 user turns** (excluding all `BEGIN_POWERCONTEXT_*` blocks).
-3. At task completion, Experience and Handoff consumers reuse the same `handle` within TTL (`1-Write, 3-Read`), each passing Core's two-phase check and cost gate independently.
+2. Core's `resolve_prefix_window(evidence, max_turns=4)` verifies the 4-turn chain in microseconds, checks the closed-form cost inequality, and executes Atomic Memory processing (either `GatewayPrefixedExtractor` or the default `one_pass` `GatewayPrefixedConversation`) anchored to the **last 4 user turns** (excluding all `BEGIN_POWERCONTEXT_*` blocks).
+3. If the session prefix has grown very long (e.g., 50k–100k tokens) while the 4-turn delta is short enough that `S + α * P_hit,k + U_k >= S_0 + sum(D_i)`, the cost gate rejects prefix reuse (`not_cheaper`) and immediately runs standalone extraction without waiting.
 4. If the client ran `/rewind` or compacted history between `T2` and `T3`, `T3.parent_prefix_digest != T2.post_turn_digest` triggers deterministic rejection (`chain_broken`) and clean fallback to standalone extraction.
 
 # Reference-level explanation
@@ -86,7 +84,7 @@ In `gateway/crates/pc-gateway-core/src/executor.rs`, when `keep_prefix()` succee
 
 ## Window Admission Contract (`resolve_prefix_window`)
 
-Given ordered evidence `evidence: tuple[EvidenceItem, ...]` and `max_turns: int = 8`:
+Given ordered evidence `evidence: tuple[EvidenceItem, ...]` and `max_turns: int = 4` (configurable up to `8`):
 
 1. **Logical turn grouping**: Group consecutive items by `turn = {"source_id", "part", "parts"}` (single-part turns have no `turn` key; multi-part turns must be contiguous with exact `1..parts` order). Reject malformed/partial turns with `incomplete_turn_parts`.
 2. **Backward-compatible single-turn path (`k = 1`)**: Accept when the final part carries valid `prefix_handle` and integer `(prefix_input_tokens, prefix_output_tokens)`. Legacy single-turn Sources without `prefix_chain` remain 100% valid.
@@ -100,35 +98,37 @@ Given ordered evidence `evidence: tuple[EvidenceItem, ...]` and `max_turns: int 
    - Require the final turn `k`'s last part to carry valid `prefix_handle` and integer `(prefix_input_tokens, prefix_output_tokens)` (`no_prefix` / `prefix_size_unknown`).
 4. **Return value (`PrefixWindowResolution`)**: Returns `(CoalescedPrefixWindow, None)` on acceptance or `(None, bounded_reason)` on rejection.
 
-## Positive-Anchored Evidence Boundary & Schema-Failure Fallback
+## Evidence Boundary, Prompt Parity & Schema-Failure Fallback
 
 1. **Schema Inlining**: Keep top-level request parameters unchanged (no `response_format` / `text.format` override, preserving the provider cache key) and inline the target JSON Schema in the appended user message.
-2. **Parameterized `k`-turn positive-anchored boundary (`build_prefixed_evidence_note`)**:
-   - Positively instructs the model to extract **all** durable items stated in the **last `k` user turns and their replies**, explicitly resolving pronouns, entity names, and relative dates into absolute calendar dates using earlier turns as read-only context.
-   - Strictly forbids extracting facts supported *only* by turns earlier than the last `k` turns, or by **any** `BEGIN_POWERCONTEXT_<NAME> ... END_POWERCONTEXT_<NAME>` injected memory/context block anywhere in the conversation history.
+2. **Parameterized `k`-turn evidence boundary (`build_prefixed_evidence_note`)**:
+   - Explicitly scopes extraction to the **last `k` user turns and their replies**, while forbidding facts supported *only* by earlier turns or by **any** `BEGIN_POWERCONTEXT_<NAME> ... END_POWERCONTEXT_<NAME>` injected block anywhere in the conversation history.
    - Attaches body-free `source_records(evidence)` in chronological order with `turn_index` (`1..k`), `evidence_id`, multi-part index, and timestamp. Core post-validation rejects any citation outside the window.
+   - **Prompt-parity discipline**: Any general extraction-quality rule (such as converting relative dates into absolute calendar dates) must be applied consistently to both standalone and prefixed prompts (or isolated in controlled ablations), rather than bundled exclusively into the prefixed boundary note.
 3. **Mandatory Schema-Failure Fallback Invariant**:
-   - Every consumer using `GatewayPrefixedWindowClient` **must** catch `InvalidInferenceOutputError` (alongside `PrefixedExtractionUnavailable`) and transparently fall back to its normal standalone extractor (`fallback_reason="invalid_output"`), preventing silent fact drops when Schema Inlining occasionally produces invalid JSON on lighter models.
+   - Every consumer using `GatewayPrefixedWindowClient` **must** catch `InvalidInferenceOutputError` (alongside `PrefixedExtractionUnavailable`) and transparently fall back to its normal standalone path (`fallback_reason="invalid_output"`), preventing silent fact drops when Schema Inlining occasionally produces invalid JSON.
 
-## Shared Core Primitive (`prefixed_window.py`) & Consumer Adapters
+## Shared Core Primitive (`prefixed_window.py`) & `one_pass` Integration
 
 Factor `src/powercontext/builtin/inference/prefixed_window.py` exporting:
 - `WindowTurnBinding`, `CoalescedPrefixWindow`, `PrefixWindowResolution`
-- `resolve_prefix_window(evidence, *, max_turns=8)`
+- `resolve_prefix_window(evidence, *, max_turns=4)`
 - `build_prefixed_evidence_note(turn_count, *, artifact_family)`
 - `estimate_prefixed_cost(instruction_tokens, prefix_input_tokens, prefix_output_tokens, *, cached_input_ratio)`
 - `should_use_prefixed_window(window, instruction_text, normal_input_text, estimator, *, cached_input_ratio)`
 - `GatewayPrefixedWindowClient` (POST `/gateway/v1/extract` with `X-PowerContext-Scope-ID`, multi-turn `one_pass` continuation, portable `InferenceUsage` parsing, bounded fallback codes).
 
-Consumer integration order:
-1. **Atomic Memory** (`atomic_memory/prefixed_extraction.py`): Refactor `prefix_handle()`, `GatewayPrefixedExtractor`, and `GatewayPrefixedConversation` (`one_pass`) onto `prefixed_window.py`.
-2. **Experience** (`experience/generation.py` / `incubation.py`) & **Handoff** (`handoff/generation.py`): Optionally route end-of-task / end-of-session generation through `GatewayPrefixedWindowClient` when `resolve_prefix_window()` succeeds and passes the cost gate, preserving full fallback and exact citation contracts.
+### First-class `one_pass` coverage
+
+In `src/powercontext/server/settings.py` (`configure_gateway_memory_processing`), enabling `prefix_extraction_gateway_url` automatically selects `atomic_memory_processing_mode = "one_pass"` unless explicitly overridden. Accordingly, Stage 2 must wire **both** Atomic Memory paths onto `prefixed_window.py`:
+1. **Single-step extraction (`GatewayPrefixedExtractor`)**: Refactor `prefix_handle()` and extraction dispatch onto `resolve_prefix_window()` + `GatewayPrefixedWindowClient`.
+2. **Default `one_pass` mode (`GatewayPrefixedConversation` + `one_pass.py`)**: Replace single-turn `PREFIX_EVIDENCE_NOTE` with `build_prefixed_evidence_note(window.turn_count, ...)`, enforce the cost gate over the full `one_pass` initial instruction + continuation budget, and preserve deterministic fallback to standalone `one_pass` / extraction when `resolve_prefix_window()` rejects or `InvalidInferenceOutputError` occurs.
 
 ## Closed-Form Cache Cost Model & Comparison Against Existing Paths
 
-Let `P_hit,k` be the cached prefix tokens of turn `k`, `U_k` the uncached new tokens on the prefixed extraction call (turn `k`'s terminal assistant output plus any unaligned tail), `D_i` the standalone Source size of turn `i` (mean `D_bar`), `S` the appended prefixed instruction overhead (inlined JSON Schema + boundary note + source records, ~530–600 tokens), `S_0` the standalone instruction overhead (~150–300 tokens), `α ∈ (0, 1)` the provider cached-read discount ratio (configurable per target profile; default `0.1`), `k` the coalesced turn count, and `N` the number of whole-trajectory hot-path artifacts fanned out over the same terminal prefix.
+Let `P_hit,k` be the cached prefix tokens of turn `k`, `U_k` the uncached new tokens on the prefixed extraction call (turn `k`'s terminal assistant output plus any unaligned tail), `D_i` the standalone Source size of turn `i` (mean `D_bar`), `S` the appended prefixed instruction overhead (inlined JSON Schema + boundary note + source records, ~530–600 tokens), `S_0` the standalone instruction overhead (~150–300 tokens), `α ∈ (0, 1)` the provider cached-read discount ratio (configurable per target profile; default `0.1`), and `k` the coalesced turn count.
 
-### 1. Incremental extraction (`Atomic Memory`, coalescing `k` turns)
+### Incremental extraction (`Atomic Memory`, coalescing `k` turns)
 
 - **Existing standalone (`k` per-turn calls)**: `C_ind_1(k) = sum_{i=1..k}(S_0 + D_i)`
 - **Existing batched standalone (1 call)**: `C_ind_k(k) = S_0 + sum_{i=1..k} D_i`
@@ -145,91 +145,90 @@ C_reuse(P_k, k) = S + α * P_hit,k + U_k
 k >= k_min = floor((S + α * P_hit,k + U_k) / (S_0 + D_bar)) + 1
 ```
 
-If `C_reuse >= C_ind` within `K_max`, **do not wait**—immediately fall back to standalone extraction (`not_cheaper`).
+**Long-prefix behavior**: Note that `α * P_hit,k` grows linearly with session prefix length `P_hit,k`. When a session reaches 50k–100k tokens and the recent `k`-turn delta `sum(D_i)` is small, `C_reuse(P_k, k)` will legitimately exceed `C_ind(k)` even for `k = K_max`. In that regime, the gate **must** reject (`not_cheaper`) and fall back immediately to standalone extraction rather than waiting or forcing an unprofitable cached read.
 
-### 2. Whole-task / whole-session `N`-way fan-out (`Experience` / `Handoff` / task-end `Atomic Memory`)
+> **Remark (Heterogeneous Provider Generalization)**: Providers vary in minimum cache length `P_min`, block alignment granularity `B` (e.g., 64-token blocks on DeepSeek, 128-token blocks on OpenAI), explicit write premium `β`, and cache eviction TTL `τ`. Without changing the routing structure above, replacing `α * P_hit` with the expected effective cost `α * E[P_hit] + (P - E[P_hit]) + (β - 1) * W_new` (with `W_new = 0` for read-only background reuse) generalizes directly to heterogeneous commercial and self-hosted backends.
 
-- **Accounting boundary**: Foreground inference already paid for writing the prompt cache (sunk cost). Background `1-Write, N-Read` compares `N` cached background reads (`C_reuse = N * (S + α * P_hit + U)`) against `N` uncached standalone full-transcript calls (`C_ind = N * (S_0 + P_hit + U)`).
-- Canceling `N * U` on both sides yields the closed-form break-even threshold:
+## Prototype Feasibility Evidence (Mechanism & Protocol Verification)
 
-```text
-C_reuse < C_ind  <=>  P_hit > (S - S_0) / (1 - α)
-```
+We built an isolated prototype (413 Gateway unit tests + 49 pytest cases passing) and ran small-scale live probes against real `pc-gateway` and four model ecosystems to verify **mechanism correctness** (prefix-chain binding, cache hit passthrough, cost-gate math, Responses API canonicalization, and schema fallback).
 
-At `α = 0.1` and `S - S_0 ≈ 500`, any warm trajectory with `P_hit > 556` tokens enters net savings—yielding **~73%–84% measured savings** on typical coding trajectories.
+> **Scope caveat**: The measurements below establish **mechanism feasibility only**. They do **not** yet establish production savings on 10k–100k token sessions, statistical non-inferiority across models, coding-session fact recall, or `one_pass` end-to-end equivalence. Those claims are gated by the Pre-Rollout Acceptance Evaluation Plan in the next section.
 
-> **Remark (Heterogeneous Provider Generalization)**: Providers vary in minimum cache length `P_min`, block alignment granularity `B` (e.g., 64-token blocks on DeepSeek, 128-token blocks on OpenAI), explicit write premium `β`, and cache eviction TTL `τ`. Without changing the routing structure above, replacing `α * P_hit` with the expected effective cost `α * E[P_hit] + (P - E[P_hit]) + (β - 1) * W_new` (with `W_new = 0` for read-only background fan-out) generalizes directly to heterogeneous commercial and self-hosted backends.
+### Mechanism & protocol checks (verified)
 
-## Quantitative Acceptance Metrics & Verification Results
+| Check ID | Dimension | Measured Prototype Result |
+| --- | --- | --- |
+| **P1** | `prefix_chain` Source metadata size | **142 B** compact JSON (body-free) |
+| **P2** | Window safety matrix (legacy `k = 1`, valid `k = 2/4/8`, `/rewind` `chain_broken`, `mixed_conversations`, `mixed_source_kind`, `target_mismatch`, `incomplete_turn_parts`, `window_too_large`) | **10 / 10 (100%)** unit pass + live simulated `/rewind` → `chain_broken` on DeepSeek Chat, OpenAI Responses API, and Gemini Chat |
+| **P3** | `resolve_prefix_window()` CPU latency (1,000 runs) | **p99 = 2.88 µs** (`k = 1`), **14.71 µs** (`k = 4`), **24.88 µs** (`k = 8`) |
+| **P4** | Responses API replay-envelope canonicalization (`gpt-6.2-sol`) | Verified live: stripping transient `id`/`status` while preserving `call_id` + content allows `k = 1/2/4` chain acceptance and deterministic `/rewind` rejection (183 core + 76 app Rust tests passing) |
 
-All numbers below were measured on the prototype implementation (413 Gateway unit tests + 49 pytest cases passing) against live provider APIs and real `pc-gateway` telemetry.
+### Small-scale cross-provider feasibility probe (single 4-turn trajectory at 4.8k → 7.3k prefix; 15-case LoCoMo smoke check)
 
-### Acceptance Scorecard
+| Model family & protocol | `k = 4` KV hit / weighted input delta vs. batched (`α = 0.10`) | Min profitable `k` on this 4.8k–7.3k trace (`α = 0.10 / 0.25 / 0.50`) | 15-case LoCoMo smoke (`normal → k = 4`) | Extracted memories (`normal → k = 4`) | Schema valid (with fallback) | Decoy self-echo |
+| --- | ---: | :---: | ---: | ---: | ---: | ---: |
+| **DeepSeek** (`deepseek-flash`, Gateway Chat) | **91.6% / -67.9%** | `2 / 4 / 4` | 14/15 → 13/15 | 41 → 65 | 100% (**100%**) | **0%** |
+| **OpenAI** (`gpt-6.2-sol`, **Gateway Responses API**) | **87.6% / -47.1%** | `4 / 4 / none` | 12/15 → 11/15 | 35 → 18 | 91.7% (**100%**) | **0%** |
+| **Anthropic** (`claude-sonnet-5-5`, Native Messages + Core primitive) | **88.6% / -64.1%** | `2 / 4 / 4` | 14/15 → 12/15 | 53 → 55 | 100% (**100%**) | **0%** |
+| **Google** (`gemini-4-hydrogen`, Gateway Chat) | *(relay omitted cache usage)* | — | 13/15 → 13/15 | 36 → 44 | 100% (**100%**) | **0%** |
 
-| Metric ID | Acceptance Criterion | Target Threshold | Measured Prototype Result | Status |
-| --- | --- | --- | --- | :---: |
-| **M1a** | `prefix_chain` Source metadata size | `< 220 B` / Source | **142 B** (compact JSON, body-free) | Pass |
-| **M1b** | Window safety matrix (legacy `k = 1`, valid `k = 2/4/8`, rewind `chain_broken`, `mixed_conversations`, `mixed_source_kind`, `target_mismatch`, `incomplete_turn_parts`, `window_too_large`) | `100%` (0 misbound citations) | **10 / 10 (100%)** (+ live simulated `/rewind` → `chain_broken`) | Pass |
-| **M1c** | `resolve_prefix_window()` CPU latency (1,000 runs) | `p99 < 1 ms` | **p99 = 2.88 µs** (`k = 1`), **14.71 µs** (`k = 4`), **24.88 µs** (`k = 8`) | Pass |
-| **M2a** | Cost-gate zero-inversion safety across 33 live decisions (`α ∈ {0.10, 0.25, 0.50}`) | `0` inversions among approved prefixed calls | **100% zero-inversion safety (0 / 6 approved inverted)**; 84.85% (28/33) exact match (5 misses were conservative fallbacks within 1–10% margin) | Pass |
-| **M2b** | Multi-turn coding trajectory savings (`k = 4` vs. batched standalone, 4.8k → 7.3k prefix) | `> 40%` at `α = 0.10` | **-67.94%** (`α = 0.10`), **-42.88%** (`α = 0.25`), **-1.11%** (`α = 0.50`); wall latency **4.38s** vs. 5.10s batched / 9.59s per-turn; `k_min` formula (2 / 3 / 4) matched realized crossover | Pass |
-| **M3** | Hot-path 3-artifact fan-out (`Atomic + Experience + Handoff`, 11.2k terminal handle) | KV hit `>= 85%`, savings `>= 75%` at `α = 0.10`, schema `100%` | **93.61% KV hit** (`34,176 / 36,509`), **-83.91%** (`α = 0.10`) / **-69.56%** (`α = 0.25`) / **-45.66%** (`α = 0.50`), **100% schema & citation valid** | Pass |
-| **M4a** | 50-case LoCoMo strict QA non-regression & decoy self-echo (`prefixed_anchored_guard` + fallback) | McNemar `p > 0.05` vs. standalone; self-echo `0%` | **28/50 (56.0%) vs. 28/50 (56.0%, McNemar `p = 1.00`)**; Cat 2 temporal **+21.4 pts** (64.3% vs. 42.9%); stock guard dropped to 46.0% (-10 pts); KV hit **90.3%**; self-echo **0.0%** | Pass |
-| **M4b** | Quality per Cost (**QPC**, quality per weighted input tokens) | Strictly higher than standalone & `k = 1` | LoCoMo `k = 4` F1-QPC: **0.564** vs. batched **0.464 (+21.4%)** & `k = 1` **0.169 (3.3×)**; 6-task coding Resolve-QPC: **0.468** vs. traditional memory **0.312 (+50.0%)** & no-memory **0.211 (+121.8%)** | Pass |
+#### Key findings & known gaps surfaced by the probe
 
-### Live Cost Crossover Detail (4 Consecutive Coding Turns, 4.8k → 7.3k Tokens)
+1. **Cache reuse and fallback work across providers**: All three cache-reporting ecosystems achieved **87.6%–91.6%** KV hit rate on the `k = 4` trajectory; decoy self-echo was **0%** across all four models; `gpt-6.2-sol` had 1 invalid primary JSON output that recovered cleanly via `InvalidInferenceOutputError` fallback (**100% final schema validity**).
+2. **Cost gate is essential**: At `α = 0.50`, `gpt-6.2-sol` `k = 4` cost 7.8% more than batched standalone; on the DeepSeek 4-turn trace, `k = 1` prefixed cost 7.5% more at `α = 0.10` and 89.9% more at `α = 0.25`.
+3. **Open quality & scale gaps that must be resolved before default-on**:
+   - **Prompt confounding**: The prototype prefixed prompt included explicit relative-date resolution rules not present in the stock standalone prompt, so earlier LoCoMo temporal gains cannot yet be attributed cleanly to the prefixed path vs. the prompt rule.
+   - **Underpowered QA sample**: 15 questions per model (and even 50 questions on DeepSeek) cannot establish quality equivalence via `p > 0.05`.
+   - **OpenAI extraction count drop**: `gpt-6.2-sol` extracted fewer memories under `prefixed_k4` (18 vs. 35) even though Judge accuracy differed by only 1 question; this needs root-cause inspection on larger samples.
+   - **Short prefix only**: A single 4.8k → 7.3k trajectory does not test 10k / 50k / 100k sessions where `α * P_hit` becomes large.
+   - **`one_pass` untested live**: The probe exercised single-step extraction (`GatewayPrefixedExtractor`), not the default `one_pass` mode (`GatewayPrefixedConversation`).
 
-| Extraction path | Input tokens | Cached tokens | KV hit rate | Valid | Latency | Weighted input (`α = 0.10 / 0.25 / 0.50`) | Savings vs. batched (`α = 0.10 / 0.25`) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Normal per turn (×4) | 5,685 | 0 | 0.0% | 4/4 | 9,587 ms | 5,685 / 5,685 / 5,685 | -25.8% / -25.8% |
-| Normal batched `k = 4` (×1) | 4,520 | 0 | 0.0% | 1/1 | 5,096 ms | 4,520 / 4,520 / 4,520 | Baseline |
-| Prefixed `k = 1` (×4) | 27,209 | 24,832 | 91.3% | 4/4 | 5,878 ms | 4,860.2 / 8,585 / 14,793 | -7.5% / -89.9% (inversion) |
-| Coalesced `k = 2` (×2) | 14,555 | 13,312 | 91.5% | 2/2 | 7,563 ms | 2,574.2 / 4,571 / 7,899 | **+43.0%** / -1.1% |
-| **Coalesced `k = 4` (×1)** | **8,246** | **7,552** | **91.6%** | **1/1** | **4,375 ms** | **1,449.2 / 2,582 / 4,470** | **+67.94% / +42.88%** |
+## Pre-Rollout Acceptance Evaluation Plan (Required Before Default-On)
 
-### Multi-Model Cross-Provider Re-Verification Results (4 Mainstream Model Families)
+Stage 1 (Gateway `prefix_chain` + telemetry) and Stage 2 (Core `prefixed_window.py` + opt-in multi-turn Atomic Memory) may proceed behind an explicit opt-in flag. **Before enabling multi-turn coalesced prefix extraction by default**, the following six evaluation gates must be completed on official provider endpoints (not third-party relays):
 
-Using the identical 4-turn coding trajectory, 3-artifact fan-out trajectory, and 15-case frozen LoCoMo-10 factual QA suite (graded by a single fixed judge to eliminate judge drift), we re-verified token savings and output quality across **four mainstream model ecosystems**:
-
-| Model family & protocol | `k = 4` KV hit / weighted input saved (`α = 0.10`) | 3-artifact fan-out KV hit / saved (`α = 0.10`) | Min profitable `k` vs. batched (`α = 0.10 / 0.25 / 0.50`) | 15-case LoCoMo Judge (`normal → k = 4`) | Token F1 (`normal → k = 4`) | Schema valid (with fallback) | Decoy self-echo |
-| --- | ---: | ---: | :---: | ---: | ---: | ---: | ---: |
-| **DeepSeek** (`deepseek-flash`, Gateway Chat) | **91.6% / -67.9%** | **93.6% / -83.9%** | `2 / 4 / 4` | 14/15 → **13/15** | 42.6% → **47.1%** | 100% (**100%**) | **0%** |
-| **OpenAI** (`gpt-6.2-sol`, **Gateway Responses API**) | **87.6% / -47.1%** | **87.6% / -73.0%** | `4 / 4 / none` | 12/15 → **11/15** | 35.7% → 31.2% | 91.7% (**100%**) | **0%** |
-| **Anthropic** (`claude-sonnet-5-5`, Native Messages + Core primitive) | **88.6% / -64.1%** | **92.0% / -82.5%** | `2 / 4 / 4` | 14/15 → **12/15** | 15.0% → **24.1%** | 100% (**100%**) | **0%** |
-| **Google** (`gemini-4-hydrogen`, Gateway Chat) | *(relay omits cache usage)* | *(relay omits cache usage)* | — | 13/15 → **13/15** | 61.4% → **62.9%** | 100% (**100%**) | **0%** |
-
-#### Cross-model takeaways
-
-1. **Consistent token savings across providers**: Across all three cache-reporting ecosystems (DeepSeek, OpenAI Responses, Anthropic Messages), coalesced `k = 4` saved **47.1%–67.9%** weighted input tokens vs. batched standalone extraction at `α = 0.10`, and 3-artifact fan-out (`Atomic + Experience + Handoff`) saved **73.0%–83.9%** (`87.6%–93.6%` KV hit rate).
-2. **Quality consistency & fallback necessity**: Decoy self-echo was **0%** across all four families; Token F1 improved over batched standalone on 3/4 families (DeepSeek +4.5 pts, Claude +9.1 pts, Gemini +1.5 pts); OpenAI `gpt-6.2-sol` experienced one invalid primary JSON output that recovered cleanly via Core's `InvalidInferenceOutputError` fallback (**100% final schema validity**). Across all 60 model-question pairs, Judge accuracy was **53/60 (88.3%)** standalone vs. **49/60 (81.7%)** on `k = 4` (exact tie on Gemini, -1 on DeepSeek and GPT, -2 on Claude), warranting a larger 50+ case check per model before flipping default-on globally.
-3. **Protocol & gate findings**: Live OpenAI Responses API (`gpt-6.2-sol`) and Gemini Chat (`gemini-4-hydrogen`) both accepted real gateway-captured `k = 4` chains and deterministically returned `chain_broken` on simulated `/rewind`. Gate inversions were **0/13** on GPT and **0/6** on Claude's 8k-token fan-out (with 3/9 inversions in a 4k-token run triggered by a fallback retry), confirming that the cost gate should remain opt-in and provider-calibrated (`α`) during initial rollout; native Anthropic Messages gateway routing remains a follow-up item.
+1. **Controlled prompt ablation**: Evaluate three arms—`Standalone (stock)`, `Standalone + identical date/anchoring rules`, and `Prefixed (k = 1/2/4)`—so prompt improvements and prefix-reuse path effects are measured independently.
+2. **Pre-specified non-inferiority test (power-sized)**: Fix the maximum tolerable quality drop `Δ` upfront (e.g., `Δ <= 3.0` percentage points at 95% one-sided confidence) and size the evaluation set accordingly (full LoCoMo or stratified 200–300+ questions per target model) rather than treating `p > 0.05` on a small sample as proof of equivalence.
+3. **Coding-session factual recall verification**: Evaluate multi-turn coding sessions with an item-by-item checklist of durable engineering facts (file paths, commands, constraints, root causes, user preferences) to confirm no silent recall loss on the primary coding workload.
+4. **Multi-length long-prefix cost matrix**: Measure at least **10 distinct sessions** across prefix lengths **`10k`, `50k`, and `100k` tokens** with `k ∈ {1, 2, 4}`, reporting:
+   - Cost-gate admission rate (how often prefixed reuse is actually cheaper at each prefix length),
+   - Realized end-to-end net token/dollar savings (including fallback calls),
+   - Cost-gate inversion rate among approved calls (target: `0%`).
+5. **Dedicated `one_pass` evaluation**: Benchmark `GatewayPrefixedConversation` (`one_pass`, the auto-selected default when gateway prefix extraction is enabled) separately on both net cost and final memory-bank quality (ADD / UPDATE / DELETE fidelity).
+6. **Official cache-telemetry verification**: Confirm realized cache-read counters on official provider endpoints (including Google Gemini `cachedContentTokenCount` and Alibaba DashScope/Qwen where applicable, plus native Anthropic Messages if Gateway adds an Anthropic route).
 
 # Drawbacks
 
 - **Metadata footprint**: Adds 142 bytes of JSON (`prefix_chain`) per gateway-captured Source.
-- **Multi-turn recall risk on small models**: Overly large `k` can dilute extraction recall; bounded by `max_turns` (default 8), positive-anchored instructions, and mandatory schema-failure fallback.
+- **Diminishing trigger rate on very long prefixes with tiny deltas**: At 50k–100k prefix lengths, short incremental windows will frequently hit `not_cheaper` and fall back to standalone extraction; the cost gate avoids inversions, but net savings depend on session delta sizes.
+- **Multi-turn recall risk**: Overly large `k` can dilute extraction recall (as suggested by the reduced memory count on `gpt-6.2-sol`); bounded by default `max_turns = 4`, prompt parity, and mandatory schema-failure fallback.
 - **Provider cache TTL sensitivity**: If a queued window waits past a provider's cache TTL, `/gateway/v1/extract` will pay uncached input. Avoiding artificial sleep delays keeps extraction close to turn completion.
 
 # Rationale and alternatives
 
 - **Why cryptographic `prefix_chain` instead of `journal_position`?** `journal_position` cannot detect interleaved concurrent conversations, `/rewind`, `/fork`, or client compaction. `parent_prefix_digest == prev.post_turn_digest` proves verbatim inclusion with zero stored body text.
-- **Why scope this RFC to Atomic Memory, Experience, and Handoff (deferring Topic Memory)?** Those three families share a simple single-pass extraction/synthesis boundary and deliver immediate savings, whereas Topic Memory's multi-stage Probe / Work-Planner engine merits a dedicated follow-up integration PR on top of `prefixed_window.py`.
-- **Why a closed-form `α` gate without runtime hit-probability parameters in Stage 1?** Keeping the routing contract to a single configurable `α` avoids uncalibrated parameters while achieving 100% zero-inversion safety across all 33 tested gate decisions.
+- **Why scope this RFC to Atomic Memory (including `one_pass`) and keep Experience / Handoff out of scope?** Existing `Experience` (`experience/incubation.py`) reads `task-outcome` summaries and existing `Handoff` (`handoff/generation.py`) reads `DefaultHandoffEvidenceProjector` projections rather than full raw transcripts. Benchmarking them fairly requires comparing against their actual projected inputs (and measuring whether bypassing summary projection improves quality enough to justify prefix read costs), which belongs in a dedicated follow-up proposal once `prefixed_window.py` is proven on Atomic Memory.
+- **Why default `max_turns = 4` instead of `8`?** Across DeepSeek, OpenAI, and Anthropic probes, `k = 4` is the lowest span that crosses break-even on all three providers while limiting multi-turn recall dilution. Workloads with rapid short tool loops can opt into `max_turns` up to `8`.
+- **Why a closed-form `α` gate without runtime hit-probability parameters in Stage 1?** Keeping the routing contract to a single configurable `α` avoids uncalibrated parameters while staying safe when `P_hit` grows large.
 
 # Prior art
 
-- **PowerContext single-turn prefixed extraction** ([#2413](https://github.com/oceanbase/powercontext/issues/2413), `atomic_memory/prefixed_extraction.py`) and Gateway `PrefixStore`: established single-turn hot-prefix reuse and `prepared_contexts` checks; this RFC generalizes it to verified `k`-turn chains and 3-family hot-path fan-out.
-- **Foreground prompt-caching studies**: *Don't Break the Cache* ([arXiv:2601.06007](https://arxiv.org/abs/2601.06007)) and *Silent and Costly* ([arXiv:2610.34817](https://arxiv.org/abs/2610.34817)) analyze foreground prefix preservation; this RFC extends cache coherence into background multi-artifact extraction with verifiable `prefix_chain` bindings.
+- **PowerContext single-turn prefixed extraction** ([#2413](https://github.com/oceanbase/powercontext/issues/2413), `atomic_memory/prefixed_extraction.py`) and Gateway `PrefixStore`: established single-turn hot-prefix reuse, `one_pass` continuation, and `prepared_contexts` checks; this RFC generalizes them to verified `k`-turn chains.
+- **Foreground prompt-caching studies**: *Don't Break the Cache* ([arXiv:2601.06007](https://arxiv.org/abs/2601.06007)) and *Silent and Costly* ([arXiv:2610.34817](https://arxiv.org/abs/2610.34817)) analyze foreground prefix preservation; this RFC extends cache coherence into background multi-turn extraction with verifiable `prefix_chain` bindings.
 - **Cache-aware cost inversion in prompt compression**: *CAPC* ([arXiv:2607.15516](https://arxiv.org/abs/2607.15516)) models cache-tier inversion for prompt compression; this RFC addresses online cost routing and `k`-turn coalescing for background memory extraction.
-- **Static-template caching in memory systems**: *VikingMem* ([arXiv:2605.29640](https://arxiv.org/abs/2605.29640)) caches static extraction instructions and schemas; this RFC reuses the foreground agent's live conversation trajectory prefix across multiple artifact families (`1-Write, N-Read`).
+- **Static-template caching in memory systems**: *VikingMem* ([arXiv:2605.29640](https://arxiv.org/abs/2605.29640)) caches static extraction instructions and schemas; this RFC reuses the foreground agent's live conversation trajectory prefix across contiguous turns.
 
 # Unresolved questions
 
-1. Should default `max_turns` (`K_max`) ship as `4` (conservative recall on lighter models) or `8` (higher amortization on coding loops)?
+1. What exact non-inferiority margin `Δ` (e.g., 2% vs. 3% quality drop tolerance) and target model list should gate flipping multi-turn prefix extraction from opt-in to default-on?
 2. Should `cached_input_ratio` (`α`) become configurable per Gateway target profile in Stage 2 or in a small follow-up PR?
+3. Should the relative-date resolution rule be adopted into the shared standalone + prefixed Atomic Memory prompt after controlled ablation confirms net benefit?
 
 # Future possibilities
 
+- **Experience & Handoff hot-prefix evaluation against authentic inputs**: Benchmark whether direct hot-prefix generation improves end-to-end cost or quality over existing `task-outcome` (`experience/incubation.py`) and `DefaultHandoffEvidenceProjector` (`handoff/generation.py`) pipelines.
 - **Topic Memory single-pass Global Evolver integration**: Reuse `prefixed_window.py` strictly when a Topic Memory batch forms one contiguous conversation window without Work-Planner splitting.
+- **Native Anthropic Messages Gateway route**: Extend `pc-gateway` beyond OpenAI Responses and Chat Completions so Anthropic prompt-caching sessions can reuse the same Gateway path natively.
 - **Adaptive cache-hit calibration**: Feed observed `InferenceUsage.cache_read_tokens / prefix_input_tokens` back into an age-aware expected-hit estimator `E[P_hit]` to adapt automatically to heterogeneous provider TTLs and self-hosted KV eviction.
 - **Optional short idle coalescing window**: Once production window-size distributions are observed, evaluate an opt-in 10–30s idle coalescing window for rapid chat workloads.
