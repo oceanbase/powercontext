@@ -14,22 +14,19 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-{% set form_path = plugin_page.path if plugin_page else '/dashboard/' ~ (scope_return_page if page == 'scopes' else parent_page or ('home' if page == 'entry' else page)) %}
-<form action="{{ form_path }}" method="get" class="scope-form"
-      hx-get="{{ form_path }}" hx-trigger="change[target.id === 'scope'], submit" hx-push-url="true">
-  <label for="scope" class="scope-caption">{{ t.scope_label }}</label>
+{% set global_page = page in ['runtime', 'observability'] %}
+{% set destination = 'home' if global_page or page_error else parent_page or page %}
+{% set form_path = plugin_page.path if plugin_page else '/dashboard/' ~ destination %}
+<form hx-get="{{ form_path }}" hx-trigger="change[target.id === 'scope']" hx-push-url="true" class="scope-form">
+  {% if scope_descriptor %}<span class="scope-caption">{{ t.scope_label }}</span>{% endif %}
   <input type="hidden" name="period" value="{{ period }}">
-  {% if page == 'scopes' %}
-    {% for key, value in scope_selection.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
-  {% endif %}
-  {% if page == 'processing' %}<input type="hidden" name="record_type" value="{{ processing_kind }}">{% endif %}
-  {% if page == 'prompts' and prompt_key %}<input type="hidden" name="prompt_key" value="{{ prompt_key }}">{% endif %}
-  {% if page == 'methods' or parent_page == 'methods' %}<input type="hidden" name="kind" value="{{ page if parent_page else method_kind }}">{% endif %}
+  {% if destination == 'processing' %}<input type="hidden" name="record_type" value="{{ processing_kind }}">{% endif %}
+  {% if destination == 'prompts' and prompt_key %}<input type="hidden" name="prompt_key" value="{{ prompt_key }}">{% endif %}
+  {% if destination == 'methods' %}<input type="hidden" name="kind" value="{{ page if parent_page else method_kind }}">{% endif %}
   {% include 'components/scope-options.html' %}
   {% if scope_descriptor %}<button type="button" class="scope-star" hidden data-pin="{{ scope_descriptor.scope_id }}" aria-label="{{ t.scope_pin }}"></button>
   <details class="scope-id"><summary>{{ t.scope_details }}</summary><code>{{ scope }}</code></details>{% endif %}
-  <noscript><button class="btn" type="submit">{{ t.apply }}</button></noscript>
-  <p class="small" data-scope-error {% if not errors.get('scopes') %}hidden{% endif %}>{{ t.scope_list_unavailable }}</p>
+  <p class="small" data-scope-error hidden>{{ t.scope_list_unavailable }}</p>
 </form>
 <dialog id="scope-switcher" aria-label="{{ t.scope_switcher }}">
   <div class="scope-lookup">
@@ -42,7 +39,7 @@ limitations under the License.
   </div>
   <div data-scope-direct hidden></div>
   <div class="scope-bar" data-scope-browse hidden>
-    <div role="group" aria-label="{{ t.scopes }}" class="scope-sections">
+    <div role="group" aria-label="{{ t.scope_switcher }}" class="scope-sections">
       {% for key, name in [('project', t.scope_project), ('independent', t.scope_independent), ('pins', t.scope_pinned)] %}
       <button type="button" data-section="{{ key }}" hidden>{{ name }} <span></span></button>
       {% endfor %}
@@ -69,7 +66,7 @@ limitations under the License.
   <div class="scope-controls">
     <span data-list-keys><kbd>↑</kbd><kbd>↓</kbd> {{ t.scope_choose_key }}　<kbd>↵</kbd> {{ t.scope_switch }}</span>
     <span data-tree-keys hidden><kbd>←</kbd><kbd>→</kbd> {{ t.scope_toggle_key }}　<kbd>↵</kbd> {{ t.scope_switch }}　<kbd>P</kbd> {{ t.scope_pin_key }}</span>
-    {% if scope_descriptor %}<button type="button" data-choose="">{{ t.scope_entry }}</button>{% endif %}
+    {% if plugin_page and scope_descriptor %}<button type="button" data-choose="">{{ t.scope_clear_selection }}</button>{% endif %}
     <div data-scope-pages hidden>
       <span></span>
       <button type="button" data-scope-prev aria-label="{{ t.scope_prev }}">‹</button>

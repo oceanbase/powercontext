@@ -28,8 +28,8 @@ from powercontext.server.dashboard.api import DashboardAPI
 from powercontext.server.dashboard.errors import ReadError
 
 
-async def _public_listing(api, query, cursor, parent, summaries):
-    params = {"limit": "25"}
+async def _public_listing(api, query, cursor, parent, limit):
+    params = {"limit": str(limit)}
     if query:
         params.update(query=query, query_field="title")
     if cursor:
@@ -43,7 +43,6 @@ async def _public_listing(api, query, cursor, parent, summaries):
             "title": item["title"],
             "display_title": item["title"],
             "parent_scope_id": parent,
-            **({"summary": item["summary"]} if summaries else {}),
         }
         for item in result["items"]
     ]
@@ -179,7 +178,6 @@ async def browse_scopes(
     current: str | None = None,
     parent: str | None = None,
     roots: bool = False,
-    summaries: bool = False,
     group: ScopeGroup | None = None,
     shortcuts: tuple[str, ...] | None = None,
     locate: str | None = None,
@@ -192,7 +190,7 @@ async def browse_scopes(
     if api.builtin is None:
         if shortcuts is not None or locate or group in {"primary", "project"}:
             return {"items": [], "next_cursor": None}
-        return await _public_listing(api, query, cursor, parent, summaries)
+        return await _public_listing(api, query, cursor, parent, limit)
 
     from powercontext.server.app import _access_audit_context
 
@@ -230,11 +228,9 @@ async def browse_scopes(
                 )
                 item_ids = [item.scope_id for item in page.items]
                 next_cursor = page.next_cursor
-                summaries_by_id = {item.scope_id: item.summary for item in page.items} if summaries else {}
             else:
                 item_ids = [locate] if locate else list(dict.fromkeys(shortcuts or ()))
                 next_cursor = None
-                summaries_by_id = {}
             ids = [*item_ids, *(value for value in (current, parent) if value)]
             async with api.builtin.primary_database.transaction(consistent_snapshot=True) as connection:
                 navigation = await navigation_for(tuple(ids), connection)
@@ -248,11 +244,7 @@ async def browse_scopes(
     selected = navigation.get(current)
     branch = navigation.get(parent)
     return {
-        "items": [
-            {**navigation[scope_id], **({"summary": summaries_by_id[scope_id]} if scope_id in summaries_by_id else {})}
-            for scope_id in item_ids
-            if scope_id in navigation
-        ],
+        "items": [navigation[key] for key in item_ids if key in navigation],
         "next_cursor": next_cursor,
         "current": selected,
         "parent": None if selected is None else navigation.get(selected["parent_scope_id"]),

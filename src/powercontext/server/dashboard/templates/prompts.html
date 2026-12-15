@@ -226,7 +226,7 @@ limitations under the License.
         if (window.confirm(message)) { clearStoredDraft(); return; }
         event.preventDefault();
         // A blocked Scope switch must not leave the selector showing a Scope the page is not on.
-        const selector = source && source.querySelector ? source.querySelector('select#scope') : null;
+        const selector = source && source.querySelector ? source.querySelector('#scope') : null;
         if (selector) selector.value = scope;
       };
       function cleanup() {

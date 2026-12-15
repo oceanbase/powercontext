@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 /* Global navigation stays independent of the height of the content page. */
-.dashboard-topbar, .scope-form, .hub-title, .scope-shortcut, .scope-row {
+.dashboard-topbar, .scope-form, .hub-title, .scope-shortcut {
   display: flex;
   align-items: center;
   gap: .625rem;
@@ -44,16 +44,15 @@ limitations under the License.
 .nav-group summary, .hub-title { padding: .5rem .625rem; font-size: .8125rem; color: var(--tblr-secondary-color); }
 .nav-group summary { display: flex; align-items: center; justify-content: space-between; cursor: pointer; }
 .nav-group summary::-webkit-details-marker { display: none; }
-.nav-group summary:after, .scope-branch:before { content: ''; display: inline-block; width: .45rem; height: .45rem; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
-.nav-group details[open] summary:after, .scope-branch[aria-expanded=true]:before { transform: rotate(45deg); }
+.nav-group summary:after { content: ''; display: inline-block; width: .45rem; height: .45rem; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.nav-group details[open] summary:after { transform: rotate(45deg); }
 #dashboard-navigation .navbar-nav .nav-link { border-radius: .375rem; padding: .45rem .5rem; min-height: 2.25rem; justify-content: flex-start; }
 #dashboard-navigation .nav-link.active { color: var(--tblr-primary); font-weight: 600; background: rgba(var(--tblr-primary-rgb), .09); }
 #dashboard-navigation .nav-link.active:before, #dashboard-navigation .nav-item.active:after { display: none; }
 #dashboard-navigation .nav-symbol { width: 1.1rem; height: 1.1rem; margin-right: .65rem; }
-.nav-group summary:hover, .scope-shortcut:hover, .scope-row:hover { background: var(--tblr-bg-surface-secondary); }
+.nav-group summary:hover, .scope-shortcut:hover { background: var(--tblr-bg-surface-secondary); }
 .scope-hub { flex: none; margin: .5rem .75rem 0; padding: .4rem 0 .75rem; border-top: 1px solid var(--tblr-border-color); max-height: 40dvh; overflow: auto; }
 .hub-title { justify-content: space-between; gap: .25rem; flex-wrap: wrap; font-size: .78rem; }
-.hub-title a { margin-left: auto; }
 .hub-title button, [data-all-pins], .scope-target, .scope-star {
   border: none;
   padding: 0;
@@ -67,7 +66,7 @@ limitations under the License.
 .scope-shortcut { border-radius: .375rem; gap: .125rem; }
 .scope-target { flex: 1; min-width: 0; position: relative; padding: .48rem 1rem .48rem .625rem; font-size: .85rem; }
 .scope-target, .scope-target small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.scope-target small, [data-all-pins], .scope-name small { color: var(--tblr-secondary-color); font-size: .75rem; }
+.scope-target small, [data-all-pins] { color: var(--tblr-secondary-color); font-size: .75rem; }
 .scope-target[data-kind] { padding-left: 2.15rem; }
 .scope-target:before {
   content: '';
@@ -91,14 +90,7 @@ limitations under the License.
   .scope-hub .scope-shortcut:not(:hover):not(:focus-within) .scope-star { opacity: 0; }
 }
 [data-all-pins] { padding: .35rem .625rem; }
-.scope-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr)); gap: 1rem; align-items: start; }
-.scope-grid .card { min-width: 0; }
-.scope-grid h2 { margin: 0; font-size: 1rem; padding: 1rem; }
-.scope-row { padding: .6rem .875rem; min-height: 3rem; border-top: 1px solid var(--tblr-border-color); flex-wrap: wrap; }
-.scope-name { flex: 1; min-width: 6rem; overflow-wrap: anywhere; }
-.scope-name small { display: block; }
 .scope-read { color: var(--tblr-secondary-color); background: var(--tblr-bg-surface-secondary); padding: .1rem .25rem; }
-.scope-branch { font-size: 0; width: 1.35rem; height: 1.7rem; display: inline-grid; place-items: center; color: var(--tblr-secondary-color); }
 @media (min-width: 992px) {
   #workspace .navbar-vertical { overflow: hidden; padding-bottom: 0; }
   #workspace .navbar-vertical > .container-fluid { height: 100%; min-height: 0; }

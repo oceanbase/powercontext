@@ -162,10 +162,9 @@ async function main() {
     // Failed Scope navigation must leave the picker, URL and refreshed observation in agreement.
     const pickScope = value => page.evaluate(value => {
       // Exercise the form's change event even while a modal drawer traps pointer input.
-      const select = document.querySelector('#scope');
-      if (![...select.options].some(option => option.value === value)) select.add(new Option(value, value));
-      select.value = value;
-      select.dispatchEvent(new Event('change', {bubbles: true}));
+      const field = document.querySelector('#scope');
+      field.value = value;
+      field.dispatchEvent(new Event('change', {bubbles: true}));
     }, value);
     const notes = '**/dashboard/notes?*';
     for (const failure of ['disconnect', 503, 204]) {

@@ -89,7 +89,7 @@ def test_personal_dashboard_opens_without_models_or_saved_content(dashboard: Tes
     home = dashboard.get("/")
     assert home.status_code == 200
     assert home.url.path == "/dashboard/home"
-    assert f'value="{default["scope_id"]}" selected' in home.text
+    assert f'id="scope" name="scope" value="{default["scope_id"]}"' in home.text
     for page in ("home", "notes", "methods", "handoff", "usage"):
         assert dashboard.get(f"/dashboard/{page}").status_code == 200
     saved = dashboard.post(
@@ -360,7 +360,7 @@ def test_scope_selection_default_and_unknown_scope(dashboard: TestClient) -> Non
     assert dashboard.put("/v1/scopes/default", json={"scope_id": child["scope_id"]}).status_code == 200
     result = dashboard.get("/dashboard/home")
     assert result.status_code == 200
-    assert f'value="{child["scope_id"]}" selected' in result.text
+    assert f'id="scope" name="scope" value="{child["scope_id"]}"' in result.text
     assert "Work on Documentation" in result.text
     assert "Work on Project" not in result.text
     result = dashboard.get("/dashboard/home", params={"scope": parent["scope_id"]})
@@ -1352,8 +1352,8 @@ def test_authentication_recovers_without_exposing_credentials(tmp_path: Path) ->
         )
 
 
-@pytest.mark.parametrize("page", ["home", "notes", "scopes", "handoff"])
-def test_sign_in_returns_to_selected_scope(tmp_path: Path, page: str) -> None:
+@pytest.mark.parametrize("page", ["home", "notes", "handoff", "runtime", "observability"])
+def test_sign_in_returns_to_scope_switcher(tmp_path: Path, page: str) -> None:
     token = token_urlsafe(24)
     app = create_server_app(
         settings=ServerSettings(
@@ -1368,6 +1368,8 @@ def test_sign_in_returns_to_selected_scope(tmp_path: Path, page: str) -> None:
         scope = create_scope(client, "Embedded login scope")["scope_id"]
         client.headers.pop("Authorization")
         target = f"/dashboard/{page}?scope={scope}&lang=en&theme=dark"
+        if page == "runtime":
+            target = "/dashboard/runtime"
         login = client.get(target)
         assert login.status_code == 401
         next_field = re.search(r'name="next" value="([^"]+)"', login.text)
@@ -1380,7 +1382,9 @@ def test_sign_in_returns_to_selected_scope(tmp_path: Path, page: str) -> None:
         assert resumed.status_code == 200
         assert resumed.url.path == f"/dashboard/{page}"
         assert resumed.url.query.decode() == urlsplit(target).query
-        assert f'value="{scope}" selected' in resumed.text
+        assert resumed.text.count('id="scope-switcher"') == 1
+        selected = "" if page in {"runtime", "observability"} else scope
+        assert f'id="scope" name="scope" value="{selected}"' in resumed.text
         assert token not in resumed.text
 
 

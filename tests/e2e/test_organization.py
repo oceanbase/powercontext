@@ -232,7 +232,7 @@ async def test_server_run_registers_shared_database_accounts_using_only_an_invit
         assert options.json()["current"] in options.json()["primary"]
         home = await second.get("/dashboard/home", headers=_headers(member_token))
         assert home.status_code == 200, home.text
-        assert f'value="{own_scope}" selected' in home.text
+        assert f'id="scope" name="scope" value="{own_scope}"' in home.text
         private_options = await second.get(
             "/dashboard/scope-options",
             params={"current": admin_session.personal_scope_id},
@@ -305,7 +305,7 @@ async def test_server_run_registers_shared_database_accounts_using_only_an_invit
 
 
 @pytest.mark.anyio
-async def test_dashboard_directory_groups_only_readable_managed_scopes(tmp_path: Path):
+async def test_dashboard_switcher_groups_only_readable_managed_scopes(tmp_path: Path):
     async with running_server(tmp_path, extra_env={"POWERCONTEXT_SERVER_DASHBOARD_ENABLED": "true"}) as client:
         admin, _ = await _bootstrap_admin(client, _headers(ADMIN_AUTHORIZATION_VALUE))
         base = "/v1/orgs/example"
@@ -338,10 +338,10 @@ async def test_dashboard_directory_groups_only_readable_managed_scopes(tmp_path:
         assert await options("primary") == {"personal": personal, "team": team["scope_id"]}
         assert await options("project") == {"project": project["scope_id"]}
         assert await options("independent") == {}
-        directory = await client.get("/dashboard/scopes", params={"scope": personal}, headers=headers)
-        assert directory.status_code == 200, directory.text
-        for scope_id in (personal, team["scope_id"], project["scope_id"]):
-            assert directory.text.count(f'data-scope-id="{scope_id}"') == 1
+        home = await client.get("/dashboard/home", params={"scope": personal}, headers=headers)
+        assert home.status_code == 200, home.text
+        assert home.text.count('id="scope-switcher"') == 1
+        assert team["scope_id"] not in home.text and project["scope_id"] not in home.text
 
         # Keep recent projects ahead of the name-ordered set across the page boundary.
         titles = ["SDK", "Zulu", "Gold", "Delta", "Echo", "Bravo", "Alpha", "Foxtrot", "Charlie"]

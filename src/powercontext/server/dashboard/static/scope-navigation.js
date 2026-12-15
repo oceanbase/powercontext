@@ -47,24 +47,23 @@ limitations under the License.
       return;
     }
     if (!component.isConnected) return;
-    const select = component.querySelector('select');
-    if (select.hidden) return;
-    select.hidden = true;
+    const trigger = component.querySelector('[data-scope-trigger]');
+    if (!trigger.hidden) return;
+    const field = component.querySelector('#scope');
     const root = component.closest('#workspace');
     const form = component.closest('form');
-    const current = select.value;
+    const current = field.value;
     const controller = new AbortController();
     const {signal} = controller;
     const error = component.querySelector('[data-scope-switch-error]');
     const failure = form.querySelector('[data-scope-error]');
-    const directory = root.querySelector('[data-scope-directory]');
+    const hub = root.querySelector('.scope-hub');
     const pins = root.querySelector('[data-scope-pins]');
     const fold = root.querySelector('[data-fold-pins]');
     const more = root.querySelector('[data-all-pins]');
     const catalog = new Map();
     const storage = shortcuts('powercontext.scopes.v1.' + key, () => report(t.scope_pin_error));
     const {state} = storage;
-    const trigger = component.querySelector('[data-scope-trigger]');
     const dialog = root.querySelector('#scope-switcher');
     const find = selector => dialog.querySelector(selector);
     const input = find('#scope-find');
@@ -104,20 +103,17 @@ limitations under the License.
     function choose(id) {
       dialog.close();
       if (id === current) return;
-      if (![...select.options].some(option => option.value === id)) {
-        select.add(new Option(title(catalog.get(id)), id));
-      }
-      select.value = id;
-      select.dispatchEvent(new Event('change', {bubbles: true}));
+      field.value = id;
+      field.dispatchEvent(new Event('change', {bubbles: true}));
     }
 
     function paintStar(node) {
       const id = node.dataset.pin;
       const pinned = state.pins.includes(id);
-      node.hidden = !catalog.has(id) && !node.closest('[data-scope-option]');
+      node.hidden = !catalog.has(id);
       node.setAttribute('aria-pressed', String(pinned));
       node.title = pinned ? t.scope_unpin : t.scope_pin;
-      node.setAttribute('aria-label', node.title + ' ' + (catalog.get(id)?.title || node.closest('[data-scope-option]')?.querySelector('strong').textContent || ''));
+      node.setAttribute('aria-label', node.title + ' ' + (catalog.get(id)?.title || ''));
     }
 
     function star(item) {
@@ -176,7 +172,7 @@ limitations under the License.
 
     function paint() {
       const items = pinned();
-      fold.hidden = !items.length;
+      hub.hidden = !items.length;
       fold.setAttribute('aria-expanded', String(!pins.hidden));
       fold.querySelector('span').textContent = items.length;
       more.hidden = pins.hidden || items.length <= 3;
@@ -333,7 +329,7 @@ limitations under the License.
 
     const restored = restore().catch(() => { if (!signal.aborted) failure.hidden = false; });
 
-    async function directoryPage() {
+    async function loadSections() {
       await restored;
       const [primary, first, roots] = await Promise.all([
         options({group: 'primary'}), options(projectParams()), options({group: 'independent'}),
@@ -350,7 +346,7 @@ limitations under the License.
       display();
       report(t.loading);
       // Typing may supersede the initial view, but locating a search hit still needs the root page.
-      const pending = directoryPage();
+      const pending = loadSections();
       ready = pending;
       try {
         const {primary, first, roots} = await pending;
@@ -377,12 +373,6 @@ limitations under the License.
 
     trigger.hidden = false;
     trigger.onclick = () => open();
-    directory.addEventListener('click', event => {
-      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      open();
-    }, {capture: true, signal});
     more.onclick = () => open('pins');
     fold.onclick = () => { pins.hidden = !pins.hidden; paint(); };
     paint();
@@ -392,7 +382,6 @@ limitations under the License.
       if (!toggle) return;
       event.stopPropagation();
       const id = toggle.dataset.pin;
-      if (!catalog.has(id)) catalog.set(id, JSON.parse(toggle.closest('[data-scope-option]').dataset.scopeOption));
       pin(id);
       toggle.closest('wa-tree-item')?.focus({preventScroll: true});
     }, {capture: true, signal});
@@ -470,11 +459,14 @@ limitations under the License.
       const {xhr, failed, requestConfig} = event.detail;
       if (xhr !== navigation || (!failed && xhr.status !== 0 && xhr.status !== 204)) return;
       const requested = requestConfig.parameters.scope || '';
-      if (!component.isConnected || requested === current || select.value !== requested) return;
-      const label = id => catalog.has(id) ? title(catalog.get(id)) : [...select.options].find(option => option.value === id)?.text || id || t.scope_none;
+      if (!component.isConnected || requested === current || field.value !== requested) return;
+      const label = id => {
+        if (catalog.has(id)) return title(catalog.get(id));
+        return id === current ? trigger.querySelector('strong').textContent : id || t.scope_none;
+      };
       const labels = {requested: label(requested), current: label(current)};
       report(t.scope_switch_failed.replace(/\{(requested|current)\}/g, (_, name) => labels[name]));
-      select.value = current;
+      field.value = current;
     }, {signal});
     component.addEventListener('htmx:beforeCleanupElement', event => {
       if (event.detail.elt === component) {

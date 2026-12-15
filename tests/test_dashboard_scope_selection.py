@@ -106,8 +106,10 @@ def test_scope_shortcuts_and_path_search_only_resolve_currently_readable_names(d
             available = dashboard.get(path, params=lookup)
             assert available.json()["items"] == [{**item, "has_children": False}]
             assert parent not in available.text and hidden not in available.text
-        roots = dashboard.get("/dashboard/scopes")
-        assert "Milestone" in roots.text and "Confidential" not in roots.text
+        empty = dashboard.get("/dashboard/notes?scope=")
+        assert empty.status_code == 200
+        assert "Milestone" not in empty.text and "Confidential" not in empty.text
+        assert 'id="scope-switcher"' in empty.text
 
     _revoke(dashboard, grant)
     with monkeypatch.context() as patch:

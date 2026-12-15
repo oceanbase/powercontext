@@ -14,21 +14,12 @@ See the License for the specific language governing permissions and
 limitations under the License.
 -->
 
-{% macro option(item) %}
-<option value="{{ item.scope_id }}" {% if scope == item.scope_id %}selected{% endif %}>{{ item.display_title|default(item.title) }}</option>
-{% endmacro %}
-<div class="scope-picker" data-storage-key="{{ scope_storage_key }}">
-<select id="scope" name="scope" class="form-select" aria-describedby="scope-switch-hint">
-  <option value="" {% if not scope %}selected{% endif %}>{{ t.scope_none }}</option>
-  {% if scope_descriptor %}{{ option(scope_descriptor) }}{% endif %}
-  {% if parent_scope %}
-  <optgroup label="{{ t.parent_scope }}">{{ option(parent_scope) }}</optgroup>
-  {% endif %}
-</select>
+<div class="scope-picker">
+<input type="hidden" id="scope" name="scope" value="{{ scope_descriptor.scope_id if scope_descriptor else '' }}">
 <button type="button" data-scope-trigger hidden aria-haspopup="dialog" aria-controls="scope-switcher"
-        aria-keyshortcuts="Control+k Meta+k" title="{{ t.scope_switcher }}">
+        aria-describedby="scope-switch-hint" aria-keyshortcuts="Control+k Meta+k" title="{{ t.scope_switcher }}">
   <span class="scope-kind" hidden></span>
-  <strong>{{ scope_descriptor.title if scope_descriptor else t.scope_none }}</strong>
+  <strong>{{ scope_descriptor.title if scope_descriptor else t.scope_enter if global_page else t.scope_none }}</strong>
   <kbd>Ctrl K</kbd>
 </button>
 <p class="small mt-2" data-scope-switch-error role="status" hidden></p>

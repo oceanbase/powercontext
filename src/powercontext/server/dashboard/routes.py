@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlencode
@@ -85,8 +84,6 @@ PAGES = {
     "observability",
     "context-diagnostics",
     "context-diagnostic-detail",
-    "entry",
-    "scopes",
     *RECORDS,
 }
 ENV = Environment(
@@ -351,15 +348,9 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
             "prompts": [],
             "profile": None,
         },
-        "scopes": [],
-        "scopes_cursor": None,
         "scope_descriptor": None,
         "record_only": False,
-        "parent_scope": None,
-        "scope_navigation": None,
         "scope_storage_key": scope_storage_key(request),
-        "scope_primary": [],
-        "scope_projects": None,
         "errors": {},
         "page_error": None,
         "status": 200,
@@ -703,79 +694,6 @@ def _rollback_return(
     return f"/dashboard/{page}?{urlencode({key: value for key, value in params.items() if value is not None})}"
 
 
-@router.get("/entry/scopes")
-async def entry_scopes(request: Request) -> HTMLResponse:
-    ctx = initial_context(request, "entry")
-    api = DashboardAPI(request)
-    try:
-        await load_entry_scopes(api, request, ctx)
-    except ReadError as error:
-        ctx.update(page_error=error, status=error.status)
-    finally:
-        await api.client.aclose()
-    return render(request, ctx, "components/entry-scopes.html", "components/entry-scopes.html")
-
-
-async def load_entry_scopes(api, request, ctx):
-    result = await browse_scopes(api, cursor=request.query_params.get("cursor"), summaries=True)
-    ctx.update(scopes=result["items"], scopes_cursor=result["next_cursor"])
-
-
-async def load_scope_browser(api, request, ctx):
-    query = request.query_params.get("query", "").strip()
-    parent = request.query_params.get("branch") or None
-    cursor = request.query_params.get("cursor") or None
-    if len(query) > 256 or (parent and len(parent) > 256) or (cursor and len(cursor) > 4096):
-        raise ReadError(422, "invalid_request")
-    requested = request.query_params.get("from_page")
-    non_content = {"entry", "scopes", "runtime", "observability", "handoff-download"}
-    origin = PARENTS.get(requested, requested) if requested in PAGES - non_content else "home"
-    record_type = request.query_params.get("from_record_type")
-    kind = request.query_params.get("from_kind")
-    selection = {}
-    if origin == "processing" and record_type in {"sources", "dreams"}:
-        selection["record_type"] = record_type
-    if origin == "methods" and kind in {"experience", "skill", "all"}:
-        selection["kind"] = kind
-    # The return path can only name an installed plugin, never a caller-supplied URL.
-    plugin = next(
-        (item for item in ctx["plugin_pages"] if item["name"] == request.query_params.get("from_plugin")), None
-    )
-    if plugin:
-        origin = plugin["path"].removeprefix("/dashboard/")
-        selection = {"lang": ctx["language"]}
-        source = {"from_plugin": plugin["name"]}
-    else:
-        source = {"from_page": origin, **{f"from_{key}": value for key, value in selection.items()}}
-    directory = api.builtin is not None and not parent and not query
-    if directory:
-        ctx["scope_primary"] = (await browse_scopes(api, group="primary"))["items"]
-        project_cursor = request.query_params.get("project_cursor") or None
-        if project_cursor and len(project_cursor) > 4096:
-            raise ReadError(422, "invalid_request")
-        ctx["scope_projects"] = await browse_scopes(api, group="project", cursor=project_cursor)
-
-    ctx.update(
-        scope_navigation=await browse_scopes(
-            api,
-            query=query,
-            cursor=cursor,
-            parent=parent,
-            current=ctx["scope"],
-            roots=not query and parent is None,
-            group="independent" if api.builtin is not None and not query else None,
-        ),
-        scope_browser_params=source,
-        scope_browser_link=partial(ctx["link"], "scopes", cursor=None, **source),
-        scope_return_link=partial(ctx["link"], origin, **selection),
-        scope_return_page=origin,
-        scope_selection=selection,
-        scope_query=query,
-        scope_branch=parent,
-    )
-    ctx["scope_descriptor"] = ctx["scope_navigation"]["current"]
-
-
 @router.get("/review/inspect")
 async def review_inspection(request: Request) -> HTMLResponse:
     ctx = initial_context(request, "review")
@@ -1069,11 +987,7 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
         validate_selection(page, ctx)
         if page == "home" and ctx["scope"] is None:
             ctx["scope"] = await _home_scope(api)
-        if page == "scopes":
-            await load_scope_browser(api, request, ctx)
-        elif page == "entry":
-            await load_entry_scopes(api, request, ctx)
-        elif page == "runtime":
+        if page == "runtime":
             from powercontext.server.dashboard.runtime import load_runtime
 
             await load_runtime(api, ctx)
@@ -1083,7 +997,7 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
                 await scope_context(api, ctx, descriptor)
             if ctx["scope"] and page == "review":
                 await load_review(api, request, ctx)
-            elif ctx["scope"] and page != "entry":
+            elif ctx["scope"]:
                 await load_content(api, request, ctx)
             if ctx["errors"] and not ctx["scope_descriptor"] and not ctx["record_only"]:
                 raise next(iter(ctx["errors"].values()))
@@ -1106,12 +1020,6 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
             from powercontext.server.dashboard.generation import load_generation
 
             await load_generation(api, request, ctx)
-        if (
-            page not in {"entry", "scopes", "runtime", "observability"}
-            and not ctx["scope_descriptor"]
-            and not ctx["record_only"]
-        ):
-            await load_entry_scopes(api, request, ctx)
     except ReadError as error:
         if error.status == 401:
             return login_response(request=request)

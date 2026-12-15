@@ -21,9 +21,7 @@ POWERCONTEXT_TEST_BROWSER_CHANNEL can select an installed Chrome or Edge instead
 import os
 import re
 import time
-from html import unescape
 from itertools import pairwise
-from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -32,40 +30,37 @@ from tests.test_dashboard import create_scope
 from tests.test_dashboard import dashboard as dashboard
 
 
-def test_scope_browser_restarts_pagination_for_branch_navigation(dashboard: TestClient) -> None:
-    def href(html: str, label: str) -> str:
-        match = re.search(r'href="([^"]+)"[^>]*>' + re.escape(label) + r"</a>", html)
-        assert match is not None, label
-        return unescape(match.group(1))
+def test_switcher_paginates_roots_and_children_independently(dashboard: TestClient) -> None:
+    def options(**params):
+        response = dashboard.get("/dashboard/scope-options", params={"group": "independent", **params})
+        assert response.status_code == 200
+        return response.json()
 
-    for index in range(27):
-        create_scope(dashboard, f"Root {index:02d}")
+    roots = {create_scope(dashboard, f"Root {index:02d}")["scope_id"] for index in range(27)}
+    first = options()
+    second = options(cursor=first["next_cursor"])
+    assert roots <= {row["scope_id"] for row in first["items"] + second["items"]}
+    branch = next(row["scope_id"] for row in second["items"] if row["scope_id"] in roots)
+    assert not any(row["has_children"] for row in second["items"])
+    children = {create_scope(dashboard, f"Child {index:02d}", parent=branch)["scope_id"] for index in range(26)}
+    assert [row["scope_id"] for row in options(cursor=first["next_cursor"])["items"] if row["has_children"]] == [branch]
+    page = options(branch=branch)
+    last = options(branch=branch, cursor=page["next_cursor"])
+    assert last["next_cursor"] is None
+    assert {row["scope_id"] for row in page["items"] + last["items"]} == children
+    assert options()["items"] == first["items"]
 
-    roots = dashboard.get("/dashboard/scopes", params={"lang": "en", "from_page": "notes"})
-    assert roots.status_code == 200
-    more_roots = dashboard.get(href(roots.text, "Next page"))
-    assert more_roots.status_code == 200
 
-    branch_match = re.search(r'data-scope-id="([^"]+)"', more_roots.text)
-    assert branch_match and "Browse child scopes</a>" not in more_roots.text
-    create_scope(dashboard, "First child", parent=branch_match.group(1))
-    more_roots = dashboard.get(href(roots.text, "Next page"))
-    children_link = href(more_roots.text, "Browse child scopes")
-    children = dashboard.get(children_link)
-    assert children.status_code == 200
-    branch = parse_qs(urlsplit(children_link).query)["branch"][0]
-    for index in range(26):
-        create_scope(dashboard, f"Child {index:02d}", parent=branch)
-
-    children = dashboard.get(children_link)
-    assert children.status_code == 200
-    more_children = dashboard.get(href(children.text, "Next page"))
-    assert more_children.status_code == 200
-    assert re.search(r"<strong>Child \d{2}</strong>", more_children.text)
-
-    roots = dashboard.get(href(more_children.text, "Accessible entry points"))
-    assert roots.status_code == 200
-    assert re.search(r"<strong>Root \d{2}</strong>", roots.text)
+def test_scope_navigation_has_no_separate_catalog_or_native_picker(dashboard: TestClient) -> None:
+    for path in ("scopes", "entry", "entry/scopes"):
+        assert dashboard.get(f"/dashboard/{path}").status_code == 404
+    for path in ("notes", "home?scope=", "observability", "runtime", "notes?scope=missing"):
+        markup = dashboard.get(f"/dashboard/{path}").text
+        assert markup.count('id="scope-switcher"') == 1
+        assert markup.count('aria-controls="scope-switcher"') == 1
+        assert '<select id="scope"' not in markup
+        assert 'data-choose=""' not in markup
+        assert "/dashboard/scopes" not in markup and "/dashboard/entry" not in markup
 
 
 @pytest.fixture
@@ -95,6 +90,23 @@ def scope_page(dashboard: TestClient):
         yield page
         browser.close()
         assert not errors
+
+
+@pytest.mark.parametrize(
+    ("source", "destination"), [("observability", "home"), ("runtime", "home"), ("notes", "notes")]
+)
+def test_switching_from_global_or_empty_pages_uses_the_top_bar(dashboard: TestClient, scope_page, source, destination):
+    page = scope_page
+    target = create_scope(dashboard, "Target scope")["scope_id"]
+    page.goto(f"http://testserver/dashboard/{source}?scope=&period=30d")
+    assert not page.locator(".scope-hub").is_visible()
+    page.locator("[data-scope-trigger]").click()
+    page.locator("#scope-find").fill("Target scope")
+    page.locator(f'#scope-switcher button[data-choose="{target}"]').click()
+    page.wait_for_url(re.compile(rf"/dashboard/{destination}\?.*scope={target}"))
+    assert "period=30d" in page.url
+    assert page.locator("#scope").input_value() == target
+    assert page.locator("#scope-switcher").is_hidden()
 
 
 @pytest.mark.parametrize("selection", ["mouse", "keyboard"])
@@ -149,7 +161,7 @@ def test_pins_and_inline_branches_preserve_the_selected_scope_and_feature(dashbo
     assert page.locator("#scope").input_value() == start
     assert page.locator("[data-scope-pins] .scope-target").count() == 3
     page.keyboard.press("Escape")
-    page.locator("[data-scope-directory]").click()
+    page.locator("[data-scope-trigger]").click()
     dialog.locator('[data-section="independent"][aria-pressed="true"]').wait_for()
     assert page.url == location
     dialog.locator('[data-section="pins"]').click()
