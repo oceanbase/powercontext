@@ -4,6 +4,7 @@ plugins/knowledge-base/pc_knowledge_base/service.py
   s_7f765d4c7223be::t_8c29a02e7b5b8d 1114
   s_7f765d4c7223be::t_9391d06762c7f6 1114
   s_7f765d4c7223be::t_d74529496e36fa 1114
+  s_7f765d4c7223be::t_ba9b5783961234 1114
 plugins/knowledge-base/pc_knowledge_base/store.py
   h_d8db45f291afbe 20,141-203,202-203,359,379-390,540-541,670-673
 tests/knowledge_base/test_retrieval_optimization.py
