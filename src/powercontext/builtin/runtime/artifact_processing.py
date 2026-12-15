@@ -1370,9 +1370,7 @@ class ArtifactProcessingSupervisor:
             state.automatic_pending
             or state.scan_in_progress
             or (state.next_schedule_at is not None and loop.time() >= state.next_schedule_at)
-        ) and self._used_workers(state) < binding.max_workers
-        # Without a free Worker the scan stays due: it would skip the running Scopes and still advance the
-        # checkpoint, so their new input would wait a whole interval. A Worker's exit wakes production.
+        )
         # After a failed pass the requested Scopes go first, so an automatic scan that keeps failing or timing out
         # does not hold them up. Otherwise the Scopes the scan admits are put in the same pass.
         requested_first = state.discovery_consecutive_failures > 0
