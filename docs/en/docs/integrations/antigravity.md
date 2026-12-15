@@ -81,6 +81,16 @@ The `PreToolUse` Hook (`hooks/bind_tools.py`) intercepts PowerContext MCP calls 
 agy -p "…" --settings '{"permissions":{"allow":["mcp(powercontext_powercontext/*)"]}}'
 ```
 
+For a transport failure or HTTP 502, 503 or 504, `PreToolUse` can retry the read-only Scope lookup once.
+Each attempt has a timeout of at most 3 s, and both share the same binding keys and HTTP deadline.
+The Hook reserves 2 s of the 8 s host timeout for startup and output, leaving at most 6 s for HTTP requests and the retry delay.
+The Hook waits 300 ms only if more than 800 ms remain, then retries only if more than 500 ms remain.
+It never retries binding writes or MCP tool calls. If resolution still fails, the Hook denies the call.
+
+If the Server consistently takes 4 s to respond, both attempts time out and the Hook denies the call even within the 6 s `PreToolUse` HTTP deadline.
+Raising `POWERCONTEXT_ANTIGRAVITY_HTTP_BUDGET_SECONDS` above its 9 s default cannot extend this deadline. Lowering it can leave too little time to retry.
+For example, with a 3 s budget, a first attempt that times out after 3 s leaves no time for a second attempt.
+
 Scope resolution uses this order:
 
 1. `POWERCONTEXT_ANTIGRAVITY_SCOPE_ID`, when explicitly set;
@@ -150,7 +160,7 @@ Recall and capture are independent and fail open. When Scope resolution fails, `
 | `POWERCONTEXT_ANTIGRAVITY_BOOTSTRAP_HANDOFF` | unset | JSON identity of one exact committed Handoff (`{"artifact_id":"...","revision":3}`) |
 | `POWERCONTEXT_ANTIGRAVITY_CAPTURE_PROMPTS` | `true` | Capture user prompts as ordinary Source evidence |
 | `POWERCONTEXT_ANTIGRAVITY_FLUSH_ON_CAPTURE` | `false` | Wait for Source processing after capture (intended for tests) |
-| `POWERCONTEXT_ANTIGRAVITY_REQUEST_TIMEOUT_SECONDS` | `6` | Per-request Hook timeout |
+| `POWERCONTEXT_ANTIGRAVITY_REQUEST_TIMEOUT_SECONDS` | `6` | Per-request Hook timeout. `PreToolUse` caps each Scope lookup at 3 s. |
 | `POWERCONTEXT_ANTIGRAVITY_HTTP_BUDGET_SECONDS` | `9` | Shared Hook HTTP budget for recall, capture, and optional flush |
 | `POWERCONTEXT_ANTIGRAVITY_FLUSH_MAX_CALLS` | `4` | Maximum flush calls per prompt (1 through 16) |
 
