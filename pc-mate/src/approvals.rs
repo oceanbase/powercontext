@@ -99,7 +99,10 @@ pub enum ActionTarget {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         requester: Option<String>,
         /// Whether the request was written in English; the status notifications follow it.
-        #[serde(default)]
+        ///
+        /// Omitted when false so a target written before this field existed keeps its exact
+        /// encoding: the approval token and digest bind the serialized target.
+        #[serde(default, skip_serializing_if = "is_false")]
         english: bool,
     },
     GithubComment {
@@ -114,6 +117,11 @@ pub enum ActionTarget {
     ChannelMessage {
         chat_id: String,
     },
+}
+
+/// Serde helper: keep the field out of the encoding when it carries its default.
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl ActionTarget {
@@ -447,6 +455,23 @@ mod tests {
             "body",
             Utc::now(),
         )
+    }
+
+    #[test]
+    fn a_target_written_before_the_language_field_keeps_its_encoding() {
+        // A pre-upgrade record has no `origin`, `requester` or `english`. Re-serializing it must
+        // produce the same bytes, because the approval token and digest bind this encoding.
+        let legacy = r#"{"kind":"github_issue","repository":"oceanbase/powercontext","title":"startup fails"}"#;
+        let target: ActionTarget = serde_json::from_str(legacy).unwrap();
+        assert_eq!(serde_json::to_string(&target).unwrap(), legacy);
+        assert!(matches!(
+            target,
+            ActionTarget::GithubIssue {
+                requester: None,
+                english: false,
+                ..
+            }
+        ));
     }
 
     #[test]

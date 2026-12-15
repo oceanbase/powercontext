@@ -1070,8 +1070,14 @@ fn ensure_approval_notice_key(conn: &Connection) -> Result<()> {
     if key_columns >= 2 {
         return Ok(());
     }
-    conn.execute_batch(
-        "CREATE TABLE approval_notices_composite (
+    // The receipts move through a temporary table, so the whole rebuild is one transaction: an
+    // interrupted upgrade leaves either the old table and its rows or the new table and its rows,
+    // never an empty table whose receipts were stranded in a temporary one. A leftover temporary
+    // table from an earlier attempt is dropped first so the retry can run.
+    let transaction = conn.unchecked_transaction()?;
+    transaction.execute_batch(
+        "DROP TABLE IF EXISTS approval_notices_composite;
+         CREATE TABLE approval_notices_composite (
             action_id TEXT NOT NULL,
             action_updated_at TEXT NOT NULL,
             chat TEXT NOT NULL,
@@ -1082,6 +1088,7 @@ fn ensure_approval_notice_key(conn: &Connection) -> Result<()> {
          DROP TABLE approval_notices;
          ALTER TABLE approval_notices_composite RENAME TO approval_notices;",
     )?;
+    transaction.commit()?;
     Ok(())
 }
 
@@ -1373,6 +1380,58 @@ mod tests {
     }
 
     #[test]
+    fn pre_upgrade_actions_keep_their_token_and_approval_after_a_restart() {
+        use crate::approvals::{approval_token, content_hash, ActionStatus};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let legacy_target = r#"{"kind":"github_issue","repository":"oceanbase/powercontext","title":"startup fails"}"#;
+        let envelope = format!("CASE-1\n1\n{legacy_target}\nbody");
+        let token = approval_token(&envelope);
+        let digest = content_hash(&envelope);
+        let now = Utc::now();
+        {
+            let store = Store::open(&path).unwrap();
+            let conn = store.lock().unwrap();
+            for (id, status, approved_hash) in [
+                ("act-pending", "pending", None),
+                ("act-approved", "approved", Some(digest.clone())),
+            ] {
+                conn.execute(
+                    "INSERT INTO pending_actions
+                        (id, case_id, target, content, content_hash, case_version, status,
+                         approved_by, approved_hash, approved_case_version, remote_id,
+                         created_at, updated_at)
+                     VALUES (?1, 'CASE-1', ?2, 'body', ?3, 1, ?4, ?5, ?6, ?7, NULL, ?8, ?8)",
+                    params![
+                        id,
+                        legacy_target,
+                        content_hash("body"),
+                        status,
+                        approved_hash.as_ref().map(|_| "ou_maintainer"),
+                        approved_hash,
+                        approved_hash.as_ref().map(|_| 1_i64),
+                        now.to_rfc3339(),
+                    ],
+                )
+                .unwrap();
+            }
+        }
+        let store = Store::open(&path).unwrap();
+        let pending = store.load_action("act-pending").unwrap().expect("pending");
+        assert_eq!(pending.status, ActionStatus::Pending);
+        assert_eq!(pending.token(), token, "the pending token is unchanged");
+        let approved = store
+            .load_action("act-approved")
+            .unwrap()
+            .expect("approved");
+        assert_eq!(
+            approved.ready_to_send(),
+            Ok(()),
+            "an already-approved write is still approved"
+        );
+    }
+
+    #[test]
     fn approval_and_result_receipts_are_recorded_independently() {
         use crate::approvals::{ActionTarget, PendingAction};
         use chrono::Duration;
@@ -1410,23 +1469,41 @@ mod tests {
     }
 
     #[test]
-    fn an_existing_single_key_notice_table_is_rebuilt_for_two_receipts() {
+    fn an_existing_single_key_notice_table_is_rebuilt_and_keeps_its_receipts() {
         use crate::approvals::{ActionTarget, PendingAction};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.db");
+        let now = Utc::now();
         {
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch(
-                "CREATE TABLE approval_notices (
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE approval_notices (
                     action_id TEXT PRIMARY KEY,
                     action_updated_at TEXT NOT NULL,
                     chat TEXT NOT NULL
-                 );",
+                 );
+                 -- A leftover temporary table from an upgrade that was interrupted before the
+                 -- transaction was in place must not stop the retry.
+                 CREATE TABLE approval_notices_composite (action_id TEXT PRIMARY KEY);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO approval_notices(action_id, action_updated_at, chat)
+                 VALUES ('act-feishu-issue-2', ?1, 'oc_approvals')",
+                params![now.to_rfc3339()],
             )
             .unwrap();
         }
         let store = Store::open(&path).unwrap();
-        let now = Utc::now();
+        let receipts: i64 = store
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM approval_notices", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(receipts, 1, "the existing receipt survives the upgrade");
         let action = PendingAction::new(
             "act-feishu-issue-2",
             "CASE-2",
@@ -1441,10 +1518,17 @@ mod tests {
             "body",
             now,
         );
-        store.record_notice(&action, "oc_approvals").unwrap();
         store
             .record_notice(&action, "issue-result")
             .expect("the rebuilt table keys a receipt by the destination as well");
+        let receipts: i64 = store
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM approval_notices", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(receipts, 2);
     }
 
     #[test]
