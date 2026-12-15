@@ -52,7 +52,7 @@ import click
 import typer
 from typing_extensions import override
 
-from powercontext.cli.pc import endpoints, paths, profiles
+from powercontext.cli.pc import endpoints, gateway_service, paths, profiles
 from powercontext.env_file import parse_environment
 from powercontext.transport import is_loopback_host
 
@@ -665,10 +665,7 @@ def _apply_core(
         result.outcome = CoreOutcome.UNCHANGED
     if service.owner is not CoreOwner.CLI or service.definition is None:
         result.service = ServiceAction.NOT_REGISTERED
-        result.detail = (
-            "Core is not registered as a service here; start it with "
-            f"`powercontext service install --env-file {revision}`"
-        )
+        result.detail = "Core is not set up yet; run `pc up` to start it with these settings"
         notices.extend(_moved_source_notice(plan.source, revision, pending=False))
         return result
     if registered_path == revision:
@@ -1003,7 +1000,11 @@ def _run(options: _Options, redact: _Redactor, progress: _Progress) -> Result:  
     if model is not None:
         metadata["pc-default-model"] = model
     gateway_content = profiles.update_document(gateway_profile.content, updates, metadata)
-    gateway_revision = profiles.commit("gateway", gateway_content, expected=gateway_version)
+    # The revision a registered Gateway service runs with stays until `pc up` moves the service off it.
+    registered_gateway = gateway_service.registered_env_file()
+    gateway_revision = profiles.commit("gateway", gateway_content, keep=(registered_gateway,), expected=gateway_version)
+    if registered_gateway is not None and registered_gateway != gateway_revision:
+        notices.append("Gateway settings changed; run `pc up` to apply them to the running Gateway service")
     progress.written = True
     if generated:
         notices.append(

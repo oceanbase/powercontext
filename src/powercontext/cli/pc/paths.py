@@ -19,6 +19,10 @@ Configuration lives beside the existing ``clients.json`` in ``~/.config/powercon
 
 ``pc gateway`` publishes every change as a new immutable file under ``revisions/`` and records the active one in
 ``state.json``. Until that happens, the plain ``core.env`` and ``gateway.env`` files are the active ones.
+``state.json`` also records what ``pc up`` set up (database, optional components, Gateway binary); writers serialize
+on ``.state.lock`` (see :func:`powercontext.cli.pc.profiles.state_lock`) and ``pc up`` / ``pc down`` hold ``pc-up.lock`` for their whole run.
+
+The Gateway binaries, its logs and the knowledge-base plugin live in the Server data directory.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ import os
 import re
 import stat
 from pathlib import Path
+from typing import cast
 
 from powercontext.paths import powercontext_data_dir
 
@@ -35,6 +40,7 @@ CONFIG_DIR_ENV = "POWERCONTEXT_CONFIG_DIR"
 CORE_ENV_FILE = "core.env"
 GATEWAY_ENV_FILE = "gateway.env"
 STATE_FILE = "state.json"
+ORCHESTRATION_LOCK_FILE = "pc-up.lock"
 REVISIONS_DIR = "revisions"
 PROFILE_KINDS = ("core", "gateway")
 _REVISION_NAME = re.compile(r"(?P<kind>core|gateway)-[0-9a-f]{16}\.env")
@@ -53,6 +59,30 @@ def state_path() -> Path:
     """Return the file that records which revision of each profile is active."""
 
     return config_dir() / STATE_FILE
+
+
+def orchestration_lock_path() -> Path:
+    """Return the lock ``pc up`` and ``pc down`` hold while they run; it is always taken before any service lock."""
+
+    return config_dir() / ORCHESTRATION_LOCK_FILE
+
+
+def as_dict(value: object) -> dict[str, object]:
+    """Return ``value`` as a dictionary with string keys, or an empty one when it is not a dictionary."""
+
+    if not isinstance(value, dict):
+        return {}
+    return {key: item for key, item in cast(dict[object, object], value).items() if isinstance(key, str)}
+
+
+def read_state() -> dict[str, object]:
+    """Return ``state.json`` as a dictionary; a missing or damaged file reads as empty."""
+
+    try:
+        state = json.loads(state_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return as_dict(state)
 
 
 def revisions_dir() -> Path:
@@ -74,11 +104,7 @@ def active_revision(kind: str) -> Path | None:
     or edited pointer cannot redirect ``pc`` to an arbitrary file.
     """
 
-    try:
-        state = json.loads(state_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    value = state.get(kind) if isinstance(state, dict) else None
+    value = read_state().get(kind)
     if not isinstance(value, str):
         return None
     candidate = revisions_dir() / value
@@ -156,20 +182,52 @@ def data_dir() -> Path:
     return powercontext_data_dir()
 
 
+def gateway_binaries_dir() -> Path:
+    """Return the directory holding one ``<version>/pc-gateway`` per installed Gateway release."""
+
+    return data_dir() / "gateway"
+
+
+def logs_dir() -> Path:
+    """Return the directory where launchd writes Core and Gateway output on macOS."""
+
+    return data_dir() / "logs"
+
+
+def plugins_dir() -> Path:
+    """Return the Server plugin directory that ``pc up --add knowledge-base`` configures."""
+
+    return data_dir() / "plugins"
+
+
+def plugins_staging_dir() -> Path:
+    """Return the directory where plugins are prepared; it sits beside, never inside, the scanned plugin directory."""
+
+    return data_dir() / "plugins-staging"
+
+
 __all__ = [
     "CONFIG_DIR_ENV",
     "CORE_ENV_FILE",
     "GATEWAY_ENV_FILE",
+    "ORCHESTRATION_LOCK_FILE",
     "PROFILE_KINDS",
     "REVISIONS_DIR",
     "STATE_FILE",
     "active_revision",
+    "as_dict",
     "config_dir",
     "core_env_path",
     "data_dir",
+    "gateway_binaries_dir",
     "gateway_env_path",
     "legacy_env_path",
+    "logs_dir",
     "newest_backup",
+    "orchestration_lock_path",
+    "plugins_dir",
+    "plugins_staging_dir",
+    "read_state",
     "revisions_dir",
     "state_path",
     "state_problems",

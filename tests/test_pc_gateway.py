@@ -1299,3 +1299,29 @@ def test_saving_identical_settings_again_leaves_the_revision_untouched(
     assert (_active(env, "gateway"), _active(env, "core")) == (gateway, core)
     assert {path: path.stat().st_mtime_ns for path in (gateway, core)} == before
     assert environment_identity_is_current(pinned)
+
+
+def test_settings_for_a_core_that_is_not_set_up_point_to_pc_up(
+    env: Path, manager: FakeServiceManager, configure: ConfigureCalls
+) -> None:
+    code, report = _json(
+        "--base-url", BASE, "--api-key", "-", "--share-with-core", "--model", "qwen-plus", "--no-check", stdin=KEY
+    )
+
+    assert code == 0
+    assert report["core"]["detail"] == "Core is not set up yet; run `pc up` to start it with these settings"
+    assert "powercontext service install" not in json.dumps(report)
+
+
+def test_changing_settings_under_a_registered_gateway_service_asks_for_pc_up(
+    env: Path, manager: FakeServiceManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from powercontext.cli.pc import gateway_service
+
+    registered = env / "config" / "revisions" / "gateway-0000000000000000.env"
+    monkeypatch.setattr(gateway_service, "registered_env_file", lambda *_args: registered)
+
+    code, report = _json("--base-url", BASE, "--api-key", "-", "--no-share-with-core", "--no-check", stdin=KEY)
+
+    assert code == 0
+    assert "Gateway settings changed; run `pc up` to apply them to the running Gateway service" in report["notices"]
