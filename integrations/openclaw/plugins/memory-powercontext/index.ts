@@ -23,6 +23,8 @@ import {
 import { resolvePowerContextConfig } from "./src/config.js";
 import { buildMemoryGuidance } from "./src/guidance.js";
 import { createPowerContextClient } from "./src/http.js";
+import { createMarkerTool, MARK_TURN } from "./src/intent.js";
+import { owner } from "./src/intent-queue.js";
 import { registerPowerContextLifecycle, sharedLifecycleState } from "./src/lifecycle.js";
 import { isEligiblePrivateSession } from "./src/privacy.js";
 import { createPowerContextMemoryRuntime } from "./src/runtime.js";
@@ -103,6 +105,12 @@ export default definePluginEntry({
     };
 
     registerPowerContextCommand(api, dependencies);
+
+    api.registerTool((ctx) => {
+      const config = getConfig();
+      return owner(config) && ctx.agentId && ctx.sessionKey &&
+        isPrivateSession(ctx.agentId, ctx.sessionKey) ? createMarkerTool() : null;
+    }, { names: [MARK_TURN] });
 
     api.registerMemoryCapability({
       promptBuilder({ availableTools, citationsMode }) {

@@ -192,6 +192,8 @@ Already subscribed to Codex, Claude Code, GitHub Copilot, Grok, Gemini, Qwen Cod
 
 ## Ecosystem
 
+[Codex](docs/en/docs/integrations/codex.md#select-durable-turns-with-the-current-model) and [OpenClaw](docs/en/docs/integrations/openclaw.md#select-durable-turns-with-the-current-model) can optionally let the current model select durable turns before Source upload. Automatic capture remains the default.
+
 <!-- Add integrations using an original logo asset, a product name, and a documentation link. -->
 <table width="100%">
   <tr>

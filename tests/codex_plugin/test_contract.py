@@ -304,7 +304,21 @@ def test_powercontext_plugin_advertises_the_one_turn_handoff() -> None:
 def test_plugin_reports_token_savings_from_a_bounded_stop_hook() -> None:
     configuration = json.loads((PLUGIN_ROOT / "hooks" / "hooks.json").read_text())
 
-    assert set(configuration["hooks"]) == {"UserPromptSubmit", "SessionStart", "PreToolUse", "Stop"}
+    assert set(configuration["hooks"]) == {
+        "UserPromptSubmit",
+        "SessionStart",
+        "PreToolUse",
+        "PostToolUse",
+        "Stop",
+        "Interrupt",
+    }
+    assert "hooks/intent.py" in configuration["hooks"]["Interrupt"][0]["hooks"][0]["command"]
+    (marker,) = configuration["hooks"]["PostToolUse"]
+    assert re.fullmatch(marker["matcher"], "mcp__powercontext_intent__mark_turn")
+    assert re.fullmatch(marker["matcher"], "mcp__filesystem__read_text_file")
+    assert not re.search(marker["matcher"], "mcp__other__read_text_file")
+    assert not re.search(marker["matcher"], "mcp__other__mark_turn")
+    assert "hooks/intent.py" in marker["hooks"][0]["command"]
     hook = configuration["hooks"]["Stop"][0]["hooks"][0]
     assert hook == {
         "type": "command",

@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import socket
 import subprocess
 import time
@@ -67,6 +68,13 @@ TOOLS = (
 )
 
 
+def _cli(executable: str) -> list[str]:
+    # An npm .cmd launcher can leave the gateway alive when only the wrapper receives terminate().
+    if executable.endswith(".mjs"):
+        return [shutil.which("node") or "node", executable]
+    return [executable]
+
+
 class OpenClawGateway:
     """One `openclaw gateway run` process; its sessions stay in the stack's state directory for the next process."""
 
@@ -75,7 +83,7 @@ class OpenClawGateway:
         self._log = stack.log.open("a", encoding="utf-8")
         try:
             self.process = subprocess.Popen(
-                [stack.executable, "gateway", "run", "--port", str(port)],
+                [*_cli(stack.executable), "gateway", "run", "--port", str(port)],
                 cwd=stack.workspace,
                 env=stack.environment,
                 stdin=subprocess.DEVNULL,
@@ -137,7 +145,7 @@ class OpenClawGateway:
 
     def _run(self, *arguments: str) -> subprocess.CompletedProcess[str]:
         completed = subprocess.run(
-            [self._stack.executable, *arguments],
+            [*_cli(self._stack.executable), *arguments],
             cwd=self._stack.workspace,
             env=self._stack.environment,
             stdin=subprocess.DEVNULL,
@@ -297,7 +305,7 @@ def openclaw_stack(tmp_path: Path) -> Iterator[OpenClawStack]:
         )
         # The README's install path: a linked local plugin, enabled and selected for the memory slot.
         install = subprocess.run(
-            [executable, "plugins", "install", "--link", "--force", "--accept-capabilities", str(PLUGIN)],
+            [*_cli(executable), "plugins", "install", "--link", "--force", "--accept-capabilities", str(PLUGIN)],
             cwd=workspace,
             env=environment,
             capture_output=True,
@@ -425,6 +433,21 @@ def test_openclaw_scope_follows_explicit_selection_then_durable_bindings(opencla
     openclaw_stack.wait_for_sources(["Third synthetic orchid prompt."], session_scope)
     prepared = [record["request"]["scope_id"] for record in openclaw_stack.records("/v1/context/prepare")]
     assert prepared == [agent_scope, project_scope, session_scope, openclaw_stack.scope_id]
+
+
+def test_openclaw_intent_selects_only_the_marked_turn(openclaw_stack: OpenClawStack) -> None:
+    openclaw_stack.config["tools"]["alsoAllow"].append("powercontext_mark_turn")
+    openclaw_stack.config["plugins"]["entries"]["memory-powercontext"]["hooks"]["allowPromptInjection"] = True
+    decision = "Use calendar-month splits for all future model reviews."
+    with openclaw_stack.open(autoRecall=False, capture={"mode": "intent"}) as gateway:
+        gateway.turn("intent", "Is the training run finished?")
+        assert "confirmed decision" in json.dumps(openclaw_stack.model.requests[0]["messages"])
+        assert not openclaw_stack.sources()
+        openclaw_stack.model.plan([("powercontext_mark_turn", {"kind": "decision"})])
+        gateway.turn("intent", decision)
+        openclaw_stack.wait_for_sources([decision])
+        gateway.turn("intent", "Is the report ready?")
+    assert openclaw_stack.sources() == [f"User: {decision}"]
 
 
 def test_openclaw_recall_and_capture_settings_are_independent(openclaw_stack: OpenClawStack) -> None:

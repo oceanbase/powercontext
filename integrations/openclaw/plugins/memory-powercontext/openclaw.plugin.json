@@ -14,6 +14,7 @@
       "powercontext_memory_search",
       "powercontext_memory_get",
       "powercontext_memory_store",
+      "powercontext_mark_turn",
       "powercontext_memory_revise",
       "powercontext_memory_retire",
       "powercontext_work_contract_create",
@@ -25,6 +26,9 @@
     ]
   },
   "toolMetadata": {
+    "powercontext_mark_turn": {
+      "sideEffecting": true
+    },
     "powercontext_memory_store": {
       "sideEffecting": true
     },
@@ -100,6 +104,36 @@
       "autoCapture": {
         "type": "boolean",
         "default": true
+      },
+      "capture": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "intent"
+            ],
+            "default": "auto"
+          },
+          "userMessages": {
+            "type": "boolean",
+            "default": true
+          },
+          "agentReplies": {
+            "type": "boolean",
+            "default": false
+          },
+          "toolResults": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "description": "In intent mode, select these categories only on locally marked private turns."
       },
       "captureMaxChars": {
         "type": "integer",

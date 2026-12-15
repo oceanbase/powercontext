@@ -192,6 +192,8 @@ powercontext doctor codex
 
 ## 生态
 
+[Codex](docs/zh/docs/integrations/codex.md#由当前模型选择值得长期保留的轮次) 与 [OpenClaw](docs/zh/docs/integrations/openclaw.md#由当前模型选择值得长期保留的轮次) 可选用当前模型在上传 Source 前选出值得长期保留的轮次。默认仍自动采集。
+
 <!-- Add integrations using an original logo asset, a product name, and a documentation link. -->
 <table width="100%">
   <tr>

@@ -135,6 +135,30 @@ Explicit search uses `/v1/memory/search` and get reads the exact Atomic Memory A
 `/v1/context/prepare`. Search limits the query to 8192 characters and clamps the requested result limit to 1–50
 (default 10), while each get returns at most 120 lines and 12,000 characters.
 
+### Select durable turns with the current model
+
+The table above describes the default `auto` mode. To try `intent`, merge these fields into `plugins.entries.memory-powercontext.config` with an authenticated endpoint. Use a host with built-in `node:sqlite` support. Allow conversation access and prompt injection for this plugin, permit `powercontext_mark_turn` in the tool policy (for example, append it to `tools.alsoAllow`), and restart the gateway.
+
+```json
+{
+  "autoCapture": true,
+  "capture": {
+    "mode": "intent",
+    "userMessages": true,
+    "agentReplies": false,
+    "toolResults": false
+  }
+}
+```
+
+An eligible private prompt receives short selection criteria even if `autoRecall` is off. The current model may call `powercontext_mark_turn({"kind":"decision"})` for a settled validation method. It should skip routine status questions. The local marker accepts only `preference`, `decision` or `finding`. It never confirms an upload. The plugin matches a successful `after_tool_call` with the authenticated Scope and host agent, session key, session ID and run ID. Without the matching events the run is skipped. No additional classifier runs.
+
+On OpenClaw 2026.8.1 only a successful `agent_end` queues a marked Source. `before_compaction` may still flush previously accepted positions. Enabled text comes from the current prompt, the final assistant response after the matching tool result, and successful text results of `read` or `exec` (up to eight results of 2,000 characters each). The combined text is limited by `captureMaxChars`. Metadata includes agent, opaque session ID, run ID, kind and time. Credential checks precede truncation and drop the whole turn for a sensitive prompt or the affected optional field. They cannot detect every secret.
+
+Active turns stay in memory for up to 30 minutes, checked on access. Protect `memory-powercontext-intent-v1/capture.sqlite` under the host state directory. The queue holds up to 64 **plaintext** selected payloads for 24 hours, cleaned on access. The background worker verifies the binding again and retries transient errors with a stable Source ID, including after gateway restart. An outage can reuse a matching Scope verified within five minutes in the same process. A cold start without a binding, denial or a full queue can skip capture. The response does not wait for upload or extraction. Scope resolution and enabled recall may still contact the Server.
+
+Set `autoCapture=false` to stop automatic selection and new delivery attempts. Explicit stores and any separate gateway capture remain independent. Remove `capture` and the extra tool permission and restart to restore default behavior.
+
 ## Choose the memory Scope
 
 The plugin asks the Server to resolve one existing Scope before each operation. The Server checks, in order:

@@ -89,6 +89,30 @@ Source 写入与后台提取解耦：关闭 generation 仅暂停自动提取，�
 - **幂等与确认**：解析一次 Scope 并按规范化 JSON 流式哈希派生确定性 Source ID（不生成全量 transcript 中间字符串），再对同一 Scope 执行有界 flush；仅当合法响应满足 `current_cursor >= position` 时，才将该 position 移出 pending 集合。
 - **预算与优先级**：每个边界默认 1 秒总预算，最多调用 `flushMaxCalls` 次（默认 `4`，范围 `1`–`16`；单次超时 `timeoutMs` 默认 `2500` ms）。关闭事件（`session_end`/`gateway_stop`）优先于未开始的压缩前任务；预算耗尽时输出不含正文的 `deadline_exceeded` 诊断并保留 pending position。由于 OpenClaw 在 `before_compaction` 异常后仍会继续压缩，本集成属于 `best_effort`。
 
+### 由当前模型选择值得长期保留的轮次
+
+上表描述默认的 `auto` 模式。试用 `intent` 时，请将以下字段合并到 `plugins.entries.memory-powercontext.config`，并使用启用鉴权的端点。宿主需内置 `node:sqlite`。允许此插件访问对话、注入提示词，在工具策略中放行 `powercontext_mark_turn`（例如将其追加到 `tools.alsoAllow`），然后重启 gateway。
+
+```json
+{
+  "autoCapture": true,
+  "capture": {
+    "mode": "intent",
+    "userMessages": true,
+    "agentReplies": false,
+    "toolResults": false
+  }
+}
+```
+
+符合条件的私有会话即使关闭了 `autoRecall` 也会收到简短的选择标准。对已经确定的验证方法，当前模型可以调用 `powercontext_mark_turn({"kind":"decision"})`。普通状态问询应跳过。本地标记只接受 `preference`、`decision` 或 `finding`，不会确认上传。插件将成功的 `after_tool_call` 与已鉴权的 Scope 及宿主的 Agent、会话键、会话 ID、运行 ID 匹配。缺少匹配事件时跳过本轮。插件不会另行调用分类模型。
+
+在 OpenClaw 2026.8.1 上，仅成功的 `agent_end` 可将已标记轮次作为 Source 入队。`before_compaction` 仍可刷新此前已接受的位置。启用的文本取自当前提示词、匹配的标记工具结果之后的最终助手回复，以及 `read` 或 `exec` 的成功文本结果，最多八条，每条 2,000 字符。合并后按 `captureMaxChars` 截断。元数据包括 Agent、不透明会话 ID、运行 ID、类型和时间。凭据检查在截断前执行，敏感提示词导致整轮跳过，敏感的可选字段单独跳过。检查无法识别所有秘密。
+
+活动轮次保存在内存中，有效期 30 分钟，访问时检查。请保护宿主状态目录下的 `memory-powercontext-intent-v1/capture.sqlite`。队列最多保留 64 条已选的**明文**内容，有效期 24 小时，访问时清理。后台任务复核绑定，以固定 Source ID 重试暂时性错误，可在 gateway 重启后继续。服务暂时不可用时可复用同一进程五分钟内验证过的匹配 Scope。冷启动缺少绑定、鉴权拒绝或队列已满时可能跳过采集。回复无需等待上传和提取。Scope 解析与已开启的召回仍可能访问 Server。
+
+设置 `autoCapture=false` 可停止自动选择和新一轮投递。显式保存和独立 gateway 采集各有开关。移除 `capture` 与额外的工具权限并重启，即可恢复默认行为。
+
 ## 选择 memory Scope
 
 插件在每次操作前请求 Server 按以下顺序解析已有 Scope：

@@ -38,6 +38,7 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
+from tempfile import TemporaryFile
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -99,27 +100,28 @@ class CodexStack:
         if resume is not None:
             command += ["resume", resume]
         command.append(prompt)
-        try:
-            completed = subprocess.run(
-                command,
-                cwd=self.workspace,
-                env=environment,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=120,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as timeout:
-            # Keep what Codex printed before it hung; CI uploads this log on failure.
-            with self.log.open("a", encoding="utf-8") as log:
-                log.write(f"$ codex {' '.join(command[1:])}\n{_text(timeout.stdout)}\n{_text(timeout.stderr)}\n")
-            raise
-        with self.log.open("a", encoding="utf-8") as log:
-            log.write(f"$ codex {' '.join(command[1:])}\n{completed.stdout}\n{completed.stderr}\n")
+        # Windows descendants can keep pipe handles open past turn completion. Wait only for the CLI.
+        with TemporaryFile() as output, TemporaryFile() as errors:
+            try:
+                completed = subprocess.run(
+                    command,
+                    cwd=self.workspace,
+                    env=environment,
+                    stdin=subprocess.DEVNULL,
+                    stdout=output,
+                    stderr=errors,
+                    timeout=120,
+                    check=False,
+                )
+            finally:
+                output.seek(0)
+                errors.seek(0)
+                stdout = _text(output.read())
+                with self.log.open("a", encoding="utf-8") as log:
+                    log.write(f"$ codex {' '.join(command[1:])}\n{stdout}\n{_text(errors.read())}\n")
         assert completed.returncode == 0, f"codex_exec_exit_{completed.returncode}; see {self.log}"
         try:
-            events = [json.loads(line) for line in completed.stdout.splitlines() if line.startswith("{")]
+            events = [json.loads(line) for line in stdout.splitlines() if line.startswith("{")]
         except ValueError:
             pytest.fail(f"codex_exec_invalid_event; see {self.log}", pytrace=False)
         assert any(event["type"] == "turn.completed" for event in events), f"codex_turn_incomplete; see {self.log}"
@@ -446,7 +448,7 @@ def test_codex_setup_timeout_keeps_native_output_and_stops_descendants(
             ).stdout.strip()
             assert not status or status.startswith("Z"), f"setup descendant {pid} is still running: {status}"
     finally:
-        if pid_file.exists():
+        if os.name == "posix" and pid_file.exists():
             for pid in pid_file.read_text().split():
                 with suppress(ProcessLookupError):
                     os.kill(int(pid), signal.SIGKILL)
@@ -509,7 +511,14 @@ def _trust_plugin_hooks(executable: str, environment: dict[str, str], workspace:
             for hook in entry["hooks"]
             if (hook.get("pluginId") or "").startswith("powercontext@")
         ]
-        assert {hook["eventName"] for hook in hooks} == {"sessionStart", "userPromptSubmit", "preToolUse", "stop"}
+        assert {hook["eventName"] for hook in hooks} == {
+            "sessionStart",
+            "userPromptSubmit",
+            "preToolUse",
+            "postToolUse",
+            "stop",
+            "interrupt",
+        }
         state = {hook["key"]: {"trusted_hash": hook["currentHash"]} for hook in hooks}
         call("config/batchWrite", {"edits": [{"keyPath": "hooks.state", "mergeStrategy": "upsert", "value": state}]})
         trusted = call("hooks/list", {"cwds": [str(workspace)]})["data"]
@@ -683,6 +692,32 @@ def test_codex_memory_tools_write_to_the_session_scope_after_approval(codex_stac
     assert codex_stack.memories(other_scope) == {}
     found = codex_stack.wire.result("search_memory")
     assert decision in json.dumps(found)
+
+
+def test_codex_intent_selects_only_the_marked_turn(codex_stack: CodexStack) -> None:
+    marker = REPOSITORY / "integrations/codex/plugins/powercontext/intent_marker.py"
+    config = Path(codex_stack.environment["CODEX_HOME"]) / "config.toml"
+    with config.open("a", encoding="utf-8") as output:
+        output.write(
+            "\n[mcp_servers.powercontext_intent]\n"
+            f"command = {json.dumps(sys.executable)}\n"
+            f'args = ["-I", {json.dumps(str(marker))}]\n'
+            "required = true\n"
+            '[mcp_servers.powercontext_intent.tools.mark_turn]\napproval_mode = "approve"\n'
+        )
+    settings = {"POWERCONTEXT_CODEX_CAPTURE_MODE": "intent", "POWERCONTEXT_CODEX_PROMPT_RECALL": "false"}
+    first = codex_stack.run("Is the training run finished?", **settings)
+    scope_id = codex_stack.session_scope(first.thread_id)
+    assert "confirmed decision" in codex_stack.model.texts(codex_stack.model.requests[0])
+    assert not codex_stack.sources(scope_id)
+    decision = "Use calendar-month splits for all future model reviews."
+    codex_stack.model.plan([("mcp__powercontext_intent__mark_turn", {"kind": "decision"})])
+    codex_stack.run(decision, resume=first.thread_id, **settings)
+    deadline = time.monotonic() + 15
+    while not codex_stack.sources(scope_id) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    codex_stack.run("Is the report ready?", resume=first.thread_id, **settings)
+    assert [item["content"] for item in codex_stack.sources(scope_id)] == [f"User: {decision}"]
 
 
 def test_codex_recall_and_capture_settings_are_independent(codex_stack: CodexStack) -> None:

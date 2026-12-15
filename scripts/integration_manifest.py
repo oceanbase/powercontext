@@ -666,6 +666,7 @@ def _probe_toolset(probe: ToolSurfaceProbe, root: Path) -> set[str]:
             root / "integrations/openclaw/plugins/memory-powercontext/src/lifecycle.ts",
             {
                 "before_prompt_build:prepare_context": "/v1/context/prepare",
+                "agent_end:select_turn": "finishIntent(",
                 "before_compaction:flush_memory": "await flush(",
             },
         )
@@ -917,6 +918,8 @@ def _is_complete_hook(integration_id: str, event: str, scripts: set[Path]) -> bo
     expected_script = {
         ("codex", "SessionStart"): "session_binding.py",
         ("codex", "PreToolUse"): "bind_tools.py",
+        ("codex", "PostToolUse"): "intent.py",
+        ("codex", "Interrupt"): "intent.py",
         ("codex", "Stop"): "token_savings.py",
         ("claude-code", "SessionStart"): "session_start.py",
     }.get((integration_id, event))

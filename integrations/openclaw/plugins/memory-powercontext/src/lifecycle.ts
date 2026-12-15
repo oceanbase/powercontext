@@ -34,6 +34,8 @@ import { boundedRecallQuery } from "./recall-query.js";
 import { resolvePowerContextScope } from "./scope.js";
 import { containsSecret, scrubSecrets } from "./prompt-privacy.js";
 import { isPowerContextCapabilities, isPreparedContext } from "./types.js";
+import { beginIntent, finishIntent, INTENT_GUIDANCE, intentBoundary, intentState, observeIntent, rememberMode } from "./intent.js";
+import { createUploader, owner } from "./intent-queue.js";
 
 type LifecycleDependencies = {
   client: PowerContextClient;
@@ -70,6 +72,7 @@ type QueuedFlush = {
 
 /** What one plugin process knows about its sessions, runs, captured positions, and flush queue. */
 export type LifecycleState = {
+  intent: ReturnType<typeof intentState>;
   sessionScopes: Map<string, Set<string>>;
   activeRunProjects: Map<string, readonly string[]>;
   completedRunProjects: Map<string, readonly string[]>;
@@ -83,6 +86,7 @@ export type LifecycleState = {
 
 export function createLifecycleState(): LifecycleState {
   return {
+    intent: intentState(),
     sessionScopes: new Map(),
     activeRunProjects: new Map(),
     completedRunProjects: new Map(),
@@ -101,7 +105,7 @@ export function createLifecycleState(): LifecycleState {
 // boundary can flush what any run captured. The state lives on `globalThis` because a registration is not guaranteed
 // to share a module instance with the others. Change the key's version whenever `LifecycleState` changes shape, so a
 // rebuilt plugin loaded into a running Gateway never adopts an older object.
-const SHARED_STATE_KEY = Symbol.for("powercontext.openclaw.memory-lifecycle-state.v1");
+const SHARED_STATE_KEY = Symbol.for("powercontext.openclaw.memory-lifecycle-state.v2");
 
 export function sharedLifecycleState(): LifecycleState {
   const holder = globalThis as typeof globalThis & { [SHARED_STATE_KEY]?: LifecycleState };
@@ -372,6 +376,16 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
     return scopeId;
   };
 
+  const directory = () => api.runtime.state.resolveStateDir();
+  const uploader = createUploader(directory, deps.getConfig, deps.client, (scope, position) => {
+    if (position > (confirmedCursors.get(scope) ?? 0)) {
+      pendingPositions.set(scope, Math.max(position, pendingPositions.get(scope) ?? 0));
+    }
+  });
+  api.on("gateway_start", () => {
+    if (owner(deps.getConfig())) uploader.wake();
+  });
+
   const capture = async (params: {
     agentId: string;
     sessionId?: string;
@@ -386,6 +400,7 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
     if (
       !config.endpoint ||
       !config.autoCapture ||
+      config.capture ||
       !deps.isPrivateSession(params.agentId, params.sessionKey)
     ) {
       return;
@@ -491,25 +506,33 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
     rememberSessionProjects(ctx.sessionKey, ctx.activeProjectKeys);
     const config = deps.getConfig();
     const agentId = readAgentId(ctx.agentId);
+    const intent = owner(config);
+    rememberMode(state.intent, ctx.sessionKey, !!config.capture);
     if (
       !config.endpoint ||
-      !config.autoRecall ||
+      (!config.autoRecall && !intent) ||
       !agentId ||
       !deps.isPrivateSession(agentId, ctx.sessionKey)
     ) {
       return undefined;
     }
-    const query = latestUserText(event.messages, event.prompt);
+    const query = intent ? event.prompt?.trim() : latestUserText(event.messages, event.prompt);
     if (!query) {
       return undefined;
     }
+    let guidance: { appendSystemContext: string } | undefined;
+    let scopeId: string | undefined;
     try {
-      const scopeId = await resolveScope({
+      scopeId = await resolveScope({
         agentId,
         sessionId: ctx.sessionId,
         sessionKey: ctx.sessionKey,
         activeProjectKeys: ctx.activeProjectKeys,
       });
+      if (intent && intent === owner(deps.getConfig()) && beginIntent(state.intent, ctx, config, event.prompt, scopeId)) {
+        guidance = { appendSystemContext: INTENT_GUIDANCE };
+      }
+      if (!config.autoRecall) return guidance;
       const prepared = await deps.client.post<unknown>("/v1/context/prepare", {
         scope_id: scopeId,
         query: boundedRecallQuery(scrubSecrets(query, serverToken(config))),
@@ -520,15 +543,16 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
         throw new Error("PowerContext returned an invalid PreparedContext payload");
       }
       if (prepared.status !== "ready" || !prepared.content) {
-        return undefined;
+        return guidance;
       }
       if (config.contextAssembly !== undefined) {
-        return { prependContext: prepared.content };
+        return { ...guidance, prependContext: prepared.content };
       }
       const content = escapePowerContextBoundary(
         truncateUtf8(prepared.content, config.prepareMaxBytes),
       );
       return {
+        ...guidance,
         prependContext: [
           "<powercontext_memory>",
           content,
@@ -537,13 +561,37 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
       };
     } catch (error) {
       reportFailure("context_prepare", error);
-      return undefined;
+      if (intent && intent === owner(deps.getConfig()) && !scopeId &&
+          beginIntent(state.intent, ctx, config, event.prompt, undefined, error)) {
+        return { appendSystemContext: INTENT_GUIDANCE };
+      }
+      return guidance;
+    }
+  });
+
+  api.on("after_tool_call", (event, ctx) => {
+    const config = deps.getConfig();
+    if (config.capture && ctx.agentId && deps.isPrivateSession(ctx.agentId, ctx.sessionKey)) {
+      observeIntent(state.intent, ctx, config, event);
     }
   });
 
   api.on("agent_end", async (event, ctx) => {
     const runProjects = completeRunProjects(ctx.runId ?? event.runId);
     const agentId = readAgentId(ctx.agentId);
+    const config = deps.getConfig();
+    const run = { ...ctx, runId: ctx.runId ?? event.runId, activeProjectKeys: ctx.activeProjectKeys ?? runProjects };
+    if (config.capture || intentBoundary(state.intent, run)) {
+      try {
+        const success = event.success && !!agentId && deps.isPrivateSession(agentId, ctx.sessionKey) &&
+          !(ctx.runId && event.runId && ctx.runId !== event.runId);
+        finishIntent(state.intent, run, config, success, event.messages, directory);
+        if (owner(config)) uploader.wake();
+      } catch (error) {
+        reportFailure("capture_source", error);
+      }
+      return;
+    }
     if (!event.success || !agentId) {
       return;
     }
@@ -583,7 +631,7 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
       return;
     }
     let capturedPosition: number | undefined;
-    if (event.messages?.length) {
+    if (!deps.getConfig().capture && !intentBoundary(state.intent, ctx) && event.messages?.length) {
       try {
         capturedPosition = await capture({
           agentId,
@@ -671,6 +719,10 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
   });
 
   api.on("session_end", async (event, ctx) => {
+    rememberMode(state.intent, ctx.sessionKey ?? event.sessionKey, false);
+    for (const [id, turn] of state.intent.turns) {
+      if (turn.sessionId === event.sessionId) state.intent.turns.delete(id);
+    }
     const agentId = readAgentId(ctx.agentId);
     const sessionKey = ctx.sessionKey ?? event.sessionKey;
     if (!agentId || !deps.isPrivateSession(agentId, sessionKey)) {
@@ -759,6 +811,10 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
   });
 
   api.on("gateway_stop", async () => {
+    uploader.stop();
+    state.intent.turns.clear();
+    state.intent.bindings.clear();
+    state.intent.protectedSessions.clear();
     const targets = new Map(pendingPositions);
     const acknowledgedTargets = new Set<string>();
     for (const [scopeId, targetPosition] of targets) {
