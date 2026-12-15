@@ -20,7 +20,8 @@ import asyncio
 import logging
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import Delete, Insert, Select, Update, event, select
+from sqlalchemy.dialects import mysql
 
 from powercontext.builtin.artifacts.topic_memory import (
     TOPIC_MEMORY_SOURCE_WINDOW_BINDING,
@@ -193,6 +194,51 @@ def test_repeated_head_conflicts_recompute_on_the_new_head_without_spending_atte
             assert await _budget(profile) is None
             assert stage.calls == moves + 1
             await _assert_published_on_moved_head(profile, topics, moves)
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+def test_publication_locks_its_claim_before_any_artifact_head() -> None:
+    """Dream creation locks the intent row and then the Artifact Head; a Worker publication takes them in that
+    order too, or the two deadlock on a native backend. SQLite execution does not certify native row locks."""
+
+    async def scenario() -> None:
+        manager, profile, _, _, _, processor, _ = await _setup([])
+        try:
+            await _claimed(profile)
+            transactions = []
+
+            def begin(_connection):
+                transactions.append([])
+
+            def capture(_connection, clause, _multiparams, _params, _options):
+                if isinstance(clause, Insert | Update | Delete):
+                    # A write locks the rows it changes.
+                    if clause.table.name == "pc_artifact_heads":
+                        transactions[-1].append("head")
+                    return
+                if not isinstance(clause, Select):
+                    return
+                statement = str(clause.compile(dialect=mysql.dialect()))
+                if statement.endswith("FOR UPDATE"):
+                    if "pc_artifact_processing_intents" in statement:
+                        transactions[-1].append("intent")
+                    elif "pc_artifact_heads" in statement:
+                        transactions[-1].append("head")
+
+            engine = profile.database.engine.sync_engine
+            event.listen(engine, "begin", begin)
+            event.listen(engine, "before_execute", capture)
+            try:
+                completion = await processor.process(_assignment())
+            finally:
+                event.remove(engine, "before_execute", capture)
+                event.remove(engine, "begin", begin)
+            assert completion.outcome is ArtifactProcessingWorkerOutcome.SUCCEEDED
+            (publication,) = [locks for locks in transactions if "head" in locks]
+            assert publication[0] == "intent"
         finally:
             await manager.__aexit__(None, None, None)
 

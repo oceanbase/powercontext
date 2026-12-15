@@ -415,6 +415,11 @@ class TopicMemoryAtomicPublisher:
                     assignment.cursor_generation,
                     actual_generation,
                 )
+            # Lock the intent row after the Source head and the Cursor and before any Artifact Head, the order
+            # the work budget and Dream creation use. Other transactions cannot change the claim until commit.
+            await self._intents.require_claim(
+                connection, assignment.scope_id, assignment.binding_name, assignment.worker_id
+            )
             count = assignment.source_through - assignment.source_after
             stored = await self._sources.list(
                 connection,
@@ -475,8 +480,8 @@ class TopicMemoryAtomicPublisher:
                     known_sources=stored,
                 )
                 position = next_position
-            # Every lock of the publication is held; the intent row is the last. The row lock keeps the
-            # claim unchanged until commit, and the final hook ends the claim, so validate before it.
+            # The row is already locked, so this takes no new lock. It still rejects a claim changed
+            # within this transaction, before the final hook ends it.
             await self._intents.require_claim(
                 connection, assignment.scope_id, assignment.binding_name, assignment.worker_id
             )
