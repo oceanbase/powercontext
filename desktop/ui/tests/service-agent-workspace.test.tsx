@@ -52,13 +52,11 @@ const state: DesktopState = {
       endpoint: "https://context.example.com",
       authentication: "bearer",
       caPem: null,
-      compatibility: null,
       credentialState: "stored",
     },
   ],
   reports: [],
   active: null,
-  compatibilityProfiles: [],
   pendingCredentialCleanup: 0,
   lastWrite: null,
 };
@@ -304,6 +302,47 @@ test("keeps setup reachable after an interrupted first install", async () => {
   await user.click(card.getByRole("button", { name: "Install service" }));
   expect(setup).toHaveBeenCalledOnce();
 });
+
+test.each([
+  { registration: "not_installed", installationStage: "registering" },
+  { registration: "installed", installationStage: "registration_dispatching" },
+] as const)(
+  "routes unfinished $installationStage through setup",
+  async ({ registration, installationStage }) => {
+    const user = userEvent.setup();
+    vi.spyOn(opsApi, "inspect").mockResolvedValue({
+      outcome: "succeeded",
+      components: {
+        ...runningManagedService,
+        installationStage,
+        registration,
+        manager: "inactive",
+        liveness: "unreachable",
+        managerOwnership: registration === "installed" ? "owned" : "not_loaded",
+      },
+    });
+    const setup = vi.fn();
+    render(
+      <ServiceAgentWorkspace
+        state={state}
+        language="en"
+        onState={vi.fn()}
+        onOpenExistingServer={vi.fn()}
+        onDeployLocal={setup}
+        onServiceOperation={vi.fn()}
+      />,
+    );
+    const card = within(screen.getByRole("region", { name: "Local service" }));
+    await card.findByText(
+      registration === "installed" ? "Stopped" : "Unregistered",
+    );
+    expect(card.queryByRole("button", { name: "More actions" })).toBeNull();
+    expect(card.queryByRole("button", { name: "Register service" })).toBeNull();
+    expect(card.queryByRole("button", { name: "Repair service" })).toBeNull();
+    await user.click(card.getByRole("button", { name: "Install service" }));
+    expect(setup).toHaveBeenCalledOnce();
+  },
+);
 
 test("retries login startup detection on focus after a transient failure", async () => {
   const user = userEvent.setup();
@@ -1210,7 +1249,6 @@ test("reads back persisted local models in real mode and deduplicates managed lo
         endpoint: "http://localhost:8000/",
         authentication: "unauthenticated_loopback",
         caPem: null,
-        compatibility: null,
         credentialState: "not_required",
       },
       ...state.profiles,

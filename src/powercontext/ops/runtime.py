@@ -405,6 +405,8 @@ class Ops:
         identity = None
         candidate_values: dict[str, str] | None = None
         if operation in {"register", "start", "restart", "config_apply"}:
+            if self.installer is not None:
+                self.installer.require_completed_installation(self)
             identity = asdict(self._configuration(snapshot).identity)
             if not Path(self.target.python_executable).is_file():
                 raise OpsError("runtime_damaged")

@@ -45,10 +45,9 @@ export const subscribeOpsProgress = (receive: (event: OpsProgress) => void) =>
 
 /** Fixed Ops v1 operations and explicit setup handoff; executable, binding and complete plans remain native. */
 export const opsApi = {
-  connect: (generation: number, startupOperationId?: string) =>
+  connect: (generation: number) =>
     invoke<DesktopState>("connect_local_server", {
       generation,
-      startupOperationId,
     }),
   references: () => invoke<OpsReferences>("ops_references"),
   inspect: () => invoke<OpsInspectionReply>("ops_inspect"),

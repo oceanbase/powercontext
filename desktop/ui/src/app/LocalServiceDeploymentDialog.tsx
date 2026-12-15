@@ -40,6 +40,7 @@ import type {
   OpsPreflightReply,
   OpsServicePhase,
 } from "../generated/ipc";
+import { protocolLabel } from "./local-model-messages";
 import { opsApi, subscribeOpsProgress } from "../shared/ops";
 import { ErrorFeedback } from "./ErrorFeedback";
 import type { Language } from "./messages";
@@ -76,6 +77,7 @@ type Phase =
     }
   | {
       kind: "running";
+      plan: OpsPlanApproval;
       stage?: OpsServicePhase;
       cancelTarget?: OpsCancelInput;
       cancellation?: CancellationStatus;
@@ -103,6 +105,12 @@ const copy = {
       config_apply: "更改登录启动设置时，正在运行的服务可能短暂中断。",
       repair: "修复本机服务的运行时，保留已有配置和记忆数据。",
     },
+    modelSettings: "应用模型设置",
+    generation: "生成模型",
+    embedding: "嵌入模型",
+    clear: "清除配置",
+    dimensions: "向量维度",
+    noStart: "此计划不会启动服务。已停止的服务将保持停止。",
     review: "查看计划",
     checking: "正在检查本机服务…",
     running: "正在应用服务计划…",
@@ -187,6 +195,13 @@ const copy = {
       repair:
         "Repair the local service runtime while preserving configuration and memory data.",
     },
+    modelSettings: "Apply model settings",
+    generation: "Generation model",
+    embedding: "Embedding model",
+    clear: "Clear configuration",
+    dimensions: "Embedding dimensions",
+    noStart:
+      "This plan does not start the service. A stopped service will remain stopped.",
     review: "Review plan",
     checking: "Checking the local service…",
     running: "Applying the service plan…",
@@ -306,10 +321,7 @@ export function LocalServiceDeploymentDialog({
   getGeneration: () => number | undefined;
   captureRestartRecovery?: (endpoint: string) => RestoreScope | undefined;
   retainedRestart?: RefObject<LocalServiceRecovery | null>;
-  connect: (
-    generation: number,
-    startupOperationId?: string,
-  ) => Promise<boolean>;
+  connect: (generation: number) => Promise<boolean>;
   onVerified: () => void;
   returnFocus?: () => HTMLElement | null;
   onServiceChanged: () => void;
@@ -418,17 +430,14 @@ export function LocalServiceDeploymentDialog({
     );
   }
 
-  async function verify(
-    expectedGeneration: number | undefined,
-    startupOperationId?: string,
-  ) {
+  async function verify(expectedGeneration: number | undefined) {
     if (expectedGeneration === undefined) {
       setPhase({ kind: "connect_error", error: { code: "stale_context" } });
       return;
     }
     setPhase({ kind: "connecting" });
     try {
-      const connected = await connect(expectedGeneration, startupOperationId);
+      const connected = await connect(expectedGeneration);
       if (!mounted.current) return;
       if (!connected) setPhase({ kind: "connect" });
       else if (visible.current) onVerified();
@@ -465,11 +474,10 @@ export function LocalServiceDeploymentDialog({
     options: OpsOptions;
   }) {
     if (setup) return false;
-    if (previous.operation === "stop") return action.operation === "start";
     return (
-      previous.operation === "config_apply" &&
-      action.operation === "config_apply" &&
-      previous.options.startOnLogin !== action.options?.startOnLogin
+      previous.operation !== action.operation ||
+      (previous.operation === "config_apply" &&
+        previous.options.startOnLogin !== action.options?.startOnLogin)
     );
   }
 
@@ -498,12 +506,23 @@ export function LocalServiceDeploymentDialog({
       differsFromRequest(reference) &&
       reply.status?.executionState === "finished" &&
       canResume(reply) &&
-      ["failed", "partial_failure", "cancelled"].includes(reply.outcome) &&
-      reply.status.observation?.components?.maintenance !==
-        "configuration_switching"
+      ["failed", "partial_failure", "cancelled"].includes(reply.outcome)
     ) {
-      clearRestartRecovery(reference.operationId);
-      return "settled";
+      // A finished attempt can still own a partially committed configuration.
+      const current =
+        reference.operation === "config_apply"
+          ? await opsApi.inspect()
+          : undefined;
+      if (!mounted.current) return "closed";
+      if (
+        !current ||
+        (current.outcome === "succeeded" &&
+          current.components &&
+          current.components.maintenance !== "configuration_switching")
+      ) {
+        clearRestartRecovery(reference.operationId);
+        return "settled";
+      }
     }
     setPhase({ kind: "recover", recovery: { reference, reply, restoreScope } });
     return "unresolved";
@@ -533,7 +552,8 @@ export function LocalServiceDeploymentDialog({
               latest.operation,
             )
           : latest.operation === action.operation ||
-            (latest.operation === "stop" && action.operation === "start"))
+            // Ops keeps these two safety actions available during recovery.
+            !["stop", "remove_registration"].includes(action.operation))
           ? { ...latest, operation: latest.operation, options: latest.options }
           : undefined;
       if (reference && !setup) {
@@ -595,7 +615,11 @@ export function LocalServiceDeploymentDialog({
         onServiceChanged();
         if (result !== "succeeded" && differsFromRequest(reference)) {
           await prepareRequestedOperation();
-        } else if (result === "succeeded" && reference.operation === "repair") {
+        } else if (
+          result === "succeeded" &&
+          reference.operation === "repair" &&
+          !differsFromRequest(reference)
+        ) {
           await continueAfterRepair(recovery.restoreScope);
         } else if (result === "succeeded" && !setup) {
           await completeOperation(
@@ -665,7 +689,7 @@ export function LocalServiceDeploymentDialog({
       : mayInterruptService && plan.target.endpoint
         ? captureRestartRecovery?.(plan.target.endpoint)
         : undefined;
-    setPhase({ kind: "running" });
+    setPhase({ kind: "running", plan });
     let unlisten: (() => void) | undefined;
     try {
       unlisten = await subscribeOpsProgress((event) => {
@@ -697,20 +721,14 @@ export function LocalServiceDeploymentDialog({
       onServiceChanged();
       if (reply.outcome === "succeeded") {
         clearRestartRecovery(reply.operationId);
-        if (plan.operation === "repair")
+        if (plan.operation === "repair" && !differsFromRequest(plan))
           await continueAfterRepair(restoreScope);
         else if (!setup)
           await completeOperation(
             restoreScope,
             resume && differsFromRequest(plan),
           );
-        else if (visible.current)
-          await verify(
-            generation,
-            plan.operation === "install" || plan.operation === "start"
-              ? reply.operationId
-              : undefined,
-          );
+        else if (visible.current) await verify(generation);
         else setPhase({ kind: "connect" });
       } else if (
         plan.operation === "install" &&
@@ -745,11 +763,30 @@ export function LocalServiceDeploymentDialog({
   const cancelTarget =
     phase.kind === "running" ? phase.cancelTarget : undefined;
   const previous = phase.kind === "recover" ? phase.recovery.reference : null;
+  const displayed = phase.kind === "running" ? phase.plan : (plan ?? previous);
   const operation =
-    plan?.operation ??
-    previous?.operation ??
-    (setup ? "install" : action.operation);
-  const title = t.operation[setup ? "install" : operation];
+    displayed?.operation ?? (setup ? "install" : action.operation);
+  const config =
+    displayed?.operation === "config_apply" ? displayed.options : undefined;
+  const modelChange =
+    config &&
+    (config.generationModel ||
+      config.embeddingModel ||
+      config.generationClear ||
+      config.embeddingClear)
+      ? config
+      : undefined;
+  const operationLabel = modelChange ? t.modelSettings : t.operation[operation];
+  const title = setup ? t.operation.install : operationLabel;
+  const effect =
+    operation === "remove_registration" ||
+    (operation === "config_apply" && !modelChange)
+      ? t.intro[operation]
+      : plan?.effects.mayStart
+        ? t.starts
+        : modelChange
+          ? t.noStart
+          : t.keepsData;
   const failureCode = phase.kind === "operation_error" ? phase.code : null;
   const failureHint =
     failureCode === "port_conflict"
@@ -808,6 +845,41 @@ export function LocalServiceDeploymentDialog({
                 />
               </label>
             )}
+          {modelChange && (
+            <dl className="grid gap-2">
+              {[
+                [
+                  t.generation,
+                  modelChange.generationClear
+                    ? t.clear
+                    : modelChange.generationModel,
+                  modelChange.generationBaseUrl,
+                  modelChange.generationProtocol &&
+                    protocolLabel(modelChange.generationProtocol, language),
+                ],
+                [
+                  t.embedding,
+                  modelChange.embeddingClear
+                    ? t.clear
+                    : modelChange.embeddingModel,
+                  modelChange.embeddingBaseUrl,
+                  modelChange.embeddingProtocol &&
+                    protocolLabel(modelChange.embeddingProtocol, language),
+                ],
+                [t.dimensions, modelChange.embeddingDimension],
+              ].map(
+                ([label, value, endpoint, protocol]) =>
+                  value && (
+                    <div key={label} className="grid gap-1">
+                      <dt className="text-muted-foreground">{label}</dt>
+                      <dd className="break-all">{value}</dd>
+                      {endpoint && <dd className="break-all">{endpoint}</dd>}
+                      {protocol && <dd>{protocol}</dd>}
+                    </div>
+                  ),
+              )}
+            </dl>
+          )}
           {plan && (
             <>
               {phase.kind === "review" && phase.continuation?.afterRepair && (
@@ -820,7 +892,14 @@ export function LocalServiceDeploymentDialog({
                   [t.data, plan.target.dataDir],
                   [t.runtime, plan.target.pythonExecutable],
                   [t.configuration, plan.target.envFile],
-                  [t.login, plan.target.startOnLogin ? t.enabled : t.disabled],
+                  [
+                    t.login,
+                    modelChange
+                      ? undefined
+                      : plan.target.startOnLogin
+                        ? t.enabled
+                        : t.disabled,
+                  ],
                 ].map(
                   ([label, value]) =>
                     value && (
@@ -831,14 +910,7 @@ export function LocalServiceDeploymentDialog({
                     ),
                 )}
               </dl>
-              <p>
-                {operation === "remove_registration" ||
-                operation === "config_apply"
-                  ? t.intro[operation]
-                  : plan.effects.mayStart
-                    ? t.starts
-                    : t.keepsData}
-              </p>
+              <p>{effect}</p>
             </>
           )}
           {progress && (
@@ -944,7 +1016,7 @@ export function LocalServiceDeploymentDialog({
                   void apply(plan, phase.resume, phase.continuation);
               }}
             >
-              {t.operation[operation]}
+              {operationLabel}
             </Button>
           )}
           {(phase.kind === "connect" || phase.kind === "connect_error") && (
