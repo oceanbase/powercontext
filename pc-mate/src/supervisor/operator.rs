@@ -45,6 +45,20 @@ impl WorktreeOperator {
         Some(next)
     }
 
+    /// Put a delegation back at the front because no run slot was free.
+    ///
+    /// `take` also marks the work item as running; that mark is removed here so the item stays
+    /// eligible for the next free slot.
+    pub fn requeue_front(&self, (work_item, delegation): (WorkItem, Delegation)) {
+        self.running
+            .lock()
+            .expect("running work")
+            .remove(&work_item.id);
+        if let Ok(mut queued) = self.queued.lock() {
+            queued.push_front((work_item, delegation));
+        }
+    }
+
     pub fn has_work_for(&self, work_item_id: &str) -> bool {
         let queued = self.queued.lock().expect("operator queue");
         queued.iter().any(|(item, _)| item.id == work_item_id)

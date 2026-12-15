@@ -19,7 +19,9 @@ use pc_gateway_core::{
     LifecycleStopReason, ManagedCall, ManagedOutcome, ModelSendState, RequestControl,
     TurnCounterSnapshot,
 };
-use pc_gateway_evidence::{BufferedEvidenceSink, NoopEvidenceSink};
+use pc_gateway_evidence::{
+    BufferedEvidenceSink, CallEvidence, EvidenceSink, NoopEvidenceSink, PrepareResult,
+};
 use pc_gateway_protocol::{
     CanonicalMessage, CanonicalRequest, OutputLimits, RenderedPayload, Role, WireRenderer,
 };
@@ -253,6 +255,7 @@ fn raw_response() -> SendOutcome {
 
 fn result(phase: CheckPhase, decision: CheckDecision, reasons: &[&str]) -> ContextCheckResult {
     ContextCheckResult {
+        early_release: false,
         schema: pc_gateway_types::CONTEXT_CHECK_SCHEMA.into(),
         phase,
         decision,
@@ -274,6 +277,7 @@ fn result(phase: CheckPhase, decision: CheckDecision, reasons: &[&str]) -> Conte
 
 fn call() -> ManagedCall {
     ManagedCall {
+        live: None,
         degrade_policy: pc_gateway_core::DegradePolicy::Pause,
         scope_id: "project:test".into(),
         target_profile: "openai:test".into(),
@@ -1341,6 +1345,41 @@ async fn core_unavailable_never_sends_without_a_bound_target() {
 }
 
 #[tokio::test]
+async fn disambiguation_stays_gated_when_main_call_allows_passthrough() {
+    let (executor, renderer, transport, gate) = harness(
+        vec![
+            Err(GateError::GateUnavailable("temporarily unavailable".into())),
+            Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
+            Ok(result(CheckPhase::BeforeRelease, CheckDecision::Allow, &[])),
+        ],
+        vec![raw_response()],
+        2,
+    );
+    let mut request = call();
+    request.degrade_policy = pc_gateway_core::DegradePolicy::PassthroughWithoutMemory;
+    request.inject_context = true;
+    let outcome = executor
+        .with_context_disambiguation(true)
+        .run(
+            request_control(),
+            request,
+            &RendererRef(renderer.clone()),
+            &NoopEvidenceSink,
+        )
+        .await;
+    assert!(matches!(
+        outcome,
+        ManagedOutcome::Released { status: 200, .. }
+    ));
+    assert_eq!(*gate.prepare_queries.lock().unwrap(), ["hello"]);
+    let sends = transport.sends.lock().unwrap();
+    assert_eq!(sends.len(), 1);
+    let body: serde_json::Value = serde_json::from_slice(&sends[0]).unwrap();
+    assert_eq!(body["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(body["messages"][0]["content"], "hello");
+}
+
+#[tokio::test]
 async fn blocked_check_never_sends() {
     let (executor, renderer, transport, _g) = harness(
         vec![Ok(result(
@@ -1920,6 +1959,7 @@ async fn expired_send_verdict_never_sends() {
     // reviewer 探针：valid_until 已过期 → 不发送（P1-4）。
     let (executor, renderer, transport, _gate) = harness(
         vec![Ok(ContextCheckResult {
+            early_release: false,
             valid_until: "2000-01-01T00:00:00Z".into(), // 已过期
             ..result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])
         })],
@@ -1988,6 +2028,7 @@ async fn release_expired_after_capture_withholds() {
         vec![
             Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
             Ok(ContextCheckResult {
+                early_release: false,
                 valid_until: "2000-01-01T00:00:00Z".into(), // release 过期
                 ..result(CheckPhase::BeforeRelease, CheckDecision::Allow, &[])
             }),
@@ -2019,6 +2060,7 @@ async fn empty_valid_until_never_sends() {
     // parse_rfc3339_ms("") → None → unwrap_or(0) → now >= 0 → AdmissionExpired。
     let (executor, renderer, transport, _gate) = harness(
         vec![Ok(ContextCheckResult {
+            early_release: false,
             valid_until: "".into(), // 空字符串 = Core 侧字段缺失或被中间层改写
             ..result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])
         })],
@@ -2046,6 +2088,7 @@ async fn malformed_valid_until_never_sends() {
     for bad in ["2026-10-28 09:55:06+00:00", "not-a-date", "@@@"] {
         let (executor, renderer, transport, _gate) = harness(
             vec![Ok(ContextCheckResult {
+                early_release: false,
                 valid_until: bad.into(),
                 ..result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])
             })],
@@ -2085,6 +2128,7 @@ async fn capture_duration_expires_deadline_withholds_release() {
             // 我们模拟：valid_until = now（恰好等于 now，check 时 now >= deadline 为 false，
             // capture 后 now >= deadline 为 true——由于时间流逝）。
             Ok(ContextCheckResult {
+                early_release: false,
                 valid_until: chrono_now_rfc3339_plus_ms(0), // 立即过期
                 ..result(CheckPhase::BeforeRelease, CheckDecision::Allow, &[])
             }),
@@ -2276,6 +2320,7 @@ async fn allow_with_incomplete_coverage_pauses() {
     // Without an explicit non-enforcing configuration, incomplete coverage pauses.
     let (executor, renderer, transport, _gate) = harness(
         vec![Ok(ContextCheckResult {
+            early_release: false,
             coverage: pc_gateway_types::ContextCheckCoverage {
                 profile: "text-and-tools.v1".into(),
                 complete: false, // ← 不完整覆盖
@@ -2305,6 +2350,7 @@ async fn allow_without_binding_pauses() {
     // allow 但 binding 为空 → 畸形 → 必须暂停（不得用 missing-binding 替代）。
     let (executor, renderer, transport, _gate) = harness(
         vec![Ok(ContextCheckResult {
+            early_release: false,
             binding: None, // ← 缺失许可凭证
             ..result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])
         })],
@@ -2358,6 +2404,7 @@ async fn allow_with_wrong_schema_pauses() {
     // schema 不是 powercontext.context-check.v1 → 畸形对端。
     let (executor, renderer, transport, _gate) = harness(
         vec![Ok(ContextCheckResult {
+            early_release: false,
             schema: "evil-schema-v99".into(),
             ..result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])
         })],
@@ -2386,6 +2433,7 @@ async fn release_allow_with_incomplete_coverage_pauses() {
         vec![
             Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
             Ok(ContextCheckResult {
+                early_release: false,
                 coverage: pc_gateway_types::ContextCheckCoverage {
                     profile: "text-and-tools.v1".into(),
                     complete: false,
@@ -2416,7 +2464,7 @@ async fn release_allow_with_incomplete_coverage_pauses() {
 async fn core_rejection_never_sends() {
     // Core 明确拒绝时没有准入，不得发送。
     let (executor, renderer, transport, _gate) = harness(
-        vec![Err(GateError::GateRejected(403))],
+        vec![Err(GateError::GateRejected(403.into()))],
         vec![raw_response()],
         2,
     );
@@ -2968,6 +3016,46 @@ async fn evidence_records_the_turn_kind_for_chat_and_responses_requests() {
         .map(|call| call.prepare_skipped)
         .collect();
     assert_eq!(skipped, vec![false, true, true, true, true]);
+}
+
+#[tokio::test]
+async fn cold_tool_continuation_records_one_prepare_skip() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct PrepareEvidence {
+        calls: BufferedEvidenceSink,
+        skipped: AtomicUsize,
+    }
+
+    impl EvidenceSink for PrepareEvidence {
+        fn record_call(&self, call: &CallEvidence) {
+            self.calls.record_call(call);
+        }
+
+        fn record_prepare(&self, result: PrepareResult) {
+            if matches!(result, PrepareResult::Skipped) {
+                self.skipped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    let (executor, renderer, _transport, gate) = harness(allow_runs(1), vec![raw_response()], 2);
+    let evidence = PrepareEvidence::default();
+    let mut continuation = tool_loop_call("hello", 1, false);
+    continuation.conversation_id = Some("cold-tool-turn".into());
+    executor
+        .run(
+            request_control(),
+            continuation,
+            &RendererRef(renderer.clone()),
+            &evidence,
+        )
+        .await;
+
+    assert!(gate.prepare_queries.lock().unwrap().is_empty());
+    assert!(evidence.calls.calls()[0].prepare_skipped);
+    assert_eq!(evidence.skipped.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]
@@ -3609,6 +3697,7 @@ fn allow_runs_with_fresh_release_bindings(n: usize) -> Vec<Result<ContextCheckRe
             [
                 Ok(result(CheckPhase::BeforeSend, CheckDecision::Allow, &[])),
                 Ok(ContextCheckResult {
+                    early_release: false,
                     binding: Some(format!("release-{i}")),
                     ..result(CheckPhase::BeforeRelease, CheckDecision::Allow, &[])
                 }),
@@ -3811,7 +3900,7 @@ async fn a_capture_conflict_is_recorded_without_blocking_release() {
     let (executor, renderer, _transport, gate) =
         harness(allow_runs(1), vec![chat_final_response("done again")], 2);
     // Core 对同一 Source ID 的不同内容返回 409 source_conflict。
-    *gate.capture_error.lock().unwrap() = Some(GateError::GateRejected(409));
+    *gate.capture_error.lock().unwrap() = Some(GateError::GateRejected(409.into()));
     let evidence = BufferedEvidenceSink::new();
     let mut c = tool_loop_call("fix the bug", 1, false);
     c.inject_context = false;
@@ -4535,6 +4624,7 @@ async fn rendered_capacity_includes_prepared_context_and_replay() {
             .run(
                 control,
                 ManagedCall {
+                    live: None,
                     degrade_policy: pc_gateway_core::DegradePolicy::Pause,
                     inject_context: true,
                     conversation_id: Some("capacity-test".into()),
@@ -5289,7 +5379,7 @@ async fn degraded_send_carries_no_injected_memory() {
 async fn gate_rejected_does_not_degrade() {
     // P2：Core 可达但返回 401/403/422（明确拒绝）→ 不降级（不是"不可达"）。
     let (executor, renderer, transport, _gate) = harness(
-        vec![Err(GateError::GateRejected(403))],
+        vec![Err(GateError::GateRejected(403.into()))],
         vec![raw_response()],
         2,
     );

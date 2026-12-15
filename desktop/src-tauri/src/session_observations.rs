@@ -55,6 +55,7 @@ pub enum ObservedOperation {
     GetDefaultScope,
     GetStats,
     RememberMemory,
+    ListAtomicMemories,
     SearchMemory,
     GetArtifactRevision,
 }
@@ -72,6 +73,7 @@ impl ObservedOperation {
             Self::GetDefaultScope => "get_default_scope",
             Self::GetStats => "get_stats",
             Self::RememberMemory => "remember_memory",
+            Self::ListAtomicMemories => "list_atomic_memories",
             Self::SearchMemory => "search_memory",
             Self::GetArtifactRevision => "get_artifact_revision",
         }
@@ -315,6 +317,7 @@ impl SessionObservations {
                     ObservedOperation::GetDefaultScope,
                     ObservedOperation::GetStats,
                     ObservedOperation::RememberMemory,
+                    ObservedOperation::ListAtomicMemories,
                     ObservedOperation::SearchMemory,
                     ObservedOperation::GetArtifactRevision,
                 ],
@@ -324,6 +327,7 @@ impl SessionObservations {
                     ObservedOperation::GetDefaultScope,
                     ObservedOperation::GetStats,
                     ObservedOperation::RememberMemory,
+                    ObservedOperation::ListAtomicMemories,
                     ObservedOperation::SearchMemory,
                     ObservedOperation::GetArtifactRevision,
                 ],

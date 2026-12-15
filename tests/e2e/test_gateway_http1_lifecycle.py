@@ -67,9 +67,10 @@ def gateway_binary():
 class _Provider(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, protocol):
+    def __init__(self, protocol, reply=None):
         super().__init__(("127.0.0.1", 0), _ProviderHandler)
         self.protocol = protocol
+        self.reply = reply
         self.lock = Lock()
         self.sends = 0
         self.hold = False
@@ -98,10 +99,11 @@ class _ProviderHandler(BaseHTTPRequestHandler):
         if hold:
             provider.received.set()
             assert provider.release.wait(provider.hold_timeout), "test did not release the remote provider"
+        content = provider.reply(request) if provider.reply else "已检查"
         body = json.dumps(
             {
                 "model": "test",
-                "choices": [{"message": {"role": "assistant", "content": "已检查"}, "finish_reason": "stop"}],
+                "choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
             }
             if provider.protocol == "openai-chat"
             else {
@@ -115,7 +117,7 @@ class _ProviderHandler(BaseHTTPRequestHandler):
                         "id": "msg-local",
                         "role": "assistant",
                         "status": "completed",
-                        "content": [{"type": "output_text", "text": "已检查", "annotations": []}],
+                        "content": [{"type": "output_text", "text": content, "annotations": []}],
                     }
                 ],
             },
@@ -151,7 +153,7 @@ class _ProviderHandler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def _gateway(binary, directory, uds, upstream, scope):
+def _gateway(binary, directory, uds, upstream, scope, *, disambiguation=False):
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
         address = reserved.getsockname()
@@ -168,6 +170,8 @@ def _gateway(binary, directory, uds, upstream, scope):
         "PC_GATEWAY_INJECTION": "off",
         "PC_GATEWAY_MAX_CONCURRENT": "1",
     })
+    if disambiguation:
+        environment.update(PC_GATEWAY_INJECTION="on", PC_GATEWAY_CONTEXT_DISAMBIGUATION="on", PC_GATEWAY_STEERING="off")
     log = directory / "gateway.log"
     with log.open("w", encoding="utf-8") as output:
         process = subprocess.Popen(
@@ -210,6 +214,85 @@ def _recovered(client, path, body):
             return response
         assert time.monotonic() < deadline, response.text
         time.sleep(0.01)
+
+
+@pytest.mark.parametrize(
+    ("protocol", "route", "items", "limit"),
+    [
+        ("openai-chat", "chat/completions", "messages", "max_tokens"),
+        ("openai-chat", "chat/completions", "messages", "max_completion_tokens"),
+        ("openai-responses", "responses", "input", "max_output_tokens"),
+    ],
+)
+def test_disambiguation_respects_enforcing_core_output_limit(
+    tmp_path, short_tmp_path, gateway_binary, protocol, route, items, limit
+):
+    calls = []
+
+    def reply(request):
+        calls.append(request)
+        if len(request[items]) > 1:
+            return '{"recall":false,"query":null}'
+        return "Done."
+
+    with _Provider(protocol, reply) as provider:
+        worker = Thread(target=provider.serve_forever)
+        worker.start()
+        endpoint = f"http://127.0.0.1:{provider.server_port}/provider"
+        environment = _environment(tmp_path)
+        environment["POWERCONTEXT_SERVER_INFERENCE"] = json.dumps({
+            "protection": {
+                "mode": "enforcing",
+                "targets": {
+                    "model": {
+                        "endpoint": endpoint,
+                        "model": "test",
+                        "protocol": protocol,
+                        "context_window_tokens": 65536,
+                        "max_output_tokens": 256,
+                        "validated_utf8_token_bound": True,
+                    }
+                },
+            }
+        })
+        uds = short_tmp_path / "core.sock"
+        try:
+            with _running_server(tmp_path, uds, environment) as (_, core):
+                created = core.post(
+                    "/v1/scopes",
+                    json={
+                        "title": "Gateway recall budget",
+                        "summary": "Validate auxiliary admission during recall",
+                        "idempotency_key": "recall-budget",
+                    },
+                )
+                assert created.status_code == 201, created.text
+                scope = created.json()["scope_id"]
+                granted = core.post(
+                    "/v1/access/bindings/create",
+                    json={
+                        "subject": {"type": "service", "id": "server-token"},
+                        "resource": {"type": "scope", "scope_id": scope},
+                        "role": "scope.contributor",
+                        "idempotency_key": "gateway-recall-contributor",
+                    },
+                )
+                assert granted.status_code == 201, granted.text
+                with _gateway(gateway_binary, tmp_path, uds, endpoint, scope, disambiguation=True) as (_, client, _):
+                    body = {"model": "test", limit: 256, items: [{"role": "user", "content": "Continue."}]}
+                    if protocol == "openai-responses":
+                        body["store"] = False
+                    response = client.post(
+                        f"/gateway/v1/{route}", headers={"Authorization": f"Bearer {_KEY}"}, json=body
+                    )
+                    assert response.is_success, response.text
+                    assert [call[limit] for call in calls] == [256, 256]
+                    assert len(calls[0][items]) == 2
+                    assert calls[1][items] == body[items]
+                    assert "Done." in response.text
+        finally:
+            provider.shutdown()
+            worker.join()
 
 
 @pytest.mark.parametrize("protocol", ["openai-chat", "openai-responses"])

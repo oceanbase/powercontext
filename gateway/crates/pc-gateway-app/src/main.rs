@@ -35,10 +35,14 @@ mod evidence_body;
 mod evidence_diagnostics;
 mod ingress;
 mod link;
+mod metrics;
 mod middleware;
+mod models;
+mod otlp;
 mod proxy;
 mod shutdown;
 mod steering;
+mod telemetry;
 
 use crate::link::CoreLink;
 use axum::routing::{get, post};
@@ -55,6 +59,7 @@ pub struct AppState {
     /// 单一执行器；线格式渲染器按请求格式传入（同格式进出）。
     pub executor: Arc<Executor<CoreLink, GatewayTransport>>,
     pub evidence: Arc<dyn EvidenceSink>,
+    telemetry: Arc<telemetry::Telemetry>,
     pub chat_profile_name: String,
     pub responses_profile_name: Option<String>,
     pub upstream_chat: String,
@@ -63,6 +68,8 @@ pub struct AppState {
     pub upstream_responses_api_key: String,
     pub subscription: Option<pc_gateway_auth::SubscriptionAuth>,
     pub api_key: Option<String>,
+    /// Explicit OpenAI-compatible upstream for `GET /gateway/v1/models`.
+    pub(crate) models_upstream: Option<models::ModelsUpstream>,
     /// 是否调 prepare 注入上下文（默认关）。
     pub injection: Injection,
     /// Responses 入口是否注入：默认跟随 injection，
@@ -232,11 +239,16 @@ async fn main() {
         .unwrap_or(("http://127.0.0.1:9000/v1/chat/completions", ""));
     // Compatible mode preserves deployment URLs even with a capable Core.
     // Only explicit required mode uses Core as the ordinary destination source.
-    let upstream_chat = std::env::var("PC_GATEWAY_UPSTREAM_URL_CHAT")
+    let explicit_chat_url = std::env::var("PC_GATEWAY_UPSTREAM_URL_CHAT")
         .or_else(|_| std::env::var("PC_GATEWAY_UPSTREAM_URL"))
-        .unwrap_or_else(|_| default_chat.into());
-    let upstream_responses = std::env::var("PC_GATEWAY_UPSTREAM_URL_RESPONSES")
-        .unwrap_or_else(|_| default_responses.into());
+        .ok();
+    let explicit_responses_url = std::env::var("PC_GATEWAY_UPSTREAM_URL_RESPONSES").ok();
+    let upstream_chat = explicit_chat_url
+        .clone()
+        .unwrap_or_else(|| default_chat.into());
+    let upstream_responses = explicit_responses_url
+        .clone()
+        .unwrap_or_else(|| default_responses.into());
     if let Some(kind) = subscription_kind {
         let valid = (!upstream_responses.is_empty() || !upstream_chat.is_empty())
             && (upstream_responses.is_empty() || kind.validate_target(&upstream_responses).is_ok())
@@ -283,6 +295,11 @@ async fn main() {
             eprintln!("{reason}");
             std::process::exit(2);
         });
+    let context_disambiguation = feature_switch("PC_GATEWAY_CONTEXT_DISAMBIGUATION", false)
+        .unwrap_or_else(|reason| {
+            eprintln!("{reason}");
+            std::process::exit(2);
+        });
     // 显式关闭时不读取指令文件；开启时文件优先于内置文本，配置无效则拒绝启动。
     let steering = match if steering_enabled {
         steering::load(std::env::var("PC_GATEWAY_STEERING_FILE").ok().as_deref())
@@ -299,7 +316,7 @@ async fn main() {
     // stdout is reserved for body-free evidence JSONL; operational tracing uses stderr.
     let evidence: Arc<dyn EvidenceSink> =
         if matches!(std::env::var("PC_GATEWAY_EVIDENCE").as_deref(), Ok("off")) {
-            tracing::info!("gateway evidence disabled; usage and call coverage unavailable");
+            tracing::info!("gateway evidence disabled; JSONL output is off");
             Arc::new(NoopEvidenceSink)
         } else {
             match JsonEvidenceSink::new(
@@ -395,6 +412,39 @@ async fn main() {
             "PC_GATEWAY_PREFIX_EXTRACTION=on is not in effect: with a subscription it needs codex and a Core confirmed as non-enforcing; turns use normal extraction"
         );
     }
+    let upstream_chat_api_key = std::env::var("PC_GATEWAY_UPSTREAM_API_KEY_CHAT")
+        .or_else(|_| std::env::var("PC_GATEWAY_UPSTREAM_API_KEY"))
+        .unwrap_or_default();
+    let upstream_responses_api_key = std::env::var("PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES")
+        .or_else(|_| std::env::var("PC_GATEWAY_UPSTREAM_API_KEY"))
+        .unwrap_or_default();
+    let models_client = {
+        let builder = match &upstream_proxy {
+            Some(Some(proxy)) => reqwest::Client::builder().no_proxy().proxy(proxy.clone()),
+            Some(None) => reqwest::Client::builder().no_proxy(),
+            None => reqwest::Client::builder(),
+        };
+        builder
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .http1_only()
+            .pool_max_idle_per_host(0)
+            .timeout(Duration::from_secs(30))
+            .build()
+            .expect("models HTTP client build")
+    };
+    let models_upstream = (!target_binding_required && subscription_kind.is_none())
+        .then(|| {
+            models::ModelsUpstream::new(
+                explicit_chat_url.as_deref(),
+                explicit_responses_url.as_deref(),
+                &upstream_chat_api_key,
+                &upstream_responses_api_key,
+                models_client,
+            )
+        })
+        .flatten();
+
     let mut http_transport = ReqwestTransport::new(Duration::from_secs(120));
     if let Some(proxy) = upstream_proxy {
         http_transport = http_transport.with_proxy(proxy);
@@ -413,6 +463,16 @@ async fn main() {
             .then(|| std::env::var_os("CLAUDE_CLI_EXECUTABLE").unwrap_or_else(|| "claude".into())),
     );
 
+    let exporter = otlp::Exporter::from_env().await;
+    let logs = if std::env::var("PC_GATEWAY_EVIDENCE").as_deref() == Ok("off") {
+        None
+    } else {
+        let logs = otlp::LogExporter::from_env().await;
+        if logs.is_none() && std::env::var("PC_GATEWAY_OTLP_LOGS").as_deref() == Ok("on") {
+            tracing::warn!("gateway OTLP evidence exporter unavailable");
+        }
+        logs
+    };
     // v1.6.0 用单一 profile 同时服务 chat/responses；缺省时 Responses 复用 chat profile，
     // 避免升级后 Responses 路由被 501 关闭。
     let chat_profile_name =
@@ -439,8 +499,17 @@ async fn main() {
                     .and_then(|caps| caps.limits.atomic_memory_input_tokens),
             ))
             .with_capture_batch_limit(capture_batch)
+            .with_context_disambiguation(context_disambiguation && subscription_kind.is_none())
             .with_target_binding(target_binding_required)
             .with_core_enforcement(capabilities.as_ref().is_none_or(|caps| caps.enforcing)),
+        ),
+        telemetry: Arc::new(
+            telemetry::Telemetry::new(evidence.clone(), exporter.clone(), logs.clone())
+                .with_context_disambiguation(context_disambiguation && subscription_kind.is_none())
+                .with_session_evidence(
+                    std::env::var("PC_GATEWAY_SESSION_EVIDENCE").as_deref() == Ok("on")
+                        && std::env::var("PC_GATEWAY_EVIDENCE").as_deref() != Ok("off"),
+                ),
         ),
         evidence,
         chat_profile_name,
@@ -448,13 +517,10 @@ async fn main() {
         upstream_chat,
         upstream_responses,
         subscription,
-        upstream_chat_api_key: std::env::var("PC_GATEWAY_UPSTREAM_API_KEY_CHAT")
-            .or_else(|_| std::env::var("PC_GATEWAY_UPSTREAM_API_KEY"))
-            .unwrap_or_default(),
-        upstream_responses_api_key: std::env::var("PC_GATEWAY_UPSTREAM_API_KEY_RESPONSES")
-            .or_else(|_| std::env::var("PC_GATEWAY_UPSTREAM_API_KEY"))
-            .unwrap_or_default(),
+        upstream_chat_api_key,
+        upstream_responses_api_key,
         api_key,
+        models_upstream,
         injection: injection_mode(
             std::env::var("PC_GATEWAY_INJECTION").ok().as_deref(),
             std::env::var("PC_GATEWAY_CORE_UDS").is_ok(),
@@ -502,6 +568,18 @@ async fn main() {
         deadlines
     })
     .await;
+    tokio::join!(
+        async {
+            if let Some(exporter) = exporter {
+                exporter.shutdown().await;
+            }
+        },
+        async {
+            if let Some(logs) = logs {
+                logs.shutdown().await;
+            }
+        },
+    );
     let totals = executor.turn_counters();
     tracing::info!(
         user_turn = totals.user_turn,
@@ -590,7 +668,7 @@ fn classify_access_probe(
     use pc_gateway_core::GateError;
     let value = match result {
         Ok(value) => value,
-        Err(GateError::GateRejected(404)) => {
+        Err(GateError::GateRejected(rejection)) if rejection.status == 404 => {
             tracing::warn!("Core access principal endpoint is not available (HTTP 404)");
             return TargetBinding::Unavailable;
         }
@@ -598,8 +676,11 @@ fn classify_access_probe(
             tracing::warn!("Core access principal probe unavailable");
             return TargetBinding::Unverified;
         }
-        Err(GateError::GateRejected(status)) => {
-            tracing::warn!("Core access principal probe rejected (HTTP {status})");
+        Err(GateError::GateRejected(rejection)) => {
+            tracing::warn!(
+                "Core access principal probe rejected (HTTP {})",
+                rejection.status
+            );
             return TargetBinding::Unverified;
         }
         Err(GateError::Malformed(_)) => {
@@ -626,10 +707,14 @@ fn classify_access_probe(
 
 /// Default-on feature switches reject misspellings instead of silently enabling a feature.
 fn default_on(name: &str) -> Result<bool, String> {
+    feature_switch(name, true)
+}
+
+fn feature_switch(name: &str, default: bool) -> Result<bool, String> {
     match std::env::var(name) {
         Ok(value) if value == "on" => Ok(true),
         Ok(value) if value == "off" => Ok(false),
-        Err(std::env::VarError::NotPresent) => Ok(true),
+        Err(std::env::VarError::NotPresent) => Ok(default),
         _ => Err(format!("{name} must be on or off")),
     }
 }
@@ -651,7 +736,11 @@ fn subscription_from_env(
 }
 
 fn router(state: Arc<AppState>, proxy_state: proxy::ProxyState) -> Router {
-    Router::new()
+    let mut routes = Router::new().route("/gateway/metrics", get(telemetry::scrape));
+    if !proxy_state.forwards_to_core() {
+        routes = routes.route("/metrics", get(telemetry::scrape));
+    }
+    routes
         .route("/healthz", get(healthz))
         .route(
             "/gateway/v1/chat/completions",
@@ -659,6 +748,9 @@ fn router(state: Arc<AppState>, proxy_state: proxy::ProxyState) -> Router {
         )
         .route("/gateway/v1/responses", post(ingress::responses))
         .route("/gateway/v1/extract", post(ingress::extract))
+        .route("/gateway/v1/models", get(models::list))
+        .route("/v1/models", get(models::list))
+        .route("/models", get(models::list))
         .fallback(proxy::fallback)
         .with_state((state, proxy_state))
 }
@@ -830,7 +922,7 @@ mod target_binding_tests {
     #[test]
     fn missing_access_endpoint_is_a_confirmed_absence() {
         assert_eq!(
-            classify_access_probe(Err(GateError::GateRejected(404))),
+            classify_access_probe(Err(GateError::GateRejected(404.into()))),
             TargetBinding::Unavailable
         );
     }
@@ -838,9 +930,9 @@ mod target_binding_tests {
     #[test]
     fn failed_discovery_of_an_advertised_capability_is_unverified() {
         for error in [
-            GateError::GateRejected(401),
-            GateError::GateRejected(403),
-            GateError::GateRejected(503),
+            GateError::GateRejected(401.into()),
+            GateError::GateRejected(403.into()),
+            GateError::GateRejected(503.into()),
             GateError::GateUnavailable("Core RPC transport failed".into()),
             GateError::Malformed("decode access principal".into()),
         ] {

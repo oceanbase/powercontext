@@ -116,6 +116,21 @@ impl ReviewResult {
     }
 }
 
+/// The outcome a run left behind when it wrote no file.
+///
+/// The agent is asked to report in `.pc-mate/outcome.json`. A run that said the report in its
+/// last words instead still carries the structured fields - a follow-up, a question - and they
+/// are read from there before they are given up. The second value says whether that happened,
+/// so the caller can say so in the log.
+pub fn from_text_when_spoken(text: &str, ok: bool) -> (ReviewResult, bool) {
+    match parse(text) {
+        Ok(outcome) if !outcome.is_empty() || outcome.followup_after_seconds.is_some() => {
+            (outcome, true)
+        }
+        _ => (ReviewResult::from_text(text, ok), false),
+    }
+}
+
 /// Read the outcome a run wrote in its worktree.
 ///
 /// A worktree without the file has no outcome; the caller decides what that means.
@@ -181,6 +196,34 @@ mod tests {
     fn an_outcome_written_inside_a_json_block_is_still_read() {
         let outcome = parse("Here is the result:\n```json\n{\"summary\":\"Done.\"}\n```").unwrap();
         assert_eq!(outcome.summary, "Done.");
+    }
+
+    #[test]
+    fn a_report_spoken_in_the_last_words_keeps_its_follow_up() {
+        let (outcome, spoken) = from_text_when_spoken(
+            "Here is the result:\n```json\n{\"summary\":\"Done.\",\"followupAfterSeconds\":60}\n```",
+            true,
+        );
+        assert!(spoken, "the report was in the last words");
+        assert_eq!(outcome.followup_after_seconds, Some(60));
+        assert_eq!(outcome.summary, "Done.");
+    }
+
+    #[test]
+    fn prose_without_a_report_is_the_report() {
+        let (outcome, spoken) =
+            from_text_when_spoken("I fixed the parser.\n\nThe tests pass.", true);
+        assert!(!spoken, "there was no report to read");
+        assert_eq!(outcome.summary, "I fixed the parser.");
+        assert_eq!(outcome.followup_after_seconds, None);
+    }
+
+    #[test]
+    fn an_unrelated_json_object_in_the_last_words_is_not_a_report() {
+        let (outcome, spoken) =
+            from_text_when_spoken("I changed one file.\n\n{\"file\":\"src/lib.rs\"}", true);
+        assert!(!spoken, "an object that is not a report is not read as one");
+        assert_eq!(outcome.summary, "I changed one file.");
     }
 
     #[test]

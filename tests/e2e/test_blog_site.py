@@ -117,10 +117,20 @@ def test_exported_blog_and_original_pages() -> None:
     content = json.loads((WEBSITE / ".generated/blog.json").read_text(encoding="utf-8"))
     for language in ("en", "zh"):
         output = WEBSITE / "out" / language
-        listing = (output / "blog/index.html").read_text(encoding="utf-8")
-        assert f'<html lang="{language}"' in listing
-        for post in content[language]["posts"]:
-            _assert_exported_post(post, language, output, listing, content[language]["authors"])
+        posts = content[language]["posts"]
+        # The publishing contract puts ten posts on each listing page.
+        for start in range(0, max(1, len(posts)), 10):
+            page = start // 10 + 1
+            route = "blog/index.html" if page == 1 else f"blog/page/{page}/index.html"
+            listing = (output / route).read_text(encoding="utf-8")
+            assert f'<html lang="{language}"' in listing
+            expected_posts = posts[start : start + 10]
+            listed_slugs = {
+                post["slug"] for post in posts if re.search(rf'href="/{language}/blog/{post["slug"]}/?"', listing)
+            }
+            assert listed_slugs == {post["slug"] for post in expected_posts}
+            for post in expected_posts:
+                _assert_exported_post(post, language, output, listing, content[language]["authors"])
         for route in ("index.html", "docs/index.html", "benchmarks/index.html", "docs/changelog/index.html"):
             document = (output / route).read_text(encoding="utf-8")
             assert re.search(rf'href="/{language}/blog/?"', document)
@@ -138,14 +148,32 @@ def test_blog_language_is_consistent_in_text_examples_and_diagrams() -> None:
         "deepseek-harness-powercontext/dsh-web.png",
         "deepseek-harness-powercontext/plugin-list.png",
         "deepseek-harness-powercontext/pc-command.png",
+        *(
+            f"openclaw-powercontext-memory-handoff/{name}.png"
+            for name in (
+                "recall-new-session",
+                "pc-help",
+                "pc-status",
+                "pc-handoff-tools",
+                "second-session-recall",
+                "doctor-openclaw",
+            )
+        ),
         # The conference photograph and original demo footage are shared across locales.
         "xiaozhi-desktop/conference.jpg",
         "xiaozhi-desktop/dance.gif",
         "xiaozhi-desktop/fish.gif",
+        # The Lody session screenshot keeps its English interface in both editions.
+        "lody-powercontext-shared-memory/pi-session-reply.png",
         # Preserve the reviewed project screenshots, paired by interface language.
         *(
             f"magpie-gateway-powercontext-memory/{name}.{language}.png"
             for name in ("magpie-agents", "magpie-routing", "powercontext-memory", "powercontext-handoff")
+            for language in ("en", "zh")
+        ),
+        *(
+            f"lody-powercontext-shared-memory/{name}.{language}.png"
+            for name in ("connect-confirm", "connected")
             for language in ("en", "zh")
         ),
     }
@@ -161,7 +189,7 @@ def test_blog_language_is_consistent_in_text_examples_and_diagrams() -> None:
             for image in re.findall(r"!\[[^\]]*\]\(\.\./\.\./\.\./assets/blog/([^\s)]+)\)", markdown):
                 if image in original_images:
                     assert (ROOT / "docs/assets/blog" / image).is_file()
-                    if image.startswith("magpie-gateway-powercontext-memory/"):
+                    if re.search(r"\.(en|zh)\.png$", image):
                         assert image.endswith(f".{language}.png"), f"Wrong screenshot language: {source}: {image}"
                         counterpart = image.replace(f".{language}.png", f".{other}.png")
                         assert (ROOT / "docs/assets/blog" / counterpart).is_file()

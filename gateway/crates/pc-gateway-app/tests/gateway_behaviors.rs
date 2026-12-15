@@ -18,6 +18,7 @@ use axum::{
     body::Bytes,
     extract::State,
     http::{HeaderMap, Uri},
+    response::IntoResponse,
     routing::post,
     Json, Router,
 };
@@ -26,7 +27,10 @@ use std::{
     collections::{BTreeMap, VecDeque},
     path::Path,
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
@@ -73,12 +77,17 @@ struct Peers {
     sent: Mutex<Vec<(HeaderMap, Bytes)>>,
     checks: Mutex<Vec<Value>>,
     check_headers: Mutex<Vec<HeaderMap>>,
+    models_headers: Mutex<Vec<HeaderMap>>,
     send_verdict_overrides: Mutex<VecDeque<Value>>,
     queries: Mutex<Vec<Value>>,
     prepares: Mutex<Vec<Value>>,
+    recall_fixture: Mutex<Option<Value>>,
+    check_overrides: Mutex<BTreeMap<usize, (&'static str, &'static str)>>,
+    stall_next: AtomicBool,
     fixed_preparation: Mutex<bool>,
     captures: Mutex<Vec<Value>>,
     deny: Option<(&'static str, &'static str)>,
+    reject_check: Mutex<Option<(u16, Value)>>,
 }
 
 async fn upstream(
@@ -88,6 +97,9 @@ async fn upstream(
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
     peers.sent.lock().unwrap().push((headers, body));
+    if peers.stall_next.swap(false, Ordering::SeqCst) {
+        return std::future::pending().await;
+    }
     let reply = peers
         .replies
         .lock()
@@ -100,6 +112,15 @@ async fn upstream(
         reply.body,
     )
         .into_response()
+}
+
+async fn models(State(peers): State<Arc<Peers>>, headers: HeaderMap) -> axum::response::Response {
+    peers.models_headers.lock().unwrap().push(headers);
+    Json(json!({
+        "object": "list",
+        "data": [{"id": "fixture-model", "object": "model", "created": 1, "owned_by": "fixture"}]
+    }))
+    .into_response()
 }
 
 async fn check(
@@ -133,25 +154,45 @@ async fn check(
         .get("x-powercontext-resolve-target")
         .is_some_and(|v| v == "true");
     peers.check_headers.lock().unwrap().push(headers);
-    peers.checks.lock().unwrap().push(request);
+    let index = {
+        let mut checks = peers.checks.lock().unwrap();
+        checks.push(request);
+        checks.len() - 1
+    };
+    let override_verdict = peers.check_overrides.lock().unwrap().get(&index).copied();
+    if let Some((status, body)) = peers.reject_check.lock().unwrap().clone() {
+        return (
+            axum::http::StatusCode::from_u16(status).unwrap(),
+            Json(body),
+        )
+            .into_response();
+    }
     if has_unbound_context {
         return (
             axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"detail": "context-binding-required"})),
+            Json(json!({
+                "error": {
+                    "code": "invalid_request",
+                    "message": "The request is invalid.",
+                    "details": {"reason": "context-binding-required"}
+                }
+            })),
         )
             .into_response();
     }
     let mut verdict = json!({
         "schema": "powercontext.context-check.v1", "phase": phase,
-        "decision": match peers.deny {
+        "decision": override_verdict.map_or_else(|| match peers.deny {
             Some((denied_phase, decision)) if denied_phase == phase => decision,
             _ => "allow",
-        },
-        "reason_codes": if peers.deny.is_some_and(|(denied_phase, _)| denied_phase == phase) {
-            vec!["target_unsupported"]
-        } else {
-            vec![]
-        }, "coverage": {"profile": "text-and-tools.v1", "complete": true},
+        }, |(decision, _)| decision),
+        "reason_codes": override_verdict.map_or_else(|| {
+            if peers.deny.is_some_and(|(denied_phase, _)| denied_phase == phase) {
+                vec!["target_unsupported"]
+            } else {
+                vec![]
+            }
+        }, |(_, reason)| vec![reason]), "coverage": {"profile": "text-and-tools.v1", "complete": true},
         "policy_version": "test", "valid_until": "2999-01-01T00:00:00Z",
         "binding": format!("test-{phase}"),
         "target_endpoint": if phase == "before_send" && resolve_target { Some(endpoint) } else { None },
@@ -170,7 +211,8 @@ async fn check(
 const PREPARED_BLOCK: &str = "Recall: température";
 
 async fn prepare(State(peers): State<Arc<Peers>>, Json(request): Json<Value>) -> Json<Value> {
-    peers.queries.lock().unwrap().push(request["query"].clone());
+    let query = request["query"].clone();
+    peers.queries.lock().unwrap().push(query.clone());
     let preparation = {
         let mut prepares = peers.prepares.lock().unwrap();
         prepares.push(request);
@@ -179,10 +221,26 @@ async fn prepare(State(peers): State<Arc<Peers>>, Json(request): Json<Value>) ->
     let (content, binding) = if *peers.fixed_preparation.lock().unwrap() {
         (PREPARED_BLOCK.to_owned(), "test-reuse".to_owned())
     } else {
-        (
-            format!("Prepared context {preparation}"),
-            format!("reuse-{preparation}"),
-        )
+        let content = if let Some(memories) = peers.recall_fixture.lock().unwrap().as_ref() {
+            let query = query.as_str().unwrap().to_lowercase();
+            memories
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|memory| query.contains(memory["topic"].as_str().unwrap()))
+                .map(|memory| {
+                    format!(
+                        "[{}] {}",
+                        memory["id"].as_str().unwrap(),
+                        memory["text"].as_str().unwrap()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            format!("Prepared context {preparation}")
+        };
+        (content, format!("reuse-{preparation}"))
     };
     Json(json!({
         "schema": "powercontext.prepared-context-with-reuse.v1",
@@ -317,6 +375,7 @@ impl Gateway {
             )
             .route("/v1/chat/completions", post(upstream))
             .route("/v1/responses", post(upstream))
+            .route("/v1/models", axum::routing::get(models))
             .with_state(peers.clone());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let client = reqwest::Client::builder()
@@ -395,6 +454,19 @@ impl Gateway {
         .unwrap_or_else(|_| panic!("Gateway startup timed out:\n{}", gateway.files.read_log()));
         gateway.base = format!("http://{address}/gateway/v1");
         gateway
+    }
+
+    async fn metrics(&self) -> String {
+        self.client
+            .get(format!("{}/metrics", self.base.trim_end_matches("/v1")))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
     }
 
     async fn post(&self, route: &str, request: &Value) -> reqwest::Response {
@@ -627,6 +699,55 @@ async fn chat_preserves_request_fields_and_tool_continuations() {
 }
 
 #[tokio::test]
+async fn chat_captures_refusal_text_from_json_and_streamed_deltas() {
+    let refusal = "I cannot do that.";
+    let message = json!({"role": "assistant", "content": null, "refusal": refusal});
+    let json_body = json!({"choices": [{"index": 0, "message": message, "finish_reason": "stop"}]});
+    let stream = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"I cannot \"}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"refusal\":\"do that.\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let json_bytes = serde_json::to_vec(&json_body).unwrap();
+    let replies = vec![
+        Reply {
+            body: json_bytes.clone(),
+            content_type: "application/json",
+            status: 200,
+        },
+        Reply {
+            body: stream.as_bytes().to_vec(),
+            content_type: "text/event-stream",
+            status: 200,
+        },
+    ];
+    let gateway =
+        Gateway::start_with_env(replies, None, &[("PC_GATEWAY_SEDIMENT", "on")], false).await;
+    for (streaming, expected) in [(false, json_bytes.as_slice()), (true, stream.as_bytes())] {
+        let response = gateway
+            .post_turn(&request("chat", "simple", streaming))
+            .await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.bytes().await.unwrap().as_ref(), expected);
+    }
+    let captures = gateway.peers.captures.lock().unwrap();
+    assert_eq!(captures.len(), 2);
+    for batch in captures.iter() {
+        let source = &batch["sources"][0];
+        let turn: Value = serde_json::from_str(source["content"].as_str().unwrap()).unwrap();
+        assert_eq!(turn["assistant"], refusal);
+        assert_eq!(
+            source["metadata"]["powercontext_capture_coverage"]["status"],
+            "complete"
+        );
+    }
+    assert_eq!(
+        captures[0]["sources"][0]["source_id"],
+        captures[1]["sources"][0]["source_id"]
+    );
+}
+
+#[tokio::test]
 async fn chat_captures_a_streamed_turn_after_tool_continuation() {
     let tool = Reply::fixture("fantasy_chat_tool_streaming", 0);
     let mut terminal = Reply::fixture("fantasy_chat_tool_streaming", 1);
@@ -807,6 +928,158 @@ async fn an_unknown_turn_marker_is_rejected_instead_of_silently_captured() {
     assert_eq!(payload["error"], "invalid_turn_header");
     assert!(gateway.peers.sent.lock().unwrap().is_empty());
     assert!(gateway.peers.checks.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn auth_rejections_are_logged_and_recorded_but_stay_retryable() {
+    use std::time::{Duration, Instant};
+
+    let reply = Reply::fixture("fantasy_chat_simple_streaming", 0);
+    let body = request("chat", "simple", true);
+    let settings = [
+        ("PC_GATEWAY_INJECTION", "off"),
+        ("PC_GATEWAY_SEDIMENT", "off"),
+    ];
+    let gateway = Gateway::start_with_env(vec![reply], None, &settings, true).await;
+
+    for (status, code) in [(401_u16, "unauthorized"), (403_u16, "forbidden")] {
+        *gateway.peers.reject_check.lock().unwrap() = Some((
+            status,
+            json!({"error": {"code": code, "message": "access denied"}}),
+        ));
+        let response = gateway.post("chat/completions", &body).await;
+        assert_eq!(response.status(), 503, "status {status}");
+        let payload: Value = response.json().await.unwrap();
+        assert_eq!(payload["decision"], "gate_paused", "status {status}");
+        assert!(gateway.peers.sent.lock().unwrap().is_empty());
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let log = std::fs::read_to_string(gateway.files.path().join("stdout.jsonl")).unwrap();
+            let recorded = log.lines().any(|line| {
+                serde_json::from_str::<Value>(line)
+                    .ok()
+                    .is_some_and(|value| {
+                        value["evidence"]["terminal"] == "gate_paused"
+                            && value["evidence"]["core_status"] == status
+                            && value["evidence"]["core_error_code"] == code
+                    })
+            });
+            if recorded {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "auth rejection evidence was not exported: {log}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    let log = gateway.files.read_log();
+    assert!(log.contains("core_status=401"), "missing 401 log: {log}");
+    assert!(log.contains("core_status=403"), "missing 403 log: {log}");
+    assert!(
+        log.contains("error_code=\"forbidden\""),
+        "missing 403 code: {log}"
+    );
+}
+
+#[tokio::test]
+async fn a_check_rejection_names_core_reason_and_does_not_retry() {
+    let reply = Reply::fixture("fantasy_chat_simple_streaming", 0);
+    let body = request("chat", "simple", true);
+    let settings = [
+        ("PC_GATEWAY_INJECTION", "off"),
+        ("PC_GATEWAY_SEDIMENT", "off"),
+    ];
+    let gateway = Gateway::start_with_env(vec![reply], None, &settings, true).await;
+    *gateway.peers.reject_check.lock().unwrap() = Some((
+        422,
+        json!({
+            "error": {
+                "code": "invalid_request",
+                "message": "The request is invalid.",
+                "details": {"reason": "context-binding-required"}
+            }
+        }),
+    ));
+    let response = gateway.post("chat/completions", &body).await;
+    assert_eq!(response.status(), 400);
+    let payload: Value = response.json().await.unwrap();
+    assert_eq!(payload["decision"], "gate_rejected");
+    assert_eq!(payload["code"], "invalid_request");
+    assert_eq!(payload["reason_codes"], json!(["context-binding-required"]));
+    assert!(gateway.peers.sent.lock().unwrap().is_empty());
+    assert_eq!(gateway.peers.checks.lock().unwrap().len(), 1);
+    let metrics = gateway.metrics().await;
+    for sample in [
+        r#"powercontext_gateway_calls_total{route="chat_completions",turn_kind="user_turn",terminal="gate_rejected",outcome="no_send"} 1"#,
+        r#"powercontext_gateway_upstream_events_total{event="pre_send_block"} 1"#,
+        r#"powercontext_gateway_blocked_total{reason_class="core_send"} 1"#,
+    ] {
+        assert!(
+            metrics.lines().any(|line| line == sample),
+            "missing {sample}"
+        );
+    }
+
+    for status in [401, 403, 408, 409, 413, 429, 500] {
+        *gateway.peers.reject_check.lock().unwrap() = Some((
+            status,
+            json!({"error": {"code": "invalid_request", "details": {"reason": "temporary"}}}),
+        ));
+        let retryable = gateway.post("chat/completions", &body).await;
+        assert_eq!(retryable.status(), 503, "status {status}");
+        let retryable_payload: Value = retryable.json().await.unwrap();
+        assert_eq!(
+            retryable_payload["decision"], "gate_paused",
+            "status {status}"
+        );
+    }
+
+    // A Core access-layer 422 for the generic resource code has no request-level reason and stays retryable.
+    *gateway.peers.reject_check.lock().unwrap() = Some((
+        422,
+        json!({"error": {"code": "invalid_access_request", "message": "The Access request is invalid."}}),
+    ));
+    let access_error = gateway.post("chat/completions", &body).await;
+    assert_eq!(access_error.status(), 503);
+    assert_eq!(
+        access_error.json::<Value>().await.unwrap()["decision"],
+        "gate_paused"
+    );
+
+    // A proxy page with the same status is not Core's request-level rejection.
+    *gateway.peers.reject_check.lock().unwrap() = Some((422, json!({"detail": "proxy page"})));
+    let proxy = gateway.post("chat/completions", &body).await;
+    assert_eq!(proxy.status(), 503);
+    assert_eq!(
+        proxy.json::<Value>().await.unwrap()["decision"],
+        "gate_paused"
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let log = std::fs::read_to_string(gateway.files.path().join("stdout.jsonl")).unwrap();
+        let recorded = log.lines().any(|line| {
+            serde_json::from_str::<Value>(line)
+                .ok()
+                .is_some_and(|value| {
+                    value["evidence"]["core_reason"] == "context-binding-required"
+                        && value["evidence"]["core_status"] == 422
+                        && value["evidence"]["core_error_code"] == "invalid_request"
+                })
+        });
+        if recorded {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "gate rejection evidence was not exported: {log}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test]
@@ -1429,11 +1702,10 @@ async fn other_unbound_context_markers_still_require_core_admission() {
         let mut body = request("responses", "simple", false);
         body["input"].as_array_mut().unwrap().push(item);
         let response = gateway.post("responses", &body).await;
-        assert_eq!(response.status(), 503);
-        assert_eq!(
-            response.json::<Value>().await.unwrap()["decision"],
-            "gate_paused"
-        );
+        assert_eq!(response.status(), 400);
+        let payload = response.json::<Value>().await.unwrap();
+        assert_eq!(payload["decision"], "gate_rejected");
+        assert_eq!(payload["reason_codes"], json!(["context-binding-required"]));
     }
     let checks = gateway.peers.checks.lock().unwrap();
     assert_eq!(checks.len(), count);
@@ -1573,6 +1845,39 @@ async fn upstream_errors_keep_their_status_and_body_for_streaming_clients() {
             gateway.assert_forwarded(&[body], &[bytes]);
         }
     }
+}
+
+#[tokio::test]
+async fn background_responses_reject_streaming_and_skip_capture_while_pending() {
+    let pending = ["queued", "in_progress"].map(|status| {
+        json!({
+            "id": "resp_test", "object": "response", "status": status, "output": []
+        })
+    });
+    let replies = pending
+        .iter()
+        .map(|response| Reply {
+            body: serde_json::to_vec(response).unwrap(),
+            content_type: "application/json",
+            status: 200,
+        })
+        .collect();
+    let gateway =
+        Gateway::start_with_env(replies, None, &[("PC_GATEWAY_SEDIMENT", "on")], false).await;
+    let mut body = json!({"model": "m", "input": "question", "background": true, "stream": true});
+    let rejected = gateway.post("responses", &body).await;
+    assert_eq!(rejected.status(), 400);
+    let error: Value = rejected.json().await.unwrap();
+    assert_eq!(error["error"], "unsupported_field");
+    assert!(gateway.peers.sent.lock().unwrap().is_empty());
+
+    body["stream"] = json!(false);
+    for expected in pending {
+        let response = gateway.post("responses", &body).await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.json::<Value>().await.unwrap(), expected);
+    }
+    assert!(gateway.peers.captures.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -2230,8 +2535,12 @@ fn required_target_binding_rejects_unbound_startup() {
 }
 
 #[test]
-fn invalid_default_feature_switches_reject_startup() {
-    for setting in ["PC_GATEWAY_STEERING", "PC_GATEWAY_PREFIX_EXTRACTION"] {
+fn invalid_feature_switches_reject_startup() {
+    for setting in [
+        "PC_GATEWAY_STEERING",
+        "PC_GATEWAY_PREFIX_EXTRACTION",
+        "PC_GATEWAY_CONTEXT_DISAMBIGUATION",
+    ] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_pc-gateway"))
             .env_clear()
             .env("PC_GATEWAY_LISTEN", "127.0.0.1:0")
@@ -2260,6 +2569,736 @@ fn invalid_default_feature_switches_reject_startup() {
         assert_eq!(result.status.code(), Some(2));
         assert!(String::from_utf8(result.stderr).unwrap().contains(setting));
     }
+}
+
+fn decision_reply(route: &str, text: &str) -> Reply {
+    let body = if route == "responses" {
+        json!({
+            "id": "resp_test", "object": "response", "status": "completed",
+            "output": [{"type":"message","role":"assistant","status":"completed",
+                "content":[{"type":"output_text","text":text}]}]
+        })
+    } else {
+        json!({
+            "id":"chatcmpl-test", "object":"chat.completion",
+            "choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":text}}]
+        })
+    };
+    Reply {
+        body: serde_json::to_vec(&body).unwrap(),
+        content_type: "application/json",
+        status: 200,
+    }
+}
+
+fn labeled_recall_request(case: &Value, route: &str) -> Value {
+    let mut messages: Vec<_> = case["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| json!({"role": item[0], "content":item[1]}))
+        .collect();
+    if case["category"] == "tool-continuation" {
+        if route == "responses" {
+            messages.push(json!({"type":"function_call","name":"inspect","arguments":"{}","call_id":"call_test"}));
+            messages.push(json!({"type":"function_call_output","call_id":"call_test","output":case["current"]}));
+        } else {
+            messages.push(json!({"role":"assistant","content":null,"tool_calls":[
+                {"type":"function","id":"call_test","function":{"name":"inspect","arguments":"{}"}}
+            ]}));
+            messages
+                .push(json!({"role":"tool","tool_call_id":"call_test","content":case["current"]}));
+        }
+    } else {
+        messages.push(json!({"role":"user","content":case["current"]}));
+    }
+    if route == "responses" {
+        json!({"model":"fixture-model","input":messages,"store":false})
+    } else {
+        json!({"model":"fixture-model","messages":messages})
+    }
+}
+
+#[tokio::test]
+async fn labeled_recall_baseline_uses_the_last_user_text() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/context_disambiguation.json")).unwrap();
+    let cases = fixture["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 24);
+    for (route, list) in [("chat/completions", "messages"), ("responses", "input")] {
+        let gateway = Gateway::start_with_env(
+            cases
+                .iter()
+                .map(|_| decision_reply(route, "Done."))
+                .collect(),
+            None,
+            &[
+                ("PC_GATEWAY_INJECTION", "on"),
+                ("PC_GATEWAY_STEERING", "off"),
+            ],
+            true,
+        )
+        .await;
+        *gateway.peers.recall_fixture.lock().unwrap() = Some(fixture["memories"].clone());
+        for (index, case) in cases.iter().enumerate() {
+            let request = labeled_recall_request(case, route);
+            let prepared_before = gateway.peers.prepares.lock().unwrap().len();
+            assert_eq!(
+                gateway.post(route, &request).await.status(),
+                200,
+                "{}",
+                case["id"]
+            );
+            let prepares = gateway.peers.prepares.lock().unwrap();
+            if case["category"] == "tool-continuation" {
+                assert_eq!(prepared_before, prepares.len(), "{}", case["id"]);
+            } else {
+                assert_eq!(prepares.len(), prepared_before + 1);
+                assert_eq!(
+                    prepares.last().unwrap()["query"],
+                    case["current"],
+                    "{}",
+                    case["id"]
+                );
+            }
+            let sent = gateway.peers.sent.lock().unwrap();
+            assert_eq!(sent.len(), index + 1);
+            let body: Value = serde_json::from_slice(&sent[index].1).unwrap();
+            let last = body[list].as_array().unwrap().last().unwrap().to_string();
+            for memory in fixture["memories"].as_array().unwrap() {
+                let id = memory["id"].as_str().unwrap();
+                assert_eq!(
+                    last.contains(&format!("[{id}]")),
+                    case["baseline_memory_ids"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&memory["id"]),
+                    "{}",
+                    case["id"]
+                );
+            }
+        }
+    }
+}
+
+const DISAMBIGUATION_ENV: &[(&str, &str)] = &[
+    ("PC_GATEWAY_INJECTION", "on"),
+    ("PC_GATEWAY_STEERING", "off"),
+    ("PC_GATEWAY_CONTEXT_DISAMBIGUATION", "on"),
+];
+
+#[tokio::test]
+async fn labeled_recall_decisions_reach_prepare_on_both_routes() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/context_disambiguation.json")).unwrap();
+    for (route, list) in [("chat/completions", "messages"), ("responses", "input")] {
+        let cases = fixture["cases"].as_array().unwrap();
+        let memories = fixture["memories"].as_array().unwrap();
+        let mut replies = Vec::new();
+        for case in cases {
+            // Script the model decisions so this acceptance test verifies integration independently of model quality.
+            if case["category"] != "tool-continuation" {
+                let query = case["expected_memory_ids"][0].as_str().map(|id| {
+                    let target = memories.iter().find(|memory| memory["id"] == id).unwrap();
+                    format!(
+                        "Previously agreed compatibility rule for {}",
+                        target["topic"].as_str().unwrap()
+                    )
+                });
+                replies.push(decision_reply(
+                    route,
+                    &json!({"recall": case["recall"], "query": query}).to_string(),
+                ));
+            }
+            replies.push(decision_reply(route, "Done."));
+        }
+        let gateway = Gateway::start_with_env(replies, None, DISAMBIGUATION_ENV, true).await;
+        *gateway.peers.recall_fixture.lock().unwrap() = Some(fixture["memories"].clone());
+        for case in cases {
+            let request = labeled_recall_request(case, route);
+            let before_sends = gateway.peers.sent.lock().unwrap().len();
+            let before_prepares = gateway.peers.prepares.lock().unwrap().len();
+            let before_checks = gateway.peers.checks.lock().unwrap().len();
+            let response = gateway.post(route, &request).await;
+            assert_eq!(response.status(), 200, "{}", case["id"]);
+            assert!(response.text().await.unwrap().contains("Done."));
+            let sends = gateway.peers.sent.lock().unwrap();
+            let checks = gateway.peers.checks.lock().unwrap();
+            let prepares = gateway.peers.prepares.lock().unwrap();
+            let auxiliary = case["category"] != "tool-continuation";
+            assert_eq!(sends.len() - before_sends, 1 + usize::from(auxiliary));
+            assert_eq!(
+                checks.len() - before_checks,
+                2 * (1 + usize::from(auxiliary))
+            );
+            if auxiliary {
+                let upstream: Value = serde_json::from_slice(&sends[before_sends].1).unwrap();
+                let history = request[list].as_array().unwrap();
+                let augmented = upstream[list].as_array().unwrap();
+                assert_eq!(augmented.len(), history.len() + 1);
+                assert_eq!(augmented[0], history[0]);
+                assert!(augmented
+                    .last()
+                    .unwrap()
+                    .to_string()
+                    .contains("persistent memory"));
+                assert_eq!(checks[before_checks]["phase"], "before_send");
+                assert_eq!(checks[before_checks + 1]["phase"], "before_release");
+                assert_eq!(
+                    checks[before_checks + 1]["request_binding"],
+                    "test-before_send"
+                );
+                assert_eq!(
+                    checks[before_checks]["payload"]["body"]
+                        .as_str()
+                        .unwrap()
+                        .as_bytes(),
+                    sends[before_sends].1.as_ref()
+                );
+            }
+            let main: Value = serde_json::from_slice(&sends.last().unwrap().1).unwrap();
+            let last = main[list].as_array().unwrap().last().unwrap().to_string();
+            assert!(last.contains(case["current"].as_str().unwrap()));
+            assert!(!last.contains("persistent memory"));
+            assert_eq!(
+                prepares.len() - before_prepares,
+                usize::from(case["recall"] == true)
+            );
+            for memory in memories {
+                let id = memory["id"].as_str().unwrap();
+                assert_eq!(
+                    last.contains(&format!("[{id}]")),
+                    case["expected_memory_ids"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&memory["id"]),
+                    "{}",
+                    case["id"]
+                );
+            }
+        }
+        let label = if route == "responses" {
+            "responses"
+        } else {
+            "chat_completions"
+        };
+        let metrics = gateway.metrics().await;
+        for (path, recall) in [("rewritten", true), ("skip", false)] {
+            let expected = cases
+                .iter()
+                .filter(|case| case["category"] != "tool-continuation" && case["recall"] == recall)
+                .count();
+            let sample = format!(
+                r#"powercontext_gateway_recall_queries_total{{route="{label}",path="{path}"}} {expected}"#
+            );
+            assert!(
+                metrics.lines().any(|line| line == sample),
+                "missing {sample}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn recall_metrics_keep_auxiliary_and_client_traffic_separate() {
+    let route = "chat/completions";
+    let original = "SYNTHETIC_ORIGINAL_QUERY";
+    let rewritten = "SYNTHETIC_REWRITTEN_QUERY";
+    let request = json!({"model":"fixture-model","messages":[{"role":"user","content":original}]});
+    let mut decision = decision_reply(route, &json!({"recall":true,"query":rewritten}).to_string());
+    let mut body: Value = serde_json::from_slice(&decision.body).unwrap();
+    body["usage"] = json!({
+        "prompt_tokens":100, "completion_tokens":10, "total_tokens":110,
+        "prompt_tokens_details":{"cached_tokens":25}
+    });
+    decision.body = serde_json::to_vec(&body).unwrap();
+    let gateway = Gateway::start_with_env(
+        vec![decision, decision_reply(route, "Done.")],
+        None,
+        DISAMBIGUATION_ENV,
+        true,
+    )
+    .await;
+    assert_eq!(gateway.post(route, &request).await.status(), 200);
+    assert_eq!(
+        gateway.peers.prepares.lock().unwrap()[0]["query"],
+        rewritten
+    );
+    let metrics = gateway.metrics().await;
+    for (sample, value) in [
+        (
+            r#"recall_aux_calls_total{route="chat_completions",terminal="release_authorized"}"#,
+            1,
+        ),
+        (
+            r#"recall_aux_attempts_total{route="chat_completions",status="200"}"#,
+            1,
+        ),
+        (
+            r#"recall_aux_cache_tokens_total{route="chat_completions",direction="cache_read"}"#,
+            25,
+        ),
+        (
+            r#"recall_aux_cache_tokens_total{route="chat_completions",direction="input"}"#,
+            100,
+        ),
+        (
+            r#"recall_rewrite_total{route="chat_completions",result="rewritten"}"#,
+            1,
+        ),
+        (
+            r#"rewritten_prepare_total{route="chat_completions",result="prepared"}"#,
+            1,
+        ),
+        (
+            r#"rewritten_context_bytes_count{route="chat_completions"}"#,
+            1,
+        ),
+        (
+            r#"recall_aux_duration_ms_count{route="chat_completions"}"#,
+            1,
+        ),
+        (
+            r#"recall_aux_attempt_duration_ms_count{route="chat_completions"}"#,
+            1,
+        ),
+        (
+            r#"upstream_http_responses_total{route="chat_completions",status_class="2xx"}"#,
+            1,
+        ),
+    ] {
+        let expected = format!("powercontext_gateway_{sample} {value}");
+        assert!(
+            metrics.lines().any(|line| line == expected),
+            "missing {expected}"
+        );
+    }
+    assert!(!metrics.contains(original));
+    assert!(!metrics.contains(rewritten));
+}
+
+#[tokio::test]
+async fn disambiguation_falls_back_on_denial_invalid_output_and_uncertain_send() {
+    let route = "chat/completions";
+    let query = "Continue the pending task.";
+    let request = json!({"model":"fixture-model","messages":[{"role":"user","content":query}]});
+    for (override_check, auxiliary_reply, stall) in [
+        (Some((0, ("block", "target_unsupported"))), None, false),
+        (
+            Some((1, ("refuse", "privacy"))),
+            Some(r#"{"recall":false,"query":null}"#),
+            false,
+        ),
+        (None, Some(r#"{"recall":true,"query":" "}"#), false),
+        (None, Some("not JSON"), false),
+        (None, None, true),
+    ] {
+        let mut replies = Vec::new();
+        if let Some(reply) = auxiliary_reply {
+            replies.push(decision_reply(route, reply));
+        }
+        replies.push(decision_reply(route, "Done."));
+        let gateway = Gateway::start_with_env(replies, None, DISAMBIGUATION_ENV, true).await;
+        if let Some((index, verdict)) = override_check {
+            gateway
+                .peers
+                .check_overrides
+                .lock()
+                .unwrap()
+                .insert(index, verdict);
+        }
+        gateway.peers.stall_next.store(stall, Ordering::SeqCst);
+        assert_eq!(gateway.post(route, &request).await.status(), 200);
+        assert!(gateway.metrics().await.lines().any(|line| line
+            == r#"powercontext_gateway_recall_queries_total{route="chat_completions",path="original"} 1"#));
+        let prepares = gateway.peers.prepares.lock().unwrap();
+        assert_eq!(prepares.len(), 1);
+        assert_eq!(prepares[0]["query"], query);
+        assert_eq!(
+            gateway.peers.sent.lock().unwrap().len(),
+            if auxiliary_reply.is_some() || stall {
+                2
+            } else {
+                1
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn disambiguation_rejects_a_decision_in_a_malformed_response() {
+    let query = "Continue the pending task.";
+    for (route, list, auxiliary) in [
+        (
+            "chat/completions",
+            "messages",
+            json!({"choices": [{"finish_reason":"stop","message":{
+                "role":"assistant","content":r#"{"recall":false,"query":null}"#,
+                "tool_calls": {"id":"malformed"}
+            }}]}),
+        ),
+        (
+            "responses",
+            "input",
+            json!({"status":"completed","output":[
+                {"type":"message","role":"assistant","status":"completed",
+                 "content":[{"type":"output_text","text":r#"{"recall":false,"#}]},
+                {"type":"message","role":"assistant","status":"completed",
+                 "content":[{"type":"output_text","text":r#""query":null}"#}]}
+            ]}),
+        ),
+    ] {
+        let gateway = Gateway::start_with_env(
+            vec![
+                Reply {
+                    body: serde_json::to_vec(&auxiliary).unwrap(),
+                    content_type: "application/json",
+                    status: 200,
+                },
+                decision_reply(route, "Done."),
+            ],
+            None,
+            DISAMBIGUATION_ENV,
+            true,
+        )
+        .await;
+        let mut request = json!({"model":"fixture-model"});
+        request[list] = json!([{"role":"user","content":query}]);
+        assert_eq!(gateway.post(route, &request).await.status(), 200);
+        assert_eq!(*gateway.peers.queries.lock().unwrap(), [query], "{route}");
+        assert_eq!(gateway.peers.sent.lock().unwrap().len(), 2, "{route}");
+    }
+}
+
+#[tokio::test]
+async fn disambiguation_only_runs_once_across_refresh_and_replay() {
+    let route = "chat/completions";
+    let request = json!({
+        "model":"fixture-model", "prompt_cache_key":"shared-prefix",
+        "tools":[{"type":"function","function":{"name":"inspect","parameters":{"type":"object"}}}],
+        "tool_choice":"auto", "messages":[{"role":"user","content":"Continue."}]
+    });
+    let mut settings = DISAMBIGUATION_ENV.to_vec();
+    settings.push(("PC_GATEWAY_SEDIMENT", "on"));
+    let gateway = Gateway::start_with_env(
+        vec![
+            decision_reply(
+                route,
+                r#"{"recall":true,"query":"Login timeout requirements"}"#,
+            ),
+            decision_reply(route, "Done."),
+            decision_reply(route, "Done."),
+            decision_reply(route, "Done."),
+        ],
+        None,
+        &settings,
+        true,
+    )
+    .await;
+    gateway
+        .peers
+        .check_overrides
+        .lock()
+        .unwrap()
+        .insert(2, ("withhold", "context-refresh-required"));
+    assert_eq!(gateway.post_turn(&request).await.status(), 200);
+    assert_eq!(gateway.post_turn(&request).await.status(), 200);
+    let internal = gateway
+        .client
+        .post(format!("{}/{route}", gateway.base))
+        .bearer_auth("gateway-test-key")
+        .header("X-PowerContext-Turn", "internal")
+        .json(&request)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(internal.status(), 200);
+    let metrics = gateway.metrics().await;
+    for (path, expected) in [
+        ("rewritten", 1),
+        ("replay", 1),
+        ("skip", 0),
+        ("original", 0),
+        ("bypass", 0),
+        ("interrupted", 0),
+    ] {
+        let sample = format!(
+            r#"powercontext_gateway_recall_queries_total{{route="chat_completions",path="{path}"}} {expected}"#
+        );
+        assert!(
+            metrics.lines().any(|line| line == sample),
+            "missing {sample}"
+        );
+    }
+    let sent = gateway.peers.sent.lock().unwrap();
+    assert_eq!(sent.len(), 4);
+    let auxiliary: Value = serde_json::from_slice(&sent[0].1).unwrap();
+    assert_eq!(auxiliary["model"], request["model"]);
+    assert_eq!(auxiliary["tools"], request["tools"]);
+    assert_eq!(auxiliary["tool_choice"], "none");
+    assert_eq!(auxiliary["response_format"], json!({"type": "json_object"}));
+    assert_eq!(auxiliary["prompt_cache_key"], request["prompt_cache_key"]);
+    assert_eq!(auxiliary["messages"][0], request["messages"][0]);
+    let queries: Vec<_> = gateway
+        .peers
+        .prepares
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|prepare| prepare["query"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        queries,
+        ["Login timeout requirements", "Login timeout requirements"]
+    );
+    let captures = gateway.peers.captures.lock().unwrap();
+    assert_eq!(captures.len(), 2);
+    assert!(captures
+        .iter()
+        .all(|capture| !capture.to_string().contains("persistent memory")));
+}
+
+#[tokio::test]
+async fn disambiguated_query_survives_tool_continuation_refresh() {
+    for (route, list) in [("chat/completions", "messages"), ("responses", "input")] {
+        let gateway = Gateway::start_with_env(
+            vec![
+                decision_reply(
+                    route,
+                    r#"{"recall":true,"query":"Login timeout requirements"}"#,
+                ),
+                decision_reply(route, "Done."),
+                decision_reply(route, "Done."),
+            ],
+            None,
+            DISAMBIGUATION_ENV,
+            true,
+        )
+        .await;
+        let mut body = if route == "responses" {
+            json!({"model":"fixture-model", "input":[{"role":"user","content":"Continue."}]})
+        } else {
+            json!({"model":"fixture-model", "messages":[{"role":"user","content":"Continue."}]})
+        };
+        let post = |body: Value| {
+            gateway
+                .client
+                .post(format!("{}/{route}", gateway.base))
+                .bearer_auth("gateway-test-key")
+                .header("X-PowerContext-Conversation-ID", "refresh-test")
+                .json(&body)
+                .send()
+        };
+        assert_eq!(post(body.clone()).await.unwrap().status(), 200);
+        let messages = body[list].as_array_mut().unwrap();
+        if route == "responses" {
+            messages.push(json!({"type":"function_call","name":"inspect","arguments":"{}","call_id":"call_test"}));
+            messages
+                .push(json!({"type":"function_call_output","call_id":"call_test","output":"done"}));
+        } else {
+            messages.push(json!({"role":"assistant","content":null,"tool_calls":[
+                {"type":"function","id":"call_test","function":{"name":"inspect","arguments":"{}"}}
+            ]}));
+            messages.push(json!({"role":"tool","tool_call_id":"call_test","content":"done"}));
+        }
+        gateway
+            .peers
+            .check_overrides
+            .lock()
+            .unwrap()
+            .insert(4, ("withhold", "context-refresh-required"));
+        assert_eq!(post(body).await.unwrap().status(), 200);
+        let queries = gateway.peers.queries.lock().unwrap();
+        assert_eq!(
+            *queries,
+            ["Login timeout requirements", "Login timeout requirements"],
+            "{route}"
+        );
+        assert_eq!(
+            gateway.peers.sent.lock().unwrap().len(),
+            3,
+            "{route}: auxiliary call must not repeat"
+        );
+        let checks = gateway.peers.checks.lock().unwrap();
+        assert_eq!(checks[4]["prepared_contexts"][0]["binding"], "reuse-1");
+        assert_eq!(checks[5]["prepared_contexts"][0]["binding"], "reuse-2");
+        let payload = checks[5]["payload"]["body"].as_str().unwrap();
+        assert!(payload.contains("Prepared context 2"), "{route}");
+    }
+}
+
+#[tokio::test]
+async fn disambiguation_replays_skips_and_bypasses_remote_history() {
+    let route = "responses";
+    let gateway = Gateway::start_with_env(
+        vec![
+            decision_reply(route, r#"{"recall":false,"query":null}"#),
+            decision_reply(route, "Done."),
+            decision_reply(route, "Done."),
+            decision_reply(route, "Done."),
+        ],
+        None,
+        DISAMBIGUATION_ENV,
+        true,
+    )
+    .await;
+    let post = |request: Value| {
+        gateway
+            .client
+            .post(format!("{}/{route}", gateway.base))
+            .bearer_auth("gateway-test-key")
+            .header("X-PowerContext-Conversation-ID", "responses-decision")
+            .json(&request)
+            .send()
+    };
+    let request = json!({"model":"fixture-model", "input":"Continue.", "store":false});
+    assert_eq!(post(request.clone()).await.unwrap().status(), 200);
+    assert_eq!(post(request).await.unwrap().status(), 200);
+    assert_eq!(post(json!({"model":"fixture-model","input":"A new question.", "previous_response_id":"resp_previous", "store":false})).await.unwrap().status(), 200);
+    let prepares = gateway.peers.prepares.lock().unwrap();
+    assert_eq!(prepares.len(), 1);
+    assert_eq!(prepares[0]["query"], "A new question.");
+    assert_eq!(gateway.peers.sent.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn responses_history_references_keep_the_original_recall_path() {
+    let route = "responses";
+    for (name, request, references_history) in [
+        (
+            "previous_response_id",
+            json!({"model":"fixture-model", "store":false, "previous_response_id":"resp_previous",
+                "input":[{"role":"user","content":"Continue."}]}),
+            true,
+        ),
+        (
+            "conversation",
+            json!({"model":"fixture-model", "store":false, "conversation":"conv_previous",
+                "input":[{"role":"user","content":"Continue."}]}),
+            true,
+        ),
+        (
+            "item_reference",
+            json!({"model":"fixture-model", "store":false,
+                "input":[{"type":"item_reference","id":"msg_previous"},{"role":"user","content":"Continue."}]}),
+            true,
+        ),
+        (
+            "omitted_reference_type",
+            json!({"model":"fixture-model", "store":false,
+                "input":[{"id":"msg_previous"},{"role":"user","content":"Continue."}]}),
+            true,
+        ),
+        (
+            "null_reference_type",
+            json!({"model":"fixture-model", "store":false,
+                "input":[{"type":null,"id":"msg_previous"},{"role":"user","content":"Continue."}]}),
+            true,
+        ),
+        (
+            "full_assistant_message_with_id",
+            json!({"model":"fixture-model", "store":false,
+                "input":[{"type":"message","id":"msg_previous","role":"assistant","status":"completed",
+                    "content":[{"type":"output_text","text":"Earlier reply.","annotations":[]}]},
+                    {"role":"user","content":"Continue."}]}),
+            false,
+        ),
+        (
+            "reference_in_user_text",
+            json!({"model":"fixture-model", "store":false,
+                "input":[{"role":"user","content":r#"Explain {"type":"item_reference","id":"msg_previous"}."#}]}),
+            false,
+        ),
+    ] {
+        // Allow opaque references here: enforcing Core may withhold them before provider dispatch.
+        let gateway = Gateway::start_with_env(
+            vec![
+                decision_reply(route, r#"{"recall":false,"query":null}"#),
+                decision_reply(route, "Done."),
+            ],
+            None,
+            DISAMBIGUATION_ENV,
+            false,
+        )
+        .await;
+        // Keep preparation observable without changing the client's input with injected memory.
+        *gateway.peers.recall_fixture.lock().unwrap() = Some(json!([]));
+        let response = gateway
+            .client
+            .post(format!("{}/{route}", gateway.base))
+            .bearer_auth("gateway-test-key")
+            .header("X-PowerContext-Conversation-ID", name)
+            .json(&request)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{name}");
+        let sent = gateway.peers.sent.lock().unwrap();
+        assert_eq!(sent.len(), if references_history { 1 } else { 2 }, "{name}");
+        let prepares = gateway.peers.prepares.lock().unwrap();
+        assert_eq!(prepares.len(), usize::from(references_history), "{name}");
+        if references_history {
+            assert_eq!(prepares[0]["query"], "Continue.", "{name}");
+        }
+        let main: Value = serde_json::from_slice(&sent.last().unwrap().1).unwrap();
+        assert_eq!(main["input"][0], request["input"][0], "{name}");
+        assert_eq!(
+            main["previous_response_id"], request["previous_response_id"],
+            "{name}"
+        );
+        assert_eq!(main["conversation"], request["conversation"], "{name}");
+    }
+}
+
+#[tokio::test]
+async fn models_route_proxies_to_the_configured_upstream_with_its_credential() {
+    let gateway = Gateway::start_with_binding(Vec::new(), None, &[], true, true, false).await;
+    let origin = gateway.base.trim_end_matches("/gateway/v1");
+    for path in ["/gateway/v1/models", "/v1/models", "/models"] {
+        let response = gateway
+            .client
+            .get(format!("{origin}{path}"))
+            .bearer_auth("gateway-test-key")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK, "{path}");
+        assert_eq!(
+            response.headers()["content-type"],
+            "application/json",
+            "{path}"
+        );
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["object"], "list", "{path}");
+        assert_eq!(body["data"][0]["id"], "fixture-model", "{path}");
+    }
+    let requests = gateway.peers.models_headers.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests
+        .iter()
+        .all(|headers| headers["authorization"] == "Bearer provider-test-key"));
+}
+
+#[tokio::test]
+async fn models_route_returns_a_minimal_list_without_a_configured_upstream() {
+    let gateway = Gateway::start_with_env(
+        Vec::new(),
+        None,
+        &[("PC_GATEWAY_UPSTREAM_URL_CHAT", "")],
+        true,
+    )
+    .await;
+    let response = gateway
+        .client
+        .get(format!("{}/models", gateway.base))
+        .bearer_auth("gateway-test-key")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body, json!({"object": "list", "data": []}));
+    assert!(gateway.peers.models_headers.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -2361,6 +3400,78 @@ fn invalid_security_and_proxy_configuration_rejects_startup_without_echoing_valu
         assert!(stderr.contains(name), "{stderr}");
         assert!(!stderr.contains("private-proxy-secret"), "{stderr}");
     }
+}
+
+#[tokio::test]
+async fn disconnect_during_disambiguation_stops_the_parent_and_keeps_separate_send_facts() {
+    use tokio::io::AsyncWriteExt;
+
+    let gateway = Gateway::start_with_env(vec![], None, DISAMBIGUATION_ENV, true).await;
+    gateway.peers.stall_next.store(true, Ordering::SeqCst);
+    let address = gateway
+        .base
+        .strip_prefix("http://")
+        .unwrap()
+        .strip_suffix("/gateway/v1")
+        .unwrap();
+    let mut connection = tokio::net::TcpStream::connect(address).await.unwrap();
+    let body = r#"{"model":"fixture-model","messages":[{"role":"user","content":"private cancellation fixture"}]}"#;
+    let request = format!(
+        "POST /gateway/v1/chat/completions HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer gateway-test-key\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-Request-ID: disconnect-test\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    connection.write_all(request.as_bytes()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while gateway.peers.sent.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(connection);
+
+    let records = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let log = std::fs::read_to_string(gateway.files.path().join("stdout.jsonl")).unwrap();
+            assert!(!log.contains("private cancellation fixture"));
+            assert!(!gateway
+                .files
+                .read_log()
+                .contains("private cancellation fixture"));
+            let records: Vec<_> = log
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|line| line["unit"] == "call")
+                .map(|line| line["evidence"].clone())
+                .collect();
+            if records.len() == 2 {
+                break records;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(gateway.metrics().await.lines().any(|line| line
+        == r#"powercontext_gateway_recall_queries_total{route="chat_completions",path="interrupted"} 1"#));
+    let auxiliary = records
+        .iter()
+        .find(|call| call["internal"] == true)
+        .unwrap();
+    let main = records
+        .iter()
+        .find(|call| call["internal"] == false)
+        .unwrap();
+    assert_eq!(auxiliary["sending"], "possibly_sent");
+    assert_eq!(main["sending"], "no_send");
+    assert_ne!(auxiliary["call_id"], main["call_id"]);
+    assert!(main["request_id_fingerprint"].is_string());
+    assert_eq!(
+        auxiliary["request_id_fingerprint"],
+        main["request_id_fingerprint"]
+    );
+    assert!(gateway.peers.prepares.lock().unwrap().is_empty());
+    assert_eq!(gateway.peers.sent.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

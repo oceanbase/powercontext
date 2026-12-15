@@ -1,0 +1,160 @@
+name: Publish Docker images
+run-name: Docker ${{ inputs.release_tag }} (publish=${{ inputs.publish }}, latest=${{ inputs.latest }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing published stable Release tag (for example powercontext-v1.6.2)
+        required: true
+        type: string
+      publish:
+        description: Push tested images to Docker Hub, Quay and GHCR; false only builds and tests
+        type: boolean
+        default: false
+      latest:
+        description: Also promote latest (only when publish is true)
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      release_tag:
+        required: true
+        type: string
+      source_revision:
+        description: Source commit already verified by the release workflow
+        required: true
+        type: string
+      publish:
+        type: boolean
+        default: false
+      latest:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Include both builds and publication, and serialize manual latest promotion.
+concurrency:
+  group: powercontext-docker-publication
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: powercontext-ci-light
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      source_sha: ${{ steps.release.outputs.source_sha }}
+      image_tag: ${{ steps.release.outputs.image_tag }}
+    steps:
+      - name: Check out workflow tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Resolve a published stable release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_SOURCE_REVISION: ${{ inputs.source_revision }}
+          PUBLISH_IMAGE: ${{ inputs.publish }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python3 scripts/ci_docker_release.py
+
+  build:
+    needs: resolve
+    uses: ./.github/workflows/build-docker.yml
+    with:
+      source_ref: ${{ needs.resolve.outputs.source_sha }}
+      package_version: ${{ needs.resolve.outputs.version }}
+
+  publish:
+    if: inputs.publish && github.repository == 'oceanbase/powercontext'
+    needs: [resolve, build]
+    runs-on: powercontext-ci-standard
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out workflow tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Recheck the release source before publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_SOURCE_REVISION: ${{ needs.resolve.outputs.source_sha }}
+          PUBLISH_IMAGE: 'true'
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python3 scripts/ci_docker_release.py
+      - name: Download tested image archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: docker-images-${{ github.run_id }}-*
+          merge-multiple: true
+          path: images
+      - name: Set up Docker Buildx
+        uses: ./.github/actions/setup-buildx
+      - name: Log in to Docker Hub
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+      - name: Log in to Quay
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: quay.io
+          username: ${{ secrets.QUAY_IO_USERNAME }}
+          password: ${{ secrets.QUAY_IO_PASSWORD }}
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish tested images and verify multi-platform indexes
+        env:
+          VERSION: ${{ needs.resolve.outputs.version }}
+          SOURCE_SHA: ${{ needs.resolve.outputs.source_sha }}
+          IMAGE_TAG: ${{ needs.resolve.outputs.image_tag }}
+          PROMOTE_LATEST: ${{ inputs.latest }}
+          DOCKER_PUSH_BASE: ${{ vars.DOCKER_PUSH_BASE || github.repository_owner }}
+          QUAY_IO_PUSH_BASE: ${{ vars.QUAY_IO_PUSH_BASE || github.repository_owner }}
+          GHCR_OWNER: ${{ github.repository_owner }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repositories=("$DOCKER_PUSH_BASE/powercontext" "quay.io/$QUAY_IO_PUSH_BASE/powercontext" "ghcr.io/${GHCR_OWNER,,}/powercontext")
+          # Validate BOTH archives before writing to any registry.
+          for arch in amd64 arm64; do
+            image="powercontext-server:$IMAGE_TAG-$arch"
+            docker load --input "images/$arch/image.tar"
+            test "$(docker image inspect "$image" --format '{{.Architecture}}')" = "$arch"
+            test "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')" = "$VERSION"
+            test "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$SOURCE_SHA"
+          done
+          for arch in amd64 arm64; do
+            for repository in "${repositories[@]}"; do
+              docker tag "powercontext-server:$IMAGE_TAG-$arch" "$repository:$VERSION-$arch"
+              docker push "$repository:$VERSION-$arch"
+            done
+          done
+          for repository in "${repositories[@]}"; do
+            docker buildx imagetools create --tag "$repository:$VERSION" \
+              "$repository:$VERSION-amd64" "$repository:$VERSION-arm64"
+            docker buildx imagetools inspect "$repository:$VERSION" --raw | \
+              python3 -c 'import json,sys; p={(m["platform"]["os"],m["platform"]["architecture"]) for m in json.load(sys.stdin)["manifests"]}; assert p == {("linux","amd64"),("linux","arm64")}, p'
+            echo "Published $repository:$VERSION ($SOURCE_SHA)" >> "$GITHUB_STEP_SUMMARY"
+          done
+          # Promote only after all version indexes have been published and checked.
+          if [[ "$PROMOTE_LATEST" == true ]]; then
+            for repository in "${repositories[@]}"; do
+              docker buildx imagetools create --tag "$repository:latest" "$repository:$VERSION"
+              echo "Promoted $repository:latest" >> "$GITHUB_STEP_SUMMARY"
+            done
+          fi

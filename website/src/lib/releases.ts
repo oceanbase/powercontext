@@ -32,6 +32,90 @@ export const releaseAnchor = (version: string) => version.replaceAll('.', '-');
 // Only stable releases belong here; publish pre-release notes on GitHub Releases.
 export const releases: Release[] = [
   {
+    "version": "v1.6.3",
+    "date": "2026-12-14",
+    "title": {
+      "en": "Per-Scope prompts · Live Chat streaming · Memory processing",
+      "zh": "按 Scope 配置提示词 · Chat 实时流式响应 · 记忆处理优化"
+    },
+    "summary": {
+      "en": "Under identical load test conditions, Memory processing throughput increased by 640% in PowerContext v1.6.3 compared with v1.6.2. P95 latency dropped by at least 96% for both writes and recall. You can customize prompts for memory extraction and Profile generation per Scope and check request budgets before model calls. The Gateway can stream eligible Chat Completions replies as they arrive.",
+      "zh": "相比 v1.6.2，PowerContext v1.6.3 在同等压测条件下，Memory 处理吞吐提升 6.4 倍，写入与召回 P95 延迟均降低 96% 以上。本版还支持按 Scope 定制记忆提取和画像生成的提示词，并在调用模型前检查请求预算。符合条件的 Chat Completions 请求可通过 Gateway 实时接收流式回复。"
+    },
+    "changes": {
+      "en": [
+        "Assign versioned system prompts to individual Scopes. For example, a personal Scope can focus on durable preferences while a team Scope records working agreements. Configure defaults for Atomic Memory, Topic Memory and Profile generation in POWERCONTEXT_SERVER_SYSTEM_PROMPTS before starting the Server. In enforced mode, assigning an entry requires server.admin. Built-in constraints, Scope instructions and examples still apply. If an assigned entry is removed, restore it or clear the assignment to resume affected operations.",
+        "Check generation requests against the model context window and output reserve before sending them. Individual operations can impose tighter limits. Embedding adapters split batches to fit the configured token budget and reject a single text that exceeds the limit before dispatch.",
+        "The Gateway streams Chat Completions replies as they arrive when an API-key upstream returns HTTP 200 with text/event-stream, Core protection is disabled and Core grants early_release for that streaming request. A Gateway started with an enforcing Core requires a restart to use this permission. The subsequent release check cannot retract delivered bytes. Streams that exceed the buffer limit continue without capture. Other protection modes, Responses and OAuth subscriptions keep buffered delivery.",
+        "Install the community Antigravity plugin with powercontext setup antigravity for recall, prompt capture and Scope-bound MCP tools. Kimi Code and ZCode can delegate prompt-time recall to the Gateway. DSH and Pi can send the workspace Scope to the configured Gateway provider, which skips recall and capture when no usable Scope is available.",
+        "Browse memories in the active Desktop space, filter by status, inspect a specific revision and copy its citation. Verify and save model settings for a local Server. Desktop also adds an optional preview package for Ubuntu 24.04. Installer signing and installed-platform testing remain separate.",
+        "PC-Mate can handle explicit implementation requests in selected Feishu groups. Operators can separately enable github.issueAutoCreate to let members of those groups explicitly request a GitHub issue without per-issue approval. This option defaults to off. Comments and labels still require approval.",
+        "Add standalone TXT, CSV, DOCX and PPTX parsers to the knowledge-base plugin. CSV records and PowerPoint slides carry source locations. Uploads and directory imports remain limited to Markdown, PNG, JPEG and WebP.",
+        "Allow one_pass Atomic Memory rechecks to cite any Source in the current window. Batch verification of memory projections and evidence, fix a deadlock during concurrent publication and defer initialization of inference clients in spawned workers. On Linux, set POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE=true to let eligible workers handle up to eight assignments per process. The v1.6.3 load test used this setting.",
+        "Update health alerts that depend on HTTP 503. When only the local Artifact Processing Supervisor fails, GET /health/ready returns HTTP 200 with status degraded so the API can keep serving traffic. Check artifact_processing_supervisor in the checks object when present. A missing entry means the Supervisor was unobserved. Keep API alerts for HTTP 503 and monitor separate background processes through the Supervisor metric.",
+        "Connect an existing Gateway to the reference monitoring stack and use the bundled Grafana 12.4.17 image. The stable release workflow tests Linux amd64 and arm64 Server images before publishing the same archives to Docker Hub, Quay and GHCR. Updating the latest tag requires explicit promotion.",
+        "Upgrade Server, Gateway, SDK, CLI and integrations together. The managed schema advances from v1_6_0 to v1_6_3 on SQLite, seekDB and OceanBase. It adds indexed is_requested and is_dirty flags to pc_artifact_processing_intents and derives their values from existing counters. For an eligible existing database, stop all writers and back up both the database and its pre-upgrade maintenance directory before running powercontext server db-migrate offline in plan, apply and verify order. For SQLite, save the adjacent directory (e.g. memory.db.pc-migration-state for memory.db) or the configured --evidence-dir. If you roll back, restore the database and its matching pre-upgrade directory together. Verify with the matching Server version before restarting. Rebuild development databases and maintenance plans created with the unpublished 000 revision.",
+        "Database upgrade support is limited to source versions, artifacts, backends and configurations that pass full Server acceptance. The release matrix covers twelve combinations starting from 1.3.0. It does not certify every intervening release. Databases retaining legacy Artifact plugin registrations or data or Source write plugin registrations still have no supported in-place upgrade path."
+      ],
+      "zh": [
+        "按 Scope 绑定带版本的系统提示词。例如，个人空间可侧重长期偏好，团队空间可侧重协作约定。启动 Server 前，通过 POWERCONTEXT_SERVER_SYSTEM_PROMPTS 配置 Atomic Memory、Topic Memory 和 Profile 生成的默认指引。启用权限强制检查时，绑定配置项需要 server.admin 权限。内置约束及各 Scope 的自定义指令和示例继续生效。若删除了仍被绑定的配置项，需恢复该项或解除绑定，相关操作才能继续。",
+        "生成请求发出前会检查模型上下文窗口和预留输出空间，各操作还可设置更严格的限额。Embedding 适配器按配置的 token 预算拆分批次，单条文本超限时在发送前拒绝请求。",
+        "使用 API Key 对接上游时，若 Core 已关闭保护并对当前 Chat Completions 流式请求授予 early_release，Gateway 可实时转发上游返回的 HTTP 200、text/event-stream 响应。若 Gateway 启动时 Core 处于 enforcing 模式，需重启 Gateway 才能使用该许可。后续放行检查无法撤回已发送的内容。超出缓冲区上限的流式回复会继续转发，但不会被采集。其他保护模式、Responses 和 OAuth 订阅继续缓冲完整响应后再放行。",
+        "通过 powercontext setup antigravity 安装社区版 Antigravity 插件，使用记忆召回、提示词采集和绑定 Scope 的 MCP 工具。Kimi Code 和 ZCode 可将提示时召回交给 Gateway。DSH 和 Pi 可向已配置的 Gateway 供应商传递工作区 Scope，无法确定可用 Scope 时，Gateway 跳过召回和采集。",
+        "Desktop 可浏览当前空间的记忆，按状态筛选，查看指定版本并复制引用。支持验证和保存本地 Server 的模型设置，并新增可选的 Ubuntu 24.04 预览安装包。安装包签名和各平台安装验收仍需单独完成。",
+        "PC-Mate 可处理指定飞书群中明确提出的开发请求。维护者还可单独启用 github.issueAutoCreate，允许这些群的成员通过明确指令创建 GitHub Issue，免去逐条审批。该选项默认关闭，评论和标签操作仍需审批。",
+        "知识库插件新增 TXT、CSV、DOCX 和 PPTX 独立解析器，可追溯 CSV 记录和 PowerPoint 幻灯片的来源位置。上传和目录导入仍仅支持 Markdown 及 PNG、JPEG、WebP 图片。",
+        "Atomic Memory 的 one_pass 复查可引用当前窗口内任意 Source。批量校验记忆投影和证据，修复并发发布时的死锁，并延后子进程中推理客户端的初始化。Linux 部署可设置 POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE=true，允许符合条件的 Worker 在同一进程内最多处理八个任务。本次压测中，v1.6.3 开启了该选项。",
+        "若健康告警只看 HTTP 503，请更新判断条件。仅本地 Artifact Processing Supervisor 异常时，GET /health/ready 返回 HTTP 200，状态为 degraded，API 可继续接收请求。请检查 checks 中的 artifact_processing_supervisor，缺少该字段表示未观测到 Supervisor 状态。保留 API 的 HTTP 503 告警，独立后台进程则通过 Supervisor 指标监控。",
+        "可将已有 Gateway 接入参考监控栈，配套 Grafana 镜像升级至 12.4.17。稳定版发布流程先测试 Linux amd64 和 arm64 的 Server 镜像，再将通过测试的同一份镜像归档发布到 Docker Hub、Quay 和 GHCR。latest 标签仍需手动更新。",
+        "请协调升级 Server、Gateway、SDK、CLI 和集成。SQLite、seekDB 和 OceanBase 的托管数据库版本由 v1_6_0 升至 v1_6_3。迁移为 pc_artifact_processing_intents 增加带索引的 is_requested 和 is_dirty 标记，并根据已有计数器回填。对于符合升级条件的已有数据库，请先停止所有写入，同时备份数据库和升级前的维护目录，再离线依次执行 powercontext server db-migrate 的 plan、apply 和 verify。SQLite 默认使用数据库文件旁的维护目录（例如 memory.db 对应 memory.db.pc-migration-state），若指定了 --evidence-dir，请备份该目录。回滚时须成对恢复数据库和升级前的维护目录。使用对应版本的 Server 验证通过后再重启。使用未发布的 000 版本创建的开发数据库和维护计划需重建。",
+        "数据库升级支持仅限于通过完整 Server 验收的源版本、产物、后端和配置组合。发布验收矩阵覆盖从 1.3.0 出发的十二种组合，无法据此确认所有中间版本的升级路径。仍保留旧版 Artifact 插件登记、数据或 Source 写入插件登记的数据库，依然不支持原地升级。"
+      ]
+    },
+    "installCommand": "uv tool install --force \"powercontext[cli,server]==1.6.3\"",
+    "githubUrl": "https://github.com/oceanbase/powercontext/releases/tag/powercontext-v1.6.3"
+  },
+  {
+    "version": "v1.6.2",
+    "date": "2026-12-07",
+    "title": {
+      "en": "PC-Mate maintainer agent · Gateway recall · Desktop",
+      "zh": "PC-Mate 维护者 Agent · Gateway 召回 · Desktop"
+    },
+    "summary": {
+      "en": "PowerContext v1.6.2 introduces PC-Mate, an independently deployed maintainer agent that connects GitHub and Feishu conversations to repository work: assess requests, consult evidence and memory, implement accepted tasks in isolated Git worktrees, and open pull requests when explicitly enabled. This release also improves Gateway recall, Desktop and processing reliability.",
+      "zh": "PowerContext v1.6.2 引入 PC-Mate：独立部署的维护者 Agent，将 GitHub 与飞书中的讨论衔接到仓库工作，识别请求、检索证据与记忆，在隔离的 Git worktree 中处理已接受的任务，并在显式启用后提交 PR。本次还改进 Gateway 召回、Desktop 与处理可靠性。"
+    },
+    "changes": {
+      "en": [
+        "Introduce PC-Mate, an always-on repository maintainer agent. It groups related GitHub or Feishu messages, distinguishes questions, bug reports and feature requests, and reads repository instructions, documentation and PowerContext evidence before responding. Accepted implementation tasks run in their own Git worktrees; questions and replies continue the same work item. PC-Mate is an independent Rust program deployed separately from the Python Server and remains under community review.",
+        "Connect implementation to review and reusable memory: when explicitly configured, PC-Mate commits and pushes completed work, opens a pull request, invites reviewers and follows up on feedback. It records implementation lessons through the public PowerContext Memory API and recalls them in later work. The default observe mode sends no replies or external writes; GitHub issue, comment and label writes require approval of the exact text. PC-Mate never merges or approves its own PR, and resolving a problem requires an explicit confirmation with evidence.",
+        "Add opt-in follow-up recall disambiguation for API upstreams with PC_GATEWAY_CONTEXT_DISAMBIGUATION=on (default off). Eligible turns may add one model call. Queue prepared-context recall token accounting and retain explicit compatibility warnings for legacy Gateway behavior.",
+        "Route OpenCode sessions to their exact Scope and register the Gateway as a DSH model route with per-session switching. Read setup-saved credentials in OpenCode and Pi, and add setup --remove to undo one Agent integration.",
+        "Allow per-Scope automatic approval of generated Experience and Skill candidates, recording the reviewer while retaining existing proposal read paths. Enabling this setting publishes without human review; Skill export, installation and execution remain explicit operations.",
+        "Update Desktop navigation, Memory editing and service visibility. Add per-connection CA trust, open-at-login settings and offline notifications, and improve recovery after invalid connections or Scope access changes. Desktop installer signing and installed-platform qualification remain separate release gates.",
+        "Default Server Docker images and Agent installation guidance to embedded seekDB. Improve team installation guidance and managed archive verification. Existing databases still require explicit compatibility checks and offline maintenance; a changed installation default does not migrate data.",
+        "Improve spawned worker isolation, background discovery stability and final-attempt Topic Memory rejection reporting. Return redacted 503 responses for invalid inference output, release retained request errors, preserve timeout evidence and recover pending Profile ownership safely.",
+        "Add .pluginignore for directory plugin packaging and establish the knowledge-base parser contract and evaluation baseline.",
+        "Upgrade Server, Gateway, SDK, CLI and integrations together. This release adds no schema revision: SQLite and MySQL-family managed schema heads remain v1_6_0, with frozen migration resources unchanged. Development databases and plans created with unpublished migrations must be rebuilt. Native migration DDL omits backend-specific storage defaults. Publication requires installed-artifact upgrade acceptance for the declared twelve 1.3.0 source/backend/configuration cases; release preparation does not establish that acceptance."
+      ],
+      "zh": [
+        "引入常驻仓库维护者 Agent PC-Mate。它汇总 GitHub 或飞书中的相关消息，区分问答、缺陷报告和功能请求，结合仓库规范、文档与 PowerContext 证据作出响应。已接受的实现任务在各自的 Git worktree 中执行，遇到问题可追问，并在同一工作项中继续。PC-Mate 是独立于 Python Server 部署的 Rust 程序，目前处于社区评审阶段。",
+        "打通实现、评审与经验复用：显式配置后，PC-Mate 可提交和推送已完成的工作、创建 PR、邀请评审并跟进反馈；通过 PowerContext 公共 Memory API 记录实现经验，供后续任务检索。默认 observe 模式不回复、不向外部写入；GitHub Issue、评论和标签写入需审批准确文本。PC-Mate 不合并、不自批 PR，问题解决需由人工携带证据明确确认。",
+        "为 API 上游提供可选的追问召回消歧，通过 PC_GATEWAY_CONTEXT_DISAMBIGUATION=on 开启（默认关闭）；符合条件的轮次可能增加一次模型调用。将 prepared-context 召回 token 记账移入队列，并为 Gateway 旧版兼容行为保留明确警告。",
+        "将 OpenCode 会话路由到对应的精确 Scope，在 DSH 中将 Gateway 注册为模型路由并支持按会话切换。OpenCode 和 Pi 可读取 setup 保存的凭证，新增 setup --remove 用于移除单个 Agent 的集成配置。",
+        "支持按 Scope 自动审批生成的 Experience 和 Skill 候选，记录审批者并保留既有提案的读取路径。开启后将不经人工审阅直接发布；Skill 导出、安装和执行仍需显式操作。",
+        "更新 Desktop 导航、Memory 编辑和服务状态展示。新增按连接配置 CA 信任、登录时启动设置和离线通知，改善无效连接或 Scope 权限变化后的恢复。Desktop 安装包签名与安装平台验收仍是独立发布门禁。",
+        "Server Docker 镜像和 Agent 安装指引默认使用嵌入式 seekDB。完善团队安装指引和托管归档校验。已有数据库仍需显式兼容性检查和离线维护；安装默认值变化不会迁移数据。",
+        "改进派生 Worker 隔离、后台发现稳定性以及 Topic Memory 最后一次尝试的拒绝原因报告。对无效推理输出返回脱敏的 503 响应，释放被保留的请求错误、保留超时证据，并安全恢复待处理的 Profile 所有权。",
+        "新增 .pluginignore 用于目录插件打包，并建立知识库解析器契约和评测基线。",
+        "Server、Gateway、SDK、CLI 与集成需协调升级。本版本不新增 schema revision：SQLite 与 MySQL 系列后端的托管 schema head 均保持 v1_6_0，冻结迁移资源保持不变。使用未发布迁移创建的开发数据库和维护计划必须重建。原生迁移 DDL 不再携带后端特有的存储默认值。正式发布需通过声明的十二个 1.3.0 源版本、后端与配置组合的安装产物升级验收；发布准备本身不代表已经通过该验收。"
+      ]
+    },
+    "installCommand": "uv tool install --force \"powercontext[cli,server]==1.6.2\"",
+    "githubUrl": "https://github.com/oceanbase/powercontext/releases/tag/powercontext-v1.6.2"
+  },
+  {
     "version": "v1.6.1",
     "date": "2026-12-01",
     "title": {

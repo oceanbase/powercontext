@@ -14,6 +14,7 @@
 
 use crate::sender::{
     AdmittedSend, NotSentReason, RawResponse, SendIndeterminateReason, SendOutcome, Transport,
+    TransportObservation,
 };
 use bytes::Bytes;
 use std::future::Future;
@@ -25,7 +26,8 @@ use std::time::{Duration, Instant};
 /// - 连接失败/请求构造失败 → 确定性 NotSent（可重试）；
 /// - 发送后连接丢失、超时、解码中断 → Indeterminate（不自动重发）；
 /// - 流式接收：逐块读入（计量首字节延迟、字节数受 `max_buffer_bytes` 上限），
-///   strict 语义不变——完整缓冲后仍需过 before_release 才释放。
+///   strict 语义不变——完整缓冲后仍需过 before_release 才释放；
+/// - 发送带有 [`crate::LiveOutput`] 时，原样交付的 200 SSE 响应在逐块读入的同时交给它，并照常缓冲。
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
     client: reqwest::Client,
@@ -101,7 +103,16 @@ impl Default for ReqwestTransport {
 }
 
 impl Transport for ReqwestTransport {
-    fn send<'a>(&'a self, send: AdmittedSend) -> impl Future<Output = SendOutcome> + Send + 'a {
+    async fn send(&self, send: AdmittedSend) -> SendOutcome {
+        self.send_observed(send, &mut TransportObservation::default())
+            .await
+    }
+
+    fn send_observed<'a>(
+        &'a self,
+        send: AdmittedSend,
+        observation: &'a mut TransportObservation,
+    ) -> impl Future<Output = SendOutcome> + Send + 'a {
         Box::pin(async move {
             let model = if self.codeassist_chat {
                 serde_json::from_slice::<serde_json::Value>(&send.payload)
@@ -121,8 +132,16 @@ impl Transport for ReqwestTransport {
             if !has_content_type {
                 req = req.header("content-type", "application/json");
             }
+            let live = send.live;
+            let converts_response = self.codeassist_chat
+                || (self.subscription_responses_sse && send.target_url.ends_with("/responses"));
+            let body_bytes = send.payload.len() as u64;
+            let Ok(req) = req.body(send.payload).build() else {
+                return SendOutcome::NotSent(NotSentReason::RejectedLocally);
+            };
             let start = Instant::now();
-            let resp = match req.body(send.payload).send().await {
+            observation.request_body_bytes = Some(body_bytes);
+            let resp = match self.client.execute(req).await {
                 Err(e) => {
                     // NotSent 仅限于「可证明发生在传输之前」的失败：
                     // - is_connect()：TCP/TLS 握手未完成，body 必然未发出；
@@ -144,6 +163,7 @@ impl Transport for ReqwestTransport {
                 Ok(resp) => resp,
             };
             let status = resp.status().as_u16();
+            observation.http_status = Some(status);
             let declared_content_type = resp
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
@@ -159,6 +179,16 @@ impl Transport for ReqwestTransport {
             let mut body: Vec<u8> = Vec::with_capacity(16 * 1024);
             let mut first_byte: Option<u64> = None;
             let mut stream = resp.bytes_stream();
+            // 调用方拿到的必须就是上游的字节：非 200、非 SSE 或要转换的响应不提前交付。
+            let live = live.filter(|_| {
+                status == 200
+                    && !converts_response
+                    && content_type
+                        .split(';')
+                        .next()
+                        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
+            });
+            let mut overflowed = false;
             loop {
                 match next_chunk(&mut stream).await {
                     None => break,
@@ -172,20 +202,45 @@ impl Transport for ReqwestTransport {
                     Some(Ok(chunk)) => {
                         if !chunk.is_empty() && first_byte.is_none() {
                             first_byte = Some(start.elapsed().as_millis() as u64);
+                            observation.response_first_byte_ms = first_byte;
                         }
-                        if chunk.len() > self.max_buffer_bytes.saturating_sub(body.len()) {
-                            // 已送达且部分计费：不重发，向上标记不确定。
-                            return SendOutcome::IncompleteResponse {
-                                reason: SendIndeterminateReason::BufferLimitExceeded,
-                                status,
-                                response_first_byte_ms: first_byte,
-                            };
+                        if !overflowed
+                            && chunk.len() > self.max_buffer_bytes.saturating_sub(body.len())
+                        {
+                            if live.is_none() {
+                                // 已送达且部分计费：不重发，向上标记不确定。
+                                return SendOutcome::IncompleteResponse {
+                                    reason: SendIndeterminateReason::BufferLimitExceeded,
+                                    status,
+                                    response_first_byte_ms: first_byte,
+                                };
+                            }
+                            // 调用方已经收到前面的内容：继续交付到上游结束，只是不再缓冲，这次发送仍按超限返回。
+                            overflowed = true;
+                            body = Vec::new();
                         }
-                        body.extend_from_slice(&chunk);
+                        if !overflowed {
+                            body.extend_from_slice(&chunk);
+                        }
+                        if let Some(live) = &live {
+                            live.forward(&content_type, chunk).await;
+                        }
                     }
                 }
             }
+            // 上游正文到此完整结束，接收端据此结束对调用方的响应。
+            if let Some(live) = live {
+                live.complete();
+            }
+            if overflowed {
+                return SendOutcome::IncompleteResponse {
+                    reason: SendIndeterminateReason::BufferLimitExceeded,
+                    status,
+                    response_first_byte_ms: first_byte,
+                };
+            }
             let complete_ms = start.elapsed().as_millis() as u64;
+            observation.response_complete_ms = Some(complete_ms);
             let upstream_body = Bytes::from(body);
             let mut upstream_type = content_type.clone();
             let mut body = upstream_body.clone();

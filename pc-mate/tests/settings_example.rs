@@ -33,4 +33,6 @@ fn the_example_settings_match_the_settings_type() {
     assert_eq!(settings.agent.kind, AgentKind::Codex);
     assert!(settings.supervisor.enabled);
     assert!(settings.operator.push);
+    assert_eq!(settings.supervisor.max_concurrent_assessments, 1);
+    assert_eq!(settings.operator.max_concurrent_runs, 1);
 }

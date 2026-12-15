@@ -335,6 +335,15 @@ pub fn report(ctx: &Ctx, work_item_id: &str, report: &DelegationReport) -> CoreR
                 .unwrap_or(WorkItemOutcome::Dropped),
         ),
         RunState::Ready => ready,
+        // A failed run with no pull request to re-round and no question to answer would otherwise
+        // stay live and swallow every later message. End it so the conversation can be assessed
+        // again; the supervisor sends the failure notice after this.
+        RunState::Failed if work_item.pull_request.is_none() => Some(WorkItemOutcome::Dropped),
+        RunState::Blocked
+            if work_item.pull_request.is_none() && work_item.pending_question.is_none() =>
+        {
+            Some(WorkItemOutcome::Dropped)
+        }
         _ => None,
     };
     if let Some(outcome) = outcome {
