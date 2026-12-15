@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000：稳定的设备标识"
+title: "RFC 3291：稳定的设备标识"
 description: "每台计算机钉住一次、由硬件标识导出的设备 id，与主机名和服务器安装标识区分开。"
 ---
 
 - 提案名称：`stable_device_identity`
 - 起始日期：2026-12-15
-- RFC PR：[oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR：[oceanbase/powercontext#3291](https://github.com/oceanbase/powercontext/pull/3291)
 
 # 摘要
 

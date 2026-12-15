@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000: Stable device identity"
+title: "RFC 3291: Stable device identity"
 description: "A hardware-derived device id pinned once per computer, distinct from hostname and server installation id."
 ---
 
 - Proposal Name: `stable_device_identity`
 - Start Date: 2026-12-15
-- RFC PR: [oceanbase/powercontext#0000](https://github.com/oceanbase/powercontext/pull/0000)
+- RFC PR: [oceanbase/powercontext#3291](https://github.com/oceanbase/powercontext/pull/3291)
 
 # Summary
 
