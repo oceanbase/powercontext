@@ -54,8 +54,10 @@ from powercontext.builtin.persistence.sources import (
     _JOURNAL_HEAD_ADVANCE,
     SOURCE_PROCESSING_BINDINGS,
     SourceRepository,
+    _joined_binding,
     _lock_journal_head,
     _mark_plugin_bindings_dirty,
+    _sources_with_bindings,
 )
 from powercontext.builtin.persistence.tables import (
     SCOPES_TABLE,
@@ -89,7 +91,9 @@ _DELIVERY_FAILURES = (
 # change between independently committed subscription intervals.
 _SCOPE_IDS = select(SCOPES_TABLE.c.scope_id).where(SCOPES_TABLE.c.scope_id.in_(bindparam("scopes", expanding=True)))
 _ORIGINAL_WINDOW = (
-    select(_SRC)
+    _sources_with_bindings(
+        _SRC.c.origin_scope_id.is_(None), _SRC.c.source_type == "content", _SRC.c.source_state == "active"
+    )
     .where(
         _SRC.c.scope_id == bindparam("origin"),
         _SRC.c.journal_position > bindparam("start"),
@@ -592,12 +596,6 @@ class SourceSharingService:
                 .mappings()
                 .all()
             )
-            keys = tuple(
-                (row["source_type"], row["source_id"])
-                for row in rows
-                if row["source_type"] == "content" and row["origin_scope_id"] is None
-            )
-            bindings = await self._sources.bindings(connection, source, keys)
             items = []
             watermark = start
             reason = None
@@ -605,7 +603,7 @@ class SourceSharingService:
                 if row["journal_position"] != watermark + 1:
                     break
                 try:
-                    item = self._candidate(row, bindings, sub, audiences)
+                    item = self._candidate(row, sub, audiences)
                 except (PersistenceError, ValueError, TypeError):
                     reason = "invalid_source"
                     break
@@ -639,16 +637,22 @@ class SourceSharingService:
                 await connection.execute(_ADVANCE, {**interval, "position": watermark})
             return watermark - start
 
-    def _candidate(
-        self, row: Row, bindings: Mapping[tuple[str, str], Row], sub: Row, audiences: _AudienceCache
-    ) -> tuple[Row, Row] | None:
+    def _candidate(self, row: Row, sub: Row, audiences: _AudienceCache) -> tuple[Row, Row] | None:
         if row["origin_scope_id"] is not None:
             ReferenceEnvelope.read(row)
             return None
         if row["source_state"] == "purged" or row["source_type"] != "content":
             return None
-        binding = bindings.get(("content", row["source_id"]))
-        if binding is None or row["source_state"] != "active":
+        # The outer join keeps an original with missing evidence at its exact
+        # journal position. Never skip it or treat it as a normal filter miss.
+        binding = _joined_binding(row)
+        if (
+            binding is None
+            or row["source_state"] != "active"
+            or binding["scope_id"] != row["scope_id"]
+            or binding["source_type"] != "content"
+            or binding["source_id"] != row["source_id"]
+        ):
             raise invalid_reference()
         audience = audiences.resolve(self._sources, row, binding)
         if audience is None or (sub["rule"] != "all" and sub["subject_id"] not in audience):

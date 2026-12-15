@@ -218,7 +218,7 @@ def test_batch_reuses_deliveries_and_skips_an_origin_claimed_under_a_different_i
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("mutation", ["purge", "payload", "digest"])
+@pytest.mark.parametrize("mutation", ["purge", "payload", "digest", "missing_binding"])
 def test_each_subscriber_rechecks_original_and_binding_after_first_delivery(mutation):
     async def scenario():
         async with open_builtin_runtime(BuiltinConfig(database=SQLiteConfig())) as runtime:
@@ -234,6 +234,7 @@ def test_each_subscriber_rechecks_original_and_binding_after_first_delivery(muta
                 "purge": "UPDATE pc_sources SET source_state='purged',payload=x''",
                 "payload": "UPDATE pc_sources SET payload=x'00'",
                 "digest": "UPDATE pc_source_evidence_bindings SET material_digest='changed'",
+                "missing_binding": "DELETE FROM pc_source_evidence_bindings",
             }[mutation]
             async with runtime.primary_database.transaction() as connection:
                 await connection.exec_driver_sql(

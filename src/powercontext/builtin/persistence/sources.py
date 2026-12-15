@@ -34,7 +34,7 @@ from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import AliasChoices, AliasGenerator, BaseModel, ConfigDict, JsonValue, TypeAdapter
 from referencing import Registry
 from referencing.exceptions import Unresolvable
-from sqlalchemy import Table, and_, bindparam, func, insert, literal, or_, select, tuple_, update
+from sqlalchemy import ColumnElement, Table, and_, bindparam, func, insert, literal, or_, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncTransaction
 
@@ -100,6 +100,9 @@ _VALIDATORS: dict[str, Any] = {}
 
 # These statements retain structure only; every transaction supplies its own
 # Scope, exact identities and allocated position.
+_BINDING = SOURCE_EVIDENCE_BINDINGS_TABLE
+_BINDING_LABELS = tuple((column.name, f"evidence_{column.name}") for column in _BINDING.c)
+_BINDING_COLUMNS = tuple(_BINDING.c[name].label(label) for name, label in _BINDING_LABELS)
 _JOURNAL_HEAD_LOCK = (
     select(SOURCE_JOURNAL_HEADS_TABLE.c.position)
     .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == bindparam("requested_scope_id"))
@@ -110,6 +113,27 @@ _JOURNAL_HEAD_ADVANCE = (
     .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == bindparam("requested_scope_id"))
     .values(position=bindparam("next_position"))
 )
+
+
+def _sources_with_bindings(*conditions: ColumnElement[bool]):
+    """Limit evidence reads without losing journal positions in the outer join."""
+    source = SOURCES_TABLE.c
+    joined = SOURCES_TABLE.outerjoin(
+        _BINDING,
+        and_(
+            source.scope_id == _BINDING.c.scope_id,
+            source.source_type == _BINDING.c.source_type,
+            source.source_id == _BINDING.c.source_id,
+            *conditions,
+        ),
+    )
+    return select(SOURCES_TABLE, *_BINDING_COLUMNS).select_from(joined)
+
+
+def _joined_binding(row: Row) -> Row | None:
+    if row["evidence_source_id"] is None:
+        return None
+    return {name: row[label] for name, label in _BINDING_LABELS}
 
 
 @cache
@@ -717,10 +741,9 @@ class SourceRepository:
         """Join accepted material and its immutable binding by complete Source identity."""
         result: dict[tuple[str, str, str], tuple[Row, Row | None]] = {}
         source = SOURCES_TABLE.c
-        table = SOURCE_EVIDENCE_BINDINGS_TABLE
-        columns = (SOURCES_TABLE,)
+        selection = _sources_with_bindings()
         if pre_sharing:
-            columns = (
+            selection = selection.with_only_columns(
                 source.scope_id,
                 source.source_type,
                 source.source_id,
@@ -728,13 +751,8 @@ class SourceRepository:
                 source.payload,
                 literal(None).label("origin_scope_id"),
                 literal("active").label("source_state"),
+                *_BINDING_COLUMNS,
             )
-        joined = SOURCES_TABLE.outerjoin(
-            table,
-            (SOURCES_TABLE.c.scope_id == table.c.scope_id)
-            & (SOURCES_TABLE.c.source_type == table.c.source_type)
-            & (SOURCES_TABLE.c.source_id == table.c.source_id),
-        )
         for offset in range(0, len(keys), _BOUND_KEYS_PER_STATEMENT):
             # Older SQLite versions scan the entire journal for row-value IN.
             # Each disjunct here can seek directly on the composite primary key.
@@ -745,18 +763,11 @@ class SourceRepository:
                 and_(source.scope_id == scope, source.source_type == kind, source.source_id.in_(ids))
                 for (scope, kind), ids in groups.items()
             ]
-            statement = (
-                select(*columns, *(column.label(f"evidence_{column.name}") for column in table.c))
-                .select_from(joined)
-                .where(or_(*predicates))
-            )
+            statement = selection.where(or_(*predicates))
             rows = (await connection.execute(statement.with_for_update() if for_update else statement)).mappings()
             for row in rows:
                 key = (row["scope_id"], row["source_type"], row["source_id"])
-                binding = None
-                if row["evidence_source_id"] is not None:
-                    binding = {column.name: row[f"evidence_{column.name}"] for column in table.c}
-                result[key] = row, binding
+                result[key] = row, _joined_binding(row)
         return result
 
     def _historical_material(
