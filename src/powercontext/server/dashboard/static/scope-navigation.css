@@ -107,6 +107,8 @@ limitations under the License.
   #dashboard-navigation.show { display: flex; max-height: 70dvh; }
   .nav-scroll { flex: auto; }
   .dashboard-topbar { padding: .5rem .875rem; min-height: 3.5rem; }
+  .dashboard-topbar .dropdown-menu { max-height: calc(100dvh - 7rem); }
+  .dashboard-topbar .dropdown-divider { margin-block: .125rem; }
   .scope-caption, [data-scope-trigger] kbd, .scope-kind, .scope-id { display: none; }
   .scope-picker { flex: 1; max-width: none; }
   .scope-form, .dashboard-topbar { gap: .25rem; }

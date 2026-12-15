@@ -256,7 +256,7 @@ async function checkMemoryAccordion(page) {
         await button.press('Enter');
       }
       const panel = page.locator(await button.getAttribute('data-bs-target'));
-      await panel.locator('.source-text').waitFor();
+      await panel.locator('.note-body, .source-text').first().waitFor();
       await page.waitForFunction(() => document.querySelectorAll('#memory-accordion .accordion-collapse.show').length === 1 && !document.querySelector('#memory-accordion .collapsing'));
       assert((await panel.innerText()).trim(), 'Expanded memory has no text');
       assert(await panel.evaluate(element => element.scrollHeight <= element.clientHeight + 1), 'Expanded memory requires internal scrolling');
@@ -726,13 +726,15 @@ async function main() {
     const selected = page.locator('.note-selector').last();
     if (await selected.count() && await selected.isVisible()) {
       const destination = await selected.getAttribute('href');
+      const switcher = await page.locator('[data-scope-trigger]').elementHandle();
       await selected.click();
       await page.waitForURL(base + destination);
-      await page.waitForFunction(() => document.activeElement?.id === 'note-reading');
-      await page.waitForFunction(() => {
-        const reading = document.querySelector('#note-reading').getBoundingClientRect();
-        return reading.top >= -1 && reading.bottom <= innerHeight + 1;
-      });
+      // Desktop note selection replaces the split view in place, including the active row.
+      await page.locator('#note-reading .note-body').waitFor();
+      assert.equal(await page.locator('.note-selector[aria-current="true"]').getAttribute('href'), destination);
+      assert.equal(await page.locator('#scope').inputValue(), readingScope);
+      assert(await switcher.evaluate(element => element.isConnected), 'Selecting a note replaced the scope switcher');
+      assert.equal(new URL(page.url()).hash, '');
     }
   }
   const entries = (await api('/v1/atomic-memory/list', { scope_id: readingScope, states: ['active'], limit: 1 })).items;
