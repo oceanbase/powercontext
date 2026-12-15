@@ -6802,6 +6802,17 @@ async def _authorization_payload(request: Request, operation: Operation[Any, Any
         return value
     try:
         validated = request_type.model_validate(value)
+    except PydanticValidationError as error:
+        # Access dependencies run before FastAPI validates the endpoint argument.
+        # Preserve the public body-validation envelope and safe field locations
+        # that the same request receives when access control is disabled.
+        errors = []
+        for item in error.errors():
+            if isinstance(item, dict):
+                errors.append({**item, "loc": ("body", *item.get("loc", ()))})
+            else:
+                errors.append(item)
+        raise RequestValidationError(errors, body=value) from error
     except ValueError as error:
         raise AccessInvalidRequestError("resource") from error
     return {**path_values, **cast(Mapping[str, Any], validated.model_dump(mode="json"))}
@@ -7899,7 +7910,12 @@ def _map_access_error(error: Exception) -> tuple[int, str, str, dict[str, Any] |
     if isinstance(error, AccessConflictError):
         return status.HTTP_409_CONFLICT, error.code, "The Access Binding conflicts with current state.", None
     if isinstance(error, AccessInvalidRequestError):
-        return status.HTTP_422_UNPROCESSABLE_CONTENT, "invalid_access_request", "The Access request is invalid.", None
+        return (
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "invalid_access_request",
+            "The Access request is invalid.",
+            None if error.code == "resource" else {"reason": error.code},
+        )
     if isinstance(error, AccessUnavailableError):
         return status.HTTP_503_SERVICE_UNAVAILABLE, error.code, "Access Control is unavailable.", None
     return None
