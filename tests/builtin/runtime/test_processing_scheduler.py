@@ -1157,7 +1157,7 @@ def test_work_admission_error_isolates_one_scope_and_preserves_transient_backoff
     asyncio.run(scenario())
 
 
-def test_worker_claims_the_retry_generation_seen_at_admission(tmp_path):
+def test_a_request_made_during_admission_runs_in_a_later_invocation(tmp_path):
     async def scenario():
         async with _profile(tmp_path, "retry-generation") as profile:
             initial = await _request(profile.database, "topic-binding", "scope")
@@ -1167,7 +1167,7 @@ def test_worker_claims_the_retry_generation_seen_at_admission(tmp_path):
             async def admit(connection, scope, binding):
                 nonlocal retry_generation
                 if retry_generation is None:
-                    # Make the retry visible after discovery and before admitting the worker.
+                    # A retry or an independent flush lands after the claim and before the Worker starts.
                     retry = await ArtifactProcessingIntentRepository().request(connection, scope, binding)
                     retry_generation = retry.requested_generation
                 return None
@@ -1177,9 +1177,13 @@ def test_worker_claims_the_retry_generation_seen_at_admission(tmp_path):
                 bindings=(ArtifactProcessingBinding("topic-binding", "topic-memory", launcher, work_block=admit),),
                 lease_mode="single-process",
             ) as supervisor:
-                await _wait(lambda: supervisor.family_status["topic-memory"]["completed"] == 1)
+                await _wait(lambda: supervisor.family_status["topic-memory"]["completed"] == 2)
                 assert retry_generation == initial.requested_generation + 1
-                assert [work.claimed_request_generation for work in launcher.assignments] == [retry_generation]
+                # The first invocation acknowledges only what it claimed; the later request is not folded into it.
+                assert [work.claimed_request_generation for work in launcher.assignments] == [
+                    initial.requested_generation,
+                    retry_generation,
+                ]
                 assert (
                     await _intent(profile.database, "topic-binding", "scope")
                 ).handled_generation == retry_generation

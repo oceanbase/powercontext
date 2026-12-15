@@ -1654,12 +1654,11 @@ class ArtifactProcessingSupervisor:
                 # A lost claim rolls the check's writes back with the transaction.
                 block = await work_block(connection, assignment.scope_id, assignment.binding_name)
                 if block is None:
-                    admitted = await self._intents.require_claim(
+                    # The invocation keeps the generation it claimed. A request made after the claim, such as a
+                    # retry that cleared the block, stays pending and is run by a later invocation.
+                    await self._intents.require_claim(
                         connection, assignment.scope_id, assignment.binding_name, assignment.worker_id
                     )
-                    # A retry can clear the block and advance the request together after the claim.
-                    # Run the generation admitted here.
-                    running.assignment = replace(assignment, claimed_request_generation=admitted.requested_generation)
                 else:
                     await self._intents.release(
                         connection,
