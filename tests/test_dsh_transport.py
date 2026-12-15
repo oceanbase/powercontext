@@ -1244,15 +1244,20 @@ def test_explicit_web_doctor_does_not_read_desktop_environment_profile(
     assert host["checks"]["plugin_memory_protocol"]["checks"]["memory_protocol"] == "atomic-artifact-v1"
 
 
-# DSH 0.2.2's configuration API surface, reduced to what dsh_config.mjs calls. Patch files are JSON, which is
-# valid YAML, and composition applies inserts and config merges in layer order.
+# DSH 0.2.2's configuration API surface, reduced to what dsh_config.mjs calls. Bundles resolve like packages,
+# from the installation first and then from the profile. Patch files are JSON, which is valid YAML, and
+# composition applies inserts and config merges in layer order.
 SYNTHETIC_APP_BOOT = """\
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 export function readProfileManifest(owner, dir) { return JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) }
 export function resolveBundleDir(owner, name, anchor, dir) {
-  const local = join(dir, 'node_modules', name)
-  return existsSync(local) ? local : join(dirname(anchor), '..', '..', name)
+  for (let start of [dirname(anchor), dir]) {
+    for (; dirname(start) !== start; start = dirname(start)) {
+      if (existsSync(join(start, 'node_modules', name, 'package.json'))) return join(start, 'node_modules', name)
+    }
+  }
+  throw new Error(`powercontext: cannot resolve profile bundle ${JSON.stringify(name)} from the dsh installation or profile`)
 }
 export function loadOverlayPatches(owner, file) { return JSON.parse(readFileSync(file, 'utf8')) }
 export function composeEntries(layers, warn) {
@@ -1269,6 +1274,19 @@ export function composeEntries(layers, warn) {
 }
 """
 
+# DSH releases that compose a profile directory natively; dsh_config.mjs then reads bundle layers through it.
+SYNTHETIC_PROFILE_LOADER = """\
+export function loadProfileDirectory(owner, dir, anchor) {
+  const bundles = readProfileManifest(owner, dir).dsh?.profile?.bundles ?? []
+  const layers = bundles.map(packageName => {
+    const packageDir = resolveBundleDir(owner, packageName, anchor, dir)
+    const patch = join(packageDir, readProfileManifest(owner, packageDir).dsh.bundle.patch)
+    return { packageName, packageDir, patches: loadOverlayPatches(owner, patch) }
+  })
+  return { layers, skippedBundles: [] }
+}
+"""
+
 # The official bundle lists live in their own package since DSH 0.2.2, not in dsh-app-boot.
 SYNTHETIC_OFFICIAL_BUNDLES = """\
 export const PROFILE_TEMPLATES = { web: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] } }
@@ -1276,15 +1294,19 @@ export const DEFAULT_PROFILE_BUNDLES = ['@deepseek-ai/dsh-base']
 """
 
 
-@pytest.fixture
-def dsh_022_carrier(tmp_path, monkeypatch):
-    """An npm-style DSH 0.2.2 installation that only the real configuration helper reads; it never runs."""
+@pytest.fixture(params=["bundle_layers", "profile_loader"])
+def dsh_022_carrier(tmp_path, monkeypatch, request):
+    """An npm-style DSH 0.2.2 installation that only the real configuration helper reads; it never runs.
+
+    It is composed once through the individual bundle-layer APIs and once through ``loadProfileDirectory``.
+    """
     if not which("node"):
         pytest.skip("Configuration inspection requires Node.js")
     modules = tmp_path / "carrier/node_modules/@deepseek-ai"
+    boot = SYNTHETIC_APP_BOOT + (SYNTHETIC_PROFILE_LOADER if request.param == "profile_loader" else "")
     packages = {
         "dsh": ({"name": "@deepseek-ai/dsh"}, {}),
-        "dsh-app-boot": ({"type": "module", "main": "index.js"}, {"index.js": SYNTHETIC_APP_BOOT}),
+        "dsh-app-boot": ({"type": "module", "main": "index.js"}, {"index.js": boot}),
         "dsh-official-bundles": ({"type": "module", "main": "index.js"}, {"index.js": SYNTHETIC_OFFICIAL_BUNDLES}),
         **{
             name: (
@@ -1315,6 +1337,9 @@ def dsh_022_carrier(tmp_path, monkeypatch):
     [
         ("example-acp", ["@deepseek-ai/dsh-base"]),
         ("web", ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"]),
+        # Names of inherited object properties have no shipped template either.
+        ("constructor", ["@deepseek-ai/dsh-base"]),
+        ("toString", ["@deepseek-ai/dsh-base"]),
     ],
 )
 def test_absent_profile_is_initialized_with_existing_home_patches(

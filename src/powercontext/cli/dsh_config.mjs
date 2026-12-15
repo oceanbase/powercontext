@@ -77,7 +77,10 @@ async function initialBundles(boot, require, bootPath, profile, prospective) {
       break
     } catch { /* Older installations expose the lists through dsh-app-boot or not at all. */ }
   }
-  const template = lists?.PROFILE_TEMPLATES?.[profile]
+  // Only a template the installation ships counts: a name such as `constructor` must not select an
+  // inherited object property, and native DSH gives such a name the default bundles.
+  const templates = lists?.PROFILE_TEMPLATES
+  const template = templates && Object.hasOwn(templates, profile) ? templates[profile] : undefined
   if (template) return template.bundles ?? template
   if (prospective && profile !== 'desktop') return lists?.DEFAULT_PROFILE_BUNDLES
   return undefined
