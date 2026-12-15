@@ -53,12 +53,13 @@ def test_dirty_batches_preserve_scope_binding_and_increment_boundaries() -> None
         ):
             for scope_id in ("scope-a", "scope-b"):
                 await intents.mark_dirty_many(connection, scope_id, (BINDING, "other-binding"), increment=2)
-            await intents.mark_dirty_many(connection, "scope-a", (BINDING, BINDING), increment=3)
+            await intents.mark_dirty_many(connection, "scope-a", (BINDING, "fresh", BINDING, "fresh"), increment=3)
             await intents.mark_dirty_many(connection, "scope-b", ("other-binding",), increment=5)
             await intents.mark_dirty_many(connection, "scope-a", (), increment=7)
             for scope_id, binding, expected in (
                 ("scope-a", BINDING, 5),
                 ("scope-a", "other-binding", 2),
+                ("scope-a", "fresh", 3),
                 ("scope-b", BINDING, 2),
                 ("scope-b", "other-binding", 7),
             ):

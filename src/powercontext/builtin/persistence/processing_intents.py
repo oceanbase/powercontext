@@ -187,29 +187,34 @@ class ArtifactProcessingIntentRepository:
             else:
                 raise InvalidRepositoryArgumentError("dialect", "processing intents require SQLite or MySQL")
             await connection.execute(seed)
-            # The global sequence lock also serializes a first registration
-            # in another Scope. Recheck after waiting for that writer.
-            await connection.execute(
-                update(sequence).where(sequence.c.singleton == 1).values(sequence=sequence.c.sequence)
+            # The upsert starts the SQLite write. Take a current read of
+            # the global allocator and recheck names after any concurrent registration.
+            current = await connection.scalar(
+                select(sequence.c.sequence).where(sequence.c.singleton == 1).with_for_update()
             )
             existing = set((await connection.execute(_DIRTY_BINDING_SELECTION.with_for_update(), selection)).scalars())
             missing = tuple(name for name in names if name not in existing)
             if missing:
+                previous = int(cast(int, current))
                 await connection.execute(
-                    update(sequence)
-                    .where(sequence.c.singleton == 1)
-                    .values(sequence=sequence.c.sequence + len(missing))
-                )
-                end = int(
-                    cast(int, await connection.scalar(select(sequence.c.sequence).where(sequence.c.singleton == 1)))
+                    update(sequence).where(sequence.c.singleton == 1).values(sequence=previous + len(missing))
                 )
                 await connection.execute(
                     insert(table),
                     [
-                        {"binding_name": name, "scope_id": scope_id, "pending_sequence": end - len(missing) + offset}
+                        {
+                            "binding_name": name,
+                            "scope_id": scope_id,
+                            "pending_sequence": previous + offset,
+                            "dirty_generation": increment,
+                            "is_dirty": True,
+                        }
                         for offset, name in enumerate(missing, start=1)
                     ],
                 )
+                if not existing:
+                    return
+                selection["binding_names"] = tuple(sorted(existing))
         await connection.execute(
             _DIRTY_BINDING_ADVANCE,
             {**selection, "dirty_increment": increment},
