@@ -133,7 +133,7 @@ def test_terminal_frontier_is_quiet_preserves_work_and_recovers_without_restart(
                     before["requests"],
                     before["tokens"],
                 )
-                # A flush rechecks state, but never creates a fresh allowance.
+                # A flush never creates a fresh allowance; the next recheck still finds the block.
                 async with profile.database.transaction() as connection:
                     await ArtifactProcessingPendingRepository().request_flush(connection, "scope-a", BINDING)
                     await ArtifactProcessingIntentRepository().request(connection, "scope-a", BINDING)

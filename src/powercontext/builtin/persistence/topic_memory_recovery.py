@@ -242,7 +242,9 @@ async def retry_topic_memory_block(
     pending = await ArtifactProcessingPendingRepository().request_flush(connection, scope_id, binding_name)
     if pending is None:
         raise TopicMemoryBlockConflictError
-    intent = await ArtifactProcessingIntentRepository().request(connection, scope_id, binding_name)
+    intents = ArtifactProcessingIntentRepository()
+    intent = await intents.request(connection, scope_id, binding_name)
+    await intents.lift_block(connection, scope_id, binding_name)
     await connection.execute(
         update(BLOCKS)
         .where(BLOCKS.c.block_id == block_id)

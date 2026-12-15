@@ -1242,7 +1242,7 @@ def test_slow_admission_page_does_not_monopolize_other_families(tmp_path, caplog
     ],
     ids=["io", "timeout", "deadline", "storage-lock"],
 )
-def test_blocked_recheck_errors_preserve_spacing_diagnostics_and_explicit_wakes(
+def test_blocked_recheck_errors_preserve_spacing_and_diagnostics_across_requests_and_wakes(
     tmp_path, monkeypatch, caplog, failure, expected_code
 ):
     caplog.set_level(logging.WARNING, logger=processing.__name__)
@@ -1281,16 +1281,19 @@ def test_blocked_recheck_errors_preserve_spacing_diagnostics_and_explicit_wakes(
                     lambda: any(getattr(r, "event", None) == "artifact_processing.blocked" for r in caplog.records)
                 )
                 for expected_checks in (2, 3):
+                    # A new request does not shorten the interval.
                     await _request(profile.database, "topic-binding", "blocked", dirty=False)
                     supervisor.wake("topic-binding")
+                    await observed.more_request_scans()
+                    assert checks == expected_checks - 1
+                    await _elapse(profile.database, "topic-binding", "blocked", 60)
                     await _wait(lambda expected=expected_checks: checks >= expected)
-                    # An unsuccessful recheck must retain the terminal interval,
-                    # even across wakes and scans that do not represent a newer request.
+                    # An unsuccessful recheck must retain the terminal interval across wakes and scans.
                     supervisor.wake("topic-binding")
                     await observed.more_request_scans()
                     assert checks == expected_checks
                 await _request(profile.database, "topic-binding", "blocked", dirty=False)
-                supervisor.wake("topic-binding")
+                await _elapse(profile.database, "topic-binding", "blocked", 60)
                 await _wait(lambda: checks == 4)
                 await observed.more_request_scans()
                 assert checks == 4 and not launcher.assignments
@@ -1367,8 +1370,8 @@ def test_scope_behind_repeatedly_requested_slow_checks_gets_its_turn(tmp_path, m
                 checked.append(scope)
                 if scope == "healthy":
                     return None
-                # Each slow Scope is requested again while its check runs, so every scan finds it before the
-                # healthy one.
+                # Each slow Scope is requested again while its check runs. The request does not bring a blocked
+                # Scope back before its recheck time, so it cannot stay ahead of the healthy one.
                 await ArtifactProcessingIntentRepository().request(connection, scope, binding)
                 await asyncio.sleep(0.2)
                 return ArtifactProcessingBlock("0", "topic_memory", "window_attempt_limit")

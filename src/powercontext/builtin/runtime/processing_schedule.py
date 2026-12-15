@@ -51,7 +51,6 @@ def retry_delay_seconds(
 def next_attempt_at(
     report: ProcessingReport,
     scope_id: str,
-    requested_generation: int,
     *,
     base_seconds: float = RETRY_BASE_SECONDS,
     cap_seconds: float = RETRY_CAP_SECONDS,
@@ -60,13 +59,10 @@ def next_attempt_at(
 ) -> datetime:
     """Return the database time from which the Scope may be put again.
 
-    A block is checked again at once when a request arrived after the one
-    that found it.
+    New requests do not shorten the wait; only a manual disposition that clears the report lifts a block earlier.
     """
 
     if report.category == "blocked":
-        if requested_generation > report.request_generation:
-            return report.blocked_at
         return report.blocked_at + timedelta(seconds=blocked_check_seconds)
     delay = retry_delay_seconds(
         scope_id, report.failures, base_seconds=base_seconds, cap_seconds=cap_seconds, jitter=jitter

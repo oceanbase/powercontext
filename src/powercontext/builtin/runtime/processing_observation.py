@@ -80,9 +80,7 @@ def schedule_observation(
     )
     next_check = None
     if report is not None:
-        next_check = max(
-            0.0, (next_attempt_at(report, schedule.scope_id, schedule.requested_generation) - now).total_seconds()
-        )
+        next_check = max(0.0, (next_attempt_at(report, schedule.scope_id) - now).total_seconds())
     if claimed:
         state, reason = "running", "executing"
     elif report is not None and report.category == "failure" and next_check:

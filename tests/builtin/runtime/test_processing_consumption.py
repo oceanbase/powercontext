@@ -371,7 +371,7 @@ def test_failure_backoff_survives_a_restart(tmp_path, caplog):
     asyncio.run(scenario())
 
 
-def test_block_is_checked_again_after_the_interval_or_at_once_for_a_newer_request(tmp_path, caplog):
+def test_block_is_checked_again_only_after_the_interval_or_a_manual_disposition(tmp_path, caplog):
     caplog.set_level(logging.WARNING, logger=processing.__name__)
 
     async def scenario():
@@ -401,11 +401,21 @@ def test_block_is_checked_again_after_the_interval_or_at_once_for_a_newer_reques
                 await observed.more_request_scans()
                 assert checks == 2
 
+                # A new request does not shorten the interval.
                 await _request(profile.database, BINDING, "scope", dirty=False)
+                await observed.more_request_scans()
+                assert checks == 2
+                await _elapse(profile.database, BINDING, "scope", 300)
                 await _wait(lambda: checks == 3)
-                # The request that was just checked does not count as newer a second time.
                 await observed.more_request_scans()
                 assert checks == 3
+
+                # A manual disposition clears the block, and the next scan puts the Scope at once.
+                async with profile.database.transaction() as connection:
+                    await ArtifactProcessingIntentRepository().lift_block(connection, "scope", BINDING)
+                await _wait(lambda: checks == 4)
+                await observed.more_request_scans()
+                assert checks == 4
 
                 assert not launcher.assignments
                 assert supervisor.family_status["memory"]["failed"] == 0
@@ -413,7 +423,8 @@ def test_block_is_checked_again_after_the_interval_or_at_once_for_a_newer_reques
                 assert row.claim_token is None and row.handled_generation == 0
                 assert (row.report.category, row.report.failures, row.report.request_generation) == ("blocked", 0, 2)
             blocked = [r for r in caplog.records if getattr(r, "event", None) == "artifact_processing.blocked"]
-            assert len(blocked) == 1
+            # Rechecks of the stored block stay quiet; the block found again after the disposition is reported anew.
+            assert len(blocked) == 2
 
     asyncio.run(scenario())
 

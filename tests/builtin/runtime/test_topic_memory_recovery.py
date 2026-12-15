@@ -29,7 +29,9 @@ from powercontext.builtin.inference import InferenceTimeoutError, character_toke
 from powercontext.builtin.persistence.migrations import MigrationError
 from powercontext.builtin.persistence.migrations.topic_memory_recovery import TopicMemoryRecoveryMigrationRunner
 from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository
+from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository, BlockedReport
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.persistence.supervision import database_utc_now
 from powercontext.builtin.persistence.tables import TOPIC_MEMORY_WORK_BUDGETS_TABLE as BUDGETS
 from powercontext.builtin.persistence.topic_memory_budget import record_topic_memory_work_failure
 from powercontext.builtin.persistence.topic_memory_recovery_schema import recovery_statements
@@ -206,6 +208,54 @@ def test_explicit_retry_retains_diagnostics_and_duplicate_cannot_reset_a_new_blo
             assert await _budget(profile.database) == budget
             assert await service.get_block("scope-a", first.block_id) == accepted.block
             assert (await service.status("scope-a")).block == second
+        finally:
+            await manager.__aexit__(None, None, None)
+
+    asyncio.run(scenario())
+
+
+def test_explicit_retry_clears_the_stored_block_so_the_next_scan_puts_the_scope():
+    async def scenario():
+        manager, profile, sources, topics = await _repositories()
+        try:
+            await _capture(profile, sources, 1)
+            assignment = await _assignment(profile)
+
+            async def unavailable(_count):
+                raise TopicMemoryGenerationError("probe_unavailable")
+
+            processor = _processor(profile, sources, topics, _Probe(unavailable))
+            for _ in range(3):
+                with pytest.raises(TopicMemoryGenerationError, match="probe_unavailable"):
+                    await processor.process(assignment)
+            service = TopicMemoryRecoveryService(profile.database)
+            block = (await service.status("scope-a")).block
+            assert block is not None
+            intents = ArtifactProcessingIntentRepository()
+            async with profile.database.transaction() as connection:
+                # The block as a worker node stores it after its check.
+                await claim_intent(connection, "scope-a", BINDING, "checker")
+                await intents.release(
+                    connection,
+                    "scope-a",
+                    BINDING,
+                    "checker",
+                    report=BlockedReport(
+                        blocked_at=await database_utc_now(connection),
+                        request_generation=assignment.claimed_request_generation,
+                        block_code="window_attempt_limit",
+                        stage="topic_memory",
+                    ),
+                )
+                stored = await intents.schedule(connection, "scope-a", BINDING)
+            assert stored is not None and stored.report is not None
+
+            await service.retry("scope-a", block.block_id)
+            async with profile.database.transaction() as connection:
+                lifted = await intents.schedule(connection, "scope-a", BINDING)
+            assert lifted is not None and lifted.report is None
+            assert lifted.report_generation == stored.report_generation + 1
+            assert lifted.requested_generation > lifted.handled_generation
         finally:
             await manager.__aexit__(None, None, None)
 

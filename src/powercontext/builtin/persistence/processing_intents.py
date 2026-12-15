@@ -534,6 +534,22 @@ class ArtifactProcessingIntentRepository:
             update(table).where(table.c.scope_id == scope_id, table.c.binding_name == binding_name).values(**values)
         )
 
+    async def lift_block(self, connection: AsyncConnection, scope_id: str, binding_name: str, /) -> None:
+        """Clear a stored block for a manual disposition, so that the next scan puts the Scope.
+
+        Nothing else lifts a block before its recheck time. A failure report is left to its own backoff.
+        """
+
+        row = await self.schedule(connection, scope_id, binding_name, for_update=True)
+        if row is None or row.report is None or row.report.category != "blocked":
+            return
+        table = ARTIFACT_PROCESSING_INTENTS_TABLE
+        await connection.execute(
+            update(table)
+            .where(table.c.scope_id == scope_id, table.c.binding_name == binding_name)
+            .values(last_report=None, report_generation=table.c.report_generation + 1)
+        )
+
     async def defer_claim(
         self,
         connection: AsyncConnection,

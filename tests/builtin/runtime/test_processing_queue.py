@@ -61,11 +61,11 @@ def test_failure_backoff_doubles_to_a_cap_with_jitter_fixed_by_scope_and_count()
     for failures, nominal in ((1, 30), (2, 60), (3, 120), (6, 960)):
         delay = retry_delay_seconds("scope-a", failures)
         assert nominal * 0.8 <= delay < nominal * 1.2
-        assert next_attempt_at(_failure(failures), "scope-a", 1) == NOW + timedelta(seconds=delay)
+        assert next_attempt_at(_failure(failures), "scope-a") == NOW + timedelta(seconds=delay)
     assert retry_delay_seconds("scope-a", 7) == retry_delay_seconds("scope-a", 500) == 1800
 
 
-def test_a_block_is_checked_again_after_the_interval_or_at_once_for_a_newer_request() -> None:
+def test_a_block_is_checked_again_after_the_interval() -> None:
     blocked = BlockedReport(
         blocked_at=NOW,
         request_generation=4,
@@ -73,6 +73,5 @@ def test_a_block_is_checked_again_after_the_interval_or_at_once_for_a_newer_requ
         stage="topic_memory",
         failure=_failure(2),
     )
-    assert next_attempt_at(blocked, "scope-a", 4) == NOW + timedelta(seconds=300)
-    assert next_attempt_at(blocked, "scope-a", 4, blocked_check_seconds=10) == NOW + timedelta(seconds=10)
-    assert next_attempt_at(blocked, "scope-a", 5) == NOW
+    assert next_attempt_at(blocked, "scope-a") == NOW + timedelta(seconds=300)
+    assert next_attempt_at(blocked, "scope-a", blocked_check_seconds=10) == NOW + timedelta(seconds=10)
