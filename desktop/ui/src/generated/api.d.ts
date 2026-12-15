@@ -4744,7 +4744,7 @@ export interface components {
             headers: {
                 [key: string]: string;
             };
-            /** @description Complete raw UTF-8 JSON text. Duplicate keys and non-finite numbers are unsupported. */
+            /** @description Complete raw UTF-8 JSON text. Duplicate keys and non-finite numbers are unsupported. Before send, the advertised payload_bytes bounds the encoded model request. Before release, the final and optional upstream response bodies together are limited to 1048576 bytes or the configured response limit, whichever is smaller. */
             body: string;
         };
         UpstreamResponsePayload: {
@@ -4833,7 +4833,10 @@ export interface components {
             limits: components["schemas"]["ContextProtectionCapabilitiesLimits"];
         };
         ContextProtectionCapabilitiesLimits: {
+            /** @description Maximum UTF-8 bytes of a complete model request before sending. */
             payload_bytes: number;
+            /** @description Maximum HTTP request body bytes for a context check, including JSON escaping, headers in the payload and bindings. Only supplied on request with X-PowerContext-Check-Limits enabled. */
+            check_request_bytes?: number;
             binding_bytes: number;
             prepared_contexts: number;
             dependencies: number;
@@ -7302,7 +7305,10 @@ export interface operations {
     get_capabilities: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Request the HTTP body limit for context checks in addition to model input capacity. */
+                "X-PowerContext-Check-Limits"?: boolean;
+            };
             path?: never;
             cookie?: never;
         };
@@ -7311,6 +7317,8 @@ export interface operations {
             /** @description Behavior enabled by the assembled runtime. */
             200: {
                 headers: {
+                    /** @description Includes X-PowerContext-Check-Limits because the response depends on that request header. */
+                    Vary?: string;
                     "X-PowerContext-Request-ID": components["headers"]["RequestId"];
                     [name: string]: unknown;
                 };

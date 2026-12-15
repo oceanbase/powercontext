@@ -712,7 +712,14 @@ GET_CAPABILITIES = Operation[None, Capabilities](
     responses={
         200: {
             "description": "Behavior enabled by the assembled runtime.",
-            "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+            "headers": {
+                "Vary": {
+                    "description": "Includes X-PowerContext-Check-Limits because the "
+                    "response depends on that request header.",
+                    "schema": {"type": "string"},
+                },
+                "X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"},
+            },
         },
         401: {"$ref": "#/components/responses/Unauthorized"},
         403: {"$ref": "#/components/responses/Forbidden"},

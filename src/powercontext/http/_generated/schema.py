@@ -551,17 +551,44 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                 "tags": ["capabilities"],
                 "summary": "Get runtime capabilities",
                 "operationId": "get_capabilities",
+                "parameters": [
+                    {
+                        "name": "X-PowerContext-Check-Limits",
+                        "in": "header",
+                        "required": False,
+                        "schema": {"type": "boolean", "default": False},
+                        "description": "Request the HTTP body "
+                        "limit for context checks "
+                        "in addition to model input "
+                        "capacity.",
+                    }
+                ],
+                "x-powercontext-access": {"action": "server.observe", "resource": {"type": "server"}},
                 "responses": {
                     "200": {
                         "description": "Behavior enabled by the assembled runtime.",
-                        "headers": {"X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+                        "headers": {
+                            "Vary": {
+                                "schema": {"type": "string"},
+                                "description": "Includes "
+                                "X-PowerContext-Check-Limits "
+                                "because "
+                                "the "
+                                "response "
+                                "depends "
+                                "on "
+                                "that "
+                                "request "
+                                "header.",
+                            },
+                            "X-PowerContext-Request-ID": {"$ref": "#/components/headers/RequestId"},
+                        },
                         "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Capabilities"}}},
                     },
                     "401": {"$ref": "#/components/responses/Unauthorized"},
                     "403": {"$ref": "#/components/responses/Forbidden"},
                     "503": {"$ref": "#/components/responses/Unavailable"},
                 },
-                "x-powercontext-access": {"action": "server.observe", "resource": {"type": "server"}},
             }
         },
         "/v1/source-limits": {
@@ -12159,7 +12186,7 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                     },
                     "body": {
                         "type": "string",
-                        "maxLength": 1048576,
+                        "maxLength": 8388608,
                         "minLength": 2,
                         "description": "Complete "
                         "raw UTF-8 "
@@ -12170,7 +12197,37 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
                         "non-finite "
                         "numbers "
                         "are "
-                        "unsupported.",
+                        "unsupported. "
+                        "Before "
+                        "send, the "
+                        "advertised "
+                        "payload_bytes "
+                        "bounds "
+                        "the "
+                        "encoded "
+                        "model "
+                        "request. "
+                        "Before "
+                        "release, "
+                        "the final "
+                        "and "
+                        "optional "
+                        "upstream "
+                        "response "
+                        "bodies "
+                        "together "
+                        "are "
+                        "limited "
+                        "to "
+                        "1048576 "
+                        "bytes or "
+                        "the "
+                        "configured "
+                        "response "
+                        "limit, "
+                        "whichever "
+                        "is "
+                        "smaller.",
                     },
                 },
                 "additionalProperties": False,
@@ -12443,7 +12500,40 @@ OPENAPI_SCHEMA: dict[str, JsonValue] = {
             },
             "ContextProtectionCapabilitiesLimits": {
                 "properties": {
-                    "payload_bytes": {"type": "integer", "minimum": 1.0},
+                    "payload_bytes": {
+                        "type": "integer",
+                        "minimum": 1.0,
+                        "description": "Maximum UTF-8 bytes of a complete model request before sending.",
+                    },
+                    "check_request_bytes": {
+                        "type": "integer",
+                        "minimum": 1.0,
+                        "description": "Maximum "
+                        "HTTP "
+                        "request "
+                        "body "
+                        "bytes "
+                        "for "
+                        "a "
+                        "context "
+                        "check, "
+                        "including "
+                        "JSON "
+                        "escaping, "
+                        "headers "
+                        "in "
+                        "the "
+                        "payload "
+                        "and "
+                        "bindings. "
+                        "Only "
+                        "supplied "
+                        "on "
+                        "request "
+                        "with "
+                        "X-PowerContext-Check-Limits "
+                        "enabled.",
+                    },
                     "binding_bytes": {"type": "integer", "minimum": 1.0},
                     "prepared_contexts": {"type": "integer", "minimum": 1.0},
                     "dependencies": {"type": "integer", "minimum": 1.0},
