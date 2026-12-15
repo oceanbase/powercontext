@@ -106,14 +106,16 @@ def test_late_requests_and_dirty_survive_partial_and_duplicate_acknowledgement()
 
 
 @pytest.mark.parametrize(
-    ("requested_only", "upper_sequence", "index"),
+    ("schedule", "requested_only", "upper_sequence", "index"),
     [
-        (True, None, "ix_pc_processing_intent_requested"),
-        (False, 10, "ix_pc_processing_intent_dirty"),
+        (False, True, None, "ix_pc_processing_intent_requested"),
+        (False, False, 10, "ix_pc_processing_intent_dirty"),
+        (True, True, None, "ix_pc_processing_intent_requested"),
+        (True, True, 10, "ix_pc_processing_intent_requested"),
     ],
 )
 def test_sqlite_discovery_scan_reads_through_the_marker_index(
-    requested_only: bool, upper_sequence: int | None, index: str
+    schedule: bool, requested_only: bool, upper_sequence: int | None, index: str
 ) -> None:
     async def scenario() -> None:
         intents = ArtifactProcessingIntentRepository()
@@ -127,14 +129,17 @@ def test_sqlite_discovery_scan_reads_through_the_marker_index(
             profile.database.transaction() as connection,
         ):
             event.listen(connection.sync_connection, "before_cursor_execute", record)
-            await intents.scan(
-                connection,
-                BINDING,
-                after_sequence=1,
-                requested_only=requested_only,
-                dirty_only=not requested_only,
-                upper_sequence=upper_sequence,
-            )
+            if schedule:
+                await intents.scan_schedule(connection, BINDING, after_sequence=1, upper_sequence=upper_sequence)
+            else:
+                await intents.scan(
+                    connection,
+                    BINDING,
+                    after_sequence=1,
+                    requested_only=requested_only,
+                    dirty_only=not requested_only,
+                    upper_sequence=upper_sequence,
+                )
             event.remove(connection.sync_connection, "before_cursor_execute", record)
             statement, parameters = executed[-1]
             plan = (await connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {statement}", parameters)).all()

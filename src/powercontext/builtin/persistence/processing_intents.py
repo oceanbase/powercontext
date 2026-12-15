@@ -448,13 +448,17 @@ class ArtifactProcessingIntentRepository:
                     table.c.binding_name == binding_name,
                     table.c.is_requested == true(),
                     table.c.pending_sequence > after_sequence,
-                    true() if upper_sequence is None else table.c.pending_sequence <= upper_sequence,
                 )
                 .order_by(table.c.pending_sequence)
                 .limit(limit)
             )
         ).mappings()
-        return tuple(_schedule(dict(row)) for row in rows)
+        # The upper bound is applied to the ordered page for the same reason as in ``scan``.
+        return tuple(
+            _schedule(dict(row))
+            for row in rows
+            if upper_sequence is None or cast(int, row["pending_sequence"]) <= upper_sequence
+        )
 
     async def claim(
         self,
