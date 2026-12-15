@@ -38,6 +38,7 @@ from powercontext.server.context_diagnostics import (
     DiagnosticsRetentionPolicy,
     DiagnosticsSweep,
     PrepareDiagnosticsRetention,
+    _payload_bytes,
 )
 from powercontext.server.factory import create_server_app
 from powercontext.server.settings import DiagnosticsConfig, ServerSettings
@@ -314,6 +315,44 @@ def test_dry_run_combines_bounds_without_double_counting(tmp_path: Path) -> None
         applied = asyncio.run(PrepareDiagnosticsRetention(chunk_size=1).sweep(database, policy))
         assert applied.deleted_rows == planned.deleted_rows
         assert applied.remaining_rows == planned.remaining_rows
+
+
+async def _total_bytes(database) -> int:
+    async with database.transaction() as connection:
+        return int(
+            (
+                await connection.execute(
+                    select(func.coalesce(func.sum(_payload_bytes()), 0)).select_from(CONTEXT_PREPARE_DIAGNOSTICS_TABLE)
+                )
+            ).scalar_one()
+        )
+
+
+def test_overlapping_sweeps_report_only_the_bytes_they_delete(tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    with TestClient(_app(tmp_path)) as client:
+        database = _runtime(client).primary_database
+        asyncio.run(
+            _seed(
+                database,
+                [
+                    _record(index, finished_at=now - timedelta(hours=5 - index), content="x" * (100 * (index + 1)))
+                    for index in range(5)
+                ],
+            )
+        )
+        before = asyncio.run(_total_bytes(database))
+
+        async def run() -> tuple[DiagnosticsSweep, DiagnosticsSweep]:
+            return await asyncio.gather(
+                PrepareDiagnosticsRetention(chunk_size=1).sweep(database, DiagnosticsRetentionPolicy(max_records=2)),
+                PrepareDiagnosticsRetention(chunk_size=3).sweep(database, DiagnosticsRetentionPolicy(max_records=2)),
+            )
+
+        reports = asyncio.run(run())
+        after = asyncio.run(_total_bytes(database))
+        assert sum(report.deleted_rows for report in reports) == 3
+        assert sum(report.deleted_bytes for report in reports) == before - after
 
 
 def test_overlapping_sweeps_cannot_delete_beyond_the_record_budget(tmp_path: Path) -> None:
