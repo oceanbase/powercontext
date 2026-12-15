@@ -84,6 +84,10 @@ agy -p "…" --settings '{"permissions":{"allow":["mcp(powercontext_powercontext
 仅当剩余时间超过 800 毫秒时，Hook 才会等待 300 毫秒。等待结束后，若剩余时间仍超过 500 毫秒，才会重试。
 Hook 不重试绑定写入或 MCP 工具调用。若解析仍然失败，Hook 会拒绝调用。
 
+如果 Server 每次都需要 4 秒才能响应，即使使用默认的 6 秒预算，两次查询也都会超时，Hook 会拒绝调用。
+调低 `POWERCONTEXT_ANTIGRAVITY_HTTP_BUDGET_SECONDS` 可能导致剩余时间不足以重试。
+例如，总预算为 3 秒时，如果首次查询在 3 秒后超时，就没有时间进行第二次查询。
+
 Scope 按以下顺序解析：
 
 1. 显式设置的 `POWERCONTEXT_ANTIGRAVITY_SCOPE_ID`；

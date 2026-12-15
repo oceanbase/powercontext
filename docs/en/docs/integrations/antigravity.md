@@ -86,6 +86,10 @@ Each attempt has a timeout of at most 3 s, and both share the same binding keys 
 The Hook waits 300 ms only if more than 800 ms remain, then retries only if more than 500 ms remain.
 It never retries binding writes or MCP tool calls. If resolution still fails, the Hook denies the call.
 
+If the Server consistently takes 4 s to respond, both attempts time out and the Hook denies the call even with the default 6 s budget.
+Lowering `POWERCONTEXT_ANTIGRAVITY_HTTP_BUDGET_SECONDS` can leave too little time to retry.
+For example, with a 3 s budget, a first attempt that times out after 3 s leaves no time for a second attempt.
+
 Scope resolution uses this order:
 
 1. `POWERCONTEXT_ANTIGRAVITY_SCOPE_ID`, when explicitly set;

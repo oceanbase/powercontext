@@ -176,7 +176,10 @@ class AntigravityPluginSettings:
         )
 
     def scope_binding_settings(self, *, pre_tool_use: bool = False) -> ScopeBindingSettings:
-        """Leave room for a retry within the PreToolUse HTTP budget."""
+        """Return Scope client settings.
+
+        With ``pre_tool_use``, cap each request at 3 s to leave time for one retry under the default HTTP budget.
+        """
 
         timeout = self.request_timeout_seconds
         if pre_tool_use:
