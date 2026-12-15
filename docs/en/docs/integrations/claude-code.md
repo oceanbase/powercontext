@@ -2,6 +2,7 @@
 title: Claude Code
 description: Install the PowerContext Claude Code plugin and configure recall, prompt capture, and authentication.
 status: community
+icon: claude-code
 ---
 
 # Claude Code

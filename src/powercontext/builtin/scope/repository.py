@@ -17,12 +17,15 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 from functools import lru_cache
 from hashlib import sha256
 
 from sqlalchemy import bindparam, delete, false, insert, literal, null, select, true, union_all, update
+from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from powercontext.builtin.persistence.database import SELECTION_BATCH_SIZE
 from powercontext.builtin.persistence.tables import (
     SCOPE_BINDINGS_TABLE,
     SCOPE_CONTEXT_REFERENCES_TABLE,
@@ -43,6 +46,7 @@ from powercontext.builtin.scope.models import (
 from powercontext.builtin.scope.search import literal_contains
 
 _DEFAULT_SETTING = "default"
+_TARGETED_SUBTREE_LEVELS = 2
 
 
 def _without_reference_kind(kind: str | None):
@@ -103,6 +107,39 @@ def _scopes_by_id_query():
     return _scope_projection(selected)
 
 
+@lru_cache(maxsize=1)
+def _children_query():
+    """Read direct children in the identity order the subtree walk exposes."""
+    return (
+        select(SCOPES_TABLE.c.scope_id, SCOPES_TABLE.c.parent_scope_id)
+        .where(SCOPES_TABLE.c.parent_scope_id.in_(bindparam("parent_scope_ids", expanding=True)))
+        .order_by(SCOPES_TABLE.c.parent_scope_id, SCOPES_TABLE.c.scope_id)
+        .limit(SELECTION_BATCH_SIZE + 1)
+    )
+
+
+def _group_parent_links(rows: Iterable[Row[tuple[object, object]]]) -> dict[str, list[str]]:
+    children: dict[str, list[str]] = defaultdict(list)
+    for scope_id, parent_scope_id in rows:
+        children[str(parent_scope_id)].append(str(scope_id))
+    return children
+
+
+async def _all_parent_links(connection: AsyncConnection) -> dict[str, list[str]]:
+    """Read only the identifiers and parent links, in sibling order."""
+    rows = await connection.execute(
+        select(SCOPES_TABLE.c.scope_id, SCOPES_TABLE.c.parent_scope_id)
+        .where(SCOPES_TABLE.c.parent_scope_id.is_not(None))
+        .order_by(SCOPES_TABLE.c.scope_id)
+    )
+    return _group_parent_links(rows)
+
+
+async def _bounded_children(connection: AsyncConnection, parents: list[str]) -> dict[str, list[str]] | None:
+    rows = (await connection.execute(_children_query(), {"parent_scope_ids": parents})).all()
+    return _group_parent_links(rows) if len(rows) <= SELECTION_BATCH_SIZE else None
+
+
 class ScopeRepository:
     async def get(self, connection: AsyncConnection, scope_id: str, /) -> ScopeDescriptor | None:
         scopes = await self.get_many(connection, (scope_id,))
@@ -128,6 +165,39 @@ class ScopeRepository:
             )
         ).mappings()
         return tuple(dict(row) for row in rows)
+
+    async def subtree_ids(self, connection: AsyncConnection, root_scope_id: str, /) -> tuple[str, ...] | None:
+        """Walk one subtree by parent links without materializing unrelated Scope descriptors."""
+        root = (
+            await connection.execute(select(SCOPES_TABLE.c.scope_id).where(SCOPES_TABLE.c.scope_id == root_scope_id))
+        ).scalar_one_or_none()
+        if root is None:
+            return None
+        ordered = [str(root)]
+        pending = [str(root)]
+        visited = {str(root)}
+        # SQLite has no parent index. Other backends can answer small, shallow
+        # selections with two targeted reads. Bound the round trips and rows
+        # before switching to one narrow read for deep or wide subtrees.
+        targeted_levels = 0 if connection.dialect.name == "sqlite" else _TARGETED_SUBTREE_LEVELS
+        all_links = None
+        while pending:
+            children = all_links
+            if children is None:
+                children = await _bounded_children(connection, pending) if targeted_levels > 0 else None
+                targeted_levels -= 1
+                if children is None:
+                    all_links = children = await _all_parent_links(connection)
+            next_pending: list[str] = []
+            for parent_scope_id in pending:
+                for child_scope_id in children.get(parent_scope_id, ()):
+                    if child_scope_id in visited:
+                        continue
+                    visited.add(child_scope_id)
+                    ordered.append(child_scope_id)
+                    next_pending.append(child_scope_id)
+            pending = next_pending
+        return tuple(ordered)
 
     async def list(
         self, connection: AsyncConnection, /, *, exclude_external_reference_kind: str | None = None

@@ -21,7 +21,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/core.js
+//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/core.js
 /** A special constant with type `never` */
 const NEVER = Object.freeze({ status: "aborted" });
 function $constructor(name, initializer$2, params) {
@@ -75,7 +75,7 @@ function config(newConfig) {
 }
 
 //#endregion
-//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/util.js
+//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/util.js
 function getEnumValues(entries) {
 	const numericValues = Object.values(entries).filter((v) => typeof v === "number");
 	return Object.entries(entries).filter(([k, _]) => numericValues.indexOf(+k) === -1).map(([_, v]) => v);
@@ -389,7 +389,7 @@ function issue(...args) {
 }
 
 //#endregion
-//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/errors.js
+//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/errors.js
 const initializer$1 = (inst, def) => {
 	inst.name = "$ZodError";
 	Object.defineProperty(inst, "_zod", {
@@ -503,7 +503,7 @@ function prettifyError(error) {
 }
 
 //#endregion
-//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/parse.js
+//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/parse.js
 const _parse = (_Err) => (schema, value, _ctx, _params) => {
 	const ctx = _ctx ? Object.assign(_ctx, { async: false }) : { async: false };
 	const result = schema._zod.run({
@@ -607,7 +607,7 @@ const _safeDecodeAsync = (_Err) => async (schema, value, _ctx) => {
 const safeDecodeAsync$1 = /* @__PURE__ */ _safeDecodeAsync($ZodRealError);
 
 //#endregion
-//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/regexes.js
+//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/regexes.js
 const cuid = /^[cC][^\s-]{8,}$/;
 const cuid2 = /^[0-9a-z]+$/;
 const ulid = /^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{26}$/;
@@ -667,7 +667,7 @@ const lowercase = /^[^A-Z]*$/;
 const uppercase = /^[^a-z]*$/;
 
 //#endregion
-//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/checks.js
+//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/checks.js
 const $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
 	var _a;
 	inst._zod ?? (inst._zod = {});
@@ -1022,7 +1022,7 @@ const $ZodCheckOverwrite = /* @__PURE__ */ $constructor("$ZodCheckOverwrite", (i
 });
 
 //#endregion
-//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/doc.js
+//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/doc.js
 var Doc = class {
 	constructor(args = []) {
 		this.content = [];
@@ -1054,7 +1054,7 @@ var Doc = class {
 };
 
 //#endregion
-//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/versions.js
+//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/versions.js
 const version = {
 	major: 4,
 	minor: 1,
@@ -1062,7 +1062,7 @@ const version = {
 };
 
 //#endregion
-//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/schemas.js
+//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/schemas.js
 const $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
 	var _a;
 	inst ?? (inst = {});
@@ -2150,7 +2150,7 @@ function handleRefineResult(result, payload, input, inst) {
 }
 
 //#endregion
-//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/registries.js
+//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/registries.js
 var $ZodRegistry = class {
 	constructor() {
 		this._map = /* @__PURE__ */ new WeakMap();
@@ -2199,7 +2199,7 @@ function registry() {
 const globalRegistry = /* @__PURE__ */ registry();
 
 //#endregion
-//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/api.js
+//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/api.js
 function _string(Class, params) {
 	return new Class({
 		type: "string",
@@ -2641,7 +2641,7 @@ function _check(fn, params) {
 }
 
 //#endregion
-//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/to-json-schema.js
+//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/core/to-json-schema.js
 var JSONSchemaGenerator = class {
 	constructor(params) {
 		this.counter = 0;
@@ -3264,7 +3264,7 @@ function isTransforming(_schema, _ctx) {
 }
 
 //#endregion
-//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/classic/iso.js
+//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/classic/iso.js
 const ZodISODateTime = /* @__PURE__ */ $constructor("ZodISODateTime", (inst, def) => {
 	$ZodISODateTime.init(inst, def);
 	ZodStringFormat.init(inst, def);
@@ -3295,7 +3295,7 @@ function duration(params) {
 }
 
 //#endregion
-//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/classic/errors.js
+//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/classic/errors.js
 const initializer = (inst, issues) => {
 	$ZodError.init(inst, issues);
 	inst.name = "ZodError";
@@ -3319,7 +3319,7 @@ const ZodError = $constructor("ZodError", initializer);
 const ZodRealError = $constructor("ZodError", initializer, { Parent: Error });
 
 //#endregion
-//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/classic/parse.js
+//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/classic/parse.js
 const parse = /* @__PURE__ */ _parse(ZodRealError);
 const parseAsync = /* @__PURE__ */ _parseAsync(ZodRealError);
 const safeParse = /* @__PURE__ */ _safeParse(ZodRealError);
@@ -3334,7 +3334,7 @@ const safeEncodeAsync = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
 const safeDecodeAsync = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
 
 //#endregion
-//#region node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/classic/schemas.js
+//#region ../../../../../../../../../../../Users/wanderer/Project/oceanbase/powercontext/.claude/worktrees/hopeful-diffie-af82a3/integrations/opencode/plugins/powercontext/node_modules/.pnpm/zod@4.1.8/node_modules/zod/v4/classic/schemas.js
 const ZodType = /* @__PURE__ */ $constructor("ZodType", (inst, def) => {
 	$ZodType.init(inst, def);
 	inst.def = def;
@@ -3913,6 +3913,7 @@ var UnavailableError = class extends ClientError {
 		this.cause = cause;
 	}
 };
+var RequestTimeoutError = class extends UnavailableError {};
 var InvalidResponseError = class extends ClientError {
 	constructor(path, requestId) {
 		super(`response from ${path} violated the API schema`, requestId);
@@ -5549,6 +5550,28 @@ const OPERATIONS = {
 		successStatuses: [200],
 		emptyStatuses: []
 	},
+	get_deployment_prompt_assignment: {
+		method: "GET",
+		path: "/v1/scopes/{scope_id}/prompt-assignment",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["scope_id"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	set_deployment_prompt_assignment: {
+		method: "PUT",
+		path: "/v1/scopes/{scope_id}/prompt-assignment",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["scope_id"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
 	get_prompt_configuration: {
 		method: "GET",
 		path: "/v1/scopes/{scope_id}/prompts/{prompt_key}",
@@ -5955,8 +5978,10 @@ var PowerContextClient = class {
 		if (!(id in OPERATIONS)) throw new UnknownOperationError(id);
 		const spec = OPERATIONS[id];
 		const prepared = prepareRequest(spec, payload);
+		const timeoutSignal = createTimeoutSignal(this.options.requestTimeoutMs);
+		const requestSignal = signal ? combineSignals([timeoutSignal, signal]) : timeoutSignal;
 		try {
-			const response = await this.fetchImpl(this.url(prepared), this.init(spec, prepared, signal));
+			const response = await this.fetchImpl(this.url(prepared), this.init(spec, prepared, requestSignal));
 			const success = response.status >= 200 && response.status < 300 || hasStatus(spec.successStatuses, response.status);
 			if (isRedirect(response.status) && !success) throw new InvalidResponseError(spec.path);
 			const bytes = await readLimitedBody(response);
@@ -5996,6 +6021,7 @@ var PowerContextClient = class {
 			}
 		} catch (error) {
 			if (error instanceof ServerResponseError || error instanceof InvalidResponseError || error instanceof UnknownOperationError) throw error;
+			if (timeoutSignal.aborted && requestSignal.reason === timeoutSignal.reason) throw new RequestTimeoutError(prepared.path, error);
 			throw new UnavailableError(prepared.path, error);
 		}
 	}
@@ -6010,13 +6036,11 @@ var PowerContextClient = class {
 			...request.headers
 		};
 		if (this.options.authorization) headers.Authorization = this.options.authorization;
-		const signals = [createTimeoutSignal(this.options.requestTimeoutMs)];
-		if (signal) signals.push(signal);
 		const init = {
 			method: spec.method,
 			headers,
 			redirect: "manual",
-			signal: combineSignals(signals)
+			signal
 		};
 		if (spec.location === "body") {
 			headers["Content-Type"] = "application/json";
@@ -6037,6 +6061,7 @@ const DEFAULTS = {
 	gatewayProvider: void 0,
 	capturePrompts: true,
 	requestTimeoutMs: 3e3,
+	generationTimeoutMs: 6e4,
 	httpBudgetMs: 6e3,
 	maxBytes: 8e3,
 	flushOnCapture: false,
@@ -6083,6 +6108,7 @@ function envInteger(env, name, fallback, minimum, maximum) {
 function resolveConfig(env = process.env) {
 	const transport = resolveTransport("opencode", env, void 0, void 0, DEFAULTS.baseUrl);
 	const requestTimeoutMs = envInteger(env, "POWERCONTEXT_OPENCODE_REQUEST_TIMEOUT_MS", DEFAULTS.requestTimeoutMs, 50, 3e4);
+	const generationTimeoutMs = envInteger(env, "POWERCONTEXT_OPENCODE_GENERATION_TIMEOUT_MS", DEFAULTS.generationTimeoutMs, 1e3, 3e5);
 	const httpBudgetMs = envInteger(env, "POWERCONTEXT_OPENCODE_HTTP_BUDGET_MS", DEFAULTS.httpBudgetMs, 100, 6e4);
 	if (requestTimeoutMs > httpBudgetMs) throw new Error("POWERCONTEXT_OPENCODE_REQUEST_TIMEOUT_MS must not exceed POWERCONTEXT_OPENCODE_HTTP_BUDGET_MS");
 	return {
@@ -6095,6 +6121,7 @@ function resolveConfig(env = process.env) {
 		gatewayProvider: envString(env, "POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER"),
 		capturePrompts: envBoolean(env, "POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS") ?? DEFAULTS.capturePrompts,
 		requestTimeoutMs,
+		generationTimeoutMs,
 		httpBudgetMs,
 		maxBytes: envInteger(env, "POWERCONTEXT_OPENCODE_MAX_BYTES", DEFAULTS.maxBytes, 512, 32768),
 		flushOnCapture: envBoolean(env, "POWERCONTEXT_OPENCODE_FLUSH_ON_CAPTURE") ?? DEFAULTS.flushOnCapture,
@@ -6278,6 +6305,18 @@ function errorResult(error) {
 		message: "PowerContext is unavailable; continue the task."
 	};
 }
+function unknownWriteOutcome(operationId) {
+	if (operationId === "generate_experience" || operationId === "generate_skill") return {
+		ok: false,
+		code: "unknown_write_outcome",
+		message: "Generation timed out. Use pc_review_list with status \"pending\" and again with status \"approved\" to check for the candidate. Empty results leave the write outcome unknown. Retrying may create a duplicate."
+	};
+	if (operationId === "activate_handoff") return {
+		ok: false,
+		code: "unknown_write_outcome",
+		message: "Handoff activation timed out. Its boundary may already be consumed and a Draft may exist. Do not retry activation for this boundary."
+	};
+}
 function scopedPayload(operationId, payload, scopeId) {
 	const mode = OPERATIONS[operationId].scopeMode;
 	return mode === "selection" ? {
@@ -6308,6 +6347,7 @@ async function invokeOperation(client, operationId, payload, scopeId, signal) {
 			data: result.value
 		};
 	} catch (error) {
+		if (error instanceof RequestTimeoutError) return unknownWriteOutcome(operationId) ?? errorResult(error);
 		return errorResult(error);
 	}
 }
@@ -6701,15 +6741,22 @@ async function loadSessionContext(host, client, config$1, sessionID) {
 }
 function createRuntime(host, config$1) {
 	const sessionContexts = /* @__PURE__ */ new Map();
-	const client = new PowerContextClient({
+	const clientOptions = {
 		baseUrl: config$1.baseUrl,
 		allowInsecureHttp: config$1.allowInsecureHttp,
-		authorization: config$1.authorization,
+		authorization: config$1.authorization
+	};
+	const client = new PowerContextClient({
+		...clientOptions,
 		requestTimeoutMs: config$1.requestTimeoutMs
 	});
 	return {
 		config: config$1,
 		client,
+		generationClient: new PowerContextClient({
+			...clientOptions,
+			requestTimeoutMs: config$1.generationTimeoutMs
+		}),
 		sessionContexts,
 		cacheSessionContext(sessionID, cwd) {
 			const context = sessionContextFromDirectory(client, cwd, sessionID, config$1);
@@ -6791,17 +6838,25 @@ function forgetSession(runtime, sessionID) {
 	runtime.unsupportedGatewayScopes.delete(sessionID);
 }
 const operationTool = (definition) => definition;
-function operationDefinitions(config$1, z) {
+function operationDefinitions(runtime, z) {
+	const { config: config$1 } = runtime;
 	const jsonObject = () => z.record(z.string(), z.unknown());
 	const atomicMemoryReference = z.object({
 		family: z.literal("atomic-memory"),
 		artifact_id: z.string().min(1).max(128),
 		revision: z.number().int().min(1)
 	});
+	const artifactReference = z.object({
+		family: z.string().min(1).max(128),
+		artifact_id: z.string().min(1).max(128),
+		revision: z.number().int().min(1)
+	}).strict().describe("Exact Artifact reference as {family, artifact_id, revision}; no other fields are accepted.");
 	const sourceReference = z.object({
 		name: z.string(),
-		source_id: z.string()
-	}).describe("Copy the exact returned data.source object, including name and source_id.");
+		source_id: z.string(),
+		locator: jsonObject().nullable().optional()
+	}).describe("Copy the exact returned data.source object, including name and source_id and optional locator.");
+	const generationSourceReference = sourceReference.strict();
 	const handoffEvidence = z.union([z.object({
 		kind: z.literal("source"),
 		source_ref: sourceReference
@@ -7050,6 +7105,7 @@ function operationDefinitions(config$1, z) {
 				rollover_reasons: handoffRolloverReasons.optional()
 			},
 			operationId: "activate_handoff",
+			client: runtime.generationClient,
 			payload: (args) => ({
 				boundary_source: args.boundary_source,
 				objective: args.objective,
@@ -7065,6 +7121,7 @@ function operationDefinitions(config$1, z) {
 				rollover_reasons: handoffRolloverReasons.optional()
 			},
 			operationId: "prepare_handoff",
+			client: runtime.generationClient,
 			payload: (args) => ({
 				objective: args.objective,
 				evidence: args.evidence,
@@ -7114,11 +7171,12 @@ function operationDefinitions(config$1, z) {
 			})
 		}),
 		pc_experience_generate: operationTool({
-			description: "Generate a proposed PowerContext Experience from exact evidence only when the user requests generation. Report the returned status. The Scope policy can approve a new Experience. Review mutations are not exposed as model tools in this host.",
+			description: "Generate a proposed PowerContext Experience from exact evidence only when the user requests generation. Report the returned status. The Scope policy can approve a new Experience. Review mutations are not exposed as model tools in this host. Omit target to create a new Experience; set it only to replace an existing one, as {family: \"experience\", artifact_id, revision}.",
+			client: runtime.generationClient,
 			args: {
-				source_refs: z.array(jsonObject()),
-				artifact_refs: z.array(jsonObject()),
-				target: jsonObject().optional(),
+				source_refs: z.array(generationSourceReference),
+				artifact_refs: z.array(artifactReference),
+				target: artifactReference.optional(),
 				reason: z.string().optional()
 			},
 			operationId: "generate_experience",
@@ -7136,16 +7194,17 @@ function operationDefinitions(config$1, z) {
 			payload: (args) => ({ artifact: args.artifact })
 		}),
 		pc_skill_generate: operationTool({
-			description: "Generate a Skill from exact evidence when requested. Report the returned status. The Scope policy can approve a new Skill derived from Experience. Host installation and execution remain explicit. Review mutations are not exposed as model tools in this host.",
+			description: "Generate a Skill from exact evidence when requested. Report the returned status. The Scope policy can approve a new Skill derived from Experience. Host installation and execution remain explicit. Review mutations are not exposed as model tools in this host. Omit target to create a new Skill; set it only to replace an existing one, as {family: \"skill\", artifact_id, revision}.",
+			client: runtime.generationClient,
 			args: {
 				origin: z.enum([
 					"experience",
 					"source",
 					"usage"
 				]),
-				source_refs: z.array(jsonObject()),
-				artifact_refs: z.array(jsonObject()),
-				target: jsonObject().optional(),
+				source_refs: z.array(generationSourceReference),
+				artifact_refs: z.array(artifactReference),
+				target: artifactReference.optional(),
 				reason: z.string().optional()
 			},
 			operationId: "generate_skill",
@@ -7191,7 +7250,7 @@ async function runOperation(runtime, definition, args, sessionID, signal) {
 	let result;
 	try {
 		const scopeId = (await runtime.resolveSessionContext(sessionID)).scopeId;
-		result = await invokeOperation(runtime.client, definition.operationId, definition.payload(args), scopeId, signal);
+		result = await invokeOperation(definition.client ?? runtime.client, definition.operationId, definition.payload(args), scopeId, signal);
 	} catch {
 		result = {
 			ok: false,
@@ -7202,7 +7261,7 @@ async function runOperation(runtime, definition, args, sessionID, signal) {
 	return JSON.stringify(result);
 }
 function v1Tools(runtime, tool) {
-	const definitions = operationDefinitions(runtime.config, tool.schema);
+	const definitions = operationDefinitions(runtime, tool.schema);
 	return Object.fromEntries(Object.entries(definitions).map(([name, definition]) => [name, tool({
 		description: definition.description,
 		args: definition.args,
@@ -7293,7 +7352,7 @@ const PowerContextPlugin = async (input) => {
 	return hooks;
 };
 function v2Tools(context, runtime) {
-	return Object.entries(operationDefinitions(runtime.config, bundledZod)).map(([name, definition]) => {
+	return Object.entries(operationDefinitions(runtime, bundledZod)).map(([name, definition]) => {
 		const schema = bundledZod.object(definition.args);
 		const { $schema: _, ...input } = toJSONSchema(schema, { io: "input" });
 		return {

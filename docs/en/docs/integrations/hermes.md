@@ -2,6 +2,7 @@
 title: Hermes
 description: Install the Hermes MemoryProvider and slash-command companion, then connect them to PowerContext Server.
 status: community
+icon: hermes
 ---
 
 # Hermes
@@ -83,6 +84,7 @@ the file:
 | `POWERCONTEXT_HERMES_SCOPE_ID` | Explicit server-owned Scope ID |
 | `POWERCONTEXT_HERMES_MAX_BYTES` | Maximum prepared-context size, from 512 to 32768 bytes |
 | `POWERCONTEXT_HERMES_TIMEOUT` | HTTP request timeout in seconds |
+| `POWERCONTEXT_HERMES_GENERATION_TIMEOUT` | HTTP request timeout in seconds for operations that run a Server-side model, such as Experience and Skill generation; defaults to `120` |
 | `POWERCONTEXT_HERMES_PROMPT_RECALL` | Prepare and inject context for each prompt and offer `powercontext_prepare_context`; defaults to `true`, and `false` [leaves prompt-time context to the gateway](#leave-prompt-time-context-to-the-gateway) |
 | `POWERCONTEXT_HERMES_CAPTURE_TURNS` | Capture completed turns as Sources |
 | `POWERCONTEXT_HERMES_FLUSH_ON_SESSION_END` | Run Memory extraction at session end |
@@ -143,9 +145,10 @@ Disabling generation does not disable Source capture; accepting a Source does no
 When Hermes sends its model requests through the PowerContext gateway, the gateway prepares and injects context for
 each model request and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core checks every request the gateway forwards
 and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP 422 and
-the Gateway returns a non-retryable HTTP 400 `gate_rejected` with `reason_codes: ["context-binding-required"]`. The provider's recall appends such a block to each prompt, so turn recall
-off. Turn off turn capture as well, because the gateway captures the turns instead. Keep the defaults where Hermes
-calls its model directly, because the gateway does not carry that traffic.
+the Gateway returns a non-retryable HTTP 400 `gate_rejected` with `reason_codes: ["context-binding-required"]`. The provider's recall appends such a block to a prompt
+whenever recall returns content, so a request can pass while the Scope holds nothing relevant and fail once recall finds
+a match. Turn recall off. Turn off turn capture as well, because the gateway captures the turns instead. Keep the
+defaults where Hermes calls its model directly, because the gateway does not carry that traffic.
 
 ### Turn the provider's prompt recall and turn capture off
 

@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from powercontext.artifacts import ArtifactRef
@@ -68,8 +68,9 @@ from powercontext.builtin.artifacts.profile import Profile
 from powercontext.builtin.artifacts.profile.management import ProfileManagementWriter
 from powercontext.builtin.artifacts.profile.models import ProfileCandidateProposal
 from powercontext.builtin.artifacts.profile.service import RelationalProfileService
-from powercontext.builtin.artifacts.prompt import Prompt, PromptContent, PromptRegistry
+from powercontext.builtin.artifacts.prompt import Prompt, PromptContent, PromptError, PromptRegistry
 from powercontext.builtin.artifacts.prompt.builtin import builtin_prompt_definitions
+from powercontext.builtin.artifacts.prompt.models import PromptAssignment, PromptAssignmentContent
 from powercontext.builtin.artifacts.prompt.service import (
     DemonstrationGenerator,
     PromptService,
@@ -127,7 +128,11 @@ from powercontext.builtin.persistence.artifact_governance import (
     ArtifactLifecycleState,
 )
 from powercontext.builtin.persistence.artifact_readers import TopicMemoryArtifactListReader
-from powercontext.builtin.persistence.artifacts import ArtifactRepository, with_artifact_content
+from powercontext.builtin.persistence.artifacts import (
+    ArtifactRepository,
+    RepositoryArtifactDraft,
+    with_artifact_content,
+)
 from powercontext.builtin.persistence.atomic_memory_index import AtomicMemoryIndex
 from powercontext.builtin.persistence.candidates import CandidateRepository
 from powercontext.builtin.persistence.connectors import ConnectorCheckpointRepository
@@ -168,7 +173,7 @@ from powercontext.builtin.persistence.supervision import (
     ArtifactProcessingBindingStateRepository,
     ArtifactProcessingLeaseRepository,
 )
-from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE
+from powercontext.builtin.persistence.tables import ARTIFACT_HEADS_TABLE, SCOPES_TABLE
 from powercontext.builtin.persistence.tags import RelationalTagService
 from powercontext.builtin.persistence.topic_memory import TopicMemoryRepository
 from powercontext.builtin.persistence.topic_memory_index import NoTopicMemoryIndex, TopicMemoryIndex
@@ -282,7 +287,8 @@ def _artifact_identity(ref: ArtifactRef) -> tuple[str, str, int]:
     return ref.family, ref.artifact_id, ref.revision
 
 
-BUILTIN_ARTIFACT_TYPES = (Handoff, AtomicMemory, Experience, Skill, Profile, Prompt, TopicMemory)
+BUILTIN_ARTIFACT_TYPES = (Handoff, AtomicMemory, Experience, Skill, Profile, Prompt, TopicMemory, PromptAssignment)
+_PROMPT_ASSIGNMENT_ID = "deployment"
 BUILTIN_CANDIDATE_PROPOSAL_TYPES = {
     Experience.family: ExperienceContent,
     Skill.family: SkillContent,
@@ -707,7 +713,13 @@ class RelationalContexts:
                 if component is not None
             ),
         )
-        self.prompts = PromptService(self.prompt_registry, self._prompt_heads, prompt_demonstrators)
+        self.prompts = PromptService(
+            self.prompt_registry,
+            self._prompt_heads,
+            prompt_demonstrators,
+            assignment_reader=self._read_prompt_assignment,
+            assignment_writer=self._write_prompt_assignment,
+        )
         self.atomic_memory_processor = AtomicMemorySourceWindowProcessor(
             self.atomic_memory,
             self.repositories.sources,
@@ -1068,6 +1080,42 @@ class RelationalContexts:
             read_timeout_seconds=self._recall_token_read_timeout_seconds,
         )
         return await estimator.estimate(build)
+
+    async def _read_prompt_assignment(
+        self, scope_id: str, connection: AsyncConnection | None = None
+    ) -> PromptAssignment | None:
+        async with self.database.connection(connection) as bound:
+            try:
+                artifact = await self.repositories.artifacts.latest(
+                    bound, scope_id, PromptAssignment.family, _PROMPT_ASSIGNMENT_ID
+                )
+            except RepositoryNotFoundError:
+                return None
+        return cast(PromptAssignment, artifact)
+
+    async def _write_prompt_assignment(
+        self, scope_id: str, entry_id: str | None, expected_revision: int
+    ) -> PromptAssignment | None:
+        async with self.database.transaction() as connection:
+            # Serialize an initial assignment too, before there is an Artifact head to lock.
+            await connection.execute(
+                update(SCOPES_TABLE).where(SCOPES_TABLE.c.scope_id == scope_id).values(version=SCOPES_TABLE.c.version)
+            )
+            current = await self._read_prompt_assignment(scope_id, connection)
+            revision = 0 if current is None else current.revision
+            if revision != expected_revision:
+                raise PromptError("system_prompt_assignment_conflict")
+            if entry_id == (None if current is None else current.content.entry_id):
+                return current
+            draft = RepositoryArtifactDraft(
+                family=PromptAssignment.family, content=PromptAssignmentContent(entry_id=entry_id)
+            )
+            artifacts = self.repositories.artifacts
+            if current is None:
+                saved = await artifacts.create(connection, scope_id, _PROMPT_ASSIGNMENT_ID, draft)
+            else:
+                saved = await artifacts.revise(connection, scope_id, current, draft)
+            return cast(PromptAssignment, saved)
 
     async def _prompt_heads(self, scope_id: str, keys: tuple[str, ...]) -> dict[str, Prompt]:
         statement = select(ARTIFACT_HEADS_TABLE).where(

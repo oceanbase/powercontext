@@ -107,6 +107,8 @@ interface Host {
 
 interface Runtime {
   client: PowerContextClient
+  /** A client with the longer generation timeout; ordinary operations keep the short bound. */
+  generationClient: PowerContextClient
   config: ResolvedConfig
   cacheSessionContext: (sessionID: string, cwd: string) => void
   resolveSessionContext: (sessionID: string) => Promise<SessionContext>
@@ -296,15 +298,20 @@ async function loadSessionContext(
 
 function createRuntime(host: Host, config: ResolvedConfig): Runtime {
   const sessionContexts = new Map<string, Promise<SessionContext>>()
-  const client = new PowerContextClient({
+  const clientOptions = {
     baseUrl: config.baseUrl,
     allowInsecureHttp: config.allowInsecureHttp,
     authorization: config.authorization,
-    requestTimeoutMs: config.requestTimeoutMs,
+  }
+  const client = new PowerContextClient({ ...clientOptions, requestTimeoutMs: config.requestTimeoutMs })
+  const generationClient = new PowerContextClient({
+    ...clientOptions,
+    requestTimeoutMs: config.generationTimeoutMs,
   })
   return {
     config,
     client,
+    generationClient,
     sessionContexts,
     cacheSessionContext(sessionID, cwd) {
       const context = sessionContextFromDirectory(client, cwd, sessionID, config)
@@ -404,19 +411,27 @@ type OperationDefinition = {
   args: Record<string, any>
   operationId: OperationId
   payload: (args: Record<string, any>) => JsonObject
+  /** Generation calls run a Server-side model and use the client with the longer generation timeout. */
+  client?: PowerContextClient
 }
 
 const operationTool = (definition: OperationDefinition): OperationDefinition => definition
 
 // OpenCode 1 builds tool arguments with the zod instance its plugin package provides, so the definitions take the
 // zod API they are built with.
-function operationDefinitions(config: ResolvedConfig, z: Zod): Record<string, OperationDefinition> {
+function operationDefinitions(runtime: Runtime, z: Zod): Record<string, OperationDefinition> {
+  const { config } = runtime
   const jsonObject = () => z.record(z.string(), z.unknown())
   const atomicMemoryReference = z.object({
     family: z.literal('atomic-memory'), artifact_id: z.string().min(1).max(128), revision: z.number().int().min(1),
   })
-  const sourceReference = z.object({ name: z.string(), source_id: z.string() })
-    .describe('Copy the exact returned data.source object, including name and source_id.')
+  const artifactReference = z.object({
+    family: z.string().min(1).max(128), artifact_id: z.string().min(1).max(128), revision: z.number().int().min(1),
+  }).strict().describe('Exact Artifact reference as {family, artifact_id, revision}; no other fields are accepted.')
+  const sourceReference = z.object({
+    name: z.string(), source_id: z.string(), locator: jsonObject().nullable().optional(),
+  }).describe('Copy the exact returned data.source object, including name and source_id and optional locator.')
+  const generationSourceReference = sourceReference.strict()
   const handoffEvidence = z.union([
     z.object({ kind: z.literal('source'), source_ref: sourceReference }),
     z.object({ kind: z.literal('artifact'), artifact_ref: jsonObject() }),
@@ -609,6 +624,7 @@ function operationDefinitions(config: ResolvedConfig, z: Zod): Record<string, Op
         rollover_reasons: handoffRolloverReasons.optional(),
       },
       operationId: 'activate_handoff',
+      client: runtime.generationClient,
       payload: (args) => ({
         boundary_source: args.boundary_source,
         objective: args.objective,
@@ -629,6 +645,7 @@ function operationDefinitions(config: ResolvedConfig, z: Zod): Record<string, Op
         rollover_reasons: handoffRolloverReasons.optional(),
       },
       operationId: 'prepare_handoff',
+      client: runtime.generationClient,
       payload: (args) => ({
         objective: args.objective,
         evidence: args.evidence,
@@ -685,11 +702,13 @@ function operationDefinitions(config: ResolvedConfig, z: Zod): Record<string, Op
       description:
         'Generate a proposed PowerContext Experience from exact evidence only when the user requests ' +
         'generation. Report the returned status. The Scope policy can approve a new Experience. ' +
-        'Review mutations are not exposed as model tools in this host.',
+        'Review mutations are not exposed as model tools in this host. Omit target to create a new ' +
+        'Experience; set it only to replace an existing one, as {family: "experience", artifact_id, revision}.',
+      client: runtime.generationClient,
       args: {
-        source_refs: z.array(jsonObject()),
-        artifact_refs: z.array(jsonObject()),
-        target: jsonObject().optional(),
+        source_refs: z.array(generationSourceReference),
+        artifact_refs: z.array(artifactReference),
+        target: artifactReference.optional(),
         reason: z.string().optional(),
       },
       operationId: 'generate_experience',
@@ -709,12 +728,14 @@ function operationDefinitions(config: ResolvedConfig, z: Zod): Record<string, Op
       description:
         'Generate a Skill from exact evidence when requested. Report the returned status. The Scope policy ' +
         'can approve a new Skill derived from Experience. Host installation and execution remain explicit. ' +
-        'Review mutations are not exposed as model tools in this host.',
+        'Review mutations are not exposed as model tools in this host. Omit target to create a new Skill; ' +
+        'set it only to replace an existing one, as {family: "skill", artifact_id, revision}.',
+      client: runtime.generationClient,
       args: {
         origin: z.enum(['experience', 'source', 'usage']),
-        source_refs: z.array(jsonObject()),
-        artifact_refs: z.array(jsonObject()),
-        target: jsonObject().optional(),
+        source_refs: z.array(generationSourceReference),
+        artifact_refs: z.array(artifactReference),
+        target: artifactReference.optional(),
         reason: z.string().optional(),
       },
       operationId: 'generate_skill',
@@ -771,7 +792,13 @@ async function runOperation(
   let result
   try {
     const scopeId = (await runtime.resolveSessionContext(sessionID)).scopeId
-    result = await invokeOperation(runtime.client, definition.operationId, definition.payload(args), scopeId, signal)
+    result = await invokeOperation(
+      definition.client ?? runtime.client,
+      definition.operationId,
+      definition.payload(args),
+      scopeId,
+      signal,
+    )
   } catch {
     result = { ok: false, code: 'unavailable', message: 'PowerContext is unavailable; continue the task.' }
   }
@@ -779,7 +806,7 @@ async function runOperation(
 }
 
 function v1Tools(runtime: Runtime, tool: ToolFactory) {
-  const definitions = operationDefinitions(runtime.config, tool.schema)
+  const definitions = operationDefinitions(runtime, tool.schema)
   return Object.fromEntries(Object.entries(definitions).map(([name, definition]) => [name, tool({
     description: definition.description,
     args: definition.args,
@@ -874,7 +901,7 @@ export const PowerContextPlugin: Plugin = async (input) => {
 }
 
 function v2Tools(context: V2.Context, runtime: Runtime): V2.ToolInfo[] {
-  return Object.entries(operationDefinitions(runtime.config, bundledZod)).map(([name, definition]) => {
+  return Object.entries(operationDefinitions(runtime, bundledZod)).map(([name, definition]) => {
     const schema = bundledZod.object(definition.args)
     const { $schema: _, ...input } = toJSONSchema(schema, { io: 'input' })
     return {
