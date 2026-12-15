@@ -27,7 +27,7 @@ from powercontext.builtin.artifacts.topic_memory.processing import (
     TopicMemoryWorkBlock,
 )
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
-from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository
+from powercontext.builtin.persistence.processing import ArtifactProcessingPendingRepository, lock_source_head
 from powercontext.builtin.persistence.processing_intents import ArtifactProcessingIntentRepository
 from powercontext.builtin.persistence.supervision import ArtifactProcessingLeaseRepository, database_utc_now
 from powercontext.builtin.persistence.tables import (
@@ -121,7 +121,7 @@ async def observe_topic_memory_block(
         # repeatable-read snapshot. Match publication's lease -> head order.
         lease = await ArtifactProcessingLeaseRepository().load(connection, row["supervisor_group"], for_update=True)
     # Serialize observation with capture, begin, publication and explicit retry.
-    await connection.execute(update(HEADS).where(HEADS.c.scope_id == scope_id).values(position=HEADS.c.position))
+    await lock_source_head(connection, scope_id)
     cursor = await SourceCursorRepository().load(connection, scope_id, binding_name, for_update=True)
     after = 0 if cursor is None else cursor.cursor.sequence
     row = await load_topic_memory_work_budget(connection, scope_id, binding_name, after, for_update=True)
@@ -218,7 +218,7 @@ async def retry_topic_memory_block(
     block = await get_topic_memory_block(connection, scope_id, binding_name, block_id)
     if block.retried_at is not None:
         return block
-    await connection.execute(update(HEADS).where(HEADS.c.scope_id == scope_id).values(position=HEADS.c.position))
+    await lock_source_head(connection, scope_id)
     # The first read may have pinned an older MySQL repeatable-read snapshot.
     block = await get_topic_memory_block(connection, scope_id, binding_name, block_id, for_update=True)
     if block.retried_at is not None:

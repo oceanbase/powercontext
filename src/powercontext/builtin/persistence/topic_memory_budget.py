@@ -27,13 +27,13 @@ from powercontext.builtin.artifacts.topic_memory.generation import TopicMemoryGe
 from powercontext.builtin.persistence.cursors import SourceCursorRepository
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import GenerationConflictError
+from powercontext.builtin.persistence.processing import lock_source_head
 from powercontext.builtin.persistence.supervision import (
     ArtifactProcessingFence,
     ArtifactProcessingLeaseRepository,
     database_utc_now,
 )
 from powercontext.builtin.persistence.tables import (
-    SOURCE_JOURNAL_HEADS_TABLE,
     TOPIC_MEMORY_WORK_BLOCKS_TABLE,
     TOPIC_MEMORY_WORK_BUDGETS_TABLE,
 )
@@ -173,11 +173,7 @@ async def record_topic_memory_work_failure(
     connection: AsyncConnection, scope_id: str, binding_name: str, error_code: str, *, attempt_id: str | None = None
 ) -> None:
     """Settle a failed attempt after Worker exit without changing its allowance."""
-    await connection.execute(
-        update(SOURCE_JOURNAL_HEADS_TABLE)
-        .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == scope_id)
-        .values(position=SOURCE_JOURNAL_HEADS_TABLE.c.position)
-    )
+    await lock_source_head(connection, scope_id)
     cursor = await SourceCursorRepository().load(connection, scope_id, binding_name, for_update=True)
     row = await load_topic_memory_work_budget(
         connection, scope_id, binding_name, 0 if cursor is None else cursor.cursor.sequence, for_update=True
@@ -247,13 +243,7 @@ class TopicMemoryWorkBudget:
         )
 
     async def _lock(self, connection: AsyncConnection) -> None:
-        await ArtifactProcessingLeaseRepository().require_fence(connection, self.fence)
-        # Same lock order as publication. This also starts SQLite's write txn.
-        await connection.execute(
-            update(SOURCE_JOURNAL_HEADS_TABLE)
-            .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == self.scope_id)
-            .values(position=SOURCE_JOURNAL_HEADS_TABLE.c.position)
-        )
+        await ArtifactProcessingLeaseRepository().lock_source_window(connection, self.fence, self.scope_id)
         cursor = await SourceCursorRepository().load(connection, self.scope_id, self.binding_name, for_update=True)
         if (0 if cursor is None else cursor.cursor.sequence) != self.source_after or (
             None if cursor is None else cursor.generation

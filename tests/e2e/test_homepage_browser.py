@@ -258,8 +258,12 @@ def test_contributor_deck_horizontal_scroll_selects_another_card(page, homepage_
     deck.get_by_role("button", name=re.compile(r" · Flip card$")).hover()
     original = profile.get_attribute("href")
 
+    # Chromium can deliver wheel input after mouse.wheel returns. Advancing the clock
+    # before delivery can split one gesture across the deck's 140 ms idle threshold.
+    deck.evaluate("deck => deck.addEventListener('wheel', () => console.debug('deck wheel'), { passive: true })")
     for _ in range(6):
-        page.mouse.wheel(84 * direction, 0)
+        with page.expect_console_message(lambda message: message.text == "deck wheel"):
+            page.mouse.wheel(84 * direction, 0)
         page.clock.run_for(100)
     page.clock.run_for(1500)
 
