@@ -103,19 +103,23 @@ def wait_ready(client, family="atomic-memory"):
     pytest.fail("Backfill did not finish")
 
 
-def seed_history(path):
+def seed_history(path, texts=("Historical project knowledge.",)):
     migrate(path)
     with sqlite3.connect(path) as connection:
         connection.execute(
             "INSERT INTO pc_scopes (scope_id,title,summary,scope_id_search,title_search,summary_search,version)"
             " VALUES ('scope','title','summary','scope','title','summary',1)"
         )
-    with TestClient(create_server_app(settings=settings(path))) as client:
-        response = client.post(
-            "/v1/memory/remember", json={"scope_id": "scope", "kind": "fact", "text": "Historical project knowledge."}
-        )
-        assert response.status_code == 200, response.text
-        return response.json()
+
+    async def seed():
+        async with open_builtin_contexts(BuiltinConfig(database=settings(path).database)) as contexts:
+            created = await contexts.records.create_atomic_memories(
+                "scope", tuple({"kind": "fact", "text": text} for text in texts)
+            )
+            assert len(created) == len(texts)
+
+    if texts:
+        asyncio.run(seed())
 
 
 def test_unmanaged_runtime_does_not_install_server_backfill_storage(tmp_path):
@@ -303,33 +307,40 @@ def test_topic_backfill_uses_saved_chunks_without_rewriting_content(tmp_path):
         assert connection.execute("SELECT count(*) FROM pc_topic_memory_vector_chunks").fetchone()[0] == len(chunks)
 
 
-@pytest.mark.parametrize("unavailable", [False, True])
-def test_failed_model_preserves_service_and_retries_after_restart(tmp_path, caplog, unavailable):
-    from powercontext.builtin.inference.errors import InferenceUnavailableError
+def assert_backfill_failed(client, caplog, error_code):
     from powercontext.server.logging import JsonFormatter
 
-    error_code = "inference_unavailable" if unavailable else "backfill_execution_failed"
+    state = None
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        state = client.get("/v1/capabilities").json()["vector_backfill"]["atomic-memory"]
+        if state["status"] == "failed":
+            break
+        time.sleep(0.02)
+    assert state == {"status": "failed", "last_error_code": error_code}
+    logs = [record for record in caplog.records if getattr(record, "event", None) == "vector_backfill.failed"]
+    assert len(logs) == 1
+    record = json.loads(JsonFormatter().format(logs[0]))
+    assert record["family"] == "atomic-memory"
+    assert record["error_code"] == error_code
+    assert "secret-provider-body" not in caplog.text
+    assert "exception" not in record
+
+
+def test_failed_model_preserves_service_and_retries_after_restart(tmp_path, caplog):
+    from powercontext.builtin.inference.errors import InferenceUnavailableError
 
     class FailingEmbedding(BlockingEmbedding):
         async def embed(self, texts, /):
             if any("Historical" in text for text in texts):
-                if unavailable:
-                    raise InferenceUnavailableError("embed", "secret-provider-body")
-                raise RuntimeError("secret-provider-body")
+                raise InferenceUnavailableError("embed", "secret-provider-body")
             return await super().embed(texts)
 
     path = tmp_path / "failed.db"
     seed_history(path)
     migrate(path, PROFILE)
     with TestClient(create_server_app(settings=settings(path), embedding_model=FailingEmbedding())) as client:
-        state = None
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            state = client.get("/v1/capabilities").json()["vector_backfill"]["atomic-memory"]
-            if state["status"] == "failed":
-                break
-            time.sleep(0.02)
-        assert state == {"status": "failed", "last_error_code": error_code}
+        assert_backfill_failed(client, caplog, "inference_unavailable")
         health = client.get("/health/ready")
         assert health.status_code == 200, health.text
         assert health.json()["status"] == "ready"
@@ -342,13 +353,6 @@ def test_failed_model_preserves_service_and_retries_after_restart(tmp_path, capl
             ).status_code
             == 200
         )
-        logs = [record for record in caplog.records if getattr(record, "event", None) == "vector_backfill.failed"]
-        assert len(logs) == 1
-        record = json.loads(JsonFormatter().format(logs[0]))
-        assert record["family"] == "atomic-memory"
-        assert record["error_code"] == error_code
-        assert "secret-provider-body" not in caplog.text
-        assert "exception" not in record
     resumed = BlockingEmbedding()
     resumed.release.set()
     with TestClient(create_server_app(settings=settings(path), embedding_model=resumed)) as client:

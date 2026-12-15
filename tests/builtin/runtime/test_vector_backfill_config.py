@@ -281,14 +281,7 @@ def test_configured_server_backfill_uses_independent_batching(tmp_path, monkeypa
     from tests.builtin.runtime.test_vector_online_backfill import migrate, seed_history, settings, wait_ready
 
     path = tmp_path / "backfill-batches.db"
-    seed_history(path)
-    with TestClient(create_server_app(settings=settings(path))) as client:
-        for number in range(4):
-            response = client.post(
-                "/v1/memory/remember",
-                json={"scope_id": "scope", "kind": "fact", "text": f"Historical entry {number}."},
-            )
-            assert response.status_code == 200
+    seed_history(path, tuple(f"Historical entry {number}." for number in range(5)))
     profile = EmbeddingProfile(profile_id="test-profile", model=f"{provider_name}:test-model", dimension=2)
     migrate(path, profile)
     captured = []

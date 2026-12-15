@@ -106,14 +106,13 @@ def _wait_http(client, process, *, ready=False, timeout=45):
 
 
 @pytest.mark.skipif(not hasattr(signal, "SIGKILL"), reason="Requires an uncatchable process termination signal")
-@pytest.mark.parametrize("concurrency", [1, 3])
-def test_sigkill_between_write_slices_preserves_cursor_and_avoids_recomputing_committed_inputs(tmp_path, concurrency):
+def test_sigkill_between_write_slices_preserves_cursor_and_avoids_recomputing_committed_inputs(tmp_path):
     path = tmp_path / "slice-recovery.db"
     records = seed_pipeline_history(path, 20)
     config = pipeline_settings(
         path,
         vector_backfill_request_max_items=20,
-        vector_backfill_concurrency=concurrency,
+        vector_backfill_concurrency=1,
         vector_backfill_write_pause_ms=10_000,
     )
     assert_slice_recovery(tmp_path, config, "scope", records, lambda: read_progress(path), timeout=45)

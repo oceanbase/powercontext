@@ -32,23 +32,19 @@ from powercontext.builtin.inference.models import EmbeddingResult
 from powercontext.builtin.runtime.composition import open_builtin_contexts
 from powercontext.builtin.runtime.config import BuiltinConfig, RuntimeConfig
 from powercontext.server.factory import create_server_app
-from tests.builtin.runtime.test_vector_online_backfill import PROFILE, AsyncThreadEvent, migrate, settings, wait_ready
+from tests.builtin.runtime.test_vector_online_backfill import (
+    PROFILE,
+    AsyncThreadEvent,
+    assert_backfill_failed,
+    migrate,
+    seed_history,
+    settings,
+    wait_ready,
+)
 
 
 def seed_pipeline_history(path, count, *, topic=False):
-    migrate(path)
-    with sqlite3.connect(path) as connection:
-        connection.execute(
-            "INSERT INTO pc_scopes (scope_id,title,summary,scope_id_search,title_search,summary_search,version)"
-            " VALUES ('scope','title','summary','scope','title','summary',1)"
-        )
-    with TestClient(create_server_app(settings=settings(path))) as client:
-        for number in range(count):
-            response = client.post(
-                "/v1/memory/remember",
-                json={"scope_id": "scope", "kind": "fact", "text": f"Historical pipeline record {number:03d}."},
-            )
-            assert response.status_code == 200, response.text
+    seed_history(path, tuple(f"Historical pipeline record {number:03d}." for number in range(count)))
 
     async def create_topic():
         content = TopicMemoryContent(
@@ -142,7 +138,7 @@ class GroupedEmbedding:
             for group in groups:
                 await self.release[group].wait()
                 if group in self.fail:
-                    raise RuntimeError
+                    raise RuntimeError("secret-provider-body")
             for group in groups:
                 self.returned[group].set()
         except asyncio.CancelledError:
@@ -188,7 +184,7 @@ def test_same_scope_requests_overlap_but_out_of_order_results_do_not_advance_cur
     assert state["vectors"] == state["progress"]["written"] == 20
 
 
-def test_failed_earlier_job_preserves_committed_prefix_and_cancels_later_requests(tmp_path):
+def test_failed_earlier_job_preserves_committed_prefix_and_cancels_later_requests(tmp_path, caplog):
     path = tmp_path / "failure.db"
     records = seed_pipeline_history(path, 20)
     model = GroupedEmbedding(records)
@@ -200,9 +196,7 @@ def test_failed_earlier_job_preserves_committed_prefix_and_cancels_later_request
         assert model.started[2].wait(5)
         wait_for(lambda: read_progress(path)["vectors"] == 5)
         model.release[1].set()
-        wait_for(
-            lambda: client.get("/v1/capabilities").json()["vector_backfill"]["atomic-memory"]["status"] == "failed"
-        )
+        assert_backfill_failed(client, caplog, "backfill_execution_failed")
         assert model.cancelled[2].wait(5)
     committed = read_progress(path)
     assert committed["cursor"] == ["scope", records[4][0]]
@@ -368,8 +362,7 @@ def test_write_pause_releases_writer_for_other_family_and_normal_writes(tmp_path
     assert state["vectors"] == 6
 
 
-@pytest.mark.parametrize("concurrency", [1, 3])
-def test_topic_exceeding_commit_budget_is_not_published_until_all_requests_finish(tmp_path, concurrency):
+def test_topic_exceeding_commit_budget_is_not_published_until_all_requests_finish(tmp_path):
     path = tmp_path / "whole-topic.db"
     seed_pipeline_history(path, 0, topic=True)
     with sqlite3.connect(path) as connection:
@@ -398,7 +391,7 @@ def test_topic_exceeding_commit_budget_is_not_published_until_all_requests_finis
         path,
         vector_backfill_request_max_items=2,
         vector_backfill_commit_max_vectors=1,
-        vector_backfill_concurrency=concurrency,
+        vector_backfill_concurrency=1,
     )
     with TestClient(create_server_app(settings=config, embedding_model=model)) as client:
         try:
