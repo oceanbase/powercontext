@@ -1368,7 +1368,9 @@ class ArtifactProcessingSupervisor:
             state.automatic_pending
             or state.scan_in_progress
             or (state.next_schedule_at is not None and loop.time() >= state.next_schedule_at)
-        ):
+        ) and self._used_workers(state) < binding.max_workers:
+            # Without a free Worker the scan stays due: it would skip the running Scopes and still advance the
+            # checkpoint, so their new input would wait a whole interval. A Worker's exit wakes production.
             await self._discover_automatic(state)
         state.queue_size = await self._queue.size(binding.binding_name)
         limit = min(self._queue_limit - state.queue_size, _DISCOVERY_PAGE_SIZE)
