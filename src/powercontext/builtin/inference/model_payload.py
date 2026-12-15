@@ -21,6 +21,7 @@ inspection. Usage decoding preserves unknown provider counts as unknown.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Literal, cast
@@ -403,8 +404,19 @@ def complete_tool_arguments(arguments: object, max_depth: int) -> bool:
     return not duplicate
 
 
-def _known_count(value: object) -> int | None:
+def known_token_count(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def reported_cache_read_tokens(usage: Mapping[str, object], *, openai_chat: bool) -> int | None:
+    count = known_token_count(usage.get("cache_read_input_tokens"))
+    if count is not None:
+        return count
+    for key in ("prompt_tokens_details", "input_tokens_details"):
+        details = usage.get(key)
+        if isinstance(details, dict) and (count := known_token_count(details.get("cached_tokens"))) is not None:
+            return count
+    return known_token_count(usage.get("prompt_cache_hit_tokens")) if openai_chat else None
 
 
 def response_usage(
@@ -421,19 +433,11 @@ def response_usage(
         usage = {"input_tokens": document.get("total_tokens")}
     if not isinstance(usage, dict):
         return InferenceUsage(requests=1, incomplete=True, target_model=target_model)
-    input_tokens = _known_count(usage.get("input_tokens", usage.get("prompt_tokens")))
-    output_tokens = _known_count(usage.get("output_tokens", usage.get("completion_tokens")))
+    input_tokens = known_token_count(usage.get("input_tokens", usage.get("prompt_tokens")))
+    output_tokens = known_token_count(usage.get("output_tokens", usage.get("completion_tokens")))
     output_details = usage.get("completion_tokens_details", usage.get("output_tokens_details"))
-    cache_read = _known_count(usage.get("cache_read_input_tokens"))
-    for key in ("prompt_tokens_details", "input_tokens_details"):
-        if cache_read is not None:
-            break
-        details = usage.get(key)
-        if isinstance(details, dict):
-            cache_read = _known_count(details.get("cached_tokens"))
-    if cache_read is None and protocol in {None, "openai-chat"}:
-        cache_read = _known_count(usage.get("prompt_cache_hit_tokens"))
-    cache_write = _known_count(usage.get("cache_creation_input_tokens"))
+    cache_read = reported_cache_read_tokens(usage, openai_chat=protocol in {None, "openai-chat"})
+    cache_write = known_token_count(usage.get("cache_creation_input_tokens"))
     if protocol == "anthropic-messages" and input_tokens is not None:
         input_tokens += (cache_read or 0) + (cache_write or 0)
     generating = protocol not in {"minimax-embeddings", "openai-embeddings"}
@@ -443,7 +447,7 @@ def response_usage(
         output_tokens=output_tokens,
         cache_read_tokens=cache_read,
         cache_write_tokens=cache_write,
-        reasoning_tokens=_known_count(output_details.get("reasoning_tokens"))
+        reasoning_tokens=known_token_count(output_details.get("reasoning_tokens"))
         if isinstance(output_details, dict)
         else None,
         target_model=target_model,

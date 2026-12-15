@@ -950,7 +950,7 @@ def _generation_usage(value: RunUsage) -> InferenceUsage:
         requests=value.requests,
         input_tokens=value.input_tokens,
         output_tokens=value.output_tokens,
-        cache_read_tokens=value.cache_read_tokens or None,
+        cache_read_tokens=value.cache_read_tokens or (0 if value.details.get("cache_read_tokens") == 0 else None),
         cache_write_tokens=value.cache_write_tokens or None,
         reasoning_tokens=value.details.get("reasoning_tokens"),
         incomplete=value.input_tokens == 0 and value.output_tokens == 0,

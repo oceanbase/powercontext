@@ -17,17 +17,17 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
-from typing import Any
+from typing import Any, Literal
 
 import httpx2
 import pytest
 from anthropic import APIConnectionError as AnthropicConnectionError
 from anthropic import AsyncAnthropic
 from openai import AsyncOpenAI
-from pydantic import BaseModel, SecretStr, ValidationError
+from pydantic import AnyHttpUrl, BaseModel, SecretStr, ValidationError
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
@@ -37,6 +37,7 @@ from powercontext.builtin.inference.models import InferenceUsage
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig, PrivacyPolicy, UpstreamProfile
 from powercontext.builtin.inference.protected_transport import ProtectedAsyncTransport
 from powercontext.builtin.inference.pydantic_ai import InferenceLimits, PydanticAIStructuredGenerator
+from powercontext.builtin.runtime.composition import _open_pydantic_ai_model
 
 SECRET = "synthetic-forbidden-secret"  # noqa: S105 - synthetic forbidden-value fixture
 ENDPOINT = "https://example.invalid/v1/chat/completions"
@@ -695,6 +696,69 @@ def test_successful_generation_records_reported_cache_usage(
     assert usages[0].cache_read_tokens == cached_tokens
     assert usages[0].target_model == "test-model"
     assert usages[0].input_tokens == 12
+
+
+@pytest.mark.parametrize("mode", [None, "shadow", "advisory"])
+@pytest.mark.parametrize("streaming", ["disabled", "auto"])
+@pytest.mark.parametrize(
+    ("cache_fields", "cached_tokens"),
+    [
+        ({}, None),
+        ({"prompt_cache_hit_tokens": 8}, 8),
+        ({"prompt_cache_hit_tokens": 0}, 0),
+        ({"prompt_cache_hit_tokens": -1}, None),
+        ({"prompt_tokens_details": {"cached_tokens": -1}}, None),
+        ({"prompt_tokens_details": {"cached_tokens": 0}, "prompt_cache_hit_tokens": 8}, 0),
+        ({"input_tokens_details": {"cached_tokens": 5}, "prompt_cache_hit_tokens": 8}, 5),
+    ],
+)
+def test_direct_chat_generation_preserves_reported_cache_usage(
+    mode: Literal["shadow", "advisory"] | None,
+    streaming: Literal["disabled", "auto"],
+    cache_fields: dict[str, Any],
+    cached_tokens: int | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
+    completion = json.loads(response())
+    completion["usage"].pop("prompt_tokens_details")
+    completion["usage"].update(cache_fields)
+    if streaming == "auto":
+        chunk = {key: completion[key] for key in ("id", "created", "model")}
+        chunk["object"] = "chat.completion.chunk"
+        events = [
+            {**chunk, "choices": [{"index": 0, "delta": {"role": "assistant", "content": '{"value":"ok"}'}}]},
+            {**chunk, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+            {**chunk, "choices": [], "usage": completion["usage"]},
+        ]
+        payload = ("".join(f"data: {json.dumps(event)}\n\n" for event in events) + "data: [DONE]\n\n").encode()
+        content_type = "text/event-stream"
+    else:
+        payload = json.dumps(completion).encode()
+        content_type = "application/json"
+
+    async def run(endpoint: str) -> None:
+        protection = config(endpoint).model_copy(update={"mode": mode}) if mode is not None else None
+        async with AsyncExitStack() as resources:
+            _, model = await _open_pydantic_ai_model(
+                "openai-chat:test-model",
+                base_url=AnyHttpUrl(endpoint.removesuffix("/chat/completions")),
+                headers={},
+                resources=resources,
+                instrumentation=None,
+                streaming=streaming,
+                protection=protection,
+            )
+            generator = PydanticAIStructuredGenerator(
+                model=model, instructions="Return a value.", input_type=Value, output_type=Value
+            )
+            result = await generator.generate(Value(value="clean"))
+        assert result.output.value == "ok"
+        assert (result.usage.requests, result.usage.input_tokens, result.usage.output_tokens) == (1, 12, 7)
+        assert result.usage.cache_read_tokens == cached_tokens
+
+    with server([(200, content_type, payload)]) as (_, endpoint):
+        asyncio.run(run(endpoint))
 
 
 @pytest.mark.parametrize("arguments", ['{"amount":', '{"amount":1,"amount":2}', "[]"])
