@@ -133,7 +133,9 @@ each model request and, with `PC_GATEWAY_SEDIMENT=on`, captures the turn. Core c
 and rejects a prepared-context block that the gateway did not inject, in every privacy mode: Core answers HTTP 422 and
 the Gateway returns a non-retryable HTTP 400 `gate_rejected` with `reason_codes: ["context-binding-required"]`. Two parts of this adapter produce such a block:
 
-- The `PowerContext` capability adds one to each run. Use `PowerContextToolset` instead; the gateway captures the turns.
+- The `PowerContext` capability adds one to a run whenever recall returns content, so a request can pass while the
+  Scope holds nothing relevant and fail once recall finds a match. Use `PowerContextToolset` instead; the gateway
+  captures the turns.
 - `powercontext_context` returns one as its tool result, which makes Core reject the request that returns it to the
   model. Build the toolset with `include_context_tool=False`, which leaves the tool out and drops its line from the
   toolset instructions.

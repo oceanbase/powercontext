@@ -7,6 +7,8 @@ Use `get_experience` or `get_skill` with the exact approved Artifact reference, 
 
 For requested synthesis, call `generate_experience` or `generate_skill` with exact `source_refs` and `artifact_refs`. Skill generation also requires `origin`: `source`, `experience`, or `usage`, matching the selected evidence. Generation needs the corresponding Server model configuration. When the caller supplies the complete content, `propose_experience` and `propose_skill` submit it directly without model generation. Direct proposals enter review as pending candidates.
 
+Each `artifact_refs` entry is `{family, artifact_id, revision}`. The Server rejects extra fields such as `kind` or `scope_id`. For `source_refs`, copy each returned `data.source` object with its `name`, `source_id`, and optional `locator`. Omit `target` when creating a new Experience or Skill. To replace an existing Artifact, set `target` to its exact `{family, artifact_id, revision}` reference with the matching family (`experience` or `skill`).
+
 Report the returned status. For `approved`, report the exact `result_artifact` revision. For `pending`, report the candidate and version. For `no_op`, report the reason. Scope configuration can enable automatic approval for newly generated Experience and new Skills generated from approved Experience. Inspect with `get_candidate`; use the existing [review workflow](review-publication.md) for an authorized decision. Do not infer an approved revision from a candidate, and do not silently retry a write with an unknown outcome.
 
 ## Inspect or import an external Skill
