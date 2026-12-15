@@ -8,12 +8,14 @@ The Gateway is a stable optional component in PowerContext 1.6.0. Its opt-in pre
 
 The Gateway serves `/gateway/v1/chat/completions` and `/gateway/v1/responses`. It checks the final request with Core before sending it, then buffers the response and checks it before releasing content. Clients requesting a stream receive buffered replay after approval, rather than live token delivery. Upstream error statuses are preserved.
 
+`GET /gateway/v1/models` provides OpenAI-compatible model discovery for connectivity probes and client setup. `/v1/models` and `/models` are aliases. In compatible mode with model traffic enabled and an explicitly configured Chat or Responses upstream, the Gateway proxies the provider's `/models` with that upstream's API-key configuration and preserves its status, body and Content-Type. Required target-binding and subscription deployments, disabled model traffic, and deployments without an explicit upstream return an empty `{"object":"list","data":[]}` response locally. All three paths require the Gateway API key.
+
 Requests with uncertain delivery are not automatically resent. When Core is unreachable, the default is to pause model traffic. `PC_GATEWAY_DEGRADE=passthrough` allows marked passthrough only in deployments where Core protection permits it.
 
 The default upstream uses the same API format as the client. [Subscription adapters](SUBSCRIPTIONS.md) provide channel-specific conversions. The Gateway does not serve the Anthropic Messages API.
 
 Blocked calls return HTTP 403. Withheld calls return HTTP 400 unless the executor marks them retryable, in which case they return HTTP 409. Currently, only a nonempty reason list containing exclusively `context-refresh-required` is retryable. Admission expiry also returns HTTP 409. A retry after upstream generation may spend provider quota again.
-A Core check rejection with HTTP 400 or 422, its error envelope and a request-level reason code returns HTTP 400 with `{"decision":"gate_rejected","code":...,"reason_codes":[...]}` and is not retryable. Authentication failures (401/403), timeouts (408), throttling (429), conflicts (409), capacity rejections (413), a rejected body that stalls past 2 seconds or exceeds 8 KiB (status-only), 5xx, an unreachable Core and a malformed verdict stay on the retryable HTTP 503 `gate_paused` path.
+A Core check rejection with HTTP 400 or 422, its error envelope and a request-level reason code returns HTTP 400 with `{"decision":"gate_rejected","code":...,"reason_codes":[...]}` and is not retryable. Authentication failures (401/403), timeouts (408), throttling (429), conflicts (409), capacity rejections (413), a rejected body that stalls past 2 seconds or exceeds 8 KiB (status-only), 5xx, an unreachable Core and a malformed verdict stay on the retryable HTTP 503 `gate_paused` path. A 401/403 carrying Core's envelope still records its status and code in the call's `core_*` fields and emits one log line.
 
 ## Observability
 
@@ -96,7 +98,7 @@ PC_GATEWAY_UPSTREAM_API_KEY_CHAT="$PROVIDER_API_KEY" \
 
 The Rust process owns the public listener and forwards other routes to Core over UDS. For a standalone Gateway, set `PC_GATEWAY_CORE_BASE` to the Core HTTP URL instead; standalone mode does not reverse-proxy Core routes.
 
-`PC_GATEWAY_API_KEY` authenticates the two model routes and is required on every listener, including loopback. It must differ from `PC_GATEWAY_CORE_TOKEN`, which authenticates Gateway-initiated Core calls. Forwarded Core API, MCP and Dashboard requests retain the client's credentials. See [deployment authentication](../docs/en/docs/operate/deploy-server.md#gateway-authentication-boundaries) before exposing the service.
+`PC_GATEWAY_API_KEY` authenticates model requests and discovery and is required on every listener, including loopback. It must differ from `PC_GATEWAY_CORE_TOKEN`, which authenticates Gateway-initiated Core calls. Forwarded Core API, MCP and Dashboard requests retain the client's credentials. See [deployment authentication](../docs/en/docs/operate/deploy-server.md#gateway-authentication-boundaries) before exposing the service.
 
 Request size, response buffering and concurrency have separate limits. The effective input limit includes Core's advertised capacity and the parser ceiling; increasing a deployment setting cannot bypass either. See [byte capacity](../docs/en/docs/operate/deploy-server.md#gateway-byte-capacity) for limits and failure statuses. Operational JSONL omits request and response bodies; its configuration is in [Gateway evidence](../docs/en/docs/operate/gateway-evidence.md).
 

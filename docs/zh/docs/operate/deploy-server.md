@@ -146,7 +146,7 @@ asyncio.run(main())
 
 | 凭据 / 边界 | 保护范围 | 行为说明 |
 | --- | --- | --- |
-| `PC_GATEWAY_API_KEY` | `/gateway/v1/chat/completions`、`/gateway/v1/responses` | 所有监听（包括回环地址）都需要有效的非空密钥。它不授予 Core API 权限。 |
+| `PC_GATEWAY_API_KEY` | `/gateway/v1/chat/completions`、`/gateway/v1/responses` 和模型发现（`/gateway/v1/models` 及其别名 `/v1/models`、`/models`） | 所有监听（包括回环地址）都需要有效的非空密钥。它不授予 Core API 权限。 |
 | `PC_GATEWAY_CORE_TOKEN` | Gateway 主动发起的 Core RPC | 用于认证 Gateway 服务主体，且不能与 `PC_GATEWAY_API_KEY` 相同。 |
 | Core 认证（`POWERCONTEXT_SERVER_ACCESS_MODE=enforced`） | Core API、MCP 与 Dashboard 路由 | 同机 UDS 组合部署转发时保留客户端自己的 Core 凭据，不使用 Gateway 的 Core token 替换。UDS 不能替代 Core 认证。 |
 
@@ -269,6 +269,8 @@ PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
 - **插入位置与检查**：Responses 入口插在首条 `developer` 消息后（无则插在首条用户消息前）；Chat 入口追加至首条 `system` 消息（无则插在首条用户消息前）。指令文本作为缓存前缀的一部分经 Core 检查，与上下文注入相互独立。
 
 ### 流式回复
+
+向 `/gateway/v1/responses` 发送后台请求时，请省略 `stream` 或将其设为 `false`。同时设置 `background: true` 和 `stream: true` 时，Gateway 会在联系上游之前返回 HTTP 400。`queued` 或 `in_progress` 状态的响应不会生成已完成回合的 Source。
 
 默认情况下，Gateway 在回复完整且 `before_release` 准许之后才交付。流式客户端要等模型全部生成完，才一次收到整段流。
 

@@ -38,6 +38,8 @@ pub struct DeploymentConfig {
     pub upstream_proxy: Option<Option<reqwest::Proxy>>,
     pub upstream_chat: String,
     pub upstream_responses: String,
+    pub upstream_chat_explicit: bool,
+    pub upstream_responses_explicit: bool,
     pub upstream_chat_api_key: String,
     pub upstream_responses_api_key: String,
     pub subscription: Option<SubscriptionAuth>,
@@ -124,11 +126,14 @@ impl DeploymentConfig {
             .as_ref()
             .map(|auth| auth.kind().default_targets())
             .unwrap_or(("http://127.0.0.1:9000/v1/chat/completions", ""));
-        let upstream_chat = env::var("PC_GATEWAY_UPSTREAM_URL_CHAT")
+        let explicit_chat_url = env::var("PC_GATEWAY_UPSTREAM_URL_CHAT")
             .or_else(|_| env::var("PC_GATEWAY_UPSTREAM_URL"))
-            .unwrap_or_else(|_| default_chat.into());
-        let upstream_responses = env::var("PC_GATEWAY_UPSTREAM_URL_RESPONSES")
-            .unwrap_or_else(|_| default_responses.into());
+            .ok();
+        let explicit_responses_url = env::var("PC_GATEWAY_UPSTREAM_URL_RESPONSES").ok();
+        let upstream_chat_explicit = explicit_chat_url.is_some();
+        let upstream_responses_explicit = explicit_responses_url.is_some();
+        let upstream_chat = explicit_chat_url.unwrap_or_else(|| default_chat.into());
+        let upstream_responses = explicit_responses_url.unwrap_or_else(|| default_responses.into());
         let (upstream_chat_api_key, upstream_responses_api_key) =
             if max_body_bytes > 0 && subscription.is_none() {
                 provider_keys(target_binding_required || !upstream_responses.is_empty())?
@@ -153,6 +158,8 @@ impl DeploymentConfig {
             upstream_proxy,
             upstream_chat,
             upstream_responses,
+            upstream_chat_explicit,
+            upstream_responses_explicit,
             upstream_chat_api_key,
             upstream_responses_api_key,
             subscription,

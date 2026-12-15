@@ -157,7 +157,8 @@ Install a [prebuilt Gateway](install-gateway.md) to use the Rust executable with
 
 ### Gateway authentication boundaries
 
-`PC_GATEWAY_API_KEY` applies only to `/gateway/v1/chat/completions` and `/gateway/v1/responses`.
+`PC_GATEWAY_API_KEY` protects `/gateway/v1/chat/completions`, `/gateway/v1/responses`, and model discovery at
+`/gateway/v1/models` and its aliases `/v1/models` and `/models`.
 All Gateway model listeners require a valid, nonempty key; that startup check does not authenticate other routes.
 In a combined deployment (`PC_GATEWAY_CORE_UDS`), requests forwarded to Core retain the client's credentials.
 Core API, MCP and Dashboard requests follow Core's existing authentication and access-control rules.
@@ -277,6 +278,8 @@ The gateway adds a built-in cost-guidance instruction (S) to every request on th
 On Responses, the text becomes the first content block of the developer message that follows the client's first developer message, which is where Codex places its own `developer_instructions`. Without such a message, the gateway inserts a new developer message after the client's first developer message, or before the first user message when the request has no developer message. On Chat, the gateway appends the guidance to the first system message, or inserts a system message before the first user message. The text is identical on every request, so it stays part of the cached prefix. Core checks it as part of the final request like any other request text. It is independent of context injection, capture, and replay.
 
 ### Streamed replies
+
+For a background request on `/gateway/v1/responses`, omit `stream` or set it to `false`. Combining `background: true` with `stream: true` returns HTTP 400 before the Gateway contacts the provider. A `queued` or `in_progress` response creates no completed-turn Source.
 
 By default the gateway releases a reply only after it is complete and `before_release` has allowed it, so a streaming client receives the whole stream at once when the model has finished.
 

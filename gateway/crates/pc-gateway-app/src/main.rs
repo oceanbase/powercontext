@@ -39,6 +39,7 @@ mod ingress;
 mod link;
 mod metrics;
 mod middleware;
+mod models;
 mod otlp;
 mod proxy;
 mod readiness;
@@ -71,6 +72,8 @@ pub struct AppState {
     pub upstream_responses_api_key: String,
     pub subscription: Option<pc_gateway_auth::SubscriptionAuth>,
     pub api_key: Option<String>,
+    /// Explicit OpenAI-compatible upstream for `GET /gateway/v1/models`.
+    pub(crate) models_upstream: Option<models::ModelsUpstream>,
     /// 是否调 prepare 注入上下文（默认关）。
     pub injection: Injection,
     /// Responses 入口是否注入：默认跟随 injection，
@@ -306,6 +309,38 @@ async fn main() {
             "PC_GATEWAY_PREFIX_EXTRACTION=on is not in effect: with a subscription it needs codex and a Core confirmed as non-enforcing; turns use normal extraction"
         );
     }
+    let models_upstream = if target_posture == TargetPosture::Compatible
+        && subscription_kind.is_none()
+        && config.max_body_bytes > 0
+    {
+        let builder = match &config.upstream_proxy {
+            Some(Some(proxy)) => reqwest::Client::builder().no_proxy().proxy(proxy.clone()),
+            Some(None) => reqwest::Client::builder().no_proxy(),
+            None => reqwest::Client::builder(),
+        };
+        let models_client = builder
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .http1_only()
+            .pool_max_idle_per_host(0)
+            .timeout(Duration::from_secs(30))
+            .build()
+            .expect("models HTTP client build");
+        models::ModelsUpstream::new(
+            config
+                .upstream_chat_explicit
+                .then_some(upstream_chat.as_str()),
+            config
+                .upstream_responses_explicit
+                .then_some(upstream_responses.as_str()),
+            &config.upstream_chat_api_key,
+            &config.upstream_responses_api_key,
+            models_client,
+        )
+    } else {
+        None
+    };
+
     let mut http_transport = ReqwestTransport::new(Duration::from_secs(120));
     if let Some(proxy) = config.upstream_proxy {
         http_transport = http_transport.with_proxy(proxy);
@@ -383,6 +418,7 @@ async fn main() {
         upstream_chat_api_key: config.upstream_chat_api_key,
         upstream_responses_api_key: config.upstream_responses_api_key,
         api_key: Some(config.api_key),
+        models_upstream,
         injection: config.injection,
         inject_code: config.inject_code,
         inject_responses: config.inject_responses,
@@ -470,6 +506,9 @@ fn router(state: Arc<AppState>, proxy_state: proxy::ProxyState, readiness: Readi
         )
         .route("/gateway/v1/responses", post(ingress::responses))
         .route("/gateway/v1/extract", post(ingress::extract))
+        .route("/gateway/v1/models", get(models::list))
+        .route("/v1/models", get(models::list))
+        .route("/models", get(models::list))
         .fallback(proxy::fallback)
         .with_state((state, proxy_state))
 }
