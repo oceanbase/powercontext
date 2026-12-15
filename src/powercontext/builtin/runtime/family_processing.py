@@ -186,12 +186,19 @@ async def _run_family_worker(  # noqa: C901 - assign resources to one child life
                 config.runtime, components.get(family, ()), worker=True, system_prompts=config.system_prompts
             )
         )
+        from powercontext.builtin.inference.caching import caching_embedding_model
+
+        embedding = caching_embedding_model(
+            _usage_reporting_embedding_model(embedding),
+            entries=config.inference.embedding_cache_entries,
+            max_bytes=config.inference.embedding_cache_max_bytes,
+        )
         contexts = await resources.enter_async_context(
             open_builtin_contexts(
                 config,
                 candidate_pipeline=memory,
                 experience_pipeline=experience,
-                embedding_model=_usage_reporting_embedding_model(embedding),
+                embedding_model=embedding,
                 decision_model=decision_model,
                 memory_write_gate=memory_write_gate,
                 prompt_registry=prompts,

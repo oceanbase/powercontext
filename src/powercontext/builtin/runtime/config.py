@@ -481,6 +481,8 @@ class InferenceConfig(BaseModel):
     embedding_normalization: Literal["none", "unit"] = "unit"
     embedding_timeout_seconds: float = Field(default=30.0, gt=0)
     embedding_batch_size: int = Field(default=10, ge=1)
+    embedding_cache_entries: int = Field(default=0, ge=0, le=100_000)
+    embedding_cache_max_bytes: int = Field(default=8 * 1024 * 1024, ge=0)
     embedding_input_tokens_per_text_limit: _OptionalPositiveCount = None
     embedding_input_tokens_per_batch_limit: _OptionalPositiveCount = None
     embedding_estimator: str = "character:weighted"
@@ -816,6 +818,12 @@ class InferenceConfig(BaseModel):
             raise ValueError(  # noqa: TRY003
                 "embedding_model, embedding_profile_id, and embedding_dimension must be configured together"
             )
+        return self
+
+    @model_validator(mode="after")
+    def validate_embedding_cache(self) -> Self:
+        if self.embedding_cache_entries > 0 and self.embedding_cache_max_bytes < 1:
+            raise ValueError("embedding_cache_max_bytes must be positive when embedding_cache_entries is enabled")  # noqa: TRY003
         return self
 
     @model_validator(mode="after")

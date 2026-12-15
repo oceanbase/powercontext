@@ -695,6 +695,13 @@ async def open_builtin_runtime(  # noqa: C901
                 else embedding_model
             )
         configured_embedding = _usage_reporting_embedding_model(configured_embedding_source)
+        from powercontext.builtin.inference.caching import caching_embedding_model
+
+        configured_embedding = caching_embedding_model(
+            configured_embedding,
+            entries=config.inference.embedding_cache_entries,
+            max_bytes=config.inference.embedding_cache_max_bytes,
+        )
         configured_external_skills = (
             _external_skill_provider(config.external_skills)
             if external_skill_provider is None

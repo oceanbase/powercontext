@@ -1919,6 +1919,13 @@ async def _open_topic_memory_contexts(
             config.inference, resources, instrumentation, disable_provider_retries=True
         )
         embedding = None if raw_embedding is None else UsageReportingEmbeddingModel(raw_embedding)
+        from powercontext.builtin.inference.caching import caching_embedding_model
+
+        embedding = caching_embedding_model(
+            embedding,
+            entries=config.inference.embedding_cache_entries,
+            max_bytes=config.inference.embedding_cache_max_bytes,
+        )
         async with open_builtin_contexts(
             config,
             embedding_model=embedding,

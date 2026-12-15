@@ -30,6 +30,8 @@ def test_embedding_settings_load_one_complete_environment_profile(
     monkeypatch.setenv("POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_SEND_DIMENSIONS", "false")
     monkeypatch.setenv("POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_NORMALIZATION", " unit ")
     monkeypatch.setenv("POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_BATCH_SIZE", "7")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_CACHE_ENTRIES", "12")
+    monkeypatch.setenv("POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_CACHE_MAX_BYTES", "4096")
 
     settings = ServerSettings()
 
@@ -39,6 +41,8 @@ def test_embedding_settings_load_one_complete_environment_profile(
     assert settings.inference.embedding_send_dimensions is False
     assert settings.inference.embedding_normalization == "unit"
     assert settings.inference.embedding_batch_size == 7
+    assert settings.inference.embedding_cache_entries == 12
+    assert settings.inference.embedding_cache_max_bytes == 4096
 
 
 def test_embedding_normalization_defaults_to_unit() -> None:

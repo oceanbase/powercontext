@@ -206,6 +206,8 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_NORMALIZATION` | `unit` | 向量归一化：`unit` 或 `none` |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_TIMEOUT_SECONDS` | `30` | 单次 embedding 请求超时秒数 |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_BATCH_SIZE` | `10` | 单次 embedding 最多发送文本条数 |
+| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_CACHE_ENTRIES` | `0` | 进程内复用的相同 embedding 输入条目上限；`0` 关闭缓存。向量不持久化，输入文本仅以摘要作为键 |
+| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_CACHE_MAX_BYTES` | `8388608` | 缓存向量字节上限；超限时先淘汰最旧条目，单个向量超过上限则不缓存 |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_TEXT_LIMIT` | 未设置 | 单条文本的估算 token 上限（超限在发出任何请求前拒绝） |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_BATCH_LIMIT` | 未设置 | 单次 embedding 请求整批文本的估算 token 上限（adapter 按该上限切分连续输入，单条超限在发出任何请求前拒绝） |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_ESTIMATOR` | `character:weighted` | embedding 预算使用的估算器身份（未知身份在启动期拒绝） |
@@ -392,6 +394,8 @@ export POWERCONTEXT_SERVER_DATABASE_URL="$OCEANBASE_URL"
 向量检索须同时配置三个 embedding identity 变量：`POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_MODEL`、`POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_PROFILE_ID` 与正整数 `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_DIMENSION`（`POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_NORMALIZATION` 默认 `unit`）。
 
 SQLite 向量与混合检索依赖内置 `sqlite-vec` 扩展，启动时自动探测兼容性；未配置 embedding profile 时全文检索仍正常工作。详见[配置向量检索](../workflows/configure-vector-search.md)。
+
+可选的 embedding 缓存仅在进程内生效，默认关闭（`POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_CACHE_ENTRIES=0`）。启用后，相同 profile、相同输入类型（文档或查询）的相同输入复用向量，并合并并发的单输入请求。内存中只保留摘要键和向量，不保留输入文本，不持久化、不跨进程共享，provider 失败不会缓存；实际 provider 调用的模型用量记录不变。
 
 ## CLI Server 连接
 

@@ -271,6 +271,8 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_NORMALIZATION` | `unit` | Vector normalization: `unit` or `none` |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_TIMEOUT_SECONDS` | `30` | Timeout in seconds for one embedding request |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_BATCH_SIZE` | `10` | Maximum texts sent in one embedding request |
+| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_CACHE_ENTRIES` | `0` | In-process cache entries for identical embedding inputs; `0` disables caching. Vectors are not persisted and input text is represented only by a digest key |
+| `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_CACHE_MAX_BYTES` | `8388608` | Maximum cached vector bytes; oldest entries are evicted first and an oversized single vector is not cached |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_TEXT_LIMIT` | unset | Estimated token ceiling for one text; exceeding it rejects before any request is sent |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_INPUT_TOKENS_PER_BATCH_LIMIT` | unset | Estimated token ceiling for one embedding request batch; adapters slice contiguous inputs to fit and reject any single text that exceeds it before sending |
 | `POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_ESTIMATOR` | `character:weighted` | Estimator identity used for embedding budgets; unknown identities fail at startup |
@@ -729,6 +731,12 @@ Normalization defaults to `unit`; timeout and batch size are optional controls. 
 bundled sqlite-vec extension. The Server probes it when opening the database, and startup fails if the installed library
 is incompatible with the platform or SQLite build. Full-text search remains available without an embedding profile.
 For configuration and capability verification, see [Configure vector search](../workflows/configure-vector-search.md).
+
+The optional embedding cache is process-local and disabled by default (`POWERCONTEXT_SERVER_INFERENCE_EMBEDDING_CACHE_ENTRIES=0`).
+When enabled, it reuses vectors for identical inputs with the same profile and input kind (document or query), and
+coalesces concurrent single-input requests. Only a digest key and vector are kept in memory; input text is not retained,
+nothing is persisted or shared between processes, and provider failures are not cached. The cache does not change model
+usage reported for actual provider calls.
 
 ## CLI Server connection
 
