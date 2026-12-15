@@ -418,6 +418,7 @@ def test_access_audit_time_range_filters_results_and_binds_the_cursor() -> None:
                     },
                 )
                 assert changed_filter.status_code == 422
+                assert changed_filter.json()["error"]["details"] == {"reason": "cursor"}
 
                 invalid = await client.post(
                     "/v1/access/audit/list",
@@ -425,6 +426,7 @@ def test_access_audit_time_range_filters_results_and_binds_the_cursor() -> None:
                     json=payload | {"time_range": {"start": now.isoformat(), "end": now.isoformat()}},
                 )
                 assert invalid.status_code == 422
+                assert invalid.json()["error"]["details"] == {"reason": "time-range"}
 
     asyncio.run(scenario())
 
@@ -1315,6 +1317,49 @@ def test_artifact_search_uses_path_scope_permission_without_unrelated_owner_chec
                 assert context.audit.operation == "search_artifacts"
                 assert context.audit.transport == "http"
                 assert context.audit.request_id == ready.headers["x-powercontext-request-id"]
+
+    asyncio.run(scenario())
+
+
+def test_enforced_access_reports_generation_body_shape_errors() -> None:
+    async def scenario() -> None:
+        async with SQLiteProfile.open(SQLiteConfig(), tables=ACCESS_TABLES) as profile:
+            repository = RelationalAccessRepository(profile.database)
+            await _seed_admin(repository)
+            service = AccessControlService(
+                BuiltinAuthorizationProvider(repository),
+                relationships=repository,
+                audit=repository,
+            )
+            app = _app(service, principal=ADMIN, token="admin-token")  # noqa: S106 - test credential.
+            async with _client(app) as client:
+                for payload, location in (
+                    (
+                        {
+                            "scope_id": "scope-a",
+                            "source_refs": [],
+                            "artifact_refs": [],
+                            "target": {"kind": "experience", "scope_id": "scope-a"},
+                        },
+                        ["body", "target", "family"],
+                    ),
+                    (
+                        {
+                            "scope_id": "scope-a",
+                            "source_refs": [],
+                            "artifact_refs": [
+                                {"family": "experience", "artifact_id": "artifact-a", "revision": 1, "kind": "x"}
+                            ],
+                        },
+                        ["body", "artifact_refs", 0, "kind"],
+                    ),
+                ):
+                    response = await client.post("/v1/experience/generate", headers=_auth("admin-token"), json=payload)
+
+                    assert response.status_code == 422, response.text
+                    body = response.json()
+                    assert body["error"]["code"] == "invalid_request"
+                    assert any(error["loc"] == location for error in body["error"]["details"]["errors"])
 
     asyncio.run(scenario())
 

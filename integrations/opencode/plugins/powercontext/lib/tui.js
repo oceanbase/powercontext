@@ -44,6 +44,7 @@ var UnavailableError = class extends ClientError {
 		this.cause = cause;
 	}
 };
+var RequestTimeoutError = class extends UnavailableError {};
 var InvalidResponseError = class extends ClientError {
 	constructor(path, requestId) {
 		super(`response from ${path} violated the API schema`, requestId);
@@ -1680,6 +1681,28 @@ const OPERATIONS = {
 		successStatuses: [200],
 		emptyStatuses: []
 	},
+	get_deployment_prompt_assignment: {
+		method: "GET",
+		path: "/v1/scopes/{scope_id}/prompt-assignment",
+		location: null,
+		scopeMode: "none",
+		pathParameters: ["scope_id"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
+	set_deployment_prompt_assignment: {
+		method: "PUT",
+		path: "/v1/scopes/{scope_id}/prompt-assignment",
+		location: "body",
+		scopeMode: "none",
+		pathParameters: ["scope_id"],
+		queryParams: [],
+		headerParams: [],
+		successStatuses: [200],
+		emptyStatuses: []
+	},
 	get_prompt_configuration: {
 		method: "GET",
 		path: "/v1/scopes/{scope_id}/prompts/{prompt_key}",
@@ -2086,8 +2109,10 @@ var PowerContextClient = class {
 		if (!(id in OPERATIONS)) throw new UnknownOperationError(id);
 		const spec = OPERATIONS[id];
 		const prepared = prepareRequest(spec, payload);
+		const timeoutSignal = createTimeoutSignal(this.options.requestTimeoutMs);
+		const requestSignal = signal ? combineSignals([timeoutSignal, signal]) : timeoutSignal;
 		try {
-			const response = await this.fetchImpl(this.url(prepared), this.init(spec, prepared, signal));
+			const response = await this.fetchImpl(this.url(prepared), this.init(spec, prepared, requestSignal));
 			const success = response.status >= 200 && response.status < 300 || hasStatus(spec.successStatuses, response.status);
 			if (isRedirect(response.status) && !success) throw new InvalidResponseError(spec.path);
 			const bytes = await readLimitedBody(response);
@@ -2127,6 +2152,7 @@ var PowerContextClient = class {
 			}
 		} catch (error) {
 			if (error instanceof ServerResponseError || error instanceof InvalidResponseError || error instanceof UnknownOperationError) throw error;
+			if (timeoutSignal.aborted && requestSignal.reason === timeoutSignal.reason) throw new RequestTimeoutError(prepared.path, error);
 			throw new UnavailableError(prepared.path, error);
 		}
 	}
@@ -2141,13 +2167,11 @@ var PowerContextClient = class {
 			...request.headers
 		};
 		if (this.options.authorization) headers.Authorization = this.options.authorization;
-		const signals = [createTimeoutSignal(this.options.requestTimeoutMs)];
-		if (signal) signals.push(signal);
 		const init = {
 			method: spec.method,
 			headers,
 			redirect: "manual",
-			signal: combineSignals(signals)
+			signal
 		};
 		if (spec.location === "body") {
 			headers["Content-Type"] = "application/json";
@@ -2350,6 +2374,18 @@ function errorResult(error) {
 		message: "PowerContext is unavailable; continue the task."
 	};
 }
+function unknownWriteOutcome(operationId) {
+	if (operationId === "generate_experience" || operationId === "generate_skill") return {
+		ok: false,
+		code: "unknown_write_outcome",
+		message: "Generation timed out. Use pc_review_list with status \"pending\" and again with status \"approved\" to check for the candidate. Empty results leave the write outcome unknown. Retrying may create a duplicate."
+	};
+	if (operationId === "activate_handoff") return {
+		ok: false,
+		code: "unknown_write_outcome",
+		message: "Handoff activation timed out. Its boundary may already be consumed and a Draft may exist. Do not retry activation for this boundary."
+	};
+}
 function scopedPayload(operationId, payload, scopeId) {
 	const mode = OPERATIONS[operationId].scopeMode;
 	return mode === "selection" ? {
@@ -2380,6 +2416,7 @@ async function invokeOperation(client, operationId, payload, scopeId, signal) {
 			data: result.value
 		};
 	} catch (error) {
+		if (error instanceof RequestTimeoutError) return unknownWriteOutcome(operationId) ?? errorResult(error);
 		return errorResult(error);
 	}
 }
@@ -2513,6 +2550,7 @@ const DEFAULTS = {
 	gatewayProvider: void 0,
 	capturePrompts: true,
 	requestTimeoutMs: 3e3,
+	generationTimeoutMs: 6e4,
 	httpBudgetMs: 6e3,
 	maxBytes: 8e3,
 	flushOnCapture: false,
@@ -2559,6 +2597,7 @@ function envInteger(env, name, fallback, minimum, maximum) {
 function resolveConfig(env = process.env) {
 	const transport = resolveTransport("opencode", env, void 0, void 0, DEFAULTS.baseUrl);
 	const requestTimeoutMs = envInteger(env, "POWERCONTEXT_OPENCODE_REQUEST_TIMEOUT_MS", DEFAULTS.requestTimeoutMs, 50, 3e4);
+	const generationTimeoutMs = envInteger(env, "POWERCONTEXT_OPENCODE_GENERATION_TIMEOUT_MS", DEFAULTS.generationTimeoutMs, 1e3, 3e5);
 	const httpBudgetMs = envInteger(env, "POWERCONTEXT_OPENCODE_HTTP_BUDGET_MS", DEFAULTS.httpBudgetMs, 100, 6e4);
 	if (requestTimeoutMs > httpBudgetMs) throw new Error("POWERCONTEXT_OPENCODE_REQUEST_TIMEOUT_MS must not exceed POWERCONTEXT_OPENCODE_HTTP_BUDGET_MS");
 	return {
@@ -2571,6 +2610,7 @@ function resolveConfig(env = process.env) {
 		gatewayProvider: envString(env, "POWERCONTEXT_OPENCODE_GATEWAY_PROVIDER"),
 		capturePrompts: envBoolean(env, "POWERCONTEXT_OPENCODE_CAPTURE_PROMPTS") ?? DEFAULTS.capturePrompts,
 		requestTimeoutMs,
+		generationTimeoutMs,
 		httpBudgetMs,
 		maxBytes: envInteger(env, "POWERCONTEXT_OPENCODE_MAX_BYTES", DEFAULTS.maxBytes, 512, 32768),
 		flushOnCapture: envBoolean(env, "POWERCONTEXT_OPENCODE_FLUSH_ON_CAPTURE") ?? DEFAULTS.flushOnCapture,

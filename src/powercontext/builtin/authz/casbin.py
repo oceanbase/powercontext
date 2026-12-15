@@ -41,6 +41,7 @@ from powercontext.builtin.authz.service import (
     AuthorizedResourceFilter,
     ResourceSearchRequest,
     _derive_authorized_resource_filter,
+    _PreparedPointDecisions,
     contextual_policy_revision,
     read_decision_state,
 )
@@ -89,7 +90,7 @@ class CasbinAuthorizationProvider:
         resources: Sequence[ResourceRef],
         *,
         at: datetime | None = None,
-    ) -> Callable[[AccessRequest], AccessDecision]:
+    ) -> _PreparedPointDecisions:
         """Pin policy relations once and evaluate expiry for every point decision."""
         observed_at = self._clock() if at is None else at
         state = await read_decision_state(
@@ -134,7 +135,7 @@ class CasbinAuthorizationProvider:
                 matched_binding_id=None if matched is None else matched.binding_id,
             )
 
-        return decide
+        return _PreparedPointDecisions(decide, any(binding.expires_at is not None for binding in state.bindings))
 
     async def check_batch(self, requests: Sequence[AccessRequest], /) -> tuple[AccessDecision, ...]:
         if not requests:
