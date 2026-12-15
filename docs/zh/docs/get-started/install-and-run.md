@@ -141,7 +141,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 --region cn
 
 - **显式配置优先**：已有 `uv` 索引、`uv.toml` 或 Python 镜像配置优先于自动镜像；`--index-url` 更改默认包索引，私有索引凭据走 `uv` 认证（不读取 `PIP_INDEX_URL` / `PIP_EXTRA_INDEX_URL`）。支持 `UV_ASTRAL_MIRROR_URL` 的 `uv` 版本会接收该变量。
 - **失败切换**：自动镜像不可达时可改用官方源；若镜像可达但缺少请求版本，会直接报错。可改用 `--region global` 或显式索引重试。
-- **自动重试**：macOS 和 Linux 下 `curl` 遇到超时、拒绝连接或临时 HTTP 错误时，最多重试 3 次，每次建连上限 15 秒（仅重新下载文件，不重跑已启动的安装器）。
+- **自动重试**：macOS 和 Linux 下 `curl` 遇到超时、拒绝连接或临时 HTTP 错误时，最多重试 3 次，每次建连（包括 DNS、TCP 和 TLS）上限 15 秒。下载 uv 安装脚本时，如果 `curl` 报告 TLS 连接错误（退出码 35），引导脚本可在 120 秒的重试窗口内从同一 URL 额外下载一次。证书校验始终开启，已启动的安装器不会重新执行。
 
 ## 安装失败后恢复
 
