@@ -176,7 +176,8 @@ The drop-time `interruption` field reports `cancellation_requested` if the share
 otherwise `deadline_elapsed` if the host deadline has elapsed, otherwise `future_dropped`. This field describes
 observations at destruction; the shared execution terminal identifies a confirmed stop cause. Evidence adds no
 cancellation authority or timer. Cancellation during transport leaves the send state at `possibly_sent`.
-The gateway retains usage from complete events received before the interruption. Missing counts stay unknown.
+If the client cancels after a complete usage event, both the call and the attempt retain the reported
+counts. Missing counts stay unknown.
 
 `early_release=true` means the gateway started forwarding the reply as it arrived
 (see [Streamed replies](deploy-server.md#streamed-replies)). Buffered delivery sets it to `false`.

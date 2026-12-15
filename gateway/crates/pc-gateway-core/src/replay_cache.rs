@@ -38,9 +38,8 @@ struct ActiveStream {
 }
 
 impl ActiveStream {
-    fn delivered_answer(&self) -> bool {
-        self.progress.terminal_answer()
-            && self.observation.snapshot().local_delivery == LocalDeliveryState::Completed
+    fn delivered(&self) -> bool {
+        self.observation.snapshot().local_delivery == LocalDeliveryState::Completed
     }
 }
 
@@ -67,9 +66,8 @@ impl ActiveTurn {
         // Walk children before parents. Only a tool consumed by a completed
         // continuation can release its own parent here.
         for stream in self.streams.iter().rev() {
-            // Tool identities are published before the primary terminal flag.
-            // Even a delivered answer cannot retire a sibling tool choice.
-            let answered = stream.delivered_answer();
+            // A completed stream can leave several choices waiting for tools.
+            let answered = stream.progress.terminal_answer() && stream.delivered();
             let tools = stream.progress.replay_tools();
             if (!answered && tools.is_empty())
                 || tools.iter().any(|tool| !self.consumed.contains(tool))
@@ -130,11 +128,15 @@ impl Drop for ReplayBranch<'_> {
                 .iter()
                 .position(|s| s.progress.same_stream(stream))
         }) {
-            // A transport error after the terminal flush cannot reopen this
-            // turn. It still prevents capture of an incomplete HTTP response.
+            // A transport error after the terminal flush prevents capture but
+            // cannot undo the answer or discard tool choices the client saw.
             let stream = turn.streams.remove(index);
-            if self.completed.is_none() && stream.delivered_answer() {
-                self.finish(true, stream.progress.replay_tools().to_vec());
+            if self.completed.is_none() && stream.delivered() {
+                let answered = stream.progress.terminal_answer();
+                let tools = stream.progress.replay_tools();
+                if answered || !tools.is_empty() {
+                    self.finish(answered, tools.to_vec());
+                }
             }
         }
         if let Some(completion) = self.completed.take() {

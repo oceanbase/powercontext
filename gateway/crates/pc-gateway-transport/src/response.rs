@@ -521,7 +521,8 @@ mod tests {
                 let end = json!({"choices":[{"index":index,"delta":{},"finish_reason":reason}]});
                 events.push(format!("data: {end}\n\n").as_bytes());
             }
-            assert_eq!(events.projection.terminal(), Some(true));
+            assert!(events.projection.completed());
+            assert_eq!(events.projection.terminal(), Some(false));
             assert_eq!(
                 events.projection.replay_tools(),
                 [

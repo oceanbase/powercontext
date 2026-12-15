@@ -214,10 +214,12 @@ impl StreamProjection {
         self.ended() && self.succeeded
     }
 
-    /// Whether the primary answer is final for capture. Other choices can
-    /// still require the client to run a tool (see `replay_tools`).
+    /// A complete response can still require a tool. Capturing a text
+    /// alternative now would record a second answer when the tool returns.
     pub fn terminal(&self) -> Option<bool> {
-        self.terminal.filter(|_| self.completed())
+        self.terminal
+            .filter(|_| self.completed())
+            .map(|terminal| terminal && self.secondary_tools.is_empty())
     }
 
     /// Track only observed finishes. A client-supplied n must never size an allocation.

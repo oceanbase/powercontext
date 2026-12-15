@@ -52,6 +52,7 @@ struct Peer {
     prepares: AtomicUsize,
     next_tool: Mutex<Option<&'static str>>,
     chat_stream: Mutex<Option<&'static str>>,
+    truncate_chat: AtomicBool,
     chat_json: Mutex<Option<Value>>,
     requests: Mutex<Vec<Value>>,
     writes: Mutex<Vec<Value>>,
@@ -104,7 +105,14 @@ async fn chat_provider(State(peer): State<Arc<Peer>>, Json(body): Json<Value>) -
     let stream = body["stream"] == true;
     peer.requests.lock().unwrap().push(body);
     if let Some(stream) = peer.chat_stream.lock().unwrap().take() {
-        return chat_stream(peer.clone(), stream.to_owned());
+        let mut response = chat_stream(peer.clone(), stream.to_owned());
+        if peer.truncate_chat.load(Ordering::SeqCst) {
+            // Close the HTTP body short of its advertised length after [DONE].
+            response
+                .headers_mut()
+                .insert(header::CONTENT_LENGTH, (stream.len() + 1).into());
+        }
+        return response;
     }
     if let Some(reply) = peer.chat_json.lock().unwrap().take() {
         return Json(reply).into_response();
@@ -753,7 +761,7 @@ impl Gateway {
 }
 
 #[tokio::test]
-async fn a_secondary_chat_tool_replays_the_prefix_without_changing_primary_capture() {
+async fn a_secondary_chat_tool_replays_the_prefix_and_captures_only_the_completed_branch() {
     for (sse, stream) in [(true, true), (false, true), (false, false)] {
         let gw = Gateway::configured(Some(4096), "direct", "off", "on", false).await;
         if sse {
@@ -763,7 +771,6 @@ async fn a_secondary_chat_tool_replays_the_prefix_without_changing_primary_captu
                 "\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}}]}\n\n",
                 "data: {\"choices\":[{\"index\":1,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"
             ));
-            gw.peer.eof.notify_one();
         } else {
             *gw.peer.chat_json.lock().unwrap() = Some(json!({"choices":[
                 {"index":1,"message":chat_tool("b"),"finish_reason":"tool_calls"},
@@ -774,11 +781,17 @@ async fn a_secondary_chat_tool_replays_the_prefix_without_changing_primary_captu
             .send_chat(json!({"model":"x","stream":stream,"n":2,
             "messages":[{"role":"user","content":"question"}]}))
             .await;
-        response.bytes().await.unwrap();
+        gw.chat_step(&[("b", 4)], None, false).await;
+        // A text alternative must not reserve the capture queue while the
+        // upstream keeps the initial HTTP response open after [DONE].
         wait_for_writes(&gw.peer, 1).await;
         gw.peer.accept.notify_one();
-        gw.chat_step(&[("b", 4)], None, false).await;
+        gw.peer.eof.notify_one();
+        response.bytes().await.unwrap();
+        // The next completed turn is a barrier for the ordered capture queue.
         gw.chat_step(&[], None, false).await;
+        wait_for_writes(&gw.peer, 2).await;
+        gw.peer.accept.notify_one();
         let requests = gw.peer.requests.lock().unwrap();
         assert_eq!(requests[0]["messages"][0]["content"], "memo-1\n\nquestion");
         assert_eq!(requests[1]["messages"][0], requests[0]["messages"][0]);
@@ -786,27 +799,36 @@ async fn a_secondary_chat_tool_replays_the_prefix_without_changing_primary_captu
         assert_eq!(gw.peer.prepares.load(Ordering::SeqCst), 2);
         assert_eq!(gw.peer.checks.load(Ordering::SeqCst), 0);
         let writes = gw.peer.writes.lock().unwrap();
+        assert_eq!(writes.len(), 2);
         let source = &writes[0]["sources"][0];
         let transcript: Value = serde_json::from_str(source["content"].as_str().unwrap()).unwrap();
-        assert_eq!(transcript["assistant"], "primary");
-        assert!(source["metadata"].get("prefix_handle").is_none());
+        assert_eq!(transcript["assistant"], "done");
+        assert_eq!(transcript["steps"][0]["name"], "read");
+        assert_eq!(transcript["steps"][1]["output"], "xxxx");
+        assert!(source["metadata"]["prefix_handle"].is_string());
+        let next: Value =
+            serde_json::from_str(writes[1]["sources"][0]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(next["steps"], json!([]));
     }
+}
+
+async fn two_chat_tools(gw: &Gateway) -> reqwest::Response {
+    *gw.peer.chat_stream.lock().unwrap() = Some(concat!(
+        "data: {\"choices\":[",
+        "{\"index\":1,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"b\"}]},\"finish_reason\":\"tool_calls\"},",
+        "{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\"}]},\"finish_reason\":\"tool_calls\"}",
+        "]}\n\ndata: [DONE]\n\n"
+    ));
+    gw.send_chat(json!({"model":"x","stream":true,"n":2,
+        "messages":[{"role":"user","content":"question"}]}))
+        .await
 }
 
 #[tokio::test]
 async fn each_tool_choice_can_finish_while_the_parent_stream_is_still_open() {
     for order in [["a", "b"], ["b", "a"]] {
         let gw = Gateway::configured(Some(4096), "direct", "off", "on", false).await;
-        *gw.peer.chat_stream.lock().unwrap() = Some(concat!(
-            "data: {\"choices\":[",
-            "{\"index\":1,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"b\"}]},\"finish_reason\":\"tool_calls\"},",
-            "{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a\"}]},\"finish_reason\":\"tool_calls\"}",
-            "]}\n\ndata: [DONE]\n\n"
-        ));
-        let parent = gw
-            .send_chat(json!({"model":"x","stream":true,"n":2,
-            "messages":[{"role":"user","content":"question"}]}))
-            .await;
+        let parent = two_chat_tools(&gw).await;
         for id in order {
             gw.chat_step(&[(id, 4)], None, false).await;
         }
@@ -821,6 +843,26 @@ async fn each_tool_choice_can_finish_while_the_parent_stream_is_still_open() {
         assert_eq!(gw.peer.prepares.load(Ordering::SeqCst), 2);
         assert_eq!(gw.peer.checks.load(Ordering::SeqCst), 0);
     }
+}
+
+#[tokio::test]
+async fn a_disconnect_after_done_keeps_both_delivered_tool_choices_replayable() {
+    let gw = Gateway::configured(Some(4096), "direct", "off", "on", false).await;
+    gw.peer.truncate_chat.store(true, Ordering::SeqCst);
+    let parent = two_chat_tools(&gw).await;
+    gw.peer.eof.notify_one();
+    let _ = parent.bytes().await;
+    gw.chat_step(&[("b", 4)], None, false).await;
+    gw.chat_step(&[("a", 4)], None, false).await;
+    gw.chat_step(&[], None, false).await;
+    let requests = gw.peer.requests.lock().unwrap();
+    for (request, generation) in requests.iter().zip([1, 1, 1, 2]) {
+        assert_eq!(
+            request["messages"][0]["content"],
+            format!("memo-{generation}\n\nquestion")
+        );
+    }
+    assert_eq!(requests.len(), 4);
 }
 
 #[tokio::test]

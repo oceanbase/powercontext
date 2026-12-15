@@ -171,6 +171,13 @@ struct ChatChoice<M> {
 }
 
 impl<M> ChatChoice<M> {
+    fn tool_finish(&self) -> bool {
+        matches!(
+            self.finish_reason.as_deref(),
+            Some("tool_calls" | "function_call")
+        )
+    }
+
     fn complete(&self) -> bool {
         self.message.is_some()
             && self
@@ -271,24 +278,12 @@ pub(crate) fn response_state(bytes: &[u8], list_key: &str, expected: u64) -> Res
         else {
             return ResponseState::default();
         };
-        let primary = &choices[0];
-        let complete = primary.complete();
-        let terminal = primary.finish_reason.as_deref() == Some("stop")
-            && primary.message.as_ref().is_some_and(|m| {
-                m.function_call.is_none() && m.tool_calls.as_ref().is_none_or(Vec::is_empty)
-            });
         // Match parent_tool: one branch per choice, keyed by its last call.
         let mut tools = Vec::new();
-        for choice in choices {
-            if let Some(message) = choice.message {
+        for choice in &choices {
+            if let Some(message) = &choice.message {
                 let last = message.tool_calls.as_ref().and_then(|calls| calls.last());
-                if last.is_some()
-                    || message.function_call.is_some()
-                    || matches!(
-                        choice.finish_reason.as_deref(),
-                        Some("tool_calls" | "function_call")
-                    )
-                {
+                if last.is_some() || message.function_call.is_some() || choice.tool_finish() {
                     tools.push(
                         last.and_then(|call| call.id.as_deref())
                             .map(tool_fingerprint),
@@ -296,9 +291,12 @@ pub(crate) fn response_state(bytes: &[u8], list_key: &str, expected: u64) -> Res
                 }
             }
         }
+        let primary = &choices[0];
         ResponseState {
-            complete,
-            terminal,
+            complete: primary.complete(),
+            terminal: primary.message.is_some()
+                && primary.finish_reason.as_deref() == Some("stop")
+                && tools.is_empty(),
             tools,
         }
     }
@@ -505,7 +503,7 @@ fn fit(mut entry: Value, budget: usize, char_budget: usize) -> Option<Vec<Value>
     (!pieces.is_empty()).then_some(pieces)
 }
 
-/// Only the primary answer supplies the Chat transcript, regardless of wire order.
+/// Capture the primary answer only after all choices are free of client tools.
 fn chat_final_text(response: &[u8], expected: u64) -> Option<String> {
     #[derive(serde::Deserialize)]
     struct Chat {
@@ -520,7 +518,9 @@ fn chat_final_text(response: &[u8], expected: u64) -> Option<String> {
             .finish_reason
             .as_deref()
             .is_some_and(|reason| reason != "stop")
-        || chat_has_tool_call(message)
+        || choices
+            .iter()
+            .any(|c| c.tool_finish() || c.message.as_ref().is_some_and(chat_has_tool_call))
     {
         return None;
     }
@@ -1436,6 +1436,39 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_text_alternative_to_a_tool_call_is_not_a_completed_transcript() {
+        let mut request = chat_turn(&[]);
+        request
+            .passthrough_fields
+            .get_or_insert_default()
+            .insert("n".into(), Value::from(2));
+        let text = serde_json::json!({"role":"assistant","content":"alternative"});
+        let tool = serde_json::json!({"role":"assistant","tool_calls":[
+            {"index":0,"type":"function","id":"b","function":{"name":"read","arguments":"{}"}}
+        ]});
+        for (key, mime) in [
+            ("message", "application/json"),
+            ("delta", "text/event-stream"),
+        ] {
+            let project = |second: &Value, reason: &str| {
+                let choices = serde_json::json!({"choices":[
+                    {"index":1,(key):second,"finish_reason":reason},
+                    {"index":0,(key):text,"finish_reason":"stop"}
+                ]});
+                let body = if key == "delta" {
+                    format!("data: {choices}\n\ndata: [DONE]\n\n")
+                } else {
+                    choices.to_string()
+                };
+                turn_transcript(&request, &body, mime, "messages", MAX_SOURCE_TOKENS)
+            };
+            assert!(project(&text, "stop").is_some());
+            assert!(project(&tool, "tool_calls").is_none());
+            assert!(project(&tool, "stop").is_none());
+        }
     }
 
     #[test]
