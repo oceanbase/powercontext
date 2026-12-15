@@ -31,6 +31,7 @@
     "allow-notify-connection-lost",
     "allow-connect-local-server",
     "allow-remember-memory",
+    "allow-list-atomic-memories",
     "allow-search-memory",
     "allow-atomic-memory-entry",
     "allow-cancel-memory-reads",

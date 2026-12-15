@@ -116,6 +116,11 @@ An already persisted success or failure is not replaced by a late cancellation. 
 query the saved operation first; do not automatically repeat the mutation. Read-only status and cancellation remain
 available while another operation holds the mutation lock.
 
+If an install ends with `cancelled` before configuration is prepared, setup can request a different `http_port`
+with the previous `operation_id`. Review the new plan and use a new operation ID for `apply`. Keeping the same
+port or continuing after configuration was prepared uses the original recovery path. A cancellation request
+alone does not authorize a new attempt.
+
 An interrupted operation can leave a native service-manager command running. Recovery must confirm that the recorded
 command process has exited before performing another mutation. If interruption occurs between spawning the command
 and recording its process identity, the evidence is incomplete: report an uncertain outcome and do not blindly replay

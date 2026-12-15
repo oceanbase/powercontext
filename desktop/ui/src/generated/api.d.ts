@@ -3416,7 +3416,7 @@ export interface components {
             input_manifest?: components["schemas"]["DreamInputManifest"];
             usage?: components["schemas"]["DreamUsage"];
             budget?: components["schemas"]["DreamBudget"];
-            /** @default powercontext.dream.v1.4 */
+            /** @default powercontext.dream.v1.5 */
             prompt_version: string;
             model_config_id: string | null;
             /** @description Original request and input manifest of a terminal run migrated from the legacy Memory format. Present only on such runs; never accepted as evidence. */
@@ -4796,6 +4796,8 @@ export interface components {
             correlate_until?: string;
             /** @description Present only for allow, bound to this phase, identity, target, policy, and exact payload. */
             binding?: string;
+            /** @description Present and true only on a before_send allow issued while protection is disabled. The executor may forward the response of this request to its caller while it arrives. The completed response still requires before_release with this request's binding. */
+            early_release?: boolean;
             /** @description Exact Core-configured endpoint, present only on an allow for before_send when X-PowerContext-Resolve-Target was authorized for a service principal. */
             target_endpoint?: string;
             /**
@@ -9411,7 +9413,7 @@ export interface operations {
         parameters: {
             query?: {
                 status?: "queued" | "running" | "succeeded" | "failed";
-                operation?: "refine_experience" | "derive_skill";
+                operation?: components["schemas"]["DreamOperation"];
                 cursor?: string;
                 limit?: number;
             };
@@ -9433,6 +9435,7 @@ export interface operations {
                     "application/json": components["schemas"]["DreamRunPage"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];

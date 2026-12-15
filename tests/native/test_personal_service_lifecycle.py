@@ -108,6 +108,9 @@ def test_native_personal_service_lifecycle(tmp_path: Path) -> None:
 
         assert removed.registration is RegistrationState.NOT_INSTALLED
         assert adapter.loaded_registration().state is ManagerOwnershipState.NOT_LOADED
+        observed, _ = controller.inspect_operation()
+        assert observed.registration is RegistrationState.NOT_INSTALLED
+        assert observed.manager_ownership is ManagerOwnershipState.NOT_LOADED
         assert not adapter.artifact_path.exists()
     finally:
         _capture_native_failure(adapter, tmp_path)

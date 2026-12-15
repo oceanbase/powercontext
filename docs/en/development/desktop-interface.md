@@ -122,6 +122,8 @@ The local service region has four layers:
 
 Saved connections offer edit, check and remove actions. A confirmed Desktop-managed registration also offers the applicable start, stop and restart actions. On Windows, the managed service can enable or disable login startup. Desktop shows the current native plan before each change. **Remove service registration** stops and unregisters the service and preserves its installed runtime, configuration and memory data. Its confirmation states this scope. After the selected managed service restarts, Desktop checks the original identity and reopens the same Space if it remains accessible.
 
+When the service manager confirms the registration is absent and the retained runtime and configuration are usable, choose **Register service** to review a new registration plan. If you write a memory draft during a background restart, Desktop asks before discarding it to reopen the Space. Declining keeps the draft and skips automatic reconnection.
+
 ![Local service with service information, associated Agents, automatic startup, and model configuration](../../assets/desktop-interface/local-service.png)
 
 ### 6.2 Model configuration

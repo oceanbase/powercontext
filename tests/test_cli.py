@@ -1253,6 +1253,42 @@ def test_server_command_does_not_load_client_settings(monkeypatch: pytest.Monkey
     assert "https://powercontext.oceanbase.io/en/docs/reference/configuration/" in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("env_file_body", "expected"),
+    [
+        ("", "1"),
+        ("OPENBLAS_NUM_THREADS=4\n", "4"),
+        ("OMP_NUM_THREADS=4\n", "unset"),
+    ],
+)
+def test_server_run_applies_openblas_default_after_loading_env_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    env_file_body: str,
+    expected: str,
+) -> None:
+    import os
+
+    for name in ("OPENBLAS_NUM_THREADS", "OPENBLAS_DEFAULT_NUM_THREADS", "GOTO_NUM_THREADS", "OMP_NUM_THREADS"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name, raising=False)
+    env_file = tmp_path / "server.env"
+    env_file.write_text(f"POWERCONTEXT_SERVER_ACCESS_MODE=disabled\n{env_file_body}", encoding="utf-8")
+    observed: list[str] = []
+
+    def run_server(*_args, **_kwargs) -> None:
+        observed.append(os.environ.get("OPENBLAS_NUM_THREADS", "unset"))
+
+    monkeypatch.setattr("powercontext.server.cli._run_server", run_server)
+    monkeypatch.setattr("powercontext.server.logging.configure_server_logging", lambda _config, **_kwargs: None)
+    monkeypatch.setattr("powercontext.server.tracing.configure_server_tracing", lambda _config, **_kwargs: Mock())
+
+    result = CliRunner().invoke(create_cli([server_app]), ["server", "run", "--env-file", str(env_file)])
+
+    assert result.exit_code == 0, result.output
+    assert observed == [expected]
+
+
 def test_cli_reports_server_errors_with_request_context_without_a_traceback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

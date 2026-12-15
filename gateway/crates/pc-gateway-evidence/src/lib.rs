@@ -177,6 +177,10 @@ pub struct CallEvidence {
     /// participates in preparation, injection, replay or conversation capture.
     #[serde(default)]
     pub internal: bool,
+    /// With Core's permission, the response was handed to the client while it arrived. `terminal` and the
+    /// release timestamps then describe the release record made after delivery, not a gate before it.
+    #[serde(default)]
+    pub early_release: bool,
     /// HTTP status Core returned when it rejected the context check.
     #[serde(default)]
     pub core_status: Option<u16>,

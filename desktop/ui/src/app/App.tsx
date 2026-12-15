@@ -65,6 +65,7 @@ import { ServiceAgentWorkspace } from "./ServiceAgentWorkspace";
 import {
   LocalServiceDeploymentDialog,
   type LocalServiceAction,
+  type LocalServiceRecovery,
 } from "./LocalServiceDeploymentDialog";
 import {
   connectionError,
@@ -311,6 +312,7 @@ export function App() {
   const [localServiceRevision, setLocalServiceRevision] = useState(0);
   const [localServiceDialogOpen, setLocalServiceDialogOpen] = useState(false);
   const localServiceTrigger = useRef<HTMLElement | null>(null);
+  const retainedLocalRestart = useRef<LocalServiceRecovery | null>(null);
   function openLocalService(action?: LocalServiceAction) {
     localServiceTrigger.current =
       document.activeElement instanceof HTMLElement
@@ -540,6 +542,11 @@ export function App() {
     const generation = active.generation;
     const scopeId = active.scope.scope_id;
     return async () => {
+      const selected = currentState.current?.active;
+      if (selected && selected.generation !== generation)
+        throw { code: "stale_context" };
+      if (!(await confirmSwitch())) throw { code: "cancelled" };
+      connectionPending(true);
       try {
         const next = await desktopApi.retryConnection(generation, true);
         if (
@@ -551,6 +558,8 @@ export function App() {
       } catch (error) {
         await refreshConnectionState(receiveUserState);
         throw error;
+      } finally {
+        connectionPending(false);
       }
     };
   }
@@ -1598,6 +1607,7 @@ export function App() {
           }
           getGeneration={() => currentState.current?.generation}
           captureRestartRecovery={prepareLocalRestartRecovery}
+          retainedRestart={retainedLocalRestart}
           connect={connectManagedLocalService}
           onVerified={finishLocalSetup}
           returnFocus={() =>

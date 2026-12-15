@@ -204,6 +204,7 @@ import type { LocalServiceAction } from "./LocalServiceDeploymentDialog";
 import { AgentConnectionMenu } from "./AgentConnectionMenu";
 import { ConnectionRequiredGuide } from "./ConnectionRequiredGuide";
 import {
+  canonicalEndpoint,
   connectionCheckReport,
   connectionVerified,
   connectionEndpointKey,
@@ -586,31 +587,12 @@ export function ServiceAgentWorkspace({
   const localService = model.simulated
     ? model.services.find((service) => service.kind === "local")
     : undefined;
-  const [checkRevision, setCheckRevision] = useState(0);
-  const snapshot = useManagedLocalService(
-    !model.simulated,
-    localServiceRevision,
-    state?.generation,
-    checkRevision,
+  const [opsComponents, setOpsComponents] = useState<OpsComponents | null>(
+    null,
   );
-  const opsComponents = snapshot.components;
-  const opsReferences = snapshot.references;
-  const managedService =
-    opsComponents?.resourceId && opsComponents.installationId
-      ? opsComponents
-      : undefined;
-  const managedActions =
-    !model.simulated && managedService && onServiceOperation
-      ? {
-          service: managedService,
-          current: snapshot.current,
-          loginStartChoice: opsReferences?.loginStartChoice ?? false,
-          onOperation: onServiceOperation,
-        }
-      : undefined;
-  const canRegister =
-    managedActions &&
-    canRegisterService(managedActions.service, managedActions.current);
+  const [opsReferences, setOpsReferences] = useState<OpsReferences | null>(
+    null,
+  );
   const [internalLocalModelStatus, setInternalLocalModelStatus] =
     useState<OpsLocalModelStatusReply | null>(null);
   const [localServiceError, setLocalServiceError] = useState<string | null>(
@@ -620,6 +602,15 @@ export function ServiceAgentWorkspace({
   const effectiveModelStatus = model.simulated
     ? null
     : (controlledLocalModelStatus ?? internalLocalModelStatus);
+  const [managedServiceCurrent, setManagedServiceCurrent] = useState(false);
+  const managedService =
+    !model.simulated &&
+    onServiceOperation &&
+    opsComponents?.resourceId &&
+    opsComponents.installationId
+      ? opsComponents
+      : undefined;
+  const loginStartChoice = opsReferences?.loginStartChoice ?? false;
   const hasManagedLocalService = Boolean(
     opsComponents &&
       (opsComponents.registration === "installed" ||
@@ -638,23 +629,29 @@ export function ServiceAgentWorkspace({
   const managedLocalEndpoint = normalizeEndpointInput(
     opsComponents?.endpoint ?? DEFAULT_LOCAL_ENDPOINT,
   );
-  const localCandidates =
-    !model.simulated && realLocalManaged
-      ? model.services.filter(
-          (service) =>
-            service.kind === "local" &&
-            service.profile.authentication === "unauthenticated_loopback" &&
-            service.profile.caPem === null &&
-            isSameEndpoint(service.profile.endpoint, managedLocalEndpoint),
-        )
-      : [];
+  const managedEndpoint = managedService?.endpoint
+    ? canonicalEndpoint(managedService.endpoint)
+    : undefined;
+  const matchingServices = realLocalManaged
+    ? model.services.filter(({ kind, profile }) =>
+        managedService
+          ? managedEndpoint !== undefined &&
+            canonicalEndpoint(profile.endpoint) === managedEndpoint &&
+            profile.authentication === "unauthenticated_loopback" &&
+            profile.caPem === null
+          : kind === "local" &&
+            isSameEndpoint(profile.endpoint, managedLocalEndpoint),
+      )
+    : [];
   const matchedLocalService =
-    localCandidates.find(
-      (service) => service.profile.id === state?.active?.connectionId,
-    ) ?? localCandidates[0];
+    matchingServices.find(
+      ({ profile }) => profile.id === state?.active?.connectionId,
+    ) ?? matchingServices[0];
+  const managedProfile = managedService && matchedLocalService?.profile;
   const savedServices = model.services.filter((service) => {
     if (model.simulated) return service.kind === "remote";
     if (
+      !managedService &&
       matchedLocalService &&
       service.profile.id === matchedLocalService.profile.id
     ) {
@@ -758,28 +755,86 @@ export function ServiceAgentWorkspace({
     });
   }, []);
 
-  function refreshRealOpsState() {
-    setCheckRevision((revision) => revision + 1);
+  const fetchRealOpsState = useCallback(async () => {
+    const [inspectResult, referencesResult, statusResult] =
+      await Promise.allSettled([
+        opsApi.inspect(),
+        opsApi.references(),
+        opsApi.localModelStatus(),
+      ]);
+    return { inspectResult, referencesResult, statusResult };
+  }, []);
+
+  const applyRealOpsSnapshot = useCallback(
+    ({
+      inspectResult,
+      referencesResult,
+      statusResult,
+    }: Awaited<ReturnType<typeof fetchRealOpsState>>) => {
+      const current =
+        inspectResult.status === "fulfilled" &&
+        inspectResult.value.outcome === "succeeded" &&
+        !inspectResult.value.components?.installationObservation;
+      setManagedServiceCurrent(current);
+      if (inspectResult.status === "fulfilled") {
+        const reply = inspectResult.value;
+        if (current) {
+          setOpsComponents(reply.components ?? null);
+        } else if (
+          reply.bridgeError === "unavailable" ||
+          reply.bridgeError === "unsupported_platform"
+        ) {
+          setOpsComponents(null);
+        }
+      }
+      if (referencesResult.status === "fulfilled") {
+        setOpsReferences(referencesResult.value);
+      }
+      if (
+        statusResult.status === "fulfilled" &&
+        statusResult.value.outcome === "succeeded"
+      ) {
+        applyModelStatus(statusResult.value);
+      }
+    },
+    [applyModelStatus],
+  );
+
+  async function refreshRealOpsState() {
+    if (model.simulated) return;
+    applyRealOpsSnapshot(await fetchRealOpsState());
   }
 
   useEffect(() => {
-    if (model.simulated) return;
+    if (model.simulated) {
+      setOpsComponents(null);
+      setOpsReferences(null);
+      return;
+    }
     let cancelled = false;
-    void opsApi
-      .localModelStatus()
-      .then((status) => {
-        if (!cancelled) applyModelStatus(status);
-      })
-      .catch(() => {});
+    let checking = false;
+    async function check() {
+      if (checking) return;
+      checking = true;
+      const snapshot = await fetchRealOpsState();
+      checking = false;
+      if (!cancelled) applyRealOpsSnapshot(snapshot);
+    }
+    setManagedServiceCurrent(false);
+    void check();
+    const timer = window.setInterval(check, 30_000);
+    window.addEventListener("focus", check);
     return () => {
       cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", check);
     };
   }, [
     model.simulated,
-    state?.generation,
-    checkRevision,
     localServiceRevision,
-    applyModelStatus,
+    state?.generation,
+    fetchRealOpsState,
+    applyRealOpsSnapshot,
   ]);
 
   useEffect(() => {
@@ -882,7 +937,7 @@ export function ServiceAgentWorkspace({
     ? localServicePresent
       ? [localProfile, ...profiles]
       : profiles
-    : matchedLocalService
+    : matchedLocalService && !managedService
       ? [matchedLocalService.profile, ...profiles]
       : profiles;
   const [hiddenRemoteServiceIds, setHiddenRemoteServiceIds] = useState<
@@ -891,8 +946,8 @@ export function ServiceAgentWorkspace({
   const visibleServices = savedServices.filter(
     (service) => !hiddenRemoteServiceIds.includes(service.profile.id),
   );
-  const hasAnyService =
-    !!managedService || displayedLocalPresent || visibleServices.length > 0;
+  const hasAnyService = displayedLocalPresent || visibleServices.length > 0;
+
   async function runManagedServiceOperation(
     operation: "start" | "stop" | "restart",
   ) {
@@ -921,7 +976,7 @@ export function ServiceAgentWorkspace({
         );
         return;
       }
-      refreshRealOpsState();
+      await refreshRealOpsState();
       if (matchedLocalService) {
         await refreshConnectionState(onState).catch(() => undefined);
       }
@@ -1005,7 +1060,7 @@ export function ServiceAgentWorkspace({
       try {
         const inspectReply = await opsApi.inspect().catch(() => null);
         if (inspectReply?.outcome === "succeeded") {
-          setCheckRevision((revision) => revision + 1);
+          setOpsComponents(inspectReply.components ?? null);
         }
         if (matchedLocalService) {
           const checked = await desktopApi.check(
@@ -1069,15 +1124,6 @@ export function ServiceAgentWorkspace({
       return;
     }
     if (!loginStartSupported || localActionBusy || localRestarting) return;
-    if (managedActions) {
-      if (canManageService(managedActions.service, managedActions.current))
-        managedActions.onOperation({
-          kind: "operation",
-          operation: "config_apply",
-          options: { startOnLogin: enabled, restart: true },
-        });
-      return;
-    }
     setLocalServiceError(null);
     setLocalActionBusy(true);
     try {
@@ -1095,7 +1141,7 @@ export function ServiceAgentWorkspace({
         approvalId: preflight.approval.approvalId,
         planId: preflight.approval.planId,
       });
-      refreshRealOpsState();
+      await refreshRealOpsState();
       if (matchedLocalService) {
         await refreshConnectionState(onState).catch(() => undefined);
       }
@@ -1131,6 +1177,235 @@ export function ServiceAgentWorkspace({
     notifySuccess("uninstall");
   }
 
+  const localPanels = (
+    <>
+      {" "}
+      <section className="service-accordion-panel local-agent-panel">
+        <header className="service-agent-list-heading">
+          <p className="service-agent-list-description">
+            {t.agentListDescription}
+          </p>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={localRestarting}
+            title={localRestarting ? t.restartingUnavailable : undefined}
+            onClick={() => {
+              if (model.simulated || matchedLocalService) {
+                setAgentDialog({
+                  profileId: localProfile.id,
+                  mode: "connect",
+                });
+              } else {
+                onOpenExistingServer();
+              }
+            }}
+          >
+            {t.connectLocalAgent}
+          </Button>
+        </header>
+        {displayedLocalAgents.length > 0 ? (
+          <ul className="connected-agent-list service-connected-agent-list">
+            {displayedLocalAgents.map((agent) => (
+              <li key={agent.name}>
+                <span className="connected-agent-identity">
+                  <span className="connected-agent-name">
+                    <span className="connected-agent-name-line">
+                      <strong>{agent.name}</strong>
+                      <span className="connected-agent-status connected-agent-detail">
+                        <span className="status-dot success" />
+                        {language === "zh" ? "已连接" : "Connected"}
+                        {localAgentsNotCapturing.includes(agent.name) &&
+                          (language === "zh"
+                            ? " | 未采集消息"
+                            : " | Messages not captured")}
+                      </span>
+                    </span>
+                    <span className="connected-agent-project connected-agent-detail">
+                      {language === "zh" ? "项目" : "Project"}：{agent.project}
+                    </span>
+                  </span>
+                </span>
+                <span className="connected-agent-basic-info">
+                  <span className="connected-agent-space connected-agent-detail">
+                    {agent.space}
+                  </span>
+                  <span className="connected-agent-time connected-agent-detail">
+                    {agent.lastWrite}
+                  </span>
+                </span>
+                <AgentConnectionMenu
+                  agent={agent.name}
+                  language={language}
+                  disabled={localRestarting}
+                  disabledReason={t.restartingUnavailable}
+                  onChangeBinding={() =>
+                    setAgentDialog({
+                      profileId: localProfile.id,
+                      mode: "change",
+                    })
+                  }
+                  onDelete={() =>
+                    setHiddenLocalAgents((current) => [...current, agent.id])
+                  }
+                  onDeleted={() => notifySuccess("agentConnectionDeleted")}
+                  onCaptureChange={(enabled) =>
+                    setLocalAgentsNotCapturing((current) =>
+                      enabled
+                        ? current.filter((name) => name !== agent.name)
+                        : [...new Set([...current, agent.name])],
+                    )
+                  }
+                  onCaptureSaved={(enabled) =>
+                    notifySuccess(
+                      "captureSettingsSaved",
+                      localConnectionName,
+                      agent.name,
+                      enabled,
+                    )
+                  }
+                />
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <div className="service-agent-list-empty">{t.noLocalAgents}</div>
+        )}
+      </section>
+      <section className="service-accordion-panel local-settings-panel">
+        {!managedService && (
+          <div className="local-setting-row">
+            <div>
+              <strong>{t.startupTitle}</strong>
+              <p>
+                {loginStartSupported
+                  ? t.startupDescription
+                  : t.loginStartUnsupported}
+              </p>
+            </div>
+            <Switch
+              checked={displayedStartOnLogin}
+              disabled={
+                localRestarting ||
+                localActionBusy ||
+                (!model.simulated && !opsReferences) ||
+                !loginStartSupported
+              }
+              title={
+                localRestarting
+                  ? t.restartingUnavailable
+                  : !loginStartSupported
+                    ? t.loginStartUnsupported
+                    : undefined
+              }
+              onCheckedChange={(checked) =>
+                void handleStartOnLoginChange(checked)
+              }
+              aria-label={t.startupTitle}
+            />
+          </div>
+        )}{" "}
+        <div className="local-model-settings" ref={modelListRef} tabIndex={-1}>
+          <header>
+            <div>
+              <strong>{t.modelConfiguration}</strong>
+              <p>{t.modelConfigurationDescription}</p>
+            </div>
+          </header>
+          <dl>
+            <div>
+              <dt>{t.generationModel}</dt>
+              <dd data-configured={effectiveConfiguredModels.generation}>
+                {effectiveConfiguredModels.generation && (
+                  <span>{displayedGenerationName}</span>
+                )}
+                <small data-configured={effectiveConfiguredModels.generation}>
+                  {effectiveConfiguredModels.generation
+                    ? t.configured
+                    : t.notConfigured}
+                </small>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  aria-label={
+                    effectiveConfiguredModels.generation
+                      ? language === "zh"
+                        ? "修改生成模型"
+                        : "Edit generation model"
+                      : language === "zh"
+                        ? "配置生成模型"
+                        : "Configure generation model"
+                  }
+                  disabled={localRestarting || localActionBusy}
+                  title={localRestarting ? t.restartingUnavailable : undefined}
+                  onClick={() =>
+                    effectiveConfiguredModels.generation
+                      ? setModelEditTarget("generation")
+                      : setModelConfigTarget("generation")
+                  }
+                >
+                  {effectiveConfiguredModels.generation
+                    ? language === "zh"
+                      ? "修改"
+                      : "Edit"
+                    : language === "zh"
+                      ? "配置"
+                      : "Configure"}
+                </Button>
+              </dd>
+            </div>
+            <div>
+              <dt>{t.embeddingModel}</dt>
+              <dd data-configured={effectiveConfiguredModels.embedding}>
+                {effectiveConfiguredModels.embedding && (
+                  <span>{displayedEmbeddingName}</span>
+                )}
+                <small data-configured={effectiveConfiguredModels.embedding}>
+                  {effectiveConfiguredModels.embedding
+                    ? t.configured
+                    : t.notConfigured}
+                </small>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  aria-label={
+                    effectiveConfiguredModels.embedding
+                      ? language === "zh"
+                        ? "修改嵌入模型"
+                        : "Edit embedding model"
+                      : language === "zh"
+                        ? "配置嵌入模型"
+                        : "Configure embedding model"
+                  }
+                  disabled={localRestarting || localActionBusy}
+                  title={localRestarting ? t.restartingUnavailable : undefined}
+                  onClick={() =>
+                    effectiveConfiguredModels.embedding
+                      ? setModelEditTarget("embedding")
+                      : setModelConfigTarget("embedding")
+                  }
+                >
+                  {effectiveConfiguredModels.embedding
+                    ? language === "zh"
+                      ? "修改"
+                      : "Edit"
+                    : language === "zh"
+                      ? "配置"
+                      : "Configure"}
+                </Button>
+              </dd>
+            </div>
+          </dl>
+        </div>
+      </section>{" "}
+    </>
+  );
+  const managedPanels =
+    managedService?.registration === "installed" &&
+    managedServiceCurrent &&
+    !needsServiceRepair(managedService)
+      ? localPanels
+      : null;
   return (
     <div className="service-agent-workspace">
       {state && !hasAnyService ? (
@@ -1154,11 +1429,8 @@ export function ServiceAgentWorkspace({
           </header>
 
           <div className="service-accordion">
-            {(showLocalService || !!onDeployLocal) && (
-              <section
-                className="service-connection"
-                aria-label={localProfile.name}
-              >
+            {showLocalService && !managedService && (
+              <section className="service-connection">
                 <ServiceHeader
                   name={localProfile.name}
                   actions={
@@ -1184,26 +1456,7 @@ export function ServiceAgentWorkspace({
                             </span>
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="end">
-                            {managedActions ? (
-                              <>
-                                {matchedLocalService && (
-                                  <DropdownMenuItem
-                                    onSelect={() => setLocalEditOpen(true)}
-                                  >
-                                    {t.editConnection}
-                                  </DropdownMenuItem>
-                                )}
-                                <DropdownMenuItem
-                                  onSelect={() => void checkLocalConnection()}
-                                >
-                                  {t.checkConnection}
-                                </DropdownMenuItem>
-                                <ManagedLocalServiceActions
-                                  language={language}
-                                  {...managedActions}
-                                />
-                              </>
-                            ) : displayedLocalRunning ? (
+                            {displayedLocalRunning ? (
                               <>
                                 {(model.simulated ||
                                   Boolean(onCreateSpace)) && (
@@ -1300,35 +1553,6 @@ export function ServiceAgentWorkspace({
                 />
                 {displayedLocalPresent ? (
                   <div className="local-service-cards">
-                    {managedActions && (
-                      <ManagedRepairNotice
-                        language={language}
-                        {...managedActions}
-                      />
-                    )}
-                    {managedActions &&
-                      !matchedLocalService &&
-                      (canRegister ||
-                        (managedActions.current &&
-                          managedActions.service.liveness === "live" &&
-                          !needsServiceRepair(managedActions.service))) && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() =>
-                            canRegister
-                              ? managedActions.onOperation({
-                                  kind: "operation",
-                                  operation: "register",
-                                })
-                              : onDeployLocal?.()
-                          }
-                        >
-                          {canRegister
-                            ? managedCopy[language].register
-                            : managedCopy[language].connect}
-                        </Button>
-                      )}
                     {localServiceError && (
                       <Alert variant="destructive">
                         <CircleX
@@ -1342,36 +1566,21 @@ export function ServiceAgentWorkspace({
                       </Alert>
                     )}
                     <ServiceMetadataCard
-                      type={
-                        managedActions
-                          ? managedCopy[language].type
-                          : t.localType
-                      }
+                      type={t.localType}
                       status={
-                        managedActions
-                          ? managedStatus(
-                              managedActions.service,
-                              managedActions.current,
-                              language,
-                            )
-                          : localRestarting
-                            ? t.restarting
-                            : displayedLocalRunning
-                              ? t.running
-                              : t.stopped
+                        localRestarting
+                          ? t.restarting
+                          : displayedLocalRunning
+                            ? t.running
+                            : t.stopped
                       }
                       address={localProfile.endpoint}
                       statusTone={
-                        managedActions
-                          ? managedStatusTone(
-                              managedActions.service,
-                              managedActions.current,
-                            )
-                          : localRestarting
-                            ? "neutral"
-                            : displayedLocalRunning
-                              ? "success"
-                              : "neutral"
+                        localRestarting
+                          ? "neutral"
+                          : displayedLocalRunning
+                            ? "success"
+                            : "neutral"
                       }
                       labels={{
                         type: t.serviceType,
@@ -1379,286 +1588,14 @@ export function ServiceAgentWorkspace({
                         address: t.serviceAddressLabel,
                       }}
                     />
-                    <section className="service-accordion-panel local-agent-panel">
-                      <header className="service-agent-list-heading">
-                        <p className="service-agent-list-description">
-                          {t.agentListDescription}
-                        </p>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={localRestarting}
-                          title={
-                            localRestarting
-                              ? t.restartingUnavailable
-                              : undefined
-                          }
-                          onClick={() => {
-                            if (model.simulated || matchedLocalService) {
-                              setAgentDialog({
-                                profileId: localProfile.id,
-                                mode: "connect",
-                              });
-                            } else {
-                              onOpenExistingServer();
-                            }
-                          }}
-                        >
-                          {t.connectLocalAgent}
-                        </Button>
-                      </header>
-                      {displayedLocalAgents.length > 0 ? (
-                        <ul className="connected-agent-list service-connected-agent-list">
-                          {displayedLocalAgents.map((agent) => (
-                            <li key={agent.name}>
-                              <span className="connected-agent-identity">
-                                <span className="connected-agent-name">
-                                  <span className="connected-agent-name-line">
-                                    <strong>{agent.name}</strong>
-                                    <span className="connected-agent-status connected-agent-detail">
-                                      <span className="status-dot success" />
-                                      {language === "zh"
-                                        ? "已连接"
-                                        : "Connected"}
-                                      {localAgentsNotCapturing.includes(
-                                        agent.name,
-                                      ) &&
-                                        (language === "zh"
-                                          ? " | 未采集消息"
-                                          : " | Messages not captured")}
-                                    </span>
-                                  </span>
-                                  <span className="connected-agent-project connected-agent-detail">
-                                    {language === "zh" ? "项目" : "Project"}：
-                                    {agent.project}
-                                  </span>
-                                </span>
-                              </span>
-                              <span className="connected-agent-basic-info">
-                                <span className="connected-agent-space connected-agent-detail">
-                                  {agent.space}
-                                </span>
-                                <span className="connected-agent-time connected-agent-detail">
-                                  {agent.lastWrite}
-                                </span>
-                              </span>
-                              <AgentConnectionMenu
-                                agent={agent.name}
-                                language={language}
-                                disabled={localRestarting}
-                                disabledReason={t.restartingUnavailable}
-                                onChangeBinding={() =>
-                                  setAgentDialog({
-                                    profileId: localProfile.id,
-                                    mode: "change",
-                                  })
-                                }
-                                onDelete={() =>
-                                  setHiddenLocalAgents((current) => [
-                                    ...current,
-                                    agent.id,
-                                  ])
-                                }
-                                onDeleted={() =>
-                                  notifySuccess("agentConnectionDeleted")
-                                }
-                                onCaptureChange={(enabled) =>
-                                  setLocalAgentsNotCapturing((current) =>
-                                    enabled
-                                      ? current.filter(
-                                          (name) => name !== agent.name,
-                                        )
-                                      : [...new Set([...current, agent.name])],
-                                  )
-                                }
-                                onCaptureSaved={(enabled) =>
-                                  notifySuccess(
-                                    "captureSettingsSaved",
-                                    localConnectionName,
-                                    agent.name,
-                                    enabled,
-                                  )
-                                }
-                              />
-                            </li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <div className="service-agent-list-empty">
-                          {t.noLocalAgents}
-                        </div>
-                      )}
-                    </section>
-                    <section className="service-accordion-panel local-settings-panel">
-                      <div className="local-setting-row">
-                        <div>
-                          <strong>{t.startupTitle}</strong>
-                          <p>
-                            {loginStartSupported
-                              ? t.startupDescription
-                              : t.loginStartUnsupported}
-                          </p>
-                        </div>
-                        <Switch
-                          checked={displayedStartOnLogin}
-                          disabled={
-                            localRestarting ||
-                            localActionBusy ||
-                            (!model.simulated && !opsReferences) ||
-                            (managedActions &&
-                              !canManageService(
-                                managedActions.service,
-                                managedActions.current,
-                              )) ||
-                            !loginStartSupported
-                          }
-                          title={
-                            localRestarting
-                              ? t.restartingUnavailable
-                              : !loginStartSupported
-                                ? t.loginStartUnsupported
-                                : undefined
-                          }
-                          onCheckedChange={(checked) =>
-                            void handleStartOnLoginChange(checked)
-                          }
-                          aria-label={t.startupTitle}
-                        />
-                      </div>
-                      <div
-                        className="local-model-settings"
-                        ref={modelListRef}
-                        tabIndex={-1}
-                      >
-                        <header>
-                          <div>
-                            <strong>{t.modelConfiguration}</strong>
-                            <p>{t.modelConfigurationDescription}</p>
-                          </div>
-                        </header>
-                        <dl>
-                          <div>
-                            <dt>{t.generationModel}</dt>
-                            <dd
-                              data-configured={
-                                effectiveConfiguredModels.generation
-                              }
-                            >
-                              {effectiveConfiguredModels.generation && (
-                                <span>{displayedGenerationName}</span>
-                              )}
-                              <small
-                                data-configured={
-                                  effectiveConfiguredModels.generation
-                                }
-                              >
-                                {effectiveConfiguredModels.generation
-                                  ? t.configured
-                                  : t.notConfigured}
-                              </small>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                aria-label={
-                                  effectiveConfiguredModels.generation
-                                    ? language === "zh"
-                                      ? "修改生成模型"
-                                      : "Edit generation model"
-                                    : language === "zh"
-                                      ? "配置生成模型"
-                                      : "Configure generation model"
-                                }
-                                disabled={localRestarting || localActionBusy}
-                                title={
-                                  localRestarting
-                                    ? t.restartingUnavailable
-                                    : undefined
-                                }
-                                onClick={() =>
-                                  effectiveConfiguredModels.generation
-                                    ? setModelEditTarget("generation")
-                                    : setModelConfigTarget("generation")
-                                }
-                              >
-                                {effectiveConfiguredModels.generation
-                                  ? language === "zh"
-                                    ? "修改"
-                                    : "Edit"
-                                  : language === "zh"
-                                    ? "配置"
-                                    : "Configure"}
-                              </Button>
-                            </dd>
-                          </div>
-                          <div>
-                            <dt>{t.embeddingModel}</dt>
-                            <dd
-                              data-configured={
-                                effectiveConfiguredModels.embedding
-                              }
-                            >
-                              {effectiveConfiguredModels.embedding && (
-                                <span>{displayedEmbeddingName}</span>
-                              )}
-                              <small
-                                data-configured={
-                                  effectiveConfiguredModels.embedding
-                                }
-                              >
-                                {effectiveConfiguredModels.embedding
-                                  ? t.configured
-                                  : t.notConfigured}
-                              </small>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                aria-label={
-                                  effectiveConfiguredModels.embedding
-                                    ? language === "zh"
-                                      ? "修改嵌入模型"
-                                      : "Edit embedding model"
-                                    : language === "zh"
-                                      ? "配置嵌入模型"
-                                      : "Configure embedding model"
-                                }
-                                disabled={localRestarting || localActionBusy}
-                                title={
-                                  localRestarting
-                                    ? t.restartingUnavailable
-                                    : undefined
-                                }
-                                onClick={() =>
-                                  effectiveConfiguredModels.embedding
-                                    ? setModelEditTarget("embedding")
-                                    : setModelConfigTarget("embedding")
-                                }
-                              >
-                                {effectiveConfiguredModels.embedding
-                                  ? language === "zh"
-                                    ? "修改"
-                                    : "Edit"
-                                  : language === "zh"
-                                    ? "配置"
-                                    : "Configure"}
-                              </Button>
-                            </dd>
-                          </div>
-                        </dl>
-                      </div>
-                    </section>
+                    {localPanels}
                   </div>
                 ) : (
                   <section className="service-accordion-panel local-empty-panel">
                     <div className="service-agent-empty">
-                      <p>
-                        {model.simulated
-                          ? t.localEmpty
-                          : managedCopy[language].setupDescription}
-                      </p>
+                      <p>{t.localEmpty}</p>
                       <Button size="sm" onClick={onDeployLocal}>
-                        {model.simulated
-                          ? t.deployLocal
-                          : managedCopy[language].setup}
+                        {t.deployLocal}
                       </Button>
                     </div>
                   </section>
@@ -1666,6 +1603,20 @@ export function ServiceAgentWorkspace({
               </section>
             )}
 
+            {!model.simulated &&
+              onDeployLocal &&
+              !managedProfile &&
+              (!realLocalManaged || managedService) && (
+                <ManagedLocalService
+                  language={language}
+                  service={managedService}
+                  current={managedServiceCurrent}
+                  loginStartChoice={loginStartChoice}
+                  onSetup={onDeployLocal}
+                  onOperation={onServiceOperation}
+                  panels={managedPanels}
+                />
+              )}
             {visibleServices.map((service) => (
               <SavedService
                 key={service.profile.id}
@@ -1676,6 +1627,23 @@ export function ServiceAgentWorkspace({
                 agents={service.agents}
                 simulated={service.simulated}
                 activationPending={activationPending}
+                panels={
+                  service.profile.id === managedProfile?.id
+                    ? managedPanels
+                    : null
+                }
+                managed={
+                  service.profile.id === managedProfile?.id &&
+                  managedService &&
+                  onServiceOperation
+                    ? {
+                        service: managedService,
+                        current: managedServiceCurrent,
+                        loginStartChoice,
+                        onOperation: onServiceOperation,
+                      }
+                    : undefined
+                }
                 onActivate={
                   onActivateConnection && !service.simulated
                     ? () => onActivateConnection(service.profile.id)
@@ -1713,7 +1681,7 @@ export function ServiceAgentWorkspace({
           </div>
         </>
       )}
-      {agentDialog && (
+      {(model.simulated || Boolean(matchedLocalService)) && agentDialog && (
         <ConnectAgentDialog
           state={state}
           language={language}
@@ -1842,67 +1810,6 @@ export function ServiceAgentWorkspace({
       )}
     </div>
   );
-}
-
-function useManagedLocalService(
-  enabled: boolean,
-  revision: number,
-  generation: number | undefined,
-  checkRevision: number,
-) {
-  const [snapshot, setSnapshot] = useState<{
-    components: OpsComponents | null;
-    references: OpsReferences | null;
-    current: boolean;
-  }>({ components: null, references: null, current: false });
-
-  useEffect(() => {
-    if (!enabled) return;
-    let disposed = false;
-    let checking = false;
-    let references: OpsReferences | null = null;
-    async function check() {
-      if (checking) return;
-      checking = true;
-      try {
-        const reply = await opsApi.inspect();
-        if (disposed) return;
-        if (reply.outcome !== "succeeded") {
-          setSnapshot((previous) => ({ ...previous, current: false }));
-          return;
-        }
-        const candidate = reply.components;
-        if (candidate?.installationObservation) {
-          setSnapshot((previous) => ({ ...previous, current: false }));
-          return;
-        }
-        if (candidate && !references)
-          references = await opsApi.references().catch(() => null);
-        if (!disposed)
-          setSnapshot({
-            components: candidate ?? null,
-            references,
-            current: true,
-          });
-      } catch {
-        if (!disposed)
-          setSnapshot((previous) => ({ ...previous, current: false }));
-      } finally {
-        checking = false;
-      }
-    }
-    setSnapshot((previous) => ({ ...previous, current: false }));
-    void check();
-    const timer = window.setInterval(() => void check(), 30_000);
-    window.addEventListener("focus", check);
-    return () => {
-      disposed = true;
-      window.clearInterval(timer);
-      window.removeEventListener("focus", check);
-    };
-  }, [enabled, revision, generation, checkRevision]);
-
-  return snapshot;
 }
 
 const managedCopy = {
@@ -2122,6 +2029,104 @@ function ManagedLocalServiceActions({
   );
 }
 
+function ManagedLocalService({
+  language,
+  service,
+  current,
+  loginStartChoice,
+  onSetup,
+  onOperation,
+  panels,
+}: {
+  panels: ReactNode;
+  language: Language;
+  service: OpsComponents | undefined;
+  current: boolean;
+  loginStartChoice: boolean;
+  onSetup: () => void;
+  onOperation?: (action: LocalServiceAction) => void;
+}) {
+  const t = copy[language];
+  const managed = managedCopy[language];
+  const register =
+    service && canRegisterService(service, current) && onOperation
+      ? () => onOperation({ kind: "operation", operation: "register" })
+      : undefined;
+  return (
+    <section className="service-connection" aria-label={managed.title}>
+      <ServiceHeader
+        name={managed.title}
+        actions={
+          service &&
+          canManageService(service, current) &&
+          onOperation && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  size="icon-sm"
+                  variant="outline"
+                  aria-label={t.moreActions}
+                >
+                  <Ellipsis aria-hidden="true" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <ManagedLocalServiceActions
+                  language={language}
+                  service={service}
+                  current={current}
+                  loginStartChoice={loginStartChoice}
+                  onOperation={onOperation}
+                />
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )
+        }
+      />
+      {service && (
+        <ServiceMetadataCard
+          type={managed.type}
+          status={managedStatus(service, current, language)}
+          statusTone={managedStatusTone(service, current)}
+          address={service.endpoint ?? "—"}
+          labels={{
+            type: t.serviceType,
+            status: t.serviceStatus,
+            address: t.serviceAddressLabel,
+          }}
+        />
+      )}
+      {service && onOperation && (
+        <ManagedRepairNotice
+          language={language}
+          service={service}
+          current={current}
+          onOperation={onOperation}
+        />
+      )}
+      {panels}
+      {(!service ||
+        (current &&
+          !needsServiceRepair(service) &&
+          (service.registration === "not_installed" ||
+            service.liveness === "live"))) && (
+        <section className="service-accordion-panel local-empty-panel">
+          <div className="service-agent-empty">
+            {!service && <p>{managed.setupDescription}</p>}
+            <Button size="sm" onClick={register ?? onSetup}>
+              {register
+                ? managed.register
+                : !service || service.registration === "not_installed"
+                  ? managed.setup
+                  : managed.connect}
+            </Button>
+          </div>
+        </section>
+      )}
+    </section>
+  );
+}
+
 function ServiceHeader({
   name,
   actions,
@@ -2188,6 +2193,8 @@ function SavedService({
   agents,
   simulated,
   activationPending,
+  managed,
+  panels,
   onActivate,
   onConnectAgent,
   onState,
@@ -2203,6 +2210,8 @@ function SavedService({
   agents: ServiceAgent[];
   simulated: boolean;
   activationPending: boolean;
+  managed?: ManagedActionsProps;
+  panels: ReactNode;
   onActivate?: () => void;
   onConnectAgent: () => void;
   onState: (state: DesktopState) => boolean | void;
@@ -2341,6 +2350,17 @@ function SavedService({
                   >
                     {t.checkConnection}
                   </DropdownMenuItem>
+                  {managed &&
+                    (canManageService(managed.service, managed.current) ||
+                      canRegisterService(managed.service, managed.current)) && (
+                      <>
+                        <DropdownMenuSeparator className="service-menu-separator" />
+                        <ManagedLocalServiceActions
+                          language={language}
+                          {...managed}
+                        />
+                      </>
+                    )}
                   <DropdownMenuSeparator className="service-menu-separator" />
                   <DropdownMenuItem
                     destructive
@@ -2356,15 +2376,25 @@ function SavedService({
         />
         <ServiceMetadataCard
           type={kind === "local" ? t.localType : t.remote}
-          status={status}
+          status={
+            managed
+              ? managedStatus(managed.service, managed.current, language)
+              : status
+          }
           address={displayProfile.endpoint}
-          statusTone={statusTone}
+          statusTone={
+            managed
+              ? managedStatusTone(managed.service, managed.current)
+              : statusTone
+          }
           labels={{
             type: t.serviceType,
             status: t.serviceStatus,
             address: t.serviceAddressLabel,
           }}
         />
+        {managed && <ManagedRepairNotice language={language} {...managed} />}
+        {panels}
         {actionError != null && (
           <ErrorFeedback error={actionError} language={language} />
         )}

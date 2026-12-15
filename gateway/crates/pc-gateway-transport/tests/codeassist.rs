@@ -39,6 +39,7 @@ async fn exchange(request: &Value, response: &Value, limit: usize) -> SendOutcom
         .with_codeassist_chat(true)
         .with_buffer_limit(limit)
         .send(AdmittedSend {
+            live: None,
             binding: "approved-final-codeassist-envelope".into(),
             payload: payload.into(),
             target_url: format!("http://{address}/v1internal:generateContent"),

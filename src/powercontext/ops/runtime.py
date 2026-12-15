@@ -42,7 +42,6 @@ from powercontext.ops.model_configuration import (
 )
 from powercontext.ops.protocol import OpsError
 from powercontext.ops.storage import OperationStore
-from powercontext.server.configuration import ServerConfigurationError, server_settings_context
 from powercontext.service.controller import ServiceController, ServiceRollbackError
 from powercontext.service.environment import (
     LoadedEnvironmentFile,
@@ -201,7 +200,18 @@ class Ops:
                 if error.code != "operation_missing":
                     raise
             else:
-                result = record["attempts"][-1]["result"]
+                attempt = record["attempts"][-1]
+                result = attempt["result"]
+                # Resume keeps the original port. A new plan can change it only before configuration.
+                if (
+                    result is not None
+                    and result["outcome"] == "cancelled"
+                    and attempt["plan"]["operation"] == "install"
+                    and attempt["installation"]["configuration"] is None
+                    and "http_port" in options
+                    and options["http_port"] != attempt["plan"]["options"].get("http_port", 8000)
+                ):
+                    return self._preflight_setup(options)
                 if result is None or result["outcome"] != "succeeded":
                     status = self._status(record, observe=False)
                     return {"outcome": "succeeded", "previous": self._message(request["request_id"], **status)}
@@ -243,6 +253,7 @@ class Ops:
     def _configuration(self, snapshot: dict[str, Any]) -> LoadedEnvironmentFile:
         path = self._configuration_path(snapshot)
         loaded = load_protected_environment_file(path)
+        from powercontext.server.configuration import ServerConfigurationError, server_settings_context
 
         try:
             with server_settings_context(environment=loaded.values) as settings:
@@ -313,6 +324,8 @@ class Ops:
         secrets: dict[str, str] | None = None,
         placeholder_secrets: bool = False,
     ) -> dict[str, str]:
+        from powercontext.server.configuration import server_settings_context
+
         values = self._configuration(snapshot).values
         for option, name in (
             ("http_port", "POWERCONTEXT_SERVER_HTTP_PORT"),
@@ -440,23 +453,9 @@ class Ops:
             if self.installer is None:
                 raise OpsError("managed_installation_unavailable")
             return self.installer.preflight(
-                self,
-                str(operation),
-                selected,
-                snapshot=snapshot,
-                verified_resource=verified_resource,
+                self, str(operation), selected, snapshot=snapshot, verified_resource=verified_resource
             )
-        return self._service_plan(str(operation), selected, snapshot, verified_resource=verified_resource)
-
-    def _service_plan(
-        self,
-        operation: str,
-        selected: dict[str, Any],
-        snapshot: dict[str, Any],
-        *,
-        verified_resource: Callable[[dict[str, int]], None] | None,
-    ) -> dict[str, Any]:
-        self._assert_target(snapshot, operation)
+        self._assert_target(snapshot, str(operation))
         identity, candidate_values = self._check_preflight_configuration(snapshot, str(operation), selected)
         if selected.get("start_on_login") is False and sys.platform != "win32":
             raise OpsError("option_unsupported")
@@ -488,7 +487,7 @@ class Ops:
                 **({"database": database.as_dict()} if database else {}),
             }),
             "effects": {"may_start": may_start, "preserves_data": True},
-            "target_summary": self._target_summary(snapshot, operation, selected),
+            "target_summary": self._target_summary(snapshot, str(operation), selected),
         }
         return {**result, "plan_id": protocol.digest(result)}
 

@@ -111,6 +111,7 @@ def object_fields(value: object, fields: set[str]) -> dict[str, Any]:
 
 def _request_fields(action: str, value: dict[str, Any]) -> set[str]:
     fields = {"protocol_version", "request_id", "action"} | _REQUEST_FIELDS[action]
+    fields |= value.keys() & _OPTIONAL_REQUEST_FIELDS.get(action, set())
     flag = _REQUEST_FLAGS.get(action)
     if flag is not None and flag in value:
         if type(value[flag]) is not bool:
@@ -130,10 +131,7 @@ def request(value: object) -> dict[str, Any]:
     action = value.get("action")
     if not isinstance(action, str) or action not in _REQUEST_FIELDS:
         raise OpsError("unsupported_action")
-    required = _request_fields(action, value)
-    optional = _OPTIONAL_REQUEST_FIELDS.get(action, set())
-    if not required <= set(value) <= required | optional:
-        raise OpsError("invalid_request")
+    object_fields(value, _request_fields(action, value))
     identifier(value["request_id"])
     if "operation_id" in value:
         identifier(value["operation_id"])

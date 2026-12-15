@@ -25,7 +25,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
-    task::{Context, Poll},
+    task::{Context, Poll, Waker},
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -48,8 +48,17 @@ fn has_model_deadline(path: &str) -> bool {
     is_model_route(path) || path == "/gateway/v1/extract"
 }
 
+/// After a live reply is complete and its connection has ended, the release record and capture
+/// may still run for this long: room for the two Core requests, each bounded by its own timeout.
+/// The model permit stays held until they finish or are stopped.
+const COMPLETION_GRACE: std::time::Duration = std::time::Duration::from_secs(20);
+
+// Field order is drop order: the owned execution is destroyed before its permit is released.
 #[derive(Default)]
 struct ModelState {
+    work: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+    work_waker: Option<Waker>,
+    reply_complete: bool,
     control: Option<RequestControl>,
     lifecycle: Option<RequestLifecycle>,
     permit: Option<OwnedSemaphorePermit>,
@@ -82,6 +91,54 @@ impl ModelConnection {
 
     pub(crate) fn hold(&self, permit: OwnedSemaphorePermit) {
         self.state.lock().unwrap().permit = Some(permit);
+    }
+
+    /// Hand an execution that forwards its reply while it arrives to the connection driver. The
+    /// driver polls it beside Hyper, so it can outlive the response body without a detached task.
+    pub(crate) fn own(&self, work: impl Future<Output = ()> + Send + 'static) {
+        let waker = {
+            let mut state = self.state.lock().unwrap();
+            state.work = Some(Box::pin(work));
+            state.work_waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    /// The client has been handed the reply's protocol end, or the whole upstream body.
+    pub(crate) fn reply_complete(&self) {
+        self.state.lock().unwrap().reply_complete = true;
+    }
+
+    /// Owned execution that is still running after its complete reply was handed over.
+    fn completing(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        state.work.is_some() && state.reply_complete
+    }
+
+    /// Advance the owned execution. Resolves once when it finishes; pending while there is none.
+    async fn work(&self) {
+        std::future::poll_fn(|cx| {
+            let work = {
+                let mut state = self.state.lock().unwrap();
+                let work = state.work.take();
+                if work.is_none() {
+                    state.work_waker = Some(cx.waker().clone());
+                }
+                work
+            };
+            // Polled outside the lock: the execution reads this connection's lifecycle.
+            let Some(mut work) = work else {
+                return Poll::Pending;
+            };
+            if work.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(());
+            }
+            self.state.lock().unwrap().work = Some(work);
+            Poll::Pending
+        })
+        .await
     }
 
     fn lifecycle(&self) -> Option<RequestLifecycle> {
@@ -233,6 +290,8 @@ where
             .serve_connection(hyper_util::rt::TokioIo::new(io), service),
     );
     let mut draining = None;
+    // A live reply reached its end, but the client closed before Hyper finished the connection.
+    let mut closed_at_end = false;
     loop {
         let requested = shutdown.borrow_and_update().clone();
         if draining.is_none() {
@@ -268,11 +327,17 @@ where
                 owner.interrupt(LifecycleStopReason::GatewayShutdown);
                 break;
             }
+            _ = owner.work() => {}
             result = &mut connection => {
-                if result.is_err() {
+                if result.is_ok() {
+                    if let Some(lifecycle) = owner.lifecycle() {
+                        lifecycle.complete_local_delivery();
+                    }
+                } else if owner.completing() {
+                    // Interrupting now would stop the execution; record the delivery after it.
+                    closed_at_end = true;
+                } else {
                     owner.interrupt(LifecycleStopReason::RequestCancelled);
-                } else if let Some(lifecycle) = owner.lifecycle() {
-                    lifecycle.complete_local_delivery();
                 }
                 break;
             }
@@ -281,6 +346,37 @@ where
     // Destruction is synchronous: includes the service future, body and write
     // buffers. Only afterwards may the final owner release the model permit.
     drop(connection);
+    if owner.completing() {
+        let grace = tokio::time::Instant::now() + COMPLETION_GRACE;
+        loop {
+            if draining.is_none() {
+                draining = shutdown.borrow_and_update().clone();
+            }
+            tokio::select! {
+                biased;
+                reason = owner.stopped() => {
+                    owner.interrupt(reason);
+                    break;
+                }
+                _ = shutdown.changed(), if draining.is_none() => {}
+                _ = async {
+                    if let Some(deadlines) = &draining { deadlines.drain_expired().await; }
+                    else { std::future::pending::<()>().await; }
+                } => {
+                    owner.interrupt(LifecycleStopReason::GatewayShutdown);
+                    break;
+                }
+                _ = tokio::time::sleep_until(grace) => {
+                    owner.interrupt(LifecycleStopReason::RequestCancelled);
+                    break;
+                }
+                _ = owner.work() => break,
+            }
+        }
+    }
+    if closed_at_end {
+        owner.interrupt(LifecycleStopReason::RequestCancelled);
+    }
     drop(resources);
     drop(owner);
 }

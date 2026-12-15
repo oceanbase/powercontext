@@ -73,6 +73,7 @@ afterEach(() => {
   vi.useRealTimers();
   globalThis.localStorage?.clear();
   vi.resetAllMocks();
+  vi.restoreAllMocks();
 });
 
 function connectedMemoryState(): DesktopState {
@@ -238,7 +239,27 @@ test.each([
     operation: "restart",
     selected: true,
     mayStart: true,
+    recovery: "keep-draft",
+  },
+  {
+    operation: "restart",
+    selected: true,
+    mayStart: true,
     recovery: "scope-denied",
+  },
+  {
+    operation: "restart",
+    selected: true,
+    mayStart: true,
+    recovery: "succeeded",
+    reopen: true,
+  },
+  {
+    operation: "restart",
+    selected: true,
+    mayStart: true,
+    recovery: "scope-denied",
+    reopen: true,
   },
   { operation: "restart", selected: false, mayStart: true, recovery: "unused" },
   { operation: "stop", selected: true, mayStart: false, recovery: "unused" },
@@ -256,7 +277,9 @@ test.each([
   },
 ] as const)(
   "reports $operation success with $recovery scope recovery when the local service is selected: $selected",
-  async ({ operation, selected, mayStart, recovery }) => {
+  async (scenario) => {
+    const { operation, selected, mayStart, recovery } = scenario;
+    const reopen = "reopen" in scenario;
     globalThis.localStorage.setItem("desktop-language", "en");
     const connected = connectedMemoryState();
     const endpoint = "http://127.0.0.1:8000";
@@ -286,10 +309,10 @@ test.each([
       vi.mocked(desktopApi.retryConnection).mockResolvedValue({
         ...connected,
         generation: 0,
-        active: null,
+        active: { ...connected.active!, generation: 0 },
       });
 
-    const inspect = vi.spyOn(opsApi, "inspect").mockResolvedValue({
+    vi.spyOn(opsApi, "inspect").mockResolvedValue({
       outcome: "succeeded",
       components: {
         support: "supported",
@@ -310,7 +333,7 @@ test.each([
       loginStartChoice: operation === "config_apply",
       operations: [],
     });
-    const preflight = vi.spyOn(opsApi, "preflight").mockResolvedValue({
+    vi.spyOn(opsApi, "preflight").mockResolvedValue({
       outcome: "succeeded",
       approval: {
         approvalId: "reviewed-approval",
@@ -331,13 +354,56 @@ test.each([
         effects: { mayStart, preservesData: true },
       },
     });
-    const progress = vi
-      .spyOn(managedOps, "subscribeOpsProgress")
-      .mockResolvedValue(vi.fn());
-    const apply = vi.spyOn(opsApi, "apply").mockResolvedValue({
-      operationId: "service-operation",
-      outcome: "succeeded",
+    vi.spyOn(managedOps, "subscribeOpsProgress").mockResolvedValue(vi.fn());
+    let finishRestart!: () => void;
+    const apply = vi.spyOn(opsApi, "apply").mockImplementation(async () => {
+      if (recovery === "keep-draft") {
+        await new Promise<void>((resolve) => {
+          finishRestart = resolve;
+        });
+      }
+      return { operationId: "service-operation", outcome: "succeeded" };
     });
+
+    const status = vi.spyOn(opsApi, "operationStatus");
+    const resume = vi.spyOn(opsApi, "resume");
+    if (reopen) {
+      const reference = {
+        bindingStatus: "current",
+        operationId: "service-operation",
+        operation: "restart",
+        options: {},
+      } as const;
+      const interrupted = {
+        operationId: reference.operationId,
+        outcome: "uncertain",
+        status: {
+          operationId: reference.operationId,
+          attempt: 1,
+          phase: "executing",
+          executionState: "interrupted",
+          outcome: "uncertain",
+          executor: { observation: "exited" },
+          history: [],
+          recoveryActions: ["preflight"],
+        },
+      } satisfies Awaited<ReturnType<typeof opsApi.operationStatus>>;
+      let operationInterrupted = false;
+      apply.mockImplementationOnce(async () => {
+        operationInterrupted = true;
+        return interrupted;
+      });
+      references.mockImplementation(async () => ({
+        bindingAvailable: true,
+        loginStartChoice: false,
+        operations: operationInterrupted ? [reference] : [],
+      }));
+      status.mockResolvedValue(interrupted);
+      resume.mockResolvedValue({
+        operationId: reference.operationId,
+        outcome: "succeeded",
+      });
+    }
 
     const user = userEvent.setup();
     render(
@@ -357,19 +423,22 @@ test.each([
       ).toBeTruthy();
       return panel;
     });
-    await user.click(
-      within(card).getByRole("button", { name: "More actions" }),
-    );
     const label = {
       restart: "Restart service",
       stop: "Stop service",
       config_apply: "Change login startup",
     }[operation];
-    await user.click(
-      screen.getByRole("menuitem", {
-        name: operation === "config_apply" ? "Enable start at login" : label,
-      }),
-    );
+    async function openOperation() {
+      await user.click(
+        within(card).getByRole("button", { name: "More actions" }),
+      );
+      await user.click(
+        screen.getByRole("menuitem", {
+          name: operation === "config_apply" ? "Enable start at login" : label,
+        }),
+      );
+    }
+    await openOperation();
     if (operation === "stop") {
       expect(
         screen.getByRole("dialog", {
@@ -380,6 +449,33 @@ test.each([
     }
     await user.click(screen.getByRole("button", { name: "Review plan" }));
     await user.click(await screen.findByRole("button", { name: label }));
+    if (recovery === "keep-draft") {
+      await user.click(
+        screen.getByRole("button", { name: "Continue in background" }),
+      );
+      await user.click(screen.getByRole("button", { name: "Memories" }));
+      await enterMemory(user, "Keep this draft");
+      finishRestart();
+      expect(await screen.findByText("Discard unsaved input?")).toBeTruthy();
+      await answerConfirmation(user, false);
+      expect(
+        screen.getByRole<HTMLTextAreaElement>("textbox", {
+          name: "Memory content",
+        }).value,
+      ).toBe("Keep this draft");
+      expect(desktopApi.retryConnection).not.toHaveBeenCalled();
+      return;
+    }
+    if (reopen) {
+      await screen.findByRole("button", { name: "Review recovery plan" });
+      await user.click(screen.getByRole("button", { name: "Close dialog" }));
+      await openOperation();
+      await user.click(screen.getByRole("button", { name: "Review plan" }));
+      await user.click(
+        await screen.findByRole("button", { name: "Review recovery plan" }),
+      );
+      await user.click(await screen.findByRole("button", { name: label }));
+    }
     expect(await screen.findByText("Service operation complete")).toBeTruthy();
     if (recovery === "unused") {
       expect(desktopApi.retryConnection).not.toHaveBeenCalled();
@@ -404,12 +500,6 @@ test.each([
         }),
       ).toBeTruthy();
     }
-
-    inspect.mockRestore();
-    references.mockRestore();
-    preflight.mockRestore();
-    progress.mockRestore();
-    apply.mockRestore();
   },
 );
 
@@ -1465,6 +1555,49 @@ function qualifiedMemoryState() {
   ];
   return state;
 }
+
+test("uses the matching release profile for an unauthenticated loopback connection", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = qualifiedMemoryState();
+  vi.mocked(desktopApi.state).mockResolvedValue({
+    ...connected,
+    profiles: [],
+    reports: [],
+    active: null,
+    compatibilityProfiles: [
+      {
+        ...connected.compatibilityProfiles[0],
+        id: "qualified-loopback",
+        contractSha256: "release-contract",
+        loopbackClients: [contractSha256],
+      },
+    ],
+  });
+  vi.mocked(desktopApi.save).mockRejectedValueOnce({ code: "network" });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(
+    await screen.findByRole("button", { name: /Connect an existing service/ }),
+  );
+  const dialog = within(
+    screen.getByRole("dialog", { name: "Connect service" }),
+  );
+  expect(
+    dialog.queryByRole("option", { name: "qualified-loopback" }),
+  ).toBeNull();
+  await user.selectOptions(
+    dialog.getByRole("combobox", { name: "Authentication" }),
+    "unauthenticated_loopback",
+  );
+  await user.type(dialog.getByLabelText("Connection name"), "Loopback service");
+  await user.click(dialog.getByRole("button", { name: "Confirm and connect" }));
+  expect(desktopApi.save).toHaveBeenCalledWith(
+    expect.objectContaining({
+      authentication: "unauthenticated_loopback",
+      compatibility: "qualified-loopback",
+    }),
+  );
+});
 
 async function submitQuickConnect(
   user: ReturnType<typeof userEvent.setup>,

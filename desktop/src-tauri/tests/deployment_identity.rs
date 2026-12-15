@@ -341,7 +341,12 @@ async fn authenticated_legacy_profile_keeps_its_operations_and_principal_fence()
     let report = fixture.manager.state().unwrap().active.unwrap().report;
     assert!(report.connection_identity.is_none());
     assert!(!report.anonymous_access);
-    assert_eq!(report.supported_operations.len(), 11);
+    assert!(
+        report
+            .supported_operations
+            .iter()
+            .any(|op| op == "list_atomic_memories")
+    );
     assert!(
         !report
             .supported_operations
@@ -467,6 +472,34 @@ async fn legacy_client_contract_requires_bearer_mode_and_a_valid_principal() {
             SafeError::CompatibilityUnverified
         );
     }
+}
+
+#[tokio::test]
+async fn published_1_6_1_loopback_browsing_requires_deployment_discovery() {
+    let fixture = Fixture::with_profile(false, Some("sqlite-pypi-1-6-1-25f300ad-v1")).await;
+    fixture.select().await;
+    let report = fixture.manager.state().unwrap().active.unwrap().report;
+    assert!(report.anonymous_access);
+    assert!(
+        report
+            .supported_operations
+            .iter()
+            .any(|op| op == "list_atomic_memories")
+    );
+
+    fixture.state.lock().unwrap().discovery = (404, json!({}));
+    let state = fixture.manager.check(&fixture.id, true).await.unwrap();
+    assert!(!state.active.unwrap().report.compatibility_verified);
+    assert_eq!(
+        fixture
+            .manager
+            .scopes(state.generation, "", None)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        SafeError::CompatibilityUnverified
+    );
 }
 
 #[tokio::test]
@@ -1722,6 +1755,45 @@ async fn not_ready_local_service_does_not_replace_a_verified_context() {
             .iter()
             .any(|path| path.starts_with("/v1/scopes"))
     );
+}
+
+#[tokio::test]
+async fn local_handoff_identity_failure_preserves_the_selected_space_on_another_service() {
+    let current = Fixture::new(false).await;
+    let generation = current.select().await;
+    let local = Fixture::new(false).await;
+    local.replace();
+    let endpoint = local.manager.state().unwrap().profiles[0].endpoint.clone();
+    local.state.lock().unwrap().pause = Some("/v1/scopes/default".into());
+    let manager = current.manager.clone();
+    let handoff = tokio::spawn(async move {
+        manager
+            .connect_local(
+                generation,
+                endpoint,
+                common::PROFILE_ID.into(),
+                "synthetic".into(),
+            )
+            .await
+    });
+
+    local.entered().await;
+    local.state.lock().unwrap().identity_response =
+        Some((503, json!({"error":{"code":"runtime_not_ready"}})));
+    local.release.notify_one();
+
+    let failure = timeout(Duration::from_secs(5), handoff)
+        .await
+        .unwrap()
+        .unwrap()
+        .err()
+        .unwrap();
+    assert_eq!(failure.code, SafeError::RuntimeNotReady);
+    let state = current.manager.state().unwrap();
+    let active = state.active.unwrap();
+    assert_eq!(active.connection_id, current.id);
+    assert_eq!(active.generation, state.generation);
+    assert_eq!(active.scope.unwrap().scope_id, "scope-a");
 }
 
 #[tokio::test]

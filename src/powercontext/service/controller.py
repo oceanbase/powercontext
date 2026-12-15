@@ -486,6 +486,8 @@ class ServiceController:
         status = self._registration_status(support, detail, registration)
         if status.registration is RegistrationState.INSTALLED:
             status = self._resolve_status(status, loaded, manager, maintenance)
+        elif status.registration is RegistrationState.NOT_INSTALLED:
+            status = replace(status, manager_ownership=loaded.state)
         return status, self._operation_snapshot(registration, loaded, manager, maintenance)
 
     def _operation_snapshot(
