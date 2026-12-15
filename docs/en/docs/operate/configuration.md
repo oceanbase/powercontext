@@ -21,6 +21,15 @@ secret-bearing deployment artifact.
 group or other permissions. The service records its identity and refuses to launch if the file is replaced or its
 ownership, permissions, or contents change; run `service install` again after an intentional update.
 
+## Deployment system prompts
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `POWERCONTEXT_SERVER_SYSTEM_PROMPTS` | `{}` | JSON object mapping binding IDs to a positive integer `version` and a `keys` object containing replacement default guidance keyed by supported Prompt operations |
+
+See [Configure deployment-owned system prompts](../workflows/manage-prompts.md#deployment-system-prompts) for
+a JSON example and the Scope binding workflow.
+
 ## Atomic Memory
 
 See [Use Atomic Memory](../workflows/atomic-memory.md) for creation, search, lifecycle and restoration examples,
@@ -215,6 +224,7 @@ still occupies an HTTP slot until it finishes; reserve other slots for concurren
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_ROLE` | `all` | Process role: `all`, `api`, or `background` |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_SUPERVISOR_MODE` | `global` | `global` owns one Lease; `dedicated` owns one Lease per registered Family |
 | `POWERCONTEXT_SERVER_RUNTIME_ARTIFACT_PROCESSING_FAMILIES` | inferred from models | JSON Family list; API-only instances can declare capabilities without model credentials |
+| `POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE` | `false` | Linux only. When enabled, an eligible built-in Worker process handles up to 8 assignments for the same binding, family and leadership fence. Other platforms still start a fresh process per assignment. Worker concurrency limits are unchanged. Server tracing supports reuse and captures fresh trace context for each assignment. |
 | `POWERCONTEXT_SERVER_RUNTIME_MEMORY_MAX_WORKERS` | `1` | Independent Memory Worker quota |
 | `POWERCONTEXT_SERVER_RUNTIME_EXPERIENCE_MAX_WORKERS` | `1` | Independent Experience Worker quota |
 | `POWERCONTEXT_SERVER_RUNTIME_SKILL_MAX_WORKERS` | `1` | Skill Worker quota for Dream derivation |

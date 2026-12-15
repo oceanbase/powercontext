@@ -72,6 +72,7 @@ hermes powercontext search "Python package manager"
 | `POWERCONTEXT_HERMES_SCOPE_ID` | 显式的服务端 Scope ID |
 | `POWERCONTEXT_HERMES_MAX_BYTES` | Prepared Context 上限，范围为 512 到 32768 字节 |
 | `POWERCONTEXT_HERMES_TIMEOUT` | HTTP 请求超时秒数 |
+| `POWERCONTEXT_HERMES_GENERATION_TIMEOUT` | 需要运行服务端模型的操作用的 HTTP 请求超时秒数，例如 Experience 和 Skill 生成；默认为 `120` |
 | `POWERCONTEXT_HERMES_PROMPT_RECALL` | 是否为每个提示词准备并注入上下文，并提供 `powercontext_prepare_context`；默认为 `true`，设为 `false` 时[把提示词时上下文交给 gateway](#把提示词时上下文交给-gateway) |
 | `POWERCONTEXT_HERMES_CAPTURE_TURNS` | 是否把完成的 turn 采集为 Source |
 | `POWERCONTEXT_HERMES_FLUSH_ON_SESSION_END` | 是否在会话结束时执行 Memory extraction |
@@ -108,7 +109,7 @@ hermes powercontext search "Python package manager"
 
 当 Hermes 的模型请求经过 PowerContext gateway 时，由 gateway 为每次模型调用准备并注入上下文；设置 `PC_GATEWAY_SEDIMENT=on` 后，gateway 会自动采集完成轮次。
 
-Core 在所有隐私模式下都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块（Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`）。由于 provider 召回会向每次提示词追加该块且 gateway 已接管轮次采集，经 gateway 时请关闭召回与 turn 采集；直连模型时保留默认值即可。
+Core 在所有隐私模式下都会校验经 gateway 转发的请求，拒绝非 gateway 注入的 `prepared-context` 块（Core 返回 HTTP 422，gateway 返回不可重试的 HTTP 400 `gate_rejected`，`reason_codes` 为 `["context-binding-required"]`）。provider 召回在返回内容时会向该次提示词追加该块，因此 Scope 中尚无相关记忆时请求可以通过，召回命中后则会被拒绝。经 gateway 时请关闭召回；gateway 已接管轮次采集，turn 采集也请一并关闭；直连模型时保留默认值即可。
 
 ### 关闭 provider 的提示词时召回和 turn 采集
 

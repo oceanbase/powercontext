@@ -19,6 +19,7 @@ import json
 import shutil
 from pathlib import Path
 
+import pytest
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine
 
@@ -31,13 +32,14 @@ from powercontext.builtin.runtime.processing_registry import canonical_processin
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_released_device_completion_requires_a_new_report_after_upgrade(tmp_path: Path) -> None:
+@pytest.mark.parametrize("released_revision", ["v1_6_0", "v1_6_3"])
+def test_released_device_completion_requires_a_new_report_after_upgrade(tmp_path: Path, released_revision: str) -> None:
     database = tmp_path / "released.db"
     bundle = MigrationBundle(ROOT / "src/powercontext/builtin/persistence/migrations/server_resources")
     configuration = {"processing_manifest": canonical_processing_manifest(BuiltinConfig())}
     released = tmp_path / "released-bundle"
     shutil.copytree(bundle.directory, released)
-    retained = set(bundle.revisions[: bundle.revisions.index("v1_6_0") + 1])
+    retained = set(bundle.revisions[: bundle.revisions.index(released_revision) + 1])
     for directory in (released, released / "mysql"):
         for revision in list(ScriptDirectory(str(directory)).walk_revisions()):
             if revision.revision not in retained:
@@ -53,6 +55,7 @@ def test_released_device_completion_requires_a_new_report_after_upgrade(tmp_path
     ]
     manifest_path.write_text(json.dumps(manifest))
     released_runner = SQLiteMigrationRunner(database, MigrationBundle(released), configuration=configuration)
+    assert released_runner.bundle.head == released_revision
     released_plan = released_runner.plan()
     released_runner.apply(plan_id=released_plan.plan_id, accepted=True, maintenance_confirmed=True)
     engine = create_engine(f"sqlite:///{database}")
@@ -83,6 +86,9 @@ def test_released_device_completion_requires_a_new_report_after_upgrade(tmp_path
             original = dict(connection.exec_driver_sql("SELECT * FROM pc_source_collect_targets").mappings().one())
         runner = SQLiteMigrationRunner(database, bundle, configuration=configuration)
         plan = runner.plan()
+        assert plan.source_revision == released_revision
+        assert plan.target_revision == "000"
+        assert plan.revisions == (("000",) if released_revision == "v1_6_3" else ("v1_6_3", "000"))
         runner.apply(plan_id=plan.plan_id, accepted=True, maintenance_confirmed=True)
         assert runner.verify().state == "ready"
         assert not runner.apply().changed

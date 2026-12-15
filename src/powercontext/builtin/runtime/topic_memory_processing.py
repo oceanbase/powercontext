@@ -29,7 +29,6 @@ from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
-from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncConnection
 from typing_extensions import override
 
@@ -99,7 +98,6 @@ from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.errors import ArtifactProcessingLeadershipLostError, GenerationConflictError
 from powercontext.builtin.persistence.sources import SourceRepository, StoredSource
 from powercontext.builtin.persistence.supervision import ArtifactProcessingFence, ArtifactProcessingLeaseRepository
-from powercontext.builtin.persistence.tables import SOURCE_JOURNAL_HEADS_TABLE
 from powercontext.builtin.persistence.topic_memory import TopicMemoryRepository
 from powercontext.builtin.persistence.topic_memory_budget import (
     MAX_TOPIC_MEMORY_WORK_REQUESTS,
@@ -398,15 +396,7 @@ class TopicMemoryAtomicPublisher:
             classify_processing_storage_failure("topic-memory-publish-storage"),
             self._database.transaction() as connection,
         ):
-            await self._leases.require_fence(connection, assignment.fence)
-            # Make SQLite acquire the outer write transaction before the Cursor
-            # repository's insert-CAS savepoint. It also freezes Source capture
-            # for this scope while the exact Window is revalidated.
-            await connection.execute(
-                update(SOURCE_JOURNAL_HEADS_TABLE)
-                .where(SOURCE_JOURNAL_HEADS_TABLE.c.scope_id == assignment.scope_id)
-                .values(position=SOURCE_JOURNAL_HEADS_TABLE.c.position)
-            )
+            await self._leases.lock_source_window(connection, assignment.fence, assignment.scope_id)
             cursor = await self._cursors.load(
                 connection,
                 assignment.scope_id,
@@ -1937,6 +1927,7 @@ async def _open_topic_memory_contexts(
             prompt_registry=PromptRegistry(
                 builtin_prompt_definitions(config.runtime.memory_extraction_profile),
                 supported=frozenset(f"topic_memory.{stage}" for stage in _TOPIC_STAGES),
+                system_prompts=config.system_prompts,
             ),
         ) as contexts:
             yield contexts, embedding
@@ -2005,8 +1996,10 @@ async def _topic_memory_processor(
             stream_idle_timeout_seconds=inference.generation_stream_idle_timeout_seconds,
             protection=inference.protection,
         )
-        for stage_name in _TOPIC_STAGES:
-            await resources.enter_async_context(contexts.prompts.bind(scope_id, f"topic_memory.{stage_name}"))
+        prompt_keys = tuple(f"topic_memory.{stage_name}" for stage_name in _TOPIC_STAGES)
+        await resources.enter_async_context(contexts.prompts.snapshot(scope_id, prompt_keys))
+        for key in prompt_keys:
+            await resources.enter_async_context(contexts.prompts.bind(scope_id, key))
 
         fixed_prompts: dict[str, str] = {}
         stage_input_tokens_limits: dict[str, int] = {}

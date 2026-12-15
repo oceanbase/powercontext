@@ -24,8 +24,13 @@ export function nonempty(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined
 }
 
-export function enabled(value) {
-  return ['1', 'true', 'yes', 'on'].includes((value ?? '').toLowerCase())
+// An empty value is unset; an unrecognized one rejects the settings, so the hooks send nothing.
+function environmentBoolean(name) {
+  const value = process.env[name]?.trim().toLowerCase()
+  if (!value) return undefined
+  if (['1', 'true', 'yes', 'on'].includes(value)) return true
+  if (['0', 'false', 'no', 'off'].includes(value)) return false
+  throw new Error('invalid_settings')
 }
 
 export function loadSettings() {
@@ -47,19 +52,20 @@ export function loadSettings() {
       installed = { server_url: 'invalid' }
     } finally { if (file !== undefined) closeSync(file) }
   }
-  const boundary = process.env.POWERCONTEXT_ZCODE_BOUNDARY_FLUSH
-  const capture = process.env.POWERCONTEXT_ZCODE_CAPTURE_PROMPTS
-  const recall = process.env.POWERCONTEXT_ZCODE_PROMPT_RECALL
+  const boundary = environmentBoolean('POWERCONTEXT_ZCODE_BOUNDARY_FLUSH')
+  const capture = environmentBoolean('POWERCONTEXT_ZCODE_CAPTURE_PROMPTS')
+  const recall = environmentBoolean('POWERCONTEXT_ZCODE_PROMPT_RECALL')
+  const remoteWorkspace = environmentBoolean('POWERCONTEXT_ZCODE_REMOTE_WORKSPACE')
   return {
     serverUrl: installed.server_url || process.env.POWERCONTEXT_ZCODE_SERVER_URL || 'http://127.0.0.1:8000',
     serverUrlSource: installed.server_url ? 'installed' : process.env.POWERCONTEXT_ZCODE_SERVER_URL ? 'environment' : 'default',
     allowInsecureHttp: installed.allow_insecure_http === true,
-    capturePrompts: capture !== undefined ? !['0', 'false', 'no', 'off'].includes(capture.toLowerCase()) : installed.capture_prompts !== false,
+    capturePrompts: capture ?? installed.capture_prompts !== false,
     // Off when the PowerContext gateway carries ZCode's model traffic and injects context itself.
-    promptRecall: recall !== undefined ? !['0', 'false', 'no', 'off'].includes(recall.toLowerCase()) : true,
-    boundaryFlush: boundary !== undefined ? !['0', 'false', 'no', 'off'].includes(boundary.toLowerCase()) : installed.boundary_flush === true,
+    promptRecall: recall ?? true,
+    boundaryFlush: boundary ?? installed.boundary_flush === true,
     authorization: process.env.POWERCONTEXT_ZCODE_AUTHORIZATION,
-    remoteWorkspace: enabled(process.env.POWERCONTEXT_ZCODE_REMOTE_WORKSPACE),
-    explicitScopeId: process.env.POWERCONTEXT_ZCODE_SCOPE_ID || undefined,
+    remoteWorkspace: remoteWorkspace ?? false,
+    explicitScopeId: nonempty(process.env.POWERCONTEXT_ZCODE_SCOPE_ID),
   }
 }
