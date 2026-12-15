@@ -17,6 +17,7 @@
 import asyncio
 import json
 import sqlite3
+from collections import Counter
 from contextlib import closing
 from hashlib import sha256
 from typing import Any
@@ -24,6 +25,7 @@ from typing import Any
 import pytest
 from pydantic import SecretStr
 from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
 
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig, UpstreamProfile
 from powercontext.builtin.runtime import InferenceConfig
@@ -345,6 +347,71 @@ def test_prepare_reuse_and_check_preserve_ordered_decision_audits(tmp_path, exte
             assert midpoint > 1 and rechecks[:midpoint] == rechecks[midpoint:]
             assert all(scope == scope_id and allowed for _, scope, allowed in rows)
             assert commits == ([1] * len(rows) if external_audit else [1, len(rows) - 1])
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("backend", ["builtin", "casbin"])
+def test_check_batches_root_authority_and_heads_but_still_audits_every_read(tmp_path, backend):
+    async def scenario():
+        async with _server(tmp_path, backend, inference=_inference()) as (app, client, _):
+            scope_id = await _scope(client)
+            engine = app.state.application.primary_database.engine.sync_engine
+            reads = Counter()
+
+            def count_reads(_conn, _cursor, statement, *_args):
+                if statement.lstrip().upper().startswith(("SELECT", "WITH")):
+                    reads[current_request_id()] += 1
+
+            async def check(count):
+                prepared = await _prepare(client, scope_id, receipt=True)
+                assert prepared.status_code == 200, prepared.text
+                envelope = prepared.json()
+                assert len(envelope["context"]["receipt"]["selected"]) == count
+                request = _send(scope_id, envelope["context"]["content"], envelope["reuse"]["binding"])
+                event.listen(engine, "before_cursor_execute", count_reads)
+                try:
+                    checked = await client.post("/v1/context/check", json=request)
+                finally:
+                    event.remove(engine, "before_cursor_execute", count_reads)
+                assert checked.status_code == 200 and checked.json()["decision"] == "allow", checked.text
+                assert _request_decisions(tmp_path, checked).count(("artifact.read", scope_id, 1)) == count * 2
+                return reads[checked.headers["x-powercontext-request-id"]]
+
+            await _remember(client, scope_id, "Alpha deployment uses port 8123.")
+            single = await check(1)
+            additional = ("Alpha stores logs.", "Alpha requires review.", "Alpha uses a separate cluster.")
+            for text in additional:
+                await _remember(client, scope_id, text)
+            # Each additional root needs at most its exact body, direct lineage and Source.
+            assert 0 < await check(1 + len(additional)) <= single + 3 * len(additional)
+
+    asyncio.run(scenario())
+
+
+def test_check_reports_unavailable_when_root_policy_read_fails(tmp_path):
+    async def scenario():
+        async with _server(tmp_path, inference=_inference()) as (app, client, _):
+            scope_id = await _scope(client)
+            await _remember(client, scope_id, "Alpha deployment uses port 8123.")
+            prepared = await _prepare(client, scope_id)
+            assert prepared.status_code == 200, prepared.text
+            envelope = prepared.json()
+            request = _send(scope_id, envelope["context"]["content"], envelope["reuse"]["binding"])
+
+            def fail_policy_read(_conn, _cursor, statement, *_args):
+                if "pc_access_owners" in statement:
+                    raise OperationalError("private query", None, RuntimeError("private error"))  # noqa: TRY003
+
+            engine = app.state.application.primary_database.engine.sync_engine
+            event.listen(engine, "before_cursor_execute", fail_policy_read)
+            try:
+                checked = await client.post("/v1/context/check", json=request)
+            finally:
+                event.remove(engine, "before_cursor_execute", fail_policy_read)
+            assert checked.status_code == 503, checked.text
+            assert checked.json()["error"]["code"] == "access_unavailable"
+            assert "private" not in checked.text
 
     asyncio.run(scenario())
 

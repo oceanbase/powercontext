@@ -466,6 +466,29 @@ class ScopedAtomicMemory:
                 sources=application.artifacts.source_repository,
             )
 
+    def _prefetch_read_policy(
+        self,
+        connection: AsyncConnection,
+        context: ArtifactSearchExecutionContext | None,
+        artifact_ids: Sequence[str],
+        *,
+        include_scope: bool = False,
+    ):
+        """Share local policy inputs in this snapshot, keeping each authorization and audit in place."""
+        if context is None or context.access is None or not artifact_ids:
+            return nullcontext()
+        from powercontext.builtin.authz import ResourceRef
+
+        access = context.access.for_read(connection)
+        resources = tuple(
+            ResourceRef.artifact(self.scope_id, family="atomic-memory", artifact_id=artifact_id)
+            for artifact_id in artifact_ids
+        )
+        if include_scope:
+            # Authorizing each Source lineage requires a fresh Scope read decision.
+            resources = (ResourceRef.scope(self.scope_id), *resources)
+        return access.prefetch_point_decisions(connection, context.principal, resources, context=context.audit)
+
     async def get_many(self, artifact_ids: Sequence[str], *, context=None) -> tuple[AtomicMemoryRecord, ...]:
         """Read a caller's exact results in one snapshot after checking each resource."""
 
@@ -473,22 +496,7 @@ class ScopedAtomicMemory:
             return ()
         async with self._read(context) as connection:
             identities = tuple(dict.fromkeys(artifact_ids))
-            if context is not None and context.access is not None:
-                from powercontext.builtin.authz import ResourceRef
-
-                access = context.access.for_read(connection)
-                policy = access.prefetch_point_decisions(
-                    connection,
-                    context.principal,
-                    tuple(
-                        ResourceRef.artifact(self.scope_id, family="atomic-memory", artifact_id=artifact_id)
-                        for artifact_id in identities
-                    ),
-                    context=context.audit,
-                )
-            else:
-                policy = nullcontext()
-            async with policy:
+            async with self._prefetch_read_policy(connection, context, identities):
                 for artifact_id in identities:
                     await self.application.security.authorize(
                         connection,
@@ -547,6 +555,27 @@ class ScopedAtomicMemory:
         async with self._read(context) as connection:
             await self.application.security.authorize(connection, self.scope_id, context, "read")
 
+            # Only head metadata is prefetched. Read bodies and interpret missing or
+            # stale heads in traversal order, after the corresponding read decision.
+            root_ids = tuple(dict.fromkeys(ref.artifact_id for ref in roots if ref.family == "atomic-memory"))
+            heads = {}
+            if root_ids:
+                head = ARTIFACT_HEADS_TABLE.c
+                statement = select(
+                    head.family,
+                    head.artifact_id,
+                    head.revision,
+                    head.lifecycle_state,
+                    head.replacement_artifact_id,
+                    head.merged_into_id,
+                    head.governance_generation,
+                ).where(
+                    head.scope_id == self.scope_id,
+                    head.family == "atomic-memory",
+                    head.artifact_id.in_(root_ids),
+                )
+                heads = {row["artifact_id"]: row for row in (await connection.execute(statement)).mappings()}
+
             async def visit(ref: ArtifactRef, depth: int) -> None:  # noqa: C901 - distinguish root freshness from historical ancestry
                 key = (ref.family, ref.artifact_id, ref.revision)
                 if ref.family != "atomic-memory":
@@ -557,12 +586,9 @@ class ScopedAtomicMemory:
                     return
                 if depth > MAX_ATOMIC_MEMORY_DEPENDENCY_DEPTH or len(snapshots) >= MAX_ATOMIC_MEMORY_DEPENDENCIES:
                     raise AtomicMemoryDependencyError("dependency-limit")
-                record = await self.application.service.get(
-                    connection, self.scope_id, ref.artifact_id, context, revision=ref.revision
-                )
                 if (ref.artifact_id, ref.revision) in root_keys:
-                    current = await self.application.service.read_state(
-                        connection, self.scope_id, ref.artifact_id, context
+                    record, current = await self.application.service.read_dependency_root(
+                        connection, self.scope_id, ref, context, heads.get(ref.artifact_id)
                     )
                     if current.ref != ref or current.state is not AtomicMemoryStateValue.ACTIVE:
                         raise AtomicMemoryDependencyError(
@@ -578,6 +604,10 @@ class ScopedAtomicMemory:
                         or expected.text_digest != sha256(record.artifact.content.text.encode("utf-8")).hexdigest()
                     ):
                         raise AtomicMemoryDependencyError("source-changed")
+                else:
+                    record = await self.application.service.get(
+                        connection, self.scope_id, ref.artifact_id, context, revision=ref.revision
+                    )
                 lineage = record.artifact.lineage
                 if lineage.publication_source is not None:
                     raise AtomicMemoryDependencyError("publication-unsupported")
@@ -623,8 +653,9 @@ class ScopedAtomicMemory:
                 visiting.remove(key)
 
             try:
-                for root in roots:
-                    await visit(root, 0)
+                async with self._prefetch_read_policy(connection, context, root_ids, include_scope=True):
+                    for root in roots:
+                        await visit(root, 0)
             except (RepositoryNotFoundError, SourceNotEligibleError) as error:
                 raise AtomicMemoryDependencyError("evidence-unavailable") from error
         return snapshots

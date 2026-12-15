@@ -752,16 +752,15 @@ class AccessControlService:
         elif batch is None:
             batch = _PointDecisionBatch(actor, context.subject_groups, type(provider), asyncio.current_task(), None, {})
         else:
-            revision = await repository.policy_revision()
+            revision = await _access_call(repository.policy_revision())
             if batch.revision != revision:
                 batch.revision = revision
                 batch.evaluations.clear()
                 batch.has_expiring_bindings = False
         missing = tuple(resource for resource in selected if resource.key not in batch.evaluations)
         if missing:
-            evaluate = await cast(
-                "BuiltinAuthorizationProvider | CasbinAuthorizationProvider", provider
-            ).prepare_point_decisions(actor, context.subject_groups, missing)
+            local = cast("BuiltinAuthorizationProvider | CasbinAuthorizationProvider", provider)
+            evaluate = await _access_call(local.prepare_point_decisions(actor, context.subject_groups, missing))
             batch.evaluations.update({resource.key: evaluate for resource in missing})
             batch.has_expiring_bindings |= evaluate.has_expiring_bindings
         previous_connection, previous_keys = batch.connection, batch.resource_keys
