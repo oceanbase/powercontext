@@ -19,12 +19,12 @@ Implement #3223 against existing Sources. Keep plugin hooks, capture defaults, a
 
 ## 1. Partition the authorized Source window
 
-`AtomicMemorySourceWindowProcessor._flush_once` reads one Scope journal window and authorizes eligible Sources. `_prepare` currently projects those Sources into one `AtomicMemoryExtractionInput`; this can mix statements whose meaning depends on their conversation.
+`AtomicMemorySourceWindowProcessor._flush_once` reads one Scope journal window and authorizes eligible Sources. Before conversation grouping, `_prepare` projected those Sources into one `AtomicMemoryExtractionInput`. This could mix statements whose meaning depended on different conversations.
 
 - Group eligible Sources inside the selected window by their stored `origin` and host-specific conversation identifier. Use `session_id` for Codex and `opaque_session_id` for OpenClaw. Use exact identifier strings. For missing, malformed, or unsupported metadata, give that Source its own extraction input. Keep the groups in first-seen journal order and evidence within each group in journal order.
 - Keep the explicitly linked parts of one Gateway turn together. The existing turn identifier names a single captured record, and prefix reuse still requires all of its parts in order.
 - Reuse `project_atomic_memory_evidence` and its exact `SourceRef` and journal position. Validate candidate evidence against the current group before adding candidates to the window workset. Carry conversation provenance through the exact Source references and their stored metadata. A later batch from the same conversation uses the same key and its own authorized evidence.
-- Preserve input budgets and model-input authorization for every group. Evaluate both `per_candidate` and `one_pass`: the current one-pass input includes the whole window. A window with multiple extraction groups must use separated inputs. Reuse the existing per-candidate fallback if the one-pass path cannot uphold that boundary, subject to Core agreement.
+- Preserve input budgets and model-input authorization for every group. A single group can use the `one_pass` conversation. A window with multiple groups uses the existing `per_candidate` path so that initial extraction receives separate inputs.
 - Keep one Scope cursor and one existing publish transaction per window. Reuse journal and cursor checks, read-set validation, authorization, and the write gate. A failed extraction group or a publish conflict must leave the window retryable without partial writes or cursor advancement. Preserve the existing behavior of a write-gate hold.
 
 ## 2. Reconcile within the shared Scope
@@ -35,7 +35,13 @@ Use the existing related-memory retrieval, window workset, reconciliation valida
 - Preserve the existing memory when applicability is uncertain. Keep a worthy new candidate separately with its exact Source evidence and explicit conditions using the existing Artifact workflow. An explicit change can revise the standing rule while preserving the prior revision, its history, and the new rule's effective condition.
 - Inspect the current reconciliation prompt, decision validation, and one-pass handler together. Demonstrate that an ambiguous decision cannot overwrite a standing rule through the publish path; a test that only checks prompt wording is insufficient. If enforcing the rule requires a changed model contract or persistence format, return that design choice to Core review before widening the implementation.
 
-The current validators check cited evidence, Artifact identity, and explicit time qualifiers. A deterministic provider fixture that returned a structurally valid `revise` published a one-run exception as the next revision of a standing rule. Both provider reply shapes express the reason for revision or merge as free-form text. Before implementing a publish guard for applicability, Core needs to decide how the reply represents the supported relation between the proposal and each consumed memory.
+### Applicability decision for Core review
+
+The current validators check cited evidence, Artifact identity, and explicit time qualifiers. In deterministic provider experiments, a structurally valid `revise` published a one-run exception as the next revision of a standing rule in per-candidate reconciliation, one-pass operations, and one-pass recheck. The publication test also covers a provider choosing to retain the exception separately and then revise the standing rule from the next release. It verifies stored identities, effective wording, Source references, and prior history in both configured modes.
+
+One option for Core review is to add an evidence-backed applicability decision for each target consumed by `revise` or `merge`, using the Source evidence and target identities already supplied to the model. When any target's applicability differs or remains uncertain, retain the active revisions and keep the independently supported proposal. Core needs to agree on the reply contract and how to handle existing prompt demonstrations and providers that emit the current shape.
+
+Per-candidate reconciliation and one-pass recheck already have an independent proposal. The initial one-pass operation constructs its proposal from the operation's final text, which can already combine existing memories. To preserve an independent proposal when the operation lacks support, that path needs a corrected reply or a retry through per-candidate extraction from the original authorized group.
 
 ## Acceptance and handoff
 
