@@ -29,6 +29,10 @@ GATEWAY=false
 GATEWAY_TARGET=""
 TEMP_DIR=""
 UV_BIN=""
+# The caller's PATH decides which pc a new terminal runs; the installer prepends its own directories.
+ORIGINAL_PATH=${PATH:-}
+REPLACE_PC=false
+PC_OCCUPIED=false
 GUIDE=https://powercontext.oceanbase.io/en/docs/get-started/quickstart/
 GATEWAY_GUIDE=https://powercontext.oceanbase.io/en/docs/operate/install-gateway/
 
@@ -47,7 +51,7 @@ usage() {
     cat <<'EOF'
 Install PowerContext on macOS or Linux. Python and uv need not be installed.
 
-Usage: bash install.sh [--version VERSION] [--index-url URL] [--host HOST]... [--no-hosts] [--gateway]
+Usage: bash install.sh [--version VERSION] [--index-url URL] [--host HOST]... [--no-hosts] [--gateway] [--replace-pc]
 
   --version VERSION  Exact package version, or latest (default: latest stable).
                      Integrations use the matching powercontext-vVERSION tag.
@@ -61,6 +65,8 @@ Usage: bash install.sh [--version VERSION] [--index-url URL] [--host HOST]... [-
   --gateway          Also install the matching standalone Gateway (pc-gateway)
                      beside the CLI. Requires --profile local, Linux glibc 2.28+
                      or macOS 15+.
+  --replace-pc       Replace a pc executable from another program in the uv
+                     executable directory (default: stop without installing).
   -h, --help         Show this help.
 
 Agent integration setup runs only for explicitly selected --host values.
@@ -102,6 +108,7 @@ parse_args() {
                 ;;
             --no-hosts) NO_HOSTS=true; shift ;;
             --gateway) GATEWAY=true; shift ;;
+            --replace-pc) REPLACE_PC=true; shift ;;
             -h|--help) usage; exit 0 ;;
             *) fail "Unknown option. Run bash install.sh --help." ;;
         esac
@@ -420,6 +427,57 @@ install_gateway() {
     printf 'Gateway installed: %s\n' "$reported"
 }
 
+first_pc_on_caller_path() {
+    local directory
+    local directories=()
+    IFS=: read -r -a directories <<< "$ORIGINAL_PATH"
+    for directory in "${directories[@]}"; do
+        if [[ -f "${directory:-.}/pc" && -x "${directory:-.}/pc" ]]; then
+            printf '%s\n' "${directory:-.}/pc"
+            return 0
+        fi
+    done
+    return 1
+}
+
+pc_belongs_to_powercontext() {
+    # uv links tool executables into the tool environment; any other file belongs to another program.
+    local target
+    [[ -L "$1" ]] || return 1
+    target=$(readlink "$1") || return 1
+    [[ "$target" == */powercontext/bin/pc ]]
+}
+
+check_pc_before_install() {
+    local tool_bin=$1
+    # A pc elsewhere on PATH does not conflict with uv; check_pc_after_install reports shadowing.
+    [[ -e "$tool_bin/pc" || -L "$tool_bin/pc" ]] || return 0
+    ! pc_belongs_to_powercontext "$tool_bin/pc" || return 0
+    PC_OCCUPIED=true
+    if [[ "$REPLACE_PC" == true ]]; then
+        printf 'Replacing %s from another program, as --replace-pc requested.\n' "$tool_bin/pc"
+        return 0
+    fi
+    # uv either refuses to install or, with --force, overwrites the file; stop before either happens.
+    fail "$tool_bin/pc already belongs to another program. PowerContext was not installed so that file is not overwritten. Rename or move it and run the installer again, or rerun with --replace-pc to replace it."
+}
+
+check_pc_after_install() {
+    local tool_bin=$1 reported first
+    # Releases without a pc executable, or a pc kept from another program, need no further note.
+    pc_belongs_to_powercontext "$tool_bin/pc" || return 0
+    if ! reported=$("$tool_bin/pc" --version) || [[ "$reported" != *"powercontext $VERSION)"* ]]; then
+        printf 'Note: %s did not report PowerContext %s; use the powercontext command.\n' "$tool_bin/pc" "$VERSION"
+        return 0
+    fi
+    # Without pc on the caller's PATH, the PATH instructions above already apply.
+    first=$(first_pc_on_caller_path) || return 0
+    if [[ ! "$first" -ef "$tool_bin/pc" ]]; then
+        printf 'Note: pc in a new terminal runs %s, another program earlier in PATH, not PowerContext.\n' "$first"
+        printf '  Use the powercontext command instead, or put %s before it in PATH.\n' "$tool_bin"
+    fi
+}
+
 resolve_latest_version() {
     # Restrict only PowerContext to stable releases; its dependencies may require betas.
     printf 'powercontext\n' >"$TEMP_DIR/release.in"
@@ -461,9 +519,13 @@ main() {
     check_index
     [[ -z "$INDEX_URL" ]] || export UV_DEFAULT_INDEX="$INDEX_URL"
 
+    check_pc_before_install "$("$UV_BIN" tool dir --bin)"
+
     local requirement='powercontext[cli,server]'
     [[ "$PROFILE" != client ]] || requirement='powercontext[cli]'
     local install_args=(tool install --python "$PYTHON_BIN" --no-python-downloads)
+    # Exact versions install without --force, and uv then refuses to replace another program's pc.
+    [[ "$PC_OCCUPIED" != true || "$VERSION" == latest ]] || install_args+=(--force)
     if [[ "$VERSION" == latest ]]; then
         resolve_latest_version
         # Older uv retains installed prereleases unless it resolves a fresh tool environment.
@@ -474,7 +536,7 @@ main() {
         # Verify the selected client package supports setup before replacing the installed tool.
         local probe_args=(tool run --isolated --python "$PYTHON_BIN" --no-python-downloads --from "$requirement")
         [[ -z "$INDEX_URL" ]] || probe_args+=(--default-index "$INDEX_URL")
-        "$UV_BIN" "${probe_args[@]}" powercontext setup --help >/dev/null ||
+        POWERCONTEXT_NO_DEPRECATION_NOTICE=1 "$UV_BIN" "${probe_args[@]}" powercontext setup --help >/dev/null ||
             fail "Client integration setup preflight failed. Check uv output, use --profile local, or omit --host."
     fi
     install_args+=("$requirement")
@@ -509,6 +571,7 @@ main() {
     else
         printf '  export PATH=%q:%q:"%s"\n' "$(dirname "$UV_BIN")" "$tool_bin" "\$PATH"
     fi
+    check_pc_after_install "$tool_bin"
 
     local gateway_status=0
     if [[ "$GATEWAY" == true ]]; then
@@ -521,8 +584,8 @@ main() {
         [[ -z "$ENV_FILE" ]] || setup_args+=(--env-file "$ENV_FILE")
         local agent
         for agent in "${HOSTS[@]}"; do
-            "$tool_bin/powercontext" "${setup_args[@]}" "$agent" --source oceanbase/powercontext \
-                --ref "powercontext-v$VERSION" || setup_status=$?
+            POWERCONTEXT_NO_DEPRECATION_NOTICE=1 "$tool_bin/powercontext" "${setup_args[@]}" "$agent" \
+                --source oceanbase/powercontext --ref "powercontext-v$VERSION" || setup_status=$?
         done
     fi
     if [[ "$PROFILE" == local ]]; then
