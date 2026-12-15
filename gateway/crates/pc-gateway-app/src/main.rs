@@ -29,6 +29,7 @@
 //! Core 解析目标并验证 enforced service 身份；任何探测失败都会拒绝启动。
 
 mod authentication;
+mod cache;
 mod capacity;
 mod codex_task_outcome_guidance;
 mod connection;
@@ -112,13 +113,29 @@ async fn main() {
     }
     if arguments.len() == 1 && (arguments[0] == "--help" || arguments[0] == "-h") {
         println!(
-            "Usage: pc-gateway [--version | --help | login <copilot|qwen|kimi> <new-credential-file>]\n\
+            "Usage: pc-gateway [--version | --help | cache [--json] | login <copilot|qwen|kimi> <new-credential-file>]\n\
              With no arguments, run the Gateway using PC_GATEWAY_* environment variables.\n\
+             cache reads local replay and upstream cache usage from PC_GATEWAY_LISTEN.\n\
              Configuration: https://powercontext.oceanbase.io/en/docs/operate/deploy-server/"
         );
         return;
     }
-    if !arguments.is_empty() {
+    if let [command, rest @ ..] = arguments.as_slice() {
+        if command == "cache" {
+            let json = match rest {
+                [] => false,
+                [option] if option == "--json" => true,
+                _ => {
+                    eprintln!("Usage: pc-gateway cache [--json]");
+                    std::process::exit(2);
+                }
+            };
+            if let Err(error) = cache::show(json).await {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         let result = match arguments.as_slice() {
             [command, provider, path] if command == "login" => {
                 match provider
