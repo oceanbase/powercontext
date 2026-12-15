@@ -75,6 +75,7 @@ powercontext server run --env-file /etc/powercontext/powercontext.env
 > 环境文件可能包含供应商凭据或 Bearer Token，请限制仅运维账号可读。
 
 - **配置模板与参数**：`config init` 生成不含模型的基础配置。完整推理配置见[启用提取与向量搜索](../get-started/configure-models.md)，全量参数见[配置选项](configuration.md)。
+- **OpenBLAS 线程默认值**：`server run` 和启动的 Artifact Worker 默认将 OpenBLAS 限制为单线程；若进程环境或环境文件中显式设置了 `OPENBLAS_NUM_THREADS`（或 `OMP_NUM_THREADS` 等 OpenBLAS 支持的变量），则以显式设置为准。导入 SDK 不会修改宿主进程环境。
 - **模型缺失提示**：未同时配置 generation 与 embedding 模型时，启动或安装输出会提示受影响的制品功能范围。
 
 ## 监听 Unix domain socket
@@ -225,6 +226,8 @@ PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
 - **插入位置与检查**：Responses 入口插在首条 `developer` 消息后（无则插在首条用户消息前）；Chat 入口追加至首条 `system` 消息（无则插在首条用户消息前）。指令文本作为缓存前缀的一部分经 Core 检查，与上下文注入相互独立。
 
 ### 流式回复
+
+向 `/gateway/v1/responses` 发送后台请求时，请省略 `stream` 或将其设为 `false`。同时设置 `background: true` 和 `stream: true` 时，Gateway 会在联系上游之前返回 HTTP 400。`queued` 或 `in_progress` 状态的响应不会生成已完成回合的 Source。
 
 默认情况下，Gateway 在回复完整且 `before_release` 准许之后才交付。流式客户端要等模型全部生成完，才一次收到整段流。
 

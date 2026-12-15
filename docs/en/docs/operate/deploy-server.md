@@ -85,6 +85,8 @@ powercontext server run --env-file /etc/powercontext/powercontext.env
 
 The file may contain provider credentials or a bearer token, so restrict it to the Server operator. For `server run`, process environment variables override same-named file values. `config init` creates a model-free base configuration; see [Enable extraction and vector search](../get-started/configure-models.md) when you need to add inference models and enable the full capability set. See [Configuration](configuration.md) for all configuration parameters and their defaults.
 
+At startup, `server run` and spawned Artifact Workers default OpenBLAS to one thread. An explicit `OPENBLAS_NUM_THREADS` (or an OpenBLAS setting such as `OMP_NUM_THREADS`) takes precedence. Importing the SDK does not change the host process environment. If an embedding application loads OpenBLAS during child bootstrap, configure its thread count before that import.
+
 Whether the Server runs in the foreground, in Docker, or as a personal service, startup or installation output warns that missing models may affect some artifact features and links to the [configuration reference](https://powercontext.oceanbase.io/en/docs/reference/configuration/). The notice is omitted when both generation and embedding models are configured.
 
 ## Listen on a Unix domain socket
@@ -227,6 +229,8 @@ The gateway adds a built-in cost-guidance instruction (S) to every request on th
 On Responses, the text becomes the first content block of the developer message that follows the client's first developer message, which is where Codex places its own `developer_instructions`. Without such a message, the gateway inserts a new developer message after the client's first developer message, or before the first user message when the request has no developer message. On Chat, the gateway appends the guidance to the first system message, or inserts a system message before the first user message. The text is identical on every request, so it stays part of the cached prefix. Core checks it as part of the final request like any other request text. It is independent of context injection, capture, and replay.
 
 ### Streamed replies
+
+For a background request on `/gateway/v1/responses`, omit `stream` or set it to `false`. Combining `background: true` with `stream: true` returns HTTP 400 before the Gateway contacts the provider. A `queued` or `in_progress` response creates no completed-turn Source.
 
 By default the gateway releases a reply only after it is complete and `before_release` has allowed it, so a streaming client receives the whole stream at once when the model has finished.
 

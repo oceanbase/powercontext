@@ -18,6 +18,7 @@ Scope 统一管理 Source、Artifact 和 Candidate。Source 负责保存原始�
 | 先理解边界、角色和部署关系 | 架构与职责 | [架构与职责](architecture.md) |
 | 隔离项目并控制访问范围 | Scope | [Scope 与访问控制](scopes-and-access.md) |
 | 保存原始证据或外部材料引用 | Source | [Sources 与采集](sources.md)、[从文本文件采集](ingest-text-files-with-opendal.md) |
+| 导入文档、检索文档内容并核对命中来源 | 知识库插件 | [知识库插件](knowledge-base.md) |
 | 读取制品版本并选择写入方式 | Artifact | [Artifact](artifacts.md) |
 | 查找相关的当前制品并配置 Topic 或 Atomic 融合 | Artifact 检索 | [检索 Artifact](search-artifacts.md)、[融合算法与参数](search-fusion.md) |
 | 保存和召回长期事实、决定与约束 | Memory | [Memory 与上下文](memory-and-context.md) |

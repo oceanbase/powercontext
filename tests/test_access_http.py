@@ -1263,6 +1263,49 @@ def test_artifact_search_uses_path_scope_permission_without_unrelated_owner_chec
     asyncio.run(scenario())
 
 
+def test_enforced_access_reports_generation_body_shape_errors() -> None:
+    async def scenario() -> None:
+        async with SQLiteProfile.open(SQLiteConfig(), tables=ACCESS_TABLES) as profile:
+            repository = RelationalAccessRepository(profile.database)
+            await _seed_admin(repository)
+            service = AccessControlService(
+                BuiltinAuthorizationProvider(repository),
+                relationships=repository,
+                audit=repository,
+            )
+            app = _app(service, principal=ADMIN, token="admin-token")  # noqa: S106 - test credential.
+            async with _client(app) as client:
+                for payload, location in (
+                    (
+                        {
+                            "scope_id": "scope-a",
+                            "source_refs": [],
+                            "artifact_refs": [],
+                            "target": {"kind": "experience", "scope_id": "scope-a"},
+                        },
+                        ["body", "target", "family"],
+                    ),
+                    (
+                        {
+                            "scope_id": "scope-a",
+                            "source_refs": [],
+                            "artifact_refs": [
+                                {"family": "experience", "artifact_id": "artifact-a", "revision": 1, "kind": "x"}
+                            ],
+                        },
+                        ["body", "artifact_refs", 0, "kind"],
+                    ),
+                ):
+                    response = await client.post("/v1/experience/generate", headers=_auth("admin-token"), json=payload)
+
+                    assert response.status_code == 422, response.text
+                    body = response.json()
+                    assert body["error"]["code"] == "invalid_request"
+                    assert any(error["loc"] == location for error in body["error"]["details"]["errors"])
+
+    asyncio.run(scenario())
+
+
 def _app(service: AccessControlService, *, principal: PrincipalRef, token: str, application=None):
     provider = StaticBearerAuthenticationProvider(token, principal)
     return create_app(

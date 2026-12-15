@@ -143,7 +143,8 @@ On completion, `duration_ms` measures the supervisor attempt separately from que
 These are execution diagnostics, not counts of newly published Artifacts.
 
 `error_category` is absent when not applicable. Its vocabulary is `authentication`, `authorization`, `configuration`,
-`rate_limit`, `dependency`, `timeout`, `not_found`, `conflict`, `invalid_request`, `internal`, `cancelled`, and `blocked`.
+`rate_limit`, `dependency`, `unavailable`, `timeout`, `not_found`, `conflict`, `invalid_request`, `internal`, `cancelled`, and `blocked`.
+A database connection failure with code `storage_connection_unavailable` uses category `unavailable`.
 Server spans use the same vocabulary in `powercontext.error.category`; each boundary classifies its own observed result.
 Existing diagnostic codes remain available for more specific investigation.
 Supervisor worker and wait spans preserve the child's bounded failure category across the process boundary.
@@ -653,10 +654,27 @@ completion events with available event duration, queue wait, worker identity and
 its trace. Links and logs still require `service_target` to match the Prometheus `instance`. Missing logs or traces remain
 an evidence gap; an ID alone does not establish sampling, export or retention as the cause.
 
-Worker failure codes preserve `access_denied`, `access_identity_required` and `access_unavailable` across the child
-boundary. Denial is classified as `authorization`; missing identity as `authentication`; unavailable authorization as
-`dependency`. They carry no Principal, binding, exception message or credential. Generic failures remain
-`processing_failed`. Per-Scope retry diagnostics in the statistics API are local observations, not durable audit history;
+The worker passes these access and database error codes to the supervisor without a Principal, binding,
+exception message or credential. Unclassified failures use `processing_failed`.
+
+| `error_code` | `error_category` |
+| --- | --- |
+| `access_denied`, `database_access_denied` | `authorization` |
+| `access_identity_required` | `authentication` |
+| `access_unavailable`, `target_identity_unavailable` | `dependency` |
+| `storage_lock_contention` | `conflict` |
+| `storage_connection_unavailable` | `unavailable` |
+| `domain_validation_failed`, `projection_verification_failed` | `internal` |
+
+A failed or lost database connection is `unavailable`. An unavailable authorization service or an unverifiable
+database identity is a `dependency` failure.
+
+For the Memory family, `GET /v1/capabilities` reports the latest observed failure in
+`extraction.observation.last_failure`. Its `code` can be any of the six database error codes above.
+Use `stage` to distinguish worker execution, supervision, lease renewal and Scope discovery.
+A later success does not clear this historical observation.
+
+Per-Scope retry diagnostics in the statistics API are local observations, not durable audit history;
 see [Scope and business dashboards](reference-observability-stack.md#scope-and-business-dashboards).
 
 `last_error_worker_id` identifies the failed execution. Optional `last_error_trace_id` reuses that execution's existing
@@ -681,7 +699,9 @@ missing sample must not be interpreted as zero failures. Do not sum process snap
 ### Worker execution traces and integration coverage
 
 With tracing enabled and `tracing-otlp` installed, Server-composed workers capture only W3C `traceparent`/`tracestate`
-when launched. Each child creates its own provider/resource, joins that supervisor execution, and instruments its real
+at each dispatch. With `POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE=true` on Linux, a child keeps its provider and
+resource until retirement. Each assignment replaces the previous trace context, including when no parent is present.
+Spans can be exported in batches across assignments. Each execution joins its own supervisor trace and instruments its real
 family or Topic Memory model composition. Memory processing includes the existing commit stages; Topic Memory adds
 `topic_memory.prepare` and `topic_memory.commit`. Explicit Dream dispatch — including the Topic Memory dream branch —
 runs under the same child span and shares the same model instrumentation, so instrumented model spans appear for both. The child `artifact_processing.worker.execute` span describes a child
