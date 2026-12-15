@@ -635,3 +635,36 @@ def test_status_never_prints_secrets(
         assert secret not in text
     assert json_output["gateway"]["core_base"] == core.url
     assert json_output["gateway"]["target_binding"] == {"value": "invalid", "source": "env"}
+
+
+@pytest.mark.parametrize("content", ["{not json", "[]", "", '{"gateway": "../../etc/passwd"}'])
+def test_a_damaged_state_file_is_reported_instead_of_looking_unconfigured(
+    manager: FakeServiceManager, tmp_path: Path, content: str
+) -> None:
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "state.json").write_text(content)
+
+    code, report = _status()
+
+    assert code == 1
+    assert report["ok"] is False
+    assert any("state.json" in notice for notice in report["notices"])
+    _text_code, text = _text()
+    assert "action    run `pc gateway --baseurl URL --apikey -` again" in text
+
+
+def test_a_pointer_to_a_missing_revision_is_reported_with_the_newest_backup(
+    manager: FakeServiceManager, tmp_path: Path
+) -> None:
+    revisions = tmp_path / "config" / "revisions"
+    revisions.mkdir(parents=True)
+    backup = revisions / "gateway-0123456789abcdef.env"
+    backup.write_text("PC_GATEWAY_LISTEN=127.0.0.1:18791\n")
+    (tmp_path / "config" / "state.json").write_text('{"gateway": "gateway-fedcba9876543210.env", "version": 1}')
+
+    code, report = _status()
+
+    assert code == 1
+    assert any("gateway-fedcba9876543210.env" in notice and "missing" in notice for notice in report["notices"])
+    _text_code, text = _text()
+    assert str(backup) in text

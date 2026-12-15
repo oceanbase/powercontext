@@ -198,10 +198,13 @@ class StatusReport:
     core: CoreReport
     gateway: GatewayReport
     notices: tuple[str, ...]
+    # Set when state.json is damaged or names a revision that is gone: settings were lost, not never written.
+    state_recovery: str | None = None
 
     @property
     def exit_code(self) -> ExitCode:
-        return max(self.core.problem, self.gateway.problem)
+        state = ExitCode.UNHEALTHY if self.state_recovery is not None else ExitCode.OK
+        return max(self.core.problem, self.gateway.problem, state)
 
     def as_json(self) -> dict[str, object]:
         return {
@@ -244,7 +247,17 @@ def collect_status(environ: Mapping[str, str] | None = None) -> StatusReport:
             f"the Gateway connects to Core at {gateway.core_base}, but Core is at {core.endpoint.url}; "
             f"update {endpoints.GATEWAY_CORE_BASE_ENV} in {paths.gateway_env_path()}"
         )
-    return StatusReport(client_only=client_only, core=core, gateway=gateway, notices=tuple(notices))
+    state_recovery = None
+    problems = paths.state_problems()
+    if problems:
+        notices.extend(f"{problem}; the settings shown are fallbacks" for problem in problems)
+        backup = paths.newest_backup("gateway")
+        state_recovery = "run `pc gateway --baseurl URL --apikey -` again to rebuild the settings" + (
+            f" (the newest backup on disk is {backup})" if backup is not None else ""
+        )
+    return StatusReport(
+        client_only=client_only, core=core, gateway=gateway, notices=tuple(notices), state_recovery=state_recovery
+    )
 
 
 def _server_role_installed() -> bool:
@@ -499,7 +512,7 @@ def _inspect_gateway(env_path: Path, environ: Mapping[str, str], notices: list[s
     core_base = endpoints.display_url(core_base_setting) if core_base_setting else None
     binding = _target_binding(environ, gateway_env)
 
-    state, model_ready, detail = _probe_gateway(endpoint.url)
+    state, model_ready, detail = probe_gateway(endpoint.url)
     recovery = None
     if state is GatewayState.NOT_RUNNING and not configured:
         state = GatewayState.NOT_CONFIGURED
@@ -531,7 +544,9 @@ def _target_binding(environ: Mapping[str, str], gateway_env: Mapping[str, str]) 
     return None
 
 
-def _probe_gateway(url: str) -> tuple[GatewayState, bool | None, str | None]:
+def probe_gateway(url: str) -> tuple[GatewayState, bool | None, str | None]:
+    """Tell pc-gateway apart from nothing or another program on ``url``; also reports ``model_ready``."""
+
     parsed = urlsplit(url)
     host, port = parsed.hostname, parsed.port
     if host is None or port is None:
@@ -585,7 +600,7 @@ def render_text(report: StatusReport) -> str:
     lines.append(f"config    {paths.config_dir()}")
     lines.append(f"data      {paths.data_dir()}")
     lines.extend(f"note      {notice}" for notice in report.notices)
-    actions = [action for action in (core.recovery_action, gateway.recovery_action) if action]
+    actions = [action for action in (core.recovery_action, gateway.recovery_action, report.state_recovery) if action]
     lines.extend(f"action    {action}" for action in actions)
     if not actions:
         lines.append("action    -")
@@ -645,6 +660,7 @@ __all__ = [
     "Readiness",
     "StatusReport",
     "collect_status",
+    "probe_gateway",
     "register",
     "render_text",
     "status",
