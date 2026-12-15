@@ -94,6 +94,13 @@ pub enum ActionTarget {
         title: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<crate::domain::Channel>,
+        /// The person who asked for the issue. The result notification mentions them, and a topic
+        /// group has no other way to know who is waiting for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        requester: Option<String>,
+        /// Whether the request was written in English; the status notifications follow it.
+        #[serde(default)]
+        english: bool,
     },
     GithubComment {
         repository: String,
@@ -434,6 +441,8 @@ mod tests {
                 repository: "oceanbase/powercontext".to_string(),
                 title: "startup fails after upgrade".to_string(),
                 origin: None,
+                requester: None,
+                english: false,
             },
             "body",
             Utc::now(),

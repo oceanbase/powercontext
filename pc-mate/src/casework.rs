@@ -86,23 +86,24 @@ impl Workflow {
         for action in self.store.outstanding_issue_results()? {
             let ActionTarget::GithubIssue {
                 origin: Some(origin),
+                requester,
+                english,
                 ..
             } = &action.target
             else {
                 continue;
             };
-            let text = match action.status {
-                ActionStatus::Sent => match &action.remote_id {
-                    Some(url) => format!("GitHub Issue 已创建：{url}"),
-                    None => "GitHub 已确认创建 Issue，但未返回链接。".to_string(),
-                },
-                ActionStatus::Failed => "创建 GitHub Issue 失败，等待维护者处理。".to_string(),
-                ActionStatus::Unknown => "GitHub Issue 创建结果未知，等待维护者核对。".to_string(),
-                ActionStatus::Cancelled => "GitHub Issue 建单请求已撤回。".to_string(),
-                _ => continue,
+            let text = issue_result_text(action.status, action.remote_id.as_deref(), *english);
+            let Some(text) = text else {
+                continue;
             };
             let result = source
-                .reply_issue_result(origin, &action.id, &text)
+                .reply_issue_result(
+                    origin,
+                    requester.as_deref().unwrap_or(""),
+                    &action.id,
+                    &text,
+                )
                 .await
                 .and_then(|_| self.store.record_notice(&action, "issue-result"));
             if let Err(error) = result {
@@ -148,6 +149,33 @@ fn approval_message(action: &PendingAction) -> String {
 /// can be approved that the reviewer could not read.
 const MAX_APPROVAL_TEXT_CHARS: usize = 6000;
 
+/// The result notification for a creation attempt, in the language the request was written in.
+fn issue_result_text(
+    status: ActionStatus,
+    remote_id: Option<&str>,
+    english: bool,
+) -> Option<String> {
+    Some(match status {
+        ActionStatus::Sent => match (remote_id, english) {
+            (Some(url), true) => format!("GitHub issue created: {url}"),
+            (Some(url), false) => format!("GitHub Issue 已创建：{url}"),
+            (None, true) => "GitHub confirmed the issue, but returned no link.".to_string(),
+            (None, false) => "GitHub 已确认创建 Issue，但未返回链接。".to_string(),
+        },
+        ActionStatus::Failed if english => {
+            "Creating the GitHub issue failed. A maintainer will check it.".to_string()
+        }
+        ActionStatus::Failed => "创建 GitHub Issue 失败，等待维护者处理。".to_string(),
+        ActionStatus::Unknown if english => {
+            "The GitHub issue result is unknown. A maintainer will verify it.".to_string()
+        }
+        ActionStatus::Unknown => "GitHub Issue 创建结果未知，等待维护者核对。".to_string(),
+        ActionStatus::Cancelled if english => "The GitHub issue request was withdrawn.".to_string(),
+        ActionStatus::Cancelled => "GitHub Issue 建单请求已撤回。".to_string(),
+        _ => return None,
+    })
+}
+
 /// The text of an action, bounded so the reviewer can read all of it.
 pub fn bounded_action_text(text: &str) -> String {
     if text.chars().count() <= MAX_APPROVAL_TEXT_CHARS {
@@ -161,4 +189,31 @@ pub fn bounded_action_text(text: &str) -> String {
 #[derive(Debug, Clone, Default)]
 pub struct SiteCacheRefresh {
     pub warnings: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_result_notification_follows_the_request_language() {
+        let url = Some("https://example.test/issues/1");
+        assert_eq!(
+            issue_result_text(ActionStatus::Sent, url, true).as_deref(),
+            Some("GitHub issue created: https://example.test/issues/1")
+        );
+        assert_eq!(
+            issue_result_text(ActionStatus::Sent, url, false).as_deref(),
+            Some("GitHub Issue 已创建：https://example.test/issues/1")
+        );
+        assert_eq!(
+            issue_result_text(ActionStatus::Failed, None, true).as_deref(),
+            Some("Creating the GitHub issue failed. A maintainer will check it.")
+        );
+        assert_eq!(
+            issue_result_text(ActionStatus::Unknown, None, false).as_deref(),
+            Some("GitHub Issue 创建结果未知，等待维护者核对。")
+        );
+        assert_eq!(issue_result_text(ActionStatus::Pending, None, true), None);
+    }
 }

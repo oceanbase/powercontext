@@ -2807,6 +2807,8 @@ printf '%s' '{"code":0}'
                 repository: "oceanbase/powercontext".to_string(),
                 title: "Fix startup".to_string(),
                 origin: None,
+                requester: None,
+                english: false,
             },
             "body",
             Utc::now(),
@@ -2865,6 +2867,8 @@ printf '%s' '{"code":0}'
                 repository: "oceanbase/powercontext".into(),
                 title: "Fix startup".into(),
                 origin: None,
+                requester: None,
+                english: false,
             },
             "body",
             Utc::now(),
@@ -3174,6 +3178,108 @@ printf '%s\n%s\n' "$*" "$body" >> feishu.log
         assert_eq!(action.remote_id.as_deref(), Some(issue_url));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_resolved_conversation_still_drafts_a_new_english_issue_request() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut settings = settings_in(&temp);
+        settings.github.enabled = true;
+        settings.github.repository = "oceanbase/powercontext".into();
+        settings.github.write_mode = crate::config::GithubWriteMode::Approved;
+        settings.feishu.enabled = true;
+        settings.feishu.allowed = vec!["ou_alice".into(), "ou_maintainer".into()];
+        settings.feishu.maintainers = vec!["ou_maintainer".into()];
+        let cli = temp.path().join("lark-cli");
+        std::fs::write(
+            &cli,
+            r#"#!/bin/sh
+body=$(cat)
+printf '%s\n' "$body" >> feishu.log
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        settings.feishu.cli = cli.to_string_lossy().into_owned();
+        settings.feishu.approval_chat = "oc_approvals".into();
+        settings.triage.mode = IntentMode::Response;
+        settings.supervisor.batch_window_seconds = 0;
+        let mut app = App::with_runner(
+            settings,
+            Arc::new(StubRunner {
+                calls: Arc::new(AtomicUsize::new(0)),
+                answer: r#"{"category":"feature_request","decision":"file_issue","title":"Read Feishu screenshots","issueBody":"Support screenshot feedback in Feishu.","reply":"I will create an issue."}"#.into(),
+            }),
+        )
+        .unwrap();
+        let trigger = InboundEvent::feishu(
+            "oc_feedback",
+            "om_request",
+            "ou_alice",
+            "create an issue for screenshot support",
+            Utc::now(),
+            false,
+            true,
+            None,
+            Some("om_root".into()),
+            None,
+        );
+        // The conversation already has a resolved case. A new report must reopen it instead of
+        // being refused, and the earlier resolution stays readable.
+        let key = crate::case::case_key(&trigger.channel);
+        let now = Utc::now();
+        let mut case = Case::new(&key, now);
+        case.transition(crate::case::CaseState::Investigating, None, now)
+            .unwrap();
+        case.resolve(
+            Confirmation {
+                confirmer: "ou_maintainer".into(),
+                confirmed_at: now,
+                verification: "1.6.0 / linux-amd64".into(),
+                statement: "the earlier problem is fixed".into(),
+                evidence: "https://example.test/messages/1".into(),
+                case_version: case.version,
+            },
+            now,
+        )
+        .unwrap();
+        app.store().save_case(&case).unwrap();
+
+        assert!(app.process_trigger_result(trigger.clone()).await.unwrap());
+        app.supervisor.tick().await.unwrap();
+
+        let reopened = app.store().load_case(&key).unwrap().expect("case");
+        assert_eq!(reopened.state, crate::case::CaseState::Investigating);
+        assert_eq!(reopened.confirmations.len(), 1);
+        let actions = app.store.open_actions().unwrap();
+        assert_eq!(actions.len(), 1);
+        let ActionTarget::GithubIssue {
+            requester, english, ..
+        } = &actions[0].target
+        else {
+            panic!("an issue draft is the pending action");
+        };
+        assert_eq!(requester.as_deref(), Some("ou_alice"));
+        assert!(*english, "the request language is kept with the action");
+        let replies = app.supervisor.pending_replies();
+        assert_eq!(replies.len(), 1);
+        assert!(replies[0].text.contains("waits for approval"));
+
+        let mut failed = actions[0].clone();
+        failed.mark_failed(Utc::now());
+        app.store().save_action(&failed).unwrap();
+        app.workflow.deliver_issue_results().await.unwrap();
+        let log = std::fs::read_to_string(temp.path().join("feishu.log")).unwrap();
+        let payload: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        let content = payload["content"].as_str().unwrap();
+        assert!(content.contains("Creating the GitHub issue failed"));
+        assert!(
+            content.contains("ou_alice"),
+            "the result mentions the person who asked"
+        );
+    }
+
     #[tokio::test]
     async fn an_answered_question_leaves_a_case_that_can_be_resolved() {
         let temp = tempfile::tempdir().unwrap();
@@ -3443,6 +3549,8 @@ printf '%s\n%s\n' "$*" "$body" >> feishu.log
                 repository: "oceanbase/powercontext".to_string(),
                 title: "Fix startup".to_string(),
                 origin: None,
+                requester: None,
+                english: false,
             },
             "body",
             now,
@@ -3536,6 +3644,8 @@ printf '%s\n%s\n' "$*" "$body" >> feishu.log
                 repository: "oceanbase/powercontext".to_string(),
                 title: "Fix startup".to_string(),
                 origin: None,
+                requester: None,
+                english: false,
             },
             "body",
             Utc::now(),

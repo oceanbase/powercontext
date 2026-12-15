@@ -153,10 +153,13 @@ impl FeishuSource {
     pub async fn reply_issue_result(
         &self,
         channel: &crate::domain::Channel,
+        requester: &str,
         id: &str,
         text: &str,
     ) -> Result<Option<String>> {
-        self.reply_to_message(channel, id, "", text, channel.thread_id.is_some())
+        // The person who asked is mentioned, as an ordinary group reply does. A topic group would
+        // otherwise get an unaddressed status message that nobody connects to their request.
+        self.reply_to_message(channel, id, requester, text, channel.thread_id.is_some())
             .await
     }
 

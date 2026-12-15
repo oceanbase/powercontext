@@ -693,8 +693,14 @@ impl Supervisor {
         verdict: &IntentVerdict,
         strength: AuthorityLevel,
     ) -> Result<String> {
+        let english = crate::reply_language::is_english(trigger.command_text());
         if trigger.source != Source::Feishu || strength != AuthorityLevel::Explicit {
-            return Ok("请由配置的飞书用户直接向 PC Mate 提交建单请求。".into());
+            return Ok(if english {
+                "Ask a configured Feishu user to submit the issue request to PC Mate directly."
+                    .into()
+            } else {
+                "请由配置的飞书用户直接向 PC Mate 提交建单请求。".into()
+            });
         }
         if !matches!(
             verdict.category,
@@ -703,7 +709,12 @@ impl Supervisor {
             || verdict.title.trim().is_empty()
             || verdict.issue_body.trim().is_empty()
         {
-            return Ok("缺少可提交的 Issue 标题或正文。请补充要跟踪的问题和期望行为。".into());
+            return Ok(if english {
+                "The Issue title or body is missing. Add the problem to track and the expected behavior."
+                    .into()
+            } else {
+                "缺少可提交的 Issue 标题或正文。请补充要跟踪的问题和期望行为。".into()
+            });
         }
         if !self.settings.github.enabled
             || self.settings.github.write_mode != GithubWriteMode::Approved
@@ -711,7 +722,12 @@ impl Supervisor {
             || self.settings.approval_chat().is_none()
             || self.settings.feishu.maintainers.is_empty()
         {
-            return Ok("未提交建单审批。请管理员检查 GitHub 审批写入和飞书维护者配置。".into());
+            return Ok(if english {
+                "The issue was not submitted for approval. Ask an administrator to check the GitHub approval write path and the Feishu maintainer configuration."
+                    .into()
+            } else {
+                "未提交建单审批。请管理员检查 GitHub 审批写入和飞书维护者配置。".into()
+            });
         }
         let id = format!(
             "act-feishu-issue-{}",
@@ -720,12 +736,15 @@ impl Supervisor {
         if self.store.load_action(&id)?.is_none() {
             let now = Utc::now();
             let key = case_key(&trigger.channel);
-            let case = self
+            let mut case = self
                 .store
                 .load_case(&key)?
                 .unwrap_or_else(|| Case::new(&key, now));
             if case.is_terminal() {
-                return Ok("这个问题已标记为解决。若问题重现，请重新报告。".into());
+                // A resolved case reopens when the same person reports again. Reusing the
+                // conversation's case keeps the earlier resolution and its confirmations readable
+                // instead of refusing a new, unrelated request for the rest of the conversation.
+                case.transition(crate::case::CaseState::Investigating, None, now)?;
             }
             let action = PendingAction::new(
                 &id,
@@ -735,13 +754,19 @@ impl Supervisor {
                     repository: self.settings.github.repository.clone(),
                     title: truncate_chars(verdict.title.trim(), 120),
                     origin: Some(trigger.channel.clone()),
+                    requester: Some(trigger.actor.clone()),
+                    english,
                 },
                 bounded_action_text(verdict.issue_body.trim()),
                 now,
             );
             self.store.commit_case_and_action(&case, Some(&action))?;
         }
-        Ok(format!("GitHub Issue 草稿已保存，待审批（`{id}`）。"))
+        Ok(if english {
+            format!("The GitHub Issue draft is saved and waits for approval (`{id}`).")
+        } else {
+            format!("GitHub Issue 草稿已保存，待审批（`{id}`）。")
+        })
     }
 
     /// Open the case a work_item belongs to.

@@ -59,9 +59,12 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS idx_events_status ON events (status, reserved_at);
 
 CREATE TABLE IF NOT EXISTS approval_notices (
-    action_id TEXT PRIMARY KEY,
+    action_id TEXT NOT NULL,
     action_updated_at TEXT NOT NULL,
-    chat TEXT NOT NULL
+    chat TEXT NOT NULL,
+    -- The approval request and the creation result are different deliveries for the same action.
+    -- Keying by the action alone let one receipt overwrite the other, so both kept being retried.
+    PRIMARY KEY (action_id, chat)
 );
 
 CREATE TABLE IF NOT EXISTS command_replies (
@@ -295,6 +298,7 @@ impl Store {
         conn.execute_batch(SCHEMA)
             .with_context(|| format!("apply schema to {}", path.display()))?;
         ensure_pending_action_columns(&conn)?;
+        ensure_approval_notice_key(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -304,6 +308,7 @@ impl Store {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
         ensure_pending_action_columns(&conn)?;
+        ensure_approval_notice_key(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -1048,6 +1053,38 @@ fn ensure_pending_action_columns(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn ensure_approval_notice_key(conn: &Connection) -> Result<()> {
+    // The first schema keyed a receipt by `action_id` alone. An existing database keeps that table,
+    // so rebuild it once with the composite key the two deliveries need.
+    let mut statement = conn.prepare("PRAGMA table_info(approval_notices)")?;
+    let mut rows = statement.query([])?;
+    let mut key_columns = 0;
+    while let Some(row) = rows.next()? {
+        let position: i64 = row.get(5)?;
+        if position > 0 {
+            key_columns += 1;
+        }
+    }
+    drop(rows);
+    drop(statement);
+    if key_columns >= 2 {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "CREATE TABLE approval_notices_composite (
+            action_id TEXT NOT NULL,
+            action_updated_at TEXT NOT NULL,
+            chat TEXT NOT NULL,
+            PRIMARY KEY (action_id, chat)
+         );
+         INSERT OR REPLACE INTO approval_notices_composite(action_id, action_updated_at, chat)
+            SELECT action_id, action_updated_at, chat FROM approval_notices;
+         DROP TABLE approval_notices;
+         ALTER TABLE approval_notices_composite RENAME TO approval_notices;",
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1310,6 +1347,8 @@ mod tests {
                 repository: "oceanbase/powercontext".to_string(),
                 title: "startup fails after upgrade".to_string(),
                 origin: None,
+                requester: None,
+                english: false,
             },
             "body",
             now,
@@ -1334,6 +1373,81 @@ mod tests {
     }
 
     #[test]
+    fn approval_and_result_receipts_are_recorded_independently() {
+        use crate::approvals::{ActionTarget, PendingAction};
+        use chrono::Duration;
+        let store = Store::open_in_memory().unwrap();
+        let now = Utc::now();
+        let case = Case::new("feishu:oc_group#om_root", now);
+        let mut action = PendingAction::new(
+            "act-feishu-issue-1",
+            &case.id,
+            1,
+            ActionTarget::GithubIssue {
+                repository: "oceanbase/powercontext".to_string(),
+                title: "t".to_string(),
+                origin: Some(crate::domain::Channel::feishu("oc_group", "om_root", false)),
+                requester: Some("ou_alice".to_string()),
+                english: false,
+            },
+            "body",
+            now,
+        );
+        store.commit_case_and_action(&case, Some(&action)).unwrap();
+        let failed_at = now + Duration::seconds(1);
+        action.mark_failed(failed_at);
+        store.save_action(&action).unwrap();
+        store.record_notice(&action, "issue-result").unwrap();
+        assert!(store.outstanding_issue_results().unwrap().is_empty());
+        store.record_notice(&action, "oc_approvals").unwrap();
+        // The approval receipt must not overwrite the result receipt, or the result is delivered
+        // again on every poll after it succeeded.
+        assert!(store.outstanding_issue_results().unwrap().is_empty());
+        assert!(store
+            .outstanding_notices("oc_approvals")
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn an_existing_single_key_notice_table_is_rebuilt_for_two_receipts() {
+        use crate::approvals::{ActionTarget, PendingAction};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE approval_notices (
+                    action_id TEXT PRIMARY KEY,
+                    action_updated_at TEXT NOT NULL,
+                    chat TEXT NOT NULL
+                 );",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let now = Utc::now();
+        let action = PendingAction::new(
+            "act-feishu-issue-2",
+            "CASE-2",
+            1,
+            ActionTarget::GithubIssue {
+                repository: "oceanbase/powercontext".to_string(),
+                title: "t".to_string(),
+                origin: None,
+                requester: None,
+                english: false,
+            },
+            "body",
+            now,
+        );
+        store.record_notice(&action, "oc_approvals").unwrap();
+        store
+            .record_notice(&action, "issue-result")
+            .expect("the rebuilt table keys a receipt by the destination as well");
+    }
+
+    #[test]
     fn only_unfinished_actions_are_reported_after_a_restart() {
         use crate::approvals::{ActionTarget, PendingAction};
         let store = Store::open_in_memory().unwrap();
@@ -1342,6 +1456,8 @@ mod tests {
             repository: "oceanbase/powercontext".to_string(),
             title: "t".to_string(),
             origin: None,
+            requester: None,
+            english: false,
         };
         let mut sent = PendingAction::new("act_sent", "CASE-1", 1, target.clone(), "sent", now);
         let token = sent.token();
@@ -1381,6 +1497,8 @@ mod tests {
             repository: "oceanbase/powercontext".to_string(),
             title: "startup fails".to_string(),
             origin: None,
+            requester: None,
+            english: false,
         };
         let pending = PendingAction::new("act_p", "CASE-1", 1, target.clone(), "waiting", now);
         store.save_action(&pending).unwrap();

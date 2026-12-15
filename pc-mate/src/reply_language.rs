@@ -36,6 +36,14 @@ pub fn needs_review(request: &str, reply: &str) -> bool {
     matches!((script(request), script(reply)), (Some(left), Some(right)) if left != right)
 }
 
+/// Whether a request is written in Latin script, which this deployment answers in English.
+///
+/// Only status notifications that the model does not write use this; a conversational answer keeps
+/// the model's own language decision.
+pub fn is_english(text: &str) -> bool {
+    matches!(script(text), Some(Script::Latin))
+}
+
 /// A link contains no language signal; use only an earlier message by the same participant.
 pub(crate) fn link_clarification_from_context(text: &str) -> Option<&'static str> {
     match script(text) {

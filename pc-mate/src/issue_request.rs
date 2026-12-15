@@ -60,11 +60,11 @@ pub fn parse(text: &str) -> Option<Result<IssueRequest, &'static str>> {
         "createanissue",
         "/issue",
     ];
-    if !commands.iter().any(|prefix| command.starts_with(prefix)) {
-        return None;
-    }
+    // Only the command itself is a structured request. A sentence that merely starts with those
+    // words ("create an issue for screenshot support") is a natural-language request, which the
+    // triage flow answers with a draft instead of being consumed by this parser.
     if !commands.contains(&command) {
-        return Some(Err(help));
+        return None;
     }
     let rest = lines.collect::<Vec<_>>().join("\n");
     let Some((title_line, body)) = rest.split_once('\n') else {
@@ -120,7 +120,8 @@ mod tests {
         assert!(parse("请帮我创建一个 issue\n标题：故障\n内容：错误")
             .unwrap()
             .is_ok());
-        assert!(parse("帮我创建 issue 标题：故障").unwrap().is_err());
+        assert!(parse("帮我创建 issue 标题：故障").is_none());
+        assert!(parse("create an issue for screenshot support").is_none());
         assert_eq!(
             parse("create issue\nTitle: Failure\nBody: Details")
                 .unwrap()
