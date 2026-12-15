@@ -33,6 +33,7 @@ from powercontext.builtin.artifacts.atomic_memory.temporal import (
     source_time_literals,
     text_time_literals,
 )
+from powercontext.builtin.artifacts.generation import SourceGuide, shared_evidence_guide
 from powercontext.builtin.artifacts.search import analyze_text
 from powercontext.builtin.inference import InvalidInferenceOutputError
 from powercontext.builtin.processing_diagnostics import (
@@ -122,6 +123,7 @@ class AtomicMemoryReconciliationInput(BaseModel):
     # candidate from the same Sources repeats, so a provider's prompt cache can reuse them; the proposal and the
     # related items change with each request and follow.
     evidence: tuple[AtomicMemoryReconciliationEvidence, ...]
+    shared_sources: SourceGuide = Field(default_factory=shared_evidence_guide)
     proposal: AtomicMemoryComparisonItem
     related: tuple[AtomicMemoryComparisonItem, ...]
 

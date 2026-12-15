@@ -31,6 +31,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from powercontext.builtin.artifacts.generation import SharedSourceGuide, SourceGuide
 from powercontext.builtin.artifacts.profile.models import (
     PROFILE_ARTIFACT_ID,
     PROFILE_SOURCE_WINDOW_BINDING,
@@ -78,6 +79,7 @@ if TYPE_CHECKING:
 class ProfileGenerationInput(BaseModel):
     previous_content: str | None
     sources: tuple[str, ...]
+    shared_sources: SourceGuide = None
 
 
 class ProfileGenerationOutput(BaseModel):
@@ -139,10 +141,12 @@ async def _generate_profile_prefix(generator, window, previous_content, prepare)
                 else recheck_model_retries(partial(prepare, inputs, candidates[-1].journal_position, False))
             )
             with guard:
+                shared = tuple(item.ref.source_id for item in inputs if item.origin_ref is not None)
                 markdown = await generator.generate(
                     ProfileGenerationInput(
                         previous_content=previous_content,
                         sources=tuple(item.value.model_dump_json() for item in inputs),
+                        shared_sources=SharedSourceGuide(ids=shared) if shared else None,
                     )
                 )
         except InferenceBudgetExceededError as error:

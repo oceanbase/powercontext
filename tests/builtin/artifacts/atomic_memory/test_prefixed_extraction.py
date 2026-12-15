@@ -86,9 +86,11 @@ def test_scope_routing_metadata_is_not_part_of_the_extraction_contract() -> None
 class _Extractor:
     def __init__(self) -> None:
         self.calls = 0
+        self.inputs: list[AtomicMemoryExtractionInput] = []
 
     async def generate(self, request: AtomicMemoryExtractionInput, /) -> GenerationResult[AtomicMemoryExtractionOutput]:
         self.calls += 1
+        self.inputs.append(request)
         return GenerationResult(output=AtomicMemoryExtractionOutput(candidates=()))
 
 
@@ -129,7 +131,7 @@ class _Gateway:
         return httpx.Response(self.status, json=self.payload)
 
 
-def _flush(tmp_path, gateway: _Gateway, sources: list[dict[str, object]]) -> _Extractor:
+def _flush(tmp_path, gateway: _Gateway, sources: list[dict[str, object]], *, share: bool = False) -> _Extractor:
     extractor = _Extractor()
     client = httpx.AsyncClient(
         base_url="http://gateway.local",
@@ -156,6 +158,17 @@ def _flush(tmp_path, gateway: _Gateway, sources: list[dict[str, object]]) -> _Ex
         for source in sources:
             captured = test_client.post("/v1/sources/content", json={"scope_id": scope_id, **source})
             assert captured.status_code == 202, captured.text
+        if share:
+            consumer = test_client.post(
+                "/v1/scopes", json={"title": "Consumer", "summary": "Personal memory", "idempotency_key": "user"}
+            ).json()["scope_id"]
+            for source in sources:
+                delivery = test_client.post(
+                    f"/v1/scopes/{scope_id}/sources/content/{source['source_id']}/share",
+                    json={"targets": [{"scope_id": consumer, "subject_id": "lin"}]},
+                )
+                assert delivery.json()["results"][0]["status"] == "delivered"
+            scope_id = consumer
         flushed = test_client.post("/v1/memory/flush", json={"scope_id": scope_id})
         assert flushed.status_code == 200, flushed.text
         listed = test_client.post("/v1/memory/entries/list", json={"scope_id": scope_id})
@@ -278,6 +291,20 @@ def test_windows_without_a_single_prefixed_turn_use_normal_extraction(tmp_path, 
 
     assert gateway.requests == []
     assert extractor.calls == 1
+    assert "shared_sources" not in extractor.inputs[0].model_dump()
+
+
+def test_consumer_uses_the_delivered_text_instead_of_the_original_scopes_prefix(tmp_path) -> None:
+    gateway = _Gateway(500, {})
+    source = {**_turn("shared-turn"), "content": "Lin agreed to the release. " * 500}
+    extractor = _flush(tmp_path, gateway, [source], share=True)
+
+    assert gateway.requests == []
+    (request,) = extractor.inputs
+    data = json.loads(request.model_dump_json())
+    assert data["evidence"][0]["content"]["content"] == source["content"]
+    assert data["shared_sources"]["ids"] == [data["evidence"][0]["evidence_id"]]
+    assert AtomicMemoryExtractionInput.model_validate(data).model_dump(mode="json") == data
 
 
 def _part(index: int, count: int, *, handle: bool) -> dict[str, object]:

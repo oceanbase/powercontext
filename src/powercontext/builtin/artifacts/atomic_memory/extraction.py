@@ -33,7 +33,7 @@ from powercontext.builtin.artifacts.atomic_memory.prefixed_extraction import (
 )
 from powercontext.builtin.artifacts.atomic_memory.summary import DESCRIPTION_RULES
 from powercontext.builtin.artifacts.atomic_memory.temporal import preserves_time_literals, source_time_literals
-from powercontext.builtin.artifacts.generation import SHARED_SOURCE_RULES
+from powercontext.builtin.artifacts.generation import SourceGuide, shared_evidence_guide
 from powercontext.builtin.artifacts.memory.prompts import MemoryExtractionProfile
 from powercontext.builtin.inference import InvalidInferenceOutputError, StructuredGenerator, TokenEstimator
 from powercontext.builtin.inference.budget import EffectiveRequestBudget
@@ -66,10 +66,10 @@ if TYPE_CHECKING:
         AtomicMemoryReconciliationOutput,
     )
 
-TIME_RULES = f"""
+TIME_RULES = """
 Resolve conflicting statements automatically, without approval, conflict markers or pending records.
-{SHARED_SOURCE_RULES}
-Do not invent a timestamp when no timestamp is provided. Within one Source use
+Compare explicit effective/event time first, then the source's own recording time, then journal_position.
+Do not invent a timestamp when no timestamp is provided. On equal times prefer new input; within one Source use
 meaningful content order and context, never candidate output order. Preserve future effective conditions and
 different applicability conditions. Late old evidence must not overwrite newer effective facts.
 Artifact publication/revision/migration time does not date its facts. Do not take the largest journal_position
@@ -143,11 +143,13 @@ class AtomicMemoryEvidence(BaseModel):
     content: JsonValue
     source_metadata: JsonValue
     via_artifact: ArtifactRef | None = None
+    is_reference: SkipJsonSchema[bool] = Field(default=False, exclude=True)
 
 
 class AtomicMemoryExtractionInput(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     evidence: tuple[AtomicMemoryEvidence, ...]
+    shared_sources: SourceGuide = Field(default_factory=shared_evidence_guide)
     # Routing metadata for the Gateway callback, excluded from model input and its schema.
     scope_id: SkipJsonSchema[str | None] = Field(default=None, exclude=True)
 
@@ -416,6 +418,7 @@ async def project_atomic_memory_evidence(
         content=body,
         source_metadata=_compact_source_metadata(value, body=body, body_from_text_projection=body_from_text_projection),
         via_artifact=via_artifact,
+        is_reference=stored.origin_ref is not None,
     )
 
 

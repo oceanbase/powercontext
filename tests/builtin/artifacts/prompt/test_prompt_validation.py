@@ -291,6 +291,15 @@ def test_atomic_reconciliation_demonstration_rejects_unavailable_artifact_eviden
     assert caught.value.code == "prompt_definition_incompatible"
 
 
+@pytest.mark.parametrize("key", ["atomic_memory.extract", "atomic_memory.reconcile", "topic_memory.probe"])
+def test_demonstration_missing_required_evidence_reports_a_prompt_error(key: str) -> None:
+    case = _case(key)
+    del case["input"]["evidence"]
+    with pytest.raises(PromptError) as caught:
+        PromptRegistry(builtin_prompt_definitions()).get(key).validate(_content(case))
+    assert caught.value.code == "prompt_definition_incompatible"
+
+
 def test_atomic_extraction_demonstration_rejects_published_artifact_evidence() -> None:
     case = _case("atomic_memory.extract")
     case["input"]["evidence"].append(_atomic_artifact_case()["input"]["evidence"][-1])

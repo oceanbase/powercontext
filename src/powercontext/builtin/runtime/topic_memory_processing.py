@@ -974,6 +974,9 @@ class TopicMemoryProcessor:
     def _evidence_fragments(self, item: TopicMemoryEvidence, stage: str) -> Iterable[TopicMemoryEvidence]:
         """Keep every character and the original evidence identity across bounded requests."""
 
+        metadata = dict(item.metadata)
+        if item.is_reference:
+            metadata["scope_reference"] = item.scope_reference
         offset = 0
         fragment_size = len(item.content)
         while offset < len(item.content):
@@ -983,7 +986,7 @@ class TopicMemoryProcessor:
                     update={
                         "content": item.content[offset : offset + size],
                         "metadata": {
-                            **item.metadata,
+                            **metadata,
                             "fragment_start": offset,
                             "fragment_end": offset + size,
                             "source_content_length": len(item.content),
@@ -1605,6 +1608,11 @@ async def _project_evidence(
         evidence_id=_evidence_id(index),
         source_type=stored.ref.source_type,
         content=content,
+        scope_reference=(
+            materialized.metadata["scope_reference"]
+            if stored.origin_ref is not None and isinstance(materialized, ContentCapture)
+            else None
+        ),
     )
 
 

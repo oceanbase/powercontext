@@ -69,8 +69,10 @@ async def _shared(runtime, origin, target, name, text, *, previous=None):
 class _Profile:
     def __init__(self):
         self.inputs = []
+        self.requests = []
 
     async def generate(self, value):
+        self.requests.append(json.loads(value.model_dump_json()))
         self.inputs.append([json.loads(source) for source in value.sources])
         return "# Preferences\n\nDeliver packages on Friday."
 
@@ -84,7 +86,7 @@ def test_disabled_scope_still_receives_sources_and_reopens_at_the_original_curso
             await runtime.profiles.put_policy(user, generation_enabled=True, expected_version=0)
             ref = await _shared(runtime, origin, user, "M1", "Friday works for Lin.")
             await runtime.sources.for_scope(user).capture(
-                CaptureSource(source_id="note", content="At home.", metadata={})
+                CaptureSource(source_id="note", content="At home.", metadata={"scope_reference": {"subject_id": "kim"}})
             )
             with pytest.raises(InvalidRuntimeRequestError, match="disabled"):
                 await runtime.profiles.flush(user)
@@ -96,6 +98,7 @@ def test_disabled_scope_still_receives_sources_and_reopens_at_the_original_curso
             result = await runtime.profiles.flush(user)
             assert (result.previous_cursor, result.current_cursor) == (0, 2)
             first, second = generator.inputs[0]
+            assert generator.requests[0]["shared_sources"]["ids"] == [ref.source_id]
             assert first["name"] == ref.source_id
             perspective = first["metadata"]["scope_reference"]
             assert perspective["subject_id"] == "lin"
@@ -104,6 +107,11 @@ def test_disabled_scope_still_receives_sources_and_reopens_at_the_original_curso
             assert perspective["origin_saved_at"]
             assert second["name"] == "note"
             assert (await runtime.profiles.flush(user)).status == "noop"
+            await runtime.sources.for_scope(user).capture(
+                CaptureSource(source_id="local", content="A private note.", metadata={"scope_reference": perspective})
+            )
+            assert (await runtime.profiles.flush(user)).current_cursor == 3
+            assert "shared_sources" not in generator.requests[-1]
 
     asyncio.run(run())
 
@@ -119,7 +127,7 @@ def test_profile_invalidated_after_restart_keeps_cursor_and_reprocesses_remainin
                 user, generation_enabled=True, activation_mode="review_required", expected_version=0
             )
             await _shared(runtime, origin, user, "M1", "Friday works for Lin.")
-            await _shared(runtime, origin, user, "M2", "Leave parcels in the lobby.")
+            remaining = await _shared(runtime, origin, user, "M2", "Leave parcels in the lobby.")
             pending = await runtime.profiles.flush(user)
             assert pending.current_cursor == 0 and pending.candidate_id
             await runtime.source_sharing.purge(origin, "content", "M1")
@@ -133,6 +141,7 @@ def test_profile_invalidated_after_restart_keeps_cursor_and_reprocesses_remainin
             assert replacement.previous_cursor == 0
             assert replacement.candidate_id and replacement.candidate_id != pending.candidate_id
             assert [item["content"] for item in generator.inputs[-1]] == ["Leave parcels in the lobby."]
+            assert generator.requests[-1]["shared_sources"]["ids"] == [remaining.source_id]
             approved = await runtime.review.for_scope(user).approve(
                 ApproveCandidateRequest(candidate_id=replacement.candidate_id, expected_version=1)
             )
@@ -248,7 +257,9 @@ def test_purge_between_atomic_turns_discards_conversation_and_consumes_only_the_
             assert result.current_cursor == 1 and result.source_count == 0
             assert not (await memory.list()).items
             (first_turn,) = conversation.turns
-            evidence = json.loads(first_turn.message.split("\n", 1)[0])["evidence"]
+            request = json.loads(first_turn.message.split("\n", 1)[0])
+            evidence = request["evidence"]
+            assert request["shared_sources"]["ids"] == [evidence[0]["evidence_id"]]
             assert evidence[0]["source_ref"]["source_id"] == ref.source_id
             assert evidence[0]["content"]["metadata"]["scope_reference"]["origin_scope_id"] == origin
 
@@ -372,7 +383,8 @@ def test_profile_validation_retry_must_not_resend_a_purged_source():
     asyncio.run(run())
 
 
-def test_topic_memory_and_plugin_keep_independent_progress_across_a_purged_reference(tmp_path):
+@pytest.mark.parametrize("fragmented", [False, True])
+def test_topic_memory_and_plugin_keep_independent_progress_across_a_purged_reference(tmp_path, fragmented):
     from dataclasses import replace
 
     from powercontext.builtin.persistence.cursors import SourceCursorRepository
@@ -385,6 +397,7 @@ def test_topic_memory_and_plugin_keep_independent_progress_across_a_purged_refer
         TopicMemoryProbe,
         TopicMemoryProbeOutput,
         _assignment,
+        _RepeatingGenerator,
         _stages,
     )
     from tests.plugin_support import current, invoke, write_plugin
@@ -394,7 +407,8 @@ def test_topic_memory_and_plugin_keep_independent_progress_across_a_purged_refer
         directory = write_plugin(tmp_path / "plugins", "reports", REPORTS)
         async with open_builtin_contexts(config) as contexts:
             origin, user = await _scopes(contexts)
-            for text in ("Discard this.", "Keep this."):
+            content = "Keep this." * (4_000 if fragmented else 1)
+            for text in ("Discard this.", content):
                 row = await contexts.records.create_source(origin, "content", text)
                 await contexts.source_sharing.share(
                     origin, "content", row.source_id, [{"scope_id": user, "subject_id": "lin"}]
@@ -413,6 +427,8 @@ def test_topic_memory_and_plugin_keep_independent_progress_across_a_purged_refer
                 probe=TopicMemoryProbeOutput(probes=(TopicMemoryProbe(query="keep", evidence_ids=("evidence-0002",)),)),
                 global_output=TopicMemoryGlobalOutput(proposals=()),
             )
+            if fragmented:
+                stages = replace(stages, probe=_RepeatingGenerator(TopicMemoryProbeOutput()), input_tokens_limit=8_000)
             processor = TopicMemoryProcessor(
                 database=database,
                 sources=sources,
@@ -422,9 +438,16 @@ def test_topic_memory_and_plugin_keep_independent_progress_across_a_purged_refer
             )
             assignment = replace(_assignment(term.fence("single-process"), through=2), scope_id=user)
             assert (await processor.process(assignment)).outcome.value == "succeeded"
-            (item,) = stages.probe.inputs[0].evidence
-            visible = json.loads(item.content)
-            assert visible["content"] == "Keep this."
+            assert (len(stages.probe.inputs) > 1) == fragmented
+            parts = []
+            for request in stages.probe.inputs:
+                (item,) = request.evidence
+                assert request.model_dump()["shared_sources"]["ids"] == (item.evidence_id,)
+                if fragmented:
+                    assert item.metadata["scope_reference"]["subject_id"] == "lin"
+                parts.append(item.content)
+            visible = json.loads("".join(parts))
+            assert visible["content"] == content
             assert visible["metadata"]["scope_reference"]["subject_id"] == "lin"
             async with database.transaction() as connection:
                 for binding in ("plugin:reports", assignment.binding_name):
