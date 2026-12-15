@@ -46,7 +46,7 @@ limitations under the License.
 .nav-group summary::-webkit-details-marker { display: none; }
 .nav-group summary:after, .scope-branch:before { content: ''; display: inline-block; width: .45rem; height: .45rem; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
 .nav-group details[open] summary:after, .scope-branch[aria-expanded=true]:before { transform: rotate(45deg); }
-#dashboard-navigation .navbar-nav .nav-link { border-radius: .375rem; padding: .45rem .625rem; min-height: 2.25rem; justify-content: flex-start; }
+#dashboard-navigation .navbar-nav .nav-link { border-radius: .375rem; padding: .45rem .5rem; min-height: 2.25rem; justify-content: flex-start; }
 #dashboard-navigation .nav-link.active { color: var(--tblr-primary); font-weight: 600; background: rgba(var(--tblr-primary-rgb), .09); }
 #dashboard-navigation .nav-link.active:before, #dashboard-navigation .nav-item.active:after { display: none; }
 #dashboard-navigation .nav-symbol { width: 1.1rem; height: 1.1rem; margin-right: .65rem; }
