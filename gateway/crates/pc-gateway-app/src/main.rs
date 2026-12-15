@@ -878,17 +878,21 @@ pub enum Injection {
     All,
 }
 
-/// `PC_GATEWAY_INJECTION`：`on` 不要求会话 ID 即注入，`off` 关闭。未设置时，同机组合部署（经 UDS 连接已配置的 Core）
-/// 默认只注入有显式或推导会话 ID 的请求，不会让工具循环的每一步都重新准备；独立部署默认关闭。
-/// 其他取值按关闭处理并告警，拼写错误不会意外开启注入。
+/// `PC_GATEWAY_INJECTION`：`on` 不要求会话 ID 即注入，`conversations` 只注入有显式或推导会话 ID 的请求，`off` 关闭。
+/// 未设置时，同机组合部署（经 UDS 连接已配置的 Core）默认按 `conversations` 处理，不会让工具循环的每一步都重新准备；
+/// 独立部署默认关闭，可显式设置 `conversations` 获得与组合部署相同的注入范围。
+/// 取值精确匹配；其他取值按关闭处理并告警，拼写错误不会意外开启注入。
 fn injection_mode(setting: Option<&str>, combined: bool) -> Injection {
     match setting {
         Some("on") => Injection::All,
+        Some("conversations") => Injection::ConversationsOnly,
         Some("off") => Injection::Off,
         None if combined => Injection::ConversationsOnly,
         None => Injection::Off,
         Some(_) => {
-            tracing::warn!("PC_GATEWAY_INJECTION must be on or off; injection disabled");
+            tracing::warn!(
+                "PC_GATEWAY_INJECTION must be on, conversations or off; injection disabled"
+            );
             Injection::Off
         }
     }
@@ -958,9 +962,39 @@ mod injection_default_tests {
     }
 
     #[test]
+    fn conversations_value_selects_conversation_injection_in_any_deployment() {
+        assert_eq!(
+            injection_mode(Some("conversations"), true),
+            Injection::ConversationsOnly
+        );
+        assert_eq!(
+            injection_mode(Some("conversations"), false),
+            Injection::ConversationsOnly
+        );
+    }
+
+    #[test]
     fn unknown_values_never_enable_injection() {
-        assert_eq!(injection_mode(Some("true"), true), Injection::Off);
-        assert_eq!(injection_mode(Some(""), true), Injection::Off);
+        for combined in [true, false] {
+            for value in [
+                "true",
+                "",
+                "ON",
+                " on",
+                "Off",
+                "off ",
+                "Conversations",
+                " conversations",
+                "conversations\n",
+                "conversation",
+            ] {
+                assert_eq!(
+                    injection_mode(Some(value), combined),
+                    Injection::Off,
+                    "{value:?} combined={combined}"
+                );
+            }
+        }
     }
 }
 
