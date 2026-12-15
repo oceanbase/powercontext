@@ -40,6 +40,7 @@ from powercontext.builtin.artifacts.memory import EmbeddingProfile
 from powercontext.builtin.authz import AccessControlService
 from powercontext.builtin.inference import EmbeddingResult, InferenceConfigurationError, InferenceUsage
 from powercontext.builtin.inference.errors import InvalidInferenceOutputError
+from powercontext.builtin.inference.privacy import InferenceProtectionConfig, PrivacyMode
 from powercontext.builtin.inference.pydantic_ai import PydanticAIConfigurationError
 from powercontext.builtin.persistence.database import AsyncDatabase
 from powercontext.builtin.persistence.oceanbase import OceanBaseConfig
@@ -660,6 +661,22 @@ def test_scalar_reference_embeds_the_canonical_openapi_contract() -> None:
     assert client.get("/scalar").status_code == 404
 
 
+@pytest.mark.parametrize("mode", ["disabled", "shadow", "advisory", "enforcing"])
+def test_gateway_independence_requires_explicitly_disabled_checks(mode: PrivacyMode) -> None:
+    settings = ServerSettings(
+        database=SQLiteConfig(),
+        mcp=McpConfig(enabled=False),
+        inference=InferenceConfig(protection=InferenceProtectionConfig(mode=mode)),
+    )
+    with TestClient(create_server_app(settings=settings)) as client:
+        response = client.get("/v1/capabilities")
+        assert response.status_code == 200
+        protection = Capabilities.model_validate(response.json()).context_protection
+        assert protection is not None
+        assert "powercontext.context-check.v1" in protection.check_versions
+        assert ("powercontext.gateway-independent.v1" in protection.check_versions) == (mode == "disabled")
+
+
 def test_server_factory_optionally_requires_bearer_authentication() -> None:
     app = create_server_app(
         settings=ServerSettings(
@@ -692,6 +709,7 @@ def test_server_factory_optionally_requires_bearer_authentication() -> None:
     }
     assert invalid.status_code == 401
     assert accepted.status_code == 200
+    assert "powercontext.gateway-independent.v1" not in accepted.json()["context_protection"]["check_versions"]
     assert protected_server_info.status_code == 401
     assert accepted_server_info.status_code == 200
     assert protected_metrics.status_code == 401
