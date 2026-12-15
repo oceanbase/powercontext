@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000：Experience 向量与混合检索"
+title: "RFC 3292：Experience 向量与混合检索"
 description: "用问题和解决办法分别检索同一条经验，说明默认召回行为，以及如何在服务运行期间补齐历史向量。"
 ---
 
 - Proposal Name: `experience_vector_search`
 - Start Date: 2026-12-07
-- RFC PR: 待创建
+- RFC PR: [oceanbase/powercontext#3292](https://github.com/oceanbase/powercontext/pull/3292)
 
 # Summary
 

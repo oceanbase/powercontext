@@ -1,11 +1,11 @@
 ---
-title: "RFC 0000: Experience vector and hybrid search"
+title: "RFC 3292: Experience vector and hybrid search"
 description: "Find an Experience by its problem or its solution. Define recall defaults and how to fill missing vectors while the service is running."
 ---
 
 - Proposal Name: `experience_vector_search`
 - Start Date: 2026-12-07
-- RFC PR: Pending
+- RFC PR: [oceanbase/powercontext#3292](https://github.com/oceanbase/powercontext/pull/3292)
 
 # Summary
 
