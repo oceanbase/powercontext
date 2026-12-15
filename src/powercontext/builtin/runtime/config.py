@@ -34,6 +34,7 @@ from pydantic import (
 )
 
 from powercontext.builtin.artifacts.memory.prompts import MemoryExtractionProfile
+from powercontext.builtin.artifacts.prompt.models import SYSTEM_PROMPT_ID_PATTERN, SystemPromptEntry
 from powercontext.builtin.artifacts.search import RecallChannelWeights
 from powercontext.builtin.artifacts.skill import AgentSkillTarget, CodexSkillRoot
 from powercontext.builtin.artifacts.topic_memory import MAX_TOPIC_MEMORY_SEARCH_LIMIT
@@ -337,6 +338,7 @@ class RuntimeConfig(BaseModel):
     artifact_processing_role: Literal["all", "api", "background"] = "all"
     artifact_processing_supervisor_mode: Literal["global", "dedicated"] = "global"
     artifact_processing_families: tuple[str, ...] | None = None
+    worker_reuse: bool = False
     memory_max_workers: int = Field(default=1, ge=1)
     topic_memory_max_workers: int = Field(default=10, ge=1)
     experience_max_workers: int = Field(default=1, ge=1)
@@ -975,6 +977,9 @@ class BuiltinConfig(BaseModel):
     handoff_report: HandoffReportConfig = Field(default_factory=HandoffReportConfig)
     inference: InferenceConfig = Field(default_factory=InferenceConfig)
     external_skills: ExternalSkillsConfig = Field(default_factory=ExternalSkillsConfig)
+    system_prompts: dict[Annotated[str, Field(pattern=SYSTEM_PROMPT_ID_PATTERN)], SystemPromptEntry] = Field(
+        default_factory=dict
+    )
 
     @model_validator(mode="before")
     @classmethod

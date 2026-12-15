@@ -215,11 +215,11 @@ def test_native_backfill_preserves_concurrent_changes_and_resumes_per_family(bac
 def test_native_released_profile_upgrade_prepares_state_without_model_work(backend, tmp_path):
     previous = MySQLMigrationRunner(
         backend.connections(),
-        previous_bundle(tmp_path / "released-bundle", PROFILE, through="v1_6_0"),
+        previous_bundle(tmp_path / "released-bundle", PROFILE, through="v1_6_3"),
         evidence_directory=backend.evidence_directory,
         configuration=configuration(PROFILE),
     )
-    assert _apply(previous, policy="skip").revision == "v1_6_0"
+    assert _apply(previous, policy="skip").revision == "v1_6_3"
     target = MySQLMigrationRunner(
         backend.connections(),
         server_bundle(embedding_profile=PROFILE),
@@ -227,9 +227,10 @@ def test_native_released_profile_upgrade_prepares_state_without_model_work(backe
         configuration=configuration(PROFILE),
     )
     plan = target.plan(backup_policy="skip")
-    assert plan.revisions == ("000",)
+    assert previous.bundle.revisions + plan.revisions == target.bundle.revisions
+    assert "vector_backfill" in plan.domain_steps
     assert "embedding_enablement" not in plan.domain_steps
-    assert _apply(target, policy="skip").revision == "000"
+    assert _apply(target, policy="skip").revision == target.bundle.head
     assert target.verify().state == "ready"
     assert not _apply(target, policy="skip").changed
 

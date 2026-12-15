@@ -29,6 +29,7 @@ from powercontext.builtin.inference.models import EmbeddingResult
 from powercontext.builtin.persistence.migrations.deployment import server_bundle
 from powercontext.builtin.persistence.migrations.sqlite import SQLiteMigrationRunner
 from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.runtime.composition import open_builtin_contexts, open_builtin_runtime
 from powercontext.builtin.runtime.config import BuiltinConfig
 from powercontext.builtin.runtime.processing_registry import canonical_processing_manifest
 from powercontext.server.factory import create_server_app
@@ -117,6 +118,37 @@ def seed_history(path):
         return response.json()
 
 
+def test_unmanaged_runtime_does_not_install_server_backfill_storage(tmp_path):
+    path = tmp_path / "unmanaged.db"
+
+    async def open_local():
+        async with open_builtin_contexts(BuiltinConfig(database=settings(path).database)):
+            pass
+
+    asyncio.run(open_local())
+    with sqlite3.connect(path) as connection:
+        assert not connection.execute("SELECT 1 FROM sqlite_schema WHERE name='pc_vector_backfill_state'").fetchone()
+
+
+def test_standalone_runtime_does_not_start_backfill_during_export_or_maintenance(tmp_path):
+    path = tmp_path / "managed.db"
+    seed_history(path)
+    migrate(path, PROFILE)
+    model = BlockingEmbedding()
+
+    async def open_offline():
+        config = BuiltinConfig(database=settings(path).database)
+        for dispatch in (True, False):
+            async with open_builtin_runtime(config, embedding_model=model, dispatch_processing=dispatch) as runtime:
+                states = (await runtime.capabilities()).vector_backfill
+                assert states is not None and states["atomic-memory"]["status"] == "running"
+
+    asyncio.run(open_offline())
+    assert not model.calls
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("SELECT count(*) FROM pc_vector_backfill_state").fetchone() == (0,)
+
+
 def test_first_enable_at_current_head_serves_fts_then_publishes_ready(tmp_path):
     path = tmp_path / "managed.db"
     seed_history(path)
@@ -191,7 +223,6 @@ def test_shutdown_resumes_and_completed_restart_does_not_call_model(tmp_path, in
 def _seed_topic(path):
     from powercontext.builtin.artifacts.topic_memory import TopicMemoryContent, TopicMemoryDraft
     from powercontext.builtin.artifacts.topic_memory.chunking import prepare_topic_memory_projection
-    from powercontext.builtin.runtime.composition import open_builtin_contexts
 
     migrate(path)
     with sqlite3.connect(path) as connection:
@@ -458,7 +489,7 @@ def test_released_schema_upgrade_prepares_runtime_state_without_model_work(tmp_p
 
     path = tmp_path / "released.db"
     profile = PROFILE if existing_profile else None
-    old = previous_bundle(tmp_path / "released-bundle", profile, through="v1_6_0")
+    old = previous_bundle(tmp_path / "released-bundle", profile, through="v1_6_3")
     configuration = {"processing_manifest": canonical_processing_manifest(BuiltinConfig())}
     if profile is not None:
         configuration.update(embedding_enabled=True, embedding_profile=profile.model_dump(mode="json"))
@@ -466,7 +497,8 @@ def test_released_schema_upgrade_prepares_runtime_state_without_model_work(tmp_p
     previous.apply(plan_id=previous.plan().plan_id, accepted=True, maintenance_confirmed=True)
     original = json.loads(previous.evidence_path.read_text())["release_checksums"]
     runner, plan = migrate(path, PROFILE)
-    assert plan.revisions == ("000",)
+    assert previous.bundle.revisions + plan.revisions == runner.bundle.revisions
+    assert "vector_backfill" in plan.domain_steps
     assert ("embedding_enablement" in plan.domain_steps) is not existing_profile
     evidence = json.loads(runner.evidence_path.read_text())
     history = (

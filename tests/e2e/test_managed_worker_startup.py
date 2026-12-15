@@ -247,6 +247,23 @@ def test_spawned_worker_checks_shape_without_business_table_reads(tmp_path, vect
     }
 
 
+def test_storage_only_worker_validates_shape_without_reading_backfill_progress(tmp_path):
+    config = BuiltinConfig(database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'worker.db'}"))
+    embedding_profile = profile(3)
+    prepare_server_database(ServerSettings(database=config.database), embedding_profile=embedding_profile)
+
+    async def open_worker():
+        async with open_builtin_contexts(
+            config, _topic_memory_worker=True, _storage_embedding_profile=embedding_profile
+        ):
+            pass
+
+    with _worker_table_reads(config) as reads:
+        asyncio.run(open_worker())
+    assert "pc_topic_memory_retrieval_shape" in reads
+    assert "pc_vector_backfill_state" not in reads
+
+
 async def _open_worker(config, *, recovery=False, embedding=None):
     async with open_builtin_contexts(
         config, embedding_model=embedding, _topic_memory_worker=True, _archive_recovery=recovery

@@ -204,6 +204,7 @@ def create_server_app(  # noqa: C901
         handoff_report=resolved.handoff_report,
         inference=resolved.inference,
         external_skills=resolved.external_skills,
+        system_prompts=resolved.system_prompts,
     )
     metrics = (
         ServerMetrics(
@@ -281,6 +282,8 @@ def create_server_app(  # noqa: C901
             runtime = await resources.enter_async_context(
                 open_builtin_runtime(
                     config,
+                    # Only the serving lifespan owns backfill, including in split-role deployments.
+                    _run_vector_backfill=True,
                     candidate_pipeline=candidate_pipeline,
                     experience_pipeline=experience_pipeline,
                     experience_generator=experience_generator,

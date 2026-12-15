@@ -1,10 +1,5 @@
 {
   "statements": [
-    "ALTER TABLE pc_artifact_processing_intents ADD COLUMN is_requested BOOLEAN DEFAULT '0' NOT NULL",
-    "ALTER TABLE pc_artifact_processing_intents ADD COLUMN is_dirty BOOLEAN DEFAULT '0' NOT NULL",
-    "UPDATE pc_artifact_processing_intents SET is_requested = (requested_generation > handled_generation), is_dirty = (dirty_generation > clean_generation) WHERE is_requested <> (requested_generation > handled_generation) OR is_dirty <> (dirty_generation > clean_generation)",
-    "CREATE INDEX ix_pc_processing_intent_requested ON pc_artifact_processing_intents (binding_name, is_requested, pending_sequence)",
-    "CREATE INDEX ix_pc_processing_intent_dirty ON pc_artifact_processing_intents (binding_name, is_dirty, pending_sequence)",
     "CREATE TABLE pc_vector_backfill_state (\n\tfamily VARCHAR(128) NOT NULL, \n\tprofile_fingerprint VARCHAR(64) NOT NULL, \n\tstatus VARCHAR(16) NOT NULL, \n\tcursor_json TEXT, \n\tprogress_json TEXT NOT NULL, \n\tlast_error_code VARCHAR(64), \n\tverified_at DATETIME, \n\tupdated_at DATETIME NOT NULL, \n\tPRIMARY KEY (family), \n\tCONSTRAINT ck_pc_vector_backfill_family CHECK (family IN ('atomic-memory', 'topic-memory')), \n\tCONSTRAINT ck_pc_vector_backfill_status CHECK (status IN ('running', 'verifying', 'failed', 'completed')), \n\tCONSTRAINT ck_pc_vector_backfill_verified CHECK ((status = 'completed' AND verified_at IS NOT NULL) OR (status <> 'completed' AND verified_at IS NULL)), \n\tCONSTRAINT ck_pc_vector_backfill_error CHECK ((status = 'failed' AND last_error_code IS NOT NULL) OR (status <> 'failed' AND last_error_code IS NULL))\n)"
   ]
 }

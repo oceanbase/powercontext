@@ -373,3 +373,38 @@ def test_configured_server_backfill_uses_independent_batching(tmp_path, monkeypa
         )
         assert response.status_code == 200
     assert config.inference.embedding_batch_size == 2
+
+
+def test_complete_store_accepts_online_provider_with_fixed_client(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from powercontext.server.factory import create_server_app
+    from tests.builtin.runtime.test_vector_online_backfill import migrate, settings
+
+    path = tmp_path / "online-only.db"
+    profile = EmbeddingProfile(profile_id="test-profile", model="test-model", dimension=2)
+    migrate(path, profile)
+    captured = []
+    sdk = AsyncOpenAI(api_key="test-key", http_client=httpx2.AsyncClient(transport=_embedding_transport(captured)))
+
+    class FixedClientProvider(OpenAIProvider):
+        @property
+        def client(self) -> AsyncOpenAI:
+            return sdk
+
+    model = OpenAIEmbeddingModel("test-model", provider=FixedClientProvider(openai_client=sdk))
+    online = PydanticAIEmbeddingModel(embedder=Embedder(model, instrument=False), profile=profile, batch_size=2)
+    try:
+        # First boot initializes empty families. Restart reuses their completed state.
+        with TestClient(create_server_app(settings=settings(path), embedding_model=online)) as client:
+            scope = client.post("/v1/scopes", json={"title": "work", "summary": "work", "idempotency_key": "work"})
+            response = client.post(
+                "/v1/memory/remember",
+                json={"scope_id": scope.json()["scope_id"], "kind": "fact", "text": "Online write still works."},
+            )
+            assert response.status_code == 200 and captured
+        with TestClient(create_server_app(settings=settings(path), embedding_model=online)) as client:
+            statuses = client.get("/v1/capabilities").json()["vector_backfill"]
+            assert all(value["status"] == "ready" for value in statuses.values())
+    finally:
+        asyncio.run(sdk.close())

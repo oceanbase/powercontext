@@ -19,16 +19,17 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import cached_property
 
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from powercontext._logging import log_safely
 from powercontext.builtin.artifacts.memory.canonical import canonical_embedding
-from powercontext.builtin.inference import character_token_estimator
+from powercontext.builtin.inference import EmbeddingModel, character_token_estimator
 from powercontext.builtin.inference.errors import (
     InferenceBudgetExceededError,
     InferenceConfigurationError,
@@ -39,6 +40,7 @@ from powercontext.builtin.inference.errors import (
 )
 from powercontext.builtin.inference.usage import bind_usage_reporter
 from powercontext.builtin.persistence.errors import RepositoryNotFoundError
+from powercontext.builtin.persistence.sqlite import is_sqlite_lock_error
 from powercontext.builtin.persistence.vector_backfill import (
     VECTOR_FAMILIES,
     BackfillCursor,
@@ -55,6 +57,7 @@ from powercontext.builtin.statistics import ModelUsagePurpose
 logger = logging.getLogger(__name__)
 
 _VERIFY_PAGE_SIZE = {"atomic-memory": 200, "topic-memory": 20}
+_SQLITE_LOCK_BACKOFF = (0.05, 0.10)
 
 
 def _log_progress(family, event, *, level=logging.INFO):
@@ -109,7 +112,7 @@ class VectorBackfillManager:
         self,
         database,
         projections: BackfillProjections,
-        embedding_model,
+        model_factory: Callable[[], EmbeddingModel],
         readiness: VectorReadiness,
         *,
         config: VectorBackfillConfig | None = None,
@@ -118,7 +121,7 @@ class VectorBackfillManager:
     ):
         self.database = database
         self.projections = projections
-        self.model = embedding_model
+        self._model_factory = model_factory
         self.readiness = readiness
         self.config = config or VectorBackfillConfig()
         self.usage_reporter = usage_reporter
@@ -129,6 +132,11 @@ class VectorBackfillManager:
         self._next_request = 0.0
         self._states: dict[str, BackfillState] = {}
         self._write_lock = asyncio.Lock() if database.engine.dialect.name == "sqlite" else None
+
+    @cached_property
+    def model(self) -> EmbeddingModel:
+        # Empty stores and verification-only restarts need no background client.
+        return self._model_factory()
 
     async def prepare(self) -> None:
         """Admit persistent progress and inspect new families before serving requests."""
@@ -197,7 +205,9 @@ class VectorBackfillManager:
         missing = False
         limit = 1 if stop_on_missing else _VERIFY_PAGE_SIZE[family]
         while True:
-            page = await self.projections.read_page(connection, family, after, limit, stop_on_missing=stop_on_missing)
+            page = await self.projections.read_page(
+                connection, family, after, limit, phase="startup" if stop_on_missing else "verify"
+            )
             if not page.identities:
                 break
             if page.pending:
@@ -241,32 +251,51 @@ class VectorBackfillManager:
         except Exception as error:
             await self._fail(initial.family, error)
 
-    async def _fail(self, family, error):
-        committed = self._states[family]
-        code = _failure_code(error)
-        failed = committed.model_copy(update={"status": "failed", "last_error_code": code, "verified_at": None})
-        try:
-            async with self._write_transaction() as connection:
-                durable = await self.repository.get(connection, family)
-                # A connection can fail after a successful commit. Preserve the
-                # database's cursor/counters rather than overwriting them with an
-                # older in-memory snapshot when recording the failure.
-                if durable is not None:
-                    failed = failed.model_copy(
+    async def _record_failure(self, failed: BackfillState) -> BackfillState:
+        delays = iter(_SQLITE_LOCK_BACKOFF)
+        while True:
+            committing = False
+            try:
+                async with self._write_transaction() as connection:
+                    # A previous slice may have committed even if its reply was lost.
+                    # Re-read its checkpoint on every attempt after rollback.
+                    durable = await self.repository.get(connection, failed.family)
+                    if durable is None or durable.profile_fingerprint != failed.profile_fingerprint:
+                        raise VectorBackfillError("backfill_state_conflict")
+                    state = failed.model_copy(
                         update={
                             "cursor": durable.cursor,
                             "progress": durable.progress.model_copy(update={"failed": durable.progress.failed + 1}),
                         }
                     )
-                await self.repository.save(connection, failed)
-        except Exception:  # noqa: S110 -- The failure is logged once below without unsafe DB exception details.
+                    await self.repository.save(connection, state)
+                    committing = True
+            except OperationalError as error:
+                # Back off outside the transaction and writer lock. Never replay
+                # a commit with an unknown outcome or count a failure twice.
+                delay = next(delays, None)
+                if committing or delay is None or not is_sqlite_lock_error(error):
+                    raise
+                await asyncio.sleep(delay)
+            else:
+                return state
+
+    async def _fail(self, family, error):
+        code = _failure_code(error)
+        failed = self._states[family].model_copy(
+            update={"status": "failed", "last_error_code": code, "verified_at": None}
+        )
+        message = "Historical vector backfill failed"
+        try:
+            failed = await self._record_failure(failed)
+        except Exception:
             # Keep recall closed even when the database cannot record failure.
-            pass
+            message = "Historical vector backfill failed and could not confirm persistence of the failure state"
         self._publish(failed)
         log_safely(
             logger,
             logging.ERROR,
-            "Historical vector backfill failed",
+            message,
             extra={
                 "event": "vector_backfill.failed",
                 "operation": "vector_backfill",
@@ -279,7 +308,9 @@ class VectorBackfillManager:
 
     async def _read_batch(self, state) -> BackfillPage:
         async with self.database.transaction(consistent_snapshot=True) as connection:
-            return await self.projections.read_page(connection, state.family, state.cursor, self.config.batch_size)
+            return await self.projections.read_page(
+                connection, state.family, state.cursor, self.config.batch_size, phase="scan"
+            )
 
     async def _scan(self, initial: BackfillState) -> AsyncIterator[_Batch]:
         state = initial
@@ -396,14 +427,29 @@ class VectorBackfillManager:
         # order before any projection reads or writes, including on a retry.
         scope_id = identities[0][0]
         pending = {key: values[key] for key in identities if key in values}
+        delays = iter(_SQLITE_LOCK_BACKOFF)
         while True:
+            if self._write_lock is not None:
+                # Prefer a gap between online transactions. Under sustained
+                # traffic allow progress even if the database never goes idle.
+                await self.database.wait_for_idle(timeout_seconds=0.25)
+            acquiring_heads = False
             try:
                 async with self._write_transaction() as connection:
                     if pending:
                         refs = [item.ref for item, _ in pending.values()]
+                        acquiring_heads = True
                         await self.projections.artifacts.lock_heads(connection, scope_id, refs)
+                        acquiring_heads = False
                     committed = await self._write_locked_slice(connection, state, identities, pending, ineligible)
                 break
+            except OperationalError as error:
+                # Only a failed SQLite lock acquisition is safe to replay.
+                # Never retry a write or an uncertain commit.
+                delay = next(delays, None)
+                if not acquiring_heads or delay is None or not is_sqlite_lock_error(error):
+                    raise
+                await asyncio.sleep(delay)
             except RepositoryNotFoundError as error:
                 if error.kind != "artifact-head" or not isinstance(error.identity, tuple):
                     raise
@@ -422,19 +468,15 @@ class VectorBackfillManager:
         return committed
 
     async def _write_locked_slice(self, connection, state, identities, values, ineligible):
-        written = 0
+        skipped = await self.projections.publish_locked(
+            connection, state.family, identities[0][0], tuple(values.values())
+        )
+        written = len(values) - len(skipped)
         reasons = Counter(state.progress.skip_reasons)
+        reasons.update(skipped.values())
         for identity in identities:
-            result = values.get(identity)
-            if result is None:
-                reason = "ineligible" if identity in ineligible else "complete"
-            else:
-                item, vectors = result
-                reason = await self.projections.publish_locked(connection, item, vectors)
-            if reason is None:
-                written += 1
-            else:
-                reasons[reason] += 1
+            if identity not in values:
+                reasons["ineligible" if identity in ineligible else "complete"] += 1
         progress = state.progress.model_copy(
             update={
                 "processed": state.progress.processed + len(identities),
@@ -447,15 +489,8 @@ class VectorBackfillManager:
         await self.repository.save(connection, state)
         return state
 
-    async def _compute(self, candidates):
-        grouped = {}
-        for item in candidates:
-            grouped.setdefault(item.scope_id, []).append(item)
-        async with asyncio.TaskGroup() as group:
-            tasks = [group.create_task(self._embed_scope(items)) for items in grouped.values()]
-        return [value for task in tasks for value in task.result()]
-
-    async def _embed_scope(self, items):
+    async def _compute(self, items):
+        # _batches keeps each job within one Scope. A large Topic can span requests.
         vectors = []
         batch = []
         tokens = 0

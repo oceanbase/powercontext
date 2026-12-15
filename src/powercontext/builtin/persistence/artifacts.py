@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -24,7 +24,6 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, JsonValue, RootModel, ValidationError
 from sqlalchemy import and_, bindparam, insert, literal, select, true, tuple_, union_all, update
-from sqlalchemy.engine import RowMapping
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncTransaction
 from sqlalchemy.sql import FromClause, Select
@@ -87,12 +86,9 @@ def with_artifact_content(statement: Select[Any], heads: FromClause = ARTIFACT_H
     )
 
 
-_RevisionKey = tuple[str, str, str, int]
-
-
 @lru_cache(maxsize=1)
-def _lineage_selections():
-    """Project the three direct relation tables into one decoder's row shape."""
+def _lineage_query():
+    """Reuse the bounded lineage query; every execution binds its own selection."""
     source, artifact, publication = (
         ARTIFACT_LINEAGE_SOURCES_TABLE.c,
         ARTIFACT_LINEAGE_ARTIFACTS_TABLE.c,
@@ -109,7 +105,6 @@ def _lineage_selections():
     )
     columns = (
         "relation",
-        "scope_id",
         "family",
         "artifact_id",
         "revision",
@@ -125,16 +120,21 @@ def _lineage_selections():
     def project(relation, table, *, prefix="", from_clause=None, **references):
         fields = {
             "relation": literal(relation),
-            **{name: table[prefix + name] for name in ("scope_id", "family", "artifact_id", "revision")},
+            **{name: table[prefix + name] for name in ("family", "artifact_id", "revision")},
             **references,
         }
         statement = select(*(fields.get(name, literal(None)).label(name) for name in columns))
         if from_clause is not None:
             statement = statement.select_from(from_clause)
-        return statement
+        return statement.where(
+            table[prefix + "scope_id"] == bindparam("scope_id"),
+            tuple_(*(table[prefix + name] for name in ("family", "artifact_id", "revision"))).in_(
+                bindparam(f"{relation}_keys", expanding=True)
+            ),
+        )
 
-    return {
-        "source": project(
+    relations = union_all(
+        project(
             "source",
             source,
             ordinal=source.ordinal,
@@ -143,7 +143,7 @@ def _lineage_selections():
             from_clause=located_sources,
             locator=ARTIFACT_SOURCE_LOCATORS_TABLE.c.locator,
         ),
-        "artifact": project(
+        project(
             "artifact",
             artifact,
             ordinal=artifact.ordinal,
@@ -151,7 +151,7 @@ def _lineage_selections():
             ref_id=artifact.upstream_artifact_id,
             ref_revision=artifact.upstream_revision,
         ),
-        "publication": project(
+        project(
             "publication",
             publication,
             prefix="target_",
@@ -162,26 +162,6 @@ def _lineage_selections():
             ref_revision=publication.source_revision,
             digest=publication.content_digest,
         ),
-    }
-
-
-def _lineage_identity(statement: Select[Any], *, scoped: bool = True):
-    columns = statement.selected_columns
-    names = ("scope_id", "family", "artifact_id", "revision") if scoped else ("family", "artifact_id", "revision")
-    return tuple_(*(columns[name] for name in names))
-
-
-@lru_cache(maxsize=1)
-def _lineage_query():
-    """Keep the single-Scope read to one statement."""
-    relations = union_all(
-        *(
-            statement.where(
-                statement.selected_columns.scope_id == bindparam("scope_id"),
-                _lineage_identity(statement, scoped=False).in_(bindparam("keys", expanding=True)),
-            )
-            for statement in _lineage_selections().values()
-        )
     ).subquery("artifact_relations")
     return select(relations).order_by(
         relations.c.family,
@@ -190,84 +170,6 @@ def _lineage_query():
         relations.c.relation,
         relations.c.ordinal,
     )
-
-
-def _revision_key(scope_id: str, row: Mapping[Any, Any]) -> _RevisionKey:
-    return scope_id, str(row["family"]), str(row["artifact_id"]), int(row["revision"])
-
-
-def _require_revision_content(key: _RevisionKey, row: Mapping[Any, Any]) -> None:
-    if row["content"] is None:
-        scope_id, family, artifact_id, revision = key
-        raise RepositoryNotFoundError(
-            "artifact", (scope_id, ArtifactRef(family=family, artifact_id=artifact_id, revision=revision))
-        )
-
-
-def _publication_source(edge: RowMapping) -> _RevisionKey:
-    return str(edge["ref_scope"]), str(edge["ref_family"]), str(edge["ref_id"]), int(edge["ref_revision"])
-
-
-@dataclass
-class _LineageReadSet:
-    direct: dict[_RevisionKey, list[RowMapping]]
-    publications: dict[_RevisionKey, RowMapping]
-
-    def decode(self, key: _RevisionKey) -> ArtifactLineage:
-        sources = []
-        artifacts = []
-        for edge in self.direct.get(key, ()):
-            if edge["relation"] == "artifact":
-                artifacts.append(
-                    ArtifactRef(
-                        family=str(edge["ref_family"]),
-                        artifact_id=str(edge["ref_id"]),
-                        revision=int(edge["ref_revision"]),
-                    )
-                )
-            elif edge["relation"] == "publication":
-                _publication_source(edge)
-            else:
-                locator = (
-                    None
-                    if edge["locator"] is None
-                    else load_model(
-                        _StoredSourceLocator,
-                        stored_bytes(edge["locator"], column="locator"),
-                        kind="source",
-                        name="locator",
-                    ).root
-                )
-                sources.append(
-                    SourceRef(source_type=str(edge["ref_family"]), source_id=str(edge["ref_id"]), locator=locator)
-                )
-        address, digest = self._provenance(key)
-        return ArtifactLineage(
-            sources=tuple(sources),
-            artifacts=tuple(artifacts),
-            publication_source=address,
-            publication_digest=digest,
-        )
-
-    def _provenance(self, origin: _RevisionKey) -> tuple[ArtifactAddress | None, str | None]:
-        target = origin
-        digest = None
-        visited = set()
-        while (edge := self.publications.get(target)) is not None:
-            if target in visited:
-                raise InvalidPublicationLineageError("cycle")
-            visited.add(target)
-            edge_digest = str(edge["digest"])
-            if digest is not None and digest != edge_digest:
-                raise InvalidPublicationLineageError("digest")
-            digest = edge_digest
-            target = _publication_source(edge)
-        if digest is None:
-            return None, None
-        scope_id, family, artifact_id, revision = target
-        return ArtifactAddress(
-            scope_id=scope_id, artifact=ArtifactRef(family=family, artifact_id=artifact_id, revision=revision)
-        ), digest
 
 
 class RepositoryArtifactDraft(BaseModel):
@@ -768,66 +670,16 @@ class ArtifactRepository:
         """Expand already-read authoritative rows, preserving direct and publication lineage."""
         if not rows:
             return ()
-        keys = tuple(_revision_key(scope_id, row) for row in rows)
+        keys = tuple((str(row["family"]), str(row["artifact_id"]), int(row["revision"])) for row in rows)
         for key, row in zip(keys, rows, strict=True):
-            _require_revision_content(key, row)
-        distinct = tuple(dict.fromkeys(keys))
-        direct: dict[_RevisionKey, list[RowMapping]] = {}
-        for offset in range(0, len(distinct), 100):
-            result = await connection.execute(
-                _lineage_query(), {"scope_id": scope_id, "keys": [key[1:] for key in distinct[offset : offset + 100]]}
-            )
-            for edge in result.mappings():
-                direct.setdefault(_revision_key(scope_id, edge), []).append(edge)
-        lineage = await self._expand_publication_lineage(connection, keys, direct)
-        return tuple(self._decode_artifact(row, lineage.decode(key)) for key, row in zip(keys, rows, strict=True))
-
-    async def decode_head_page(
-        self,
-        connection: AsyncConnection,
-        rows: Sequence[Mapping[Any, Any]],
-    ) -> Iterator[Artifact[Any]]:
-        """Prefetch lineage across Scopes, decoding each joined head only when consumed.
-
-        The head query leaves the revision timestamp untyped so even SQLAlchemy's
-        result processing cannot fail ahead of the caller's current head.
-        """
-        present = tuple(
-            _revision_key(str(row["scope_id"]), row)
-            for row in rows
-            if row["content"] is not None and isinstance(row["revision"], int)
-        )
-        direct: dict[_RevisionKey, list[RowMapping]] = {}
-        # Each selection binds four values per exact revision.
-        for offset in range(0, len(present), 200):
-            # Match the single-Scope UNION's relation order for each head.
-            for relation in ("artifact", "publication", "source"):
-                selection = _lineage_selections()[relation]
-                result = await connection.execute(
-                    selection.where(_lineage_identity(selection).in_(present[offset : offset + 200])).order_by(
-                        *(
-                            selection.selected_columns[name]
-                            for name in ("scope_id", "family", "artifact_id", "revision", "ordinal")
-                        )
-                    )
+            if row["content"] is None:
+                raise RepositoryNotFoundError(
+                    "artifact", (scope_id, ArtifactRef(family=key[0], artifact_id=key[1], revision=key[2]))
                 )
-                for edge in result.mappings():
-                    direct.setdefault(_revision_key(str(edge["scope_id"]), edge), []).append(edge)
-        lineage = await self._expand_publication_lineage(connection, present, direct)
-        timestamp_type = ARTIFACTS_TABLE.c.created_at.type.dialect_impl(connection.dialect)
-        timestamp = timestamp_type.result_processor(connection.dialect, None)
-
-        def decode() -> Iterator[Artifact[Any]]:
-            for row in rows:
-                scope_id = row["scope_id"]
-                _require_scope(scope_id)
-                key = _revision_key(scope_id, row)
-                _require_revision_content(key, row)
-                if timestamp is not None:
-                    row = {**row, "created_at": timestamp(row["created_at"])}
-                yield self._decode_artifact(row, lineage.decode(key))
-
-        return decode()
+        lineage = {}
+        for offset in range(0, len(keys), 100):
+            lineage.update(await self._load_lineage_many(connection, scope_id, keys[offset : offset + 100]))
+        return tuple(self._decode_artifact(row, lineage[key]) for key, row in zip(keys, rows, strict=True))
 
     async def latest(
         self,
@@ -1090,40 +942,126 @@ class ArtifactRepository:
             name=family,
         )
 
-    @staticmethod
-    async def _expand_publication_lineage(
+    async def _load_lineage_many(
+        self,
         connection: AsyncConnection,
-        keys: Sequence[_RevisionKey],
-        direct: dict[_RevisionKey, list[RowMapping]],
-    ) -> _LineageReadSet:
-        """Fetch each publication frontier once without validating any individual path."""
-        selection = _lineage_selections()["publication"]
-        known = set(keys)
-        publications = {
-            key: edge for key, edges in direct.items() for edge in edges if edge["relation"] == "publication"
-        }
-        frontier = tuple(publications.values())
-        while frontier:
-            pending = set()
-            for edge in frontier:
-                try:
-                    pending.add(_publication_source(edge))
-                except (TypeError, ValueError, OverflowError):
-                    # A malformed source can't be followed. Its owning head's
-                    # decoder will report it if the path is actually read.
-                    continue
-            missing = sorted(pending - known)
-            known.update(missing)
-            discovered = {}
-            for offset in range(0, len(missing), 200):
-                result = await connection.execute(
-                    selection.where(_lineage_identity(selection).in_(missing[offset : offset + 200]))
+        scope_id: str,
+        keys: Sequence[tuple[str, str, int]],
+    ) -> dict[tuple[str, str, int], ArtifactLineage]:
+        rows = (
+            await connection.execute(
+                _lineage_query(),
+                {"scope_id": scope_id, "source_keys": keys, "artifact_keys": keys, "publication_keys": keys},
+            )
+        ).mappings()
+        sources: dict[tuple[str, str, int], list[SourceRef]] = {key: [] for key in keys}
+        artifacts: dict[tuple[str, str, int], list[ArtifactRef]] = {key: [] for key in keys}
+        publications = {}
+        for row in rows:
+            key = (str(row["family"]), str(row["artifact_id"]), int(row["revision"]))
+            if row["relation"] == "source":
+                locator = (
+                    None
+                    if row["locator"] is None
+                    else load_model(
+                        _StoredSourceLocator,
+                        stored_bytes(row["locator"], column="locator"),
+                        kind="source",
+                        name="locator",
+                    ).root
                 )
-                for edge in result.mappings():
-                    discovered[_revision_key(str(edge["scope_id"]), edge)] = edge
-            publications.update(discovered)
-            frontier = tuple(discovered.values())
-        return _LineageReadSet(direct, publications)
+                sources[key].append(
+                    SourceRef(
+                        source_type=str(row["ref_family"]),
+                        source_id=str(row["ref_id"]),
+                        locator=locator,
+                    )
+                )
+            elif row["relation"] == "artifact":
+                artifacts[key].append(
+                    ArtifactRef(
+                        family=str(row["ref_family"]),
+                        artifact_id=str(row["ref_id"]),
+                        revision=int(row["ref_revision"]),
+                    )
+                )
+            else:
+                publications[scope_id, *key] = (
+                    (str(row["ref_scope"]), str(row["ref_family"]), str(row["ref_id"]), int(row["ref_revision"])),
+                    str(row["digest"]),
+                )
+        provenance = await self._load_publication_provenance_many(connection, scope_id, keys, publications)
+        return {
+            key: ArtifactLineage(
+                sources=tuple(sources[key]),
+                artifacts=tuple(artifacts[key]),
+                publication_source=provenance[key][0],
+                publication_digest=provenance[key][1],
+            )
+            for key in keys
+        }
+
+    async def _load_publication_provenance_many(
+        self,
+        connection: AsyncConnection,
+        scope_id: str,
+        keys: Sequence[tuple[str, str, int]],
+        publications: dict[tuple[str, str, str, int], tuple[tuple[str, str, str, int], str]],
+    ) -> dict[tuple[str, str, int], tuple[ArtifactAddress | None, str | None]]:
+        """Read each publication frontier once and validate every exact path."""
+        current = {key: (scope_id, *key) for key in keys}
+        digests: dict[tuple[str, str, int], str | None] = dict.fromkeys(keys)
+        visited = {key: set() for key in keys}
+        known = set(current.values())
+        result = {}
+        table = ARTIFACT_PUBLICATIONS_TABLE.c
+        identity = tuple_(table.target_scope_id, table.target_family, table.target_artifact_id, table.target_revision)
+        while current:
+            missing = sorted(set(current.values()) - known)
+            for offset in range(0, len(missing), 100):
+                batch = missing[offset : offset + 100]
+                rows = (
+                    await connection.execute(select(ARTIFACT_PUBLICATIONS_TABLE).where(identity.in_(batch)))
+                ).mappings()
+                for row in rows:
+                    target = (
+                        str(row["target_scope_id"]),
+                        str(row["target_family"]),
+                        str(row["target_artifact_id"]),
+                        int(row["target_revision"]),
+                    )
+                    source = (
+                        str(row["source_scope_id"]),
+                        str(row["source_family"]),
+                        str(row["source_artifact_id"]),
+                        int(row["source_revision"]),
+                    )
+                    publications[target] = source, str(row["content_digest"])
+                known.update(batch)
+            pending = {}
+            for origin, target in current.items():
+                if target in visited[origin]:
+                    raise InvalidPublicationLineageError("cycle")
+                visited[origin].add(target)
+                publication = publications.get(target)
+                if publication is None:
+                    address = (
+                        None
+                        if digests[origin] is None
+                        else ArtifactAddress(
+                            scope_id=target[0],
+                            artifact=ArtifactRef(family=target[1], artifact_id=target[2], revision=target[3]),
+                        )
+                    )
+                    result[origin] = address, digests[origin]
+                    continue
+                source, digest = publication
+                if digests[origin] is not None and digests[origin] != digest:
+                    raise InvalidPublicationLineageError("digest")
+                digests[origin] = digest
+                pending[origin] = source
+            current = pending
+        return result
 
     async def _head_conflict(
         self,

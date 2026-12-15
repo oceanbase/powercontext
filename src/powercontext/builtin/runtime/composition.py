@@ -47,7 +47,7 @@ from powercontext.builtin.artifacts.memory import (
     MemoryWriteGate,
 )
 from powercontext.builtin.artifacts.memory.reranking import MemoryRerankText
-from powercontext.builtin.artifacts.prompt import PromptRegistry
+from powercontext.builtin.artifacts.prompt import PromptRegistry, SystemPromptEntry
 from powercontext.builtin.artifacts.skill import AgentSkillProvider, ExternalSkillProvider, SkillGenerator
 from powercontext.builtin.evidence.models import content_digest
 from powercontext.builtin.evidence.resolver import AuthorizationContext
@@ -539,6 +539,7 @@ async def open_builtin_runtime(  # noqa: C901
     handoff_verification_keys: tuple[bytes, ...] = (),
     recall_effort_sink: RecallEffortSink | None = None,
     dispatch_processing: bool = True,
+    _run_vector_backfill: bool = False,
     _archive_recovery: bool = False,
 ) -> AsyncIterator[BuiltinRuntime]:
     """Open the selected database, inference adapters, and built-in runtime.
@@ -656,7 +657,7 @@ async def open_builtin_runtime(  # noqa: C901
                 if config.inference.generation_model is not None
             ),
         )
-        prompt_registry = _prompt_registry(config.runtime, components)
+        prompt_registry = _prompt_registry(config.runtime, components, system_prompts=config.system_prompts)
         if configured_reranker is not None and tracing is not None:
             configured_reranker = _TracingMemoryReranker(configured_reranker, tracing)
         # The decision role is always exposed fail-open wrapped; tracing, when enabled, is outermost
@@ -724,7 +725,13 @@ async def open_builtin_runtime(  # noqa: C901
                 handoff_verification_keys=handoff_verification_keys,
             )
         )
-        if contexts.vector_backfill_managed and configured_embedding is not None and not _archive_recovery:
+        readiness = contexts.vector_readiness.snapshot
+        if (
+            _run_vector_backfill
+            and configured_embedding is not None
+            and not _archive_recovery
+            and (readiness.atomic_memory.pending or readiness.topic_memory.pending)
+        ):
             from powercontext.builtin.inference.tokens import resolve_token_estimator
 
             from .vector_backfill import VectorBackfillManager
@@ -732,7 +739,6 @@ async def open_builtin_runtime(  # noqa: C901
             from .vector_backfill_projection import BackfillProjections
 
             backfill_config = resolve_vector_backfill_config(config.database.kind, config.runtime, config.inference)
-            backfill_source = _backfill_embedding_model(configured_embedding, backfill_config.request_max_items)
             topic_index = contexts.topic_memory_index
             if not isinstance(topic_index, CompositeTopicMemoryIndex):
                 raise BuiltinConfigurationError("database")
@@ -740,7 +746,7 @@ async def open_builtin_runtime(  # noqa: C901
             backfill = VectorBackfillManager(
                 contexts.database,
                 BackfillProjections(contexts.atomic_memory_index, topic_vector),
-                _usage_reporting_embedding_model(backfill_source),
+                lambda: _backfill_embedding_model(configured_embedding, backfill_config.request_max_items),
                 contexts.vector_readiness,
                 config=backfill_config,
                 usage_reporter=contexts.model_usage_reporter,
@@ -1125,6 +1131,7 @@ def _artifact_processing_bindings(  # noqa: C901 - validate and assemble one reg
                 launcher=SpawnArtifactProcessingWorkerLauncher(
                     entrypoint,
                     initializer=worker_initializer,
+                    reuse=config.runtime.worker_reuse,
                     entrypoint_wrapper=worker_entrypoint_wrapper,
                     collect_model_usage=worker_model_usage_observer is not None,
                     collect_provider_observations=worker_provider_observer is not None,
@@ -1519,12 +1526,13 @@ async def _load_vector_readiness(contexts, *, managed):
     from powercontext.builtin.persistence.vector_backfill import (
         VECTOR_FAMILIES,
         BackfillState,
+        VectorBackfillError,
         VectorBackfillRepository,
     )
 
-    contexts.vector_backfill_managed = managed
     profile = contexts.atomic_memory_index.capabilities.embedding_profile
-    if not managed or profile is None:
+    # Workers that only validate the storage profile never perform vector recall.
+    if not managed or profile is None or contexts.atomic_memory.embedding_model is None:
         return
     fingerprints = {
         "atomic-memory": atomic_memory_profile_fingerprint(profile),
@@ -1533,6 +1541,8 @@ async def _load_vector_readiness(contexts, *, managed):
     async with contexts.database.transaction() as connection:
         for family in VECTOR_FAMILIES:
             state = await VectorBackfillRepository().get(connection, family)
+            if state is not None and state.profile_fingerprint != fingerprints[family]:
+                raise VectorBackfillError("embedding_profile_mismatch")
             contexts.vector_readiness.publish(
                 state or BackfillState(family=family, profile_fingerprint=fingerprints[family], status="running")
             )
@@ -2735,6 +2745,7 @@ def _prompt_registry(
     runtime: RuntimeConfig,
     components: tuple[tuple[str, object | None, object | None], ...],
     *,
+    system_prompts: Mapping[str, SystemPromptEntry] | None = None,
     worker: bool = False,
 ) -> PromptRegistry:
     """Infer Prompt support from executable generated components in either process."""
@@ -2744,6 +2755,7 @@ def _prompt_registry(
     definitions = builtin_prompt_definitions(runtime.memory_extraction_profile)
     if worker:
         keys = {key for key, _, _ in components}
+        keys.update(key for entry in (system_prompts or {}).values() for key in entry.keys)
         definitions = tuple(definition for definition in definitions if definition.key in keys)
     injected = frozenset(key for key, supplied, _ in components if supplied is not None)
     return PromptRegistry(
@@ -2755,6 +2767,7 @@ def _prompt_registry(
         disabled=frozenset({"memory.rerank"})
         if not worker and not runtime.memory_rerank_enabled and "memory.rerank" not in injected
         else frozenset(),
+        system_prompts=system_prompts,
     )
 
 
@@ -2772,6 +2785,7 @@ def _prompt_dream_registry(config: BuiltinConfig) -> PromptRegistry:
         builtin_prompt_definitions(runtime.memory_extraction_profile),
         supported=supported,
         disabled=frozenset() if runtime.memory_rerank_enabled else frozenset({"memory.rerank"}),
+        system_prompts=config.system_prompts,
     )
 
 

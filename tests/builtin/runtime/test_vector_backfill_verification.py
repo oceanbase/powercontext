@@ -103,7 +103,7 @@ async def _open(path, *, batch_size=20):
         yield VectorBackfillManager(
             database,
             projections,
-            _Embedding(),
+            _Embedding,
             VectorReadiness(enabled=True),
             config=VectorBackfillConfig(batch_size=batch_size),
         )
@@ -199,15 +199,17 @@ def db(tmp_path, baseline):
 
 
 async def _assert_error_parity(manager, family, expected_type, verdict):
-    async with manager.database.transaction(consistent_snapshot=True) as connection:
+    async with manager.database.transaction() as connection:
+        # Take SQLite's writer lock directly. The normal no-op UPDATE would
+        # reject deliberately broken foreign keys before the reader runs.
+        await connection.exec_driver_sql("BEGIN IMMEDIATE")
         with pytest.raises(expected_type) as single:
-            await manager.projections.read(connection, family, _A, "a")
+            await manager.projections.read_locked(connection, family, _A, ("a",))
+    async with manager.database.transaction(consistent_snapshot=True) as connection:
         with pytest.raises(expected_type) as page:
             await manager.projections.read_page(connection, family, None, 20)
     if isinstance(single.value, AtomicMemoryIndexError | VectorBackfillError):
         assert single.value.code == page.value.code == verdict
-    elif isinstance(single.value, InvalidPublicationLineageError):
-        assert single.value.issue == page.value.issue == verdict
     else:
         assert verdict in str(single.value)
         assert verdict in str(page.value)
@@ -490,7 +492,20 @@ def test_topic_lineage_errors_match_single_artifact_get(db, case, error, verdict
 
     async def verify():
         async with _open(db) as manager:
-            await _assert_error_parity(manager, _TOPIC, error, verdict)
+            with pytest.raises(error) as startup:
+                await manager.prepare()
+            async with manager.database.transaction(consistent_snapshot=True) as connection:
+                with pytest.raises(error) as final:
+                    await manager._verify(connection, _TOPIC)
+                with pytest.raises(error) as single:
+                    await manager.projections.artifacts.get(
+                        connection, _A, ArtifactRef(family=_TOPIC, artifact_id="a", revision=1)
+                    )
+            for caught in (startup, final, single):
+                if isinstance(caught.value, InvalidPublicationLineageError):
+                    assert caught.value.issue == verdict
+                else:
+                    assert verdict in str(caught.value)
 
     asyncio.run(verify())
 
@@ -609,10 +624,15 @@ def test_read_batch_advances_across_scopes_inactive_merged_and_complete_heads(db
             ]
             assert all(len({scope for scope, _ in batch.identities}) == 1 for batch in batches)
             assert [item.cursor for batch in batches for item in batch.inputs] == [(_A, "a"), (_B, "a")]
-            async with manager.database.transaction(consistent_snapshot=True) as connection:
+            async with manager.database.transaction() as connection:
                 for batch in batches:
-                    for item in batch.inputs:
-                        assert item == await manager.projections.read(connection, _ATOMIC, *item.cursor)
+                    scope = batch.identities[0][0]
+                    refs = [item.ref for item in batch.inputs]
+                    await manager.projections.artifacts.lock_heads(connection, scope, refs)
+                    locked = await manager.projections.read_locked(
+                        connection, _ATOMIC, scope, [ref.artifact_id for ref in refs]
+                    )
+                    assert locked == {item.cursor: item for item in batch.inputs}
                 terminal = await manager.projections.read_page(connection, _ATOMIC, (_B, "c"), 4)
                 assert terminal.identities == terminal.pending == ()
 
@@ -643,6 +663,29 @@ def test_prepare_stops_at_missing_head_but_final_verify_checks_later_corruption(
             async with manager.database.transaction(consistent_snapshot=True) as connection:
                 with pytest.raises(expected):
                     await manager._verify(connection, family)
+
+    asyncio.run(verify())
+
+
+def test_topic_backfill_defers_lineage_to_verification_and_keeps_recall_closed(db):
+    with _edit(db) as connection:
+        # Startup stops at a. The invalid publication on b must not affect its vector inputs.
+        for key in ("a", "b"):
+            _clear_vector(connection, _TOPIC, _A, key)
+        _publication(connection, _A, "b", _B, "b")
+        _publication(connection, _B, "b", _A, "b")
+
+    async def verify():
+        async with _open(db) as manager:
+            await manager.prepare()
+            await manager._run(manager._states[_TOPIC])
+            async with manager.database.transaction(consistent_snapshot=True) as connection:
+                state = await manager.repository.get(connection, _TOPIC)
+                assert state.status == "failed" and state.progress.written == 2
+                assert manager.readiness.snapshot.topic_memory.status == "failed"
+                with pytest.raises(InvalidPublicationLineageError) as caught:
+                    await manager._verify(connection, _TOPIC)
+                assert caught.value.issue == "cycle"
 
     asyncio.run(verify())
 
@@ -775,6 +818,134 @@ def test_maximum_scan_page_spans_distinct_sqlite_scopes(db):
     asyncio.run(verify())
 
 
+@asynccontextmanager
+async def _busy_writer(manager, db, *, release_on_busy=True):
+    async with manager.database.transaction() as connection:
+        await connection.exec_driver_sql("PRAGMA busy_timeout=0")
+    with _edit(db) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+
+        def release(context):
+            if release_on_busy and getattr(context.original_exception, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY:
+                writer.rollback()
+
+        engine = manager.database.engine.sync_engine
+        event.listen(engine, "handle_error", release)
+        try:
+            yield
+            assert writer.in_transaction != release_on_busy
+        finally:
+            event.remove(engine, "handle_error", release)
+
+
+def test_sqlite_busy_before_head_lock_reuses_computed_vectors(db):
+    with _edit(db) as connection:
+        _clear_vector(connection, _ATOMIC, _A, "a")
+
+    async def verify():
+        async with _open(db) as manager:
+            await manager.prepare()
+            initial = manager._states[_ATOMIC]
+            async with manager.database.transaction() as connection:
+                page = await manager.projections.read_page(connection, _ATOMIC, None, 1)
+            (item,) = page.pending
+            async with _busy_writer(manager, db):
+                state = await manager._commit_slice(
+                    initial, page.identities, {item.cursor: (item, (_VECTOR,))}, frozenset()
+                )
+            assert state.cursor == item.cursor
+            assert state.progress.processed == state.progress.written == 1
+            async with manager.database.transaction(consistent_snapshot=True) as connection:
+                assert await manager.repository.get(connection, _ATOMIC) == state
+                assert not await manager._verify(connection, _ATOMIC)
+
+    asyncio.run(verify())
+
+
+@pytest.mark.parametrize("release_writer", [True, False])
+def test_sqlite_failure_record_under_write_contention(db, caplog, release_writer):
+    with _edit(db) as connection:
+        _clear_vector(connection, _ATOMIC, _A, "b")
+
+    async def verify():
+        async with _open(db) as manager:
+            await manager.prepare()
+            prefix = await manager._commit_slice(manager._states[_ATOMIC], [(_A, "a")], {}, frozenset())
+            async with _busy_writer(manager, db, release_on_busy=release_writer):
+                await manager._fail(_ATOMIC, VectorBackfillError("invalid_embedding_result"))
+                status = manager.readiness.snapshot.atomic_memory
+                assert status.status == "failed" and status.last_error_code == "invalid_embedding_result"
+            async with manager.database.transaction(consistent_snapshot=True) as connection:
+                state = await manager.repository.get(connection, _ATOMIC)
+            assert state.cursor == prefix.cursor
+            assert state.progress.processed == prefix.progress.processed
+            if release_writer:
+                assert state.status == "failed" and state.last_error_code == status.last_error_code
+                assert state.progress.failed == 1
+            else:
+                assert state == prefix
+                assert "could not confirm persistence of the failure state" in caplog.text
+
+        async with _open(db) as restarted:
+            await restarted.prepare()
+            resumed = restarted._states[_ATOMIC]
+            assert resumed.status == "running" and resumed.cursor == prefix.cursor
+            assert resumed.progress == state.progress
+            await restarted._run(resumed)
+            assert restarted.readiness.snapshot.atomic_memory.status == "ready"
+
+    asyncio.run(verify())
+
+
+def test_locked_slice_batches_reads_and_rolls_back_short_vector_updates(db):
+    async def verify():
+        async with _open(db) as manager:
+            ids = tuple(f"item-{i:02}" for i in range(20))
+            async with manager.database.transaction() as connection:
+                await _seed_atomic(connection, manager.projections, _A, ids)
+            with _edit(db) as connection:
+                for key in ids:
+                    _clear_vector(connection, _ATOMIC, _A, key)
+                # Simulate a guarded update matching zero rows late in a batch.
+                connection.execute(
+                    "CREATE TRIGGER reject_vector BEFORE UPDATE OF embedding ON pc_atomic_memory_current "
+                    "WHEN NEW.artifact_id = 'item-19' BEGIN SELECT RAISE(IGNORE); END"
+                )
+            await manager.prepare()
+            initial = manager._states[_ATOMIC]
+            async with manager.database.transaction(consistent_snapshot=True) as connection:
+                page = await manager.projections.read_page(connection, _ATOMIC, None, 50)
+            results = {item.cursor: (item, (_VECTOR,)) for item in page.pending}
+            assert tuple(results) == tuple((_A, key) for key in ids)
+            queries = 0
+
+            @event.listens_for(manager.database.engine.sync_engine, "before_execute")
+            def count(_connection, statement, _multi, _params, _options):
+                nonlocal queries
+                if statement.is_select:
+                    queries += 1
+                    assert "FOR UPDATE" in str(statement.compile(dialect=mysql.dialect()))
+
+            with pytest.raises(AtomicMemoryIndexError) as failed:
+                await manager._commit_slice(initial, tuple(results), results, frozenset())
+            assert failed.value.code == "backfill-conflict"
+            event.remove(manager.database.engine.sync_engine, "before_execute", count)
+            assert 0 < queries < len(ids)  # Even a single lookup per head would exceed the read budget.
+            async with manager.database.transaction(consistent_snapshot=True) as connection:
+                assert await manager.repository.get(connection, _ATOMIC) == initial
+                assert await manager.projections.read_page(connection, _ATOMIC, None, 50) == page
+                await manager.projections.verify_membership(connection, _ATOMIC)
+            with _edit(db) as connection:
+                connection.execute("DROP TRIGGER reject_vector")
+            committed = await manager._commit_slice(initial, tuple(results), results, frozenset())
+            assert committed.cursor == (_A, ids[-1])
+            assert committed.progress.written == len(ids)
+            async with manager.database.transaction(consistent_snapshot=True) as connection:
+                assert not await manager._verify(connection, _ATOMIC)
+
+    asyncio.run(verify())
+
+
 def test_locked_publications_still_compile_mysql_tag_locks(db):
     async def verify():
         async with _open(db) as manager:
@@ -797,7 +968,7 @@ def test_locked_publications_still_compile_mysql_tag_locks(db):
                 tags.clear()
                 item = page.pending[0]
                 await manager.projections.artifacts.lock_heads(connection, _A, (item.ref,))
-                assert await manager.projections.publish_locked(connection, item, (_VECTOR,)) is None
+                assert await manager.projections.publish_locked(connection, _ATOMIC, _A, [(item, (_VECTOR,))]) == {}
                 assert any("FOR UPDATE" in sql for sql in tags)
                 tags.clear()
                 await _seed_atomic(connection, manager.projections, _A, ("new-a", "new-b"))
@@ -886,7 +1057,7 @@ def test_native_vector_materialization_does_not_preempt_head_order(db, family):
         projections = BackfillProjections(OceanBaseAtomicMemoryIndex(PROFILE), OceanBaseTopicMemoryVectorIndex(PROFILE))
         async with _open(db) as manager, manager.database.transaction(consistent_snapshot=True) as sqlite:
             native = cast(AsyncConnection, _NativeVectorResults(sqlite))
-            page = await projections.read_page(native, family, None, 20, stop_on_missing=True)
+            page = await projections.read_page(native, family, None, 20, phase="startup")
             assert [item.cursor for item in page.pending] == [(_A, "a")]
             with pytest.raises(ValueError, match="could not convert string to float"):
                 await projections.read_page(native, family, None, 20)
@@ -902,10 +1073,12 @@ def test_bad_publication_frontier_key_does_not_preempt_earlier_head(db):
 
     async def verify():
         async with _open(db) as manager, manager.database.transaction(consistent_snapshot=True) as connection:
-            page = await manager.projections.read_page(connection, _TOPIC, None, 20, stop_on_missing=True)
+            page = await manager.projections.read_page(connection, _TOPIC, None, 20, phase="startup")
             assert [item.cursor for item in page.pending] == [(_A, "a")]
             with pytest.raises(OverflowError):
-                await manager.projections.read(connection, _TOPIC, _A, "b")
+                await manager.projections.artifacts.get(
+                    connection, _A, ArtifactRef(family=_TOPIC, artifact_id="b", revision=1)
+                )
             with pytest.raises(OverflowError):
                 await manager.projections.read_page(connection, _TOPIC, None, 20)
 

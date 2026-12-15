@@ -699,7 +699,9 @@ missing sample must not be interpreted as zero failures. Do not sum process snap
 ### Worker execution traces and integration coverage
 
 With tracing enabled and `tracing-otlp` installed, Server-composed workers capture only W3C `traceparent`/`tracestate`
-when launched. Each child creates its own provider/resource, joins that supervisor execution, and instruments its real
+at each dispatch. With `POWERCONTEXT_SERVER_RUNTIME_WORKER_REUSE=true` on Linux, a child keeps its provider and
+resource until retirement. Each assignment replaces the previous trace context, including when no parent is present.
+Spans can be exported in batches across assignments. Each execution joins its own supervisor trace and instruments its real
 family or Topic Memory model composition. Memory processing includes the existing commit stages; Topic Memory adds
 `topic_memory.prepare` and `topic_memory.commit`. Explicit Dream dispatch — including the Topic Memory dream branch —
 runs under the same child span and shares the same model instrumentation, so instrumented model spans appear for both. The child `artifact_processing.worker.execute` span describes a child

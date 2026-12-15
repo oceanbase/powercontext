@@ -29,6 +29,7 @@ from powercontext.builtin.artifacts.prompt.models import (
     PromptInstructions,
     PromptKey,
     ResolvedPrompt,
+    SystemPromptEntry,
 )
 
 __all__ = [
@@ -47,4 +48,5 @@ __all__ = [
     "PromptKey",
     "PromptRegistry",
     "ResolvedPrompt",
+    "SystemPromptEntry",
 ]

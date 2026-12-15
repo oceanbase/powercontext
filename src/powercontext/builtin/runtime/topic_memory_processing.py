@@ -1050,7 +1050,8 @@ class TopicMemoryProcessor:
         *,
         query_vector: EmbeddingVector | None = None,
     ) -> tuple[TopicMemorySearchHit, ...]:
-        profile = None if query_vector is None or self._embedding_model is None else self._embedding_model.profile
+        pending = self._vector_readiness is not None and self._vector_readiness.snapshot.topic_memory.pending
+        profile = None if pending or self._embedding_model is None else self._embedding_model.profile
         async with self._database.transaction(consistent_snapshot=True) as connection:
             result = await self._topics.search(
                 connection,
@@ -1936,6 +1937,7 @@ async def _open_topic_memory_contexts(
             prompt_registry=PromptRegistry(
                 builtin_prompt_definitions(config.runtime.memory_extraction_profile),
                 supported=frozenset(f"topic_memory.{stage}" for stage in _TOPIC_STAGES),
+                system_prompts=config.system_prompts,
             ),
         ) as contexts:
             yield contexts, embedding
@@ -2004,8 +2006,10 @@ async def _topic_memory_processor(
             stream_idle_timeout_seconds=inference.generation_stream_idle_timeout_seconds,
             protection=inference.protection,
         )
-        for stage_name in _TOPIC_STAGES:
-            await resources.enter_async_context(contexts.prompts.bind(scope_id, f"topic_memory.{stage_name}"))
+        prompt_keys = tuple(f"topic_memory.{stage_name}" for stage_name in _TOPIC_STAGES)
+        await resources.enter_async_context(contexts.prompts.snapshot(scope_id, prompt_keys))
+        for key in prompt_keys:
+            await resources.enter_async_context(contexts.prompts.bind(scope_id, key))
 
         fixed_prompts: dict[str, str] = {}
         stage_input_tokens_limits: dict[str, int] = {}
