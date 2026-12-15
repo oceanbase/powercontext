@@ -199,7 +199,7 @@ class _RealServerAdapter(FakeAdapter):
     def __init__(self, tmp_path: Path) -> None:
         super().__init__(tmp_path)
         self.process: subprocess.Popen[bytes] | None = None
-        self.log_path = tmp_path / "live-server.log"
+        self.log_path = tmp_path / "server.log"
         self.start_error: str | None = None
         self.start_log: str | None = None
 
@@ -213,7 +213,7 @@ class _RealServerAdapter(FakeAdapter):
     def failure_detail(self) -> str:
         start_error = self.start_error or "<none>"
         log_tail = self.start_log if self.start_log is not None else self._log_tail()
-        return f"adapter.start_error: {start_error}\nlive-server.log ({self.log_path}):\n{log_tail}"
+        return f"adapter.start_error: {start_error}\nserver.log ({self.log_path}):\n{log_tail}"
 
     def start(self, *, reload_definition: bool) -> None:
         self.events.append(f"start:{reload_definition}")
@@ -299,9 +299,7 @@ def _step_failure(step: str, result: dict[str, Any], adapter: _RealServerAdapter
 
 
 def _http_failure(response: httpx.Response, adapter: _RealServerAdapter) -> str:
-    return (
-        f"HTTP {response.status_code}:\n{response.text}\nlive-server.log ({adapter.log_path}):\n{adapter._log_tail()}"
-    )
+    return f"HTTP {response.status_code}:\n{response.text}\nserver.log ({adapter.log_path}):\n{adapter._log_tail()}"
 
 
 def _plan_step(
