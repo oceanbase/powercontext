@@ -4537,7 +4537,7 @@
                 "hookSpecificOutput": {
                   "hookEventName": "PreToolUse",
                   "permissionDecision": "deny",
-                  "permissionDecisionReason": "PowerContext could not resolve the current Scope binding."
+                  "permissionDecisionReason": "PowerContext is unavailable (HTTP 503) while resolving the current Scope binding."
                 }
               }
             ],
