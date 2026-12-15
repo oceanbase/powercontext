@@ -16,9 +16,11 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 from powercontext.cli.pc.link.generic import MCP_SERVER_NAME, Addresses, AgentLink
+from powercontext.cli.pc.link.ledger import McpCli, Registered, failure
 
 MCP_ONLY_NOTE = (
     "Antigravity cannot send model traffic to a custom address, so it connects to PowerContext through MCP only."
@@ -39,8 +41,26 @@ def legacy_plugin() -> Path | None:
         return None
 
 
+def _add_arguments(name: str, url: str, token_env: str | None) -> list[str]:
+    # Flags must come before the name. Header values end up in Antigravity's own settings in plain text.
+    header = [] if token_env is None else ["--header", f"Authorization: Bearer ${token_env}"]
+    return ["mcp", "add", *header, name, url]
+
+
+def _parse_list(name: str, completed: subprocess.CompletedProcess[str]) -> Registered | None:
+    """Read the ``NAME  TYPE  STATUS  COMMAND/URL`` table that ``agy mcp list`` prints."""
+
+    if completed.returncode != 0:
+        raise failure("agy mcp list", completed)  # noqa: TRY003
+    for line in completed.stdout.splitlines():
+        columns = line.split()
+        if columns and columns[0] == name:
+            return Registered(columns[-1] if len(columns) > 1 else None)
+    return None
+
+
 def mcp_command(addresses: Addresses) -> list[str]:
-    return ["agy", "mcp", "add", MCP_SERVER_NAME, addresses.mcp_url]
+    return ["agy", *_add_arguments(MCP_SERVER_NAME, addresses.mcp_url, None)]
 
 
 def _render(addresses: Addresses, _model: str | None, legacy: Path | None) -> list[str]:
@@ -65,6 +85,17 @@ def _prompt_note(addresses: Addresses) -> str:
     return f"- Antigravity: {MCP_ONLY_NOTE} Run `{' '.join(mcp_command(addresses))}`."
 
 
+MCP_CLI = McpCli(
+    agent="antigravity",
+    executable="agy",
+    lookup_arguments=lambda _name: ["mcp", "list"],
+    parse_lookup=_parse_list,
+    # `agy mcp add` also updates an existing entry, so pc only runs it after `agy mcp list` shows the name is free.
+    add_arguments=_add_arguments,
+    remove_arguments=lambda name: ["mcp", "remove", name],
+    token_in_header=True,
+)
+
 LINK = AgentLink(
     name="antigravity",
     executable="agy",
@@ -78,4 +109,4 @@ LINK = AgentLink(
 )
 
 
-__all__ = ["LINK", "MCP_ONLY_NOTE", "mcp_command", "plugin_dir"]
+__all__ = ["LINK", "MCP_CLI", "MCP_ONLY_NOTE", "mcp_command", "plugin_dir"]

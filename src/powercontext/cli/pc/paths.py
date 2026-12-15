@@ -28,6 +28,7 @@ from powercontext.paths import powercontext_data_dir
 CONFIG_DIR_ENV = "POWERCONTEXT_CONFIG_DIR"
 CORE_ENV_FILE = "core.env"
 GATEWAY_ENV_FILE = "gateway.env"
+LINKS_LEDGER_FILE = "links.json"
 
 
 def config_dir() -> Path:
@@ -51,6 +52,12 @@ def gateway_env_path() -> Path:
     return config_dir() / GATEWAY_ENV_FILE
 
 
+def links_ledger_path() -> Path:
+    """Return the ledger of everything ``pc link`` wrote, which ``pc unlink`` reads to undo exactly that."""
+
+    return config_dir() / LINKS_LEDGER_FILE
+
+
 def data_dir() -> Path:
     """Return the Server data directory, shared with ``powercontext service``."""
 
@@ -61,8 +68,10 @@ __all__ = [
     "CONFIG_DIR_ENV",
     "CORE_ENV_FILE",
     "GATEWAY_ENV_FILE",
+    "LINKS_LEDGER_FILE",
     "config_dir",
     "core_env_path",
     "data_dir",
     "gateway_env_path",
+    "links_ledger_path",
 ]

@@ -15,15 +15,18 @@
 """Codex: model traffic through the Gateway's Responses route with a separate profile, memory tools through MCP.
 
 The profile lives in its own ``$CODEX_HOME/powercontext-gateway.config.toml`` so ``config.toml`` stays untouched.
+``pc link codex --write`` creates that file and registers MCP with ``codex mcp add``; it never edits ``config.toml``.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
 
 from powercontext.cli.pc.link.generic import MCP_SERVER_NAME, Addresses, AgentLink, shell_assignments
+from powercontext.cli.pc.link.ledger import LinkError, McpCli, Registered, failure
 
 PROFILE_NAME = "powercontext-gateway"
 PROVIDER_NAME = "powercontext-gateway"
@@ -68,6 +71,13 @@ def profile(addresses: Addresses, model: str | None) -> str:
     ])
 
 
+def profile_file(addresses: Addresses, model: str) -> bytes:
+    """The profile exactly as ``pc link codex --write`` saves it."""
+
+    header = "# Written by `pc link codex --write`; `pc unlink codex` removes it while it is unchanged.\n"
+    return (header + profile(addresses, model) + "\n").encode("utf-8")
+
+
 def environment(addresses: Addresses, legacy: Path | None) -> dict[str, str | None]:
     """Variables for the Codex process; the key is ``None`` when it comes from ``pc link --print-key``."""
 
@@ -81,8 +91,33 @@ def launch_command(addresses: Addresses, legacy: Path | None) -> str:
     return f"{prefix} codex --profile {PROFILE_NAME}"
 
 
+def _add_arguments(name: str, url: str, token_env: str | None) -> list[str]:
+    arguments = ["mcp", "add", name, "--url", url]
+    if token_env is not None:
+        # Codex reads the token from this variable when it connects, so the token itself is never stored.
+        arguments.extend(["--bearer-token-env-var", token_env])
+    return arguments
+
+
+def _parse_list(name: str, completed: subprocess.CompletedProcess[str]) -> Registered | None:
+    if completed.returncode != 0:
+        raise failure("codex mcp list --json", completed)  # noqa: TRY003
+    try:
+        payload = json.loads(completed.stdout)
+    except json.JSONDecodeError as error:
+        raise LinkError("`codex mcp list --json` returned invalid JSON") from error  # noqa: TRY003
+    if not isinstance(payload, list):
+        raise LinkError("`codex mcp list --json` returned an unexpected result")  # noqa: TRY003
+    for server in payload:
+        if isinstance(server, dict) and server.get("name") == name:
+            transport = server.get("transport")
+            url = transport.get("url") if isinstance(transport, dict) else None
+            return Registered(url if isinstance(url, str) else None)
+    return None
+
+
 def mcp_command(addresses: Addresses) -> list[str]:
-    return ["codex", "mcp", "add", MCP_SERVER_NAME, "--url", addresses.mcp_url]
+    return ["codex", *_add_arguments(MCP_SERVER_NAME, addresses.mcp_url, None)]
 
 
 def _render(addresses: Addresses, model: str | None, legacy: Path | None) -> list[str]:
@@ -129,6 +164,16 @@ def _prompt_note(addresses: Addresses) -> str:
     )
 
 
+MCP_CLI = McpCli(
+    agent="codex",
+    executable="codex",
+    lookup_arguments=lambda _name: ["mcp", "list", "--json"],
+    parse_lookup=_parse_list,
+    add_arguments=_add_arguments,
+    remove_arguments=lambda name: ["mcp", "remove", name],
+    token_in_header=False,
+)
+
 LINK = AgentLink(
     name="codex",
     executable="codex",
@@ -142,4 +187,14 @@ LINK = AgentLink(
 )
 
 
-__all__ = ["LEGACY_PLUGIN_ENVIRONMENT", "LINK", "PROFILE_NAME", "codex_home", "mcp_command", "profile_path"]
+__all__ = [
+    "LEGACY_PLUGIN_ENVIRONMENT",
+    "LINK",
+    "MCP_CLI",
+    "PROFILE_NAME",
+    "codex_home",
+    "launch_command",
+    "mcp_command",
+    "profile_file",
+    "profile_path",
+]
