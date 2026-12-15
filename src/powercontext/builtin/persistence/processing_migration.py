@@ -104,6 +104,7 @@ _INTENT_COLUMNS = {
     "last_report": ("BLOB", "MEDIUMBLOB NULL"),
     "report_generation": ("BIGINT NOT NULL DEFAULT 0", "BIGINT NOT NULL DEFAULT 0"),
 }
+_MARKER_COLUMNS = ("is_requested", "is_dirty")
 _INTENT_INDEXES = ("ix_pc_processing_intent_requested", "ix_pc_processing_intent_dirty")
 # Phase prefix while those columns are added, followed by the phase to return to. It is written before the first
 # ADD COLUMN, so the columns a later run finds under it are the ones this migration added.
@@ -736,7 +737,7 @@ async def _intent_upgrade_pending(connection: AsyncConnection) -> bool:
 
 
 async def _foreign_intent_columns(connection: AsyncConnection) -> list[str]:
-    """Marker columns found while their upgrade is pending that this migration did not add."""
+    """Intent columns found while their upgrade is pending that neither this migration nor a release added."""
 
     if not await _intent_upgrade_pending(connection):
         return []
@@ -745,7 +746,17 @@ async def _foreign_intent_columns(connection: AsyncConnection) -> list[str]:
         return []
     # SQLite and the native backends both match column names without regard to case.
     present = {name.lower() for name in await _columns(connection, INTENTS.name)}
-    return [f"{INTENTS.name}.{name} was not added by this migration" for name in _INTENT_COLUMNS if name in present]
+    indexes = {
+        str(index["name"]).lower()
+        for index in await connection.run_sync(lambda sync: inspect(sync).get_indexes(INTENTS.name))
+    }
+    # A release that has the markers created them with their indexes, before the claim and report columns existed.
+    released = set(_MARKER_COLUMNS) if set(_MARKER_COLUMNS) <= present and set(_INTENT_INDEXES) <= indexes else set()
+    return [
+        f"{INTENTS.name}.{name} was not added by this migration"
+        for name in _INTENT_COLUMNS
+        if name in present and name not in released
+    ]
 
 
 async def _upgrade_intent_columns(connection: AsyncConnection) -> None:

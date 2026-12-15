@@ -399,6 +399,78 @@ def test_processing_maintenance_refuses_a_marker_column_it_did_not_add(tmp_path,
     _assert_startup_refused(config)
 
 
+def _marked_release_database(tmp_path, monkeypatch) -> tuple[SQLiteConfig, CliRunner, list[str]]:
+    """An unmanaged database as the 1.6.3 SDK leaves it: the released SDK's state plus the derived markers and their
+    indexes, without the claim and report columns."""
+
+    config, runner, command = _released_sdk_database(tmp_path, monkeypatch)
+    with sqlite3.connect(config.url.removeprefix("sqlite+aiosqlite:///")) as connection:
+        for marker, condition in (
+            ("requested", "requested_generation > handled_generation"),
+            ("dirty", "dirty_generation > clean_generation"),
+        ):
+            connection.execute(
+                f"ALTER TABLE pc_artifact_processing_intents ADD COLUMN is_{marker} BOOLEAN NOT NULL DEFAULT 0"
+            )
+            connection.execute(f"UPDATE pc_artifact_processing_intents SET is_{marker} = {condition}")  # noqa: S608
+            connection.execute(
+                f"CREATE INDEX ix_pc_processing_intent_{marker} ON pc_artifact_processing_intents "
+                f"(binding_name, is_{marker}, pending_sequence)"
+            )
+    return config, runner, command
+
+
+def test_processing_maintenance_adds_the_claim_columns_to_a_marked_release_database(tmp_path, monkeypatch):
+    config, runner, command = _marked_release_database(tmp_path, monkeypatch)
+    cli = create_cli([app])
+    before = _processing_state(config)
+    verified = runner.invoke(cli, [*command, "--action", "verify"])
+    assert json.loads(verified.output) == {
+        "ready": False,
+        "issues": [
+            f"missing pc_artifact_processing_intents.{column}"
+            for column in ("claim_token", "claim_expires_at", "last_report", "report_generation")
+        ],
+    }
+    _assert_startup_refused(config)
+
+    plan = runner.invoke(cli, [*command, "--action", "plan"])
+    assert plan.exit_code == 0, plan.output
+    planned = json.loads(plan.output)
+    assert planned["required"] is True and planned["unsupported_schema"] == []
+    assert planned["missing_intent_columns"] == ["claim_token", "claim_expires_at", "last_report", "report_generation"]
+    assert _processing_state(config) == before
+
+    applied = runner.invoke(cli, [*command, "--action", "apply", "--maintenance-confirmed"])
+    assert applied.exit_code == 0, applied.output
+    assert json.loads(applied.output) == {"ready": True, "issues": []}
+    assert _markers(config) == _DERIVED_MARKERS
+    with sqlite3.connect(config.url.removeprefix("sqlite+aiosqlite:///")) as connection:
+        assert connection.execute(
+            "SELECT DISTINCT claim_token, claim_expires_at, last_report, report_generation "
+            "FROM pc_artifact_processing_intents"
+        ).fetchall() == [(None, None, None, 0)]
+    assert _processing_state(config)["leases"] == [("global", 2)]
+    assert _processing_state(config)["marker"] == [("complete", "rfc1515")]
+
+
+def test_processing_maintenance_refuses_a_claim_column_no_release_added(tmp_path, monkeypatch):
+    config, runner, command = _marked_release_database(tmp_path, monkeypatch)
+    cli = create_cli([app])
+    with sqlite3.connect(config.url.removeprefix("sqlite+aiosqlite:///")) as connection:
+        connection.execute("ALTER TABLE pc_artifact_processing_intents ADD COLUMN claim_token VARCHAR(36)")
+    before = _processing_state(config)
+
+    plan = runner.invoke(cli, [*command, "--action", "plan"])
+    assert plan.exit_code == 1, plan.output
+    assert json.loads(plan.output)["unsupported_schema"] == [
+        "pc_artifact_processing_intents.claim_token was not added by this migration"
+    ]
+    refused = runner.invoke(cli, [*command, "--action", "apply", "--maintenance-confirmed"])
+    assert refused.exit_code == 1, refused.output
+    assert _processing_state(config) == before
+
+
 @pytest.mark.parametrize("mode_switch", [False, True])
 def test_processing_maintenance_refuses_a_schema_it_cannot_upgrade_before_changing_anything(
     tmp_path, monkeypatch, mode_switch
