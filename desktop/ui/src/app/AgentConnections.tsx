@@ -160,7 +160,9 @@ export function AgentConnections({
         ? "unknown"
         : status;
   const stale =
-    (status === "checking" || status === "failed") &&
+    (status === "checking" ||
+      status === "failed" ||
+      status === "unavailable") &&
     hosts.some((id) => cards?.[id]);
   return (
     <section
@@ -181,8 +183,8 @@ export function AgentConnections({
             <RefreshCw aria-hidden="true" />
             {status === "failed"
               ? zh
-                ? "重试"
-                : "Retry"
+                ? "重新检测 Agent"
+                : "Retry Agent detection"
               : zh
                 ? "刷新"
                 : "Refresh"}
