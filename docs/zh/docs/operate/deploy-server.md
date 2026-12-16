@@ -150,9 +150,10 @@ asyncio.run(main())
 | `PC_GATEWAY_CORE_TOKEN` | Gateway 主动发起的 Core RPC | 用于认证 Gateway 服务主体，且不能与 `PC_GATEWAY_API_KEY` 相同。 |
 | Core 认证（`POWERCONTEXT_SERVER_ACCESS_MODE=enforced`） | Core API、MCP 与 Dashboard 路由 | 同机 UDS 组合部署转发时保留客户端自己的 Core 凭据，不使用 Gateway 的 Core token 替换。UDS 不能替代 Core 认证。 |
 
-所有 Gateway 部署（包括独立 TCP 和组合 UDS）都要求 Core 将访问控制设为 `enforced`，并为 Gateway 服务身份配置有效的
-认证凭据，即使推理隐私保护为 `disabled`、`shadow` 或 `advisory` 也不例外。启动 Gateway 前，请设置
-`POWERCONTEXT_SERVER_ACCESS_MODE=enforced` 并配置受支持的认证 Provider。
+托管 Gateway 部署要求 Core 将访问控制设为 `enforced`，并为 Gateway 服务身份配置有效的认证凭据，即使推理隐私保护为
+`disabled`、`shadow` 或 `advisory` 也不例外。启动 Gateway 前，请设置 `POWERCONTEXT_SERVER_ACCESS_MODE=enforced`
+并配置受支持的认证 Provider。独立部署是唯一例外：当 Core 明确发布 `powercontext.gateway-independent.v1` 时，
+Gateway 不绑定 Core 身份，也不做逐请求 Core 检查，但仍要求 Gateway API key。
 
 通过 TCP 调用 Core（`PC_GATEWAY_CORE_BASE`）时，请使用 HTTPS 或显式回环 IP 的 HTTP 地址，例如
 `http://127.0.0.1:8000`、`http://[::1]:8000`。普通 HTTP 主机名地址（包括 `http://localhost:8000`）会被拒绝；
@@ -215,7 +216,17 @@ PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
 
 - `login` 命令同样支持 `copilot` 与 `kimi`，创建 `0600` 权限新文件（拒绝覆盖已有文件，重新授权请换新路径）。HTTP 渠道仅接受受支持的 HTTPS 端点，出错或投递不确定时不会自动重放请求。
 - 各渠道约束：`gemini` 关闭 Gateway 上下文注入；`claude` CLI 仅支持单轮新文本请求且要求非 `enforcing` Core 部署；`codex` 端点不强制输出 Token 上限（若 Core 策略强制要求该上限可能会暂缓请求）。详见 [Gateway OAuth 订阅](https://github.com/oceanbase/powercontext/blob/master/gateway/SUBSCRIPTIONS.md)。
+- 独立路由中，符合条件的 Codex 流式 Responses 请求默认使用上游 WebSocket，客户端无需调整。Gateway 沿用现有线程或会话标识，按已知任务延续服务端路由状态，仅在完整历史匹配时发送增量。受管请求和前缀抽取沿用 HTTP。网络拒绝升级时，Gateway 可在发送模型消息前改用 HTTP。设置 `PC_GATEWAY_CODEX_WEBSOCKET=off` 可直接使用 HTTP。在[网关证据](gateway-evidence.md)中分别对比 `request_body_bytes` 与模型返回的缓存读取量。
 - 请勿在未设置递归隔离边界时，将 Core 内部模型生成流量导回自动召回或采集对话的 Gateway。
+
+### 启动确认与独立模型调用
+
+Gateway 启动时读取 `/v1/capabilities`。Core 的访问控制和推理保护均为 `disabled` 时，`context_protection.check_versions` 会包含 `powercontext.gateway-independent.v1`。使用本地上游的兼容路由据此直接调用模型，无需额外开关。强制目标绑定、需要访问授权、其他保护配置及旧 Core 保留两阶段检查。单凭 `enforcing=false` 无法启用独立调用。
+
+- **启动与恢复。** 首次确认失败时模型请求返回 503，后台自动重试。`/healthz` 中的 `model_ready` 表示模型路由是否就绪，`last_recall_succeeded` 为最近一次召回结果，尚无结果时为 `null`。独立调用确认后不定时探测，Core 短暂离线不阻塞模型转发。变更策略、身份或上游时，应一同排空并重启 Gateway。仅修改 Core 不会即时撤回已生效的独立授权。
+- **记忆与缓存。** 独立路由按需调用一次 `/v1/context/prepare`，用 `include_reuse=false` 读取普通上下文。同一 Scope、会话与用户问题的工具续写复用原文或空结果，不受旧绑定的五分钟期限影响。新问题再按需召回。Codex 的 `session-id` 和 `prompt_cache_key` 用于维持上游缓存路由，不能代替线程身份。服务商决定实际缓存命中。
+- **传输。** 支持流式的 Chat、Responses 和 Codex 订阅上游可以实时返回 SSE。持续有进展时不使用 120 秒和 180 秒总时限。网关按可用内存分配共享预算，保留显式配置的输入限制。输入超出容量返回 413，暂时繁忙时可能返回 503。流式交付时若无法保留完整副本，仍跟踪终态和用量，继续转发并跳过本次沉淀。必须将 SSE 转成 JSON 而空间不足时返回 502，不重发。上游连接同时信任有效系统根和内置公共根，证书错误不会自动重试。
+- **沉淀。** 开启沉淀后，内存队列最多保留 128 个待写回合，含正在写入的回合。Gateway 按 Scope 和会话保序，异步批量写入。收到明确的容量拒绝后可查询并缓存 `/v1/source-limits`，重新分段。结果未知时仅用原分段、Source ID 和元数据补写。队列满时可能跳过，进程异常退出可能丢失待写回合。临时前缀保存最终模型请求和可重放输出，末段 Source 携带可用句柄，Source 正文排除注入块。句柄过期、被淘汰或估价不划算时，Core 回退普通抽取。写入和抽取都不阻塞用户收到回复。
 
 ### Gateway 请求 Scope
 
@@ -250,27 +261,28 @@ PC_GATEWAY_UPSTREAM_PROFILE=approved-qwen \
 | `x-opencode-session-id` | OpenCode | 会话（子会话独立） |
 | `thread-id`（仅 Responses 入口） | Codex | 线程（子代理使用独立线程 ID） |
 
-- **共享头排除与历史推导**：父子代理共享头（如 Codex `session-id`/`prompt_cache_key`、OpenCode `x-opencode-session`/`x-session-affinity`）不用于会话绑定。Claude Code 使用 Anthropic Messages API，需前端代理先转换为 Chat/Responses 并转发上述头才生效。缺少显式会话头时，Gateway 可用入口、模型、开头指令和首条用户消息的哈希识别完整历史。历史中的首条用户消息之前只允许 system 或 developer 消息。推导的 ID 仅用于当前进程的重放；`previous_response_id` 或 `conversation` 续接请求需要显式会话头才能重放，开头相同的会话也可用该头区分。
-- **无会话 ID**：无法识别会话时，组合部署默认跳过注入，记录 `context injection skipped: no conversation identity`。开启 `PC_GATEWAY_INJECTION=on` 后，含可用用户消息的请求各自独立准备。准备为空或失败时，仍需通过发送检查；Core 拒绝准备请求的认证或授权时，Gateway 停止请求。
-- **内部回合**：`X-PowerContext-Turn: internal` 仅接受单个大小写不敏感的 `internal`，非法或重复值返回 `400 invalid_turn_header`。Gateway 仍执行 `before_send` 检查，并剥离该头，不推导 ID、不准备、不注入、不重放、不加固定指令，也不采集回合。
+- **共享头排除与历史哈希推导**：父子代理共享头（如 Codex `session-id`/`prompt_cache_key`、OpenCode `x-opencode-session`/`x-session-affinity`）不用于会话绑定；Claude Code 使用 Anthropic Messages API，需前端代理先转换为 Chat/Responses 并转发上述头才生效。缺少请求头时，网关基于入口、模型、开头指令及首条用户消息哈希识别携带完整历史的请求（`previous_response_id` 或 `conversation` 续接请求必须传会话头；完全同开头的会话请传显式头区分）。
+- **无会话 ID 与内部回合**：无法识别会话时，组合部署默认跳过注入并记录 `context injection skipped: no conversation identity`（开启 `PC_GATEWAY_INJECTION=on` 后，含用户消息的请求各自独立准备；准备为空或失败时直接放行）。携带 `X-PowerContext-Turn: internal`（仅限单个大小写不敏感 `internal`，其余返回 `400 invalid_turn_header`）的请求在受管路由执行 `before_send` 检查，剥离该头后转发，不准备、不注入、不重放、不加固定指令也不采集回合。
 - **代码证据注入**：设置 `PC_GATEWAY_INJECTION_CODE=on`（默认关闭）后，在 Scope 已配置代码仓库的前提下附带代码证据；若重放时因引用文件变更导致校验失败，网关自动丢弃旧重放并重新准备一次，不直接向客户端返回 `withhold`。
 
 ### 网关追问消歧
 
 设置 `PC_GATEWAY_CONTEXT_DISAMBIGUATION=on` 并重启网关，可以在召回前用模型解析追问中的指代。此选项默认为 `off`，适用于连接 API 上游的 Chat 和 Responses 入口，且要求开启上下文注入。包含文本且未命中重放的新用户回合最多增加一次调用，使用同一上游和模型。工具续写、内部请求、命中重放的请求，以及引用上游托管历史的请求跳过消歧。
 
-辅助请求保留会话前缀，在末尾追加判断指令。输出可以给出检索 query，也可以跳过召回。Chat 辅助请求会要求上游返回 JSON 对象，网关校验决策后再使用。主请求保留用户原文。两次调用各自接受 Core 的发送与释放检查。辅助调用在主请求总时限内最多用八秒。调用失败或决策无法解析时，如果主请求仍有效，网关使用原 query。已交付给传输层且结果不确定的请求不会重发。缓存命中、延迟和成本取决于实际上游和请求。
+辅助请求保留会话前缀，在末尾追加判断指令。输出可以给出检索 query，也可以跳过召回。Chat 辅助请求会要求上游返回 JSON 对象，网关校验决策后再使用。主请求保留用户原文。受管路由上的两次调用各自接受 Core 的发送与释放检查。辅助调用在主请求总时限内最多用八秒。调用失败或决策无法解析时，如果主请求仍有效，网关使用原 query。已交付给传输层且结果不确定的请求不会重发。缓存命中、延迟和成本取决于实际上游和请求。
 
 ### 网关固定指令
 
 网关默认向 Chat 与 Responses 请求注入内置成本指导指令（S）（`X-PowerContext-Turn: internal` 除外），提示模型定向检索、合并读取与针对性验证。设置 `PC_GATEWAY_STEERING=off` 关闭（仅接受 `on`/`off`）。
 
 - **自定义指令文件**：通过 `PC_GATEWAY_STEERING_FILE` 在启动时加载，要求 UTF-8 编码、去空白后非空、不超过 4096 字节且不含 `BEGIN_POWERCONTEXT_` 保留标记，校验失败直接退出（`PC_GATEWAY_STEERING=off` 时忽略）。
-- **插入位置与检查**：Responses 入口插在首条 `developer` 消息后（无则插在首条用户消息前）；Chat 入口追加至首条 `system` 消息（无则插在首条用户消息前）。指令文本作为缓存前缀的一部分经 Core 检查，与上下文注入相互独立。
+- **插入位置与检查**：Responses 入口插在首条 `developer` 消息后（无则插在首条用户消息前）；Chat 入口追加至首条 `system` 消息（无则插在首条用户消息前）。指令文本作为缓存前缀的一部分在受管路由经 Core 检查，与上下文注入相互独立。
 
 ### 流式回复
 
 向 `/gateway/v1/responses` 发送后台请求时，请省略 `stream` 或将其设为 `false`。同时设置 `background: true` 和 `stream: true` 时，Gateway 会在联系上游之前返回 HTTP 400。`queued` 或 `in_progress` 状态的响应不会生成已完成回合的 Source。
+
+独立调用按上文实时交付。以下流式规则适用于受管路由。
 
 默认情况下，Gateway 在回复完整且 `before_release` 准许之后才交付。流式客户端要等模型全部生成完，才一次收到整段流。
 
@@ -292,7 +304,7 @@ Core 的保护模式为 `disabled` 时，准许的 `before_send` 带有 `early_r
 
 Gateway 启动时使用其 Core token 认证，在进程生命周期内固定 Core Server ID 和已认证的服务主体。Core 必须在每次探测调用中确认该身份，并在 `/v1/server-info` 中声明兼容 `1.0` 版本的 `gateway.bound-execution`，列出 `prepare_context` 和 `check_context`。Gateway 还使用 `server.observe` 权限查询 `/v1/capabilities`。模型入口要求 OpenAPI 定义的完整 `ContextProtectionCapabilities` DTO：`check_versions`、`payload_versions`、`reuse_versions`、`reuse_families`、`enforcing`，以及包含 `payload_bytes`、`binding_bytes`、`prepared_contexts`、`dependencies`、`send_seconds` 和 `correlate_seconds` 的 `limits`。check/payload 版本必须包含 v1，且列出的六项限额都必须为正数。批量采集还要求契约列出 `capture_content_sources`，且 Core 声明正数的批量上限。
 
-必需探测失败时，两个模型入口在 Gateway 重启前均返回 HTTP 503；Gateway 健康探测和已配置的 Core/MCP 转发仍可访问。在准备、发送、释放和采集阶段，Core 均在授权所选 Scope 之前再次核对固定身份。如果 token 改映到另一主体，必须重启 Gateway 才能接受变更。每次模型发送和响应释放仍须分别通过 Core 检查。若 Core 收紧限制，重启前也可能被拒绝；增大限制不会在重启前放大 Gateway 启动时确认的额度。启动诊断不输出 Core 错误值。
+必需探测因 Core 临时不可用而失败时，两个模型入口返回 HTTP 503，Gateway 在后台重试；Gateway 健康探测和已配置的 Core/MCP 转发仍可访问。身份或契约不兼容需要重启。在准备、发送、释放和采集阶段，Core 均在授权所选 Scope 之前再次核对固定身份；独立路由跳过这些逐请求检查。如果 token 改映到另一主体，必须重启 Gateway 才能接受变更。每次受管模型发送和响应释放仍须分别通过 Core 检查。若 Core 收紧限制，重启前也可能被拒绝；增大限制不会在重启前放大 Gateway 启动时确认的额度。启动诊断不输出 Core 错误值。
 
 两个 Gateway 探测均无需认证，也不占用模型或 fallback 并发许可。`GET /healthz` 只报告进程存活，
 `GET /readyz` 报告模型实例就绪状态。在同机 UDS 部署中，Gateway 仍原样转发 Core 的 `/health/live` 和 `/health/ready`；
@@ -311,13 +323,14 @@ Gateway 就绪探测不会调用这两个端点。
 
 `restart_required` 为 true 表示模型流量被禁用或必需启动检查失败。请修正配置或恢复 Core 条件后重启 Gateway；
 仅恢复 Core 不会使启动失败的实例恢复接收模型流量。非法本地配置会在监听前退出，只通过启动诊断报告。成功启动后，
-只要恢复同一 Core 身份及必需条件，临时诊断故障便可在后续刷新时清除。刷新不会更改冻结的身份或启动时采用的限额。
-`restart_required: false` 不代表 Gateway 无需重启即可采用另一身份。
+临时 Core 不可用会在后台重试，无需重启。只要恢复同一 Core 身份及必需条件，临时诊断故障便可在后续刷新时清除。
+刷新不会更改冻结的身份或启动时采用的限额。`restart_required: false` 不代表 Gateway 无需重启即可采用另一身份。
 
 `default_scope` 是独立诊断：可以是 `ready`、带原因的 `not_ready`，或实例未就绪时的 `not_checked`。Gateway 显式解析
 配置的 Scope 并检查 `scope.read` 和 `gateway.invoke`，不创建绑定，也不应用静态预设。Core 明确报告 Scope 不存在时显示
 `scope_not_found`，Scope 权限不足时显示 `core_permission_denied`。这些诊断可与 HTTP 200 同时出现，不阻止请求显式选择
-另一个已授权的 Scope。
+另一个已授权的 Scope。独立路由没有绑定的 Core 身份，因此不调用 Core，直接报告
+`default_scope: {"status": "ready"}`。
 
 启动和每轮刷新各自共享十秒的 Core 调用预算。单个刷新任务启动各轮的间隔至少为 30 秒。轮询 `/readyz` 只读取已完成的
 快照，不调用 Core；快照在完成后 50 秒过期。该有效期为 30 秒刷新间隔加两倍的十秒探测预算，为慢速刷新预留余量。
@@ -327,12 +340,15 @@ Gateway 就绪探测不会调用这两个端点。
 
 ### Gateway 字节容量
 
+- **启动校验**：要求 `check_versions`、`payload_versions`、`reuse_versions`、`reuse_families`、`enforcing` 与 `limits` 字段完整、包含 `v1` 且 `limits.payload_bytes` 为正整数。
+- **恢复与生效时机。** 初次能力发现失败时两个模型入口返回 HTTP 503，后台自动重试。成功后通过重启应用配置变化。以下检查容量和绝对期限适用于受管路由。
+
 - **请求输入上限**：`PC_GATEWAY_MAX_BODY_BYTES` 默认 `16 MiB`（`1 MiB = 1,048,576` 字节）。实际输入上限取该配置、Core 声明的 `payload_bytes` 与当前完整正文解析器 `1 MiB` 硬上限三者的最小值（设为 `0` 时禁用模型输入，返回 HTTP 503 `input_capacity_disabled`）。入口 `Content-Length` 与 chunked 读取超限返回 HTTP `413`；注入或重放上下文、加入固定指令并按协议渲染后的 UTF-8 JSON 超限返回 HTTP `403 request_payload_too_large`，不发送给上游。
 - **响应缓冲上限**：固定长度与 chunked/SSE 上游响应默认缓冲上限均为 `1 MiB`（传输层显式配置可进一步收紧；输入 `payload_bytes` 不控制输出额度，且 Core 自身检查上限可能更低；UDS 客户端的 `8 MiB` RPC 上限仅用于内部通信）。响应超限时丢弃响应体，返回 HTTP `400 response_buffer_limit_exceeded`，不释放前缀也不重发。已经按[流式回复](#流式回复)提前转发的回复除外：那种回复会转发到结束，缺少的是沉淀和放行记录。执行记录记为 `Withheld` 与 `PossiblySent`，上游仍可能已计费。较小的完整响应仍须通过 `before_release` 后方可释放。
 - **并发、超时与停机排空**：
   - 透明 Core/MCP 转发继续使用部署正文上限，不占用模型输入额度。
-  - `PC_GATEWAY_MAX_CONCURRENT`（默认 `64`）分别限制模型调用与 fallback 调用并发。活跃 fallback SSE 不占用模型名额，两类合计上限为配置值两倍，`/healthz` 和 `/readyz` 均豁免。模型许可由 HTTP/1 连接持有，覆盖本地交付及相关请求工作，包括正文结束后仍缓冲的待写数据。模型响应声明 `Connection: close`，连接正常结束只表示本地交付完成。fallback 许可随响应 body 持有直至 drop，保留认证、keep-alive 与流式转发。
-  - 模型调用受 `180 秒`单调总期限约束（覆盖入口、执行与本地交付）；到期直接终止连接并尽力返回错误 JSON（可能截断部分响应）。检测到客户端断连时以 `request_cancelled` 停止本地处理，转发中的回复已经完整之后除外（见[流式回复](#流式回复)）。静默断网由 180 秒期限兜底。已确认的终态与发送事实予以保留（如 `ReleaseAuthorized`、`ResponseReceived`），取消不触发重发。
+  - `PC_GATEWAY_MAX_CONCURRENT`（默认 `64`）分别独立限制模型调用与 fallback 调用并发（活跃 fallback SSE 不占用模型名额，两类合计上限为配置值两倍；`/healthz` 豁免）。模型并发许可覆盖 HTTP/1 连接与本地交付直至响应缓冲写入完毕（响应声明 `Connection: close`）；fallback 许可随响应 body 持有直至 drop，保留认证、keep-alive 与流式转发。
+  - 受管模型调用受 `180 秒`单调总期限约束（覆盖入口、执行与本地交付）；到期直接终止连接并尽力返回错误 JSON（可能截断部分响应）。检测到客户端断连时以 `request_cancelled` 停止本地处理，转发中的回复已经完整之后除外（见[流式回复](#流式回复)）。静默断网由 180 秒期限兜底。已确认的终态与发送事实予以保留（如 `ReleaseAuthorized`、`ResponseReceived`），取消不触发重发。
   - `ExecutionSnapshot::local_delivery` 以 `NotStarted`、`InProgress`、`Completed` 与 `Interrupted(reason)` 跟踪本地交付（拒绝与生命周期错误不触发交付）。provider 请求与 HTTP Core RPC 均使用新建 HTTP/1 连接，UDS Core 客户端保留有界空闲池。Gateway 收到停机信号后最多优雅排空 `25 秒`，总退出时限为 `30 秒`。
   - fallback 入口对已知 `Content-Length` 超限返回 `413`；未知长度流超限在传输中途返回 `502`（前缀可能已到达 Core，Gateway 不会为统一状态码而整包缓冲 MCP 流）。上述配置均为逐正文上限与分类型并发限制，不构成进程总内存（RSS）硬上限。全局驻留字节记账与输出容量发现属于 [#2464 的 G5-B 后续工作](https://github.com/oceanbase/powercontext/issues/2464)。
 
@@ -343,12 +359,12 @@ Gateway 就绪探测不会调用这两个端点。
 - **开关配置**：网关默认对受支持上游开启前缀抽取；通过 `PC_GATEWAY_PREFIX_EXTRACTION=on|off` 显式控制（其他值拒绝启动）。
 - **OAuth 订阅限制**：仅 `codex` 订阅支持前缀抽取，且要求 Core 处于非 `enforcing` 模式（消耗订阅账号额度，不传输出上限）。
 
-- **网关配置**：设置 `PC_GATEWAY_SEDIMENT=on` 开启回合沉淀（默认关闭）。网关在内存中缓存每个回合终止响应对应的实际请求与输出（上限 30 分钟、64 个回合或总计 64 MiB，超限淘汰最早回合回退普通抽取），并在沉淀 Source 元数据中记录不透明句柄及终止响应的输入/输出 Token 数（Chat 仅适用带会话 ID 且含单条完整文本的非流式请求；原始请求与响应本身不入 Source/证据/日志）。沉淀 Source（投影 `gateway-turn-text.v2`）完整保留步骤、工具参数/输出/错误及未知条目（剔除推理密文、ID 等传输元数据，二进制记为字节数占位，不含网关注入块）。单段按 Core 字符估算上限为 `50,000` Token（若 Server 的 `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_INPUT_TOKENS_LIMIT` 默认 `64,000` 更低则以其为准；注意不要把 Server 上限设在 50,000 附近或更低，否则加上抽取指令与元数据后必然超限）。超大回合按步骤边界拆段后通过 `POST /v1/sources/content/batch` 原子写入（要求 `/v1/capabilities` 包含 `context_protection.limits.capture_batch_sources`，超段数或缺失能力时不沉淀）。
+- **网关配置**：设置 `PC_GATEWAY_SEDIMENT=on` 开启回合沉淀（默认关闭）。网关在内存中缓存每个回合终止响应对应的实际请求与输出（上限 30 分钟、64 个回合或总计 64 MiB，超限淘汰最早回合回退普通抽取），并在沉淀 Source 元数据中记录不透明句柄及终止响应的输入/输出 Token 数（Chat 需要会话 ID 和单条完整文本，独立路由还支持能完整重建并以 `stop` 结束的流式回复；原始请求与响应本身不入 Source/证据/日志）。沉淀 Source（投影 `gateway-turn-text.v2`）完整保留步骤、工具参数/输出/错误及未知条目（剔除推理密文、ID 等传输元数据，二进制记为字节数占位，不含网关注入块）。单段按 Core 字符估算上限为 `50,000` Token（若 Server 的 `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_INPUT_TOKENS_LIMIT` 默认 `64,000` 更低则以其为准；注意不要把 Server 上限设在 50,000 附近或更低，否则加上抽取指令与元数据后必然超限）。超大回合按步骤边界拆段后通过 `POST /v1/sources/content/batch` 原子写入（要求 `/v1/capabilities` 包含 `context_protection.limits.capture_batch_sources`，超段数或缺失能力时不沉淀）。
 - **Server 配置**：设置 `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_URL` 指向网关地址（网关启用密钥时同时配置 `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_GATEWAY_HEADERS='{"Authorization":"Bearer <PC_GATEWAY_API_KEY>"}'`），并保留常规生成模型作为回退路径。配置回连地址后，Server 默认使用 `one_pass` 模式整理 Atomic Memory（可通过 `POWERCONTEXT_SERVER_RUNTIME_ATOMIC_MEMORY_PROCESSING_MODE` 显式设为 `per_candidate` 或 `one_pass`）。
 
 #### 成本评估、回退与单次整理行为
 
-- **成本比较与执行**：命中缓存的输入仍按供应商缓存价计费。当窗口恰好包含一个完整回合时，Server 对比“前缀复用成本（Core 指令 + 终止响应输出 Token 全价 + 缓存输入 Token × `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_CACHED_INPUT_RATIO` 默认 `0.1`）”与“普通抽取成本（指令 + Source 证据）”，仅当前者更低时向 `POST /gateway/v1/extract` 发起前缀抽取（网关在缓存请求/响应后追加一条用户消息发往 Agent 原目标，保留工具、`prompt_cache_key`、推理与格式设置并走正常 `before_send`/`before_release` 检查；指令明示跳过 `BEGIN_POWERCONTEXT_*` 注入块）。过长多段回合在首次超预算缩小窗口后会逐段走普通抽取。
+- **成本比较与执行**：命中缓存的输入仍按供应商缓存价计费。当窗口恰好包含一个完整回合时，Server 对比“前缀复用成本（Core 指令 + 终止响应输出 Token 全价 + 缓存输入 Token × `POWERCONTEXT_SERVER_INFERENCE_PREFIX_EXTRACTION_CACHED_INPUT_RATIO` 默认 `0.1`）”与“普通抽取成本（指令 + Source 证据）”，仅当前者更低时向 `POST /gateway/v1/extract` 发起前缀抽取（网关在缓存请求/响应后追加一条用户消息发往 Agent 原目标，保留工具、`prompt_cache_key`、推理与格式设置，受管路由仍走 `before_send`/`before_release` 检查；指令明示跳过 `BEGIN_POWERCONTEXT_*` 注入块）。过长多段回合在首次超预算缩小窗口后会逐段走普通抽取。
 - **自动回退条件**：窗口非单完整回合、缺少句柄、复用不划算或规模未知、句柄过期、目标不一致、检查被暂扣/阻断（如 `enforcing` 下 Codex 加密推理）、上游/网关出错（超时阈值遵循 `POWERCONTEXT_SERVER_INFERENCE_GENERATION_TIMEOUT_SECONDS` 默认 30 秒，网关 180 秒总期限）或输出校验失败，均自动回退到普通抽取（超时发出的前缀请求仍可能计费）。每次尝试记录 `atomic_memory.prefixed_extraction` 日志事件（见[日志、指标与追踪](observability.md#operational-fields-与关联)），缓存命中用量随正常生成上报。
 - **`one_pass` 整理模式**：开启 `one_pass` 时，整段单次整理对话直接接在前缀后执行，后续每步通过 `continuation` 携带历史回复与新消息按序重发，以充分利用提示缓存（实际命中与用量以供应商上报为准）。成本估算按前两步缓存读取计价（划算前缀阈值约为单步抽取的一半）。若任意一步失败或纠正后仍校验不通过，则整段丢弃并退回普通单次整理对话（仅当复核阶段对多发布身份记忆选择 `revise` 时保留新建记忆）。升级时请保持网关与 Server 同步升级以支持 `continuation`。
 

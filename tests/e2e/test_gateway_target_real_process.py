@@ -24,24 +24,29 @@ import shutil
 import socket
 import subprocess
 import tempfile
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 import httpx
 import pytest
 import uvicorn
-from pydantic import SecretStr
+from fastapi import FastAPI, Request
+from pydantic import AnyHttpUrl, SecretStr
+from starlette.responses import JSONResponse, StreamingResponse
 
 from powercontext.builtin.authz.composition import open_builtin_access_control
 from powercontext.builtin.inference.privacy import InferenceProtectionConfig, UpstreamProfile
-from powercontext.builtin.runtime import InferenceConfig
+from powercontext.builtin.persistence.sqlite import SQLiteConfig
+from powercontext.builtin.runtime import InferenceConfig, RuntimeConfig
 from powercontext.server.factory import create_server_app
+from powercontext.server.settings import McpConfig, ServerSettings
+from tests.builtin.artifacts.atomic_memory.test_prefixed_extraction import CANDIDATE, ENTRIES, OPERATIONS
 from tests.e2e.server_startup import SERVER_STARTUP_TIMEOUT_SECONDS
 from tests.e2e.server_storage import prepare_server_database
 from tests.e2e.test_context_protection_transports import _ADMIN, _Authentication, _create_scope, _settings
 
 _ROOT = Path(__file__).resolve().parents[2]
-GATEWAY_BINARY = _ROOT / "gateway/target/debug/pc-gateway"
+GATEWAY_BINARY = Path(os.environ.get("CARGO_TARGET_DIR", _ROOT / "gateway/target")) / "debug/pc-gateway"
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -548,3 +553,196 @@ async def test_compatible_destinations_keep_model_routes_and_authenticated_uds_f
             await asyncio.wait_for(core_task, timeout=10)
             provider.close()
             await provider.wait_closed()
+
+
+@asynccontextmanager
+async def _http_listener(app):
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, access_log=False, log_level="error"))
+    task = asyncio.create_task(server.serve())
+    try:
+        async with asyncio.timeout(30):
+            while not server.started:
+                if task.done():
+                    await task
+                    pytest.fail("Listener stopped during startup")
+                await asyncio.sleep(0.02)
+        port = server.servers[0].sockets[0].getsockname()[1]
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.should_exit = True
+        await asyncio.wait_for(task, timeout=15)
+
+
+def _responses_result(text, input_tokens):
+    return {
+        "id": "resp_fixture",
+        "object": "response",
+        "model": "test",
+        "status": "completed",
+        "output": [
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": text, "annotations": []}],
+            }
+        ],
+        "usage": {"input_tokens": input_tokens, "output_tokens": 20, "input_tokens_details": {"cached_tokens": 200}},
+    }
+
+
+class _ExtractionProvider:
+    """Serve the Agent Responses stream, its prefix continuations, and the ordinary extraction fallback."""
+
+    def __init__(self):
+        self.app = FastAPI()
+        self.app.post("/v1/chat/completions")(self.generation)
+        self.app.post("/responses")(self.agent)
+        self.scenario = None
+        self.upstream = []
+        self.ordinary = []
+
+    async def generation(self, request: Request):
+        body = await request.json()
+        if self.scenario is None:  # Core's generation readiness probe.
+            text = "ok"
+        else:
+            self.ordinary.append(body)
+            text = json.dumps(ENTRIES if len(self.ordinary) == 1 else OPERATIONS)
+        return {
+            "id": "chatcmpl_fixture",
+            "object": "chat.completion",
+            "model": "gpt-4o-mini",
+            "created": 42,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 11, "completion_tokens": 13, "total_tokens": 24},
+        }
+
+    async def agent(self, request: Request):
+        body = await request.json()
+        self.upstream.append(body)
+        if not body["stream"]:
+            if self.scenario == "failed-prefix":
+                return JSONResponse({"error": "fixture"}, status_code=502)
+            return _responses_result(json.dumps(ENTRIES if len(self.upstream) == 2 else OPERATIONS), 2_000)
+        output = _responses_result("Recorded.", 10_000_000 if self.scenario == "costly" else 2_000)
+
+        async def stream():
+            for event in (
+                {"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": "Recorded."},
+                {"type": "response.completed", "response": output},
+            ):
+                yield f"event: {event['type']}\ndata: {json.dumps(event)}\n\n"
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
+
+async def _verify_extraction(core, gw, core_calls, provider, scenario, prefixed, fallback):
+    provider.scenario = scenario
+    upstream = provider.upstream
+    upstream.clear()
+    provider.ordinary.clear()
+    core_calls.clear()
+    scope_id = await _create_scope(core, scenario)
+    prompt = "We deploy only on Tuesdays. " + "release-" * (26_500 if scenario == "multipart" else 4_000)
+    reply = await gw.post(
+        "/gateway/v1/responses",
+        headers={"X-PowerContext-Conversation-ID": scenario, "X-PowerContext-Scope-ID": scope_id},
+        json={"model": "test", "stream": True, "input": prompt, "prompt_cache_key": "stable"},
+    )
+    assert reply.status_code == 200, reply.text
+    assert "response.completed" in reply.text
+    async with asyncio.timeout(5):
+        while True:
+            items = (await core.get(f"/v1/scopes/{scope_id}/sources")).raise_for_status().json()["items"]
+            if items:
+                break
+            await asyncio.sleep(0.02)
+    assert (len(items) > 1) == (scenario == "multipart")
+    assert all("prefix_handle" not in item["metadata"] for item in items[:-1])
+    assert items[-1]["metadata"]["prefix_handle"]
+    assert items[-1]["metadata"]["prefix_output_tokens"] == 20
+    flushed = (await core.post("/v1/memory/flush", json={"scope_id": scope_id})).raise_for_status()
+    assert flushed.json()["processed_source_count"] == len(items)
+    assert len(provider.ordinary) == fallback
+    assert len(upstream) == 1 + prefixed
+    original = upstream[0]
+    assert original["stream"] is True
+    for extract in upstream[1:]:
+        assert extract["input"][: len(original["input"])] == original["input"]
+        assert extract["prompt_cache_key"] == "stable"
+    if prefixed == 2:
+        assert upstream[2]["input"][:-2] == upstream[1]["input"]
+    assert core_calls.count("/v1/context/prepare") == 1
+    assert core_calls.count("/v1/sources/content/batch") == 1
+    assert "/v1/context/check" not in core_calls
+    assert "/v1/capabilities" not in core_calls
+    memories = await core.post("/v1/memory/entries/list", json={"scope_id": scope_id})
+    assert [m["text"] for m in memories.raise_for_status().json()["entries"]] == [CANDIDATE["text"]]
+
+
+@pytest.mark.anyio
+async def test_independent_stream_preserves_the_prefix_for_real_core_extraction(tmp_path, monkeypatch, gateway_binary):
+    """Only the model provider is scripted. Core selects and calls the Gateway over HTTP, then persists the result."""
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    provider = _ExtractionProvider()
+    core_calls = []
+    port = _free_port()
+    gateway_url = f"http://127.0.0.1:{port}"
+    async with _http_listener(provider.app) as endpoint:
+        settings = ServerSettings(
+            database=SQLiteConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'capture.db'}"),
+            mcp=McpConfig(enabled=False),
+            # Flush each isolated window explicitly so the assertions can read its captured parts first.
+            runtime=RuntimeConfig(artifact_processing_families=(), atomic_memory_processing_mode="one_pass"),
+            inference=InferenceConfig(
+                generation_model="openai-chat:gpt-4o-mini",
+                generation_base_url=AnyHttpUrl(f"{endpoint}/v1"),
+                prefix_extraction_gateway_url=AnyHttpUrl(gateway_url),
+                prefix_extraction_gateway_headers={"Authorization": SecretStr("Bearer gateway-key")},
+            ),
+        )
+        app = create_server_app(settings=settings)
+
+        async def observe(scope, receive, send):
+            if scope["type"] == "http":
+                core_calls.append(scope["path"])
+            await app(scope, receive, send)
+
+        async with (
+            _http_listener(observe) as core_url,
+            httpx.AsyncClient(base_url=core_url, trust_env=False, timeout=30) as core,
+            httpx.AsyncClient(
+                base_url=gateway_url, headers={"Authorization": "Bearer gateway-key"}, trust_env=False
+            ) as gw,
+        ):
+            env = {key: value for key, value in os.environ.items() if not key.startswith("PC_GATEWAY_")}
+            env.update({
+                "PC_GATEWAY_CORE_BASE": core_url,
+                "PC_GATEWAY_CORE_TOKEN": "core-token",
+                "PC_GATEWAY_LISTEN": f"127.0.0.1:{port}",
+                "PC_GATEWAY_API_KEY": "gateway-key",
+                "PC_GATEWAY_UPSTREAM_URL_RESPONSES": f"{endpoint}/responses",
+                "PC_GATEWAY_UPSTREAM_API_KEY": "fixture-key",
+                "PC_GATEWAY_UPSTREAM_PROFILE_RESPONSES": "responses",
+                "PC_GATEWAY_UPSTREAM_PROXY": "direct",
+                "PC_GATEWAY_INJECTION": "on",
+                "PC_GATEWAY_SEDIMENT": "on",
+            })
+            process = await asyncio.create_subprocess_exec(
+                str(gateway_binary), env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+            )
+            try:
+                await _wait_until_listening(process, port)
+                assert core_calls == ["/v1/capabilities"]
+                for scenario, prefixed, fallback in (("multipart", 2, 0), ("failed-prefix", 1, 2), ("costly", 0, 2)):
+                    await _verify_extraction(core, gw, core_calls, provider, scenario, prefixed, fallback)
+            finally:
+                if process.returncode is None:
+                    process.terminate()
+                    with suppress(TimeoutError):
+                        await asyncio.wait_for(process.wait(), timeout=5)
+                    if process.returncode is None:
+                        process.kill()
+                        await process.wait()

@@ -133,7 +133,9 @@ async def test_gateway_rpc_identity_does_not_follow_a_remapped_credential(tmp_pa
         app = create_server_app(settings=settings, authentication_provider=authentication)
 
         async def remap_on_rpc(scope: Scope, receive: Receive, send: Send) -> None:
-            if scope["type"] == "http" and scope["path"] == "/v1/capabilities" and auth_phase == "discover":
+            # Capabilities are discovered before any identity is bound, so the
+            # remap must happen on the first identity-confirmed discovery call.
+            if scope["type"] == "http" and scope["path"] == "/v1/server-info" and auth_phase == "discover":
                 authentication.principals[credential] = replacement
                 try:
                     await app(scope, receive, send)

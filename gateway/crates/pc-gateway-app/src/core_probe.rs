@@ -53,8 +53,12 @@ impl From<GateError> for ProbeFailure {
     }
 }
 
+#[derive(Clone)]
 pub struct CoreSnapshot {
-    pub identity: ExpectedGatewayIdentity,
+    /// `None` only for an independent deployment, where Core explicitly
+    /// advertises `powercontext.gateway-independent.v1` and no per-request
+    /// Core identity is bound.
+    pub identity: Option<ExpectedGatewayIdentity>,
     pub capabilities: ContextProtectionCapabilities,
     pub capture_batch: Option<usize>,
 }
@@ -90,6 +94,46 @@ pub async fn discover(
     link: &CoreLink,
     expected: Option<&ExpectedGatewayIdentity>,
 ) -> Result<CoreSnapshot, ProbeFailure> {
+    // Capabilities come first: independent routing is an explicit Core
+    // decision, and an independent Core need not expose identity discovery.
+    let mut response = link.capabilities().await?;
+    let capability = response
+        .get_mut("context_protection")
+        .ok_or(ProbeFailure::ContractIncompatible)?;
+    let capabilities: ContextProtectionCapabilities = serde_json::from_value(capability.take())
+        .map_err(|_| ProbeFailure::ContractIncompatible)?;
+    if capabilities.input_payload_limit().is_none()
+        || capabilities.limits.binding_bytes == 0
+        || capabilities.limits.prepared_contexts == 0
+        || capabilities.limits.dependencies == 0
+        || capabilities.limits.send_seconds == 0
+        || capabilities.limits.correlate_seconds == 0
+    {
+        return Err(ProbeFailure::ContractIncompatible);
+    }
+    // A Core that advertises both independent routing and enforcement is
+    // contradictory; neither mode may silently win.
+    if capabilities.enforcing
+        && capabilities
+            .check_versions
+            .iter()
+            .any(|version| version == "powercontext.gateway-independent.v1")
+    {
+        return Err(ProbeFailure::ContractIncompatible);
+    }
+    if capabilities.supports_independent() {
+        let capture_batch = capabilities
+            .limits
+            .capture_batch_sources
+            .filter(|limit| *limit > 0)
+            .and_then(|limit| usize::try_from(limit).ok());
+        return Ok(CoreSnapshot {
+            identity: None,
+            capabilities,
+            capture_batch,
+        });
+    }
+
     let connection: ConnectionIdentity =
         serde_json::from_value(link.discover(CoreDiscovery::ConnectionIdentity).await?)
             .map_err(|_| ProbeFailure::ContractIncompatible)?;
@@ -135,28 +179,13 @@ pub async fn discover(
         return Err(ProbeFailure::ContractIncompatible);
     }
 
-    let mut response = link.capabilities().await?;
-    let capability = response
-        .get_mut("context_protection")
-        .ok_or(ProbeFailure::ContractIncompatible)?;
-    let capabilities: ContextProtectionCapabilities = serde_json::from_value(capability.take())
-        .map_err(|_| ProbeFailure::ContractIncompatible)?;
-    if capabilities.input_payload_limit().is_none()
-        || capabilities.limits.binding_bytes == 0
-        || capabilities.limits.prepared_contexts == 0
-        || capabilities.limits.dependencies == 0
-        || capabilities.limits.send_seconds == 0
-        || capabilities.limits.correlate_seconds == 0
-    {
-        return Err(ProbeFailure::ContractIncompatible);
-    }
     let capture_batch = capabilities
         .limits
         .capture_batch_sources
         .filter(|limit| *limit > 0 && supports("capture_content_sources"))
         .and_then(|limit| usize::try_from(limit).ok());
     Ok(CoreSnapshot {
-        identity,
+        identity: Some(identity),
         capabilities,
         capture_batch,
     })

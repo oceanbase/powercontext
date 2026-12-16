@@ -48,6 +48,17 @@ async fn request(stream: &mut (impl AsyncRead + Unpin + ?Sized)) -> Vec<u8> {
     head
 }
 
+fn batch() -> CaptureContentSourcesRequest {
+    CaptureContentSourcesRequest {
+        scope_id: "scope".into(),
+        sources: vec![CaptureContentSource {
+            source_id: "stable-source".into(),
+            content: "准确正文".into(),
+            metadata: Some(json!({"nested": {"key": ["value", 1]}, "other": true})),
+        }],
+    }
+}
+
 async fn invoke(client: &impl GateClient, operation: &str) -> Result<Value, GateError> {
     match operation {
         "capabilities" => client.capabilities().await,
@@ -60,18 +71,7 @@ async fn invoke(client: &impl GateClient, operation: &str) -> Result<Value, Gate
             })
             .await
             .map(|v| serde_json::to_value(v).unwrap()),
-        "capture" => {
-            client
-                .capture(CaptureContentSourcesRequest {
-                    scope_id: "scope".into(),
-                    sources: vec![CaptureContentSource {
-                        source_id: "stable-source".into(),
-                        content: "准确正文".into(),
-                        metadata: Some(json!({"nested": {"key": ["value", 1]}, "other": true})),
-                    }],
-                })
-                .await
-        }
+        "capture" => client.capture(batch()).await,
         "prepare" => client
             .prepare(PrepareContextRequest {
                 scope_id: "scope".into(),
@@ -85,6 +85,68 @@ async fn invoke(client: &impl GateClient, operation: &str) -> Result<Value, Gate
             .map(|v| serde_json::to_value(v).unwrap()),
         _ => unreachable!(),
     }
+}
+
+#[tokio::test]
+async fn capture_distinguishes_refusal_from_a_lost_ack_followed_by_rejection() {
+    let path = std::env::temp_dir().join(format!("pc-rpc-ack-{}.sock", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let http = HttpGateClient::with_token(format!("http://{}", socket.local_addr().unwrap()), None);
+    let uds = UdsGateClient::with_token(&path, None);
+    // Both endpoints are unavailable before any bytes can be handed off.
+    for failure in [
+        http.capture_with_delivery(batch()).await.unwrap_err(),
+        uds.capture_with_delivery(batch()).await.unwrap_err(),
+    ] {
+        assert!(matches!(failure.error, GateError::GateUnavailable(_)));
+        assert!(!failure.may_have_committed);
+    }
+
+    let tcp = socket.listen(8).unwrap();
+    let unix = tokio::net::UnixListener::bind(&path).unwrap();
+    for is_uds in [false, true] {
+        let accept = || async {
+            if is_uds {
+                Box::new(unix.accept().await.unwrap().0) as Box<dyn Socket>
+            } else {
+                Box::new(tcp.accept().await.unwrap().0) as Box<dyn Socket>
+            }
+        };
+        for lost_ack in [false, true] {
+            let server = async {
+                let mut stream = accept().await;
+                let original = request(&mut stream).await;
+                if lost_ack {
+                    stream
+                        .write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 2\r\n\r\n{")
+                        .await
+                        .unwrap();
+                    drop(stream);
+                    stream = accept().await;
+                    assert_eq!(request(&mut stream).await, original);
+                }
+                stream.write_all(b"HTTP/1.1 422 Rejected\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await.unwrap();
+            };
+            let client = async {
+                if is_uds {
+                    uds.capture_with_delivery(batch()).await
+                } else {
+                    http.capture_with_delivery(batch()).await
+                }
+            };
+            let ((), result) = tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(server, client)
+            })
+            .await
+            .unwrap();
+            let failure = result.unwrap_err();
+            assert!(matches!(failure.error, GateError::GateRejected(r) if r.status == 422));
+            assert_eq!(failure.may_have_committed, lost_ack);
+        }
+    }
+    std::fs::remove_file(path).unwrap();
 }
 
 async fn scenario(uds: bool, operation: &str, failure: &[u8], retry: bool) {

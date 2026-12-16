@@ -30,6 +30,7 @@ use tokio::time::{sleep_until, Instant};
 mod tests;
 
 const PROBE_BUDGET: Duration = Duration::from_secs(10);
+const STARTUP_GRACE: Duration = Duration::from_secs(1);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 const SNAPSHOT_TTL: Duration = Duration::from_secs(50);
 
@@ -50,6 +51,7 @@ impl Readiness {
         Self(ReadinessState::Disabled)
     }
 
+    #[cfg(test)]
     pub async fn start(
         link: CoreLink,
         scope: String,
@@ -66,7 +68,7 @@ impl Readiness {
                         sleep_until(started + REFRESH_INTERVAL).await;
                         started = Instant::now();
                         let diagnostic =
-                            probe(&link, &scope, Some(&identity), target_posture, started)
+                            probe(&link, &scope, identity.as_ref(), target_posture, started)
                                 .await
                                 .map(|(_, scope)| scope);
                         if sender.send((Instant::now(), diagnostic)).is_err() {
@@ -77,6 +79,122 @@ impl Readiness {
                 Ok((startup, Self(ReadinessState::Monitoring(receiver)), task))
             }
             Err(reason) => Err(reason),
+        }
+    }
+
+    /// Start monitoring immediately. A temporary Core outage is retried in the
+    /// background; identity and contract failures still require a restart.
+    ///
+    /// Compatible deployments give Core a short grace period to publish its
+    /// contract before the listener starts. A probe that is still pending stays
+    /// in flight, so liveness does not inherit the network timeout and no
+    /// second discovery request is issued.
+    pub async fn start_recovering(
+        link: CoreLink,
+        scope: String,
+        target_posture: TargetPosture,
+    ) -> Result<
+        (
+            Option<CoreSnapshot>,
+            Self,
+            JoinHandle<()>,
+            watch::Receiver<Option<CoreSnapshot>>,
+        ),
+        ProbeFailure,
+    > {
+        let started = Instant::now();
+        let probe_link = link.clone();
+        let probe_scope = scope.clone();
+        let mut initial = Box::pin(async move {
+            probe(&probe_link, &probe_scope, None, target_posture, started).await
+        });
+        let first = if target_posture == TargetPosture::Bound {
+            Some(initial.as_mut().await)
+        } else {
+            tokio::select! {
+                result = initial.as_mut() => Some(result),
+                _ = tokio::time::sleep(STARTUP_GRACE) => None,
+            }
+        };
+        match first {
+            Some(Ok((snapshot, default_scope))) => {
+                let (snapshot_sender, snapshot_receiver) = watch::channel(Some(snapshot.clone()));
+                let (sender, receiver) = watch::channel((Instant::now(), Ok(default_scope)));
+                let identity = snapshot.identity.clone();
+                let task = tokio::spawn(refresh_loop(
+                    link,
+                    scope,
+                    target_posture,
+                    identity,
+                    sender,
+                    snapshot_sender,
+                    started,
+                ));
+                Ok((
+                    Some(snapshot),
+                    Self(ReadinessState::Monitoring(receiver)),
+                    task,
+                    snapshot_receiver,
+                ))
+            }
+            Some(Err(ProbeFailure::Unavailable)) => {
+                let (snapshot_sender, snapshot_receiver) = watch::channel(None);
+                let (sender, receiver) =
+                    watch::channel((Instant::now(), Err(ProbeFailure::Unavailable)));
+                let task = tokio::spawn(recovery_loop(
+                    link,
+                    scope,
+                    target_posture,
+                    sender,
+                    snapshot_sender,
+                ));
+                Ok((
+                    None,
+                    Self(ReadinessState::Monitoring(receiver)),
+                    task,
+                    snapshot_receiver,
+                ))
+            }
+            Some(Err(reason)) => Err(reason),
+            None => {
+                let (snapshot_sender, snapshot_receiver) = watch::channel(None);
+                let (sender, receiver) =
+                    watch::channel((Instant::now(), Err(ProbeFailure::Unavailable)));
+                let task = tokio::spawn(async move {
+                    match initial.await {
+                        Ok((snapshot, default_scope)) => {
+                            let identity = snapshot.identity.clone();
+                            let _ = snapshot_sender.send(Some(snapshot));
+                            if sender.send((Instant::now(), Ok(default_scope))).is_err() {
+                                return;
+                            }
+                            refresh_loop(
+                                link,
+                                scope,
+                                target_posture,
+                                identity,
+                                sender,
+                                snapshot_sender,
+                                started,
+                            )
+                            .await;
+                        }
+                        Err(ProbeFailure::Unavailable) => {
+                            recovery_loop(link, scope, target_posture, sender, snapshot_sender)
+                                .await;
+                        }
+                        Err(reason) => {
+                            let _ = sender.send((Instant::now(), Err(reason)));
+                        }
+                    }
+                });
+                Ok((
+                    None,
+                    Self(ReadinessState::Monitoring(receiver)),
+                    task,
+                    snapshot_receiver,
+                ))
+            }
         }
     }
 
@@ -112,6 +230,73 @@ impl Readiness {
     }
 }
 
+async fn refresh_loop(
+    link: CoreLink,
+    scope: String,
+    target_posture: TargetPosture,
+    identity: Option<ExpectedGatewayIdentity>,
+    sender: watch::Sender<(Instant, Diagnostic)>,
+    snapshot_sender: watch::Sender<Option<CoreSnapshot>>,
+    mut started: Instant,
+) {
+    loop {
+        sleep_until(started + REFRESH_INTERVAL).await;
+        started = Instant::now();
+        let diagnostic = probe(&link, &scope, identity.as_ref(), target_posture, started)
+            .await
+            .map(|(snapshot, scope)| {
+                let _ = snapshot_sender.send(Some(snapshot));
+                scope
+            });
+        if sender.send((Instant::now(), diagnostic)).is_err() {
+            break;
+        }
+    }
+}
+
+async fn recovery_loop(
+    link: CoreLink,
+    scope: String,
+    target_posture: TargetPosture,
+    sender: watch::Sender<(Instant, Diagnostic)>,
+    snapshot_sender: watch::Sender<Option<CoreSnapshot>>,
+) {
+    let mut delay = Duration::from_millis(250);
+    loop {
+        tokio::time::sleep(delay).await;
+        let started = Instant::now();
+        match probe(&link, &scope, None, target_posture, started).await {
+            Ok((snapshot, default_scope)) => {
+                let identity = snapshot.identity.clone();
+                let _ = snapshot_sender.send(Some(snapshot));
+                if sender.send((Instant::now(), Ok(default_scope))).is_err() {
+                    return;
+                }
+                refresh_loop(
+                    link,
+                    scope,
+                    target_posture,
+                    identity,
+                    sender,
+                    snapshot_sender,
+                    started,
+                )
+                .await;
+                return;
+            }
+            Err(reason) => {
+                if sender.send((Instant::now(), Err(reason))).is_err() {
+                    return;
+                }
+                if !matches!(reason, ProbeFailure::Unavailable) {
+                    return;
+                }
+                delay = (delay * 2).min(Duration::from_secs(15));
+            }
+        }
+    }
+}
+
 fn not_ready(reason: &'static str, restart_required: bool) -> (StatusCode, Value) {
     (
         StatusCode::SERVICE_UNAVAILABLE,
@@ -133,6 +318,9 @@ async fn probe(
 ) -> Result<(CoreSnapshot, Result<(), ScopeFailure>), ProbeFailure> {
     let deadline = started + PROBE_BUDGET;
     let snapshot = within_budget(deadline, core_probe::discover(link, expected)).await??;
+    if target_posture == TargetPosture::Bound && snapshot.identity.is_none() {
+        return Err(ProbeFailure::ContractIncompatible);
+    }
     if target_posture == TargetPosture::Bound
         && !snapshot
             .capabilities
@@ -142,13 +330,20 @@ async fn probe(
     {
         return Err(ProbeFailure::ContractIncompatible);
     }
-    let bound_link = link.bind_identity(snapshot.identity.clone());
-    let scope = within_budget(
-        deadline,
-        core_probe::check_default_scope(&bound_link, scope),
-    )
-    .await
-    .unwrap_or_else(|failure| Err(ScopeFailure::Core(failure)));
+    let scope = match &snapshot.identity {
+        Some(identity) => {
+            let bound_link = link.bind_identity(identity.clone());
+            within_budget(
+                deadline,
+                core_probe::check_default_scope(&bound_link, scope),
+            )
+            .await
+            .unwrap_or_else(|failure| Err(ScopeFailure::Core(failure)))
+        }
+        // Independent routing has no bound Core identity and therefore no
+        // default-scope diagnostic to resolve.
+        None => Ok(()),
+    };
     Ok((snapshot, scope))
 }
 

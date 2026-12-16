@@ -602,7 +602,9 @@ def test_default_scope_readiness_is_read_only_and_does_not_gate_other_scopes(
 
             original_bindings, original_audit = bindings(), probe_audit()
             with running_gateway(gateway_binary, gateway_env, tmp_path) as gateway:
-                assert gateway.get("/healthz").json() == {"status": "ok", "service": "pc-gateway"}
+                health = gateway.get("/healthz").json()
+                assert health["status"] == "ok"
+                assert health["service"] == "pc-gateway"
                 audit_after_start = probe_audit()
                 assert audit_after_start != original_audit
                 expected = {

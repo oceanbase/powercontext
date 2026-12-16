@@ -161,7 +161,7 @@ pub struct CaptureContentSourcesRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CaptureContentSource {
-    /// 调用方指定的稳定 ID（幂等键）：用 release binding 摘要生成。
+    /// Stable source identity for idempotent submission of a completed turn.
     pub source_id: String,
     /// 原始整合内容（≤200000 字符）。仅沉淀过检放行的内容。
     pub content: String,

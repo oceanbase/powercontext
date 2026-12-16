@@ -29,6 +29,7 @@
 //! 两种模式均绑定 enforced service 身份，并在每次 Core 调用中校验。
 
 mod authentication;
+mod capacity;
 mod codex_task_outcome_guidance;
 mod config;
 mod connection;
@@ -53,15 +54,24 @@ use axum::Router;
 use pc_gateway_core::{Executor, GatewayDeploymentIdentity};
 use pc_gateway_evidence::{EvidenceSink, JsonEvidenceSink, NoopEvidenceSink};
 use pc_gateway_transport::{GatewayTransport, ReqwestTransport};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::config::{DeploymentConfig, Injection};
 use crate::readiness::Readiness;
 
+/// Published as one immutable snapshot, once per process. A failed discovery
+/// leaves non-model routes available without guessing any capability.
+struct ModelRoutes {
+    executor: Executor<CoreLink, GatewayTransport>,
+    max_body_bytes: usize,
+    budget: Option<capacity::MemoryBudget>,
+    prefix_extraction: bool,
+    degradation_allowed: bool,
+}
+
 pub struct AppState {
-    /// 单一执行器；线格式渲染器按请求格式传入（同格式进出）。
-    pub executor: Arc<Executor<CoreLink, GatewayTransport>>,
+    models: OnceLock<ModelRoutes>,
     pub evidence: Arc<dyn EvidenceSink>,
     telemetry: Arc<telemetry::Telemetry>,
     pub chat_profile_name: String,
@@ -81,20 +91,15 @@ pub struct AppState {
     pub inject_responses: bool,
     /// 注入时同时请求代码证据：`PC_GATEWAY_INJECTION_CODE=on`（默认关）。
     pub inject_code: bool,
-    /// 过检后同步沉淀对话（默认关）。
+    /// Capture complete turns, asynchronously on independent routes (default off).
     pub sediment: bool,
     /// 默认内置固定指令，插入 Responses 和 Chat 请求；文件可覆盖，`PC_GATEWAY_STEERING=off` 可关闭。
     pub steering: Option<String>,
-    /// 支持的上游默认保留记忆抽取前缀；`PC_GATEWAY_PREFIX_EXTRACTION=off` 可关闭（#2413）。
-    pub prefix_extraction: bool,
     /// 默认 Scope（启动时读一次，避免热路径读环境变量）。
     pub default_scope: String,
-    /// Confirmed model input intersection in bytes; zero pauses model routes.
-    pub max_body_bytes: usize,
     /// 部署选择的目标绑定模式；`bound` 时 Core 是唯一目标来源。
     pub target_posture: TargetPosture,
     pub degrade: pc_gateway_core::DegradePolicy,
-    pub degradation_allowed: bool,
 }
 
 /// Deployment-selected destination policy, independent of the fixed Core identity.
@@ -233,28 +238,26 @@ async fn main() {
     } else {
         TargetPosture::Compatible
     };
-    let (snapshot, readiness, refresh) = if config.max_body_bytes == 0 {
-        (None, Readiness::disabled(), None)
+    let (snapshot, readiness, refresh, snapshot_receiver) = if config.max_body_bytes == 0 {
+        (None, Readiness::disabled(), None, None)
     } else {
-        match Readiness::start(
+        match Readiness::start_recovering(
             core_link.clone(),
             config.default_scope.clone(),
             target_posture,
         )
         .await
         {
-            Ok((snapshot, readiness, refresh)) => (Some(snapshot), readiness, Some(refresh)),
+            Ok((snapshot, readiness, refresh, snapshot_receiver)) => {
+                (snapshot, readiness, Some(refresh), Some(snapshot_receiver))
+            }
             Err(reason) => {
                 eprintln!("{}; model routes paused until restart", reason.code());
-                (None, Readiness::startup_failed(reason), None)
+                (None, Readiness::startup_failed(reason), None, None)
             }
         }
     };
     let capabilities = snapshot.as_ref().map(|snapshot| &snapshot.capabilities);
-    let model_body_bytes = capabilities
-        .and_then(|caps| caps.input_payload_limit())
-        .map(|limit| limit.min(config.max_body_bytes))
-        .unwrap_or(0);
     // Upgrading Core alone must not migrate existing model routes. Required mode
     // confirms capability and identity and stays required for every admission.
     if target_posture == TargetPosture::Bound {
@@ -275,17 +278,11 @@ async fn main() {
         config.degrade
     };
     let degradation_allowed = capabilities.is_some_and(|caps| !caps.enforcing);
-    if degrade == pc_gateway_core::DegradePolicy::PassthroughWithoutMemory {
-        if degradation_allowed {
-            tracing::warn!("PC_GATEWAY_DEGRADE=passthrough permits memory-free fallback only when Core is unavailable; explicit Core denials remain blocked");
-        } else {
-            tracing::warn!("PC_GATEWAY_DEGRADE=passthrough is not in effect: Core protection is enforcing or unverified; model requests still require Core approval");
-        }
-    }
+    let sediment = config.sediment;
     let capture_batch = snapshot
         .as_ref()
         .and_then(|snapshot| snapshot.capture_batch);
-    if config.sediment && snapshot.is_some() && capture_batch.is_none() {
+    if sediment && snapshot.is_some() && capture_batch.is_none() {
         tracing::error!(
             "PC_GATEWAY_SEDIMENT=on, but Core does not offer batch Source capture; turns are not sedimented until Core is upgraded and the gateway restarted"
         );
@@ -345,6 +342,13 @@ async fn main() {
     if let Some(proxy) = config.upstream_proxy {
         http_transport = http_transport.with_proxy(proxy);
     }
+    if subscription_kind == Some(pc_gateway_auth::Subscription::Codex) {
+        let enabled = default_on("PC_GATEWAY_CODEX_WEBSOCKET").unwrap_or_else(|reason| {
+            eprintln!("{reason}");
+            std::process::exit(2);
+        });
+        http_transport = http_transport.with_codex_websocket(enabled);
+    }
     let transport = GatewayTransport::new(
         http_transport
             .with_subscription_responses_sse(matches!(
@@ -358,18 +362,6 @@ async fn main() {
         (subscription_kind == Some(pc_gateway_auth::Subscription::Claude))
             .then(|| std::env::var_os("CLAUDE_CLI_EXECUTABLE").unwrap_or_else(|| "claude".into())),
     );
-    let deployment = GatewayDeploymentIdentity::generate(
-        snapshot.as_ref().map(|snapshot| snapshot.identity.clone()),
-    )
-    .unwrap_or_else(|_| {
-        eprintln!("Gateway deployment generation unavailable");
-        std::process::exit(2);
-    });
-    let core_link = match deployment.core() {
-        Some(identity) => core_link.bind_identity(identity.clone()),
-        None => core_link,
-    };
-
     let exporter = otlp::Exporter::from_env().await;
     let logs = if !config.evidence {
         None
@@ -380,25 +372,18 @@ async fn main() {
         }
         logs
     };
-    // Both modes retain identity binding; only required mode resolves destinations.
-    let core_link = core_link.with_target_resolution(target_posture == TargetPosture::Bound);
-
+    let admission = pc_gateway_core::ModelAdmission::default();
+    let route_admission = admission.clone();
+    let shutdown = shutdown::Shutdown::install(admission.clone())
+        .expect("install process shutdown watchdog before accepting requests");
+    let max_body_bytes = config.max_body_bytes;
+    let max_concurrent = config.max_concurrent;
+    let target_binding_required = config.target_binding_required;
+    let context_disambiguation = config.context_disambiguation;
+    let assembly_limit = config.assembly_limit;
+    let max_attempts = config.max_attempts;
     let state = Arc::new(AppState {
-        executor: Arc::new(
-            Executor::new(core_link, transport, config.max_attempts)
-                .with_deployment_identity(deployment)
-                .with_recall_limit(config.assembly_limit)
-                .with_input_limit(model_body_bytes)
-                .with_source_token_limit(pc_gateway_core::source_token_limit(
-                    capabilities.and_then(|caps| caps.limits.atomic_memory_input_tokens),
-                ))
-                .with_capture_batch_limit(capture_batch)
-                .with_context_disambiguation(
-                    config.context_disambiguation && subscription_kind.is_none(),
-                )
-                .with_target_binding(config.target_binding_required)
-                .with_core_enforcement(capabilities.is_none_or(|caps| caps.enforcing)),
-        ),
+        models: OnceLock::new(),
         telemetry: Arc::new(
             telemetry::Telemetry::new(evidence.clone(), exporter.clone(), logs.clone())
                 .with_context_disambiguation(
@@ -422,28 +407,103 @@ async fn main() {
         injection: config.injection,
         inject_code: config.inject_code,
         inject_responses: config.inject_responses,
-        sediment: config.sediment,
+        sediment,
         steering: config.steering,
-        prefix_extraction,
         default_scope: config.default_scope,
-        max_body_bytes: model_body_bytes,
         target_posture,
         degrade,
-        degradation_allowed,
     });
 
-    let executor = state.executor.clone();
-    let shutdown = shutdown::Shutdown::install(executor.model_admission())
-        .expect("install process shutdown watchdog before accepting requests");
-    let router = router(state, proxy_state, readiness);
+    let configure = move |snapshot: crate::core_probe::CoreSnapshot| {
+        let crate::core_probe::CoreSnapshot {
+            identity,
+            capabilities: caps,
+            capture_batch,
+        } = snapshot;
+        let deployment = GatewayDeploymentIdentity::generate(identity.clone())
+            .expect("Gateway deployment generation");
+        let core_link = match identity {
+            Some(identity) => core_link.clone().bind_identity(identity),
+            None => core_link.clone(),
+        }
+        .with_target_resolution(target_posture == TargetPosture::Bound);
+        let independent = !target_binding_required && caps.supports_independent();
+        let budget = independent.then(capacity::MemoryBudget::detect);
+        let model_body_bytes = match &budget {
+            Some(budget) => max_body_bytes.min(budget.max_input_bytes()),
+            None => caps.input_payload_limit().unwrap_or(0).min(max_body_bytes),
+        };
+        if sediment && capture_batch.is_none() {
+            tracing::error!("Core does not offer batch Source capture; sedimentation unavailable");
+        }
+        let prefix_extraction = config.prefix_extraction
+            && match subscription_kind {
+                None => true,
+                Some(pc_gateway_auth::Subscription::Codex) => !caps.enforcing,
+                Some(_) => false,
+            };
+        if config.prefix_extraction && !prefix_extraction {
+            tracing::warn!("subscription does not support prefix extraction in this deployment");
+        }
+        if !independent && degrade == pc_gateway_core::DegradePolicy::PassthroughWithoutMemory {
+            if caps.enforcing {
+                tracing::warn!("PC_GATEWAY_DEGRADE=passthrough is not in effect: Core protection is enforcing; model requests still require Core approval");
+            } else {
+                tracing::warn!("PC_GATEWAY_DEGRADE=passthrough permits memory-free fallback only when Core is unavailable; explicit Core denials remain blocked");
+            }
+        }
+        let mut transport = transport.with_independent(independent);
+        if let Some(budget) = &budget {
+            transport = transport.with_response_budget(budget.shared.clone());
+        }
+        let mut executor = Executor::new(core_link, transport, max_attempts)
+            .with_model_admission(route_admission.clone())
+            .with_deployment_identity(deployment.clone())
+            .with_target_binding(target_binding_required)
+            .with_core_enforcement(caps.enforcing)
+            .with_independent(independent)
+            .with_recall_limit(assembly_limit)
+            .with_input_limit(model_body_bytes)
+            .with_source_token_limit(pc_gateway_core::source_token_limit(
+                caps.limits.atomic_memory_input_tokens,
+            ))
+            .with_capture_batch_limit(capture_batch)
+            .with_context_disambiguation(context_disambiguation && subscription_kind.is_none());
+        if let Some(budget) = &budget {
+            executor = executor.with_memory_budget(budget.shared.clone());
+        }
+        tracing::info!(independent, "Core capability discovery complete");
+        ModelRoutes {
+            executor,
+            max_body_bytes: model_body_bytes,
+            budget,
+            prefix_extraction,
+            degradation_allowed: !caps.enforcing,
+        }
+    };
+    // The worker exists only while the process has never confirmed Core.
+    // Success publishes all route dependencies together, then stops discovery.
+    let recovery = match snapshot {
+        Some(snapshot) => {
+            let _ = state.models.set(configure(snapshot));
+            None
+        }
+        None => snapshot_receiver.map(|mut receiver| {
+            let state = state.clone();
+            tokio::spawn(async move {
+                if receiver.changed().await.is_ok() {
+                    if let Some(snapshot) = receiver.borrow().clone() {
+                        let _ = state.models.set(configure(snapshot));
+                    }
+                }
+            })
+        }),
+    };
+    let router = router(state.clone(), proxy_state, readiness);
 
     // 中间件链：按序注册，前者为外层。新增功能 = 实现 GatewayMiddleware + 此处一行。
     let chain: Vec<std::sync::Arc<dyn middleware::GatewayMiddleware>> = vec![
-        middleware::ResourceLimits::new(
-            model_body_bytes,
-            config.max_body_bytes,
-            config.max_concurrent,
-        ),
+        middleware::ResourceLimits::new(state.clone(), max_body_bytes, max_concurrent),
         std::sync::Arc::new(middleware::RequestId),
     ];
     for mw in &chain {
@@ -461,13 +521,21 @@ async fn main() {
     tracing::info!(%addr, "pc-gateway listening (port takeover mode)");
     let serving = connection::serve(listener, app, async {
         let deadlines = shutdown.signalled().await;
+        admission.close();
         if let Some(refresh) = &refresh {
             refresh.abort();
         }
-        executor.close_model_admission();
         deadlines
     })
     .await;
+    if let Some(worker) = recovery {
+        worker.abort();
+        let _ = worker.await;
+    }
+    if let Some(routes) = state.models.get() {
+        let _ =
+            tokio::time::timeout(Duration::from_secs(4), routes.executor.drain_captures()).await;
+    }
     tokio::join!(
         async {
             if let Some(exporter) = exporter {
@@ -480,15 +548,17 @@ async fn main() {
             }
         },
     );
-    let totals = executor.turn_counters();
-    tracing::info!(
-        user_turn = totals.user_turn,
-        tool_continuation = totals.tool_continuation,
-        assistant_only = totals.assistant_only,
-        empty = totals.empty,
-        skipped_prepare = totals.skipped_prepare,
-        "gateway turn classification totals"
-    );
+    if let Some(routes) = state.models.get() {
+        let totals = routes.executor.turn_counters();
+        tracing::info!(
+            user_turn = totals.user_turn,
+            tool_continuation = totals.tool_continuation,
+            assistant_only = totals.assistant_only,
+            empty = totals.empty,
+            skipped_prepare = totals.skipped_prepare,
+            "gateway turn classification totals"
+        );
+    }
     serving.expect("serve");
 }
 
@@ -513,6 +583,27 @@ fn router(state: Arc<AppState>, proxy_state: proxy::ProxyState, readiness: Readi
         .with_state((state, proxy_state))
 }
 
-async fn healthz() -> axum::Json<serde_json::Value> {
-    axum::Json(serde_json::json!({ "status": "ok", "service": "pc-gateway" }))
+async fn healthz(
+    axum::extract::State((state, _)): axum::extract::State<proxy::SharedProxy>,
+) -> axum::Json<serde_json::Value> {
+    let routes = state.models.get();
+    axum::Json(serde_json::json!({
+        "status": "ok",
+        "service": "pc-gateway",
+        "model_ready": routes.is_some_and(|route| route.max_body_bytes != 0),
+        "last_recall_succeeded": state.telemetry.last_recall_succeeded(),
+    }))
+}
+
+fn default_on(name: &str) -> Result<bool, String> {
+    feature_switch(name, true)
+}
+
+fn feature_switch(name: &str, default: bool) -> Result<bool, String> {
+    match std::env::var(name) {
+        Ok(value) if value == "on" => Ok(true),
+        Ok(value) if value == "off" => Ok(false),
+        Err(std::env::VarError::NotPresent) => Ok(default),
+        _ => Err(format!("{name} must be on or off")),
+    }
 }

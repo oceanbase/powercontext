@@ -76,9 +76,8 @@ impl Core {
                             header.is_none(),
                             "identity discovery must not bind an identity"
                         );
-                    } else {
+                    } else if let Some(header) = header {
                         let encoded = header
-                            .expect("discovery request must carry the expected identity")
                             .to_str()
                             .expect("expected identity header must be ASCII");
                         let decoded = STANDARD
@@ -128,44 +127,24 @@ impl Core {
         settle(|| self.calls.try_recv().ok()).await
     }
 
+    /// Capabilities are discovered first: independent routing is decided before
+    /// any Core identity is bound.
     async fn start_round(&mut self) -> Call {
         let call = self.next().await;
-        assert_eq!(call.path, "/v1/connection/identity");
+        assert_eq!(call.path, "/v1/capabilities");
         call
     }
 
-    async fn check_instance(&mut self, capabilities_status: StatusCode) {
-        for _ in 0..2 {
-            let call = self.next().await;
-            match call.path.as_str() {
-                "/v1/server-info" => call.respond(StatusCode::OK, json!({
-                    "server_id": "synthetic-private-server",
-                    "feature_contracts": { "gateway.bound-execution": {
-                        "version": {"major": 1, "minor": 0}, "operations": ["prepare_context", "check_context"]
-                    } }
-                })),
-                "/v1/capabilities" if capabilities_status == StatusCode::FORBIDDEN => {
-                    call.respond(capabilities_status, json!({"error": "synthetic-private-value"}));
-                    return;
-                }
-                "/v1/capabilities" => call.respond(StatusCode::OK, json!({
-                    "context_protection": {
-                        "enforcing": false, "reuse_families": [], "reuse_versions": [],
-                        "check_versions": if self.target_binding {
-                            vec!["powercontext.context-check.v1", "powercontext.context-target.v1"]
-                        } else {
-                            vec!["powercontext.context-check.v1"]
-                        },
-                        "payload_versions": ["powercontext.model-json-payload.v1"],
-                        "limits": {
-                            "payload_bytes": 1024, "binding_bytes": 1024, "prepared_contexts": 1,
-                            "dependencies": 1, "send_seconds": 1, "correlate_seconds": 1
-                        }
-                    }
-                })),
-                _ => panic!("unexpected discovery request: {}", call.path),
-            }
-        }
+    async fn confirm_identity(&mut self) {
+        let call = self.next().await;
+        assert_eq!(call.path, "/v1/connection/identity");
+        confirm_identity(call);
+    }
+
+    async fn confirm_server_info(&mut self) {
+        let call = self.next().await;
+        assert_eq!(call.path, "/v1/server-info");
+        call.respond(StatusCode::OK, server_info());
     }
 
     async fn resolve_scope(&mut self) -> Call {
@@ -173,6 +152,37 @@ impl Core {
         assert_eq!(call.path, "/v1/scope-bindings/resolve");
         call
     }
+}
+
+fn capabilities(target_binding: bool) -> Value {
+    json!({
+        "context_protection": {
+            "enforcing": false, "reuse_families": [], "reuse_versions": [],
+            "check_versions": if target_binding {
+                vec!["powercontext.context-check.v1", "powercontext.context-target.v1"]
+            } else {
+                vec!["powercontext.context-check.v1"]
+            },
+            "payload_versions": ["powercontext.model-json-payload.v1"],
+            "limits": {
+                "payload_bytes": 1024, "binding_bytes": 1024, "prepared_contexts": 1,
+                "dependencies": 1, "send_seconds": 1, "correlate_seconds": 1
+            }
+        }
+    })
+}
+
+fn confirm_capabilities(call: Call, target_binding: bool) {
+    call.respond(StatusCode::OK, capabilities(target_binding));
+}
+
+fn server_info() -> Value {
+    json!({
+        "server_id": "synthetic-private-server",
+        "feature_contracts": { "gateway.bound-execution": {
+            "version": {"major": 1, "minor": 0}, "operations": ["prepare_context", "check_context"]
+        } }
+    })
 }
 
 fn confirm_identity(connection: Call) {
@@ -240,16 +250,14 @@ async fn startup_timeout_is_shared_by_required_and_optional_core_operations() {
         ));
         let initial = core.start_round().await;
         advance(Duration::from_secs(6)).await;
-        confirm_identity(initial);
+        confirm_capabilities(initial, core.target_binding);
         let blocked = if scope_only {
-            core.check_instance(StatusCode::OK).await;
+            core.confirm_identity().await;
+            core.confirm_server_info().await;
             core.resolve_scope().await
         } else {
             let call = core.next().await;
-            assert!(matches!(
-                call.path.as_str(),
-                "/v1/capabilities" | "/v1/server-info"
-            ));
+            assert_eq!(call.path, "/v1/connection/identity");
             call
         };
         advance(Duration::from_secs(3)).await;
@@ -285,20 +293,12 @@ async fn a_success_without_same_request_identity_confirmation_is_incompatible() 
         "synthetic-scope".into(),
         TargetPosture::Compatible,
     ));
-    confirm_identity(core.start_round().await);
+    confirm_capabilities(core.start_round().await, core.target_binding);
+    core.confirm_identity().await;
     let call = core.next().await;
     assert_eq!(call.path, "/v1/server-info");
     call.reply
-        .send((
-            StatusCode::OK,
-            Json(json!({
-                "server_id": "synthetic-private-server",
-                "feature_contracts": {"gateway.bound-execution": {
-                    "version": {"major": 1, "minor": 0}, "operations": ["prepare_context", "check_context"]
-                }}
-            })),
-            None,
-        ))
+        .send((StatusCode::OK, Json(server_info()), None))
         .unwrap();
     settle(|| startup.is_finished().then_some(())).await;
     assert!(matches!(
@@ -315,7 +315,8 @@ async fn a_mismatched_same_request_identity_confirmation_requires_a_restart() {
         "synthetic-scope".into(),
         TargetPosture::Compatible,
     ));
-    confirm_identity(core.start_round().await);
+    confirm_capabilities(core.start_round().await, core.target_binding);
+    core.confirm_identity().await;
     let call = core.next().await;
     assert_eq!(call.path, "/v1/server-info");
     call.respond_with(
@@ -338,8 +339,9 @@ async fn incomplete_access_decisions_do_not_make_the_default_scope_ready() {
         "synthetic-scope".into(),
         TargetPosture::Compatible,
     ));
-    confirm_identity(core.start_round().await);
-    core.check_instance(StatusCode::OK).await;
+    confirm_capabilities(core.start_round().await, core.target_binding);
+    core.confirm_identity().await;
+    core.confirm_server_info().await;
     core.resolve_scope()
         .await
         .respond(StatusCode::OK, json!({"scope_id": "synthetic-scope"}));
@@ -373,8 +375,9 @@ async fn empty_or_oversized_access_reason_codes_do_not_make_the_default_scope_re
             "synthetic-scope".into(),
             TargetPosture::Compatible,
         ));
-        confirm_identity(core.start_round().await);
-        core.check_instance(StatusCode::OK).await;
+        confirm_capabilities(core.start_round().await, core.target_binding);
+        core.confirm_identity().await;
+        core.confirm_server_info().await;
         core.resolve_scope()
             .await
             .respond(StatusCode::OK, json!({"scope_id": "synthetic-scope"}));
@@ -414,8 +417,9 @@ async fn complete_access_decisions_make_the_default_scope_ready() {
         "synthetic-scope".into(),
         TargetPosture::Compatible,
     ));
-    confirm_identity(core.start_round().await);
-    core.check_instance(StatusCode::OK).await;
+    confirm_capabilities(core.start_round().await, core.target_binding);
+    core.confirm_identity().await;
+    core.confirm_server_info().await;
     core.resolve_scope()
         .await
         .respond(StatusCode::OK, json!({"scope_id": "synthetic-scope"}));
@@ -454,8 +458,9 @@ async fn readiness_keeps_previous_state_during_a_delayed_refresh_and_recovers_wi
         "synthetic-scope".into(),
         TargetPosture::Compatible,
     ));
-    confirm_identity(core.start_round().await);
-    core.check_instance(StatusCode::OK).await;
+    confirm_capabilities(core.start_round().await, core.target_binding);
+    core.confirm_identity().await;
+    core.confirm_server_info().await;
     core.resolve_scope().await.respond(
         StatusCode::NOT_FOUND,
         json!({
@@ -485,8 +490,10 @@ async fn readiness_keeps_previous_state_during_a_delayed_refresh_and_recovers_wi
     advance(Duration::from_secs(1)).await;
     assert_eq!(report(&readiness).await, expected);
 
-    confirm_identity(delayed);
-    core.check_instance(StatusCode::FORBIDDEN).await;
+    delayed.respond(
+        StatusCode::FORBIDDEN,
+        json!({"error": "synthetic-private-value"}),
+    );
     wait_for_report(&readiness, &(StatusCode::SERVICE_UNAVAILABLE, json!({
         "status": "not_ready", "restart_required": false, "reason": "core_permission_denied",
         "default_scope": {"status": "not_checked"}
@@ -495,8 +502,9 @@ async fn readiness_keeps_previous_state_during_a_delayed_refresh_and_recovers_wi
     advance(Duration::from_secs(28)).await;
     assert!(core.calls.try_recv().is_err());
     advance(Duration::from_secs(1)).await;
-    confirm_identity(core.start_round().await);
-    core.check_instance(StatusCode::OK).await;
+    confirm_capabilities(core.start_round().await, core.target_binding);
+    core.confirm_identity().await;
+    core.confirm_server_info().await;
     core.resolve_scope().await.respond(
         StatusCode::NOT_FOUND,
         json!({
@@ -516,8 +524,9 @@ async fn readiness_tracks_required_target_binding_across_refreshes() {
         "synthetic-scope".into(),
         TargetPosture::Bound,
     ));
-    confirm_identity(core.start_round().await);
-    core.check_instance(StatusCode::OK).await;
+    confirm_capabilities(core.start_round().await, core.target_binding);
+    core.confirm_identity().await;
+    core.confirm_server_info().await;
     core.resolve_scope().await.respond(
         StatusCode::NOT_FOUND,
         json!({"error": {"code": "scope_not_found"}}),
@@ -535,8 +544,9 @@ async fn readiness_tracks_required_target_binding_across_refreshes() {
 
     core.target_binding = false;
     advance(REFRESH_INTERVAL).await;
-    confirm_identity(core.start_round().await);
-    core.check_instance(StatusCode::OK).await;
+    confirm_capabilities(core.start_round().await, core.target_binding);
+    core.confirm_identity().await;
+    core.confirm_server_info().await;
     wait_for_report(
         &readiness,
         &(
@@ -551,8 +561,9 @@ async fn readiness_tracks_required_target_binding_across_refreshes() {
 
     core.target_binding = true;
     advance(REFRESH_INTERVAL).await;
-    confirm_identity(core.start_round().await);
-    core.check_instance(StatusCode::OK).await;
+    confirm_capabilities(core.start_round().await, core.target_binding);
+    core.confirm_identity().await;
+    core.confirm_server_info().await;
     core.resolve_scope().await.respond(
         StatusCode::NOT_FOUND,
         json!({"error": {"code": "scope_not_found"}}),
